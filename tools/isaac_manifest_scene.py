@@ -4182,11 +4182,12 @@ class IsaacManifestScene(IsaacSceneBase):
         declared = {str(o["name"]): o for o in self._objects}
         # A stage object (no declared pose) keeps its authored orientation: up is +z.
         self._up_axis = {
-            str(p["object"]): object_up_axis(
-                float(declared.get(str(p["object"]), {}).get("roll", 0.0)),
-                float(declared.get(str(p["object"]), {}).get("pitch", 0.0)),
+            name: object_up_axis(
+                float(declared.get(name, {}).get("roll", 0.0)),
+                float(declared.get(name, {}).get("pitch", 0.0)),
             )
             for p in (spec or {}).get("placements", [])
+            for name in (str(p["object"]), *map(str, p.get("any_of", ())))
         }
 
     def set_task(self, instruction: str) -> dict[str, Any]:
@@ -4220,8 +4221,8 @@ class IsaacManifestScene(IsaacSceneBase):
             if ps.get("require_released")
             else set()
         )
-        for placement in map(self._placement_now, ps["placements"]):
-            name = str(placement["object"])
+
+        def grade_one(name: str, placement: dict[str, Any]) -> str:
             pos_raw, quat_raw = self._object_prims[name].get_world_pose()
             pos = np.asarray(pos_raw, dtype=np.float64)
             quat = np.asarray(quat_raw, dtype=np.float64)
@@ -4235,16 +4236,23 @@ class IsaacManifestScene(IsaacSceneBase):
             while len(window) > 1 and window[1][0] <= now - settle_s + 1e-9:
                 window.popleft()  # keep the newest pose at least settle_s old as the start
             if not settled(window, settle_s, float(ps["rest_speed_m_s"]), turn_rate):
-                grades.append("fail")
-                continue
+                return "fail"
+            return placement_grade(
+                pos,
+                quat,
+                self._up_axis[name],
+                placement,
+                float(ps["upright_tol_deg"]),
+                self._grades,
+            )
+
+        for placement in map(self._placement_now, ps["placements"]):
+            # The best of the interchangeable objects (`any_of`): whichever the robot placed.
+            names = (str(placement["object"]), *map(str, placement.get("any_of", ())))
             grades.append(
-                placement_grade(
-                    pos,
-                    quat,
-                    self._up_axis[name],
-                    placement,
-                    float(ps["upright_tol_deg"]),
-                    self._grades,
+                max(
+                    (grade_one(n, placement) for n in names),
+                    key=lambda g: self._grade_scores.get(g, 0.0),
                 )
             )
         return episode_grade(grades, self._grade_scores, self._some_placed)

@@ -1284,6 +1284,9 @@ class IsaacPlacement(BaseModel):
     #418); unset, it is derived from ``object`` (``orange_1`` → ``orange``), which only
     works for a name that is a class. Set it for a prim name that is not one
     (``stock_object``, ``carton_b``). Grading never reads it.
+    ``any_of`` are other scene objects that fill the slot as well as ``object`` does (a tote
+    of interchangeable cartons, where the policy picks whichever it reaches): the placement
+    grades the best of them. Empty: only ``object`` counts.
     ``context`` are the detector labels of what stands beside the object and the hand may
     brush on the way in (a tote's other cartons): queried as ``CONTEXT`` (count ``all``),
     so the tracked neighbours explain their own cells to the kernel. Never targets; never
@@ -1294,6 +1297,7 @@ class IsaacPlacement(BaseModel):
 
     object: str
     target: str
+    any_of: list[str] = Field(default_factory=list)
     also_targets: list[str] = Field(default_factory=list)
     adjacent: list[str] = Field(default_factory=list)
     label: str | None = Field(default=None, min_length=1)
@@ -1779,7 +1783,12 @@ class IsaacSimOptions(BaseModel):
                     raise ValueError(
                         f"placement_success places {p.object!r} in a region relative_to itself"
                     )
-        placed = {p.object for ps in self.placement_success.tasks.values() for p in ps}
+        placed = {
+            name
+            for ps in self.placement_success.tasks.values()
+            for p in ps
+            for name in (p.object, *p.any_of)
+        }
         unknown = sorted(placed - set(dynamic))
         if unknown:
             raise ValueError(
@@ -2772,6 +2781,7 @@ def _resolve_placement_rubric(
         "placements": [
             {
                 "object": p.object,
+                "any_of": list(p.any_of),
                 "target": box(p.target),
                 "also_targets": [box(t) for t in p.also_targets],
                 "adjacent": [box(a) for a in p.adjacent],
