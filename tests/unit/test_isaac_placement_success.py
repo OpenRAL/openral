@@ -487,3 +487,21 @@ def test_an_unknown_also_target_is_refused() -> None:
     task = [{"object": "cracker_box", "target": "shelf_1", "also_targets": ["shelf_9"]}]
     with pytest.raises(ValidationError, match="shelf_9"):
         IsaacSimOptions.model_validate(_warehouse_options(_shelf_success(tasks={_PROMPT: task})))
+
+
+def test_any_of_names_interchangeable_objects_and_each_must_exist() -> None:
+    """A tote of interchangeable cartons: whichever the policy places fills the slot."""
+    ok = _shelf_success(
+        tasks={
+            _PROMPT: [{"object": "cracker_box", "any_of": ["mustard_bottle"], "target": "shelf_1"}]
+        }
+    )
+    opts = IsaacSimOptions.model_validate(_warehouse_options(ok))
+    assert opts.placement_success is not None
+    spec = _placement_success_spec(opts.placement_success, _PROMPT)
+    assert spec is not None and spec["placements"][0]["any_of"] == ["mustard_bottle"]
+    bad = _shelf_success(
+        tasks={_PROMPT: [{"object": "cracker_box", "any_of": ["tomato_can"], "target": "shelf_1"}]}
+    )
+    with pytest.raises(ValidationError, match="tomato_can"):
+        IsaacSimOptions.model_validate(_warehouse_options(bad))
