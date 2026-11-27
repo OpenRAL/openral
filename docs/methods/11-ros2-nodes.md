@@ -98,7 +98,7 @@ _EXPERIMENT (pro#51, sim-only; `DeployRuntime.instance_cells`). `openral_instanc
 
 ### `packages/openral_perception_ros/openral_perception_ros/`
 
-- `main(args=None) -> None` (ros_image_detector_node.py L348) — Standalone ROS-image object detector: subscribes a camera topic, runs an `openral_runner` backend (RT-DETR ONNX or an open-vocab VLM), and publishes detections as a `PromptStamped`. `continuous` mode publishes every frame; `on_demand` instead serves a one-shot `locate_in_view` query. Its `LocateInView.failure_reason` distinguishes inactive/no-frame/inference failure from a successful no-match.
+- `main(args=None) -> None` (ros_image_detector_node.py L352) — Standalone ROS-image object detector: subscribes a camera topic, runs an `openral_runner` backend (RT-DETR ONNX or an open-vocab VLM), and publishes detections as a `PromptStamped`. `continuous` mode publishes every frame; `on_demand` instead serves a one-shot `locate_in_view` query. Its `LocateInView.failure_reason` distinguishes inactive/no-frame/inference failure from a successful no-match.
 - `image_source_stamp_ns(msg) -> int` (ros_image_detector_node.py L102) — Convert the source Image header to nanoseconds.
 - `new_locate_frame_history() -> deque` (ros_image_detector_node.py L116) — Fixed 32-image history for one configured camera.
 - `select_locate_frame(frames, requested_stamp_ns) -> tuple | None` (ros_image_detector_node.py L121) — Latest image only for zero; otherwise exact stamped image or unavailable.

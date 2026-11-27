@@ -267,21 +267,21 @@ _In-process Transformers open-vocabulary detector — `omlab/omdet-turbo-swin-ti
 
 - module constant `_MAX_AREA_FRAC = 0.98` (L55) — degenerate-box guard: drops detections covering ≥98% of the frame.
 - `build_objects_metadata_from_results(*, labels, scores, boxes_xyxy, width, height, model_id, sensor_id, score_threshold) -> ObjectsMetadata | None` (L58) — Pure (no torch): from decoded per-detection `labels`/`scores`/pixel `boxes_xyxy`, drops sub-threshold + degenerate/near-full-image (≥98%) boxes, clips + corner-orders to frame, sorts descending by confidence; `None` on zero survivors. Raises `ROSConfigError` on length mismatch.
-- `query_to_classes(query) -> list[str]` (L143) — Pure: parse a free-text on-demand query into OmDet's multi-label class list (split on commas / `</c>`; a single phrase is one class; whitespace dropped). Raises `ROSConfigError` if empty.
-- `class OmDetTurboDetector` (L175) — `__init__(*, labels, model_id, weights_source, score_threshold=0.3, nms_threshold=0.5, device="auto")` — stores config; model/processor load deferred to first `detect()` (lazy, side-effect-free; `device="auto"` → CUDA when available else CPU).
-  - `set_query(text) -> None` (L302) — Retarget the persistent vocabulary (the `detector_query` topic; on-demand), parsed via `query_to_classes`.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L314) — Detect over the current (persistent) vocabulary.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L331) — One-shot detect for `query` WITHOUT mutating the persistent vocabulary (the read-only `locate_in_view` service). Both `detect` and `detect_with_query` delegate to `_detect_classes` (BGR→RGB PIL, processor over the class list, `model(**inputs)` under `no_grad`, `post_process_grounded_object_detection`, → `build_objects_metadata_from_results`). `score_threshold` overrides the floor for this call only (#418: the object tracker asks its locator down to `TrackerParams.locate_min_score`).
-  - `close() -> None` (L398) — Releases the model + `cuda.empty_cache()` if loaded on GPU; idempotent.
+- `query_to_classes(query) -> list[str]` (L159) — Pure: parse a free-text on-demand query into OmDet's multi-label class list (split on commas / `</c>`; a single phrase is one class; whitespace dropped). Raises `ROSConfigError` if empty.
+- `class OmDetTurboDetector` (L191) — `__init__(*, labels, model_id, weights_source, score_threshold=0.3, nms_threshold=0.5, device="auto")` — stores config; model/processor load deferred to first `detect()` (lazy, side-effect-free; `device="auto"` → CUDA when available else CPU).
+  - `set_query(text) -> None` (L318) — Retarget the persistent vocabulary (the `detector_query` topic; on-demand), parsed via `query_to_classes`.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L330) — Detect over the current (persistent) vocabulary.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L347) — One-shot detect for `query` WITHOUT mutating the persistent vocabulary (the read-only `locate_in_view` service). Both `detect` and `detect_with_query` delegate to `_detect_classes` (BGR→RGB PIL, processor over the class list, `model(**inputs)` under `no_grad`, `post_process_grounded_object_detection`, → `build_objects_metadata_from_results`). `score_threshold` overrides the floor for this call only (#418: the object tracker asks its locator down to `TrackerParams.locate_min_score`).
+  - `close() -> None` (L414) — Releases the model + `cuda.empty_cache()` if loaded on GPU; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_detector.py`
 _In-process Meta SAM 3 (`facebook/sam3`, SAM License) text-prompted locator — `engine: sam3_hf`, `rskills/sam3-locator`. Same interface as `OmDetTurboDetector`; reuses its `query_to_classes` and `build_objects_metadata_from_results`. One forward pass per query label; each instance becomes one detection named with that label (masks dropped — `ObjectDetection2D` has none)._
 
-- `class Sam3Detector` (L42) — `__init__(*, labels, model_id, weights_source, score_threshold=0.5, device="auto")` — stores config; `Sam3Processor` + `Sam3Model` load deferred to first `detect()` (bf16 on CUDA, fp32 on CPU; `repo@sha` split into `revision=`).
-  - `set_query(text) -> None` (L116) — Retarget the persistent vocabulary (the `detector_query` topic), parsed via `query_to_classes`.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L124) — Locate every label of the current vocabulary.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L141) — One-shot locate for `query` without mutating the vocabulary (the `locate_in_view` service); `score_threshold` overrides the floor for this call only.
-  - `close() -> None` (L216) — Releases the model + `cuda.empty_cache()` if loaded on GPU; idempotent.
+- `class Sam3Detector` (L83) — `__init__(*, labels, model_id, weights_source, score_threshold=0.5, device="auto")` — stores config; `Sam3Processor` + `Sam3Model` load deferred to first `detect()` (bf16 on CUDA, fp32 on CPU; `repo@sha` split into `revision=`).
+  - `set_query(text) -> None` (L157) — Retarget the persistent vocabulary (the `detector_query` topic), parsed via `query_to_classes`.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L165) — Locate every label of the current vocabulary.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L182) — One-shot locate for `query` without mutating the vocabulary (the `locate_in_view` service); `score_threshold` overrides the floor for this call only.
+  - `close() -> None` (L261) — Releases the model + `cuda.empty_cache()` if loaded on GPU; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/segmenter_factory.py`
 _gi-free dispatch seam for `kind: segmenter` rSkills — the sibling of `detector_factory.py`. Dispatch keys on the required `manifest.segmenter.engine` (no legacy `runtime`-keyed fallback for this kind). Reuses `weights_source_from_manifest` from the detector factory rather than reimplementing `hf://` stripping._
