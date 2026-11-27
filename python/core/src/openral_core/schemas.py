@@ -11424,6 +11424,7 @@ CANONICAL_MODEL_TOKENS: frozenset[str] = frozenset(
         "internvla_n1",  # family internvla_n1 (InternVLA-N1 / DualVLN)
         # Non-VLA tool-model tokens (detector / segmenter / depth_estimator / vlm / reward).
         "sam2_1",  # SAM 2.1 Hiera promptable segmenter
+        "sam3",  # Meta SAM 3 text-prompted (concept) detector
         "da3metric_large",  # Depth Anything 3 metric (large) depth estimator
         "da3_small",  # Depth Anything 3 small depth estimator (relative + own K)
         "depth_pro2_s",  # Apple Depth Pro 2 S metric depth estimator
