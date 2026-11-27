@@ -5983,6 +5983,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     str(label) for label in (man.get("detector") or {}).get("labels") or []
                 )
                 locator_params["max_rate_hz"] = max_rate_hz
+                # Paused while a skill runs, as the reasoner paused the separate detector:
+                # SAM 3 on every TOP frame beside a drive or a policy jitters the sim.
+                locator_params["pause_continuous_on_action_status"] = (
+                    "/openral/execute_rskill/_action/status"
+                )
             autostart.append(_poll_autostart(spec["node"], 120.0))
             if spec is locator_specs[0] and sam3.host_segmenter:
                 sam3_locator_params = locator_params  # launched with the segmenter below

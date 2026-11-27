@@ -150,6 +150,7 @@ def test_all_sam3_runs_in_the_locator_process() -> None:
     locator = sections[f"/**/{_LOCATOR_NODE}"]["ros__parameters"]
     segmenter = sections["/**/openral_segmenter"]["ros__parameters"]
     assert locator["continuous_leg"] == "on"
+    assert locator["pause_continuous_on_action_status"] == "/openral/execute_rskill/_action/status"
     assert locator["query"] == "box"  # sam3-continuous's vocabulary
     assert locator["manifest_path"].endswith("sam3-locator/rskill.yaml")
     assert segmenter["manifest_path"].endswith("sam3-grasped-object-mask/rskill.yaml")

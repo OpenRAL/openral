@@ -405,6 +405,11 @@ def _detector_node_class() -> type:
             # "auto": the manifest's mode decides; "on": an on_demand locator also runs the
             # primary camera's continuous leg over `query` (``detector_node_wiring``).
             self.declare_parameter("continuous_leg", "auto")
+            # An action's ``_action/status`` topic (the skill runner's execute_rskill): while
+            # any of its goals is live the continuous leg skips frames, as the separate
+            # continuous detector did when the reasoner deactivated it before every skill,
+            # but the model stays loaded for locate_in_view. "" = never pause.
+            self.declare_parameter("pause_continuous_on_action_status", "")
             # Per-detector service namespace so several on-demand
             # locators co-exist. The deploy launch sets these to
             # /openral/perception/<alias>/locate_in_view for each locator node;
@@ -415,6 +420,7 @@ def _detector_node_class() -> type:
             self.declare_parameter("detector_id", "")
 
             self._last_pub_ns = 0
+            self._skill_live = False
             # Bounded stamped BGR history per camera for exact on-demand queries.
             self._frames: dict[str, deque[_CachedImageFrame]] = {}
             # Built across lifecycle transitions. The detector model
@@ -493,6 +499,27 @@ def _detector_node_class() -> type:
             for cid, topic in self._info_topics.items():
                 self._subs.append(
                     self.create_subscription(CameraInfo, topic, self._make_info_cb(cid), img_qos)
+                )
+            status_topic = (
+                gp("pause_continuous_on_action_status").get_parameter_value().string_value
+            )
+            if status_topic and self._wiring.run_continuous_leg:
+                from action_msgs.msg import GoalStatus, GoalStatusArray
+                from rclpy.qos import qos_profile_action_status_default
+
+                live = (
+                    GoalStatus.STATUS_ACCEPTED,
+                    GoalStatus.STATUS_EXECUTING,
+                    GoalStatus.STATUS_CANCELING,
+                )
+
+                def _on_status(msg: Any) -> None:
+                    self._skill_live = any(st.status in live for st in msg.status_list)
+
+                self._subs.append(
+                    self.create_subscription(
+                        GoalStatusArray, status_topic, _on_status, qos_profile_action_status_default
+                    )
                 )
             if self._primary_id not in self._info_topics:
                 self.get_logger().warning(
@@ -774,7 +801,7 @@ def _detector_node_class() -> type:
             )
 
         def _detect_and_publish(self, msg: Any) -> None:
-            if self._detector is None:  # inactive (VRAM released)
+            if self._detector is None or self._skill_live:  # inactive, or a skill is running
                 return
             now_ns = self.get_clock().now().nanoseconds
             if now_ns - self._last_pub_ns < self._min_period_ns:
