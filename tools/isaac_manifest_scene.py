@@ -4179,6 +4179,8 @@ class IsaacManifestScene(IsaacSceneBase):
         self._grade_scores = grade_scores(self._grades)
         if self._some_placed is not None:
             self._grade_scores[str(self._some_placed["name"])] = float(self._some_placed["score"])
+        # Objects already in a target when the goal starts (set_task): an earlier goal's.
+        self._already_placed: set[str] = set()
         declared = {str(o["name"]): o for o in self._objects}
         # A stage object (no declared pose) keeps its authored orientation: up is +z.
         self._up_axis = {
@@ -4200,11 +4202,26 @@ class IsaacManifestScene(IsaacSceneBase):
         """
         if self._placement_by_prompt is not None:
             self._activate_placement_success(self._placement_by_prompt.get(instruction))
+            if self._placement_success is not None:
+                self._already_placed = self._objects_in_targets()
         return {
             "graded": self._placement_success is not None,
             "grade_scores": self._grade_scores if self._placement_success is not None else {},
             "prompts": sorted(self._placement_by_prompt or {}),
         }
+
+    def _objects_in_targets(self) -> set[str]:
+        """Graded objects resting in any of their placement's target boxes now."""
+        ps = self._placement_success
+        assert ps is not None  # reason: only called with a rubric active
+        found = set()
+        for placement in map(self._placement_now, ps["placements"]):
+            boxes = (placement["target"], *placement.get("also_targets", ()))
+            for name in (str(placement["object"]), *map(str, placement.get("any_of", ()))):
+                pos = np.asarray(self._object_prims[name].get_world_pose()[0], dtype=np.float64)
+                if any(_in_box(pos, b) for b in boxes):
+                    found.add(name)
+        return found
 
     def _grade_placements(self) -> str:
         """Advance each placed object's rest window and grade the episode (worst placement)."""
@@ -4253,10 +4270,13 @@ class IsaacManifestScene(IsaacSceneBase):
             # The best of the interchangeable objects (`any_of`): whichever the robot placed.
             names = [str(placement["object"]), *map(str, placement.get("any_of", ()))]
             names = [n for n in names if not own or n in own] or names
+            # One already in a target at goal start was an earlier goal's: this goal places another.
+            names = [n for n in names if n not in self._already_placed]
             grades.append(
                 max(
                     (grade_one(n, placement) for n in names),
                     key=lambda g: self._grade_scores.get(g, 0.0),
+                    default="fail",
                 )
             )
         return episode_grade(grades, self._grade_scores, self._some_placed)
