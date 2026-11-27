@@ -127,6 +127,44 @@ def station_perception_wanted(manifest: RSkillManifest) -> bool | None:
     return manifest.actuates_manipulator
 
 
+def base_settled(
+    samples: Sequence[tuple[float, float, float, float]],
+    *,
+    window_s: float,
+    tolerance_m: float,
+    tolerance_rad: float,
+) -> bool:
+    """Whether a base held still over the last ``window_s`` of ``(t_s, x, y, yaw)`` samples.
+
+    Still means every sample in the window lies within ``tolerance_m`` (planar) and
+    ``tolerance_rad`` (yaw, wrapped) of the newest one, and the samples span the window.
+    A diff-drive Isaac base keeps creeping in yaw for ~3 s after Nav2's in-place turn
+    stops (0.03 rad measured, q5090 2026-11-28): a station anchored mid-creep is left
+    (kernel ``station_motion_rotation_rad`` 0.02) and the restock aborts.
+
+    Example:
+        >>> still = [(0.0, 1.0, 2.0, 0.5), (0.3, 1.0, 2.0, 0.5005), (0.6, 1.0, 2.0, 0.501)]
+        >>> base_settled(still, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        True
+        >>> creep = [(0.0, 1.0, 2.0, 0.50), (0.3, 1.0, 2.0, 0.503), (0.6, 1.0, 2.0, 0.506)]
+        >>> base_settled(creep, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        False
+        >>> base_settled(still[1:], window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        False
+    """
+    if not samples or samples[-1][0] - samples[0][0] < window_s:
+        return False
+    t_end, x_end, y_end, yaw_end = samples[-1]
+    for t, x, y, yaw in samples:
+        if t < t_end - window_s:
+            continue
+        if math.hypot(x - x_end, y - y_end) > tolerance_m:
+            return False
+        if abs(math.remainder(yaw - yaw_end, 2.0 * math.pi)) > tolerance_rad:
+            return False
+    return True
+
+
 def _grasps(manifest: RSkillManifest | None) -> bool:
     """Whether a skill may grasp: a learned policy, or ``actuators_required`` naming a gripper.
 
@@ -795,6 +833,14 @@ if _ROS2_AVAILABLE:
             # Bound on one get_state / change_state round trip; the segmenter's first
             # activation loads and warms its model (the launch's autostart allows 120 s).
             self.declare_parameter("station_perception_timeout_s", 120.0)
+            # A manipulation skill at a station starts once the base has held still for
+            # ``base_settle_window_s`` (graph clock) within these tolerances, waiting at most
+            # ``base_settle_timeout_s`` (then it starts anyway, logged). ``0`` timeout = off.
+            # *Calibration points* (base_settled).
+            self.declare_parameter("base_settle_window_s", 0.5)
+            self.declare_parameter("base_settle_tolerance_m", 0.002)
+            self.declare_parameter("base_settle_tolerance_rad", 0.002)
+            self.declare_parameter("base_settle_timeout_s", 5.0)
             self._station_clients: dict[str, Any] = {}
             self._description: RobotDescription | None = robot_description
             self._aggregator: WorldStateAggregator | None = aggregator
@@ -3699,6 +3745,7 @@ if _ROS2_AVAILABLE:
             if wanted is None:
                 return
             if wanted:
+                self._wait_base_settled(rskill_id)
                 for node in nodes:  # the segmenter before the tracker that calls it
                     self._station_transition(node, active=True, raise_on_failure=True)
                 self._station_switch(True, raise_on_failure=True)
@@ -3706,6 +3753,51 @@ if _ROS2_AVAILABLE:
                 self._station_switch(False, raise_on_failure=False)
                 for node in reversed(nodes):
                     self._station_transition(node, active=False, raise_on_failure=False)
+
+        def _wait_base_settled(self, rskill_id: str) -> None:
+            """Block until the base holds still (``base_settled``), or the timeout passes.
+
+            The kernel anchors the station when this skill's allowances go live; a base still
+            creeping from Nav2's final turn then leaves it within seconds and the skill aborts.
+            Polls the HAL's cached ``/joint_states`` on the graph clock. No-op without
+            ``base_joints`` or with ``base_settle_timeout_s`` 0.
+            """
+            base = list(self._description.base_joints or []) if self._description else []
+            timeout_s = float(self.get_parameter("base_settle_timeout_s").value)
+            if len(base) < 3 or timeout_s <= 0.0:  # [x, y, yaw]
+                return
+            window_s = float(self.get_parameter("base_settle_window_s").value)
+            tol_m = float(self.get_parameter("base_settle_tolerance_m").value)
+            tol_rad = float(self.get_parameter("base_settle_tolerance_rad").value)
+            clock = self.get_clock()
+            start_s = clock.now().nanoseconds * 1e-9
+            wall_deadline = time.monotonic() + max(timeout_s * 20.0, 30.0)  # sim may crawl
+            samples: list[tuple[float, float, float, float]] = []
+            while True:
+                now_s = clock.now().nanoseconds * 1e-9
+                try:
+                    state = self._hal.read_state()
+                    pos = dict(zip(state.name, state.position, strict=False))
+                    samples.append((now_s, pos[base[0]], pos[base[1]], pos[base[2]]))
+                except (ROSError, KeyError):
+                    pass
+                samples = [s for s in samples if s[0] >= now_s - window_s - 0.2]
+                if base_settled(
+                    samples, window_s=window_s, tolerance_m=tol_m, tolerance_rad=tol_rad
+                ):
+                    self.get_logger().info(
+                        f"rskill_runner.base_settled skill={rskill_id} "
+                        f"waited_s={now_s - start_s:.2f} (graph clock)"
+                    )
+                    return
+                if now_s - start_s > timeout_s or time.monotonic() > wall_deadline:
+                    self.get_logger().warning(
+                        f"rskill_runner.base_not_settled skill={rskill_id} after "
+                        f"{now_s - start_s:.2f} s (graph clock): starting anyway; the kernel "
+                        "retires the station's allowances if the base keeps moving"
+                    )
+                    return
+                time.sleep(0.02)
 
         def _station_service(self) -> str:
             return str(self.get_parameter("station_perception_service").value or "").strip()
