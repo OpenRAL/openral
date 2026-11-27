@@ -2279,7 +2279,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # exactly as before. The launch couples it to the kernel's attached check.
     if vision_leg is not None and vision_leg.enabled:
         segmenter_manifest = Path(vision_leg.segmenter_manifest)
-        if not segmenter_manifest.is_absolute():
+        if segmenter_manifest.suffix != ".yaml":
+            # An rskills/ alias (``sam3-grasped-object-mask``), as for the locators.
+            segmenter_manifest = repo_root / "rskills" / segmenter_manifest / "rskill.yaml"
+        elif not segmenter_manifest.is_absolute():
             beside_scene = config.parent / segmenter_manifest if config is not None else None
             segmenter_manifest = (
                 beside_scene

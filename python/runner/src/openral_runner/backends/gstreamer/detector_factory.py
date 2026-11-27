@@ -72,7 +72,7 @@ class DetectorNodeWiring:
     serve_on_demand: bool
 
 
-def detector_node_wiring(mode: DetectorMode) -> DetectorNodeWiring:
+def detector_node_wiring(mode: DetectorMode, *, continuous_leg: str = "auto") -> DetectorNodeWiring:
     """Map a detector's invocation mode to its node wiring.
 
     The two modes are mutually exclusive at the node:
@@ -83,20 +83,33 @@ def detector_node_wiring(mode: DetectorMode) -> DetectorNodeWiring:
       continuously (frames are still cached so the service can answer about the
       current view).
 
+    ``continuous_leg="on"`` also runs the publish leg on an ``on_demand`` locator, so
+    one loaded model serves both jobs (the SAM 3 locator standing in for the SAM 3
+    continuous detector, ``deploy_e2e``): the leg detects the persistent vocabulary
+    (``detect``), while ``locate_in_view`` keeps its one-shot ``detect_with_query``.
+
     Args:
         mode: The manifest's ``DetectorContract.mode``.
+        continuous_leg: ``"auto"`` (the mode decides) or ``"on"``.
 
     Returns:
         The ``DetectorNodeWiring`` policy for ``mode``.
+
+    Raises:
+        ROSConfigError: If ``continuous_leg`` is neither ``"auto"`` nor ``"on"``.
 
     Example:
         >>> detector_node_wiring(DetectorMode.CONTINUOUS).run_continuous_leg
         True
         >>> detector_node_wiring(DetectorMode.ON_DEMAND).serve_on_demand
         True
+        >>> detector_node_wiring(DetectorMode.ON_DEMAND, continuous_leg="on")
+        DetectorNodeWiring(run_continuous_leg=True, serve_on_demand=True)
     """
+    if continuous_leg not in ("auto", "on"):
+        raise ROSConfigError(f"continuous_leg must be 'auto' or 'on', got {continuous_leg!r}")
     if mode is DetectorMode.ON_DEMAND:
-        return DetectorNodeWiring(run_continuous_leg=False, serve_on_demand=True)
+        return DetectorNodeWiring(run_continuous_leg=continuous_leg == "on", serve_on_demand=True)
     return DetectorNodeWiring(run_continuous_leg=True, serve_on_demand=False)
 
 
