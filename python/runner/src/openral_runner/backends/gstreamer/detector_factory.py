@@ -12,6 +12,8 @@ falls back to the legacy ``runtime``-based selection:
   ``ZEROSHOT_HF``) run over a fixed
   vocabulary. No ``onnx_path``; the model loads under the runtime's own
   ``transformers``.
+* ``engine: sam3_hf`` → the in-process Meta SAM 3 text-prompted locator
+  (``Sam3Detector``, ``SAM3_HF``), one forward pass per query label.
 * ``runtime: onnx`` / ``tensorrt`` (or ``engine: rtdetr_onnx``) → an ONNX-backed
   detector (``ObjectsDetector`` CPU tier or
   ``NvmmObjectsDetector`` NVMM tier), built from the
@@ -101,8 +103,8 @@ def detector_node_wiring(mode: DetectorMode) -> DetectorNodeWiring:
 def weights_source_from_manifest(manifest: RSkillManifest) -> str:
     """Resolve the HF repo the model backend should load.
 
-    Used by both the VLM-sidecar (``LocateAnythingDetector``) and the in-process
-    zero-shot (``OmDetTurboDetector``) backends. Prefers ``weights_uri`` — the
+    Used by the VLM-sidecar (``LocateAnythingDetector``) and the in-process
+    (``OmDetTurboDetector``, ``Sam3Detector``) backends. Prefers ``weights_uri`` — the
     weights the rSkill actually ships: for an NF4 rSkill that is the
     self-describing prequantized mirror (loaded directly, ~2.3 GB, no on-the-fly
     quantize), for a thin wrapper it is the same upstream repo. Falls back to
@@ -172,6 +174,20 @@ def build_manifest_detector(
             score_threshold=contract.score_threshold,
         )
         return zs, DetectorTier.ZEROSHOT_HF
+
+    if contract.engine is DetectorEngine.SAM3_HF:
+        # Lazy import: keeps torch/transformers off the path for ONNX-only runners.
+        from openral_runner.backends.gstreamer.sam3_detector import (  # noqa: PLC0415
+            Sam3Detector,
+        )
+
+        sam3 = Sam3Detector(
+            labels=contract.labels,
+            model_id=manifest.name,
+            weights_source=weights_source_from_manifest(manifest),
+            score_threshold=contract.score_threshold,
+        )
+        return sam3, DetectorTier.SAM3_HF
 
     if contract.engine is DetectorEngine.OVB_SIDECAR:
         # Lazy import: keeps zmq/numpy/PIL off the path for ONNX-only runners.

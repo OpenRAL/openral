@@ -101,6 +101,10 @@ class DetectorTier(str, Enum):
         OVB_SIDECAR: Out-of-process Open Vision Banana referring-segmentation
             locator reached over ZMQ. Selected for manifests whose
             ``detector.engine`` is ``ovb_sidecar``; on-demand only.
+        SAM3_HF: In-process Meta SAM 3 text-prompted locator (one pass per
+            query label). Selected for manifests whose ``detector.engine`` is
+            ``sam3_hf``; consumes the same system-memory BGR appsink branch as
+            ``CPU_ONNX``.
 
     Example:
         >>> DetectorTier.CPU_ONNX.value
@@ -115,6 +119,8 @@ class DetectorTier(str, Enum):
         'zeroshot_hf'
         >>> DetectorTier.OVB_SIDECAR.value
         'ovb_sidecar'
+        >>> DetectorTier.SAM3_HF.value
+        'sam3_hf'
     """
 
     CPU_ONNX = "cpu_onnx"
@@ -123,6 +129,7 @@ class DetectorTier(str, Enum):
     VLM_SIDECAR = "vlm_sidecar"
     ZEROSHOT_HF = "zeroshot_hf"
     OVB_SIDECAR = "ovb_sidecar"
+    SAM3_HF = "sam3_hf"
 
 
 # ── Tier selection ─────────────────────────────────────────────────────────────

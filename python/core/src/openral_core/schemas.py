@@ -9779,16 +9779,23 @@ class DetectorEngine(str, Enum):
             that needs no prompting — an unprompted background producer that
             populates the world object list with far more than the 80 COCO
             classes.
+        SAM3_HF: In-process Meta SAM 3 (``Sam3Model`` — ``facebook/sam3``)
+            text-prompted concept segmenter, run one forward pass per label of
+            the query; each instance becomes one box named with the label it
+            was prompted with. Query-driven (an on-demand locator).
 
     Example:
         >>> DetectorEngine.ZEROSHOT_HF.value
         'zeroshot_hf'
+        >>> DetectorEngine.SAM3_HF.value
+        'sam3_hf'
     """
 
     RTDETR_ONNX = "rtdetr_onnx"
     VLM_SIDECAR = "vlm_sidecar"
     ZEROSHOT_HF = "zeroshot_hf"
     OVB_SIDECAR = "ovb_sidecar"
+    SAM3_HF = "sam3_hf"
 
 
 class DetectorMode(str, Enum):

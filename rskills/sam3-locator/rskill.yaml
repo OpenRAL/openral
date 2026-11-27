@@ -1,0 +1,92 @@
+# rSkill manifest — Meta SAM 3 on-demand open-vocabulary locator (kind: detector).
+#
+# A drop-in replacement for rskills/omdet-turbo-locator: same kind, same
+# mode: on_demand, same default labels, same locate_in_view / detector_query
+# wiring — different engine (sam3_hf, Sam3Detector). SAM 3 runs one
+# text-prompted pass per query label and scores each concept on its own, so a
+# carton prompted as "box" is not pulled towards cup/jar/bottle the way
+# OmDet-Turbo's multi-class softmax pulls it (README "Why").
+#
+# Weights: facebook/sam3 under Meta's SAM License — commercial use allowed but
+# with field-of-use bans and terms Meta may amend, so the posture is
+# "proprietary" (vendor terms; the loader warns and asks for review) rather than
+# a permissive SPDX id. Gated on the Hub: accept the licence on the model page
+# and set HF_TOKEN before first use.
+#
+# `labels` is the STATIC DEFAULT query; the reasoner overrides it per call via
+# locate_in_view / the detector_query topic.
+
+schema_version: "0.1"
+name: "OpenRAL/rskill-sam3-any-locator-bf16"
+version: "0.1.0"
+license: "proprietary"
+role: "s1"
+kind: "detector"  # Perception producer; emits ObjectsMetadata, no Action
+
+embodiment_tags: ["any"]  # explicit embodiment-agnostic wildcard
+
+sensors_required:
+  - modality: "rgb"
+    min_width: 640
+    min_height: 480
+
+actuators_required: []
+
+runtime: "pytorch"
+quantization:
+  dtype: "bf16"
+  backend: "pytorch"
+min_vram_gb:
+  bf16: 2.0  # 1.6 GB allocated measured on an RTX 5090
+  fp32: 4.0  # CPU / explicit fp32: twice the bf16 weights
+
+weights_uri: "hf://facebook/sam3@3c879f39826c281e95690f02c7821c4de09afae7"
+
+chunk_size: 1
+latency_budget:
+  # Per prompted label: ~53 ms measured in bf16 on an RTX 5090. A query of N
+  # labels costs N passes.
+  per_chunk_ms: 150.0
+
+detector:
+  engine: "sam3_hf"
+  mode: "on_demand"
+  labels:
+    - "cup"
+    - "mug"
+    - "bottle"
+    - "bowl"
+    - "plate"
+    - "box"
+    - "remote control"
+    - "scissors"
+    - "stapler"
+    - "spoon"
+    - "fork"
+    - "knife"
+  input_size: [1008, 1008]  # Sam3Processor resizes every frame to 1008²
+  score_threshold: 0.5
+
+paper_url: "https://arxiv.org/abs/2511.16719"
+source_repo: "hf://facebook/sam3"
+
+description: >
+  Meta SAM 3 on-demand open-vocabulary locator. The reasoner prompts it via the
+  read-only locate_in_view tool to find a specific object in the current frame;
+  SAM 3 runs one text-prompted pass per label and returns every instance with
+  its own score. A drop-in replacement for the OmDet-Turbo locator that finds
+  cartons OmDet mislabels. Wraps facebook/sam3 (SAM License, gated).
+
+actions:
+  - "detect"
+
+objects:
+  - "open-vocabulary queried object"
+
+scenes:
+  - "tabletop"
+  - "kitchen"
+  - "indoor"
+  - "household"
+  - "office"
+  - "warehouse"
