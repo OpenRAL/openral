@@ -33,6 +33,31 @@ def test_crop_then_uncrop_round_trips_a_box() -> None:
     assert (full.frame_width, full.frame_height) == (w, h)
 
 
+def test_uncrop_shifts_a_contour_with_its_box() -> None:
+    from openral_core import ObjectDetection2D, ObjectsMetadata
+    from openral_perception_ros.ros_image_detector_node import uncrop_metadata
+
+    md = ObjectsMetadata(
+        sensor_id="head_zed",
+        detections=[
+            ObjectDetection2D(
+                label="box",
+                confidence=0.9,
+                bbox_xyxy=(40, 68, 100, 108),
+                contour=[(40.0, 68.0), (99.0, 70.5), (60.0, 107.0)],
+            ),
+            ObjectDetection2D(label="box", confidence=0.6, bbox_xyxy=(1, 2, 3, 4)),
+        ],
+        model_id="OpenRAL/rskill-sam3-any-continuous-bf16",
+        frame_width=192,
+        frame_height=216,
+    )
+    full = uncrop_metadata(md, 960, 432, 1920, 1080)
+    assert full.detections[0].bbox_xyxy == (1000, 500, 1060, 540)
+    assert full.detections[0].contour == [(1000.0, 500.0), (1059.0, 502.5), (1020.0, 539.0)]
+    assert full.detections[1].contour is None
+
+
 @pytest.mark.parametrize("roi", [(), (0.2, 0.2, 0.2, 0.5), (0.9, 0.9, 1.5, 1.5)])
 def test_an_empty_or_degenerate_roi_means_the_whole_frame(roi: tuple[float, ...]) -> None:
     from openral_perception_ros.ros_image_detector_node import crop_bgr

@@ -906,7 +906,9 @@ class TelemetryStore:
         Args:
             camera: The camera the boxes belong to (``ObjectsMetadata.sensor_id``).
             detections: One dict per box, each carrying ``label``,
-                ``confidence``, ``bbox_xyxy`` and ``det_id``.
+                ``confidence``, ``bbox_xyxy``, ``det_id`` and ``contour``
+                (``[[x, y], ...]`` in the same pixel frame as ``bbox_xyxy``, or
+                ``None`` for a box-only detector).
             model_id: The producing detector rSkill, shown on the tile so an
                 operator can tell *which* skill drew this.
             frame_width: Source-frame width the boxes are expressed in. The

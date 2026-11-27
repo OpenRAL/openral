@@ -320,6 +320,27 @@ def test_deploy_sim_object_detector_manifest_selects_vlm() -> None:
     assert "enable_object_detector:=true" in joined
 
 
+def test_deploy_sim_object_detector_manifest_alias_resolves_to_rskills() -> None:
+    """``object_detector_manifest: sam3-continuous`` names rskills/sam3-continuous.
+
+    A scene outside this repo (OpenRAL Pro's aisle scenes) cannot use a path
+    relative to the scene file, so the continuous detector takes an alias like
+    ``object_detector_locators`` does.
+    """
+    manifest = (_REPO_ROOT / "rskills" / "sam3-continuous" / "rskill.yaml").resolve()
+    invocation = resolve_launch_invocation(
+        config=_OPENARM_CONFIG,
+        robot_override=None,
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_param_overrides=None,
+        object_detector_manifest="sam3-continuous",
+    )
+    assert invocation.enable_object_detector is True
+    assert invocation.object_detector_manifest == str(manifest)
+    assert f"object_detector_manifest:={manifest}" in " ".join(invocation.argv_template)
+
+
 def test_deploy_sim_object_detector_manifest_uses_its_own_onnx(tmp_path: Path) -> None:
     """A manifest-only ONNX detector runs the model.onnx beside its manifest, not R18's."""
     skill = tmp_path / "rtdetr-v2-r50vd"

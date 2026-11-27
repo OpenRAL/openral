@@ -29,6 +29,7 @@ from openral_runner.backends.gstreamer.sam3_detector import Sam3Detector
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
 _MANIFEST = _REPO / "rskills" / "sam3-locator" / "rskill.yaml"
+_CONTINUOUS = _REPO / "rskills" / "sam3-continuous" / "rskill.yaml"
 _FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
@@ -57,6 +58,22 @@ def test_sam3_manifest_validates_as_on_demand_locator() -> None:
     omdet = RSkillManifest.from_yaml(str(_REPO / "rskills/omdet-turbo-locator/rskill.yaml"))
     assert omdet.detector is not None
     assert m.detector.labels == omdet.detector.labels
+
+
+def test_sam3_continuous_manifest_is_an_always_on_box_detector() -> None:
+    from openral_core.schemas import DetectorEngine, DetectorMode, RSkillManifest
+    from openral_runner.backends.gstreamer.detector_factory import detector_node_wiring
+
+    m = RSkillManifest.from_yaml(str(_CONTINUOUS))
+    locator = RSkillManifest.from_yaml(str(_MANIFEST))
+    assert m.name == "OpenRAL/rskill-sam3-any-continuous-bf16"
+    assert m.detector is not None and locator.detector is not None
+    assert m.detector.engine is DetectorEngine.SAM3_HF
+    assert m.detector.mode is DetectorMode.CONTINUOUS
+    # One pass per label: the always-on vocabulary stays short.
+    assert m.detector.labels == ["box"]
+    assert m.license == locator.license and m.weights_uri == locator.weights_uri
+    assert detector_node_wiring(m.detector.mode).run_continuous_leg
 
 
 def test_build_manifest_detector_dispatches_sam3() -> None:
@@ -112,6 +129,27 @@ class _Batch(dict[str, Any]):
         return self
 
 
+class _Masks:
+    """The post-processor's mask tensor: ``.cpu().numpy()`` gives ``(N, H, W)`` bool."""
+
+    def __init__(self, masks: list[Any]) -> None:
+        self.masks = masks
+
+    def cpu(self) -> _Masks:
+        return self
+
+    def numpy(self) -> list[Any]:
+        return self.masks
+
+
+def _rect_mask(box: list[float], w: int = 640, h: int = 480) -> Any:
+    import numpy as np
+
+    m = np.zeros((h, w), dtype=bool)
+    m[int(box[1]) : int(box[3]), int(box[0]) : int(box[2])] = True
+    return m
+
+
 class _Processor:
     """Scripted ``Sam3Processor``: per-label instances, records every call."""
 
@@ -143,7 +181,7 @@ class _Processor:
             {
                 "scores": _List(s for s, _ in found),
                 "boxes": _List(b for _, b in found),
-                "masks": None,
+                "masks": _Masks([_rect_mask(b) for _, b in found]),
             }
         ]
 
@@ -207,6 +245,13 @@ def test_detect_with_query_runs_one_pass_per_label_and_merges() -> None:
     assert [d.label for d in md.detections] == ["box", "bottle", "box"]
     assert [d.confidence for d in md.detections] == pytest.approx([0.96, 0.8, 0.61])
     assert md.detections[0].bbox_xyxy == (10, 20, 76, 107)
+    # Each instance mask becomes its outline, in the bbox's pixel frame.
+    assert sorted(md.detections[0].contour or []) == [
+        (10.0, 20.0),
+        (10.0, 106.0),
+        (75.0, 20.0),
+        (75.0, 106.0),
+    ]
     assert det._labels == ["cup"]  # one-shot query leaves the vocabulary alone
 
 
@@ -218,6 +263,25 @@ def test_detect_uses_vocabulary_and_configured_threshold() -> None:
     md = det.detect(_frame(64, 48), 64, 48, "cam")
     assert md is not None and [d.label for d in md.detections] == ["box"]
     assert model.processor.thresholds == [0.7, 0.7]
+
+
+def test_mask_contour_caps_points_and_skips_empty_masks() -> None:
+    import numpy as np
+    from openral_runner.backends.gstreamer.sam3_detector import mask_contour
+
+    assert mask_contour(np.zeros((32, 32), dtype=bool)) is None
+    yy, xx = np.mgrid[:400, :400]
+    star = np.zeros((400, 400), dtype=bool)
+    # A 12-point star plus a stray blob: the larger outline wins, a polygon of
+    # at least the star's 24 vertices, within the 64-point cap.
+    angle = np.arctan2(yy - 200, xx - 200)
+    radius = np.hypot(yy - 200, xx - 200)
+    star[radius < 120 + 70 * np.sign(np.cos(12 * angle))] = True
+    star[2:6, 2:6] = True
+    outline = mask_contour(star)
+    assert outline is not None and 24 <= len(outline) <= 64
+    assert min(x for x, _ in outline) > 6
+    assert all(0 <= x < 400 and 0 <= y < 400 for x, y in outline)
 
 
 def test_detect_drops_frame_with_wrong_byte_length() -> None:
@@ -276,3 +340,7 @@ def test_e2e_locates_cats_and_remotes_on_coco_sample() -> None:
         x1, y1, x2, y2 = d.bbox_xyxy
         assert 0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h
         assert 0.5 <= d.confidence <= 1.0
+        # The mask outline is present and sits on the box. SAM 3's box and mask come
+        # from separate heads: on this frame the mask overhangs its box by <= 3 px.
+        assert d.contour is not None and 3 <= len(d.contour) <= 64
+        assert all(x1 - 4 <= x <= x2 + 4 and y1 - 4 <= y <= y2 + 4 for x, y in d.contour)

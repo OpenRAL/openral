@@ -323,6 +323,8 @@ def crop_bgr(
 def uncrop_metadata(md: Any, x0: int, y0: int, width: int, height: int) -> Any:
     """``md`` (detected on a crop at ``(x0, y0)``) back in the full ``width x height`` frame.
 
+    Shifts each detection's ``bbox_xyxy`` and, when present, its ``contour``.
+
     Example:
         >>> from openral_core import ObjectDetection2D, ObjectsMetadata
         >>> md = ObjectsMetadata(
@@ -338,7 +340,9 @@ def uncrop_metadata(md: Any, x0: int, y0: int, width: int, height: int) -> Any:
     dets = [
         d.model_copy(
             update={"bbox_xyxy": (d.bbox_xyxy[0] + x0, d.bbox_xyxy[1] + y0,
-                                  d.bbox_xyxy[2] + x0, d.bbox_xyxy[3] + y0)}
+                                  d.bbox_xyxy[2] + x0, d.bbox_xyxy[3] + y0),
+                    "contour": None if d.contour is None
+                    else [(x + x0, y + y0) for x, y in d.contour]}
         )
         for d in md.detections
     ]  # fmt: skip

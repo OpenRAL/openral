@@ -65,6 +65,7 @@ def build_objects_metadata_from_results(
     model_id: str,
     sensor_id: str,
     score_threshold: float,
+    contours: Sequence[list[tuple[float, float]] | None] | None = None,
 ) -> ObjectsMetadata | None:
     """Build ``ObjectsMetadata`` from decoded zero-shot detection results.
 
@@ -84,6 +85,9 @@ def build_objects_metadata_from_results(
         model_id: Identifier embedded in the emitted metadata.
         sensor_id: Sensor name forwarded to the metadata.
         score_threshold: Minimum confidence to keep a detection.
+        contours: Optional per-detection outline in pixel ``(x, y)`` points,
+            parallel to ``boxes_xyxy`` (``None`` entries allowed); points are
+            clipped to the frame like the box. Omitted = no contours.
 
     Returns:
         ``ObjectsMetadata`` sorted by descending confidence, or ``None`` if
@@ -103,14 +107,18 @@ def build_objects_metadata_from_results(
         >>> [d.label for d in md.detections]
         ['mug']
     """
-    if not (len(labels) == len(scores) == len(boxes_xyxy)):
+    if contours is None:
+        contours = [None] * len(boxes_xyxy)
+    if not (len(labels) == len(scores) == len(boxes_xyxy) == len(contours)):
         raise ROSConfigError(
-            "build_objects_metadata_from_results: labels/scores/boxes length "
-            f"mismatch ({len(labels)}/{len(scores)}/{len(boxes_xyxy)})."
+            "build_objects_metadata_from_results: labels/scores/boxes/contours length "
+            f"mismatch ({len(labels)}/{len(scores)}/{len(boxes_xyxy)}/{len(contours)})."
         )
     frame_area = float(width * height) or 1.0
     dets: list[ObjectDetection2D] = []
-    for label, score, (x1, y1, x2, y2) in zip(labels, scores, boxes_xyxy, strict=True):
+    for label, score, (x1, y1, x2, y2), contour in zip(
+        labels, scores, boxes_xyxy, contours, strict=True
+    ):
         if float(score) < score_threshold:
             continue
         lo_x, hi_x = sorted((x1, x2))
@@ -125,7 +133,15 @@ def build_objects_metadata_from_results(
             continue
         dets.append(
             ObjectDetection2D(
-                label=str(label), confidence=float(score), bbox_xyxy=(xi0, yi0, xi1, yi1)
+                label=str(label),
+                confidence=float(score),
+                bbox_xyxy=(xi0, yi0, xi1, yi1),
+                contour=None
+                if contour is None
+                else [
+                    (min(max(float(x), 0.0), width), min(max(float(y), 0.0), height))
+                    for x, y in contour
+                ],
             )
         )
     if not dets:
