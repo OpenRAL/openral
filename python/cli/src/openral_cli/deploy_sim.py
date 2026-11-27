@@ -344,7 +344,9 @@ class LaunchInvocation:
     the open-vocab LocateAnything VLM sidecar; runtime:onnx → RT-DETR ONNX).
     Forwarded as ``object_detector_manifest:=<path>``. Empty = the RT-DETR ONNX
     fallback. By default (no explicit override) this resolves to the
-    ``omdet-turbo-indoor`` manifest when the omdet deps are importable."""
+    ``omdet-turbo-indoor`` manifest when the omdet deps are importable. A token
+    without a ``.yaml`` suffix is an alias for ``rskills/<alias>/rskill.yaml``
+    (e.g. ``sam3-continuous``), as for ``object_detector_locators``."""
     object_detector_query: str
     """Initial open-vocabulary query for a VLM detector
     (e.g. 'red mug'). Forwarded as ``object_detector_query:=<text>``. Empty =
@@ -1837,7 +1839,12 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     default_rtdetr_onnx = repo_root / "rskills" / "rtdetr-coco-r18" / "model.onnx"
     default_omdet_manifest = repo_root / "rskills" / "omdet-turbo-indoor" / "rskill.yaml"
     if object_detector_manifest:
-        resolved_object_detector_manifest = str(Path(object_detector_manifest).resolve())
+        # A manifest path (``…/rskill.yaml``) or a short alias resolved to
+        # ``rskills/<alias>/rskill.yaml``, as for the locators below.
+        manifest_token = Path(object_detector_manifest)
+        if manifest_token.suffix != ".yaml":
+            manifest_token = repo_root / "rskills" / object_detector_manifest / "rskill.yaml"
+        resolved_object_detector_manifest = str(manifest_token.resolve())
         # An ONNX skill ships its model.onnx beside its manifest: use it, so a
         # manifest-only detector runs its own weights, not RT-DETR R18's.
         manifest_onnx = Path(resolved_object_detector_manifest).parent / "model.onnx"
@@ -4274,7 +4281,8 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         "--object-detector-manifest",
         help=(
             "path to a kind:detector rSkill manifest "
-            "(e.g. rskills/locateanything-3b-nf4/rskill.yaml). When set, the "
+            "(e.g. rskills/locateanything-3b-nf4/rskill.yaml) or an rskills/ alias "
+            "(e.g. sam3-continuous). When set, the "
             "detector node is manifest-driven: runtime:pytorch brings up the "
             "open-vocabulary LocateAnything VLM sidecar; runtime:onnx uses "
             "RT-DETR. A manifest path auto-enables the detector leg (no ONNX "

@@ -15966,6 +15966,11 @@ class ObjectDetection2D(BaseModel):
             into ``DetectedObject.track_id`` by the lift so a physical object
             carries one id whether it appears in the camera-space ``in_view`` line
             (no depth) or the 3D ``scene_objects`` line (depth).
+        contour: Optional instance outline as ``(x, y)`` pixel points, in the
+            same image frame as ``bbox_xyxy`` (the metadata's ``frame_width`` x
+            ``frame_height``, origin top-left), at most 64 points. Filled by
+            mask-producing detectors (SAM 3) for display; ``None`` for box-only
+            detectors (RT-DETR, OmDet-Turbo).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -15974,6 +15979,7 @@ class ObjectDetection2D(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     bbox_xyxy: tuple[int, int, int, int]
     det_id: int = -1
+    contour: list[tuple[float, float]] | None = Field(default=None, max_length=64)
 
 
 class MotionMetadata(_PerceptionEventBase):

@@ -12,8 +12,9 @@ and names each instance with the label it was prompted with, so the output has
 the same shape as ``OmDetTurboDetector``'s: one ``ObjectDetection2D`` per
 instance, labelled with one class of the query. Scores are per-concept (no
 softmax across the query's classes), so a box is never pulled towards a
-neighbouring label the way OmDet's are. Instance masks are dropped:
-``ObjectDetection2D`` carries no mask.
+neighbouring label the way OmDet's are. Each instance mask is reduced to its
+outline (``ObjectDetection2D.contour``, at most 64 pixel points, via
+``mask_contour``) so the console can draw the segment, not just the box.
 
 Same public interface as ``OmDetTurboDetector`` (``detect`` /
 ``detect_with_query`` / ``set_query`` / ``close``); queries are parsed by the
@@ -23,7 +24,7 @@ first ``detect()`` so this module imports cleanly on hosts without the wheels.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openral_core import ObjectsMetadata
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
@@ -33,10 +34,50 @@ from openral_runner.backends.gstreamer.omdet_turbo_detector import (
     query_to_classes,
 )
 
-__all__ = ["Sam3Detector"]
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+__all__ = ["Sam3Detector", "mask_contour"]
 
 # Pixel threshold on SAM 3's per-instance mask logits (post-processor default).
 _MASK_THRESHOLD = 0.5
+# ObjectDetection2D.contour's cap; approxPolyDP coarsens until the outline fits.
+_MAX_CONTOUR_POINTS = 64
+_MIN_POLYGON_POINTS = 3
+
+
+def mask_contour(mask: NDArray[np.bool_]) -> list[tuple[float, float]] | None:
+    """The outline of a binary instance mask as at most 64 ``(x, y)`` pixel points.
+
+    Largest external contour (``cv2.findContours``), simplified with
+    ``cv2.approxPolyDP`` at 1% of its perimeter and coarsened further until it
+    fits ``_MAX_CONTOUR_POINTS``. ``None`` for an empty or degenerate mask.
+
+    Example:
+        >>> import numpy as np
+        >>> m = np.zeros((40, 60), dtype=bool)
+        >>> m[10:30, 20:50] = True
+        >>> sorted(mask_contour(m))
+        [(20.0, 10.0), (20.0, 29.0), (49.0, 10.0), (49.0, 29.0)]
+    """
+    import cv2  # noqa: PLC0415 — lazy: opencv ships via lerobot in the default sync
+    import numpy as np  # noqa: PLC0415
+
+    found, _ = cv2.findContours(
+        np.asarray(mask, dtype=np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not found:
+        return None
+    outline = max(found, key=cv2.contourArea)
+    eps = 0.01 * cv2.arcLength(outline, True)
+    poly = cv2.approxPolyDP(outline, eps, True)
+    while len(poly) > _MAX_CONTOUR_POINTS:
+        eps *= 1.5
+        poly = cv2.approxPolyDP(outline, eps, True)
+    if len(poly) < _MIN_POLYGON_POINTS:
+        return None
+    return [(float(x), float(y)) for x, y in poly.reshape(-1, 2)]
 
 
 class Sam3Detector:
@@ -184,6 +225,7 @@ class Sam3Detector:
         labels: list[str] = []
         scores: list[float] = []
         boxes: list[tuple[float, float, float, float]] = []
+        contours: list[list[tuple[float, float]] | None] = []
         for label in classes:
             inputs = self._processor(images=rgb, text=label, return_tensors="pt").to(self._device)
             inputs = {
@@ -201,6 +243,8 @@ class Sam3Detector:
             labels += [label] * len(found)
             scores += found
             boxes += [(b[0], b[1], b[2], b[3]) for b in result["boxes"].tolist()]
+            # Masks come back at target_sizes, i.e. the frame the boxes are in.
+            contours += [mask_contour(m) for m in result["masks"].cpu().numpy()]
 
         return build_objects_metadata_from_results(
             labels=labels,
@@ -211,6 +255,7 @@ class Sam3Detector:
             model_id=self._model_id,
             sensor_id=sensor_id,
             score_threshold=threshold,
+            contours=contours,
         )
 
     def close(self) -> None:

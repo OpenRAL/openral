@@ -81,8 +81,8 @@ backend (`DetectorTier.SAM3_HF`), bf16 on CUDA and fp32 on CPU. The query is
 split into labels by `query_to_classes` (comma / `</c>` separated, the same
 parser as OmDet). For each label the backend runs one forward pass and
 `post_process_instance_segmentation`; each instance becomes one
-`ObjectDetection2D` named with that label. Instance masks are dropped, since
-`ObjectDetection2D` has no mask field. A query of N labels costs N passes.
+`ObjectDetection2D` named with that label, its mask reduced to an outline
+(`contour`, at most 64 pixel points). A query of N labels costs N passes.
 
 - `detect_with_query(frame, …, query)` — one-shot locate for a reasoner query
   (the `locate_in_view` path), leaving the persistent vocabulary alone.

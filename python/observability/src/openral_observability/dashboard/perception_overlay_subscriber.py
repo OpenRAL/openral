@@ -257,6 +257,8 @@ class PerceptionOverlaySubscriber:
                     "confidence": float(d.confidence),
                     "bbox_xyxy": list(d.bbox_xyxy),
                     "det_id": int(d.det_id),
+                    # Outline in the same pixel frame as bbox_xyxy; None = box only.
+                    "contour": None if d.contour is None else [list(p) for p in d.contour],
                 }
                 for d in meta.detections
             ],
