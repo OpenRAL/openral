@@ -139,7 +139,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/execute_rskill` | `openral_msgs/ExecuteRskill` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure)<br>tools/_validation_matrix_dispatch.py (main) |
 | `navigate_to_pose` | `nav2_msgs/NavigateToPose` | — | tools/_nav2_costmap_silhouette_probe.py (_drive)<br>tools/_nav2_mppi_loop_probe.py (Probe.__init__) |
 
-## Unresolved endpoints (49)
+## Unresolved endpoints (50)
 
 Names only known at runtime (built from a manifest, a robot id or a
 caller's argument). Shown as their source expression.
@@ -186,6 +186,7 @@ caller's argument). Shown as their source expression.
 | topic | sub | `self._config.self_filtered_cloud_topic` | `sensor_msgs/PointCloud2` | python/hal/src/openral_hal/vision_attachment_bridge.py (VisionAttachmentBridge.setup) |
 | topic | sub | `self._depth_topic()` | `sensor_msgs/Image` | python/hal/src/openral_hal/vision_attachment_bridge.py (VisionAttachmentBridge.setup) |
 | topic | sub | `self._topic` | `sensor_msgs/Image` | python/runner/src/openral_runner/backends/ros2_image.py (Ros2ImageSensorReader.open) |
+| topic | sub | `status_topic` | `action_msgs/GoalStatusArray` | packages/openral_perception_ros/openral_perception_ros/ros_image_detector_node.py (_detector_node_class.RosImageObjectDetectorNode.on_configure) |
 | topic | sub | `str(self._p('joint_states_topic'))` | `sensor_msgs/JointState` | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe) |
 | topic | sub | `topic` | `geometry_msgs/Twist` | tools/_nav2_mppi_loop_probe.py (Probe.__init__) |
 | topic | sub | `topic` | `sensor_msgs/CameraInfo` | packages/openral_perception_ros/openral_perception_ros/ros_image_detector_node.py (_detector_node_class.RosImageObjectDetectorNode.on_configure) |
