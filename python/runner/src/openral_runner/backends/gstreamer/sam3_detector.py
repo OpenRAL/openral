@@ -226,25 +226,25 @@ class Sam3Detector:
         scores: list[float] = []
         boxes: list[tuple[float, float, float, float]] = []
         contours: list[list[tuple[float, float]] | None] = []
+        cuda = self._device.startswith("cuda")
         for label in classes:
-            inputs = self._processor(images=rgb, text=label, return_tensors="pt").to(self._device)
-            inputs = {
-                k: (v.to(self._dtype) if v.is_floating_point() else v) for k, v in inputs.items()
-            }
-            with self._torch.inference_mode():
-                outputs = self._model(**inputs)
-            result = self._processor.post_process_instance_segmentation(
-                outputs,
-                threshold=threshold,
-                mask_threshold=_MASK_THRESHOLD,
-                target_sizes=[(height, width)],
-            )[0]
+            try:
+                result = self._infer(rgb, label, threshold, height, width)
+            except self._torch.cuda.OutOfMemoryError:
+                if not cuda:
+                    raise
+                # The GPU is shared with the dispatched policy: hand back our cache, retry once.
+                self._torch.cuda.empty_cache()
+                result = self._infer(rgb, label, threshold, height, width)
             found = [float(s) for s in result["scores"].tolist()]
             labels += [label] * len(found)
             scores += found
             boxes += [(b[0], b[1], b[2], b[3]) for b in result["boxes"].tolist()]
             # Masks come back at target_sizes, i.e. the frame the boxes are in.
             contours += [mask_contour(m) for m in result["masks"].cpu().numpy()]
+        if cuda:
+            # Return the activation cache so a co-resident policy can't be starved by it.
+            self._torch.cuda.empty_cache()
 
         return build_objects_metadata_from_results(
             labels=labels,
@@ -257,6 +257,22 @@ class Sam3Detector:
             score_threshold=threshold,
             contours=contours,
         )
+
+    def _infer(
+        self, rgb: NDArray[np.uint8], label: str, threshold: float, height: int, width: int
+    ) -> dict[str, Any]:
+        """One SAM 3 forward pass for one text prompt, post-processed at frame size."""
+        inputs = self._processor(images=rgb, text=label, return_tensors="pt").to(self._device)
+        inputs = {k: (v.to(self._dtype) if v.is_floating_point() else v) for k, v in inputs.items()}
+        with self._torch.inference_mode():
+            outputs = self._model(**inputs)
+        result: dict[str, Any] = self._processor.post_process_instance_segmentation(
+            outputs,
+            threshold=threshold,
+            mask_threshold=_MASK_THRESHOLD,
+            target_sizes=[(height, width)],
+        )[0]
+        return result
 
     def close(self) -> None:
         """Release the model and free CUDA memory if we loaded onto the GPU."""

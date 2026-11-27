@@ -265,6 +265,33 @@ def test_detect_uses_vocabulary_and_configured_threshold() -> None:
     assert model.processor.thresholds == [0.7, 0.7]
 
 
+def test_cuda_oom_frees_the_cache_and_retries_once() -> None:
+    class _OOMError(Exception):
+        pass
+
+    det = Sam3Detector(labels=["box"], model_id="m", weights_source="x")
+    model = _scripted(det, {"box": [(0.9, [1.0, 1.0, 9.0, 9.0])]})
+    freed: list[int] = []
+    det._torch = types.SimpleNamespace(
+        inference_mode=contextlib.nullcontext,
+        cuda=types.SimpleNamespace(OutOfMemoryError=_OOMError, empty_cache=lambda: freed.append(1)),
+    )
+    det._device = "cuda"
+    real_call, calls = _Model.__call__, []
+
+    def flaky(self: _Model, **inputs: Any) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise _OOMError("CUDA out of memory")
+        return real_call(self, **inputs)
+
+    model.__class__ = type("_Flaky", (_Model,), {"__call__": flaky})
+    md = det.detect(_frame(64, 48), 64, 48, "cam")
+    assert md is not None and [d.label for d in md.detections] == ["box"]
+    assert len(calls) == 2  # retried once after the OOM
+    assert len(freed) == 2  # once to make room, once to hand the cache back after the pass
+
+
 def test_mask_contour_caps_points_and_skips_empty_masks() -> None:
     import numpy as np
     from openral_runner.backends.gstreamer.sam3_detector import mask_contour
