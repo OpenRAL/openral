@@ -490,7 +490,8 @@ qwen-vlm = [
 ]
 omdet = [
     # Opt-in OmDet-Turbo in-process
-    # open-vocabulary detector (rskills/omdet-turbo-indoor, engine: zeroshot_hf).
+    # open-vocabulary detector (rskills/omdet-turbo-indoor, engine: zeroshot_hf),
+    # and the SAM 3 locator (rskills/sam3-locator, engine: sam3_hf; Sam3Model).
     #
     # Unlike locateanything, OmDet-Turbo is a first-class transformers
     # architecture (AutoModelForZeroShotObjectDetection), so it loads under the

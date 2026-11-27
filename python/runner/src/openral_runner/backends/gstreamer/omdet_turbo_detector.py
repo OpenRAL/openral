@@ -168,7 +168,7 @@ def query_to_classes(query: str) -> list[str]:
     parts = [c.strip() for chunk in query.split("</c>") for c in chunk.split(",")]
     classes = [c for c in parts if c]
     if not classes:
-        raise ROSConfigError("OmDetTurboDetector: detection query must be non-empty")
+        raise ROSConfigError("detection query must be non-empty")
     return classes
 
 

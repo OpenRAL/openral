@@ -2221,12 +2221,18 @@ def _workspace_explained_cells(
     return object_tracking == "on" and workspace_contact_enabled and requested
 
 
+# Detector callback rate cap by ``DetectorEngine`` (unlisted engines, e.g. RT-DETR ONNX: 5 Hz).
+_DETECTOR_MAX_RATE_HZ = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "sam3_hf": 2.0, "ovb_sidecar": 0.3}
+
+
 def _locate_contrast_labels(locator_specs: list[dict[str, str]]) -> bool:
     """Whether the tracker asks its locator for contrast labels beside the query.
 
     Only a ``zeroshot_hf`` (OmDet) locator names each box with one class of the prompt.
     LocateAnything names an unlabelled box with the whole query, which the tracker's label
-    filter then drops. The tracker uses the first locator (its ``locate_service``).
+    filter then drops. A ``sam3_hf`` locator names boxes per class too but scores each class
+    alone, so contrast labels would only add a forward pass each. The tracker uses the first
+    locator (its ``locate_service``).
     """
     return bool(locator_specs) and locator_specs[0].get("engine") == "zeroshot_hf"
 
@@ -5763,9 +5769,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             # RT-DETR ONNX path is fast, and the OVB diffusion sidecar is slowest
             # (~2 s / query at its 1-step 224 px default on Orin). See DetectorEngine.
             engine: str = (man.get("detector") or {}).get("engine") or ""
-            max_rate_hz = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "ovb_sidecar": 0.3}.get(
-                engine, 5.0
-            )
+            max_rate_hz = _DETECTOR_MAX_RATE_HZ.get(engine, 5.0)
             det_params = {
                 "image_topic": det_image_topic,
                 "sensor_id": det_camera,
@@ -5844,9 +5848,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             _tracked_camera_infos(tracked_cameras, publishing, hal_mode),
         )
         for spec in locator_specs:
-            locator_rate_hz = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "ovb_sidecar": 0.3}.get(
-                spec["engine"], 5.0
-            )
+            locator_rate_hz = _DETECTOR_MAX_RATE_HZ.get(spec["engine"], 5.0)
             locator_params = {
                 "image_topic": det_image_topic,
                 "sensor_id": det_camera,
