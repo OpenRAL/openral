@@ -3311,6 +3311,24 @@ def test_deploy_vision_attachment_producers_reach_the_hal(
     assert "vision_attachment_robot_unit" not in hal
 
 
+def test_deploy_vision_attachment_segmenter_manifest_accepts_an_rskills_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``segmenter_manifest: sam3-grasped-object-mask`` resolves like a locator alias."""
+    monkeypatch.delenv("OPENRAL_ROBOT_UNIT", raising=False)
+    scene = _openarm_cell_scene(
+        tmp_path,
+        runtime={},
+        leg={"enabled": True, "segmenter_manifest": "sam3-grasped-object-mask"},
+    )
+    manifest = _REPO_ROOT / "rskills" / "sam3-grasped-object-mask" / "rskill.yaml"
+    assert manifest.is_file()
+    assert (
+        f"vision_attachment_segmenter_manifest:={manifest.resolve()}"
+        in _invoke_cell(scene).argv_template
+    )
+
+
 @pytest.mark.parametrize(
     "leg",
     [

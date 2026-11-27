@@ -1,0 +1,162 @@
+"""One SAM 3 per process: a refcounted model cache plus a forward-pass lock.
+
+The SAM 3 locator (``Sam3Detector``, text prompts) and the SAM 3 point segmenter
+(``Sam3PointSegmenter``, point/box prompts through ``Sam3TrackerModel``) can run in
+one process. Loaded separately they cost ~1.6 GiB each; here they share one
+``Sam3Model`` and the tracker reuses its ``vision_encoder.backbone``: the two
+backbones have identical keys and weights (446M parameters, measured on an RTX
+5090), so the tracker adds only ~25 MB beside the detector. Each keeps its own
+``neck``.
+
+``acquire_sam3`` loads on first use and counts users per ``(weights_source,
+device)``; ``release_sam3`` frees the model only when the last user releases, so a
+segmenter deactivated between skills never takes the backbone from under the
+locator that is still serving. ``SAM3_FORWARD_LOCK`` is held around every SAM 3
+forward pass (detector and tracker), so concurrent ROS callbacks never stack their
+activation peaks on a GPU shared with a policy.
+
+``torch`` / ``transformers`` are imported lazily on first acquire.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from typing import Any
+
+from openral_core.exceptions import ROSRuntimeError
+
+__all__ = ["SAM3_FORWARD_LOCK", "SharedSam3", "acquire_sam3", "release_sam3"]
+
+#: Held around every SAM 3 forward pass in this process (detector and tracker).
+#: ponytail: one lock per process, a lock per device if several GPUs ever share one.
+SAM3_FORWARD_LOCK = threading.Lock()
+
+_CACHE_LOCK = threading.Lock()
+_CACHE: dict[tuple[str, str], SharedSam3] = {}
+
+
+@dataclass
+class SharedSam3:
+    """One loaded SAM 3 and the users holding it.
+
+    Attributes:
+        key: ``(weights_source, device)`` it is cached under.
+        torch: The ``torch`` module.
+        device: Resolved torch device (``cuda`` / ``cpu`` / ``cuda:N``).
+        dtype: Compute dtype: bf16 on CUDA, fp32 on CPU.
+        model: ``Sam3Model`` (text-prompted detector).
+        processor: ``Sam3Processor``.
+        tracker_model: ``Sam3TrackerModel`` sharing ``model``'s backbone, or ``None``
+            until a user asks for it.
+        tracker_processor: ``Sam3TrackerProcessor``, or ``None``.
+        users: How many ``acquire_sam3`` calls are not yet released.
+    """
+
+    key: tuple[str, str]
+    torch: Any
+    device: str
+    dtype: Any
+    model: Any
+    processor: Any
+    tracker_model: Any = None
+    tracker_processor: Any = None
+    users: int = 0
+
+
+def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = False) -> SharedSam3:
+    """The process's SAM 3 for ``weights_source`` on ``device``, loading it on first use.
+
+    Args:
+        weights_source: HF repo id, optionally ``repo@<sha>``.
+        device: ``"auto"`` picks ``cuda`` when available else ``cpu``; or an explicit
+            ``"cpu"`` / ``"cuda"`` / ``"cuda:N"``.
+        tracker: Also load ``Sam3TrackerModel`` (point / box prompts), with its
+            ``vision_encoder.backbone`` replaced by the detector's.
+
+    Returns:
+        The shared entry; hand it back with ``release_sam3`` exactly once.
+
+    Raises:
+        ROSRuntimeError: If torch / transformers (with SAM 3) are not installed.
+    """
+    try:
+        import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
+        from transformers import (  # noqa: PLC0415
+            Sam3Model,
+            Sam3Processor,
+            Sam3TrackerModel,
+            Sam3TrackerProcessor,
+        )
+    except ImportError as exc:  # pragma: no cover — env-provisioning guard
+        raise ROSRuntimeError(
+            "SAM 3 needs 'torch' + 'transformers>=5.22' (Sam3Model, Sam3TrackerModel). "
+            "Install with: just sync --group omdet."
+        ) from exc
+    from openral_rskill import split_repo_revision  # noqa: PLC0415
+
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    key = (weights_source, device)
+    repo, rev = split_repo_revision(weights_source)
+    revision = rev or "main"
+    with _CACHE_LOCK:
+        entry = _CACHE.get(key)
+        if entry is None:
+            dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+            # ``Any``: transformers types the decorated ``.to`` as taking a model.
+            model: Any = Sam3Model.from_pretrained(repo, revision=revision, dtype=dtype)
+            entry = SharedSam3(
+                key=key,
+                torch=torch,
+                device=device,
+                dtype=dtype,
+                model=model.to(device).eval(),
+                processor=Sam3Processor.from_pretrained(repo, revision=revision),
+            )
+            _CACHE[key] = entry
+        if tracker and entry.tracker_model is None:
+            # Loaded whole (from_pretrained has no "skip the backbone"), then the duplicate
+            # backbone is swapped for the detector's and freed before it reaches the GPU.
+            tracker_model: Any = Sam3TrackerModel.from_pretrained(
+                repo, revision=revision, dtype=entry.dtype
+            )
+            tracker_model.vision_encoder.backbone = entry.model.vision_encoder.backbone
+            entry.tracker_model = tracker_model.to(device).eval()
+            entry.tracker_processor = Sam3TrackerProcessor.from_pretrained(repo, revision=revision)
+            if device.startswith("cuda"):
+                torch.cuda.empty_cache()
+        entry.users += 1
+        return entry
+
+
+def release_sam3(entry: SharedSam3) -> None:
+    """Drop one user of ``entry``; the last one frees the model (and its CUDA cache).
+
+    Example:
+        >>> import torch
+        >>> e = SharedSam3(
+        ...     key=("x", "cpu"),
+        ...     torch=torch,
+        ...     device="cpu",
+        ...     dtype=None,
+        ...     model=object(),
+        ...     processor=object(),
+        ...     users=2,
+        ... )
+        >>> release_sam3(e)
+        >>> e.users, e.model is None
+        (1, False)
+        >>> release_sam3(e)
+        >>> e.users, e.model is None
+        (0, True)
+    """
+    with _CACHE_LOCK:
+        entry.users -= 1
+        if entry.users > 0:
+            return
+        if _CACHE.get(entry.key) is entry:
+            del _CACHE[entry.key]
+        entry.model = entry.processor = entry.tracker_model = entry.tracker_processor = None
+        if entry.device.startswith("cuda"):  # best-effort VRAM reclaim
+            entry.torch.cuda.empty_cache()

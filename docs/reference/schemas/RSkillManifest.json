@@ -1427,9 +1427,10 @@
       "type": "object"
     },
     "SegmenterEngine": {
-      "description": "Backend that executes a ``kind: \"segmenter\"`` rSkill.\n\nThe segmenter counterpart of ``DetectorEngine``. There is no legacy\n``runtime``-keyed fallback to preserve here, so\n``SegmenterContract.engine`` is REQUIRED \u2014 a segmenter manifest always\nnames its backend outright.\n\nAttributes:\n    SAM2_HF: In-process Transformers ``Sam2Model`` promptable segmenter\n        (SAM 2.1 Hiera). Consumes positive/negative point prompts in pixel\n        coordinates and emits binary masks at the frame's own resolution.\n\nExample:\n    >>> SegmenterEngine.SAM2_HF.value\n    'sam2_hf'",
+      "description": "Backend that executes a ``kind: \"segmenter\"`` rSkill.\n\nThe segmenter counterpart of ``DetectorEngine``. There is no legacy\n``runtime``-keyed fallback to preserve here, so\n``SegmenterContract.engine`` is REQUIRED \u2014 a segmenter manifest always\nnames its backend outright.\n\nAttributes:\n    SAM2_HF: In-process Transformers ``Sam2Model`` promptable segmenter\n        (SAM 2.1 Hiera). Consumes positive/negative point prompts in pixel\n        coordinates and emits binary masks at the frame's own resolution.\n    SAM3_HF: In-process Transformers ``Sam3TrackerModel`` (SAM 3's point / box\n        prompted head), same prompts and masks as ``SAM2_HF``. Shares one SAM 3\n        per process with a ``DetectorEngine.SAM3_HF`` locator: the tracker reuses\n        the locator's vision backbone.\n\nExample:\n    >>> SegmenterEngine.SAM2_HF.value\n    'sam2_hf'\n    >>> SegmenterEngine.SAM3_HF.value\n    'sam3_hf'",
       "enum": [
-        "sam2_hf"
+        "sam2_hf",
+        "sam3_hf"
       ],
       "title": "SegmenterEngine",
       "type": "string"

@@ -9972,13 +9972,20 @@ class SegmenterEngine(str, Enum):
         SAM2_HF: In-process Transformers ``Sam2Model`` promptable segmenter
             (SAM 2.1 Hiera). Consumes positive/negative point prompts in pixel
             coordinates and emits binary masks at the frame's own resolution.
+        SAM3_HF: In-process Transformers ``Sam3TrackerModel`` (SAM 3's point / box
+            prompted head), same prompts and masks as ``SAM2_HF``. Shares one SAM 3
+            per process with a ``DetectorEngine.SAM3_HF`` locator: the tracker reuses
+            the locator's vision backbone.
 
     Example:
         >>> SegmenterEngine.SAM2_HF.value
         'sam2_hf'
+        >>> SegmenterEngine.SAM3_HF.value
+        'sam3_hf'
     """
 
     SAM2_HF = "sam2_hf"
+    SAM3_HF = "sam3_hf"
 
 
 class SegmenterContract(BaseModel):
@@ -12906,7 +12913,8 @@ class VisionAttachmentRuntime(BaseModel):
         rgb_camera_info_topic: The driver's ``CameraInfo`` for that RGB stream.
         depth_topic: The driver's metric depth ``Image`` the bridge back-projects.
         depth_camera_info_topic: The driver's ``CameraInfo`` for the depth stream.
-        segmenter_manifest: ``kind: segmenter`` rSkill manifest (repo- or scene-relative).
+        segmenter_manifest: ``kind: segmenter`` rSkill manifest (repo- or scene-relative
+            ``.yaml`` path, or an ``rskills/`` alias such as ``sam3-grasped-object-mask``).
         device: Segmenter torch device (``auto`` / ``cuda`` / ``cpu``).
         deadline_s: How long the bridge waits for one segmenter reply.
         evidence_timeout_s: How old the newest joint-state sample carrying a jaw position for

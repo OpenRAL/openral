@@ -102,6 +102,7 @@ isolate_globs = [
   # Same shape: CPU contract tests plus a real-model e2e needing a local GPU and
   # access to the gated facebook/sam3 repo.
   "tests/unit/test_sam3_detector.py",
+  "tests/unit/test_sam3_segmenter.py",
 ]
 
 # Non-code paths (fixtures, manifests, scenes) that no `import openral_*`
@@ -358,6 +359,7 @@ qwen-vlm = [
 omdet = [
   "tests/unit/test_omdet_turbo_detector.py",
   "tests/unit/test_sam3_detector.py",
+  "tests/unit/test_sam3_segmenter.py",
 ]
 onnx-export = [
   "tests/unit/test_rtdetr_onnx_detects.py",

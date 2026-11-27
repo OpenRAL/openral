@@ -2225,6 +2225,87 @@ def _workspace_explained_cells(
 _DETECTOR_MAX_RATE_HZ = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "sam3_hf": 2.0, "ovb_sidecar": 0.3}
 
 
+class _Sam3Sharing(NamedTuple):
+    """How the SAM 3 perception jobs share one model (``_sam3_sharing``)."""
+
+    #: The object tracker's locator also runs the continuous leg; no separate
+    #: ``openral_ros_image_detector`` node, and no VRAM peer the reasoner evicts.
+    merge_detector: bool
+    #: The vision-attachment segmenter runs in the locator's process
+    #: (``sam3_perception_node.py``) on the same SAM 3 backbone.
+    host_segmenter: bool
+
+
+def _sam3_sharing(
+    detector: Mapping[str, Any] | None,
+    locator: Mapping[str, Any] | None,
+    segmenter: Mapping[str, Any] | None,
+    object_tracking: str,
+) -> _Sam3Sharing:
+    """Whether the SAM 3 jobs of one robot fold into the tracker's locator process.
+
+    The arguments are the parsed manifests (``None`` = that leg is off): the continuous
+    detector, the object tracker's locator (``locator_specs[0]``) and the vision-attachment
+    segmenter. The locator stays resident during goals only with tracking on
+    (``_vram_locator_peers``), so nothing folds into it otherwise. Folding needs the same
+    pinned weights: one ``Sam3Model`` is then shared by the locator, the continuous leg and
+    (through ``Sam3TrackerModel``'s backbone) the segmenter, where separate processes held
+    three CUDA contexts and OOMed two robots on one 32 GB GPU.
+
+    Example:
+        >>> w = "hf://facebook/sam3@3c879f3"
+        >>> det = {"weights_uri": w, "detector": {"engine": "sam3_hf"}}
+        >>> loc = {"weights_uri": w, "detector": {"engine": "sam3_hf"}}
+        >>> seg = {"weights_uri": w, "segmenter": {"engine": "sam3_hf"}}
+        >>> _sam3_sharing(det, loc, seg, "tracking")
+        _Sam3Sharing(merge_detector=True, host_segmenter=True)
+        >>> _sam3_sharing(det, loc, {"segmenter": {"engine": "sam2_hf"}}, "tracking")
+        _Sam3Sharing(merge_detector=True, host_segmenter=False)
+        >>> _sam3_sharing(det, loc, seg, "off")
+        _Sam3Sharing(merge_detector=False, host_segmenter=False)
+        >>> _sam3_sharing(
+        ...     {"weights_uri": "hf://other", "detector": {"engine": "sam3_hf"}},
+        ...     loc,
+        ...     None,
+        ...     "tracking",
+        ... )
+        _Sam3Sharing(merge_detector=False, host_segmenter=False)
+    """
+    if object_tracking == "off" or locator is None:
+        return _Sam3Sharing(merge_detector=False, host_segmenter=False)
+    weights = locator.get("weights_uri")
+    if (locator.get("detector") or {}).get("engine") != "sam3_hf" or not weights:
+        return _Sam3Sharing(merge_detector=False, host_segmenter=False)
+
+    def same(manifest: Mapping[str, Any] | None, block: str) -> bool:
+        return (
+            manifest is not None
+            and (manifest.get(block) or {}).get("engine") == "sam3_hf"
+            and manifest.get("weights_uri") == weights
+        )
+
+    return _Sam3Sharing(
+        merge_detector=same(detector, "detector"), host_segmenter=same(segmenter, "segmenter")
+    )
+
+
+def _write_node_params_file(params_by_node: Mapping[str, Mapping[str, Any]]) -> str:
+    """A ROS params file with one section per node name (``/**/<name>``).
+
+    For a process that hosts several nodes: ``Node(parameters=[{...}])`` would hand every
+    one of them all of the parameters.
+    """
+    import yaml
+
+    fd, path = tempfile.mkstemp(prefix="openral_node_params_", suffix=".yaml")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(
+            {f"/**/{name}": {"ros__parameters": dict(p)} for name, p in params_by_node.items()},
+            fh,
+        )
+    return path
+
+
 def _locate_contrast_labels(locator_specs: list[dict[str, str]]) -> bool:
     """Whether the tracker asks its locator for contrast labels beside the query.
 
@@ -3677,6 +3758,29 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         description, object_tracking, segmenter=bool(vision_attachment_enabled)
     )
     station = _station_mode(description, object_tracking)
+    # One SAM 3 per robot: the continuous detector and the segmenter fold into the tracker's
+    # locator process when all are SAM 3 on the same weights (``_sam3_sharing``). yaml is
+    # read only with a locator and tracking on, so the base graph stays import-free.
+    sam3 = _Sam3Sharing(merge_detector=False, host_segmenter=False)
+    if locator_specs and object_tracking != "off":
+        import yaml
+
+        def _read_manifest(path: str) -> dict[str, Any] | None:
+            if not path:
+                return None
+            with pathlib.Path(path).open(encoding="utf-8") as handle:
+                return cast("dict[str, Any]", yaml.safe_load(handle) or {})
+
+        sam3 = _sam3_sharing(
+            _read_manifest(object_detector_manifest if enable_object_detector else ""),
+            _read_manifest(locator_specs[0]["manifest"]),
+            _read_manifest(
+                LaunchConfiguration("vision_attachment_segmenter_manifest").perform(context)
+                if vision_attachment_enabled
+                else ""
+            ),
+            object_tracking,
+        )
     if object_surface_model_json and object_tracking == "off":
         from openral_core.exceptions import ROSConfigError
 
@@ -4273,11 +4377,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # Expose the detector as a lifecycle peer so the reasoner can
         # DEACTIVATE it (freeing the detector's VRAM) before dispatching a
         # co-resident grab policy on a memory-constrained GPU.
-        lifecycle_peer_node_ids.append("openral_ros_image_detector")
         # …and AUTO-free it: the reasoner deactivates the detector before each
         # execute_rskill and reactivates it on completion, so an 8 GB card does
         # not OOM with the detector (~1.3 GB) co-resident with the VLA (~4.5 GB).
-        vram_lifecycle_peers.append("openral_ros_image_detector")
+        # Folded into the resident locator (``sam3.merge_detector``), there is no
+        # such node: the continuous leg shares the locator's model and stays up.
+        if not sam3.merge_detector:
+            lifecycle_peer_node_ids.append("openral_ros_image_detector")
+            vram_lifecycle_peers.append("openral_ros_image_detector")
         # Each on-demand locator is its own lifecycle node, so it is an
         # independent LLM-facing peer (toggle) and VRAM peer (evict before a VLA;
         # LocateAnything is 5 GB so this matters on an 8 GB card).
@@ -5704,6 +5811,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 )
             )
 
+    sam3_locator_params: dict[str, Any] = {}  # locator 0's, when the segmenter joins it
     if enable_object_detector or locator_specs:
         # The perception leg runs when EITHER the continuous detector is on OR an on-demand
         # locator was requested (a lean ``--no-object-detector`` deploy grounds via the locator
@@ -5822,7 +5930,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # The continuous detector node is the VRAM-heavy always-on leg — only
         # create it when explicitly enabled. The on-demand locators below come up
         # regardless (they load per-query and evict), so a lean deploy still grounds.
-        if enable_object_detector:
+        if enable_object_detector and not sam3.merge_detector:
             object_detector = LifecycleNode(
                 package="openral_perception_ros",
                 executable="ros_image_detector_node.py",
@@ -5866,6 +5974,19 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 "detector_id": spec["alias"],
                 "use_sim_time": use_sim_time,
             }
+            if spec is locator_specs[0] and sam3.merge_detector:
+                # The tracker's locator also runs the continuous detector's leg on the same
+                # SAM 3: `query` is that leg's vocabulary (the continuous manifest's labels
+                # unless the operator overrode it), locate_in_view stays one-shot.
+                locator_params["continuous_leg"] = "on"
+                locator_params["query"] = object_detector_query or ",".join(
+                    str(label) for label in (man.get("detector") or {}).get("labels") or []
+                )
+                locator_params["max_rate_hz"] = max_rate_hz
+            autostart.append(_poll_autostart(spec["node"], 120.0))
+            if spec is locator_specs[0] and sam3.host_segmenter:
+                sam3_locator_params = locator_params  # launched with the segmenter below
+                continue
             locator_node = LifecycleNode(
                 package="openral_perception_ros",
                 executable="ros_image_detector_node.py",
@@ -5876,7 +5997,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 output="screen",
             )
             extra_nodes.append(locator_node)
-            autostart.append(_poll_autostart(spec["node"], 120.0))
 
     if vision_attachment_enabled:
         # The segmenter the HAL's vision attachment bridge calls at grasp events
@@ -5899,48 +6019,70 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 ),
                 **{c: t for c, t in seg_infos.items() if c != va_camera},
             }
-        segmenter = LifecycleNode(
-            package="openral_perception_ros",
-            executable="segmenter_node.py",
-            name="openral_segmenter",
-            namespace="",
-            parameters=[
-                {
-                    "robot_yaml": robot_yaml,
-                    "manifest_path": LaunchConfiguration(
-                        "vision_attachment_segmenter_manifest"
-                    ).perform(context),
-                    "cameras": [f"{c}={t}" for c, t in seg_cameras.items()],
-                    "camera_infos": [f"{c}={t}" for c, t in seg_infos.items()],
-                    "primary_camera": next(iter(seg_cameras)),
-                    "device": LaunchConfiguration("vision_attachment_segmenter_device").perform(
-                        context
-                    ),
-                    # The HAL drops a reply past this; the segmenter bounds its frame
-                    # wait by it (``segmenter_node.frame_wait_budget_s``).
-                    "request_deadline_s": float(
-                        cast("float", hal_file_params.get("vision_attachment_deadline_s", 0.25))
-                    ),
-                    # The tracker's cameras wait for a trailing RGB frame on the tracker's
-                    # budget, not the HAL's, and accept a frame two 0.1 s ticks off: a 1080p
-                    # BEST_EFFORT stream loses frames under load. A camera the HAL shares too
-                    # (restock's head camera) takes them as well: the HAL still drops a reply past
-                    # its own deadline and re-checks the mask-depth skew itself. *Calibration
-                    # points.*
-                    "camera_request_deadlines": [
-                        f"{c}={_DEPLOY.segmenter_camera_deadline_s}" for c in tracked_cameras
-                    ]
-                    or [""],
-                    "camera_max_frame_skews": [
-                        f"{c}={_DEPLOY.segmenter_max_frame_skew_s}" for c in tracked_cameras
-                    ]
-                    or [""],
-                    "use_sim_time": use_sim_time,
-                }
-            ],
-            additional_env=otel_env,
-            output="screen",
-        )
+        segmenter_params = {
+            "robot_yaml": robot_yaml,
+            "manifest_path": LaunchConfiguration("vision_attachment_segmenter_manifest").perform(
+                context
+            ),
+            "cameras": [f"{c}={t}" for c, t in seg_cameras.items()],
+            "camera_infos": [f"{c}={t}" for c, t in seg_infos.items()],
+            "primary_camera": next(iter(seg_cameras)),
+            "device": LaunchConfiguration("vision_attachment_segmenter_device").perform(context),
+            # The HAL drops a reply past this; the segmenter bounds its frame
+            # wait by it (``segmenter_node.frame_wait_budget_s``).
+            "request_deadline_s": float(
+                cast("float", hal_file_params.get("vision_attachment_deadline_s", 0.25))
+            ),
+            # The tracker's cameras wait for a trailing RGB frame on the tracker's
+            # budget, not the HAL's, and accept a frame two 0.1 s ticks off: a 1080p
+            # BEST_EFFORT stream loses frames under load. A camera the HAL shares too
+            # (restock's head camera) takes them as well: the HAL still drops a reply past
+            # its own deadline and re-checks the mask-depth skew itself. *Calibration
+            # points.*
+            "camera_request_deadlines": [
+                f"{c}={_DEPLOY.segmenter_camera_deadline_s}" for c in tracked_cameras
+            ]
+            or [""],
+            "camera_max_frame_skews": [
+                f"{c}={_DEPLOY.segmenter_max_frame_skew_s}" for c in tracked_cameras
+            ]
+            or [""],
+            "use_sim_time": use_sim_time,
+        }
+        if sam3.host_segmenter:
+            # The tracker's SAM 3 locator and this segmenter in one process, on one SAM 3
+            # (`sam3_perception_node.py`): each node keeps its name, parameters (one params
+            # file section each) and lifecycle; the segmenter's backbone is the locator's.
+            segmenter: Node = Node(
+                package="openral_perception_ros",
+                executable="sam3_perception_node.py",
+                arguments=[
+                    "--detector-node",
+                    locator_specs[0]["node"],
+                    "--segmenter-node",
+                    "openral_segmenter",
+                ],
+                parameters=[
+                    _write_node_params_file(
+                        {
+                            locator_specs[0]["node"]: sam3_locator_params,
+                            "openral_segmenter": segmenter_params,
+                        }
+                    )
+                ],
+                additional_env=otel_env,
+                output="screen",
+            )
+        else:
+            segmenter = LifecycleNode(
+                package="openral_perception_ros",
+                executable="segmenter_node.py",
+                name="openral_segmenter",
+                namespace="",
+                parameters=[segmenter_params],
+                additional_env=otel_env,
+                output="screen",
+            )
         extra_nodes.append(segmenter)
         # Station mode: configured only on a mobile base with tracking on; the runner
         # activates it per manipulation skill (`station_perception_nodes`).

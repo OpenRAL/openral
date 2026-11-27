@@ -349,11 +349,14 @@ def uncrop_metadata(md: Any, x0: int, y0: int, width: int, height: int) -> Any:
     return md.model_copy(update={"detections": dets, "frame_width": width, "frame_height": height})
 
 
-def main(args: Any = None) -> None:
-    """Entry point: init ROS, spin the detector node, shut down cleanly."""
-    import rclpy
+def _detector_node_class() -> type:
+    """Define the lifecycle node class behind lazy ROS imports, and return it.
+
+    Hoisted out of ``main`` (as ``segmenter_node._node_class`` is) so
+    ``sam3_perception_node`` can host this node beside the segmenter in one
+    process. Nothing ROS is imported until this is called.
+    """
     from openral_msgs.msg import PromptStamped
-    from rclpy.executors import ExternalShutdownException
     from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
     from rclpy.qos import (
         QoSDurabilityPolicy,
@@ -377,8 +380,8 @@ def main(args: Any = None) -> None:
         configured→cleanup span; only the detector model tracks active→inactive.
         """
 
-        def __init__(self) -> None:
-            super().__init__("openral_ros_image_detector")
+        def __init__(self, node_name: str = "openral_ros_image_detector") -> None:
+            super().__init__(node_name)
             from openral_observability import refuse_unavailable_transitions
 
             # A change_state the current state lacks (a repeated deactivate) is refused,
@@ -399,6 +402,9 @@ def main(args: Any = None) -> None:
             self.declare_parameter("labels", [""])
             self.declare_parameter("query", "")
             self.declare_parameter("query_topic", "/openral/perception/detector_query")
+            # "auto": the manifest's mode decides; "on": an on_demand locator also runs the
+            # primary camera's continuous leg over `query` (``detector_node_wiring``).
+            self.declare_parameter("continuous_leg", "auto")
             # Per-detector service namespace so several on-demand
             # locators co-exist. The deploy launch sets these to
             # /openral/perception/<alias>/locate_in_view for each locator node;
@@ -615,12 +621,16 @@ def main(args: Any = None) -> None:
             from openral_core.schemas import DetectorMode, RSkillManifest
             from openral_runner.backends.gstreamer.detector_factory import detector_node_wiring
 
-            manifest_path = self.get_parameter("manifest_path").get_parameter_value().string_value
+            gp = self.get_parameter
+            manifest_path = gp("manifest_path").get_parameter_value().string_value
+            continuous_leg = gp("continuous_leg").get_parameter_value().string_value
             if manifest_path:
                 manifest = RSkillManifest.from_yaml(manifest_path)
                 if manifest.detector is not None:
-                    return detector_node_wiring(manifest.detector.mode)
-            return detector_node_wiring(DetectorMode.CONTINUOUS)
+                    return detector_node_wiring(
+                        manifest.detector.mode, continuous_leg=continuous_leg
+                    )
+            return detector_node_wiring(DetectorMode.CONTINUOUS, continuous_leg=continuous_leg)
 
         def _resolve_cameras(self) -> dict[str, str]:
             """Resolve the camera-id -> topic map (camera-agnostic)."""
@@ -875,8 +885,28 @@ def main(args: Any = None) -> None:
             )
             return response
 
+    return RosImageObjectDetectorNode
+
+
+def make_detector_node(node_name: str = "openral_ros_image_detector") -> Any:
+    """Construct the real detector lifecycle node (ROS imports happen here).
+
+    Args:
+        node_name: ROS node name.
+
+    Returns:
+        An un-configured ``RosImageObjectDetectorNode``.
+    """
+    return _detector_node_class()(node_name)
+
+
+def main(args: Any = None) -> None:
+    """Entry point: init ROS, spin the detector node, shut down cleanly."""
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+
     rclpy.init(args=args)
-    node = RosImageObjectDetectorNode()
+    node = make_detector_node()
     try:
         try:
             rclpy.spin(node)

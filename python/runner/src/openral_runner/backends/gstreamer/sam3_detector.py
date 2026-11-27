@@ -27,11 +27,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from openral_core import ObjectsMetadata
-from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.exceptions import ROSConfigError
 
 from openral_runner.backends.gstreamer.omdet_turbo_detector import (
     build_objects_metadata_from_results,
     query_to_classes,
+)
+from openral_runner.backends.gstreamer.sam3_shared import (
+    SAM3_FORWARD_LOCK,
+    SharedSam3,
+    acquire_sam3,
+    release_sam3,
 )
 
 if TYPE_CHECKING:
@@ -84,7 +90,9 @@ class Sam3Detector:
     """In-process SAM 3 text-prompted locator, one forward pass per label.
 
     Loads ``Sam3Processor`` + ``Sam3Model`` from ``weights_source`` on first
-    ``detect``: bf16 on CUDA (when available), fp32 on CPU. Construction is
+    ``detect``: bf16 on CUDA (when available), fp32 on CPU, through the
+    process-wide ``acquire_sam3`` cache, so a ``Sam3PointSegmenter`` in the same
+    process reuses the same weights. Construction is
     cheap and side-effect-free so the dispatch path and unit tests can build the
     backend without the wheels or a GPU.
 
@@ -125,34 +133,18 @@ class Sam3Detector:
         self._torch: Any = None
         self._dtype: Any = None
         self._device: str = "cpu"
+        self._shared: SharedSam3 | None = None
 
     def _ensure_ready(self) -> None:
-        """Load torch + transformers and the model/processor on first use."""
+        """Take a reference on the process's shared SAM 3 (``acquire_sam3``) on first use."""
         if self._model is not None:
             return
-        try:
-            import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
-            from transformers import Sam3Model, Sam3Processor  # noqa: PLC0415
-        except ImportError as exc:  # pragma: no cover — env-provisioning guard
-            raise ROSRuntimeError(
-                "Sam3Detector needs 'torch' + 'transformers>=5.22' (Sam3Model). "
-                "Install with: just sync --group omdet."
-            ) from exc
-
-        self._torch = torch
-        if self._device_pref == "auto":
-            self._device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            self._device = self._device_pref
-        self._dtype = torch.bfloat16 if self._device.startswith("cuda") else torch.float32
-        # A pinned ``repo@sha`` source: HF wants the SHA as ``revision=``, not in the id.
-        from openral_rskill import split_repo_revision  # noqa: PLC0415
-
-        repo, rev = split_repo_revision(self._weights_source)
-        self._processor = Sam3Processor.from_pretrained(repo, revision=rev or "main")
-        # ``Any``: transformers types the decorated ``PreTrainedModel.to`` as taking a model.
-        model: Any = Sam3Model.from_pretrained(repo, revision=rev or "main", dtype=self._dtype)
-        self._model = model.to(self._device).eval()
+        self._shared = acquire_sam3(self._weights_source, self._device_pref)
+        self._torch = self._shared.torch
+        self._device = self._shared.device
+        self._dtype = self._shared.dtype
+        self._processor = self._shared.processor
+        self._model = self._shared.model
 
     def set_query(self, text: str) -> None:
         """Override the persistent class vocabulary (the ``detector_query`` topic).
@@ -261,23 +253,27 @@ class Sam3Detector:
     def _infer(
         self, rgb: NDArray[np.uint8], label: str, threshold: float, height: int, width: int
     ) -> dict[str, Any]:
-        """One SAM 3 forward pass for one text prompt, post-processed at frame size."""
+        """One SAM 3 forward pass for one text prompt, post-processed at frame size.
+
+        Holds ``SAM3_FORWARD_LOCK``: a co-resident SAM 3 user in this process (the
+        point segmenter) never runs its pass at the same time.
+        """
         inputs = self._processor(images=rgb, text=label, return_tensors="pt").to(self._device)
         inputs = {k: (v.to(self._dtype) if v.is_floating_point() else v) for k, v in inputs.items()}
-        with self._torch.inference_mode():
+        with SAM3_FORWARD_LOCK, self._torch.inference_mode():
             outputs = self._model(**inputs)
-        result: dict[str, Any] = self._processor.post_process_instance_segmentation(
-            outputs,
-            threshold=threshold,
-            mask_threshold=_MASK_THRESHOLD,
-            target_sizes=[(height, width)],
-        )[0]
+            result: dict[str, Any] = self._processor.post_process_instance_segmentation(
+                outputs,
+                threshold=threshold,
+                mask_threshold=_MASK_THRESHOLD,
+                target_sizes=[(height, width)],
+            )[0]
         return result
 
     def close(self) -> None:
-        """Release the model and free CUDA memory if we loaded onto the GPU."""
-        had_cuda = self._model is not None and self._device.startswith("cuda")
+        """Drop this detector's reference on the shared SAM 3 (the last one frees VRAM)."""
+        shared, self._shared = self._shared, None
         self._model = None
         self._processor = None
-        if had_cuda and self._torch is not None:  # best-effort VRAM reclaim
-            self._torch.cuda.empty_cache()
+        if shared is not None:
+            release_sam3(shared)

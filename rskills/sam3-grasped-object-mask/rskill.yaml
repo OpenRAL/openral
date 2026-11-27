@@ -1,0 +1,85 @@
+# rSkill manifest — Meta SAM 3 promptable point / box segmenter (kind: segmenter).
+#
+# The SAM 3 sibling of rskills/rskill-sam2_1-any-grasped_object_mask-bf16: same
+# kind, same SegmentInView contract (positive / negative point prompts and an
+# optional detector box, multimask, area-ascending candidates, no confidence
+# gate), different engine (sam3_hf, Sam3PointSegmenter on Sam3TrackerModel).
+#
+# Why: SAM 3's tracker head shares its vision backbone with the SAM 3 locator
+# (rskills/sam3-locator). Hosted in the locator's process (deploy_e2e does so
+# when the locator, the continuous detector and this segmenter are all SAM 3 on
+# the same weights), the segmenter costs ~25 MB beside the locator instead of a
+# separate SAM 2.1 process and CUDA context. Standalone it loads a whole SAM 3.
+#
+# Weights: facebook/sam3 under Meta's SAM License — posture "proprietary", as
+# for sam3-locator. Gated on the Hub: accept the licence and set HF_TOKEN.
+
+schema_version: "0.1"
+name: "OpenRAL/rskill-sam3-any-grasped_object_mask-bf16"
+version: "0.1.0"
+license: "proprietary"
+role: "s1"
+kind: "segmenter"  # Perception producer; emits masks, no Action
+
+embodiment_tags: ["any"]  # explicit embodiment-agnostic wildcard
+
+# RGB only; the mask -> depth intersection happens on the consumer's side.
+# Sam3TrackerProcessor resizes every input to 1008x1008.
+sensors_required:
+  - modality: "rgb"
+    min_width: 320
+    min_height: 240
+
+actuators_required: []
+
+runtime: "pytorch"
+quantization:
+  dtype: "bf16"
+  backend: "pytorch"
+# Standalone: a whole SAM 3 (1.6 GB allocated, measured for sam3-locator on an
+# RTX 5090). Beside a SAM 3 locator in the same process: +24 MiB allocated for the
+# tracker head, ~176 MiB peak per call (measured on an RTX 5070 Laptop, bf16).
+min_vram_gb:
+  bf16: 2.0
+  fp32: 4.0  # CPU / explicit fp32: twice the bf16 weights
+
+weights_uri: "hf://facebook/sam3@3c879f39826c281e95690f02c7821c4de09afae7"
+
+chunk_size: 1
+# MEASURED: ~295 ms warm median on an RTX 5070 Laptop (bf16, 640x480, one point);
+# the 1008^2 backbone pass dominates, as for the locator's ~53 ms per pass on an
+# RTX 5090. The 5090 segmenter latency is not measured yet; the budget follows the
+# locator's.
+latency_budget:
+  per_chunk_ms: 150.0
+
+segmenter:
+  engine: "sam3_hf"
+  max_prompt_points: 8
+  # Three nested hypotheses, all returned; the consumer picks on GEOMETRY.
+  multimask: true
+  min_mask_area_px: 64
+
+paper_url: "https://arxiv.org/abs/2511.16719"
+source_repo: "hf://facebook/sam3"
+
+description: >
+  Meta SAM 3 packaged as a promptable segmenter for grasped-object masking.
+  Answers a geometric point (or detector box) prompt with binary masks over the
+  current camera frame, for the object tracker and the HAL's vision
+  attachment-evidence producer. Runs SAM 3's tracker head on the vision backbone
+  it shares with the SAM 3 locator in the same process. Wraps facebook/sam3 (SAM
+  License, gated). Emits no actions and drives no actuators.
+
+actions:
+  - "detect"
+
+objects:
+  - "grasped object"
+
+scenes:
+  - "tabletop"
+  - "kitchen"
+  - "indoor"
+  - "household"
+  - "warehouse"

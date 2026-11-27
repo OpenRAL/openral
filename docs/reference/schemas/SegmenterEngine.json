@@ -4,6 +4,7 @@
   "description": "Backend that executes a ``kind: \"segmenter\"`` rSkill.",
   "type": "string",
   "enum": [
-    "sam2_hf"
+    "sam2_hf",
+    "sam3_hf"
   ]
 }
