@@ -3212,7 +3212,8 @@ def _run_launch(
     Teardown runs in three escalating stages so nothing survives,
     whatever the process-group topology:
 
-    1. Forward SIGINT/SIGTERM to the launch's session so ``ros2 launch``
+    1. Forward SIGINT/SIGTERM/SIGHUP (a closed ssh session sends the last, and
+       stops the graph rather than leaving it running) to the launch's session so ``ros2 launch``
        runs its graceful shutdown. Each node then unwinds its own
        ``main()``: rclpy's SIGINT handler shuts the context and raises out
        of ``spin``, and the ``finally`` runs the teardown — for the HAL
@@ -3254,11 +3255,13 @@ def _run_launch(
 
     prev_int = signal.signal(signal.SIGINT, _forward)
     prev_term = signal.signal(signal.SIGTERM, _forward)
+    prev_hup = signal.signal(signal.SIGHUP, _forward)  # closed ssh session
     try:
         proc.wait()
     finally:
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGHUP, prev_hup)
         _terminate_launch_group(proc, grace_s=grace_s)
         # ``ros2 launch`` spawns its nodes in their OWN process groups, so
         # ``killpg`` on the launch's group only reaps them via ros2
