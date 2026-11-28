@@ -421,6 +421,7 @@ def _detector_node_class() -> type:
 
             self._last_pub_ns = 0
             self._skill_live = False
+            self._status_sub: Any = None
             # Bounded stamped BGR history per camera for exact on-demand queries.
             self._frames: dict[str, deque[_CachedImageFrame]] = {}
             # Built across lifecycle transitions. The detector model
@@ -516,11 +517,10 @@ def _detector_node_class() -> type:
                 def _on_status(msg: Any) -> None:
                     self._skill_live = any(st.status in live for st in msg.status_list)
 
-                self._subs.append(
-                    self.create_subscription(
-                        GoalStatusArray, status_topic, _on_status, qos_profile_action_status_default
-                    )
+                self._status_sub = self.create_subscription(
+                    GoalStatusArray, status_topic, _on_status, qos_profile_action_status_default
                 )
+                self._subs.append(self._status_sub)
             if self._primary_id not in self._info_topics:
                 self.get_logger().warning(
                     f"no camera_infos entry for {self._primary_id!r}: detections carry no image "
@@ -606,6 +606,8 @@ def _detector_node_class() -> type:
             for sub in self._subs:
                 self.destroy_subscription(sub)
             self._subs = []
+            self._status_sub = None
+            self._skill_live = False
             if self._query_sub is not None:
                 self.destroy_subscription(self._query_sub)
                 self._query_sub = None
@@ -801,8 +803,17 @@ def _detector_node_class() -> type:
             )
 
         def _detect_and_publish(self, msg: Any) -> None:
-            if self._detector is None or self._skill_live:  # inactive, or a skill is running
+            if self._detector is None:  # inactive (VRAM released)
                 return
+            if self._skill_live:
+                # A skill is running. Unless its action server is gone (the runner died
+                # mid-goal): no status will ever clear the flag, so clear it here.
+                if self._status_sub is None or self._status_sub.get_publisher_count() > 0:
+                    return
+                self._skill_live = False
+                self.get_logger().warning(
+                    "continuous leg resumed: the paused-on action's status publisher is gone"
+                )
             now_ns = self.get_clock().now().nanoseconds
             if now_ns - self._last_pub_ns < self._min_period_ns:
                 return

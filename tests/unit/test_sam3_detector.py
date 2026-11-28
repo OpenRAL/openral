@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import pathlib
+import sys
 import types
 from typing import Any
 
@@ -271,10 +272,13 @@ def test_cuda_oom_frees_the_cache_and_retries_once() -> None:
 
     det = Sam3Detector(labels=["box"], model_id="m", weights_source="x")
     model = _scripted(det, {"box": [(0.9, [1.0, 1.0, 9.0, 9.0])]})
-    freed: list[int] = []
+    freed: list[bool] = []  # per empty_cache call: was an exception still being handled?
     det._torch = types.SimpleNamespace(
         inference_mode=contextlib.nullcontext,
-        cuda=types.SimpleNamespace(OutOfMemoryError=_OOMError, empty_cache=lambda: freed.append(1)),
+        cuda=types.SimpleNamespace(
+            OutOfMemoryError=_OOMError,
+            empty_cache=lambda: freed.append(sys.exc_info()[0] is not None),
+        ),
     )
     det._device = "cuda"
     real_call, calls = _Model.__call__, []
@@ -289,7 +293,9 @@ def test_cuda_oom_frees_the_cache_and_retries_once() -> None:
     md = det.detect(_frame(64, 48), 64, 48, "cam")
     assert md is not None and [d.label for d in md.detections] == ["box"]
     assert len(calls) == 2  # retried once after the OOM
-    assert len(freed) == 2  # once to make room, once to hand the cache back after the pass
+    # Once to make room, once to hand the cache back after the pass. Never inside the except
+    # block: there the traceback keeps the failed pass's tensors, and nothing is freed.
+    assert freed == [False, False]
 
 
 def test_mask_contour_caps_points_and_skips_empty_masks() -> None:
