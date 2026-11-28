@@ -2436,6 +2436,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // contact exemption applies: a peer cell trips wherever it is.
         // Reported as kind "peer" (#767): a stop against another robot reads apart from a
         // world stop on /openral/safety_status and in the evidence; the check is unchanged.
+        // Known limit: a peer the cameras see can trip the world-octomap phase above first and
+        // is then still reported "world"; checking world hits against the peer grid is a follow-up.
         if (peer_voxel_enabled_) {
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
