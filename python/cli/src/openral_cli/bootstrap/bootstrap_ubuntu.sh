@@ -162,9 +162,9 @@ UV_VERSION="${OPENRAL_UV_VERSION:-0.12.5}"
 JUST_VERSION="${OPENRAL_JUST_VERSION:-1.58.0}"
 arch="$(uname -m)"
 # Login shells (incl. `ssh host bash -lc ...`) read ~/.profile; ~/.bashrc is skipped
-# by non-interactive ssh commands. Idempotent via the marker line.
+# by non-interactive ssh commands. Optional 2nd arg: target file. Idempotent via the marker line.
 add_to_profile() {
-    local dir="$1" f="${HOME}/.profile"
+    local dir="$1" f="${2:-${HOME}/.profile}"
     grep -qs '^# openral: PATH$' "$f" && return 0
     printf '\n# openral: PATH\nexport PATH="%s:$PATH"\n' "$dir" >> "$f"
 }
@@ -183,6 +183,7 @@ if ! command -v uv >/dev/null 2>&1; then
   rm -rf "${tmp}"
 fi
 add_to_profile "${HOME}/.local/bin"
+add_to_profile "${HOME}/.local/bin" "${HOME}/.bashrc"  # new terminal tabs are non-login
 
 if ! command -v just >/dev/null 2>&1; then
   tmp="$(mktemp -d)"
