@@ -278,7 +278,7 @@ OPENARM_DESCRIPTION = RobotDescription(
     ],
     # RGB cameras (issue #191 Phase 3b): the manifest-driven node's
     # SimSensorBridge publishes these via MujocoArmHAL.read_images, which renders
-    # the MJCF camera `sim_camera_name or name`. Kept in sync with
+    # `sim_camera_name`, else `name` (the tabletop composer renames). Kept in sync with
     # robots/openarm/robot.yaml. The bimanual MJCF names its wrist cameras
     # `camera_wrist_*` and ships no head camera, so `top` is rigged in at
     # head_zed's nominal mount (see the manifest). vla_feature_key values are

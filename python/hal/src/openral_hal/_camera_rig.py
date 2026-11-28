@@ -14,9 +14,9 @@ into its ``parent_body`` (a wrist camera that tracks the gripper) or into
 already-composed model) is left untouched, so this composes cleanly with the
 scene-attach path and prop composers (openarm).
 
-The camera's MuJoCo name is ``sim_camera_name or name`` — the same key
-``MujocoArmHAL.read_images`` renders — so the rig and the reader agree by
-construction.
+A spliced camera is named ``sim_camera_name or name``. A sensor is skipped when
+either name is already in the MJCF, mirroring ``MujocoTwinRollout.read_images``,
+which renders ``sim_camera_name`` else (a renamed composed scene) ``name``.
 """
 
 from __future__ import annotations
@@ -130,7 +130,9 @@ def rig_cameras_into_mjcf(xml: str, sensors: list[SensorSpec]) -> tuple[str, boo
         for s in sensors
         if s.modality in _RIGGED_MODALITIES
         and s.sim_placement is not None
-        and (s.sim_camera_name or s.name) not in existing
+        # Either name present counts: the twin renders ``name`` when a composed scene
+        # renamed ``sim_camera_name`` to it, so splicing a second camera would duplicate it.
+        and not ({s.sim_camera_name, s.name} & existing)
     ]
     if not rigged:
         return xml, False

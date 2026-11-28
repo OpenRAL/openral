@@ -525,9 +525,9 @@ class SensorSpec(BaseModel):
     fov_v_deg: float | None = None
     # Optional override carrying the MJCF/MuJoCo camera name when it differs
     # from this sensor's logical ``name`` (issue #191 Phase 3b — mirrors
-    # ``JointSpec.sim_joint_name``). ``MujocoArmHAL.read_images`` renders
-    # ``sim_camera_name or name`` for each RGB sensor, keying the frame by the
-    # sensor ``name`` so ``SimSensorBridge`` finds it. ``None`` = "MJCF camera
+    # ``JointSpec.sim_joint_name``). ``MujocoArmHAL.read_images`` renders it, else
+    # ``name`` if a composed scene renamed it, keying the frame by the sensor
+    # ``name`` so ``SimSensorBridge`` finds it. ``None`` = "MJCF camera
     # name matches ``name``" (the common case). E.g. openarm's ``base`` sensor
     # renders the MJCF ``top`` camera.
     sim_camera_name: str | None = None
