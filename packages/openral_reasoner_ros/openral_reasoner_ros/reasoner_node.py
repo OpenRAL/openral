@@ -4765,7 +4765,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         ``_on_mission_verify_response``.
 
         Before that, ``task_step_without_verifier`` settles what no reward verdict
-        has to: a ``succeeded`` skill whose manifest sets
+        has to: a judged success (``judged_success``: the run's ``TaskOutcome`` came
+        from the scene's grade or a declared ``SuccessCondition``) on the task's
+        ``final_step`` completes the task, reward monitor or not; a ``succeeded``
+        skill whose manifest sets
         ``completes_task_on_success`` completes the task (only its step when the
         goal was not the task's ``final_step``), a task past its dispatch bound is
         abandoned, and with no reward monitor so is one whose *failed* attempts

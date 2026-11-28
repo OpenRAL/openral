@@ -17240,8 +17240,10 @@ class ExecuteRskillTool(_ReasonerToolBase):
             mission task and more skills must follow (drive to the kitchen, then
             pick the cup there). A skill whose own success completes its task
             (``RosIntegration.completes_task_on_success``) then completes only
-            this step: the task stays active. Default ``True`` keeps the
-            single-step task (``drive to x=4``) completing on that success.
+            this step: the task stays active, as it does on a judged success
+            (the scene's grade, or a declared ``SuccessCondition``). Default
+            ``True`` keeps the single-step task (``drive to x=4``) completing on
+            that success.
     """
 
     tool: Literal["execute_rskill"] = "execute_rskill"
@@ -17304,7 +17306,10 @@ class ExecuteRskillTool(_ReasonerToolBase):
         description=(
             "False when this goal is only one step of the active task and other skills must "
             "still run after it (e.g. drive to the kitchen, then pick the cup there): its "
-            "success then completes only this step, not the task. True when it finishes the task."
+            "success then completes only this step, not the task. True when it finishes the task: "
+            "a judged success of this goal (the scene's grade, or a declared success condition) "
+            "then completes the whole task, so set False when the goal is one part of it (one "
+            "box of several)."
         ),
     )
 
