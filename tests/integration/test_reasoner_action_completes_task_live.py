@@ -51,7 +51,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _NAV = "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose"
 
 
-def _reasoner() -> Any:  # reason: ReasonerNode imports only with ROS sourced
+def _reasoner(describe_answer: str = "no") -> Any:  # reason: ReasonerNode needs ROS sourced
     from openral_core import RobotDescription, RSkillManifest, WaitTool
     from openral_reasoner import build_tool_palette
     from openral_reasoner_ros import ReasonerNode
@@ -64,7 +64,9 @@ def _reasoner() -> Any:  # reason: ReasonerNode imports only with ROS sourced
     ]
     palette = build_tool_palette(installed_skills=manifests, robot_capabilities=robot.capabilities)
     node = ReasonerNode(
-        client=FakeToolUseClient(responses=[WaitTool() for _ in range(64)]),
+        client=FakeToolUseClient(
+            responses=[WaitTool() for _ in range(64)], describe_answer=describe_answer
+        ),
         palette=palette,
         tick_hz=0.2,
     )
@@ -634,5 +636,96 @@ def test_the_dispatch_bound_holds_when_no_reward_verdict_ever_comes() -> None:
         reasoner._dispatch_execute_rskill(pick, traceparent=None)  # after the offer: hand-off
         assert _status(mission) == "abandoned"
         assert mission.tasks[0].attempts == DEFAULT_MAX_TASK_DISPATCHES
+    finally:
+        rclpy.try_shutdown()
+
+
+def _with_frame(reasoner: Any) -> None:  # reason: ReasonerNode imports only with ROS sourced
+    """A fresh completion-camera frame, adjudicated on the executor thread (no pool)."""
+    reasoner._latest_completion_frame = b"\xff\xd8 a frame"
+    reasoner._latest_completion_frame_time = reasoner.get_clock().now()
+    reasoner._vlm_pool = None
+
+
+@pytest.mark.parametrize(("answer", "status"), [("yes", "done"), ("no", "active")])
+def test_a_budget_ended_unjudged_goal_asks_the_model_whether_the_task_is_done(
+    answer: str, status: str
+) -> None:
+    """No scene grade, no declared condition, no reward monitor: a goal that ran out its
+    budget leaves the task unknown, so the model is asked once. Yes completes the task;
+    no leaves it active for a retry, its failed attempt counted."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_core import ExecuteRskillTool
+    from openral_reasoner.mission import MissionState
+
+    rclpy.init()
+    try:
+        reasoner = _reasoner(describe_answer=answer)
+        _with_frame(reasoner)
+        vla = next(s.rskill_id for s in reasoner._palette.skills if s.rskill_id != _NAV)
+        call = ExecuteRskillTool(rskill_id=vla, prompt="pick up the cube")
+        mission = MissionState.from_prompt("pick up the cube")
+        reasoner._renderer.set_mission(mission)
+        mission.record_attempt(rskill_id=vla)
+        reasoner._maybe_verify_active_mission_task(
+            call, traceparent=None, succeeded=False, judged=False, budget_ended=True
+        )
+        assert reasoner._tool_use_client.describe_calls == 1
+        assert _status(mission) == status
+        assert mission.tasks[0].failures == 1
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_budget_ended_goal_the_scene_judged_asks_nothing() -> None:
+    """A scene grade (or a declared condition) decided the run: its verdict stands, the
+    model is not asked."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_core import ExecuteRskillTool
+    from openral_reasoner.mission import MissionState
+
+    rclpy.init()
+    try:
+        reasoner = _reasoner(describe_answer="yes")
+        _with_frame(reasoner)
+        vla = next(s.rskill_id for s in reasoner._palette.skills if s.rskill_id != _NAV)
+        call = ExecuteRskillTool(rskill_id=vla, prompt="pick up the cube")
+        mission = MissionState.from_prompt("pick up the cube")
+        reasoner._renderer.set_mission(mission)
+        mission.record_attempt(rskill_id=vla)
+        reasoner._maybe_verify_active_mission_task(
+            call, traceparent=None, succeeded=False, judged=True, budget_ended=True
+        )
+        assert reasoner._tool_use_client.describe_calls == 0
+        assert _status(mission) == "active"
+    finally:
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize(
+    ("prompt", "status"),
+    [("restock the three boxes", "done"), ("restock box x1 into lower slot 3", "active")],
+)
+def test_a_judged_success_completes_only_the_task_its_prompt_is(prompt: str, status: str) -> None:
+    """The scene graded the goal's prompt complete. That completes the mission task only
+    when the prompt is the task's own text: one box of a three-box restock does not."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_core import ExecuteRskillTool
+    from openral_reasoner.mission import MissionState
+
+    rclpy.init()
+    try:
+        reasoner = _reasoner()
+        vla = next(s.rskill_id for s in reasoner._palette.skills if s.rskill_id != _NAV)
+        mission = MissionState.from_prompt("restock the three boxes")
+        reasoner._renderer.set_mission(mission)
+        mission.record_attempt(rskill_id=vla)
+        reasoner._maybe_verify_active_mission_task(
+            ExecuteRskillTool(rskill_id=vla, prompt=prompt),
+            traceparent=None,
+            succeeded=True,
+            judged_success=True,
+        )
+        assert _status(mission) == status
     finally:
         rclpy.try_shutdown()

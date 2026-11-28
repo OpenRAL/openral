@@ -535,6 +535,10 @@ class SimAttachedHAL:
     #: ``reset_episode`` can start a fresh episode (the HAL node advertises the service).
     episode_reset_supported: bool = True
 
+    #: Whether the graded goal's rubric already grades a held object not placed (its
+    #: ``set_task`` reply); sent with each grade (``_notify_placement_grade``).
+    _placement_require_released: bool = False
+
     def __init__(
         self,
         env: SimEnv,
@@ -698,13 +702,16 @@ class SimAttachedHAL:
         # Count of ``env.step`` calls since ``connect`` — the step ordinal
         # reported alongside each task-success transition.
         self._step_count: int = 0
-        # Graded placement (``set_active_task``; logging only): the dispatched goal's
+        # Graded placement (``set_active_task``; logged, and handed to grade listeners
+        # while the goal runs): the dispatched goal's
         # prompt ("" between goals), the prompt being graded and its grade -> score
         # (None = ungraded), the grade the last step reported, the best one the goal
         # reached, and a latch for a backend whose ``set_task`` raised.
         self._active_task: str = ""
         self._placement_prompt: str = ""
         self._placement_scores: dict[str, float] | None = None
+        # Called with each grade of the graded goal (``add_placement_grade_listener``).
+        self._placement_grade_listeners: list[Callable[[dict[str, object]], None]] = []
         self._placement_grade: str = "fail"
         self._placement_best: str = "fail"
         self._set_task_failed: bool = False
@@ -1726,6 +1733,7 @@ class SimAttachedHAL:
         self._placement_grade = grade
         if scores.get(grade, 0.0) > scores.get(self._placement_best, 0.0):
             self._placement_best = grade
+        self._notify_placement_grade()
         sim_time_ns = self.sim_time_ns()
         self._emit_task_success(
             _EVENT_PLACEMENT_GRADE,
@@ -1738,6 +1746,42 @@ class SimAttachedHAL:
             sim_time_s=None if sim_time_ns is None else round(sim_time_ns / 1e9, 3),
             step=self._step_count,
         )
+
+    def add_placement_grade_listener(self, listener: Callable[[dict[str, object]], None]) -> None:
+        """Call ``listener`` with each grade of the graded goal.
+
+        The grade is ``{prompt, grade, score, require_released}``.
+
+        The scene's success condition for the goal's prompt (its ``placement_success``
+        rubric): the HAL node publishes it so the rSkill runner reports it as the goal's
+        task outcome. Called on the stepping thread; a raising listener is logged, never
+        allowed to break the step.
+        """
+        self._placement_grade_listeners.append(listener)
+
+    def _notify_placement_grade(self) -> None:
+        # Only while the graded goal runs: the rubric keeps grading after it ends (for the
+        # final log), but a late grade is no goal's outcome, and would read as the next
+        # goal's when it reuses the prompt.
+        if not self._active_task or self._active_task != self._placement_prompt:
+            return
+        scores = self._placement_scores or {}
+        grade = {
+            "prompt": self._placement_prompt,
+            "grade": self._placement_grade,
+            "score": scores.get(self._placement_grade, 0.0),
+            # A grade without it may count a still-held object as placed.
+            "require_released": self._placement_require_released,
+        }
+        for listener in self._placement_grade_listeners:
+            try:
+                listener(grade)
+            except Exception as exc:  # reason: an observability hook must never break actuation
+                _task_success_logger().warning(
+                    "sim.placement_grade_listener_failed",
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
 
     def _emit_placement_grade_final(self) -> None:
         """Log the ending goal's ``sim.placement_grade_final`` (no-op when it is ungraded)."""
@@ -2960,8 +3004,11 @@ class SimAttachedHAL:
         once and grades nothing. Each grade change then logs ``sim.placement_grade``
         and the goal's end ``sim.placement_grade_final``. The rubric keeps grading
         after the goal ends (an object released at the end still has to settle),
-        until the next goal's prompt replaces it. Logging only: never termination,
-        reset or the action path. No-op for a backend without ``set_task``.
+        until the next goal's prompt replaces it. While the goal runs, each grade also
+        reaches the ``add_placement_grade_listener`` listeners (the HAL node publishes it
+        for the rSkill runner, which ends the goal on the success grade); the HAL itself
+        never terminates, resets or touches the action path. No-op for a backend without
+        ``set_task``.
 
         Args:
             prompt: The executing instruction, verbatim; ``""`` when none is.
@@ -2993,6 +3040,10 @@ class SimAttachedHAL:
         self._placement_scores = (
             {str(k): float(v) for k, v in scores.items()} if reply.get("graded") else None
         )
+        self._placement_require_released = bool(reply.get("require_released", False))
+        if self._placement_scores is not None:
+            # The starting grade, so a goal that never improves reads `fail`.
+            self._notify_placement_grade()
         if self._placement_scores is None and reply.get("prompts"):
             self._emit_task_success(
                 _EVENT_PLACEMENT_GRADE_UNAVAILABLE,

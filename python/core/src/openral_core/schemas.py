@@ -6707,7 +6707,9 @@ class TaskOutcome(BaseModel):
         source: What decided it: ``success_condition`` (a declared ``SuccessCondition``
             over the tracked objects), ``skill`` (the skill's own completion signal, e.g.
             a wrapped action's terminal status), ``checker`` (an external completion
-            check ended the goal through ``/openral/rskill/complete``), or ``none``.
+            check ended the goal through ``/openral/rskill/complete``), ``scene`` (the
+            scene's own success condition for the prompt, e.g. deploy sim's
+            ``placement_success`` grade, which wins over the tracker's), or ``none``.
         reason: One line saying why, for a person and for the reasoner.
         object_ids: The tracked objects the verdict was read from: those resting in the
             region, else the one seen held or elsewhere. Empty when none.
@@ -6727,7 +6729,7 @@ class TaskOutcome(BaseModel):
     MAX_REASON_CHARS: ClassVar[int] = 240
 
     verdict: TaskVerdict
-    source: Literal["success_condition", "skill", "checker", "none"] = "none"
+    source: Literal["success_condition", "scene", "skill", "checker", "none"] = "none"
     reason: str = Field(max_length=MAX_REASON_CHARS)
     object_ids: tuple[str, ...] = ()
     resting: int = Field(default=0, ge=0)
@@ -17279,8 +17281,11 @@ class ExecuteRskillTool(_ReasonerToolBase):
             mission task and more skills must follow (drive to the kitchen, then
             pick the cup there). A skill whose own success completes its task
             (``RosIntegration.completes_task_on_success``) then completes only
-            this step: the task stays active. Default ``True`` keeps the
-            single-step task (``drive to x=4``) completing on that success.
+            this step: the task stays active. A judged success (the scene's
+            grade, or a declared ``SuccessCondition``) completes the task only
+            when the goal's prompt is the task's own text. Default
+            ``True`` keeps the single-step task (``drive to x=4``) completing on
+            that success.
         start_from_home: Move the arms to the robot's ``RobotDescription.home_pose`` before
             the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a
             manipulation skill whose view or reach the arms' current pose would spoil. A
@@ -17347,7 +17352,9 @@ class ExecuteRskillTool(_ReasonerToolBase):
         description=(
             "False when this goal is only one step of the active task and other skills must "
             "still run after it (e.g. drive to the kitchen, then pick the cup there): its "
-            "success then completes only this step, not the task. True when it finishes the task."
+            "success then completes only this step, not the task. True when it finishes the task. "
+            "A judged success (the scene's grade, or a declared success condition) completes the "
+            "task only when this goal's prompt is the task's own text."
         ),
     )
     start_from_home: bool = Field(

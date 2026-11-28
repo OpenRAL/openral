@@ -956,6 +956,12 @@ if _ROS2_AVAILABLE:
             self._goal_success_judge: SuccessJudge | None = None
             self._goal_task_outcome: TaskOutcome | None = None  # the one that ended the loop
             self._goal_completed_by = ""
+            # The scene's own grade (``/openral/sim/placement_grade``): the newest one
+            # received, and the one of the running goal's prompt (`_on_scene_grade`).
+            self._goal_prompt = ""
+            self._scene_grade: dict[str, Any] | None = None
+            self._goal_scene_grade: dict[str, Any] | None = None
+            self._scene_grade_sub: Any = None
             # Why the execution budget last lapsed (true elapsed + kind), so an
             # aborted goal's failure_reason can quote the overrun.
             self._last_deadline_miss: BudgetMiss | None = None
@@ -1136,6 +1142,22 @@ if _ROS2_AVAILABLE:
             )  # fmt: skip
             self._complete_srv = self.create_service(
                 _Trigger, "/openral/rskill/complete", self._on_complete,
+                callback_group=self._action_cb_group,
+            )  # fmt: skip
+            # The scene's own success condition for a goal's prompt, where the scene has one
+            # (deploy sim's ``placement_success`` rubric, graded by the HAL): it decides the
+            # goal's task outcome and ends the goal once met (`_scene_grade_met`).
+            from rclpy.qos import QoSDurabilityPolicy as _Durability
+            from rclpy.qos import QoSProfile as _QoSProfile
+            from rclpy.qos import QoSReliabilityPolicy as _Reliability
+            from std_msgs.msg import String as _String
+
+            self._scene_grade_sub = self.create_subscription(
+                _String, "/openral/sim/placement_grade", self._on_scene_grade,
+                _QoSProfile(
+                    reliability=_Reliability.RELIABLE, durability=_Durability.TRANSIENT_LOCAL,
+                    depth=1,
+                ),
                 callback_group=self._action_cb_group,
             )  # fmt: skip
 
@@ -1559,6 +1581,9 @@ if _ROS2_AVAILABLE:
                 self._safety_status_sub = None
                 self._safety_status = None
                 self._safety_status_recv_monotonic = 0.0
+            if self._scene_grade_sub is not None:
+                self.destroy_subscription(self._scene_grade_sub)
+                self._scene_grade_sub = None
             if self._safety_failure_sub is not None:
                 self.destroy_subscription(self._safety_failure_sub)
                 self._safety_failure_sub = None
@@ -1816,6 +1841,11 @@ if _ROS2_AVAILABLE:
                 self._goal_success_judge = None
                 self._goal_task_outcome = None
                 self._goal_completed_by = ""
+                self._goal_prompt = str(req.prompt)
+                # The HAL may have graded this prompt before the goal arrived: the reasoner
+                # sets the active task first, and the runner's own publish of the same
+                # prompt then changes nothing at the HAL.
+                self._goal_scene_grade = goal_scene_grade(self._scene_grade, self._goal_prompt)
                 self._grasp_hand_note = ""
                 self._goal_started_monotonic = time.monotonic()
             # Reward-gate signal: this instruction is now executing.
@@ -2556,8 +2586,12 @@ if _ROS2_AVAILABLE:
 
                 snapshot = self._aggregator.snapshot()
                 # Issue #635: once the goal's `end_on_success` condition has settled the
-                # policy is done, so the goal ends here instead of on its budget.
-                if self._success_condition_met(snapshot.tracked_objects):
+                # policy is done, so the goal ends here instead of on its budget. A scene
+                # that grades the goal's prompt decides instead: its success grade ends it.
+                if self._scene_grade_met(snapshot.tracked_objects) or (
+                    self._goal_scene_grade is None
+                    and self._success_condition_met(snapshot.tracked_objects)
+                ):
                     return "completed"
                 # Wrap inference so the Inference card and the rskill.id /
                 # rskill.role identity latches both populate. The store's
@@ -3632,6 +3666,41 @@ if _ROS2_AVAILABLE:
             )
             return True
 
+        def _on_scene_grade(self, msg: Any) -> None:
+            """Keep the latest scene grade of the running goal's own prompt."""
+            try:
+                grade = json.loads(msg.data)
+            except ValueError:
+                self.get_logger().warning(f"rskill_runner.scene_grade_unreadable: {msg.data!r}")
+                return
+            if not isinstance(grade, dict):
+                return
+            with self._goal_lock:  # never interleaved with a goal swapping its prompt
+                self._scene_grade = grade
+                if self._active_goal is not None:
+                    self._goal_scene_grade = (
+                        goal_scene_grade(grade, self._goal_prompt) or self._goal_scene_grade
+                    )
+
+        def _scene_grade_met(self, tracked: Any) -> bool:
+            """True once the scene grades the running goal a success with the object let go.
+
+            Latched for the Result. ``tracked`` is the world-state snapshot's tracked set: a
+            grade that does not itself require release (``scene_grade_ends_goal``) ends the
+            goal only once that set shows nothing held.
+            """
+            if not scene_grade_ends_goal(self._goal_scene_grade, tracked):
+                return False
+            outcome = scene_grade_outcome(self._goal_scene_grade)
+            if outcome is None:
+                return False
+            self._goal_task_outcome = outcome
+            self._goal_completed_by = "scene"
+            self.get_logger().info(
+                f"rskill_runner.scene_success_met rskill={self._active_skill_id}: {outcome.reason}"
+            )
+            return True
+
         @contextlib.contextmanager
         def _task_outcome_stamped(self, span_cm: Any, result: Any) -> Any:
             """Enter ``span_cm`` and, as the goal's body leaves it, stamp ``result``'s task outcome.
@@ -3655,7 +3724,8 @@ if _ROS2_AVAILABLE:
             """
             from openral_msgs.action import ExecuteRskill
 
-            outcome = self._goal_task_outcome
+            # A scene that grades the goal's prompt decides; the tracker only without one.
+            outcome = scene_grade_outcome(self._goal_scene_grade) or self._goal_task_outcome
             judge = self._goal_success_judge
             if outcome is None and judge is not None and self._aggregator is not None:
                 # A run that ended on its budget, a stop or a cancel is judged on what the
@@ -4713,6 +4783,8 @@ if _ROS2_AVAILABLE:
                 self._last_sent = []
                 self._held = None
                 self._current_tick_index = 0
+                # A grade from here on is of the ended goal, or seeds the next one.
+                self._scene_grade = None
             # Reward-gate signal: nothing executing now.
             self._publish_active_task("")
 
@@ -5982,6 +6054,83 @@ def _collect_image_handles(
             continue
         handles[sensor_to_slot.get(name, name)] = descriptor
     return handles
+
+
+def goal_scene_grade(grade: dict[str, Any] | None, prompt: str) -> dict[str, Any] | None:
+    """``grade`` when it is the scene's grade of ``prompt``, else ``None``.
+
+    Example:
+        >>> goal_scene_grade({"prompt": "p", "grade": "fail", "score": 0.0}, "p")["grade"]
+        'fail'
+        >>> goal_scene_grade({"prompt": "q", "grade": "fail", "score": 0.0}, "p") is None
+        True
+    """
+    if grade is None or not prompt or grade.get("prompt") != prompt:
+        return None
+    return grade
+
+
+def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
+    """Whether a scene grade ends the goal: its success grade, with the object let go.
+
+    A rubric with ``require_released`` already grades a held object not placed. Without it
+    a gripper holding the object still in the target passes, so the goal ends only once
+    ``tracked`` (a ``TrackedObjectSet``) shows no ``BOUND`` track; with no tracked set it
+    runs on (its outcome at the end is still the scene's grade).
+
+    Example:
+        >>> ok = {"prompt": "p", "grade": "complete", "score": 1.0, "require_released": True}
+        >>> scene_grade_ends_goal(ok, None)
+        True
+        >>> scene_grade_ends_goal({**ok, "require_released": False}, None)
+        False
+        >>> scene_grade_ends_goal({**ok, "score": 0.5}, None)
+        False
+    """
+    outcome = scene_grade_outcome(grade)
+    if grade is None or outcome is None or outcome.verdict is not TaskVerdict.SUCCEEDED:
+        return False
+    if grade.get("require_released") is True:
+        return True
+    from openral_core import TrackStatus
+
+    objects = getattr(tracked, "objects", None)
+    return objects is not None and all(o.status is not TrackStatus.BOUND for o in objects)
+
+
+def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
+    """The ``TaskOutcome`` a scene's own success condition gives a goal, or ``None`` (no grade).
+
+    ``grade`` is the HAL's ``/openral/sim/placement_grade`` for the goal's prompt. The
+    rubric's success grade (its first, the only one scoring 1.0, whatever the scene names
+    it) succeeds; any other grade fails. A scene that grades the prompt decides the goal;
+    the tracker's judgement is only for scenes without one.
+
+    Example:
+        >>> scene_grade_outcome({"prompt": "p", "grade": "complete", "score": 1.0}).verdict.value
+        'succeeded'
+        >>> scene_grade_outcome({"prompt": "p", "grade": "placed", "score": 1.0}).verdict.value
+        'succeeded'
+        >>> scene_grade_outcome({"prompt": "p", "grade": "partial", "score": 0.5}).verdict.value
+        'failed'
+        >>> scene_grade_outcome(None) is None
+        True
+    """
+    if grade is None:
+        return None
+    name = str(grade.get("grade", ""))
+    try:
+        success = float(grade.get("score", 0.0)) >= 1.0
+    except (TypeError, ValueError):
+        success = False  # an unreadable score is not a success
+    verdict = TaskVerdict.SUCCEEDED if success else TaskVerdict.FAILED
+    return TaskOutcome(
+        verdict=verdict,
+        source="scene",
+        reason=f"the scene graded the placement {name!r} (score {grade.get('score')})"[
+            : TaskOutcome.MAX_REASON_CHARS
+        ],
+    )
 
 
 def _effective_goal_prompt(manifest: RSkillManifest, prompt: str) -> str:

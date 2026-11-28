@@ -26,8 +26,10 @@ from openral_reasoner.mission import (
 __all__ = [
     "CASCADE_PROMPT_SOURCES",
     "OPERATOR_PROMPT_TOPIC",
+    "asks_completion_after_budget",
     "forgets_conversation",
     "is_operator_prompt",
+    "judged_prompt_is_task",
     "prompt_correlation_id",
     "should_rebuild_mission",
     "task_step_without_verifier",
@@ -196,6 +198,56 @@ def _marks_new_goal(metadata_json: str) -> bool:
     return isinstance(parsed, dict) and parsed.get("new_goal") is True
 
 
+def judged_prompt_is_task(prompt: str, task_text: str) -> bool:
+    """Whether a goal's ``prompt`` is the mission task's own text (case and spacing aside).
+
+    A judged success (the scene's grade, a declared ``SuccessCondition``) judges the goal's
+    prompt. It completes the task only when that prompt IS the task: a sub-step's success
+    (one box of a several-box restock) never closes the task.
+
+    Example:
+        >>> judged_prompt_is_task(
+        ...     "Restock box x1  into lower slot 3", "restock box x1 into lower slot 3"
+        ... )
+        True
+        >>> judged_prompt_is_task("restock box x1 into lower slot 3", "restock the three boxes")
+        False
+        >>> judged_prompt_is_task("", "restock the three boxes")
+        False
+    """
+    norm = " ".join(prompt.split()).casefold()
+    return bool(norm) and norm == " ".join(task_text.split()).casefold()
+
+
+def asks_completion_after_budget(
+    *,
+    budget_ended: bool,
+    judged: bool,
+    reward_available: bool,
+    final_step: bool,
+) -> bool:
+    """Whether a returning goal asks the reasoner's model if the task is done.
+
+    A goal that ran out its budget with nothing to judge it (no scene grade, no declared
+    ``SuccessCondition``: ``judged`` False) and no reward monitor to verify the task leaves
+    the task's state unknown, so the model is asked once, on the camera frame, whether it
+    was completed: yes completes the task, anything else retries it. A judged run, or one a
+    reward monitor verifies, is decided elsewhere; a sub-step (``final_step`` False) is not
+    the task.
+
+    Example:
+        >>> asks_completion_after_budget(
+        ...     budget_ended=True, judged=False, reward_available=False, final_step=True
+        ... )
+        True
+        >>> asks_completion_after_budget(
+        ...     budget_ended=True, judged=True, reward_available=False, final_step=True
+        ... )
+        False
+    """
+    return budget_ended and not judged and not reward_available and final_step
+
+
 def task_step_without_verifier(
     *,
     succeeded: bool,
@@ -204,12 +256,15 @@ def task_step_without_verifier(
     attempts: int,
     failures: int,
     final_step: bool = True,
+    judged_success: bool = False,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     max_dispatches: int = DEFAULT_MAX_TASK_DISPATCHES,
 ) -> tuple[Literal["complete", "step", "abandon"], str] | None:
     """Settle the active task after a dispatch returns, where no reward verdict decides it.
 
-    * ``complete`` — the skill succeeded, its manifest opts in
+    * ``complete`` — the run's task outcome is a judged success (``judged_success``: the
+      scene's own success condition, or a declared ``SuccessCondition``) on the task's
+      ``final_step``; or the skill succeeded, its manifest opts in
       (``RosIntegration.completes_task_on_success``) and the goal was the task's
       ``final_step``: the action's own success is the task's success, reward
       monitor or not.
@@ -268,6 +323,8 @@ def task_step_without_verifier(
         ... )[0]
         'abandon'
     """
+    if succeeded and judged_success and final_step:
+        return "complete", "the run's success condition judged the task done"
     if succeeded and completes_task_on_success and final_step:
         return "complete", "the skill's own success completes the task (completes_task_on_success)"
     is_step = succeeded and completes_task_on_success
