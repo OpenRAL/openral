@@ -17,13 +17,18 @@ from openral_hal.sim_attached import SimAttachedHAL
 
 
 class _Env:
+    def __init__(self, graded: bool = True) -> None:
+        self._graded = graded
+
     def set_task(self, prompt: str) -> dict[str, Any]:
+        if not self._graded:  # Isaac's reply for a goal with no candidate object left (#786)
+            return {"graded": False, "grade_scores": {}, "ungraded": "no carton left"}
         return {"graded": True, "grade_scores": {"fail": 0.0, "partial": 0.5, "complete": 1.0}}
 
 
-def _hal() -> SimAttachedHAL:
+def _hal(graded: bool = True) -> SimAttachedHAL:
     hal = SimAttachedHAL.__new__(SimAttachedHAL)  # the grading state only, no env boot
-    hal._env = _Env()  # type: ignore[assignment]  # reason: a set_task-only stand-in
+    hal._env = _Env(graded)  # type: ignore[assignment]  # reason: a set_task-only stand-in
     hal._step_count = 0
     hal._active_task = hal._placement_prompt = ""
     hal._placement_scores = None
@@ -55,6 +60,17 @@ def test_a_grade_after_the_goal_ends_reaches_no_listener() -> None:
     hal.set_active_task("")
     hal._observe_placement_grade("complete")
     assert [g["grade"] for g in seen] == ["fail"]
+
+
+def test_an_ungraded_goal_reaches_no_listener() -> None:
+    """A goal the scene leaves ungraded (#786: no candidate object) has no scene outcome:
+    no grade is published, so the runner never reports it as a failed scene grade."""
+    hal = _hal(graded=False)
+    seen: list[dict[str, object]] = []
+    hal.add_placement_grade_listener(seen.append)
+    hal.set_active_task("restock box x1 into lower slot 3")
+    hal._observe_placement_grade("fail")
+    assert seen == []
 
 
 def test_a_raising_listener_never_breaks_the_step() -> None:
