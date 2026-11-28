@@ -488,6 +488,25 @@ def _octomap_frames(description: RobotDescription) -> tuple[str, str]:
     return (description.odom_frame if mobile else base_frame), base_frame
 
 
+def _scene_carrier_params(
+    description: RobotDescription, backend_options: Mapping[str, object]
+) -> tuple[list[str], dict[str, object]]:
+    """A sim scene's carriers (#773): kernel ``collision_carrier_links``, self-filter params.
+
+    ``description`` is the robot as ``sim_scene_description`` returned it.
+
+    "Is the base driving" is read from TF under the octree's fixed frame
+    (``_octomap_frames``): ``odom`` on a mobile base, a fixed base's own frame (which never
+    moves, so its parked contents stay mapped).
+    """
+    from openral_core import link_attachment_carrier_links, link_attachment_contents
+
+    contents = link_attachment_contents(backend_options)
+    if contents:
+        contents["carrier_contents_motion_frame"] = _octomap_frames(description)[0]
+    return link_attachment_carrier_links(backend_options), contents
+
+
 #: ADR-0137, hazard-log Entry 103 (Safety-WG, 2026-11-22): one bound for the peer grid. The
 #: kernel refuses a grid received, or describing a world, more than this long ago; the producer
 #: sweeps each peer over this long and publishes nothing from inputs older than it.
@@ -3687,16 +3706,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 from openral_core import sim_scene_description
 
                 description = sim_scene_description(description, _scene.scene.backend_options)
-                # What the scene's carriers hold: dropped from the cloud while the base drives.
-                from openral_core import link_attachment_carrier_links, link_attachment_contents
-
-                carrier_contents = link_attachment_contents(_scene.scene.backend_options)
-                carrier_links = link_attachment_carrier_links(_scene.scene.backend_options)
-                if carrier_contents:  # "is the base driving": TF under the octree's frame
-                    # (odom on a mobile base; a fixed base's own frame, which never moves).
-                    carrier_contents["carrier_contents_motion_frame"] = _octomap_frames(
-                        description
-                    )[0]
+                carrier_links, carrier_contents = _scene_carrier_params(
+                    description, _scene.scene.backend_options
+                )
     # Checked with or without a deploy_config: a direct `ros2 launch` has peers too.
     scene_peers = _scene_peers(world_pose, hal_mode)
     # A rate the scene set, forwarded as the runner's `rate_hz` (0 = the manifest's).
