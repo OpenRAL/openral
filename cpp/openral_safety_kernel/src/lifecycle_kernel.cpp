@@ -1958,7 +1958,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             "place_target=%s depth_is_box_bound=%d grasp_exemption_active=%d "
             "grasp_target=%s grasp_exemption_source=%s%s%s "
             "workspace_gate_active=%d hand_speed_mps=%g "
-            "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s",
+            "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s "
+            "task_box_live=%d",
             kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
             static_cast<unsigned>(view.control_mode), msg->rskill_id.c_str(),
             static_cast<int>(hit.place_allowance_active),
@@ -1968,7 +1969,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             by_provider ? ":" : "", by_provider ? provider_->name() : "",
             static_cast<int>(std::strcmp(ws_gate, "none") != 0),
             voxel_grid_.workspace_region.hand_speed_mps, voxel_grid_.workspace_region.hand_lead_m,
-            ws_speed_measured_row_ ? "measured" : "commanded", hit.workspace_denied, ws_gate);
+            ws_speed_measured_row_ ? "measured" : "commanded", hit.workspace_denied, ws_gate,
+            // The declared box a provider is handed, whether or not #349 gates on it.
+            static_cast<int>(workspace_live()));
         if (std::strcmp(ws_gate, "none") != 0) {
           span->SetAttribute("safety.workspace_hand_speed_mps",
                              voxel_grid_.workspace_region.hand_speed_mps);

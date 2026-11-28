@@ -145,7 +145,6 @@ class _ReleaseThresholds(_Section):
     clear_timeout_s: float = Field(gt=0.0, le=10.0)
     clear_m: float = Field(gt=0.0, le=0.1)
     judge_clear_m: float = Field(gt=0.0)
-    drop_fits: int = Field(ge=1)
     joint_sample_max_age_s: float = Field(gt=0.0)
 
 

@@ -106,7 +106,6 @@ release:  # session.py release window; kernel/bridge/HAL values must follow (see
   clear_timeout_s: 3.0          # s: released-binding lifetime = kernel tracked_release_timeout_s = bridge released_clear_timeout_s
   clear_m: 0.04                 # m: hand box clearance that ends a release window = kernel tracked_release_clear_m
   judge_clear_m: 0.02           # m: pinch-to-target clearance at which the completion judge is asked
-  drop_fits: 2                  # consecutive in-hand fits away from every hand box that read as a drop
   joint_sample_max_age_s: 0.25  # s: oldest joint sample a late bind may use
 
 stall:  # stall.py JawStallDetector defaults

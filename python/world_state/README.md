@@ -75,9 +75,10 @@ Behaviour:
   window only (the kernel freezes the payload there), takes no fit, prompt or bind, and is then
   retired. The object is plain world until the target query finds it afresh under a new id.
 - **Bound tracks.** A BOUND track's `box` follows its in-hand camera refits, so the kernel's
-  binding-meets-hand check sees a carried object on the hand and a dropped one off it. Two
-  consecutive in-hand fits that meet no hand box are a drop: the binding is released as a jaw
-  opening releases it.
+  binding-meets-hand check sees a carried object on the hand and a dropped one off it. Only a
+  jaw opening releases a binding (one release owner, openral-pro#109): an object that slips out
+  of a jaw that stays shut rides as a phantom payload until the jaw opens. A held jaw that stops
+  squeezing is logged (`object_tracker.squeeze_release`), not acted on.
 - **Regions** (`TrackerSession`). In `tracking` / `on` the place declaration's region is the one
   CONFIRMED / OCCLUDED DESTINATION track labelled as its `destination_query`, stamped with its
   last map confirmation, while a payload is held (`place_region`). In `tracking` only, the
