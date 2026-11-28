@@ -45,7 +45,7 @@ import sys
 from glob import glob
 from importlib.metadata import EntryPoint, PackageNotFoundError, entry_points, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, NamedTuple, cast
 from urllib.parse import urlparse
 
 import click
@@ -396,8 +396,26 @@ _SAMPLE_RATIO_BY_MODE: dict[str, float] = {
 }
 
 
+def _print_version_and_exit(value: bool) -> None:
+    """Eager ``--version`` callback: print the bare version, nothing else, and exit."""
+    if value:
+        typer.echo(_cli_version())
+        raise typer.Exit()
+
+
 @app.callback()
-def _root(ctx: typer.Context) -> None:
+def _root(
+    ctx: typer.Context,
+    version_flag: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            callback=_print_version_and_exit,
+            is_eager=True,
+            help="Print the openral version and exit.",
+        ),
+    ] = False,
+) -> None:
     """Initialise tracing+logs, open the ``cli.command`` root span, or enter REPL.
 
     Bare ``openral`` invocations (no subcommand) drop into the interactive

@@ -110,6 +110,7 @@ _openral CLI entry point — `openral` command (typer-based)._
 - `_WIDE_MIN` (L151) — Minimum terminal columns (127) for the two-column layout, measured from the rendered box so the richest layout that fits is chosen and the box never overflows.
 - `_SIDE_BY_SIDE_MIN: int` (L152) — Minimum terminal columns (82) below which the logo stacks above the wordmark instead of sharing a line.
 - `_cli_version() -> str` — Best-effort `openral-cli` package version for the banner title; suppresses `PackageNotFoundError` and falls back to `"0.0.0"`.
+- `_print_version_and_exit(value: bool) -> None` — Eager `--version` callback on the root command: echoes `_cli_version()` (just the version and a newline, before tracing starts) and raises `typer.Exit`; the Pro launcher parses this over ssh.
 - `_print_banner() -> None` — Print `render_banner(_cli_version(), width=console.width)` to the REPL `console` at `_run_repl` startup, sizing to the live terminal.
 
 ### `python/cli/src/openral_cli/security.py`
