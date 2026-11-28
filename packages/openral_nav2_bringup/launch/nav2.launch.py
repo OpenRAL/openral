@@ -363,6 +363,19 @@ def _dock_differential(params: dict[str, Any]) -> None:
     progress["movement_time_allowance"] = 20.0
 
 
+def _leaves_nav_bt_empty(params_file: str) -> bool:
+    """Whether ``params_file`` names ``bt_navigator``'s ``default_nav_to_pose_bt_xml`` as ``""``.
+
+    Only then does the launch fill in the backup-recovery tree: an operator's own tree in a
+    custom params file is not replaced.
+    """
+    import yaml  # reason: launch-time only
+
+    params = yaml.safe_load(Path(params_file).read_text()) or {}
+    navigator = (params.get("bt_navigator") or {}).get("ros__parameters") or {}
+    return bool(navigator.get("default_nav_to_pose_bt_xml") == "")
+
+
 def _speed_capped_params_file(
     params_file: str,
     max_linear_m_s: float | None,
@@ -434,8 +447,10 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
             differential=description.base_kinematics == "differential",
         )
 
-    # The lidar base names this key ("" = Nav2's stock tree); see the XML's header.
-    rewrites["default_nav_to_pose_bt_xml"] = BACKUP_RECOVERY_BT_XML
+    # The lidar base names this key empty; see the XML's header. A params file that names
+    # its own tree (or omits the key) keeps it.
+    if _leaves_nav_bt_empty(params_file):
+        rewrites["default_nav_to_pose_bt_xml"] = BACKUP_RECOVERY_BT_XML
     resolved_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites=rewrites,
