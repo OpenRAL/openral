@@ -278,7 +278,9 @@ class _Client:
         assert res.error_code.val == SUCCESS, f"compute_fk({link}): {res.error_code.val}"
         return res.pose_stamped[0].pose
 
-    def plan(self, group: str, constraints: Any) -> tuple[int, float]:
+    def plan(
+        self, group: str, constraints: Any, start: dict[str, Any] | None = None
+    ) -> tuple[int, float]:
         from moveit_msgs.action import MoveGroup
 
         goal = MoveGroup.Goal()
@@ -289,6 +291,9 @@ class _Client:
         req.max_velocity_scaling_factor = 1.0
         req.max_acceleration_scaling_factor = 1.0
         req.start_state.is_diff = True
+        if start is not None:
+            req.start_state.joint_state.name = start["joint_state"]["name"]
+            req.start_state.joint_state.position = start["joint_state"]["position"]
         req.goal_constraints = [constraints]
         goal.planning_options.plan_only = True
         handle = self._wait(self.move.send_goal_async(goal), 10.0)
@@ -633,3 +638,27 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
     print("\n" + table)
     failed = [r for r in rows if r[2] and r[2][-1] != SUCCESS]
     assert not failed, f"{name}: goals that did not plan:\n{table}"
+
+
+@pytest.mark.skipif(not ros_pkg_available("moveit_ros_move_group"), reason="MoveIt not installed")
+def test_a_start_a_hair_outside_a_limit_still_plans_home(tmp_path: Path, ros_domain: int) -> None:
+    """q5090 aisle h15: the AMR's lift measured 1e-6 m below its lower limit, and
+    CheckStartStateBounds refused every move home. The skill clamps the start instead."""
+    from openral_rskill.ros_action_rskill import clamped_start_state
+
+    model, params = _model("openamrobot_v2", tmp_path)
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
+        assert client.move.wait_for_server(timeout_sec=60.0), "no /move_action"
+        start = {j: 0.0 for j in model.joints} | {"left_joint4": 1.2, "right_joint4": 1.2}
+        start["lift_joint"] = -1e-6  # the lift's lower limit is 0.0
+        client.state = start
+        time.sleep(1.0)
+        group, constraints = _via_skill(model.desc, _HOME)
+        clamp = clamped_start_state(model.desc, start)
+        assert clamp is not None
+        err, _took = client.plan(group, constraints, clamp)
+    assert err == SUCCESS, (tmp_path / "move_group.log").read_text()[-3000:]

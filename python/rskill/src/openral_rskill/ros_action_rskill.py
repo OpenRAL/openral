@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import time
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
@@ -236,6 +236,42 @@ def _merge_nested(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, 
         else:
             out[key] = override_val
     return out
+
+
+def clamped_start_state(
+    desc: RobotDescription, measured: Mapping[str, float]
+) -> dict[str, Any] | None:
+    """A MoveGroup ``request.start_state`` clamping joints measured past their limits.
+
+    A joint resting on its limit reads a hair past it (sim contact, encoder noise:
+    ``-1e-6`` m on a lift), and MoveIt's ``CheckStartStateBounds`` refuses any start
+    outside the model's bounds — ``fix_start_state`` only wraps continuous joints. The
+    generated model bounds non-gripper joints by the manifest ``position_limits``
+    (``openral_core.moveit_config``), so those are clamped to them, as a diff over
+    move_group's monitored state. ``None`` when every measured joint is in bounds.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(joints=[NS(name="lift", role="arm", position_limits=(0.0, 0.5))])
+        >>> clamped_start_state(desc, {"lift": -1e-6})
+        {'is_diff': True, 'joint_state': {'name': ['lift'], 'position': [0.0]}}
+        >>> clamped_start_state(desc, {"lift": 0.2}) is None
+        True
+    """
+    clamped: dict[str, float] = {}
+    for joint in desc.joints:
+        value = measured.get(joint.name)
+        if value is None or joint.position_limits is None or joint.role == "gripper":
+            continue
+        lower, upper = joint.position_limits
+        if not lower <= value <= upper:
+            clamped[joint.name] = min(max(float(value), lower), upper)
+    if not clamped:
+        return None
+    return {
+        "is_diff": True,
+        "joint_state": {"name": list(clamped), "position": list(clamped.values())},
+    }
 
 
 # The cuMotion MoveIt planning-pipeline id. Selecting it is a per-request
@@ -793,6 +829,11 @@ class ROSActionRskill(rSkillBase):
         target_names = [j.name for j in self._description.joints]
         self._unmoved_joint_padding = [float(measured.get(n, 0.0)) for n in target_names]
         self._unmeasured_slots = {i for i, n in enumerate(target_names) if n not in measured}
+        if self._integration.interface_type == "MoveGroup":
+            start = clamped_start_state(self._description, measured)
+            if start is not None:
+                self._goal_dict.setdefault("request", {})["start_state"] = start
+                log.info("ros_action_rskill.start_state_clamped", name=self.name, start=start)
 
     def _dispatch_and_cache_result(self) -> None:  # noqa: PLR0912  # reason: linear validate → reorder → pace sequence over one wrapped result
         """Send the wrapped goal and block on the result.
