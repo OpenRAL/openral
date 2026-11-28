@@ -70,6 +70,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | sub | `/openral/safety_status` | `openral_msgs/SafetyStatus` (RELIABLE, TRANSIENT_LOCAL) |
 | sub | `/openral/failure/safety` | typed safety failure report (feeds `evidence_json`) |
 | sub | `/openral/tracked_objects` | `openral_msgs/TrackedObjectSet` (grounding wait, success judge) |
+| sub | `/openral/sim/placement_grade` | `std_msgs/String` JSON `{prompt, grade, score}` (RELIABLE, TRANSIENT_LOCAL; deploy sim's grade of the goal's prompt, see `task_outcome`) |
 | sub | `/openral/failure/world_state` | `FailureTrigger` (tracker query escalations; only with tracking on) |
 | srv | `/openral/rskill/hold` (`SetBool`), `/openral/rskill/complete` (`Trigger`) | hold the last action; end the goal as completed |
 
@@ -214,6 +215,7 @@ if none arrives. The robot is already stopped; only the Result is delayed.
 
 | Source | When | Verdict |
 |---|---|---|
+| `scene` | deploy sim grades the goal's prompt (`placement_success`), published by the HAL node on `/openral/sim/placement_grade`; it wins over every source below | `succeeded` on the rubric's success grade (which also ends the goal); `failed` on any other |
 | `success_condition` | the goal carries a `SuccessCondition`, or the scene declares one for the goal's prompt (`DeployScene.success_conditions`); the goal's wins | `succeeded` once `min_count` objects of `object_label` rest released inside `region` for `settle_s`; `failed` when too few rest there and one is held or elsewhere; `unknown` otherwise |
 | `skill` | the skill raised `ROSRskillGoalSatisfied`, and no condition says `failed` | `succeeded` |
 | `checker` | a completion check ended the goal via `/openral/rskill/complete` | `succeeded` |
