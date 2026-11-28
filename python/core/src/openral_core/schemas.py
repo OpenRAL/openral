@@ -980,7 +980,8 @@ def link_attachment_carrier_links(backend_options: Mapping[str, object] | None) 
     The launch hands them to the kernel as ``collision_carrier_links``: what a carrier
     holds rests in it by design, so its geometry is checked against the arms
     (self-collision) and the scene's other robots, not against the world grid (its
-    contents) or a held payload (lifted out of it).
+    contents) or an attached payload, held or frozen after release (lifted out of it, or
+    released into it). The kernel refuses them outside ``hal_mode == "sim"``.
 
     Example:
         >>> link_attachment_carrier_links(

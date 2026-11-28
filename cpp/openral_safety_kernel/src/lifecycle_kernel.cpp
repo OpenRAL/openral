@@ -452,9 +452,10 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   this->declare_parameter<std::vector<std::string>>("collision_link_names",
                                                     std::vector<std::string>{});
   // A scene's carrier links (e.g. a tote on the lift). What it carries rests in it by
-  // design, so neither the WORLD grid (its contents) nor a held payload (lifted out of it)
-  // is checked against them. The arms (self-collision) and the peer grid still are.
-  // An unknown name is refused at configure.
+  // design, so neither the WORLD grid (its contents) nor an attached payload, held or
+  // frozen after release (lifted out of it, or released into it), is checked against them.
+  // The arms (self-collision) and the peer grid still are. An unknown name, or any name
+  // with hal_mode != "sim" (until Safety-WG review), is refused at configure.
   this->declare_parameter<std::vector<std::string>>("collision_carrier_links",
                                                     std::vector<std::string>{});
 
@@ -1170,7 +1171,7 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
         }
         carrier_links_[static_cast<std::size_t>(it - names.begin())] = 1;
         RCLCPP_WARN(this->get_logger(),
-                    "carrier link %s: not checked against the world grid or a held payload",
+                    "carrier link %s: not checked against the world grid or an attached payload",
                     name.c_str());
       }
     }
