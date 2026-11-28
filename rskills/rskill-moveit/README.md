@@ -57,3 +57,59 @@ openral:
   dtype: fp32
 ---
 
+
+# rskill-moveit-multi-motion
+
+One MoveIt rSkill for every robot OpenRAL ships: plan an arm or a camera, collision-free,
+from a goal in the robot's own terms.
+
+## What this skill does
+
+The reasoner sends one of four goals in `goal_params_json`:
+
+- `{"target": "named_pose", "named_pose": "home"}`: the arms to the manifest's `home_pose`.
+- `{"target": "pose", "arm": "<end effector>", "pose": {"position": [...], "orientation_rpy": [...]}}`:
+  an end effector's tip link to a pose.
+- `{"target": "look_at", "camera": "<sensor>", "look_at": {"direction": [1, 0, -0.5]}}` (or
+  `target_xyz`): aim a camera a joint chain moves.
+- `{"target": "joints", "joints": {"<joint>": value}}`: joint targets.
+
+## How it works
+
+`openral_rskill.moveit_goal.lower_moveit_goal` lowers the goal onto the joint, pose or look-at
+adapter over `ROSActionRskill`, in a planning group of the robot's MoveIt model:
+`openral_home`, one group per end effector, one per moving camera. The deploy launch
+generates that model from the manifest (`openral_core.moveit_config`) and runs `move_group`
+(OMPL) on it, with the safety kernel's voxels as its octomap (`moveit_scene_node`).
+
+### Observation → action contract
+
+Plan-only: `move_group` returns a trajectory, and the runner replays each waypoint as a
+`JOINT_POSITION` action on `/openral/candidate_action`, where the safety kernel checks it.
+`Action.joint_names` names the joints the plan moves; the rest are held. A start a hair past
+a joint limit is sent clamped (`clamped_start_state`).
+
+## Upstream model / training
+
+No learned model: [MoveIt 2](https://moveit.picknik.ai/) (Jazzy) plans with OMPL; KDL or
+pick_ik solve the inverse kinematics.
+
+## Supported robots / embodiments
+
+Every robot in `embodiment_tags`: each one's generated model plans in
+`tests/integration/test_moveit_all_robots.py`. A robot joins the list by passing it.
+
+## Sensors / observation contract
+
+None directly: the plan starts from `/joint_states`, and the world comes from the kernel's
+voxel grid (`/openral/world_voxels`), which the robot's depth sensors build.
+
+## Manifest summary
+
+`kind: ros_action`, `role: s1`, `ros_integration`: `moveit_msgs/MoveGroup` on `/move_action`,
+`goal_builder: moveit`, `result_trajectory_field: planned_trajectory.joint_trajectory`,
+`plan_only: true`, `pipeline_id: ompl`. Actions: `reach`, `look`.
+
+## License
+
+Apache-2.0, as MoveIt 2 (BSD-3-Clause) and OMPL (BSD-3-Clause) permit.
