@@ -181,39 +181,35 @@ def test_robots_without_a_model_fail_for_the_listed_reason(name: str, tmp_path: 
         _generate(name, tmp_path)
 
 
+def _attr(el: ET.Element, child: str, key: str, default: str) -> str:
+    """``el``'s ``<child key=...>``, else ``default``."""
+    node = el.find(child)
+    return default if node is None else str(node.get(key, default))
+
+
 def _fk(urdf_text: str, tip: str, q: dict[str, float]) -> Any:
     """Forward kinematics of ``tip`` from a URDF's joint origins and axes (revolute only)."""
     import numpy as np
     from openral_core.moveit_config import _axis_rotation, _rpy_matrix
 
-    root = ET.fromstring(urdf_text)
-    by_child = {
-        j.find("child").get("link"): j for j in root.iter("joint") if j.find("child") is not None
-    }
+    joints = [j for j in ET.fromstring(urdf_text).iter("joint") if j.find("child") is not None]
+    by_child = {_attr(j, "child", "link", ""): j for j in joints}
     chain = []
     link = tip
     while link in by_child:
         chain.append(by_child[link])
-        link = by_child[link].find("parent").get("link")
+        link = _attr(by_child[link], "parent", "link", "")
     t = np.eye(4)
     for j in reversed(chain):
-        origin = j.find("origin")
-        xyz = [
-            float(v)
-            for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()
-        ]
-        rpy = [
-            float(v)
-            for v in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()
-        ]
         step = np.eye(4)
-        step[:3, :3] = _rpy_matrix(*rpy)
-        step[:3, 3] = xyz
+        step[:3, :3] = _rpy_matrix(*(float(v) for v in _attr(j, "origin", "rpy", "0 0 0").split()))
+        step[:3, 3] = [float(v) for v in _attr(j, "origin", "xyz", "0 0 0").split()]
         t = t @ step
-        if j.get("type") in ("revolute", "continuous") and j.get("name") in q:
-            axis = [float(v) for v in j.find("axis").get("xyz").split()]
+        name = str(j.get("name", ""))
+        if j.get("type") in ("revolute", "continuous") and name in q:
+            axis = [float(v) for v in _attr(j, "axis", "xyz", "1 0 0").split()]
             rot = np.eye(4)
-            rot[:3, :3] = _axis_rotation(axis, q[j.get("name")])
+            rot[:3, :3] = _axis_rotation(axis, q[name])
             t = t @ rot
     return t
 
@@ -227,21 +223,22 @@ def test_a_calibration_offset_folds_into_the_model_exactly() -> None:
 
     yaml_path = str(_ROBOTS / "so101_follower" / "robot.yaml")
     desc = unit_gripper_curves(RobotDescription.from_yaml(yaml_path), yaml_path, "bench_laptop")
+    assert desc.assets.urdf is not None
     urdf_path = resolve_asset(desc.assets.urdf.ref, "urdf", manifest_dir=_ROBOTS / "so101_follower")
+    assert urdf_path is not None
     vendor = urdf_path.read_text(encoding="utf-8")
     model = moveit_urdf(desc, vendor)
     roll = next(j for j in desc.joints if j.name == "wrist_roll")
     assert roll.urdf_curve is not None
+    vendor_roll = next(  # the vendor's name for the joint that moves wrist_roll's link
+        str(j.get("name"))
+        for j in ET.fromstring(vendor).iter("joint")
+        if _attr(j, "child", "link", "") == roll.child_link
+    )
     tip = "gripper"
     for value in (-1.0, 0.0, 0.7):
         reported = {"wrist_roll": value}
-        calibrated = {
-            next(
-                j.get("name")
-                for j in ET.fromstring(vendor).iter("joint")
-                if j.find("child") is not None and j.find("child").get("link") == roll.child_link
-            ): value + math.pi / 2
-        }
+        calibrated = {vendor_roll: value + math.pi / 2}
         np.testing.assert_allclose(
             _fk(model, tip, reported),
             _fk(vendor, tip, calibrated),

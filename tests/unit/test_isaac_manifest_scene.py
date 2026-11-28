@@ -1704,31 +1704,31 @@ class _FakeWheelBase:
     """A two-wheel articulation root: wheel angles, a planar root pose and its velocities."""
 
     def __init__(self) -> None:
-        self.q = np.zeros(3)  # [left wheel, right wheel, an arm joint]
-        self.pos = np.array([1.0, 2.0, 0.1])
+        self.q: npt.NDArray[np.float64] = np.zeros(3)  # [left wheel, right wheel, an arm joint]
+        self.pos: npt.NDArray[np.float64] = np.array([1.0, 2.0, 0.1])
         self.yaw = 0.3
-        self.lin = np.zeros(3)
-        self.ang = np.zeros(3)
+        self.lin: npt.NDArray[np.float64] = np.zeros(3)
+        self.ang: npt.NDArray[np.float64] = np.zeros(3)
         self.wheel_speeds: list[list[float]] = []
 
-    def get_joint_positions(self) -> np.ndarray:
+    def get_joint_positions(self) -> npt.NDArray[np.float64]:
         return self.q.copy()
 
-    def get_world_pose(self) -> tuple[np.ndarray, np.ndarray]:
+    def get_world_pose(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         half = self.yaw / 2.0
         return self.pos.copy(), np.array([np.cos(half), 0.0, 0.0, np.sin(half)])
 
-    def get_linear_velocity(self) -> np.ndarray:
+    def get_linear_velocity(self) -> npt.NDArray[np.float64]:
         return self.lin.copy()
 
-    def get_angular_velocity(self) -> np.ndarray:
+    def get_angular_velocity(self) -> npt.NDArray[np.float64]:
         return self.ang.copy()
 
-    def set_linear_velocity(self, v: np.ndarray) -> None:
-        self.lin = np.asarray(v, dtype=float)
+    def set_linear_velocity(self, v: npt.NDArray[np.float64]) -> None:
+        self.lin = np.asarray(v, dtype=np.float64)
 
-    def set_angular_velocity(self, w: np.ndarray) -> None:
-        self.ang = np.asarray(w, dtype=float)
+    def set_angular_velocity(self, w: npt.NDArray[np.float64]) -> None:
+        self.ang = np.asarray(w, dtype=np.float64)
 
 
 def test_a_stopped_wheel_base_parks_only_at_rest_and_a_drive_releases_it(

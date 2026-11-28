@@ -30,6 +30,7 @@ installed; otherwise it skips. Runs ``move_group`` in its own process group on a
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import os
 import random
@@ -480,9 +481,10 @@ def _look_at_via_skill(desc: Any, client: Any, root: str, camera: str) -> tuple[
         desc,
     )
     assert builder == "look_at", builder
-    here = tuple(float(v) for v in cam[:3, 3])
+    here = (float(cam[0, 3]), float(cam[1, 3]), float(cam[2, 3]))
     unit = np.asarray(direction) / np.linalg.norm(direction)
-    target = tuple(float(v) for v in np.asarray(here) + unit * _DIRECTION_REACH_M)
+    aim = np.asarray(here) + unit * _DIRECTION_REACH_M
+    target = (float(aim[0]), float(aim[1]), float(aim[2]))
     gaze = compute_gaze_pose(here, target, frame_id=root, view_axis="+z")
     entry = build_look_at_constraints(camera_goal=gaze, link_name=mount, link_t_cam=link_t_cam)
     return lowered["request"]["group_name"], _constraints(entry)
@@ -610,12 +612,12 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
             attempt(MOVEIT_ALL_GROUP, "joints", all_goal)
         arms = [e.name for e in desc.end_effectors if e.name in model.tips]
         for arm in arms:
-            attempt(arm, "joints", lambda a=arm: joints_goal(a, a))
+            attempt(arm, "joints", functools.partial(joints_goal, arm, arm))
             kind = "position" if arm in model.position_only else "pose"
-            attempt(arm, kind, lambda a=arm: pose_goal(a))
+            attempt(arm, kind, functools.partial(pose_goal, arm))
         cameras = [s.name for s in desc.sensors if s.name in model.groups and s.name not in arms]
         for camera in cameras:
-            attempt(camera, "joints", lambda c=camera: camera_joints_goal(c))
+            attempt(camera, "joints", functools.partial(camera_joints_goal, camera))
             if len(model.groups[camera]) < LOOK_AT_MIN_JOINTS:  # a lift cannot aim a camera
                 rows.append((camera, "look_at", [], 0.0))
                 continue
@@ -623,7 +625,7 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
                 print(f"\n{name}/{camera} look_at skipped: {KNOWN_LOOK_AT_GAPS[(name, camera)]}")
                 rows.append((camera, "look_at", [], 0.0))
                 continue
-            attempt(camera, "look_at", lambda c=camera: look_goal(c))
+            attempt(camera, "look_at", functools.partial(look_goal, camera))
     table = "\n".join(
         f"{name:23} {g:15} {kind:9} start={how:7} err={','.join(map(str, errs)):11} {t:6.3f}s"
         for g, kind, errs, t in rows
