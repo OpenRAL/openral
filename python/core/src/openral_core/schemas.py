@@ -892,8 +892,9 @@ def _link_attachment_carriers(
     declares ``collision``.
 
     Raises:
-        ROSConfigError: A carrier on a link the robot does not have, a carrier name a
-            link already uses, or ``collision`` entries that are not collision primitives.
+        ROSConfigError: An entry with no ``prim``, a carrier on a link the robot does not
+            have, a carrier name a link already uses, or ``collision`` entries that are not
+            collision primitives.
     """
     if not isinstance(raw, list):
         return None
@@ -920,7 +921,9 @@ def _link_attachment_carriers(
     geometry = list(description.collision_geometry)
     pairs = list(description.allowed_collision_pairs)
     for entry in entries:
-        name = str(entry["prim"]).replace("/", "_")
+        if not isinstance(entry.get("prim"), str) or not entry["prim"]:
+            raise ROSConfigError(f"link_attachments entry {dict(entry)!r} names no prim.")
+        name = entry["prim"].replace("/", "_")
         link = str(entry.get("link", ""))
         if link not in links:
             raise ROSConfigError(
@@ -1016,6 +1019,10 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
     carrier link's frame (``sim_scene_description`` adds the link). In a scene of several
     robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
 
+    Raises:
+        ROSConfigError: ``contents_above_m`` is not a finite number >= 0, or its entry
+            has no box ``collision``.
+
     Example:
         >>> wall = {
         ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.2, 0.05]},
@@ -1040,6 +1047,13 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
             continue
         if entry.get("robot") is not None and me is not None and entry.get("robot") != me:
             continue
+        above = entry["contents_above_m"]
+        number = isinstance(above, int | float) and not isinstance(above, bool)
+        if not number or not 0 <= above < math.inf:
+            raise ROSConfigError(
+                f"link_attachments {entry.get('prim')!r}: contents_above_m must be a finite "
+                f"number >= 0, got {above!r}"
+            )
         corners: list[tuple[float, float, float]] = []
         for c in entry.get("collision") or []:
             geom = LinkCollisionGeometry.model_validate({**dict(c), "link_name": "carrier"})
@@ -1068,7 +1082,7 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
             )
         lo = [min(c[i] for c in corners) for i in range(3)]
         hi = [max(c[i] for c in corners) for i in range(3)]
-        hi[2] += float(entry["contents_above_m"])
+        hi[2] += float(above)
         links.append(str(entry["prim"]).replace("/", "_"))
         boxes.extend([(a + b) / 2 for a, b in zip(lo, hi, strict=True)] + [0.0, 0.0, 0.0])
         boxes.extend((b - a) / 2 for a, b in zip(lo, hi, strict=True))

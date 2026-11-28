@@ -69,3 +69,18 @@ def test_a_carrier_may_ride_a_mimic_link() -> None:
     )
     carrier = next(f for f in desc.fixed_attachments if f.child_link == "Tote")
     assert carrier.parent_link == "openarm_left_ee_link2"
+
+
+@pytest.mark.parametrize("above", [-0.01, float("nan"), float("inf"), True, "0.05"])
+def test_a_bad_contents_height_is_refused(above: object) -> None:
+    from openral_core import link_attachment_contents
+
+    with pytest.raises(ROSConfigError, match="contents_above_m"):
+        link_attachment_contents({"link_attachments": [_tote(contents_above_m=above)]})
+
+
+def test_a_carrier_without_a_prim_is_refused() -> None:
+    entry = _tote()
+    del entry["prim"]
+    with pytest.raises(ROSConfigError, match="names no prim"):
+        sim_scene_description(RobotDescription.from_yaml(AMR), {"link_attachments": [entry]})
