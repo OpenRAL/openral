@@ -300,6 +300,85 @@ def _set_position_limits(el: ET.Element, spec: JointSpec | None) -> None:
     limit.set("upper", _num(upper))
 
 
+#: How far a calibration curve's slope may be from +-1 and still fold into the URDF.
+_UNIT_SLOPE_TOL = 1e-6
+
+
+def _curve_offset(spec: JointSpec) -> tuple[float, float] | None:
+    """A non-gripper joint's ``urdf_curve`` as ``(slope, offset)``: ``urdf = slope * v + offset``.
+
+    ``None`` without a curve. Only a slope of +-1 (a calibration offset, maybe reversed)
+    folds into the URDF exactly (``_fold_curve``); anything else is refused: MoveIt would
+    plan the joint in the reported unit with the URDF's kinematics.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> _curve_offset(NS(name="roll", role="arm", urdf_curve=((-2.0, -0.43), (2.0, 3.57))))
+        (1, 1.57)
+    """
+    curve = getattr(spec, "urdf_curve", None)
+    if not curve or spec.role == "gripper":
+        return None
+    (x0, y0), (x1, y1) = curve[0], curve[-1]
+    slope = (y1 - y0) / (x1 - x0)
+    offset = y0 - slope * x0
+    linear = all(abs(y - (slope * x + offset)) <= _UNIT_SLOPE_TOL for x, y in curve)
+    if not linear or abs(abs(slope) - 1.0) > _UNIT_SLOPE_TOL:
+        raise ROSConfigError(
+            f"joint {spec.name!r}: urdf_curve is not an offset (slope {slope:g}); MoveIt "
+            "cannot plan a non-gripper joint through a non-linear calibration"
+        )
+    return round(slope), round(offset, 12)
+
+
+def _axis_rotation(axis: list[float], angle: float) -> list[list[float]]:
+    x, y, z = axis
+    c, s, t = math.cos(angle), math.sin(angle), 1.0 - math.cos(angle)
+    return [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ]
+
+
+def _fold_curve(el: ET.Element, spec: JointSpec | None) -> None:
+    """Fold a joint's calibration offset into its URDF origin, so MoveIt plans reported values.
+
+    ``urdf = slope * v + offset`` with ``slope`` +-1: a revolute joint turns by
+    ``Rot(axis, offset)`` after its origin (rotations about one axis commute), a prismatic
+    one shifts by ``offset`` along its axis; a slope of -1 also reverses the axis.
+    """
+    folded = None if spec is None else _curve_offset(spec)
+    if folded is None:
+        return
+    slope, offset = folded
+    origin = el.find("origin")
+    if origin is None:
+        origin = ET.SubElement(el, "origin", xyz="0 0 0", rpy="0 0 0")
+    xyz = [float(v) for v in origin.get("xyz", "0 0 0").split()]
+    rpy = [float(v) for v in origin.get("rpy", "0 0 0").split()]
+    axis_el = el.find("axis")
+    axis = [
+        float(v) for v in (axis_el.get("xyz", "1 0 0") if axis_el is not None else "1 0 0").split()
+    ]
+    rot = np.asarray(_rpy_matrix(*rpy))
+    if el.get("type") == "prismatic":
+        xyz = list(np.asarray(xyz) + rot @ (np.asarray(axis) * offset))
+    else:
+        rot = rot @ np.asarray(_axis_rotation(axis, offset))
+        rpy = [
+            math.atan2(rot[2, 1], rot[2, 2]),
+            math.atan2(-rot[2, 0], math.hypot(rot[2, 1], rot[2, 2])),
+            math.atan2(rot[1, 0], rot[0, 0]),
+        ]
+    origin.set("xyz", " ".join(_num(float(v)) for v in xyz))
+    origin.set("rpy", " ".join(_num(float(v)) for v in rpy))
+    if slope < 0:
+        if axis_el is None:
+            axis_el = ET.SubElement(el, "axis")
+        axis_el.set("xyz", " ".join(_num(-v) for v in axis))
+
+
 def _drop_infinite_bounds(el: ET.Element) -> None:
     """Drop a ``±inf`` joint bound, which urdfdom cannot parse; a revolute becomes continuous.
 
@@ -327,7 +406,8 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     ``position_limits`` (``_set_position_limits``). Every link's collision is replaced by its
     ``collision_geometry`` primitives (a link the URDF names differently by its
     ``manifest_link_aliases`` name); a link with none has no collision.
-    A ``±inf`` bound urdfdom cannot parse is dropped (``_drop_infinite_bounds``).
+    A ``±inf`` bound urdfdom cannot parse, the URDF's or the manifest's, is dropped
+    (``_drop_infinite_bounds``).
     Visuals and transmission / ros2_control / Gazebo blocks are dropped. With ``mesh_dir``,
     a box carrying ``tight_geometry`` hull vertices becomes that hull, written there as an
     STL: the kernel checks those boxes by their hulls, and their boxes overlap at the joints.
@@ -363,9 +443,11 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     root = _manifest_named(desc, urdf_text)
     specs = {j.name: j for j in desc.joints}
     for el in root.iter("joint"):
-        _drop_infinite_bounds(el)
         if "name" in el.attrib and el.find("parent") is not None:
             _set_position_limits(el, specs.get(el.attrib["name"]))
+            _fold_curve(el, specs.get(el.attrib["name"]))
+        # After the manifest's bounds: an unbounded manifest joint stays continuous.
+        _drop_infinite_bounds(el)
     links = {el.attrib["name"]: el for el in root.findall("link")}
     for link in links.values():
         for el in list(link):

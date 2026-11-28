@@ -4,7 +4,16 @@ The safety kernel checks an oriented voxel lattice (``openral_msgs/OccupancyVoxe
 MoveIt plans against an octomap. These functions decode the lattice, drop the cells the
 robot already touches (MoveIt 2.12 refuses a start state in collision) and encode the rest
 as an OcTree binary stream (octomap ``OccupancyOcTreeBase::writeBinaryNode`` format), so
-``move_group`` plans around exactly the voxels the kernel checks.
+``move_group`` plans around the voxels the kernel checks.
+
+Where the two worlds differ: MoveIt's octomap lacks the cells next to the robot's pose when
+the grid arrived (``cells_clear_of_robot``). MoveIt has no contact allowance: a start state
+touching any cell is refused outright, so a robot resting against an object, or one whose
+own body leaks into the grid, could never plan. The kernel keeps every cell and checks each
+waypoint against it; the contact it tolerates is its own declared allowances (the grasp
+region's contact links, workspace contact), not a hole in the grid. So a plan through a
+dropped cell is not refused by MoveIt but is still refused by the kernel unless one of its
+allowances covers the contact.
 
 Octree convention (octomap 1.10, depth 16): the key of coordinate ``c`` is
 ``floor(c / res) + 32768`` and a key's cell centre is ``(key - 32768 + 0.5) * res``. So grid
@@ -129,6 +138,11 @@ def cells_clear_of_robot(
     padding_m: float,
 ) -> NDArray[np.int64]:
     """The cells of ``indices`` whose centre is more than ``padding_m`` from every link volume.
+
+    MoveIt's octomap only (see the module docstring): the dropped cells stay in the grid the
+    kernel checks. ``moveit_scene_node``'s default ``padding_m``, half the cell diagonal plus
+    5 mm, drops every cell any part of which can touch a link volume (a cell reaches half its
+    diagonal from its centre), with 5 mm for the TF and primitive-fit error.
 
     Args:
         indices: ``(N, 3)`` occupied cell indices.

@@ -9,7 +9,15 @@ and sends plan-only ``MoveGroup`` goals per planning group:
 - every end-effector group: also a pose goal for its tip link at the FK pose
   (``/compute_fk``) of another one (position only under six DoF, as its KDL solver is).
   A camera group gets no pose goal: a camera's goal is a look-at, not its mount's pose;
-- ``openral_home``: a joint goal to ``home_pose``.
+- every camera group that can aim (two joints or more): a look-at tilting its view. A camera
+  whose mount the skill reads from TF at run time is planned with an identity mount (the
+  camera on its parent link): planning is checked, not the live skill's TF-based goal;
+- ``openral_home``: a joint goal to ``home_pose``; ``openral_all``: a joint goal over all of
+  its joints, through the skill when they lower to it, else sent to it directly.
+
+Goals go through rskill-moveit's lowering (``lower_moveit_goal``), and the group it picks
+must be the one under test. A camera group's joint goal is sent directly (the skill sends
+cameras look-ats only).
 
 Each goal's MoveIt error code and planning time is printed as a table (``pytest -s``).
 Robots with no model are ``tests/unit/test_moveit_config.py::EXPECTED_NO_MODEL``.
@@ -21,6 +29,7 @@ installed; otherwise it skips. Runs ``move_group`` in its own process group on a
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import random
@@ -38,7 +47,7 @@ import pytest
 import yaml
 
 from tests.integration._ros_pkg import ros_pkg_available
-from tests.unit.test_moveit_config import EXPECTED_NO_MODEL, _all_robots
+from tests.unit.test_moveit_config import _ROBOTS, EXPECTED_NO_MODEL, _all_robots
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("ROS_DISTRO") or not ros_pkg_available("moveit_ros_move_group"),
@@ -107,7 +116,17 @@ def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
 
     from tests.unit.test_moveit_config import _generate
 
-    desc, urdf, srdf = _generate(name, mesh_dir)
+    try:
+        desc, urdf, srdf = _generate(name, mesh_dir)
+    except pytest.skip.Exception:
+        # Only a remote (fetched) description may be unavailable; a local one must resolve.
+        from openral_core.schemas import RobotDescription
+
+        manifest = RobotDescription.from_yaml(str(_ROBOTS / name / "robot.yaml"))
+        ref = manifest.assets.urdf.ref if manifest.assets.urdf else manifest.assets.mjcf
+        if str(ref or "").startswith("file:"):
+            pytest.fail(f"{name}: its local description {ref} does not resolve")
+        raise
     parsed = parse_urdf_joints(urdf)
     joints = {
         n: _Joint(
@@ -331,9 +350,13 @@ def _sample(
 
 
 def _start_state(client: _Client, rng: random.Random) -> tuple[dict[str, float], str]:
-    """A collision-free whole-robot start: zero clamped into limits, else home, else sampled."""
+    """A collision-free whole-robot start: zero clamped into limits, else home, else sampled.
+
+    Validated for the whole robot (an empty group name), not one group: every group's goals
+    start from it.
+    """
     model = client.model
-    group = next(iter(model.groups))
+    group = ""
     zero = {n: min(max(0.0, j.lower), j.upper) for n, j in model.joints.items()}
     if client.valid(zero, group):
         return zero, "zero"
@@ -418,6 +441,11 @@ def _look_at_via_skill(desc: Any, client: Any, root: str, camera: str) -> tuple[
     Lowered by ``lower_moveit_goal`` (``direction``), then built as ``LookAtRskill`` does:
     the aimed-at point along the direction from the camera's current position, the gaze
     pose there (``compute_gaze_pose``), constraints on the camera's mount link.
+
+    An approximation for a camera whose mount the skill reads from TF at run time (a
+    ``parent_frame`` without ``static_transform_xyz_rpy``): with no TF here it is given an
+    identity mount (the camera on its parent link). That checks MoveIt plans a look-at for
+    the group, not the goal the live skill would build from TF.
     """
     import numpy as np
     from openral_core.geometry import compute_gaze_pose
@@ -493,13 +521,16 @@ _PLANNABLE = [r for r in _all_robots() if r not in EXPECTED_NO_MODEL]
 
 @pytest.mark.parametrize("name", _PLANNABLE)
 def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain: int) -> None:
-    from openral_core.moveit_config import MOVEIT_ALL_GROUP
+    from openral_core.moveit_config import MOVEIT_ALL_GROUP, MOVEIT_HOME_GROUP
 
     model, params = _model(name, tmp_path)
-    proc = _move_group(params, tmp_path)
-    client = _Client(model, ros_domain)
     rows: list[tuple[str, str, list[int], float]] = []
-    try:
+    # Unwound in reverse even if one step raises: the client closes, move_group is killed.
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
         for ready in (client.validity, client.fk):
             assert ready.wait_for_service(timeout_sec=60.0), (
                 tmp_path / "move_group.log"
@@ -511,11 +542,17 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
         time.sleep(1.0)  # move_group's state monitor takes the first /joint_states
 
         def attempt(group: str, kind: str, goal: Callable[[], Any]) -> None:
-            """Plan ``goal()``; a failure gets one fresh goal (OMPL and sampling are random)."""
+            """Plan ``goal()`` in ``group``; a failure gets one fresh goal (OMPL is random).
+
+            ``goal()`` returns the (planning group, constraints) sent, as the skill lowered
+            them: the group must be ``group``, the one under test.
+            """
             errs: list[int] = []
             took = 0.0
             for _ in range(GOAL_TRIES):
-                lowered = goal()  # (planning group, constraints), as the skill would send
+                lowered = goal()
+                if lowered is not None:
+                    assert lowered[0] == group, f"{kind} goal lowered to {lowered[0]}, not {group}"
                 err, took = (-1, 0.0) if lowered is None else client.plan(*lowered)
                 errs.append(err)
                 if err == SUCCESS:
@@ -551,13 +588,26 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
                 block["orientation_tolerance_rad"] = math.pi
             return _via_skill(desc, {"target": "pose", "arm": arm, "pose": block})
 
+        def all_goal() -> Any:
+            target = sample(MOVEIT_ALL_GROUP)
+            if target is None:
+                return None
+            if model.home and set(target) <= set(model.home):
+                # Every joint is a home joint: the skill would lower it to openral_home.
+                return MOVEIT_ALL_GROUP, _joint_goal(target)
+            return _via_skill(desc, {"target": "joints", "joints": target})
+
+        def camera_joints_goal(camera: str) -> Any:
+            target = sample(camera)  # the skill sends a camera look-ats only: sent directly
+            return None if target is None else (camera, _joint_goal(target))
+
         def look_goal(camera: str) -> Any:
             return _look_at_via_skill(desc, client, model.root, camera)
 
         if model.home:
-            attempt("home", "named_pose", lambda: _via_skill(desc, _HOME))
+            attempt(MOVEIT_HOME_GROUP, "named_pose", lambda: _via_skill(desc, _HOME))
         if MOVEIT_ALL_GROUP in model.groups:
-            attempt(MOVEIT_ALL_GROUP, "joints", lambda: joints_goal(MOVEIT_ALL_GROUP, None))
+            attempt(MOVEIT_ALL_GROUP, "joints", all_goal)
         arms = [e.name for e in desc.end_effectors if e.name in model.tips]
         for arm in arms:
             attempt(arm, "joints", lambda a=arm: joints_goal(a, a))
@@ -565,6 +615,7 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
             attempt(arm, kind, lambda a=arm: pose_goal(a))
         cameras = [s.name for s in desc.sensors if s.name in model.groups and s.name not in arms]
         for camera in cameras:
+            attempt(camera, "joints", lambda c=camera: camera_joints_goal(c))
             if len(model.groups[camera]) < LOOK_AT_MIN_JOINTS:  # a lift cannot aim a camera
                 rows.append((camera, "look_at", [], 0.0))
                 continue
@@ -573,9 +624,6 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
                 rows.append((camera, "look_at", [], 0.0))
                 continue
             attempt(camera, "look_at", lambda c=camera: look_goal(c))
-    finally:
-        client.close()
-        _kill(proc)
     table = "\n".join(
         f"{name:23} {g:15} {kind:9} start={how:7} err={','.join(map(str, errs)):11} {t:6.3f}s"
         for g, kind, errs, t in rows

@@ -907,15 +907,15 @@ _MoveIt's robot model for any robot, generated from its manifest so `move_group`
 - const `MOVEIT_ALL_GROUP = "openral_all"` — The group of every joint MoveIt may move (a joint goal over several arms). (L39)
 - const `PATH_CHECK_FRACTION = 0.0005` — OMPL's collision-check step along a path (*calibration point*: 0.005 let an r1pro finger pass through its torso). (L71)
 - `all_group_joints(desc) -> list[str]` (L47) — Every joint but the planar base's and the grippers.
-- `end_effector_tip_link(desc, ee_name) -> str` (L476) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
+- `end_effector_tip_link(desc, ee_name) -> str` (L558) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
 - `manifest_link_aliases(desc, urdf_text) -> dict[str, str]` (L218) — Manifest links the URDF names differently (an MJCF-derived manifest), mapped through the matched joints.
-- `model_link(desc, urdf_text, link) -> str` (L439) — The name the generated model gives a manifest link: the model renames vendor/MJCF links to the manifest's names, except one the manifest also names by its URDF name.
-- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L507) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
-- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L556) — KDL per chain group; position-only under six joints.
+- `model_link(desc, urdf_text, link) -> str` (L521) — The name the generated model gives a manifest link: the model renames vendor/MJCF links to the manifest's names, except one the manifest also names by its URDF name.
+- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L589) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
+- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L638) — KDL per chain group; position-only under six joints.
 - `moveit_ompl_groups(desc, urdf_text) -> dict[str, dict[str, float]]` (L74) — `ompl.<group>.longest_valid_segment_fraction` for every group.
 - `moveit_source_urdf(desc, manifest_dir=None) -> str` (L257) — The URDF text the model is built from: `assets.urdf`, else `assets.mjcf` converted by `mjcf_to_urdf`; `ROSConfigError` with neither (pusht_2d) or a runtime-only URDF, `AssetRefError` when the ref does not resolve. A manifest gripper joint the model lacks (sawyer's bare-arm MJCF) is left out of the model; any other unmatched joint raises.
-- `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L322) — The URDF with every manifest joint renamed (mimics too), `±inf` bounds dropped (urdfdom cannot parse them), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
-- `moveit_srdf(desc, urdf_text) -> str` (L583) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+- `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L401) — The URDF with every manifest joint renamed (mimics too), `±inf` bounds dropped (urdfdom cannot parse them), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
+- `moveit_srdf(desc, urdf_text) -> str` (L665) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
 
 ### `python/core/src/openral_core/mjcf_urdf.py`
 
@@ -936,12 +936,12 @@ _URDF joints and which one each manifest joint drives, by the URDF's own structu
 
 _ROS-free maths behind the MoveIt world-octomap bridge (`moveit_scene_node`): decode the kernel's oriented `OccupancyVoxels` lattice, drop cells near the robot's manifest collision volume (MoveIt 2.12 refuses a start state in collision), encode the rest as an OcTree binary stream (octomap depth 16, key = cell index + 32768, so the octomap pose is the grid pose). Byte-checked against liboctomap `writeBinaryData`._
 
-- const `OCTREE_KEY_OFFSET = 32768` — Added to a cell index to get its octree key. (L32)
-- `occupied_cell_indices(occupancy, size_x, size_y, size_z) -> NDArray[int64]` (L39) — `(N, 3)` indices of non-zero cells (row-major, x fastest).
-- `quat_to_matrix(q_xyzw) -> NDArray` (L69) — Rotation of a unit quaternion; `ROSConfigError` when not unit (incl. all-zero).
-- `grid_pose(origin, q_xyzw) -> NDArray` (L95) — `(4, 4)` lattice pose in the message frame.
-- `cells_clear_of_robot(indices, resolution, t_frame_grid, geometry, link_poses, padding_m) -> NDArray[int64]` (L123) — Cells whose centre is more than `padding_m` from every capsule/sphere/box primitive; links without a pose are skipped.
-- `octree_binary(keys) -> bytes` (L162) — OcTree binary stream of the occupied keys, unpruned; `b""` when empty; `ROSConfigError` for a key outside `[0, 65536)`.
+- const `OCTREE_KEY_OFFSET = 32768` — Added to a cell index to get its octree key. (L41)
+- `occupied_cell_indices(occupancy, size_x, size_y, size_z) -> NDArray[int64]` (L48) — `(N, 3)` indices of non-zero cells (row-major, x fastest).
+- `quat_to_matrix(q_xyzw) -> NDArray` (L78) — Rotation of a unit quaternion; `ROSConfigError` when not unit (incl. all-zero).
+- `grid_pose(origin, q_xyzw) -> NDArray` (L104) — `(4, 4)` lattice pose in the message frame.
+- `cells_clear_of_robot(indices, resolution, t_frame_grid, geometry, link_poses, padding_m) -> NDArray[int64]` (L132) — Cells whose centre is more than `padding_m` from every capsule/sphere/box primitive; links without a pose are skipped.
+- `octree_binary(keys) -> bytes` (L176) — OcTree binary stream of the occupied keys, unpruned; `b""` when empty; `ROSConfigError` for a key outside `[0, 65536)`.
 
 ### `python/core/src/openral_core/perception_geometry.py`
 

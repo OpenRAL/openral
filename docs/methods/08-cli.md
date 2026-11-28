@@ -302,13 +302,13 @@ _`openral check`: static, host-independent validation of the declarative robot/s
   - `errors() -> list[CheckFinding]` — Findings that fail the check. (L119)
   - `warnings() -> list[CheckFinding]` — Advisory findings (fail only under `--strict`). (L124)
   - `ok() -> bool` — True when there are no error-severity findings. (L129)
-- `check_description_graph(repo_root, *, resolve_remote_assets=False) -> GraphCheckReport` — Parses every robot/rskill/scene manifest, resolves `file:`/`ros2://` asset refs, and checks that scene `robot_id`s resolve, no scene sensor reuses a robot-manifest sensor's name (`check_scene_sensor_overrides`), every `robots/<id>/units/*.yaml` and scene `robot_unit` resolves and applies (`load_robot_unit`, `apply_sensor_overlays`), rSkill embodiment tags reach an in-repo robot, and sensor `parent_frame`s are declared — reusing `RobotDescription.from_yaml`/`resolve_asset` rather than parallel validation logic. (L341)
-- `check_command(--repo-root, --strict, --resolve-remote-assets, --json)` — The `openral check` leaf command; exit 1 on any error (and on warnings under `--strict`). Registered in `main.py` via `app.command("check")`. (L410)
+- `check_description_graph(repo_root, *, resolve_remote_assets=False) -> GraphCheckReport` — Parses every robot/rskill/scene manifest, resolves `file:`/`ros2://` asset refs, and checks that scene `robot_id`s resolve, no scene sensor reuses a robot-manifest sensor's name (`check_scene_sensor_overrides`), every `robots/<id>/units/*.yaml` and scene `robot_unit` resolves and applies (`load_robot_unit`, `apply_sensor_overlays`), rSkill embodiment tags reach an in-repo robot, and sensor `parent_frame`s are declared — reusing `RobotDescription.from_yaml`/`resolve_asset` rather than parallel validation logic. (L347)
+- `check_command(--repo-root, --strict, --resolve-remote-assets, --json)` — The `openral check` leaf command; exit 1 on any error (and on warnings under `--strict`). Registered in `main.py` via `app.command("check")`. (L416)
 - `_REMOTE_ASSET_PREFIXES: tuple[str, ...]` — Asset-ref prefixes (`rd:`/`gym_aloha:`/`openarm:`/`unitree:`/`makermods:`) that download a package or need a sim-only dep; skipped unless `resolve_remote_assets`. (L72)
 - `_SCENE_TIERS: dict[str, type[DeployScene]]` — Scene subdirectory name (`deploy`/`sim`/`benchmark`) → its schema class. (L85)
 - `_LOAD_ERRORS: tuple[type[Exception], ...]` — Exceptions a manifest `from_yaml`/`model_validate` may raise for a bad file, caught to produce a `CheckFinding` instead of crashing the whole check. (L92)
 - `_URDF_LINK_RE: re.Pattern[str]` — Matches a URDF `<link name="...">` tag, used to enumerate link names for the `frames` rule. (L163)
-- `_SEVERITY_STYLE: dict[str, str]` — `CheckFinding.severity` → Rich console style (`error` → red, `warning` → yellow). (L378)
+- `_SEVERITY_STYLE: dict[str, str]` — `CheckFinding.severity` → Rich console style (`error` → red, `warning` → yellow). (L384)
 
 ### `python/cli/src/openral_cli/install.py`
 _`openral install <group>` — post-install escape hatch for the Tier-0 curl-bash installer; each command wraps `_install_group` for one `uv sync --group` extras group (sim physics, LIBERO, MetaWorld, ManiSkill3, SimplerEnv, RoboCasa, RLDX sidecar) or the sudo+apt ROS 2 bootstrap._

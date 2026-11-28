@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openral_core.exceptions import ROSConfigError
@@ -53,6 +55,27 @@ def test_moveit_speaks_manifest_joint_names_with_the_kernels_shapes(
     ]
     assert len(meshes) == len(hulls) > 0
     assert all(Path(m.removeprefix("file://")).is_file() for m in meshes)
+
+
+def test_an_unbounded_manifest_joint_stays_continuous(
+    amr: tuple[RobotDescription, str], tmp_path: Path
+) -> None:
+    desc, urdf = amr
+    arm = next(
+        j for j in desc.joints if j.role not in ("base", "gripper", "torso") and j.position_limits
+    )
+    joints = [
+        j.model_copy(update={"position_limits": (float("-inf"), float("inf"))})
+        if j.name == arm.name
+        else j
+        for j in desc.joints
+    ]
+    out = ET.fromstring(moveit_urdf(desc.model_copy(update={"joints": joints}), urdf, tmp_path))
+    el = out.find(f"joint[@name='{arm.name}']")
+    assert el is not None
+    assert el.get("type") == "continuous"
+    limit = el.find("limit")
+    assert limit is None or not {"lower", "upper"} & set(limit.attrib)
 
 
 def test_the_home_group_and_self_exemptions_are_the_manifests(
@@ -156,3 +179,71 @@ def test_every_robot_gets_a_moveit_model_its_groups_can_plan(name: str, tmp_path
 def test_robots_without_a_model_fail_for_the_listed_reason(name: str, tmp_path: Path) -> None:
     with pytest.raises(ROSConfigError, match=re.escape(EXPECTED_NO_MODEL[name])):
         _generate(name, tmp_path)
+
+
+def _fk(urdf_text: str, tip: str, q: dict[str, float]) -> Any:
+    """Forward kinematics of ``tip`` from a URDF's joint origins and axes (revolute only)."""
+    import numpy as np
+    from openral_core.moveit_config import _axis_rotation, _rpy_matrix
+
+    root = ET.fromstring(urdf_text)
+    by_child = {
+        j.find("child").get("link"): j for j in root.iter("joint") if j.find("child") is not None
+    }
+    chain = []
+    link = tip
+    while link in by_child:
+        chain.append(by_child[link])
+        link = by_child[link].find("parent").get("link")
+    t = np.eye(4)
+    for j in reversed(chain):
+        origin = j.find("origin")
+        xyz = [
+            float(v)
+            for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()
+        ]
+        rpy = [
+            float(v)
+            for v in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()
+        ]
+        step = np.eye(4)
+        step[:3, :3] = _rpy_matrix(*rpy)
+        step[:3, 3] = xyz
+        t = t @ step
+        if j.get("type") in ("revolute", "continuous") and j.get("name") in q:
+            axis = [float(v) for v in j.find("axis").get("xyz").split()]
+            rot = np.eye(4)
+            rot[:3, :3] = _axis_rotation(axis, q[j.get("name")])
+            t = t @ rot
+    return t
+
+
+def test_a_calibration_offset_folds_into_the_model_exactly() -> None:
+    """so101's bench_laptop unit reads wrist_roll a quarter turn from the URDF's zero
+    (urdf = value + pi/2): the model plans reported values with the URDF's kinematics."""
+    import numpy as np
+    from openral_core.assets import resolve_asset
+    from openral_core.schemas import unit_gripper_curves
+
+    yaml_path = str(_ROBOTS / "so101_follower" / "robot.yaml")
+    desc = unit_gripper_curves(RobotDescription.from_yaml(yaml_path), yaml_path, "bench_laptop")
+    urdf_path = resolve_asset(desc.assets.urdf.ref, "urdf", manifest_dir=_ROBOTS / "so101_follower")
+    vendor = urdf_path.read_text(encoding="utf-8")
+    model = moveit_urdf(desc, vendor)
+    roll = next(j for j in desc.joints if j.name == "wrist_roll")
+    assert roll.urdf_curve is not None
+    tip = "gripper"
+    for value in (-1.0, 0.0, 0.7):
+        reported = {"wrist_roll": value}
+        calibrated = {
+            next(
+                j.get("name")
+                for j in ET.fromstring(vendor).iter("joint")
+                if j.find("child") is not None and j.find("child").get("link") == roll.child_link
+            ): value + math.pi / 2
+        }
+        np.testing.assert_allclose(
+            _fk(model, tip, reported),
+            _fk(vendor, tip, calibrated),
+            atol=1e-7,  # exact up to the URDF's 9-digit numbers
+        )

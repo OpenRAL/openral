@@ -18,6 +18,7 @@ Parameters:
 
 from __future__ import annotations
 
+import array
 import math
 from typing import Any
 
@@ -139,7 +140,8 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
             oc = Octomap()
             oc.header = msg.header
             oc.binary, oc.id, oc.resolution = True, "OcTree", res
-            oc.data = np.frombuffer(octree_binary(cells + OCTREE_KEY_OFFSET), dtype=np.int8)
+            # sequence<int8>: array("b") reinterprets each byte as signed (0xFF -> -1).
+            oc.data = array.array("b", octree_binary(cells + OCTREE_KEY_OFFSET))
             out.octomap.octomap = oc
             self._pub.publish(out)
 

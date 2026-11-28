@@ -3944,12 +3944,12 @@ class IsaacManifestScene(IsaacSceneBase):
         if v == 0.0 and w == 0.0:
             # Stopped: once the base is at rest, park it (wheels held, brake on), as a real
             # base's zero-speed loop and brake do, so the arms' reaction cannot move it.
-            # Until then the wheels brake it at a zero speed.
+            # Until then the wheels brake it at a zero speed. Once latched, the hold runs
+            # once per physics substep (``_before_substep``), not again here.
             if self._wheel_hold is None and self._base_at_rest():
                 self._latch_base()
             if self._wheel_hold is None:
                 self._set_wheel_speeds(0.0, 0.0)
-            self._hold_wheels()
         else:
             self._wheel_hold = self._root_hold = None
             half, radius = float(drive["separation"]) / 2.0, float(drive["radius"])
