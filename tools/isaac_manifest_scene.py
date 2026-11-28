@@ -1345,6 +1345,9 @@ def urdf_unset_velocity_joints(urdf_text: str) -> set[str]:
 
 # Wheel velocity-drive damping, N*m*s/rad: a tuning value (the twin's servo), not motor data.
 _WHEEL_DAMPING = 1000.0
+# Wheel hold at a zero twist, 1/s: the speed target per radian off the held angle. With
+# the damping above that is a 2e4 N*m/rad hold, as a motor controller's zero-speed loop.
+_WHEEL_HOLD_GAIN = 20.0
 
 
 def urdf_diff_drive(urdf_text: str) -> dict[str, Any] | None:
@@ -1453,6 +1456,22 @@ def wheel_odometry_step(
 def _wrapped_delta(new: float, old: float) -> float:
     """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
     return (new - old + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def wheel_hold_speeds(
+    angles: Sequence[float], hold: Sequence[float], gain: float = _WHEEL_HOLD_GAIN
+) -> list[float]:
+    """Wheel speed targets (rad/s) that pull each wheel back to its held angle.
+
+    A velocity drive with damping only lets a stopped wheel creep under any steady
+    torque (an arm swinging on the base); this adds the stiffness. Angles read wrapped.
+
+        >>> [round(v, 6) for v in wheel_hold_speeds([0.1, -0.2], [0.0, 0.0], gain=10.0)]
+        [-1.0, 2.0]
+        >>> [round(v, 6) for v in wheel_hold_speeds([-3.1], [3.1], gain=1.0)]
+        [-0.083185]
+    """
+    return [-gain * _wrapped_delta(q, h) for q, h in zip(angles, hold, strict=True)]
 
 
 def _toward(value: float, target: float, step: float) -> float:
@@ -2309,6 +2328,10 @@ class IsaacManifestScene(IsaacSceneBase):
         self._non_wheel_idx: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
         self._wheel_angles: tuple[float, float] | None = None
         self._wheel_twist = (0.0, 0.0)  # (vx, wz) on the wheels, ramped towards the command
+        # Wheel angles held while the twist is zero (no drive uses the base), else None,
+        # and the root pose held with them (position, wxyz quaternion).
+        self._wheel_hold: tuple[float, float] | None = None
+        self._root_hold: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
         self._mount_z = float(robot_spec.get("mount_z", 0.0))
         # base_frame link pose in the root frame, resolved at build (see _depth_clouds).
         self._root_to_base: NDArray[np.float64] = np.eye(4)
@@ -3826,6 +3849,7 @@ class IsaacManifestScene(IsaacSceneBase):
         """
         self._compensate_gravity()
         self._follow_links()
+        self._hold_wheels()
         if self._spec.get("gripper_followers_track", "target") != "measured" or not self._grippers:
             return
         if self._target is None:
@@ -3890,9 +3914,44 @@ class IsaacManifestScene(IsaacSceneBase):
         v = _toward(v, vx, float(a_lin) * self._base_dt)
         w = _toward(w, wz, float(a_ang) * self._base_dt)
         self._wheel_twist = (v, w)
-        half, radius = float(drive["separation"]) / 2.0, float(drive["radius"])
-        self._set_wheel_speeds((v - w * half) / radius, (v + w * half) / radius)
+        if v == 0.0 and w == 0.0:
+            # Stopped: latch the wheels where they are, as a real base's zero-speed loop
+            # or brake does, so the arms' reaction torque cannot roll or turn the base.
+            if self._wheel_hold is None:
+                self._latch_base()
+            self._hold_wheels()
+        else:
+            self._wheel_hold = self._root_hold = None
+            half, radius = float(drive["separation"]) / 2.0, float(drive["radius"])
+            self._set_wheel_speeds((v - w * half) / radius, (v + w * half) / radius)
         self._update_camera_poses()
+
+    def _read_wheel_angles(self) -> tuple[float, float]:
+        q = np.asarray(self._robot.get_joint_positions(), dtype=np.float64)
+        return float(q[self._wheel_idx[0]]), float(q[self._wheel_idx[1]])
+
+    def _latch_base(self) -> None:
+        self._wheel_hold = self._read_wheel_angles()
+        pos, quat = self._robot.get_world_pose()
+        self._root_hold = (np.asarray(pos, dtype=np.float64), np.asarray(quat, dtype=np.float64))
+
+    def _hold_wheels(self) -> None:
+        """Hold a latched base where it stopped (every physics substep).
+
+        The wheels are pulled back to their held angles, and the root is put back at its
+        held pose: the twin's wheels carry too little of the weight (frictionless
+        casters) to keep the base from sliding, so locked wheels alone let an arm's
+        reaction turn it (3 rad in 10 s on the aisle AMR, wheels within 5 mrad). A real
+        base on its brakes does not slide under its own arms.
+        """
+        if self._wheel_hold is None:
+            return
+        left, right = wheel_hold_speeds(self._read_wheel_angles(), self._wheel_hold)
+        self._set_wheel_speeds(left, right)
+        if self._root_hold is not None:
+            self._robot.set_world_pose(*self._root_hold)
+            self._robot.set_linear_velocity(np.zeros(3))
+            self._robot.set_angular_velocity(np.zeros(3))
 
     def hold_present_pose(self) -> None:
         """Hold every slot joint where it is and stop a wheel-driven base at once (an e-stop).
@@ -3910,7 +3969,8 @@ class IsaacManifestScene(IsaacSceneBase):
         self._drive_joint_positions(self._target)
         if self._wheel_idx:
             self._wheel_twist = (0.0, 0.0)
-            self._set_wheel_speeds(0.0, 0.0)
+            self._latch_base()
+            self._hold_wheels()
 
     def _planar_world(self) -> tuple[float, float, float, float]:
         """World ``(x, y, z, yaw)`` of the base without the mount height.
@@ -3981,6 +4041,7 @@ class IsaacManifestScene(IsaacSceneBase):
         self._base_pose = [0.0, 0.0, 0.0]
         self._wheel_angles = None
         self._wheel_twist = (0.0, 0.0)
+        self._wheel_hold = self._root_hold = None
         self._activate_placement_success(self._boot_placement_success)
         # world.reset() returns every object, dynamic, to its declared pose.
         self._release_carried()
