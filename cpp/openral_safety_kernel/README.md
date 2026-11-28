@@ -124,6 +124,7 @@ lowered from the manifest by the launch and not listed):
 | `world_voxel_max_cells` | `614125` | Lattice cap (85³ at 25 mm); a larger grid is refused |
 | `peer_voxel_enabled` | `false` | Peer-grid check; needs `world_voxel_enabled` |
 | `peer_voxel_deadline_ms`, `peer_voxel_data_age_budget_ms` | `300`, `300` | Same caps as the world grid |
+| `collision_carrier_links` | `[]` | Scene carrier links (#773): not checked against the world grid or an attached payload (held, or frozen after release); self-collision and the peer grid still check them. Unknown link or `hal_mode != sim`: configure refused. Set only by `deploy_e2e` from a sim scene's `link_attachments` |
 | `attached_collision_enabled`, `attached_collision_margin_m` | `false`, `0.0` | Carried-payload check |
 | `attached_collision_deadline_ms` | `500` | Freshness of `/openral/world_state_fast` |
 | `attached_contact_tolerance_m` | `0.001` | Physical slack (FK/pose noise) on an attested support depth |

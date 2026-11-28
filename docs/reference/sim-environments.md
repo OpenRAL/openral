@@ -215,7 +215,7 @@ scene:
 
 **Keep Isaac open.** Kit boots in 10 to 15 s. `--keep-sim-open` (`backend_options.keep_alive`) leaves the sidecar up so the next run of the same scene adopts it.
 
-**Objects.** `backend_options.objects` spawns props; `dynamic` is required on every entry. `stage_objects: [{name, prim}]` names rigid bodies the environment USD already holds. `link_attachments: [{prim, link}]` makes a USD prim ride a robot link (a tote on a lift), and `carries` holds named objects in it while the robot drives. A dynamic object without physics gets a rigid body and convex-hull colliders; `world.reset()` returns every object to its declared pose.
+**Objects.** `backend_options.objects` spawns props; `dynamic` is required on every entry. `stage_objects: [{name, prim}]` names rigid bodies the environment USD already holds. `link_attachments: [{prim, link}]` makes a USD prim ride a robot link (a tote on a lift), and `carries` holds named objects in it while the robot drives. With `collision` (box/capsule/sphere primitives in `link`'s frame) the prim is also a link of the robot for the safety kernel and the octomap self-filter (#773, sim only: the kernel refuses carrier links outside `hal_mode: sim`); `contents_above_m` (box collision only) drops what it carries from the octomap cloud while the base drives. See `openral_core.sim_scene_description` and `link_attachment_contents`. A dynamic object without physics gets a rigid body and convex-hull colliders; `world.reset()` returns every object to its declared pose.
 
 ```yaml
 backend_options:

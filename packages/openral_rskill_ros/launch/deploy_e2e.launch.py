@@ -488,6 +488,25 @@ def _octomap_frames(description: RobotDescription) -> tuple[str, str]:
     return (description.odom_frame if mobile else base_frame), base_frame
 
 
+def _scene_carrier_params(
+    description: RobotDescription, backend_options: Mapping[str, object]
+) -> tuple[list[str], dict[str, object]]:
+    """A sim scene's carriers (#773): kernel ``collision_carrier_links``, self-filter params.
+
+    ``description`` is the robot as ``sim_scene_description`` returned it.
+
+    "Is the base driving" is read from TF under the octree's fixed frame
+    (``_octomap_frames``): ``odom`` on a mobile base, a fixed base's own frame (which never
+    moves, so its parked contents stay mapped).
+    """
+    from openral_core import link_attachment_carrier_links, link_attachment_contents
+
+    contents = link_attachment_contents(backend_options)
+    if contents:
+        contents["carrier_contents_motion_frame"] = _octomap_frames(description)[0]
+    return link_attachment_carrier_links(backend_options), contents
+
+
 #: ADR-0137, hazard-log Entry 103 (Safety-WG, 2026-11-22): one bound for the peer grid. The
 #: kernel refuses a grid received, or describing a world, more than this long ago; the producer
 #: sweeps each peer over this long and publishes nothing from inputs older than it.
@@ -3803,6 +3822,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     scene_unit: str | None = None
     scene_backend: str | None = None
     world_pose: Pose6D | None = None
+    carrier_contents: dict[str, object] = {}
+    carrier_links: list[str] = []
     if deploy_config:
         from openral_core import DeployScene
 
@@ -3822,6 +3843,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 from openral_core import sim_scene_description
 
                 description = sim_scene_description(description, _scene.scene.backend_options)
+                carrier_links, carrier_contents = _scene_carrier_params(
+                    description, _scene.scene.backend_options
+                )
     # Checked with or without a deploy_config: a direct `ros2 launch` has peers too.
     scene_peers = _scene_peers(world_pose, hal_mode)
     # A rate the scene set, forwarded as the runner's `rate_hz` (0 = the manifest's).
@@ -3974,7 +3998,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # the MJCF, whose links are its body names (SO-100's `gripper_base` is `Fixed_Jaw`):
     # link-name parameters handed to the kernel are translated through it.
     kernel_link_name: dict[str, str] = {}
-    if description.assets.mjcf:
+    if description.assets.mjcf and carrier_links:
+        # The MJCF has no body for a scene carrier: the kernel would refuse
+        # `collision_carrier_links` at configure. Keep the manifest model, which has it.
+        print(
+            f"[deploy_e2e] scene carriers {carrier_links}: keeping the manifest "
+            "self-collision model (the MJCF has no carrier link)",
+            flush=True,
+        )
+    elif description.assets.mjcf:
         try:
             import mujoco
             from openral_core.assets import resolve_asset
@@ -4061,6 +4093,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # validated.
     kernel_params["collision_joint_names"] = [j.name for j in description.joints]
     kernel_params["collision_seed_dt_s"] = 0.0
+    if carrier_links:  # a scene carrier holds its contents: checked, but not against the world
+        kernel_params["collision_carrier_links"] = [
+            kernel_link_name.get(n, n) for n in carrier_links
+        ]
     # deploy-sim publishes /joint_states only as fast as the sim steps, which
     # slows to ~3 Hz under heavy VLA inference (the sim advances on the same host
     # the policy runs on). A 200 ms seed deadline would fail-closed on every
@@ -5816,6 +5852,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                             # A tracked payload's points are dropped whenever the tracker runs.
                             "tracked_clear_enabled": _tracked_clear_enabled(object_tracking),
                             "use_sim_time": use_sim_time,
+                            **carrier_contents,
                         }
                     ],
                     remappings=[
