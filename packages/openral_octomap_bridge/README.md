@@ -224,6 +224,8 @@ a validated track shape may still have its returns suppressed.
 | `joint_states_topic`, `world_state_topic` | `/joint_states`, `/openral/world_state_fast` | |
 | `base_frame`, `collision_base_dofs` | `""`, `[]` | A mobile manipulator's planar base dofs (the kernel's own), held at zero so the model is posed in `base_frame` and every TF lookup starts there. See below. |
 | `robot_mask_*` | off | The robot mask (below). |
+| `carrier_contents_links`, `carrier_contents_boxes` | `[]`, `[]` | A sim scene's carriers (#773, from `link_attachments` `contents_above_m`): per carrier link, a box (`x y z roll pitch yaw hx hy hz` in that link's frame) holding what it carries. While the base moves its points are dropped; parked, the carrier and its contents are mapped. The carrier links are left out of the robot masks. |
+| `carrier_contents_motion_frame`, `carrier_contents_window_s`, `carrier_contents_moving_m`, `carrier_contents_moving_rad` | `odom`, `0.25`, `0.01`, `0.02` | "The base moves": the root frame moved more than this under the motion frame over the window. The launch sets the octree's fixed frame (`odom`, or a fixed base's own frame). A failed lookup counts as moving. |
 
 Joint positions are linearly interpolated at the capture stamp. A frame is refused (dropped,
 counted, WARN rate-limited) when the samples around it are more than two
