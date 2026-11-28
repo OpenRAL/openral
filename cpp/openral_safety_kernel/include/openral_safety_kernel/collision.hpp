@@ -1889,8 +1889,9 @@ void carry_attached_contacts(std::uint8_t* contact_mask, std::size_t cells,
 /// ADR-0121: a pair still about to trip whose attach link and other link are both in `gate`'s mask
 /// is offered to its provider (`payload_self_pair`) last; `nullptr` = no provider. A frozen payload
 /// is offered only in its release window, on the hand that let it go (`release_hand_link`).
-/// `carrier_links`: per link, non-zero = a scene carrier (`collision_carrier_links`), whose
-/// contents a held payload was lifted out of: never checked against the payload (null = none).
+/// `carrier_links`: per link, non-zero = a scene carrier (`collision_carrier_links`): never
+/// checked against an attached payload, held or frozen after release (a payload is lifted out
+/// of, or released into, what the carrier holds; null = none).
 /// The workspace under which `check_attached_self_collision` narrows a refined box payload to its
 /// measured inner box, when that differs from its rule workspace: with #349 handed to an exemption
 /// provider (ADR-0121) the rule workspace is `nullptr` (the provider decides the pairs), but the
