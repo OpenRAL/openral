@@ -1,7 +1,8 @@
 <!--
   Nav2's stock navigate_to_pose_w_replanning_and_recovery.xml (Jazzy) with one change: the
-  controller's own recovery (inner FollowPath RecoveryNode) backs the base up 0.30 m after
-  clearing the local costmap, so it runs on the FIRST controller failure.
+  controller's own recovery (inner FollowPath RecoveryNode) backs the base up after clearing
+  the local costmap, so it runs on the FIRST controller failure. Its 0.30 m / 0.10 m/s are
+  placeholders: nav2.launch.py rewrites them per base (backup_distance_m).
 
   Why: a docked AMR faces its shelf ~0.13 m away. Leaving the dock is an in-place turn next to
   the shelf, and MPPI can settle on a near-zero command there ("Failed to make progress"). The

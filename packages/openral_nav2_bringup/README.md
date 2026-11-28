@@ -233,8 +233,8 @@ never backed out: a docked AMR whose MPPI stalled beside its shelf sat there for
 
 **Sized per base.** The backup distance comes from the robot manifest's `footprint_polygon`
 (`backup_distance_m`): circumscribed radius minus inscribed radius, plus the costmap's
-footprint padding. A base that touched an obstacle anywhere on its outline can then turn in
-place. The speed is 0.10 m/s, capped by the manifest's `max_base_linear_speed_m_s`. The
+footprint padding. A base that touched an obstacle dead ahead (a docked base facing its
+shelf) can then turn in place; one beside or behind it is not cleared by backing straight. The speed is 0.10 m/s, capped by the manifest's `max_base_linear_speed_m_s`. The
 launch writes the sized tree to a temp file and points `default_nav_to_pose_bt_xml` at it.
 
 Nav2's stock tree is kept for:
