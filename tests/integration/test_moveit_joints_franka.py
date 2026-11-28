@@ -2,10 +2,11 @@
 
 Brings up the upstream ``moveit_resources_panda_moveit_config`` demo launch as a subprocess
 (real ``move_group`` + ``ros2_control`` fake hardware + ``robot_state_publisher``), then
-drives the ``JointGoalRskill`` adapter selected by ``ros_integration.goal_builder: "joint"``
-from the in-tree ``rskills/rskill-moveit-joints/`` manifest. Asserts the planner returns a
-non-empty trajectory the adapter caches, reorders into the host ``RobotDescription`` joint
-order, and emits waypoints paced by ``time_from_start`` until ``ROSRskillGoalSatisfied``
+drives the ``JointGoalRskill`` adapter that the unified ``rskills/rskill-moveit/`` manifest
+lowers a ``{"target": "joints"}`` goal onto (``openral_rskill.moveit_goal``). Asserts the
+planner returns a non-empty trajectory the adapter caches, reorders into the host
+``RobotDescription`` joint order, and emits waypoints paced by ``time_from_start`` until
+``ROSRskillGoalSatisfied``
 fires once the measured joints reach the last one.
 
 Gates per CLAUDE.md §1.11 / §1.12: ``ROS_DISTRO`` env set (sourced ROS 2 workspace); ``rclpy``
@@ -16,6 +17,7 @@ importable; ``moveit_resources_panda_moveit_config`` available as an ament packa
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,15 @@ pytest.importorskip("rclpy")
 # test_look_at_franka.py).
 
 
+_PANDA_HOME = dict(
+    zip(
+        [f"panda_joint{i}" for i in range(1, 8)],
+        [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785],
+        strict=True,
+    )
+)
+
+
 # ── Test ────────────────────────────────────────────────────────────────────
 
 
@@ -48,8 +59,9 @@ def test_moveit_joints_rskill_plans_and_replays_waypoints(
     """The wrapped MoveIt rSkill returns a real trajectory and replays it.
 
     End-to-end exercise of the adapter contract: (1) load the in-tree
-    ``OpenRAL/rskill-moveit-multi-joints`` manifest from
-    ``rskills/rskill-moveit-joints/rskill.yaml`` (no HF Hub fetch); (2) construct
+    ``OpenRAL/rskill-moveit`` manifest from
+    ``rskills/rskill-moveit/rskill.yaml`` (no HF Hub fetch), with the Franka home as a lowered
+    ``joints`` goal; (2) construct
     ``ROSActionRskill`` against the running ``move_group`` on the canonical Franka panda
     ``RobotDescription``; (3) drive ``configure()`` + ``activate()`` — the adapter opens an
     ``ActionClient`` on ``/move_action`` and parses the manifest's ``default_goal_json``;
@@ -71,15 +83,23 @@ def test_moveit_joints_rskill_plans_and_replays_waypoints(
     )
     from openral_core.schemas import ControlMode
     from openral_rskill.joint_goal_rskill import JointGoalRskill
+    from openral_rskill.moveit_goal import lower_moveit_goal
 
     repo_root = Path(__file__).resolve().parents[2]
-    manifest_path = repo_root / "rskills" / "rskill-moveit-joints" / "rskill.yaml"
+    manifest_path = repo_root / "rskills" / "rskill-moveit" / "rskill.yaml"
     franka_yaml = repo_root / "robots" / "franka_panda" / "robot.yaml"
     assert manifest_path.exists(), f"manifest missing: {manifest_path}"
     assert franka_yaml.exists(), f"Franka robot.yaml missing: {franka_yaml}"
 
     manifest = RSkillManifest.from_yaml(str(manifest_path))
     description = RobotDescription.from_yaml(str(franka_yaml))
+    builder, lowered = lower_moveit_goal(
+        {"target": "joints", "arm": "panda_hand", "joints": _PANDA_HOME}, description
+    )
+    assert builder == "joint"
+    # The stock moveit_resources demo names its group `panda_arm`; a deploy launch
+    # generates the per-robot groups lower_moveit_goal targets.
+    lowered["request"]["group_name"] = "panda_arm"
 
     rclpy.init()
     node: Any = None
@@ -94,6 +114,7 @@ def test_moveit_joints_rskill_plans_and_replays_waypoints(
             robot_description=description,
             prompt="move to home",
             prompt_metadata_json="",
+            goal_params_json=json.dumps(lowered),
         )
         skill.configure()
         skill.activate()

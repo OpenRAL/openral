@@ -7,7 +7,7 @@ wrapper-on-VLA bug downstream.
 No mocks (CLAUDE.md §1.11) — every test constructs a real
 ``RSkillManifest`` against a real
 ``RosIntegration`` literal that matches the on-disk
-shape of ``rskills/rskill-moveit-joints/rskill.yaml``.
+shape of ``rskills/rskill-moveit/rskill.yaml``.
 """
 
 from __future__ import annotations

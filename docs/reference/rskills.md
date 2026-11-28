@@ -201,10 +201,19 @@ The reasoner also maintains a self-written **`MEMORY.md`** — a persistent sema
 
 | rSkill | Wraps | Targets | License |
 |---|---|---|---|
-| [`rskill-moveit-eef-pose`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit-eef-pose/) | MoveIt `MoveGroup` (Cartesian EEF-pose goal) | `franka_panda`, `ur5e`, `ur10e`, `so100_follower`, `openarm`, `rizon4`, `sawyer`, `widowx` | Apache-2.0 |
-| [`rskill-moveit-joints`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit-joints/) | MoveIt `MoveGroup` (joint-space goal) | same arm set as above | Apache-2.0 |
-| [`rskill-moveit-look-at`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit-look-at/) | MoveIt `MoveGroup` (aim wrist camera at a point) | same arm set as above | Apache-2.0 |
+| [`rskill-moveit`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit/) | MoveIt `MoveGroup`, one skill for every robot: the reasoner passes `{"target": "named_pose" \| "pose" \| "look_at" \| "joints", ...}` (a declared pose such as `home`, an end effector's tip to a pose, a camera aimed at a point or direction, or joint targets) and `goal_builder: moveit` lowers it per robot onto the planning group of its generated MoveIt model | every robot whose MoveIt model generates from its manifest (see the skill's `embodiment_tags`) | Apache-2.0 |
 | [`rskill-nav2-navigate-to-pose`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-nav2-navigate-to-pose/) | Nav2 `NavigateToPose` (result-only; Nav2 publishes `/cmd_vel` itself) | `mobile_base` | Apache-2.0 |
+
+`rskill-moveit` is the one MoveIt skill (it replaced the per-goal `rskill-moveit-joints`, `-eef-pose` and `-look-at`, which hard-coded the Franka). The reasoner passes `goal_params_json` with a `target`:
+
+| `target` | Fields | Planned as |
+|---|---|---|
+| `named_pose` | `named_pose: "home"` | the robot's declared `home_pose`, in the `openral_home` group |
+| `joints` | `joints: {name: value}`, `arm` (optional when the robot has one end effector, or the joints are all home-pose joints) | a joint-space goal |
+| `pose` | `pose: {position, orientation_rpy \| orientation_xyzw, frame_id}`, `arm` | the end effector's tip link at that pose |
+| `look_at` | `camera`, `look_at: {target_xyz \| direction, frame_id}` | aiming that camera, in the group named after it |
+
+`goal_builder: "moveit"` lowers the goal per robot (`openral_rskill.moveit_goal.lower_moveit_goal`) onto the joint / pose / look-at adapters, using the planning groups of the robot's generated MoveIt model.
 
 ## Manifest format
 

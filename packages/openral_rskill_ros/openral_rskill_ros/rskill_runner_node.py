@@ -178,7 +178,7 @@ def _grasps(manifest: RSkillManifest | None) -> bool:
         >>> from openral_rskill.loader import parse_rskill_manifest
         >>> _grasps(parse_rskill_manifest(Path("rskills/pi05-metal-pick-place/rskill.yaml")))
         True
-        >>> _grasps(parse_rskill_manifest(Path("rskills/rskill-moveit-look-at/rskill.yaml")))
+        >>> _grasps(parse_rskill_manifest(Path("rskills/rskill-moveit/rskill.yaml")))
         False
     """
     if manifest is None:
@@ -732,10 +732,10 @@ if _ROS2_AVAILABLE:
             # ``~/joint_states``), the same topic world_state ingests.
             self.declare_parameter("joint_states_topic", "")
             # MoveIt approach to the manifest ``starting_pose``. When
-            # set, the runner dispatches this rSkill (the rskill-moveit-multi-joints-none
-            # MoveGroup wrapper) retargeted at the next skill's starting_pose,
+            # set, the runner dispatches this rSkill (the unified rskill-moveit
+            # MoveGroup skill) retargeted at the next skill's starting_pose,
             # preferred over the checked joint ramp. ``openral deploy sim`` /
-            # ``deploy run`` may set it to ``rskills/rskill-moveit-joints``.
+            # ``deploy run`` may set it to ``rskills/rskill-moveit``.
             self.declare_parameter("approach_skill_id", "")
             # Preload: resolve + load one rSkill right after on_activate, in a
             # worker thread, so the first goal finds it GPU-resident. The
@@ -2918,12 +2918,11 @@ if _ROS2_AVAILABLE:
         ) -> tuple[int, str] | None:
             """Run the MoveIt approach rSkill retargeted at ``pose``.
 
-            Resolves the ``approach_skill_id`` rSkill (``rskill-moveit-multi-joints-none``)
-            with a ``goal_params_json`` that overrides the MoveGroup goal's
-            ``joint`` block positions with ``pose`` (the next skill's ``starting_pose``),
-            then runs it through the standard skill loop — ``ROSActionRskill`` sends
-            the MoveGroup goal, MoveIt plans a collision-free trajectory (self +
-            planning-scene/world), and each waypoint replays through
+            Resolves the ``approach_skill_id`` rSkill (``rskills/rskill-moveit``) with the
+            goal ``{"target": "joints", "joints": {name: value}}`` over ``pose`` (the
+            next skill's ``starting_pose``), then runs it through the standard skill loop:
+            ``ROSActionRskill`` sends the MoveGroup goal, MoveIt plans a collision-free
+            trajectory (self + planning-scene/world), and each waypoint replays through
             ``/openral/candidate_action`` (the kernel checks every step).
 
             Returns ``None`` on success; otherwise ``(failure_kind, reason)`` — the
@@ -2933,36 +2932,18 @@ if _ROS2_AVAILABLE:
             """
             from openral_core.exceptions import ROSError, ROSEStopRequested
             from openral_msgs.action import ExecuteRskill
-            from openral_rskill.loader import load_rskill_manifest
-
-            from openral_rskill_ros._starting_pose import (
-                joint_names_from_goal_json,
-                moveit_joint_goal_override,
-            )
 
             skill_id = self.get_parameter("approach_skill_id").get_parameter_value().string_value
             revision = (
                 self.get_parameter("approach_skill_revision").get_parameter_value().string_value
                 or "main"
             )
-            # Build the retarget override from the approach manifest's declared
-            # planning-group joint names + the target starting_pose.
-            try:
-                manifest = load_rskill_manifest(skill_id)
-                integration = manifest.ros_integration
-                if integration is None:
-                    return (
-                        int(ExecuteRskill.Result.FAILURE_CONFIG_ERROR),
-                        f"ROSConfigError: approach skill {skill_id!r} declares no "
-                        "ros_integration (expected a kind: ros_action MoveGroup wrapper).",
-                    )
-                joint_names = joint_names_from_goal_json(integration.default_goal_json)
-                goal_params_json = moveit_joint_goal_override(joint_names, pose)
-            except (ROSError, ValueError) as exc:
-                return (
-                    int(ExecuteRskill.Result.FAILURE_CONFIG_ERROR),
-                    f"ROSConfigError: cannot build MoveIt approach goal: {exc}",
-                )
+            # The unified MoveIt goal: every starting_pose joint, by name.
+            assert self._description is not None
+            names = [joint.name for joint in self._description.joints]
+            goal_params_json = json.dumps(
+                {"target": "joints", "joints": dict(zip(names, pose, strict=True))}
+            )
 
             approach: rSkillBase | None = None
             try:

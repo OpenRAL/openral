@@ -11692,7 +11692,7 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
         ... )
         True
         >>> repo_name_is_canonical(
-        ...     "OpenRAL/rskill-moveit-multi-eef_pose", kind="ros_action"
+        ...     "OpenRAL/rskill-moveit", kind="ros_action"
         ... )  # ROS wrapper: no quant segment
         True
         >>> repo_name_is_canonical(

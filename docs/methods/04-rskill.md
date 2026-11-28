@@ -266,14 +266,14 @@ _ROS-wrapping rSkill adapter — bridges arbitrary ROS 2 action / service server
 _Camera-aiming MoveGroup skill. Selected by `make_default_skill_resolver` when `manifest.ros_integration.goal_builder == "look_at"` (new `RosIntegration.goal_builder` field; `RSkillAction` gains `LOOK = "look"`)._
 
 - const `_DEFAULT_CAMERA = "wrist"` (L46)
-- const `_DEFAULT_POSITION_TOLERANCE_M = 0.02` (L47)
-- const `_DEFAULT_ORIENTATION_TOLERANCE_RAD = 0.15` (L48)
-- const `_TF_LOOKUP_TIMEOUT_S = 5.0` (L49)
-- const `_XYZ_LEN = 3` (L50)
-- const `_MIN_DIRECTION_NORM = 1e-9` (L51)
-- `resolve_camera_sensor(description, camera) -> SensorSpec` — Find the named camera in `RobotDescription.sensors`; `ROSConfigError` listing the available sensor names on a miss (explicit beats implicit — default camera is `"wrist"`). (L54)
-- `build_look_at_constraints(*, camera_goal: Pose6D, link_name, link_t_cam=None, position_tolerance_m=0.02, orientation_tolerance_rad=0.15) -> dict` — Lower a camera gaze pose into one MoveGroup `goal_constraints` entry by delegating to `pose_goal_rskill.build_pose_constraints` with the optical (z) axis tolerance set to π (roll free). With `link_t_cam` the goal is re-expressed for the mount link; without it the camera frame is the constrained link. (L100)
-- `class LookAtRskill(ROSActionRskill)` — Consumes the merged goal's `look_at` block (`target_xyz` required, plus `frame_id`/`camera`/`standoff_m`/tolerances) instead of raw constraints, lowering it lazily on the first `step()` via `compute_gaze_pose` → `build_pose_constraints`. The manifest ships `plan_only: true` so MoveIt-side execution never bypasses the safety kernel. (L132)
+- const `_DEFAULT_POSITION_TOLERANCE_M = 0.02` (L50)
+- const `_DEFAULT_ORIENTATION_TOLERANCE_RAD = 0.15` (L51)
+- const `_TF_LOOKUP_TIMEOUT_S = 5.0` (L52)
+- const `_XYZ_LEN = 3` (L53)
+- const `_MIN_DIRECTION_NORM = 1e-9` (L54)
+- `resolve_camera_sensor(description, camera) -> SensorSpec` — Find the named camera in `RobotDescription.sensors`; `ROSConfigError` listing the available sensor names on a miss (explicit beats implicit — default camera is `"wrist"`). (L57)
+- `build_look_at_constraints(*, camera_goal: Pose6D, link_name, link_t_cam=None, position_tolerance_m=0.02, orientation_tolerance_rad=0.15) -> dict` — Lower a camera gaze pose into one MoveGroup `goal_constraints` entry by delegating to `pose_goal_rskill.build_pose_constraints` with the optical (z) axis tolerance set to π (roll free). With `link_t_cam` the goal is re-expressed for the mount link; without it the camera frame is the constrained link. (L103)
+- `class LookAtRskill(ROSActionRskill)` — Consumes the merged goal's `look_at` block (`target_xyz` required, plus `frame_id`/`camera`/`standoff_m`/tolerances) instead of raw constraints, lowering it lazily on the first `step()` via `compute_gaze_pose` → `build_pose_constraints`. The manifest ships `plan_only: true` so MoveIt-side execution never bypasses the safety kernel. (L135)
 
 ### `python/rskill/src/openral_rskill/pose_goal_rskill.py`
 _Generic Cartesian end-effector pose MoveGroup skill. Selected by `make_default_skill_resolver` when `ros_integration.goal_builder == "pose"`. Home of the shared pose→constraints lowering `LookAtRskill` reuses._

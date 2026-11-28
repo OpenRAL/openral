@@ -86,7 +86,7 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 (120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
 `base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
 `home_arms` (off; `deploy_e2e` turns it on in station mode), `home_skill_id`
-(`rskills/rskill-moveit-joints`: the MoveGroup joint-goal skill the move home is planned with).
+(`rskills/rskill-moveit`: the MoveGroup skill the move home is planned with).
 
 ## Safety behaviour
 

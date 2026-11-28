@@ -43,7 +43,7 @@ pytestmark = pytest.mark.skipif(
         ("rskill-internvla_n1-mobile_base-vln-nf4", False),  # body_twist only: a VLN policy
         ("pi05-metal-pick-place", True),  # joint_position + gripper_position: pi0.5
         ("pi05-droid-jointpos-arena", True),
-        ("rskill-moveit-joints", True),  # an arm motion through MoveIt
+        ("rskill-moveit", True),  # an arm motion through MoveIt
         ("stage-for-manipulation", None),  # actuates nothing: perception left as it is
     ],
 )

@@ -732,7 +732,7 @@ def test_merge_nested_flattened_override_surfaces_bad_keys() -> None:
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PANDA_ARM = [f"panda_joint{i}" for i in range(1, 8)]
-#: ``rskills/rskill-moveit-joints`` default joint goal (Franka home).
+#: the Franka home pose the planned trajectory ends at.
 _PANDA_HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 _TICK_S = 1.0 / 30.0  # the runner's default control rate
 
@@ -748,7 +748,7 @@ def _panda_world_state(robot: RobotDescription, positions: list[float]) -> World
 
 
 def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDescription]:
-    """``rskill-moveit-joints`` on the Franka, the wrapped server answering a timed plan.
+    """``rskill-moveit`` on the Franka, the wrapped server answering a timed plan.
 
     The plan moves the 7 arm joints linearly from all-zero to ``_PANDA_HOME``,
     waypoint ``k`` at ``times_s[k]`` — the shape MoveIt's time parameterisation
@@ -756,9 +756,7 @@ def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDe
     """
     trajectory_msgs = pytest.importorskip("trajectory_msgs.msg")
     builtin_interfaces = pytest.importorskip("builtin_interfaces.msg")
-    manifest = RSkillManifest.from_yaml(
-        str(_REPO_ROOT / "rskills/rskill-moveit-joints/rskill.yaml")
-    )
+    manifest = RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills/rskill-moveit/rskill.yaml"))
     robot = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/franka_panda/robot.yaml"))
     jt = trajectory_msgs.JointTrajectory(joint_names=_PANDA_ARM)
     for k, t in enumerate(times_s):
@@ -913,9 +911,7 @@ def test_stale_joint_state_snapshot_is_refused(status: str) -> None:
 )
 def test_goal_params_cannot_turn_off_plan_only(override: dict[str, Any]) -> None:
     """``goal_params_json`` must not let move_group execute a plan OpenRAL replays."""
-    manifest = RSkillManifest.from_yaml(
-        str(_REPO_ROOT / "rskills/rskill-moveit-joints/rskill.yaml")
-    )
+    manifest = RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills/rskill-moveit/rskill.yaml"))
     skill = ROSActionRskill(
         manifest=manifest,
         ros_node=None,

@@ -111,7 +111,6 @@
 1 packages/openral_rskill_ros/test/test_rskill_runner_node_sigint_shape.py
 1 packages/openral_rskill_ros/test/test_runtime_node_prewarm_shape.py
 1 packages/openral_rskill_ros/test/test_runtime_node_sigint_shape.py
-1 packages/openral_rskill_ros/test/test_starting_pose_dispatch.py
 1 packages/openral_safety/test/test_lowering_regression.py
 1 packages/openral_safety/test/test_urdf_lowering_always_colliding.py
 1 packages/openral_safety/test/test_urdf_lowering_geometry.py

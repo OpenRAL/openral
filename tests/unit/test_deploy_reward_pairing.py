@@ -145,7 +145,7 @@ def test_preflight_hard_exits_when_no_vla_fits(tmp_path: pathlib.Path) -> None:
 _PANDA_MOBILE = _REPO_ROOT / "robots" / "panda_mobile" / "robot.yaml"
 _RLDX_RC365 = _REPO_ROOT / "rskills" / "rldx1-ft-rc365-nf4" / "rskill.yaml"
 _NAV2 = _REPO_ROOT / "rskills" / "rskill-nav2-navigate-to-pose" / "rskill.yaml"
-_MOVEIT_JOINTS = _REPO_ROOT / "rskills" / "rskill-moveit-joints" / "rskill.yaml"
+_MOVEIT = _REPO_ROOT / "rskills" / "rskill-moveit" / "rskill.yaml"
 
 
 def _panda_mobile() -> RobotDescription:
@@ -204,18 +204,23 @@ def _copy_with_kind(src: pathlib.Path, dst_root: pathlib.Path, kind: str) -> Non
 # no `ros_service` rSkill): Nav2's costmap clear and move_group's planning service.
 _SERVICES = {
     _NAV2: ("nav2_msgs", "ClearEntireCostmap", "/global_costmap/clear_entirely_global_costmap"),
-    _MOVEIT_JOINTS: ("moveit_msgs", "GetMotionPlan", "/plan_kinematic_path"),
+    _MOVEIT: ("moveit_msgs", "GetMotionPlan", "/plan_kinematic_path"),
 }
 
 
-def _copy_wrapper(src: pathlib.Path, dst_root: pathlib.Path, kind: str) -> str:
+def _copy_wrapper(
+    src: pathlib.Path, dst_root: pathlib.Path, kind: str, *, tags: list[str] | None = None
+) -> str:
     """Copy a real wrapped-ROS manifest as ``kind``; return the interface it wraps.
 
     ``ros_action`` keeps the manifest as shipped. ``ros_service`` rewires
     ``ros_integration`` to that backend's real service (``_SERVICES``), so the fixture
     is a valid service manifest, not an action interface with a service discriminator.
+    ``tags`` replaces ``embodiment_tags`` (to make the copy fit a robot it does not ship for).
     """
     data = yaml.safe_load(src.read_text(encoding="utf-8"))
+    if tags is not None:
+        data["embodiment_tags"] = tags
     if kind == "ros_service":
         package, interface_type, interface_name = _SERVICES[src]
         data["kind"] = "ros_service"
@@ -262,10 +267,11 @@ def test_preflight_policy_and_wrapper_kind_matrix(
 def test_preflight_ineligible_wrapper_does_not_bypass_gate(
     tmp_path: pathlib.Path, policy_kind: str, wrapper_kind: str
 ) -> None:
-    """A MoveIt wrapper targets arm embodiments, not `panda_mobile`, so the reasoner palette
-    rejects it — it must not keep the gate open for a non-fitting policy."""
+    """A wrapper whose embodiment tags exclude `panda_mobile` is rejected by the reasoner
+    palette — it must not keep the gate open for a non-fitting policy. (`rskill-moveit` now
+    ships for `panda_mobile`, so its copy is retagged to an arm-only robot.)"""
     _copy_with_kind(_RLDX_RC365, tmp_path, policy_kind)
-    _copy_wrapper(_MOVEIT_JOINTS, tmp_path, wrapper_kind)
+    _copy_wrapper(_MOVEIT, tmp_path, wrapper_kind, tags=["ur5e"])
     with pytest.raises(typer.Exit) as exc:
         _preflight_reward_vram_fit(
             repo_root=tmp_path,

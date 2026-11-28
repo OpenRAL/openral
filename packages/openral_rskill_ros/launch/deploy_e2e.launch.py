@@ -6810,7 +6810,7 @@ def generate_launch_description() -> LaunchDescription:
             default_value="",
             description=(
                 "MoveIt approach rSkill URI (e.g. "
-                "rskills/rskill-moveit-joints) the skill_runner dispatches to "
+                "rskills/rskill-moveit) the skill_runner dispatches to "
                 "plan a collision-free motion to each skill's starting_pose. "
                 "Empty = kernel-checked joint ramp."
             ),
