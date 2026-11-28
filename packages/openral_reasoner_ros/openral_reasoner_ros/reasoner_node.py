@@ -729,9 +729,8 @@ def _palette_after_rskill_failure(
         state = json.loads(evidence_json).get("state") if evidence_json else None
     except (ValueError, AttributeError):
         state = None
-    if (
-        failure_kind not in {_failure_kind_value(n) for n in _PERMANENT_FAILURE_KIND_NAMES}
-        and state not in _PERMANENT_FAILURE_EVIDENCE_STATES
+    if failure_kind not in {_failure_kind_value(n) for n in _PERMANENT_FAILURE_KIND_NAMES} and (
+        not isinstance(state, str) or state not in _PERMANENT_FAILURE_EVIDENCE_STATES
     ):
         return palette
     return palette.model_copy(
@@ -5875,6 +5874,26 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 )
             )
             return
+        # A plan decoded against an older palette snapshot (an LLM call in flight when a
+        # result retired the skill, e.g. a GPU OOM) must not re-send the retired skill.
+        if call.rskill_id not in self._palette.execute_rskill_ids:
+            self.get_logger().warning(
+                f"dispatch: refusing execute_rskill {call.rskill_id!r} — no longer in the "
+                "palette (retired after a permanent failure)",
+            )
+            self._renderer.append_execution(
+                ExecutionEventRecord(
+                    rskill_id=call.rskill_id,
+                    outcome="failed",
+                    summary=f"refused: skill {call.rskill_id} was retired from the palette",
+                    reflection=(
+                        "this skill failed permanently earlier (see its failure) and is "
+                        "withdrawn — use a different skill, or report it to the operator."
+                    ),
+                    stamp_ns=self.get_clock().now().nanoseconds,
+                )
+            )
+            return
         # Per-task dispatch bound (#562): checked where a goal would be sent, so it holds
         # whatever the results said, a reward verdict that never came included. The usual
         # abandon path ends the task (one subdivision offer, then hand-off); no goal is sent.
@@ -6717,6 +6736,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._settle_dispatch_step(
             _STEP_OUTCOME_BY_STATUS.get(status, "cancelled"), task_id=dispatch_task_id
         )
+        if not (status == 4 and result.success):
+            # Before any routing below returns early (an object-query cancel racing a
+            # load OOM): a skill that cannot run here must not be offered again.
+            self._retire_if_unavailable(call.rskill_id, result)
         if self._handle_object_query_result(
             call,
             result,
@@ -6829,18 +6852,6 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 evidence_json=str(getattr(result, "evidence_json", "") or ""),
             )
         )
-        updated_palette = _palette_after_rskill_failure(
-            self._palette,
-            call.rskill_id,
-            failure_kind,
-            str(getattr(result, "evidence_json", "") or ""),
-        )
-        if updated_palette != self._palette:
-            self._palette = updated_palette
-            self.get_logger().warning(
-                f"execute_rskill removing unavailable rskill_id={call.rskill_id!r} "
-                "from the palette until it is rebuilt",
-            )
         self._publish_skill_failure(
             kind=_KIND_CONTROLLER,
             rskill_id=call.rskill_id,
@@ -6915,6 +6926,21 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             # tick; ticking now would show the model nothing new.
             tick=False,
         )
+
+    def _retire_if_unavailable(self, rskill_id: str, result: Any) -> None:
+        """Drop ``rskill_id`` after a permanent failure (``_palette_after_rskill_failure``)."""
+        updated_palette = _palette_after_rskill_failure(
+            self._palette,
+            rskill_id,
+            _rskill_failure_kind(result),
+            str(getattr(result, "evidence_json", "") or ""),
+        )
+        if updated_palette != self._palette:
+            self._palette = updated_palette
+            self.get_logger().warning(
+                f"execute_rskill removing unavailable rskill_id={rskill_id!r} "
+                f"from the palette until it is rebuilt (reason={result.failure_reason!r})",
+            )
 
     def _handle_object_query_result(
         self,
