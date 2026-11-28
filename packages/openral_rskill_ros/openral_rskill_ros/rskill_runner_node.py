@@ -1831,10 +1831,12 @@ if _ROS2_AVAILABLE:
                     tracking = self._object_tracking_mode() != "off"
                     goal_grasp = bool(getattr(req, "grasp_declaration_valid", False))
                     self._goal_resolved = None
+                    home_arms = bool(self.get_parameter("home_arms").value)
                     manifest = (
                         self._goal_manifest(rskill_id=rskill_id, revision=revision)
                         if tracking
                         or goal_grasp
+                        or home_arms
                         or self._station_nodes()
                         or self._station_service()
                         else None
@@ -1866,7 +1868,6 @@ if _ROS2_AVAILABLE:
                     # or when the reasoner asked (start_from_home). Before the declarations
                     # and the grounding wait, so the target is grounded with the arms clear.
                     from_home = bool(getattr(req, "start_from_home", False))
-                    home_arms = bool(self.get_parameter("home_arms").value)
                     if from_home or (wanted is False and home_arms):
                         self._move_arms_home(goal_handle, rskill_id, required=from_home)
                     if wanted and home_arms:
@@ -1926,6 +1927,11 @@ if _ROS2_AVAILABLE:
                     result.failure_kind = _failure_kind_for_exception(exc)
                     self._finalize_goal(goal_handle, "abort")
                     self._reset_active_goal()
+                    return result
+                except ROSEStopRequested as exc:
+                    # A stop during the home move or the base-settle wait: the one
+                    # FAILURE_SAFETY_ESTOP result shape, as before the skill loads.
+                    self._end_safety_stopped(goal_handle, result, span, exc)
                     return result
                 except Exception as exc:  # reason: loading weights is torch work too
                     # A CUDA OOM while building the policy (``to_empty`` / ``.to(device)``)
@@ -3767,7 +3773,8 @@ if _ROS2_AVAILABLE:
             if wanted is None:
                 return
             if wanted:
-                self._wait_base_settled(rskill_id)
+                if not self._wait_base_settled(rskill_id):
+                    return  # cancelled: nothing activated, the goal ends on its cancel check
                 for node in nodes:  # the segmenter before the tracker that calls it
                     self._station_transition(node, active=True, raise_on_failure=True)
                 self._station_switch(True, raise_on_failure=True)
@@ -3910,8 +3917,8 @@ if _ROS2_AVAILABLE:
                 f"arms not at the home pose within {timeout_s:g} s. (joint, home - measured): {off}"
             )
 
-        def _wait_base_settled(self, rskill_id: str) -> None:
-            """Block until the base holds still (``base_settled``), or the timeout passes.
+        def _wait_base_settled(self, rskill_id: str) -> bool:
+            """Block until the base holds still (``base_settled``); ``False`` on a cancel.
 
             The kernel anchors the station when this skill's allowances go live; a base still
             creeping from Nav2's final turn then leaves it within seconds and the skill aborts.
@@ -3922,13 +3929,14 @@ if _ROS2_AVAILABLE:
                 ROSRuntimeError: The base was still moving at the timeout. The goal is
                     refused before anything is declared or activated: an arm skill on a
                     moving base loses its allowances mid-reach and latches the kernel.
+                ROSEStopRequested: A safety stop during the wait.
             """
             from openral_core.exceptions import ROSRuntimeError
 
             base = list(self._description.base_joints or []) if self._description else []
             timeout_s = float(self.get_parameter("base_settle_timeout_s").value)
             if len(base) < 3 or timeout_s <= 0.0 or self._hal is None:  # [x, y, yaw]
-                return
+                return True
             window_s = float(self.get_parameter("base_settle_window_s").value)
             tol_m = float(self.get_parameter("base_settle_tolerance_m").value)
             tol_rad = float(self.get_parameter("base_settle_tolerance_rad").value)
@@ -3937,6 +3945,10 @@ if _ROS2_AVAILABLE:
             wall_deadline = time.monotonic() + max(timeout_s * 20.0, 30.0)  # sim may crawl
             samples: list[tuple[float, float, float, float]] = []
             while True:
+                self._raise_if_safety_aborted("waiting for the base to settle")
+                goal = self._active_goal
+                if self._cancel_requested or (goal is not None and goal.is_cancel_requested):
+                    return False  # the goal ends on its own cancel check
                 now_s = clock.now().nanoseconds * 1e-9
                 try:
                     state = self._hal.read_state()
@@ -3953,7 +3965,7 @@ if _ROS2_AVAILABLE:
                         f"rskill_runner.base_settled skill={rskill_id} "
                         f"waited_s={now_s - start_s:.2f} (graph clock)"
                     )
-                    return
+                    return True
                 if now_s - start_s > timeout_s or time.monotonic() > wall_deadline:
                     self.get_logger().warning(
                         f"rskill_runner.base_not_settled skill={rskill_id} after "

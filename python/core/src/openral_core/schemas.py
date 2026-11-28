@@ -3732,6 +3732,9 @@ class RobotDescription(BaseModel):
                 raise ValueError(
                     f"home_pose[{name!r}]={value} is outside its position_limits {limits}"
                 )
+        if all(by_name[name].role == "gripper" for name in self.home_pose):
+            # A home move never commands a gripper, so this pose would move nothing.
+            raise ValueError("home_pose names only gripper joints, which a home move holds")
         return self
 
     @model_validator(mode="after")

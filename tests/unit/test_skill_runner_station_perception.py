@@ -692,15 +692,20 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
         get_clock=lambda: SimpleNamespace(now=now),
         get_logger=lambda: log,
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
+        _raise_if_safety_aborted=lambda where: None,
+        _cancel_requested=False,
+        _active_goal=SimpleNamespace(is_cancel_requested=False),
     )
     cls: Any = next(
         v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_wait_base_settled")
     )
     wait = MethodType(cls._wait_base_settled, node)
 
-    wait("restock")  # still: returns
+    assert wait("restock") is True  # still: returns
     assert any("rskill_runner.base_settled" in line for line in logs)
     sim["rate"] = 0.02  # 0.02 rad/s creep: 0.01 rad over the window, five times the tolerance
     with pytest.raises(ROSRuntimeError, match="did not hold still"):
         wait("restock")
     assert any("rskill_runner.base_not_settled" in line for line in logs)
+    node._active_goal.is_cancel_requested = True  # a cancel ends the wait at once, unsettled
+    assert wait("restock") is False
