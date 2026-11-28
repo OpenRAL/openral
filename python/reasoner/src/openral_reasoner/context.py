@@ -293,7 +293,8 @@ _FAILURE_KIND_REFLECTIONS: dict[str, str] = {
 _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
     "gpu_out_of_memory": (
         "the GPU ran out of memory running this skill — it is withdrawn until the operator "
-        "frees VRAM; tell the operator, and use a smaller or quantized skill if one fits."
+        "frees VRAM and rebuilds the skill palette; tell the operator, and use a smaller or "
+        "quantized skill if one fits."
     ),
     "vram_insufficient": (
         "not enough free GPU memory to load this skill — re-dispatching it will be refused "
