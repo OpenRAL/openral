@@ -44,9 +44,9 @@ weights_uri: "hf://facebook/sam3@3c879f39826c281e95690f02c7821c4de09afae7"
 
 chunk_size: 1
 latency_budget:
-  # Per prompted label: ~53 ms measured in bf16 on an RTX 5090. A query of N
-  # labels costs N passes.
-  per_chunk_ms: 150.0
+  # One call runs one pass per label, ~53 ms each in bf16 on an RTX 5090: the
+  # default 12-label vocabulary is ~640 ms. A reasoner query of N labels costs N passes.
+  per_chunk_ms: 800.0
 
 detector:
   engine: "sam3_hf"

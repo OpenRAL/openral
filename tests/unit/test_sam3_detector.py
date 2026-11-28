@@ -337,18 +337,32 @@ def _cuda_present() -> bool:
     return bool(torch.cuda.is_available())
 
 
-def _hub_token_present() -> bool:
-    if importlib.util.find_spec("huggingface_hub") is None:
-        return False
-    from huggingface_hub import get_token
+def _sam3_weights_unreachable(manifest: pathlib.Path) -> str | None:
+    """Why the pinned gated SAM 3 snapshot can't load here, or ``None`` when it can.
 
-    return get_token() is not None
+    A cached snapshot loads with no network or token; otherwise it downloads only with a
+    token and the Hub reachable. The reason matches ``[capability_gaps.hf-cache]``.
+    """
+    from huggingface_hub import constants, get_token, try_to_load_from_cache
+    from openral_core.schemas import RSkillManifest
+    from openral_rskill import split_repo_revision
+
+    uri = RSkillManifest.from_yaml(str(manifest)).weights_uri or ""
+    repo, rev = split_repo_revision(uri.removeprefix("hf://"))
+    if isinstance(try_to_load_from_cache(repo, "model.safetensors", revision=rev), str):
+        return None
+    if constants.HF_HUB_OFFLINE or get_token() is None:
+        return (
+            f"{repo}@{rev} is not in the local HF cache, and the gated repo needs an HF "
+            "token whose account accepted the SAM License, online, to fetch it"
+        )
+    return None
 
 
 @pytest.mark.skipif(not _cuda_present(), reason="requires a CUDA GPU (CLAUDE.md §1.12)")
 def test_e2e_locates_cats_and_remotes_on_coco_sample() -> None:
-    if not _hub_token_present():
-        pytest.skip("facebook/sam3 is gated: needs an HF token whose account accepted the licence")
+    if (reason := _sam3_weights_unreachable(_MANIFEST)) is not None:
+        pytest.skip(reason)
     # coco_sample.jpg: two cats and two remotes on a couch.
     import numpy as np
     from openral_core.schemas import RSkillManifest
