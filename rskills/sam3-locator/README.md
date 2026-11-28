@@ -23,7 +23,7 @@ openral:
     cartons OmDet mislabels. Wraps facebook/sam3 (SAM License, gated).
   model_family: null
   min_vram_gb: 2.0
-  latency_ms: 150.0
+  latency_ms: 800.0
   runtime: pytorch
   dtype: bf16
 ---
@@ -138,7 +138,7 @@ Embodiment-agnostic — the only requirement is an RGB camera stream.
 | `detector.score_threshold` | 0.5 |
 | `weights_uri` | `hf://facebook/sam3@3c879f39826c281e95690f02c7821c4de09afae7` |
 | `min_vram_gb` | bf16 2.0, fp32 4.0 |
-| `latency_budget.per_chunk_ms` | 150 ms per prompted label |
+| `latency_budget.per_chunk_ms` | 800 ms for the default 12-label query (~53 ms per label on an RTX 5090) |
 | `is_commercial_use_allowed` (derived from `license`) | `false` — vendor terms, review before deploying |
 
 ## Quick start

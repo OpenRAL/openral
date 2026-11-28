@@ -18,7 +18,7 @@ metadata:
   quantization: bf16/pytorch
   min_vram_gb: {bf16: 2.0, fp32: 4.0}
   chunk_size: 1
-  latency_budget: {per_chunk_ms: 150.0}
+  latency_budget: {per_chunk_ms: 800.0}
   license_code: Apache-2.0
   license_weights: proprietary   # NOT permissive — see License section
   weights_uri: hf://facebook/sam3@3c879f39826c281e95690f02c7821c4de09afae7
