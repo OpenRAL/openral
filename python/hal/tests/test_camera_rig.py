@@ -55,6 +55,15 @@ def test_idempotent_when_cameras_present() -> None:
     assert twice == once
 
 
+def test_skips_a_camera_a_composed_scene_renamed_to_the_sensor_name() -> None:
+    # sim_camera_name is gone but a camera named after the sensor exists (the twin
+    # renders that one), so the rig must not splice a duplicate.
+    renamed = _BARE.replace("<body", '<camera name="wrist" pos="0 0 1"/>\n    <body', 1)
+    spec = _rgb("wrist", "gripper").model_copy(update={"sim_camera_name": "camera_wrist"})
+    xml, changed = rig_cameras_into_mjcf(renamed, [spec])
+    assert changed is False and xml == renamed
+
+
 def test_noop_without_sim_placement() -> None:
     plain = SensorSpec(name="front", modality="rgb", frame_id="f", rate_hz=30.0)
     xml, changed = rig_cameras_into_mjcf(_BARE, [plain])

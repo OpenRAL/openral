@@ -33,10 +33,10 @@ import pytest
 # `pytest.skip(allow_module_level=True)`: with `tests/sim/__init__.py`
 # making this directory a Package, a Skipped raised at module-import time
 # poisons the whole `tests/sim` Package collection ("found no collectors
-# for ..." on every sibling). Our HAL never renders — we only need the
-# physics — so deferring the decision to `pytestmark` keeps this module
-# importable on hosts where MuJoCo's eager OSMesa probe or the OpenArm v2
-# MJCF clone fails.
+# for ..." on every sibling). Most tests need only the physics (the one
+# that renders probes the renderer itself), so deferring the decision to
+# `pytestmark` keeps this module importable on hosts where MuJoCo's eager
+# OSMesa probe or the OpenArm v2 MJCF clone fails.
 try:
     import mujoco
 except Exception as exc:  # mujoco's eager renderer probe can raise non-ImportError types
@@ -68,6 +68,8 @@ from openral_core import (
     ROSRuntimeError,
 )
 from openral_hal import OPENARM_DESCRIPTION, OpenArmMujocoHAL
+
+from tests.sim.conftest import mujoco_renderer_probe_error
 
 pytestmark = [
     pytest.mark.sim,
@@ -794,32 +796,59 @@ def test_one_action_is_one_control_period_on_the_twin() -> None:
 # ── read_images ───────────────────────────────────────────────────────────────
 
 
+# Rendering SIGABRTs on a headless host without GL/EGL; probe in a subprocess first.
+@pytest.mark.skipif(
+    (_RENDERER_ERROR := mujoco_renderer_probe_error()) is not None,
+    reason=f"mujoco renderer unavailable: {_RENDERER_ERROR}",
+)
 def test_wrist_cameras_render_when_the_scene_renamed_them() -> None:
     """The tabletop composer renames ``camera_wrist_*`` to ``wrist_*``; the twin still renders them.
 
-    ``robots/openarm/robot.yaml`` names the upstream ``camera_wrist_*``, so a
-    composed scene used to log ``camera_absent`` and stream no wrist frames.
+    ``robots/openarm/robot.yaml`` names the upstream ``camera_wrist_*``, so the
+    composed ``scenes/deploy/openarm_tabletop.yaml`` scene used to log
+    ``camera_absent`` and stream no wrist frames. Built the way the lifecycle
+    node's ``_compose_scene_mjcf`` + ``build_hal`` do for a bare-twin scene.
     """
-    from openral_sim.backends.openarm_robosuite._assets import _rename_upstream_wrist_cameras
+    import tempfile
+    from pathlib import Path
 
-    with open(_OPENARM_MJCF) as fh:
-        xml = _rename_upstream_wrist_cameras(fh.read())
-    assert 'name="wrist_left"' in xml  # the composer's rename still applies to this MJCF
-    # Next to the original: the MJCF's mesh paths are relative to its directory.
-    mjcf_dir = os.path.dirname(_OPENARM_MJCF)
-    if not os.access(mjcf_dir, os.W_OK):
-        pytest.skip(f"the OpenArm asset cache {mjcf_dir} is read-only")
-    renamed = os.path.join(mjcf_dir, f"_renamed_wrist_{os.getpid()}.xml")
-    with open(renamed, "w") as fh:
+    from openral_core import RobotDescription
+    from openral_core.code_refs import import_code_ref
+    from openral_core.schemas import DeployScene
+    from openral_hal import build_hal
+    from openral_hal._mujoco_arm import MujocoArmHAL
+    from structlog.testing import capture_logs
+
+    root = Path(__file__).resolve().parents[2]
+    scene = DeployScene.from_yaml(str(root / "scenes/deploy/openarm_tabletop.yaml"))
+    assert scene.composition is not None
+    desc = RobotDescription.from_yaml(str(root / "robots/openarm/robot.yaml"))
+    composer = import_code_ref(scene.composition.composer, setting="composition.composer")
+    xml, meshdir = composer(**scene.composition.params)  # type: ignore[operator]  # reason: import_code_ref returns object; the composer contract is (xml, meshdir)
+    assert 'name="wrist_left"' in xml  # the composer still renames
+    # Beside meshdir so the MJCF's relative mesh paths resolve.
+    if not os.access(meshdir.parent, os.W_OK):
+        pytest.skip(f"the OpenArm asset cache {meshdir.parent} is read-only")
+    fd, scene_path = tempfile.mkstemp(
+        prefix="openarm_composed_scene_", suffix=".xml", dir=meshdir.parent
+    )
+    with os.fdopen(fd, "w") as fh:
         fh.write(xml)
     try:
-        hal = OpenArmMujocoHAL(mjcf_path=renamed)
+        hal = build_hal(desc, mode="sim", transport={"mjcf_path": scene_path})
+        assert isinstance(hal, MujocoArmHAL)
         hal.connect()
         try:
-            frames = hal.read_images()
+            with capture_logs() as logs:
+                frames = hal.read_images()
         finally:
             hal.disconnect()
     finally:
-        os.unlink(renamed)
-    assert {"wrist_left", "wrist_right"} <= set(frames)
-    assert frames["wrist_left"].shape == (480, 640, 3)
+        os.unlink(scene_path)
+    sensors = {s.name: s for s in desc.sensors}
+    for name in ("wrist_left", "wrist_right"):
+        intr = sensors[name].intrinsics
+        assert intr is not None
+        assert frames[name].shape == (intr.height, intr.width, 3)
+    fallbacks = {e["sensor"] for e in logs if e["event"] == "hal.read_images.camera_fallback"}
+    assert fallbacks == {"wrist_left", "wrist_right"}
