@@ -85,7 +85,7 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 (2), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
 (120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
 `base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
-`home_arms_before_base_skill` (off; `deploy_e2e` turns it on in station mode).
+`home_arms` (off; `deploy_e2e` turns it on in station mode).
 
 ## Safety behaviour
 
@@ -167,11 +167,15 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   `base_settle_timeout_s` refuses the goal with `ROSRuntimeError`: the kernel retires a
   station's allowances when the base moves 0.02 m / 0.02 rad, and an arm mid-reach then
   latches. The check does not hold the base afterwards.
-- **Arms home before a drive.** A robot may declare a `home_pose` in its manifest (joint name
-  -> target): arms clear of its cameras and inside its footprint. With
-  `home_arms_before_base_skill`, the runner moves the named joints there before each base-only
-  skill, through the kernel-checked starting-pose ramp, waits for them to arrive, and fails the
-  goal (`ROSRuntimeError`) if they do not. A robot with no home pose drives as it is.
+- **Arms home after manipulation.** A robot may declare a `home_pose` in its manifest (joint
+  name -> target): arms clear of its cameras and inside its footprint. With `home_arms`, the
+  runner moves the named joints there as each manipulation goal ends (success, failure or
+  cancel; not after a safety stop), before the goal's declarations are retracted, so the
+  kernel's workspace allowances still cover a hand leaving a tote. It uses the kernel-checked
+  starting-pose ramp and waits for arrival; a failure there is logged, and the goal's own
+  result stands. Before each base-only skill the runner checks the arms are home and moves
+  them if not, failing the goal (`ROSRuntimeError`) if they do not arrive. A robot with no home
+  pose drives as it is.
 - **Start from home.** The reasoner may set `start_from_home` on an `execute_rskill` goal: the
   arms go home before the skill's declarations and grounding wait, so the target is grounded
   with the arms out of the view. A robot with no home pose refuses that goal

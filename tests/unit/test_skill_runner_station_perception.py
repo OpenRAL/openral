@@ -533,7 +533,9 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     ramps: list[tuple[list[float], frozenset[str]]] = []
     arrives = {"on": True}
 
-    def ramp(pose: list[float], _gh: Any, *, held_joints: frozenset[str]) -> None:
+    def ramp(
+        pose: list[float], _gh: Any, *, held_joints: frozenset[str], cancellable: bool = True
+    ) -> None:
         ramps.append((pose, held_joints))
         if arrives["on"]:  # the arms follow the ramp
             measured["q"] = list(pose)
@@ -582,6 +584,57 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     assert len(ramps) == 3
     with pytest.raises(ROSConfigError, match="declares no home_pose"):
         home(goal, "restock", required=True)
+
+
+def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live() -> None:
+    """At a manipulation goal's end (cancel included) the arms go home BEFORE the declarations
+    are retracted; never after a safety stop; a failed move is logged, not raised (q5090 h5)."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSRuntimeError
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_home_at_goal_end")
+    )
+    events: list[str] = []
+    warnings: list[str] = []
+
+    def move(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
+        assert required is False and cancellable is False  # the goal's cancel is not the move's
+        events.append("home")
+
+    node = SimpleNamespace(
+        _home_after_goal=SimpleNamespace(is_cancel_requested=True),
+        _estop_latched=False,
+        _cancel_requested=True,
+        _goal_lock=threading.Lock(),
+        _active_skill_id="restock",
+        _move_arms_home=move,
+        _retract_place_declaration=lambda: events.append("retract_place"),
+        _retract_grasp_declaration=lambda: events.append("retract_grasp"),
+        _publish_active_task=lambda _t: None,
+        get_logger=lambda: SimpleNamespace(warning=warnings.append),
+    )
+    node._home_at_goal_end = MethodType(cls._home_at_goal_end, node)
+    reset = MethodType(cls._reset_active_goal, node)
+
+    reset()
+    assert events == ["home", "retract_place", "retract_grasp"]  # home first, allowances live
+    reset()  # the handle was consumed: a second reset moves nothing
+    assert events[3:] == ["retract_place", "retract_grasp"]
+
+    node._home_after_goal, node._estop_latched = object(), True  # a safety stop: never move
+    events.clear()
+    reset()
+    assert "home" not in events
+
+    def fails(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
+        raise ROSRuntimeError("arms not at the home pose")
+
+    node._home_after_goal, node._estop_latched, node._move_arms_home = object(), False, fails
+    reset()  # logged; the goal's own result stands
+    assert any("arms_home_failed" in w for w in warnings)
 
 
 def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
