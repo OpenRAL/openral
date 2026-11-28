@@ -503,9 +503,9 @@ def test_a_wider_arrival_tolerance_never_skips_the_ramp() -> None:
 
 
 def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None:
-    """Home: the named joints ramp to ``home_pose`` and arrival is waited for; the base, the
-    grippers, joints at home and out-of-range joints are held; no home pose is a no-op unless
-    the reasoner asked for it (aisle t60-t63)."""
+    """Home: MoveIt plans the named joints to ``home_pose`` and arrival is waited for; nothing
+    is planned when every joint is held (the base, grippers, joints at home, out-of-range
+    joints); no home pose is a no-op unless the reasoner asked for it (aisle t60-t63)."""
     from types import SimpleNamespace
 
     from openral_core.exceptions import ROSConfigError, ROSRuntimeError
@@ -530,15 +530,18 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
         home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},  # a gripper named: still held
     )
     measured = {"q": [1.5, -2.0, 0.7, 0.2, 0.3, 0.1]}  # drove; a restock left the arm out
-    ramps: list[tuple[list[float], frozenset[str]]] = []
+    plans: list[list[float]] = []
     arrives = {"on": True}
+    home_pose = description.home_pose
 
-    def ramp(
-        pose: list[float], _gh: Any, *, held_joints: frozenset[str], cancellable: bool = True
-    ) -> None:
-        ramps.append((pose, held_joints))
-        if arrives["on"]:  # the arms follow the ramp
-            measured["q"] = list(pose)
+    def plan(_gh: Any, *, cancellable: bool) -> None:
+        q = list(measured["q"])
+        plans.append(q)
+        if arrives["on"]:  # MoveIt's plan brings the planned (non-gripper) joints home
+            for i, j in enumerate(joints):
+                if j.name in home_pose and j.role != "gripper":
+                    q[i] = home_pose[j.name]
+            measured["q"] = q
 
     log = SimpleNamespace(info=lambda *_a, **_k: None)
     clock = {"t": 0.0}
@@ -558,7 +561,7 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
         get_logger=lambda: log,
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
         get_clock=lambda: SimpleNamespace(now=now),
-        _interpolate_starting_pose=ramp,
+        _plan_arms_home=plan,
         _raise_if_safety_aborted=lambda _where: None,
         _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
     )
@@ -569,18 +572,17 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     node._wait_arms_stowed = MethodType(cls._wait_arms_stowed, node)
     home = MethodType(cls._move_arms_home, node)
     goal = SimpleNamespace(is_cancel_requested=False)
-    base = {"base_x", "base_y", "base_yaw"}
 
     home(goal, "nav", required=False)
-    # The jaw holds (a carton it still grips is not dropped); lift and arm go home.
-    assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45, 0.1], frozenset(base | {"jaw"}))]
-    # A joint at home, or measured out of range (the lift 2 mm below 0), is held.
+    # Planned and arrived: lift and arm home, the jaw (a carton it still grips) untouched.
+    assert len(plans) == 1 and measured["q"] == [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]
+    # The lift measured out of range (2 mm below 0) is held; the arm still plans home.
     measured["q"] = [1.5, -2.0, 0.7, -0.002, 0.3, 0.1]
     home(goal, "nav", required=False)
-    assert ramps[-1] == ([1.5, -2.0, 0.7, -0.002, -0.45, 0.1], frozenset(base | {"jaw", "lift"}))
-    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to command
+    assert len(plans) == 2
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to plan
     home(goal, "nav", required=False)
-    assert len(ramps) == 2
+    assert len(plans) == 2
     # The arms never arrive: the goal fails before the skill (or the drive) starts.
     measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
     arrives["on"] = False
@@ -592,7 +594,7 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     # No home pose: a drive goes as it is; a goal that asked for home is refused.
     description.home_pose = None
     home(goal, "nav", required=False)
-    assert len(ramps) == 4
+    assert len(plans) == 4
     with pytest.raises(ROSConfigError, match="declares no home_pose"):
         home(goal, "restock", required=True)
 
@@ -704,3 +706,63 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
     with pytest.raises(ROSRuntimeError, match="did not hold still"):
         wait("restock")
     assert any("rskill_runner.base_not_settled" in line for line in logs)
+
+
+def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_back() -> None:
+    """The move home builds the MoveGroup joint-goal skill retargeted at the ``openral_home``
+    group and the home pose (grippers excluded), replays it, and turns any planning failure
+    (no move_group, a colliding start) into ``ROSPlanningError``; a safety stop passes through
+    unchanged and a cancel is reported, never a fallback ramp (aisle h10)."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSEStopRequested, ROSPlanningError, ROSRuntimeError
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_plan_arms_home")
+    )
+    built: list[str] = []
+    shut: list[bool] = []
+    outcome: dict[str, Any] = {"run": True}
+
+    def build(**kw: Any) -> Any:
+        built.append(kw["goal_params_json"])
+        return SimpleNamespace(shutdown=lambda: shut.append(True))
+
+    def run(_skill: Any, _gh: Any, *, cancellable: bool) -> bool:
+        if isinstance(outcome["run"], Exception):
+            raise outcome["run"]
+        return bool(outcome["run"])
+
+    node = SimpleNamespace(
+        _description=SimpleNamespace(
+            home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},
+            joints=[
+                SimpleNamespace(name="lift", role="torso"),
+                SimpleNamespace(name="arm_2", role="arm"),
+                SimpleNamespace(name="jaw", role="gripper"),
+            ],
+        ),
+        _skill_resolver=lambda **_kw: None,  # an opaque resolver: built, then checked
+        get_parameter=lambda _n: SimpleNamespace(value="rskills/rskill-moveit-joints"),
+        _build_and_check=build,
+        _run_approach_skill=run,
+    )
+    plan = MethodType(cls._plan_arms_home, node)
+    goal = SimpleNamespace(is_cancel_requested=False)
+
+    assert plan(goal, cancellable=False) is None
+    assert _json.loads(built[-1]) == {
+        "joint": {"joint_names": ["lift", "arm_2"], "positions": [0.0, -0.45]},
+        "request": {"group_name": "openral_home"},
+    }
+    assert shut  # the planning skill is shut down after the move
+    outcome["run"] = False
+    assert plan(goal, cancellable=True)[1] == "cancelled"
+    outcome["run"] = ROSRuntimeError("MoveGroup action server /move_action not available")
+    with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
+        plan(goal, cancellable=False)
+    outcome["run"] = ROSEStopRequested("safety stop latched")
+    with pytest.raises(ROSEStopRequested):
+        plan(goal, cancellable=False)

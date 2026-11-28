@@ -1,0 +1,146 @@
+"""``ros2 run openral_rskill_ros moveit_scene_node`` — kernel voxels as a MoveIt world octomap.
+
+Subscribes ``/openral/world_voxels`` (``OccupancyVoxels``, the grid the safety kernel
+checks) and publishes ``/planning_scene_world`` (``moveit_msgs/PlanningSceneWorld``) with
+one octomap, so ``move_group`` plans around the same voxels. MoveIt 2.12 refuses a start
+state in collision, so every occupied cell whose centre lies within ``padding_m`` of the
+robot's current manifest collision volume (``RobotDescription.collision_geometry``, link
+poses from TF) is dropped first. The maths is ROS-free in ``openral_core.moveit_scene``.
+
+Parameters:
+    robot_yaml: ``robots/<id>/robot.yaml`` (``RobotDescription.from_yaml``). Required.
+    input_topic: default ``/openral/world_voxels``.
+    output_topic: default ``/planning_scene_world``.
+    rate_hz: max publish rate, default 2.0; publishes only when a new grid arrived.
+    padding_m: drop radius around the robot; ``< 0`` (default) means half the cell
+        diagonal plus 5 mm.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+
+def main() -> int:
+    """Entry point."""
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+
+    rclpy.init()
+    node = make_moveit_scene_node()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+    return 0
+
+
+def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
+    """Build the node (class defined here so the module imports without rclpy)."""
+    import numpy as np
+    import rclpy.duration
+    import tf2_ros
+    from moveit_msgs.msg import PlanningSceneWorld
+    from octomap_msgs.msg import Octomap
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.moveit_scene import (
+        OCTREE_KEY_OFFSET,
+        cells_clear_of_robot,
+        grid_pose,
+        occupied_cell_indices,
+        octree_binary,
+    )
+    from openral_core.schemas import RobotDescription
+    from openral_msgs.msg import OccupancyVoxels
+    from rclpy.node import Node
+    from rclpy.qos import QoSProfile, QoSReliabilityPolicy
+
+    class MoveitSceneNode(Node):  # type: ignore[misc]  # reason: rclpy untyped
+        def __init__(self) -> None:
+            super().__init__("openral_moveit_scene")
+            self.declare_parameter("robot_yaml", "")
+            self.declare_parameter("input_topic", "/openral/world_voxels")
+            self.declare_parameter("output_topic", "/planning_scene_world")
+            self.declare_parameter("rate_hz", 2.0)
+            self.declare_parameter("padding_m", -1.0)
+            path = str(self.get_parameter("robot_yaml").value)
+            if not path:
+                raise ROSConfigError("moveit_scene_node needs the robot_yaml parameter.")
+            self._geometry = RobotDescription.from_yaml(path).collision_geometry
+            self._tf = tf2_ros.Buffer()
+            self._listener = tf2_ros.TransformListener(self._tf, self)
+            self._missing: set[str] = set()
+            self._latest: Any = None
+            qos = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE)
+            self.create_subscription(
+                OccupancyVoxels, str(self.get_parameter("input_topic").value), self._on_grid, qos
+            )
+            self._pub = self.create_publisher(
+                PlanningSceneWorld, str(self.get_parameter("output_topic").value), qos
+            )
+            rate = max(float(self.get_parameter("rate_hz").value), 1e-3)
+            self.create_timer(1.0 / rate, self._tick)
+
+        def _on_grid(self, msg: Any) -> None:
+            self._latest = msg
+
+        def _link_poses(self, frame: str) -> dict[str, Any]:
+            poses: dict[str, Any] = {}
+            for link in {g.link_name for g in self._geometry}:
+                try:
+                    tf = self._tf.lookup_transform(
+                        frame, link, rclpy.time.Time(), rclpy.duration.Duration(seconds=0.05)
+                    ).transform
+                except Exception as exc:  # reason: any tf2 failure just skips the link
+                    if link not in self._missing:
+                        self._missing.add(link)
+                        self.get_logger().warning(
+                            f"no TF {frame}<-{link} ({exc}); link skipped when clearing start state"
+                        )
+                    continue
+                q, t = tf.rotation, tf.translation
+                pose = grid_pose((t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
+                poses[link] = pose
+            return poses
+
+        def _tick(self) -> None:
+            msg, self._latest = self._latest, None  # publish only a newly arrived grid
+            if msg is None:
+                return
+            try:
+                self._publish(msg)
+            except ROSConfigError as exc:
+                self.get_logger().error(f"grid refused: {exc}")
+
+        def _publish(self, msg: Any) -> None:
+            o, q = msg.origin, msg.orientation
+            t_grid = grid_pose((o.x, o.y, o.z), (q.x, q.y, q.z, q.w))  # refuses non-unit q
+            res = float(msg.resolution)
+            if not (math.isfinite(res) and res > 0.0):
+                raise ROSConfigError(f"grid resolution {res} is not positive.")
+            cells = occupied_cell_indices(
+                np.asarray(msg.occupancy, dtype=np.uint8), msg.size_x, msg.size_y, msg.size_z
+            )
+            padding = float(self.get_parameter("padding_m").value)
+            if padding < 0.0:
+                padding = res * math.sqrt(3.0) / 2.0 + 0.005
+            cells = cells_clear_of_robot(
+                cells, res, t_grid, self._geometry, self._link_poses(msg.header.frame_id), padding
+            )
+            out = PlanningSceneWorld()
+            out.octomap.header = msg.header
+            out.octomap.origin.position.x, out.octomap.origin.position.y = o.x, o.y
+            out.octomap.origin.position.z = o.z
+            out.octomap.origin.orientation = q
+            oc = Octomap()
+            oc.header = msg.header
+            oc.binary, oc.id, oc.resolution = True, "OcTree", res
+            oc.data = np.frombuffer(octree_binary(cells + OCTREE_KEY_OFFSET), dtype=np.int8)
+            out.octomap.octomap = oc
+            self._pub.publish(out)
+
+    return MoveitSceneNode()

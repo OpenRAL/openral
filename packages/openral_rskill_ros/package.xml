@@ -26,6 +26,11 @@
   <depend>diagnostic_msgs</depend>
   <depend>openral_msgs</depend>
 
+  <!-- moveit_scene_node (Python only): the move home's MoveIt world. move_group itself
+       comes from ros-${ROS_DISTRO}-moveit, launched only when installed. -->
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>octomap_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
   <exec_depend>python3-openral-core</exec_depend>
   <exec_depend>python3-openral-world-state</exec_depend>
   <!-- ROS package providing openral_world_state_ros, which

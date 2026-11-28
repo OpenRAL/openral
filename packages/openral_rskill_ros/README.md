@@ -85,7 +85,8 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 (2), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
 (120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
 `base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
-`home_arms` (off; `deploy_e2e` turns it on in station mode).
+`home_arms` (off; `deploy_e2e` turns it on in station mode), `home_skill_id`
+(`rskills/rskill-moveit-joints`: the MoveGroup joint-goal skill the move home is planned with).
 
 ## Safety behaviour
 
@@ -171,9 +172,14 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   name -> target): arms clear of its cameras and inside its footprint. With `home_arms`, the
   runner moves the named joints there as each manipulation goal ends (success, failure or
   cancel; not after a safety stop), before the goal's declarations are retracted, so the
-  kernel's workspace allowances still cover a hand leaving a tote. It uses the kernel-checked
-  starting-pose ramp and waits for arrival; a failure there is logged, and the goal's own
-  result stands. Before each base-only skill the runner checks the arms are home and moves
+  kernel's workspace allowances still cover a hand leaving a tote. The move is planned by
+  MoveIt, never a blind joint ramp: `deploy_e2e` starts `move_group` (plan-only) on a model
+  generated from the manifest (`openral_core.moveit_config`: manifest joint names, the
+  kernel's collision geometry and self-collision exemptions, group `openral_home`) and
+  `moveit_scene_node`, which feeds it the kernel's `/openral/world_voxels` minus the cells
+  the robot itself occupies. The runner replays the plan through the kernel and waits for
+  arrival. Without MoveIt installed the move fails (`ROSPlanningError`); a failure at a goal's
+  end is logged, and the goal's own result stands. Before each base-only skill the runner checks the arms are home and moves
   them if not, failing the goal (`ROSRuntimeError`) if they do not arrive. A robot with no home
   pose drives as it is.
 - **Start from home.** The reasoner may set `start_from_home` on an `execute_rskill` goal: the

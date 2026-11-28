@@ -851,6 +851,9 @@ if _ROS2_AVAILABLE:
             # waypoint (q5090 h5). The same kernel-checked ramp as ``starting_pose``, then an
             # arrival check. No-op on a robot with no home pose.
             self.declare_parameter("home_arms", False)
+            # The MoveGroup joint-goal skill the move home is planned with (group
+            # ``openral_home`` of the launch's generated MoveIt model).
+            self.declare_parameter("home_skill_id", "rskills/rskill-moveit-joints")
             self._home_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
@@ -2995,7 +2998,9 @@ if _ROS2_AVAILABLE:
             )
             return None
 
-        def _run_approach_skill(self, approach: rSkillBase, goal_handle: Any) -> bool:
+        def _run_approach_skill(
+            self, approach: rSkillBase, goal_handle: Any, *, cancellable: bool = True
+        ) -> bool:
             """Tick the approach skill to completion, publishing each waypoint.
 
             Mirrors the inner loop of ``_run_until_done_or_deadline`` but for the pre-skill
@@ -3027,7 +3032,7 @@ if _ROS2_AVAILABLE:
                 for _ in range(_MAX_APPROACH_WAYPOINTS):
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
                     self._raise_if_safety_aborted("replaying the MoveIt approach to starting_pose")
-                    if self._cancel_requested or goal_handle.is_cancel_requested:
+                    if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
                         return False
                     snapshot = self._aggregator.snapshot()
                     step_result = approach.step(snapshot)
@@ -3049,7 +3054,6 @@ if _ROS2_AVAILABLE:
             goal_handle: Any,
             *,
             held_joints: frozenset[str] = frozenset(),
-            cancellable: bool = True,
         ) -> tuple[int, str] | None:
             """Publish a bounded starting-pose ramp through the safety kernel.
 
@@ -3088,7 +3092,7 @@ if _ROS2_AVAILABLE:
             next_deadline = time.perf_counter()
             for index in range(1, steps + 1):
                 self._raise_if_safety_aborted("moving to starting_pose")
-                if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
+                if self._cancel_requested or goal_handle.is_cancel_requested:
                     return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
                 self._current_tick_index = self._next_tick_index
                 self._next_tick_index += 1
@@ -3779,13 +3783,17 @@ if _ROS2_AVAILABLE:
         def _move_arms_home(
             self, goal_handle: Any, rskill_id: str, *, required: bool, cancellable: bool = True
         ) -> None:
-            """Ramp the joints ``home_pose`` names to it, and wait for them to arrive.
+            """Plan the joints ``home_pose`` names to it with MoveIt, and wait for arrival.
 
-            Held, not commanded (``home_held_joints``): every joint the home pose does not
-            name (the base among them), the ``role: gripper`` joints (a jaw closed on an
-            object stays closed), a joint already at its home value, and one measured outside
-            its declared range (a ramp starting out of range is refused by the kernel; aisle
-            t63).
+            Never a blind joint ramp: a hand inside a tote swept straight to home goes
+            through its wall (aisle h10: the arm stuck 0.17 / 0.42 rad short). ``move_group``
+            plans in the ``openral_home`` group of the robot's generated model
+            (``openral_core.moveit_config``) around the kernel's own voxels (the
+            ``moveit_scene_node``), and every waypoint replays through the kernel. No
+            ``move_group``: the move fails (``ROSPlanningError``); it never falls back.
+
+            Nothing to do when every joint is held (``home_held_joints``): not named by the
+            home pose, a gripper, already home, or measured outside its range.
 
             Args:
                 goal_handle: The goal, for cancellation between waypoints.
@@ -3797,6 +3805,7 @@ if _ROS2_AVAILABLE:
 
             Raises:
                 ROSConfigError: ``required`` and the robot declares no ``home_pose``.
+                ROSPlanningError: MoveIt could not plan or run the move.
                 ROSRuntimeError: The joints did not reach the home pose in time.
                 ROSEStopRequested: A safety stop during the move.
             """
@@ -3824,15 +3833,73 @@ if _ROS2_AVAILABLE:
             if held.issuperset(names):
                 return
             target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
-            outcome = self._interpolate_starting_pose(
-                target, goal_handle, held_joints=held, cancellable=cancellable
-            )
+            outcome = self._plan_arms_home(goal_handle, cancellable=cancellable)
             if outcome is None:
                 self._wait_arms_stowed(target, held, names, goal_handle, cancellable=cancellable)
             self.get_logger().info(
                 f"rskill_runner.arms_home skill={rskill_id} "
                 f"outcome={'done' if outcome is None else outcome[1]}"
             )
+
+        def _plan_arms_home(self, goal_handle: Any, *, cancellable: bool) -> tuple[int, str] | None:
+            """Plan to the home pose with ``move_group`` and replay it through the kernel.
+
+            Builds ``home_skill_id`` (a ``kind: ros_action`` MoveGroup joint-goal wrapper)
+            retargeted at the home group and pose. The reasoner-facing dispatch gates are
+            not applied: this is the runner's own move on a model generated from this
+            robot's manifest, so any robot with a home pose can make it.
+
+            Returns:
+                ``None`` once the plan has run, or ``(FAILURE_CANCELLED, "cancelled")``.
+
+            Raises:
+                ROSPlanningError: MoveIt could not plan (no ``move_group``, start or goal in
+                    collision, no path) or the skill could not be built.
+                ROSEStopRequested: A safety stop during the replay.
+            """
+            from openral_core.exceptions import ROSError, ROSEStopRequested, ROSPlanningError
+            from openral_core.moveit_config import MOVEIT_HOME_GROUP, home_group_joints
+            from openral_msgs.action import ExecuteRskill
+
+            assert self._description is not None
+            home = self._description.home_pose or {}
+            group = home_group_joints(self._description)
+            skill_id = str(self.get_parameter("home_skill_id").value)
+            goal_params = json.dumps(
+                {
+                    "joint": {"joint_names": group, "positions": [home[n] for n in group]},
+                    "request": {"group_name": MOVEIT_HOME_GROUP},
+                }
+            )
+            resolver = self._skill_resolver
+            skill: rSkillBase | None = None
+            try:
+                resolved = (
+                    resolver.resolve(rskill_id=skill_id, revision="")
+                    if isinstance(resolver, TwoPhaseSkillResolver)
+                    else None
+                )
+                skill = self._build_and_check(
+                    rskill_id=skill_id,
+                    revision="",
+                    resolved=resolved,
+                    prompt="move_home",
+                    prompt_metadata_json="",
+                    goal_params_json=goal_params,
+                )
+                if not self._run_approach_skill(skill, goal_handle, cancellable=cancellable):
+                    return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
+            except ROSEStopRequested:
+                raise
+            except ROSError as exc:
+                raise ROSPlanningError(
+                    f"move home with MoveIt ({skill_id}) failed: {type(exc).__name__}: {exc!s}"
+                ) from exc
+            finally:
+                if skill is not None:
+                    with contextlib.suppress(Exception):
+                        skill.shutdown()
+            return None
 
         def _home_at_goal_end(self) -> None:
             """Move the arms home as a manipulation goal ends, before its declarations go.

@@ -3352,6 +3352,107 @@ def _palette_reseed_cmd(*, lifecycle_node: str, timeout_s: float = 120.0) -> lis
     return cmd
 
 
+#: MoveIt's OMPL pipeline for the move home: the Jazzy defaults, plan-only. There is no
+#: start-state fixer in Jazzy (CheckStartStateCollision refuses a colliding start), which is
+#: why ``moveit_scene_node`` drops the voxels the robot itself occupies.
+_MOVEIT_OMPL: dict[str, object] = {
+    "planning_plugins": ["ompl_interface/OMPLPlanner"],
+    "request_adapters": [
+        "default_planning_request_adapters/ResolveConstraintFrames",
+        "default_planning_request_adapters/ValidateWorkspaceBounds",
+        "default_planning_request_adapters/CheckStartStateBounds",
+        "default_planning_request_adapters/CheckStartStateCollision",
+    ],
+    "response_adapters": [
+        "default_planning_response_adapters/AddTimeOptimalParameterization",
+        "default_planning_response_adapters/ValidateSolution",
+    ],
+}
+
+
+def _moveit_home_nodes(
+    description: RobotDescription,
+    robot_yaml: str,
+    joint_states_topic: str,
+    use_sim_time: bool,
+) -> list[Node]:
+    """``move_group`` on the robot's generated MoveIt model, and the voxel scene feeding it.
+
+    The arms' move home is planned, never ramped (``rskill_runner_node._plan_arms_home``):
+    ``move_group`` (plan-only; the runner replays every waypoint through the kernel) loads
+    ``openral_core.moveit_config``'s model of THIS robot (manifest joint names, the kernel's
+    collision geometry and self-collision exemptions, the ``openral_home`` group), and
+    ``moveit_scene_node`` gives it the kernel's own ``/openral/world_voxels``. Empty, with a
+    warning, when MoveIt is not installed: the move home then fails, it does not ramp.
+
+    Raises:
+        ROSConfigError: The manifest's URDF cannot be resolved.
+    """
+    from ament_index_python.packages import (
+        PackageNotFoundError,
+        get_package_share_directory,
+    )
+    from openral_core.assets import AssetRefError, resolve_asset
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.moveit_config import moveit_joint_limits, moveit_srdf, moveit_urdf
+
+    try:
+        get_package_share_directory("moveit_ros_move_group")
+    except PackageNotFoundError:
+        print(  # reason: launch-time operator notice, before any logger exists
+            "[deploy_e2e] MoveIt (moveit_ros_move_group) is not installed: the arms' move "
+            "home cannot be planned and will fail. Install ros-${ROS_DISTRO}-moveit."
+        )
+        return []
+    if description.assets.urdf is None:
+        raise ROSConfigError(f"robot {description.name!r} has no assets.urdf for MoveIt")
+    try:
+        urdf_path = resolve_asset(
+            description.assets.urdf.ref, "urdf", manifest_dir=pathlib.Path(robot_yaml).parent
+        )
+    except AssetRefError as exc:
+        raise ROSConfigError(
+            f"MoveIt: cannot resolve the URDF of {description.name!r}: {exc}"
+        ) from exc
+    if urdf_path is None:
+        raise ROSConfigError(f"MoveIt: {description.name!r} has a runtime-only URDF")
+    urdf_text = urdf_path.read_text(encoding="utf-8")
+    mesh_dir = pathlib.Path(tempfile.mkdtemp(prefix="openral_moveit_"))
+    remap = [("joint_states", joint_states_topic)] if joint_states_topic else []
+    return [
+        Node(
+            package="moveit_ros_move_group",
+            executable="move_group",
+            name="move_group",
+            output="log",
+            parameters=[
+                {
+                    "robot_description": moveit_urdf(description, urdf_text, mesh_dir),
+                    "robot_description_semantic": moveit_srdf(description, urdf_text),
+                    "robot_description_planning": {
+                        "joint_limits": moveit_joint_limits(description)
+                    },
+                    "planning_pipelines": ["ompl"],
+                    "default_planning_pipeline": "ompl",
+                    "ompl": _MOVEIT_OMPL,
+                    "allow_trajectory_execution": False,
+                    "moveit_manage_controllers": False,
+                    "publish_robot_description_semantic": True,
+                    "use_sim_time": use_sim_time,
+                }
+            ],
+            remappings=remap,
+        ),
+        Node(
+            package="openral_rskill_ros",
+            executable="moveit_scene_node",
+            name="openral_moveit_scene",
+            output="log",
+            parameters=[{"robot_yaml": robot_yaml, "use_sim_time": use_sim_time}],
+        ),
+    ]
+
+
 def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is naturally linear — arg resolution + node construction + autostart wiring in one place is the clearest expression of the boot order
     context: LaunchContext, *_args: object, **_kwargs: object
 ) -> list[LaunchDescriptionEntity]:
@@ -6526,6 +6627,12 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 ],
                 additional_env=otel_env,
             )
+        )
+
+    if station and description.home_pose:
+        # The arms' move home is planned by MoveIt around the kernel's voxels.
+        nodes.extend(
+            _moveit_home_nodes(description, robot_yaml, runtime_joint_states_topic, use_sim_time)
         )
 
     return [*nodes, *autostart]
