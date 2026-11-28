@@ -46,6 +46,27 @@ footprint_polygon:
   - [0.315, 0.29]
 base_kinematics: "differential"
 
+# Arms hanging beside the column, lift down: clear of head_zed's view of the tote and inside
+# the footprint. The runner parks the arms here before every drive; the reasoner may ask for
+# it before a manipulation skill. The Isaac aisle scenes spawn in this pose (their
+# initial_joint_positions). Grippers are never commanded by it.
+home_pose:
+  lift_joint: 0.0
+  left_joint1: 0.0
+  left_joint2: -0.45
+  left_joint3: 0.0
+  left_joint4: 0.0
+  left_joint5: 0.0
+  left_joint6: 0.0
+  left_joint7: 0.0
+  right_joint1: 0.0
+  right_joint2: 0.45
+  right_joint3: 0.0
+  right_joint4: 0.0
+  right_joint5: 0.0
+  right_joint6: 0.0
+  right_joint7: 0.0
+
 assets:
   urdf:
     ref: "file:openamrobot_v2.urdf"

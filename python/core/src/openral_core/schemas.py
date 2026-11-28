@@ -3444,6 +3444,11 @@ class RobotDescription(BaseModel):
         scene_defaults: Optional per-robot scene rendering defaults (``TopCameraDefaults``).
         base_joints: Optional ordered ``[forward, side, yaw]`` ``JointSpec.name`` refs for a
             planar mobile base; ``None`` for fixed-base manipulators.
+        home_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps
+            the arms clear of the robot's own sensors and footprint. A mobile base's runner
+            moves the named joints there before every drive, and the reasoner may ask for it
+            before a manipulation skill (``ExecuteRskill.start_from_home``). Base joints may
+            not be named; gripper joints are never commanded by it. ``None``: no home pose.
         collision_geometry: Per-link convex collision primitives (capsules / spheres) for the safety
             kernel. Empty by default.
         allowed_collision_pairs: Link-name pairs excluded from self-collision (from the SRDF
@@ -3545,6 +3550,10 @@ class RobotDescription(BaseModel):
     # falls back to the ``footprint_radius`` circle. Independent of
     # ``footprint_radius`` (a robot may declare either, both, or neither).
     footprint_polygon: list[tuple[float, float]] | None = Field(default=None)
+    # A pose that keeps the arms out of the sensors' view and inside the footprint: where the
+    # runner parks them before a drive and, on the reasoner's request, before a manipulation
+    # skill. Joint name -> target. See ``_validate_home_pose``.
+    home_pose: dict[str, float] | None = None
     # Three compute tiers replacing the single ``compute`` slot.
     # Edge: on-robot SoC (Jetson). Local: workstation / tethered laptop.
     # Cloud: SSH or HTTPS remote endpoint (set manually or via detect).
@@ -3699,6 +3708,30 @@ class RobotDescription(BaseModel):
                 + ", ".join(missing)
                 + note
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_home_pose(self) -> RobotDescription:
+        """A home pose names movable non-base joints, each target finite and in its range."""
+        if self.home_pose is None:
+            return self
+        if not self.home_pose:
+            raise ValueError("home_pose must name at least one joint (omit it for none)")
+        by_name = {j.name: j for j in self.joints}
+        base = set(self.base_joints or ())
+        for name, value in self.home_pose.items():
+            joint = by_name.get(name)
+            if joint is None:
+                raise ValueError(f"home_pose names {name!r}, which is not a joint")
+            if name in base or joint.role == "base":
+                raise ValueError(f"home_pose names base joint {name!r}: a pose never drives")
+            if not math.isfinite(value):
+                raise ValueError(f"home_pose[{name!r}] must be finite")
+            limits = joint.position_limits
+            if limits is not None and not limits[0] <= value <= limits[1]:
+                raise ValueError(
+                    f"home_pose[{name!r}]={value} is outside its position_limits {limits}"
+                )
         return self
 
     @model_validator(mode="after")
@@ -17090,6 +17123,10 @@ class ExecuteRskillTool(_ReasonerToolBase):
             (``RosIntegration.completes_task_on_success``) then completes only
             this step: the task stays active. Default ``True`` keeps the
             single-step task (``drive to x=4``) completing on that success.
+        start_from_home: Move the arms to the robot's ``RobotDescription.home_pose`` before
+            the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a
+            manipulation skill whose view or reach the arms' current pose would spoil. A
+            robot with no home pose refuses a goal that asks for it.
     """
 
     tool: Literal["execute_rskill"] = "execute_rskill"
@@ -17153,6 +17190,15 @@ class ExecuteRskillTool(_ReasonerToolBase):
             "False when this goal is only one step of the active task and other skills must "
             "still run after it (e.g. drive to the kitchen, then pick the cup there): its "
             "success then completes only this step, not the task. True when it finishes the task."
+        ),
+    )
+    start_from_home: bool = Field(
+        default=False,
+        description=(
+            "True moves the arms to the robot's home pose (clear of the cameras and the "
+            "footprint) before the skill starts. Use it before a manipulation skill when the "
+            "arms may still be where a previous skill left them. Only on a robot that declares "
+            "a home pose."
         ),
     )
 
