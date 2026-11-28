@@ -422,6 +422,7 @@ def _detector_node_class() -> type:
             self._last_pub_ns = 0
             self._skill_live = False
             self._status_sub: Any = None
+            self._status_gids: frozenset[tuple[int, ...]] = frozenset()
             # Bounded stamped BGR history per camera for exact on-demand queries.
             self._frames: dict[str, deque[_CachedImageFrame]] = {}
             # Built across lifecycle transitions. The detector model
@@ -516,6 +517,9 @@ def _detector_node_class() -> type:
 
                 def _on_status(msg: Any) -> None:
                     self._skill_live = any(st.status in live for st in msg.status_list)
+                    # Which servers the pause waits on: a restarted one has a new gid and
+                    # publishes no status until its first goal, so it must not hold it.
+                    self._status_gids = self._status_publisher_gids()
 
                 self._status_sub = self.create_subscription(
                     GoalStatusArray, status_topic, _on_status, qos_profile_action_status_default
@@ -608,6 +612,7 @@ def _detector_node_class() -> type:
             self._subs = []
             self._status_sub = None
             self._skill_live = False
+            self._status_gids = frozenset()
             if self._query_sub is not None:
                 self.destroy_subscription(self._query_sub)
                 self._query_sub = None
@@ -806,9 +811,10 @@ def _detector_node_class() -> type:
             if self._detector is None:  # inactive (VRAM released)
                 return
             if self._skill_live:
-                # A skill is running. Unless its action server is gone (the runner died
-                # mid-goal): no status will ever clear the flag, so clear it here.
-                if self._status_sub is None or self._status_sub.get_publisher_count() > 0:
+                # A skill is running. Unless the action server that reported it is gone (the
+                # runner died mid-goal, maybe already restarted): no status will ever clear
+                # the flag, so clear it here.
+                if self._status_sub is None or (self._status_gids & self._status_publisher_gids()):
                     return
                 self._skill_live = False
                 self.get_logger().warning(
@@ -854,6 +860,13 @@ def _detector_node_class() -> type:
             out.text = f"{len(md.detections)} objects"
             out.metadata_json = md.model_dump_json()
             self._pub.publish(out)
+
+        def _status_publisher_gids(self) -> frozenset[tuple[int, ...]]:
+            """The gids of the paused-on action status topic's current publishers."""
+            if self._status_sub is None:
+                return frozenset()
+            infos = self.get_publishers_info_by_topic(self._status_sub.topic_name)
+            return frozenset(tuple(info.endpoint_gid) for info in infos)
 
         def _on_locate_in_view(self, request: Any, response: Any) -> Any:
             """Service: one-shot 'is X in camera Y right now?'."""

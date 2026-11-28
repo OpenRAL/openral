@@ -2252,9 +2252,10 @@ def _sam3_sharing(
     detector, the object tracker's locator (``locator_specs[0]``) and the vision-attachment
     segmenter. The locator stays resident during goals only with tracking on
     (``_vram_locator_peers``), so nothing folds into it otherwise. Folding needs the same
-    pinned weights: one ``Sam3Model`` is then shared by the locator, the continuous leg and
-    (through ``Sam3TrackerModel``'s backbone) the segmenter, where separate processes held
-    three CUDA contexts and OOMed two robots on one 32 GB GPU.
+    pinned weights (the continuous leg also the same ``score_threshold``): one ``Sam3Model``
+    is then shared by the locator, the continuous leg and (through ``Sam3TrackerModel``'s
+    backbone) the segmenter, where separate processes held three CUDA contexts and OOMed two
+    robots on one 32 GB GPU.
 
     Example:
         >>> w = "hf://facebook/sam3@3c879f3"
@@ -2274,6 +2275,9 @@ def _sam3_sharing(
         ...     "tracking",
         ... )
         _Sam3Sharing(merge_detector=False, host_segmenter=False)
+        >>> strict = {"weights_uri": w, "detector": {"engine": "sam3_hf", "score_threshold": 0.9}}
+        >>> _sam3_sharing(strict, loc, seg, "tracking")
+        _Sam3Sharing(merge_detector=False, host_segmenter=True)
     """
     if object_tracking == "off" or locator is None:
         return _Sam3Sharing(merge_detector=False, host_segmenter=False)
@@ -2288,8 +2292,13 @@ def _sam3_sharing(
             and manifest.get("weights_uri") == weights
         )
 
+    def threshold(manifest: Mapping[str, Any] | None) -> Any:
+        return ((manifest or {}).get("detector") or {}).get("score_threshold")
+
     return _Sam3Sharing(
-        merge_detector=same(detector, "detector"), host_segmenter=same(segmenter, "segmenter")
+        # The merged leg detects with the locator's floor, so it must be the continuous one's.
+        merge_detector=same(detector, "detector") and threshold(detector) == threshold(locator),
+        host_segmenter=same(segmenter, "segmenter"),
     )
 
 
@@ -3763,10 +3772,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     station = _station_mode(description, object_tracking)
     # One SAM 3 per robot: the continuous detector and the segmenter fold into the tracker's
-    # locator process when all are SAM 3 on the same weights (``_sam3_sharing``). yaml is
-    # read only with a locator and tracking on, so the base graph stays import-free.
+    # locator process when all are SAM 3 on the same weights (``_sam3_sharing``). Only a
+    # SAM 3 tracker locator reads anything here: every other graph composes as on master.
     sam3 = _Sam3Sharing(merge_detector=False, host_segmenter=False)
-    if locator_specs and object_tracking != "off":
+    if locator_specs and locator_specs[0]["engine"] == "sam3_hf" and object_tracking != "off":
         import yaml
 
         def _read_manifest(path: str) -> dict[str, Any] | None:

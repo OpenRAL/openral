@@ -242,6 +242,7 @@ class Sam3Detector:
             boxes += [(b[0], b[1], b[2], b[3]) for b in result["boxes"].tolist()]
             # Masks come back at target_sizes, i.e. the frame the boxes are in.
             contours += [mask_contour(m) for m in result["masks"].cpu().numpy()]
+            result = None  # drop the GPU masks before the cache flush below
         if cuda:
             # Return the activation cache so a co-resident policy can't be starved by it.
             self._torch.cuda.empty_cache()

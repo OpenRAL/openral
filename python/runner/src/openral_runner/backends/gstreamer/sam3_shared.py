@@ -78,7 +78,8 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         The shared entry; hand it back with ``release_sam3`` exactly once.
 
     Raises:
-        ROSRuntimeError: If torch / transformers (with SAM 3) are not installed.
+        ROSRuntimeError: If torch / transformers (with SAM 3) are not installed, or the
+            weights cannot be fetched (gated repo without access, offline cache miss).
     """
     try:
         import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
@@ -97,6 +98,9 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
 
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda":
+        # One cache key per physical GPU: "cuda" and "cuda:0" must share a model.
+        device = f"cuda:{torch.cuda.current_device()}"
     key = (weights_source, device)
     repo, rev = split_repo_revision(weights_source)
     revision = rev or "main"
@@ -104,30 +108,34 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         entry = _CACHE.get(key)
         if entry is None:
             dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
-            # ``Any``: transformers types the decorated ``.to`` as taking a model.
-            model: Any = Sam3Model.from_pretrained(repo, revision=revision, dtype=dtype)
+            try:
+                # ``Any``: transformers types the decorated ``.to`` as taking a model.
+                model: Any = Sam3Model.from_pretrained(repo, revision=revision, dtype=dtype)
+                processor = Sam3Processor.from_pretrained(repo, revision=revision)
+            except OSError as exc:  # transformers' wrapper for 401/403/404/offline misses
+                raise ROSRuntimeError(_load_failure_message(repo, revision, exc)) from exc
             entry = SharedSam3(
                 key=key,
                 torch=torch,
                 device=device,
                 dtype=dtype,
                 model=model.to(device).eval(),
-                processor=Sam3Processor.from_pretrained(repo, revision=revision),
+                processor=processor,
             )
             _CACHE[key] = entry
         try:
             if tracker and entry.tracker_model is None:
                 # Loaded whole (from_pretrained has no "skip the backbone"), then the
                 # duplicate backbone is swapped for the detector's and freed before it
-                # reaches the GPU.
+                # reaches the GPU. Both halves land on the entry together, or neither:
+                # a half-loaded tracker would be handed to the next caller.
                 tracker_model: Any = Sam3TrackerModel.from_pretrained(
                     repo, revision=revision, dtype=entry.dtype
                 )
+                tracker_processor = Sam3TrackerProcessor.from_pretrained(repo, revision=revision)
                 tracker_model.vision_encoder.backbone = entry.model.vision_encoder.backbone
                 entry.tracker_model = tracker_model.to(device).eval()
-                entry.tracker_processor = Sam3TrackerProcessor.from_pretrained(
-                    repo, revision=revision
-                )
+                entry.tracker_processor = tracker_processor
                 if device.startswith("cuda"):
                     torch.cuda.empty_cache()
         except BaseException:
@@ -138,6 +146,21 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
             raise
         entry.users += 1
         return entry
+
+
+def _load_failure_message(repo: str, revision: str, exc: BaseException) -> str:
+    """What to tell an operator whose SAM 3 weights would not load.
+
+    Example:
+        >>> "HF_TOKEN" in _load_failure_message("facebook/sam3", "abc", OSError("401"))
+        True
+    """
+    return (
+        f"SAM 3 weights {repo}@{revision} could not be loaded: {exc}. The repo is gated on "
+        f"the Hugging Face Hub: accept the SAM License at https://huggingface.co/{repo} and "
+        "set HF_TOKEN (or `hf auth login`) for that account; offline (HF_HUB_OFFLINE=1), "
+        "that revision must already be in the local HF cache."
+    )
 
 
 def _free(entry: SharedSam3) -> None:
