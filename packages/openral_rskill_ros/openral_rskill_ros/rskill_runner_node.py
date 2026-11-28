@@ -875,6 +875,12 @@ if _ROS2_AVAILABLE:
             self._goal_success_judge: SuccessJudge | None = None
             self._goal_task_outcome: TaskOutcome | None = None  # the one that ended the loop
             self._goal_completed_by = ""
+            # The scene's own grade (``/openral/sim/placement_grade``): the newest one
+            # received, and the one of the running goal's prompt (`_on_scene_grade`).
+            self._goal_prompt = ""
+            self._scene_grade: dict[str, Any] | None = None
+            self._goal_scene_grade: dict[str, Any] | None = None
+            self._scene_grade_sub: Any = None
             # Why the execution budget last lapsed (true elapsed + kind), so an
             # aborted goal's failure_reason can quote the overrun.
             self._last_deadline_miss: BudgetMiss | None = None
@@ -1065,8 +1071,6 @@ if _ROS2_AVAILABLE:
             from rclpy.qos import QoSReliabilityPolicy as _Reliability
             from std_msgs.msg import String as _String
 
-            self._goal_prompt = ""
-            self._goal_scene_grade: dict[str, Any] | None = None
             self._scene_grade_sub = self.create_subscription(
                 _String, "/openral/sim/placement_grade", self._on_scene_grade,
                 _QoSProfile(
@@ -1496,6 +1500,9 @@ if _ROS2_AVAILABLE:
                 self._safety_status_sub = None
                 self._safety_status = None
                 self._safety_status_recv_monotonic = 0.0
+            if self._scene_grade_sub is not None:
+                self.destroy_subscription(self._scene_grade_sub)
+                self._scene_grade_sub = None
             if self._safety_failure_sub is not None:
                 self.destroy_subscription(self._safety_failure_sub)
                 self._safety_failure_sub = None
@@ -1754,7 +1761,10 @@ if _ROS2_AVAILABLE:
                 self._goal_task_outcome = None
                 self._goal_completed_by = ""
                 self._goal_prompt = str(req.prompt)
-                self._goal_scene_grade = None
+                # The HAL may have graded this prompt before the goal arrived: the reasoner
+                # sets the active task first, and the runner's own publish of the same
+                # prompt then changes nothing at the HAL.
+                self._goal_scene_grade = goal_scene_grade(self._scene_grade, self._goal_prompt)
                 self._grasp_hand_note = ""
                 self._goal_started_monotonic = time.monotonic()
             # Reward-gate signal: this instruction is now executing.
@@ -2464,9 +2474,12 @@ if _ROS2_AVAILABLE:
 
                 snapshot = self._aggregator.snapshot()
                 # Issue #635: once the goal's `end_on_success` condition has settled the
-                # policy is done, so the goal ends here instead of on its budget.
-                # Likewise once the scene's own success condition grades the goal complete.
-                if self._success_condition_met(snapshot.tracked_objects) or self._scene_grade_met():
+                # policy is done, so the goal ends here instead of on its budget. A scene
+                # that grades the goal's prompt decides instead: its success grade ends it.
+                if self._scene_grade_met() or (
+                    self._goal_scene_grade is None
+                    and self._success_condition_met(snapshot.tracked_objects)
+                ):
                     return "completed"
                 # Wrap inference so the Inference card and the rskill.id /
                 # rskill.role identity latches both populate. The store's
@@ -3526,11 +3539,17 @@ if _ROS2_AVAILABLE:
             except ValueError:
                 self.get_logger().warning(f"rskill_runner.scene_grade_unreadable: {msg.data!r}")
                 return
-            if isinstance(grade, dict) and grade.get("prompt") == self._goal_prompt:
-                self._goal_scene_grade = grade
+            if not isinstance(grade, dict):
+                return
+            with self._goal_lock:  # never interleaved with a goal swapping its prompt
+                self._scene_grade = grade
+                if self._active_goal is not None:
+                    self._goal_scene_grade = (
+                        goal_scene_grade(grade, self._goal_prompt) or self._goal_scene_grade
+                    )
 
         def _scene_grade_met(self) -> bool:
-            """True once the scene grades the running goal ``complete`` (latched for the Result)."""
+            """True once the scene grades the running goal a success (latched for the Result)."""
             outcome = scene_grade_outcome(self._goal_scene_grade)
             if outcome is None or outcome.verdict is not TaskVerdict.SUCCEEDED:
                 return False
@@ -3564,10 +3583,9 @@ if _ROS2_AVAILABLE:
             """
             from openral_msgs.action import ExecuteRskill
 
-            outcome = self._goal_task_outcome
+            # A scene that grades the goal's prompt decides; the tracker only without one.
+            outcome = scene_grade_outcome(self._goal_scene_grade) or self._goal_task_outcome
             judge = self._goal_success_judge
-            if outcome is None:
-                outcome = scene_grade_outcome(self._goal_scene_grade)
             if outcome is None and judge is not None and self._aggregator is not None:
                 # A run that ended on its budget, a stop or a cancel is judged on what the
                 # tracker holds now. The goal is already finalized: a judge that cannot
@@ -4328,6 +4346,8 @@ if _ROS2_AVAILABLE:
                 self._last_sent = []
                 self._held = None
                 self._current_tick_index = 0
+                # A grade from here on is of the ended goal, or seeds the next one.
+                self._scene_grade = None
             # Reward-gate signal: nothing executing now.
             self._publish_active_task("")
 
@@ -5515,15 +5535,32 @@ def _collect_image_handles(
     return handles
 
 
+def goal_scene_grade(grade: dict[str, Any] | None, prompt: str) -> dict[str, Any] | None:
+    """``grade`` when it is the scene's grade of ``prompt``, else ``None``.
+
+    Example:
+        >>> goal_scene_grade({"prompt": "p", "grade": "fail", "score": 0.0}, "p")["grade"]
+        'fail'
+        >>> goal_scene_grade({"prompt": "q", "grade": "fail", "score": 0.0}, "p") is None
+        True
+    """
+    if grade is None or not prompt or grade.get("prompt") != prompt:
+        return None
+    return grade
+
+
 def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
     """The ``TaskOutcome`` a scene's own success condition gives a goal, or ``None`` (no grade).
 
-    ``grade`` is the HAL's ``/openral/sim/placement_grade`` for the goal's prompt: ``complete``
-    succeeds, any other grade (``fail``, ``partial``) fails. A scene that grades the prompt
-    decides the goal; the tracker's judgement is only for scenes without one.
+    ``grade`` is the HAL's ``/openral/sim/placement_grade`` for the goal's prompt. The
+    rubric's success grade (its first, the only one scoring 1.0, whatever the scene names
+    it) succeeds; any other grade fails. A scene that grades the prompt decides the goal;
+    the tracker's judgement is only for scenes without one.
 
     Example:
         >>> scene_grade_outcome({"prompt": "p", "grade": "complete", "score": 1.0}).verdict.value
+        'succeeded'
+        >>> scene_grade_outcome({"prompt": "p", "grade": "placed", "score": 1.0}).verdict.value
         'succeeded'
         >>> scene_grade_outcome({"prompt": "p", "grade": "partial", "score": 0.5}).verdict.value
         'failed'
@@ -5533,7 +5570,11 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
     if grade is None:
         return None
     name = str(grade.get("grade", ""))
-    verdict = TaskVerdict.SUCCEEDED if name == "complete" else TaskVerdict.FAILED
+    try:
+        success = float(grade.get("score", 0.0)) >= 1.0
+    except (TypeError, ValueError):
+        success = False  # an unreadable score is not a success
+    verdict = TaskVerdict.SUCCEEDED if success else TaskVerdict.FAILED
     return TaskOutcome(
         verdict=verdict,
         source="scene",

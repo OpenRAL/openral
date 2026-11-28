@@ -2424,6 +2424,10 @@ if _ROS2_AVAILABLE:
         _sim_scene_pub: Any = None
         #: The payload last latched on it (a reset re-latches only a changed scene).
         _sim_scene_payload: dict[str, object] | None = None
+        # The scene grade publisher (`_subscribe_active_task`) and whether this node's
+        # listener is on the HAL (it outlives a cleanup, so it is added once).
+        _placement_grade_pub: Any = None
+        _placement_grade_listening: bool = False
 
         def __init__(
             self,
@@ -2828,9 +2832,7 @@ if _ROS2_AVAILABLE:
             # TRANSIENT_LOCAL / KEEP_LAST 1: a late runner still reads the current grade.
             add_listener = getattr(self._hal, "add_placement_grade_listener", None)
             if callable(add_listener):
-                import json
-
-                grade_pub = self.create_publisher(
+                self._placement_grade_pub = self.create_publisher(
                     String,
                     PLACEMENT_GRADE_TOPIC,
                     QoSProfile(
@@ -2839,7 +2841,19 @@ if _ROS2_AVAILABLE:
                         depth=1,
                     ),
                 )
-                add_listener(lambda grade: grade_pub.publish(String(data=json.dumps(grade))))
+                if not self._placement_grade_listening:  # once per HAL, across reconfigures
+                    add_listener(self._publish_placement_grade)
+                    self._placement_grade_listening = True
+
+        def _publish_placement_grade(self, grade: dict[str, object]) -> None:
+            """Publish one grade of the graded goal (``None`` publisher: cleaned up, dropped)."""
+            import json
+
+            from std_msgs.msg import String
+
+            pub = self._placement_grade_pub
+            if pub is not None:
+                pub.publish(String(data=json.dumps(grade)))
 
         def _handle_reset_episode(self, request: object, response: object) -> object:
             """Start a fresh sim episode on the live env; reply with the seed it used.
@@ -3446,6 +3460,9 @@ if _ROS2_AVAILABLE:
             if self._active_task_sub is not None:
                 self.destroy_subscription(self._active_task_sub)
                 self._active_task_sub = None
+            if self._placement_grade_pub is not None:
+                self.destroy_publisher(self._placement_grade_pub)
+                self._placement_grade_pub = None
 
     # Back-compat alias for the manifest node's prior private name (issue
     # #191 promoted it to public API). Existing imports keep working.

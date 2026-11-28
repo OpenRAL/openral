@@ -698,7 +698,8 @@ class SimAttachedHAL:
         # Count of ``env.step`` calls since ``connect`` — the step ordinal
         # reported alongside each task-success transition.
         self._step_count: int = 0
-        # Graded placement (``set_active_task``; logging only): the dispatched goal's
+        # Graded placement (``set_active_task``; logged, and handed to grade listeners
+        # while the goal runs): the dispatched goal's
         # prompt ("" between goals), the prompt being graded and its grade -> score
         # (None = ungraded), the grade the last step reported, the best one the goal
         # reached, and a latch for a backend whose ``set_task`` raised.
@@ -1753,6 +1754,11 @@ class SimAttachedHAL:
         self._placement_grade_listeners.append(listener)
 
     def _notify_placement_grade(self) -> None:
+        # Only while the graded goal runs: the rubric keeps grading after it ends (for the
+        # final log), but a late grade is no goal's outcome, and would read as the next
+        # goal's when it reuses the prompt.
+        if not self._active_task or self._active_task != self._placement_prompt:
+            return
         scores = self._placement_scores or {}
         grade = {
             "prompt": self._placement_prompt,
@@ -2990,8 +2996,11 @@ class SimAttachedHAL:
         once and grades nothing. Each grade change then logs ``sim.placement_grade``
         and the goal's end ``sim.placement_grade_final``. The rubric keeps grading
         after the goal ends (an object released at the end still has to settle),
-        until the next goal's prompt replaces it. Logging only: never termination,
-        reset or the action path. No-op for a backend without ``set_task``.
+        until the next goal's prompt replaces it. While the goal runs, each grade also
+        reaches the ``add_placement_grade_listener`` listeners (the HAL node publishes it
+        for the rSkill runner, which ends the goal on the success grade); the HAL itself
+        never terminates, resets or touches the action path. No-op for a backend without
+        ``set_task``.
 
         Args:
             prompt: The executing instruction, verbatim; ``""`` when none is.

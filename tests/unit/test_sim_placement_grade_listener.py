@@ -45,6 +45,18 @@ def test_listeners_get_the_starting_grade_and_each_change() -> None:
     assert {g["prompt"] for g in seen} == {"restock box x1 into lower slot 3"}
 
 
+def test_a_grade_after_the_goal_ends_reaches_no_listener() -> None:
+    """The rubric keeps grading after the goal ends (for its final log), but a late grade
+    is no goal's: published, the next goal reusing the prompt would read it as its own."""
+    hal = _hal()
+    seen: list[dict[str, object]] = []
+    hal.add_placement_grade_listener(seen.append)
+    hal.set_active_task("p")
+    hal.set_active_task("")
+    hal._observe_placement_grade("complete")
+    assert [g["grade"] for g in seen] == ["fail"]
+
+
 def test_a_raising_listener_never_breaks_the_step() -> None:
     hal = _hal()
     seen: list[dict[str, object]] = []
@@ -60,14 +72,17 @@ def test_a_raising_listener_never_breaks_the_step() -> None:
 
 
 @pytest.mark.parametrize(
-    ("grade", "verdict"),
+    ("grade", "score", "verdict"),
     [
-        ("complete", TaskVerdict.SUCCEEDED),
-        ("partial", TaskVerdict.FAILED),
-        ("fail", TaskVerdict.FAILED),
+        ("complete", 1.0, TaskVerdict.SUCCEEDED),
+        ("placed", 1.0, TaskVerdict.SUCCEEDED),  # a scene names its success grade freely
+        ("partial", 0.5, TaskVerdict.FAILED),
+        ("fail", 0.0, TaskVerdict.FAILED),
     ],
 )
-def test_the_scene_grade_is_the_goal_outcome(grade: str, verdict: TaskVerdict) -> None:
+def test_the_scene_grade_is_the_goal_outcome(
+    grade: str, score: float, verdict: TaskVerdict
+) -> None:
     runner = pytest.importorskip("openral_rskill_ros.rskill_runner_node")
-    outcome = runner.scene_grade_outcome({"prompt": "p", "grade": grade, "score": 1.0})
+    outcome = runner.scene_grade_outcome({"prompt": "p", "grade": grade, "score": score})
     assert outcome.verdict is verdict and outcome.source == "scene"
