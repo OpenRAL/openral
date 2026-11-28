@@ -3692,8 +3692,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
 
                 carrier_contents = link_attachment_contents(_scene.scene.backend_options)
                 carrier_links = link_attachment_carrier_links(_scene.scene.backend_options)
-                if carrier_contents:  # "is the base driving" is read from TF under odom
-                    carrier_contents["carrier_contents_motion_frame"] = description.odom_frame
+                if carrier_contents:  # "is the base driving": TF under the octree's frame
+                    # (odom on a mobile base; a fixed base's own frame, which never moves).
+                    carrier_contents["carrier_contents_motion_frame"] = _octomap_frames(
+                        description
+                    )[0]
     # Checked with or without a deploy_config: a direct `ros2 launch` has peers too.
     scene_peers = _scene_peers(world_pose, hal_mode)
     # A rate the scene set, forwarded as the runner's `rate_hz` (0 = the manifest's).
@@ -3846,7 +3849,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # the MJCF, whose links are its body names (SO-100's `gripper_base` is `Fixed_Jaw`):
     # link-name parameters handed to the kernel are translated through it.
     kernel_link_name: dict[str, str] = {}
-    if description.assets.mjcf:
+    if description.assets.mjcf and carrier_links:
+        # The MJCF has no body for a scene carrier: the kernel would refuse
+        # `collision_carrier_links` at configure. Keep the manifest model, which has it.
+        print(
+            f"[deploy_e2e] scene carriers {carrier_links}: keeping the manifest "
+            "self-collision model (the MJCF has no carrier link)",
+            flush=True,
+        )
+    elif description.assets.mjcf:
         try:
             import mujoco
             from openral_core.assets import resolve_asset

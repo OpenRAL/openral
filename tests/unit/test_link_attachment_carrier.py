@@ -59,3 +59,13 @@ def test_no_collision_changes_nothing_and_a_bad_carrier_is_refused() -> None:
         sim_scene_description(base, {"link_attachments": [_tote(link="nope")]})
     with pytest.raises(ROSConfigError, match="already has"):
         sim_scene_description(base, {"link_attachments": [_tote(prim="base_link")]})
+
+
+def test_a_carrier_may_ride_a_mimic_link() -> None:
+    # openarm_left_ee_link2 is posed only by a mimic joint (the second finger).
+    desc = sim_scene_description(
+        RobotDescription.from_yaml(AMR),
+        {"link_attachments": [_tote(link="openarm_left_ee_link2")]},
+    )
+    carrier = next(f for f in desc.fixed_attachments if f.child_link == "Tote")
+    assert carrier.parent_link == "openarm_left_ee_link2"
