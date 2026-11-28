@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import math
 import os
 import re
 import shutil
@@ -551,7 +552,7 @@ def test_controller_failure_backs_the_base_up_first() -> None:
     cfg = yaml.safe_load(_CONFIG_PATH.read_text())
     assert cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] == ""
     src = _LAUNCH_FILE.read_text()
-    assert 'rewrites["default_nav_to_pose_bt_xml"] = BACKUP_RECOVERY_BT_XML' in src
+    assert 'rewrites["default_nav_to_pose_bt_xml"] = _backup_recovery_bt_file(' in src
     assert "DIRECTORY launch config behavior_trees" in _CMAKELISTS.read_text()
     tree = ET.parse(_PKG_DIR / "behavior_trees" / "navigate_to_pose_backup_recovery.xml")
     follow = tree.find(".//RecoveryNode[@name='FollowPath']")
@@ -574,3 +575,32 @@ def test_an_operators_own_behaviour_tree_is_kept(tmp_path: Path) -> None:
     del cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"]
     own.write_text(yaml.safe_dump(cfg))
     assert not mod._leaves_nav_bt_empty(str(own))  # RewrittenYaml adds no key
+
+
+def test_the_backup_distance_comes_from_each_bases_own_footprint() -> None:
+    """Back off ``circumscribed - inscribed`` (+ padding): enough to turn in place beside an
+    obstacle the base touched anywhere. A round base, or one without a polygon, needs none."""
+    import xml.etree.ElementTree as ET
+
+    from openral_core import RobotDescription
+
+    mod = _import_launch_module()
+    rect = [(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)]
+    # hypot(0.4, 0.3) = 0.5 circumscribed, 0.3 inscribed (the side), + 0.01 padding.
+    assert mod.backup_distance_m(rect, 0.01) == pytest.approx(0.21)
+    octagon = [(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4)) for k in range(8)]
+    assert mod.backup_distance_m([(0.3 * x, 0.3 * y) for x, y in octagon], 0.01) is not None
+    circle = [
+        (0.3 * math.cos(k * math.pi / 32), 0.3 * math.sin(k * math.pi / 32)) for k in range(64)
+    ]
+    assert mod.backup_distance_m(circle, 0.01) is None  # turns in place anywhere
+    assert mod.backup_distance_m(None, 0.01) is None
+    amr = RobotDescription.from_yaml(str(_PKG_DIR.parents[1] / "robots/openamrobot_v2/robot.yaml"))
+    backup_m = mod.backup_distance_m(amr.footprint_polygon, mod.NAV2_FOOTPRINT_PADDING_M)
+    assert backup_m == pytest.approx(0.176, abs=1e-3)
+    path = mod._backup_recovery_bt_file(backup_m, 0.05)
+    node = ET.parse(path).find(".//RecoveryNode[@name='FollowPath']/Sequence/BackUp")
+    Path(path).unlink()
+    assert node is not None
+    assert float(node.get("backup_dist", "nan")) == pytest.approx(0.176)
+    assert float(node.get("backup_speed", "nan")) == pytest.approx(0.05)
