@@ -973,6 +973,9 @@ TEST(VoxelCollisionBox, BoxLinkIsCheckedAgainstOccupiedVoxel) {
   EXPECT_TRUE(hit.hit);
   EXPECT_EQ(hit.link_a, 0);
   EXPECT_LT(hit.min_distance, 0.0);
+  // #773: the same mask the kernel builds from `collision_carrier_links`.
+  const std::uint8_t carrier[1] = {1};
+  EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0, 0.0, carrier).hit);
 }
 
 // ── Attached collision objects (grasped payload; ADR-0092) ─────────────
@@ -1087,6 +1090,33 @@ TEST(AttachedSelfCollision, PayloadHittingNonTouchLinkIsRejected) {
   EXPECT_EQ(hit.link_a, 0);                    // attached object 0
   EXPECT_EQ(hit.link_b, 3);                    // the non-touch arm link
   EXPECT_NEAR(hit.min_distance, -0.05, 1e-9);  // centerline 0.15, radii 0.2
+}
+
+// #773: a carrier link (`collision_carrier_links`) is not checked against a payload;
+// every other link still is, and no mask is master's check.
+TEST(AttachedSelfCollision, ACarrierLinkIsNotCheckedAgainstThePayload) {
+  osk::CollisionModel m = hand_model();
+  add_capsule(m, 3, 0.1, 0.0, translate(0.15, 0.0, 0.0));  // link 3 overlaps the payload
+  osk::CollisionScratch s;
+  s.link_world = {identity(), identity(), identity(), identity()};
+  osk::AttachedModel att;
+  append_object(att, 1, identity(), {sphere_prim(0.1)});
+
+  ASSERT_TRUE(osk::check_attached_self_collision(m, att, s, 0.0).hit) << "no mask";
+  const std::vector<std::uint8_t> none(4, 0);
+  EXPECT_TRUE(
+      osk::check_attached_self_collision(m, att, s, 0.0, nullptr, nullptr, nullptr, none.data())
+          .hit)
+      << "an all-zero mask";
+  const std::vector<std::uint8_t> carrier{0, 0, 0, 1};
+  EXPECT_FALSE(
+      osk::check_attached_self_collision(m, att, s, 0.0, nullptr, nullptr, nullptr, carrier.data())
+          .hit);
+  const std::vector<std::uint8_t> other{0, 0, 1, 0};
+  EXPECT_TRUE(
+      osk::check_attached_self_collision(m, att, s, 0.0, nullptr, nullptr, nullptr, other.data())
+          .hit)
+      << "only the carrier link is exempt";
 }
 
 TEST(AttachedVoxelCollision, PayloadVsOccupiedVoxelIsRejected) {

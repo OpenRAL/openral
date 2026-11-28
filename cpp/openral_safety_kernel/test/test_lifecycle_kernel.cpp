@@ -7827,6 +7827,26 @@ TEST_F(LifecycleKernelTest, WorkspaceContactConfigureRefusals) {
   EXPECT_TRUE(real_off.configure()) << "the rule off: real configures as before";
 }
 
+// #773: `collision_carrier_links` names collision links only, and only on a sim deploy;
+// empty is master's configure.
+TEST_F(LifecycleKernelTest, CollisionCarrierLinksConfigureRefusals) {
+  const auto carriers = [](const char* mode, std::vector<std::string> names) {
+    return with_param(
+        with_param(grasp_params(false), "hal_mode", rclcpp::ParameterValue(std::string(mode))),
+        "collision_carrier_links", rclcpp::ParameterValue(std::move(names)));
+  };
+  GraspRig sim_ok("kernel_carrier_sim", carriers("sim", {"link0"}));
+  EXPECT_TRUE(sim_ok.configure());
+  GraspRig unknown("kernel_carrier_unknown", carriers("sim", {"tote"}));
+  EXPECT_FALSE(unknown.configure()) << "not a collision link";
+  for (const char* mode : {"real", "", "Sim"}) {
+    GraspRig real("kernel_carrier_real", carriers(mode, {"link0"}));
+    EXPECT_FALSE(real.configure()) << "hal_mode '" << mode << "'";
+  }
+  GraspRig real_empty("kernel_carrier_real_empty", carriers("real", {}));
+  EXPECT_TRUE(real_empty.configure()) << "no carrier: real configures as before";
+}
+
 // #349 review: a hold publishes the arm at measured but the jaws at their command,
 // so a refused command whose jaw motion is itself the collision must stop, not hold.
 // Hold-cap rig with j0 as the jaw: the command walks j0 into a cell outside the box.

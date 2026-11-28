@@ -1148,6 +1148,14 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   {
     const auto names = this->get_parameter("collision_link_names").as_string_array();
     const auto unchecked = this->get_parameter("collision_carrier_links").as_string_array();
+    if (!unchecked.empty() && this->get_parameter("hal_mode").as_string() != "sim") {
+      RCLCPP_ERROR(this->get_logger(),
+                   "collision_carrier_links refused: sim-only until Safety-WG review, "
+                   "hal_mode=%s",
+                   this->get_parameter("hal_mode").as_string().c_str());
+      envelope_loaded_ = false;
+      return CallbackReturn::FAILURE;
+    }
     if (!unchecked.empty()) {
       carrier_links_.assign(collision_model_.n_links, 0);
       for (const auto& name : unchecked) {
