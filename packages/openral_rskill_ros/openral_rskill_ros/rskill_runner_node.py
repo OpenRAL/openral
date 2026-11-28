@@ -43,7 +43,7 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast, runtime_checkable
 
@@ -841,15 +841,14 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
-            # Station mode: before a base-only skill, ramp the arms back to the pose they had
-            # when this node's first goal started (the boot / spawn pose, before any skill of
-            # this node moved them), whatever the last skill left them in. A restock policy
-            # ends with the arms over the shelf: driving so is a collision risk, and at the
-            # next stop they hid the tote from the head camera (aisle t60: every grasp query
+            # Before a base-only skill, move the arms to the manifest's ``home_pose`` (clear of
+            # the cameras and the footprint), whatever the last skill left them in. A restock
+            # policy ends with the arms over the shelf: driving so is a collision risk, and at
+            # the next stop they hid the tote from the head camera (aisle t60: every grasp query
             # at stop 2 masked the arms, ``no_mask``). The same kernel-checked ramp as
-            # ``starting_pose``, then an arrival check; the base and gripper joints hold.
-            self.declare_parameter("stow_arms_before_base_skill", False)
-            self._stow_pose: list[float] | None = None
+            # ``starting_pose``, then an arrival check. No-op on a robot with no home pose.
+            self.declare_parameter("home_arms_before_base_skill", False)
+            self._home_pose_missing_logged = False
             self._station_clients: dict[str, Any] = {}
             self._description: RobotDescription | None = robot_description
             self._aggregator: WorldStateAggregator | None = aggregator
@@ -1858,10 +1857,16 @@ if _ROS2_AVAILABLE:
                     # tracker opens a declaration's queries, and starts their search timers,
                     # when the latched declaration arrives. A failed activation refuses the
                     # goal (ROSPerceptionStale).
-                    self._record_stow_pose(rskill_id)
                     self._station_perception_for(rskill_id=rskill_id, manifest=manifest)
-                    if wanted is False:
-                        self._stow_arms(goal_handle, rskill_id)
+                    # The arms to the manifest's home pose: before every drive (station mode),
+                    # or when the reasoner asked (start_from_home). Before the declarations
+                    # and the grounding wait, so the target is grounded with the arms clear.
+                    from_home = bool(getattr(req, "start_from_home", False))
+                    if from_home or (
+                        wanted is False
+                        and bool(self.get_parameter("home_arms_before_base_skill").value)
+                    ):
+                        self._move_arms_home(goal_handle, rskill_id, required=from_home)
                     if declare:
                         self._arm_place_declaration(
                             req,
@@ -3766,72 +3771,55 @@ if _ROS2_AVAILABLE:
                 for node in reversed(nodes):
                     self._station_transition(node, active=False, raise_on_failure=False)
 
-        def _record_stow_pose(self, rskill_id: str) -> None:
-            """Record the stow pose at the first goal's start (``stow_arms_before_base_skill``).
+        def _move_arms_home(self, goal_handle: Any, rskill_id: str, *, required: bool) -> None:
+            """Ramp the joints ``home_pose`` names to it, and wait for them to arrive.
 
-            Every joint's measured position before any skill of this node has moved the
-            robot, clamped into each joint's declared range: a spawn reading a hair past a
-            limit (the lift at -4e-7 m, aisle t61) would fail every later ramp's range check.
-            A node restarted with the arms already out records that pose: it cannot know.
+            Held, not commanded (``home_held_joints``): every joint the home pose does not
+            name (the base among them), the ``role: gripper`` joints (a jaw closed on an
+            object stays closed), a joint already at its home value, and one measured outside
+            its declared range (a ramp starting out of range is refused by the kernel; aisle
+            t63).
+
+            Args:
+                goal_handle: The goal, for cancellation between waypoints.
+                rskill_id: The goal's skill, for the log.
+                required: The reasoner asked (``start_from_home``): a robot without a home
+                    pose refuses the goal. Otherwise a missing home pose is a no-op.
+
+            Raises:
+                ROSConfigError: ``required`` and the robot declares no ``home_pose``.
+                ROSRuntimeError: The joints did not reach the home pose in time.
+                ROSEStopRequested: A safety stop during the move.
             """
-            if self._stow_pose is not None:
-                return
-            if not bool(self.get_parameter("stow_arms_before_base_skill").value):
-                return
-            if self._description is None or self._hal is None:
-                return
-            names = [joint.name for joint in self._description.joints]
-            measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            self._stow_pose = [
-                v
-                if j.position_limits is None
-                else min(max(v, j.position_limits[0]), j.position_limits[1])
-                for j, v in zip(self._description.joints, measured, strict=True)
-            ]
-            self.get_logger().info(
-                f"rskill_runner.stow_pose_recorded skill={rskill_id} "
-                + " ".join(f"{n}={v:.3f}" for n, v in zip(names, self._stow_pose, strict=True))
-            )
+            from openral_core.exceptions import ROSConfigError
 
-        def _stow_arms(self, goal_handle: Any, rskill_id: str) -> None:
-            """Ramp the arms to the stow pose before a base-only skill, and wait for arrival.
-
-            Gated by ``stow_arms_before_base_skill``; the pose is ``_record_stow_pose``'s.
-            Held, not commanded (the kernel then takes their measured value unchecked, as the
-            starting pose holds the joints it does not name):
-
-            - the base joints;
-            - the ``role: gripper`` joints: a jaw still closed on an object stays closed;
-            - a joint already at its stow value, or measured outside its declared range. A
-              lift reading -1e-6 m put the ramp's first waypoint below its 0 limit and the
-              kernel latched (aisle t63); any out-of-range start does the same.
-
-            A safety stop raises (``_raise_if_safety_aborted``) and a missed arrival raises
-            ``ROSRuntimeError``, failing this goal before the base moves.
-            """
-            if self._stow_pose is None:
-                return
-            if not bool(self.get_parameter("stow_arms_before_base_skill").value):
-                return
             assert self._description is not None
+            home = self._description.home_pose
+            if not home:
+                if required:
+                    raise ROSConfigError(
+                        f"start_from_home: robot {self._description.name!r} declares no home_pose"
+                    )
+                if not self._home_pose_missing_logged:
+                    self._home_pose_missing_logged = True
+                    self.get_logger().info(
+                        f"rskill_runner.home_pose_missing robot={self._description.name}: "
+                        "the arms are not moved before a drive"
+                    )
+                return
             assert self._hal is not None
             joints = self._description.joints
             names = [joint.name for joint in joints]
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            held = stow_held_joints(
-                joints, self._description.base_joints or (), measured, self._stow_pose
-            )
+            held = home_held_joints(joints, home, measured)
             if held.issuperset(names):
                 return
-            target = [
-                m if n in held else s
-                for n, m, s in zip(names, measured, self._stow_pose, strict=True)
-            ]
+            target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
             outcome = self._interpolate_starting_pose(target, goal_handle, held_joints=held)
             if outcome is None:
                 self._wait_arms_stowed(target, held, names, goal_handle)
             self.get_logger().info(
-                f"rskill_runner.arms_stowed skill={rskill_id} "
+                f"rskill_runner.arms_home skill={rskill_id} "
                 f"outcome={'done' if outcome is None else outcome[1]}"
             )
 
@@ -3855,7 +3843,7 @@ if _ROS2_AVAILABLE:
             deadline = time.monotonic() + timeout_s
             measured: list[float] = []
             while time.monotonic() < deadline:
-                self._raise_if_safety_aborted("stowing the arms")
+                self._raise_if_safety_aborted("moving the arms home")
                 if self._cancel_requested or goal_handle.is_cancel_requested:
                     return  # the goal ends on its own cancel check, before the base moves
                 measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
@@ -3871,8 +3859,8 @@ if _ROS2_AVAILABLE:
                 if n not in held and abs(t - m) > _STOW_HOLD_TOLERANCE
             ]
             raise ROSRuntimeError(
-                f"arms not stowed within {timeout_s:g} s; the base stays put. "
-                f"(joint, stow - measured): {off}"
+                f"arms not at the home pose within {timeout_s:g} s; the skill does not start. "
+                f"(joint, home - measured): {off}"
             )
 
         def _wait_base_settled(self, rskill_id: str) -> None:
@@ -5499,22 +5487,20 @@ def hold_action(
     )
 
 
-#: A stow joint within this of its stow value (rad, or m) is held, not commanded.
+#: A joint within this of its home value (rad, or m) is held, not commanded.
 _STOW_HOLD_TOLERANCE = 1e-3
 
 
-def stow_held_joints(
-    joints: Sequence[Any],
-    base_joints: Iterable[str],
-    measured: Sequence[float],
-    stow: Sequence[float],
+def home_held_joints(
+    joints: Sequence[Any], home: Mapping[str, float], measured: Sequence[float]
 ) -> frozenset[str]:
-    """The joints an arm stow holds at their measured value instead of commanding.
+    """The joints a move to ``home`` holds at their measured value instead of commanding.
 
-    The base joints, every ``role: gripper`` joint (a jaw closed on an object stays
-    closed), a joint within ``_STOW_HOLD_TOLERANCE`` of its stow value, and a joint
-    measured outside its ``position_limits`` (a ramp starting out of range puts its first
-    waypoints out of range too, which the kernel refuses).
+    Every joint ``home`` does not name (the base joints among them), every ``role: gripper``
+    joint (a jaw closed on an object stays closed), a joint within ``_STOW_HOLD_TOLERANCE``
+    of its home value, and a joint measured outside its ``position_limits`` (a ramp
+    starting out of range puts its first waypoints out of range too, which the kernel
+    refuses).
 
     Example:
         >>> from types import SimpleNamespace as J
@@ -5524,19 +5510,17 @@ def stow_held_joints(
         ...     J(name="arm_2", role="arm", position_limits=(-1.0, 1.0)),
         ...     J(name="jaw", role="gripper", position_limits=(0.0, 0.8)),
         ... ]
-        >>> sorted(
-        ...     stow_held_joints(
-        ...         joints, ["base_yaw"], [0.7, -0.002, 0.3, 0.1], [0.0, 0.0, -0.45, 0.76]
-        ...     )
-        ... )
+        >>> home = {"lift": 0.0, "arm_2": -0.45, "jaw": 0.76}
+        >>> sorted(home_held_joints(joints, home, [0.7, -0.002, 0.3, 0.1]))
         ['base_yaw', 'jaw', 'lift']
     """
-    held = set(base_joints)
-    for joint, m, s in zip(joints, measured, stow, strict=True):
+    held: set[str] = set()
+    for joint, m in zip(joints, measured, strict=True):
         limits = joint.position_limits
         if (
-            getattr(joint, "role", None) == "gripper"
-            or abs(m - s) <= _STOW_HOLD_TOLERANCE
+            joint.name not in home
+            or getattr(joint, "role", None) == "gripper"
+            or abs(m - home[joint.name]) <= _STOW_HOLD_TOLERANCE
             or (limits is not None and not limits[0] <= m <= limits[1])
         ):
             held.add(joint.name)

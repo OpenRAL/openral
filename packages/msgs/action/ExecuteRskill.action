@@ -36,6 +36,10 @@ GraspDeclaration grasp_declaration
 # said otherwise. Advisory: it ends the goal early or labels its result only.
 bool success_condition_valid
 SuccessCondition success_condition
+
+# Optional (additive, default off): move the arms to the robot manifest's home_pose before
+# the skill starts. Refused (FAILURE_CONFIG_ERROR) on a robot that declares none.
+bool start_from_home
 ---
 # Result
 bool success
