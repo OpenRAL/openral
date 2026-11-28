@@ -560,3 +560,17 @@ def test_controller_failure_backs_the_base_up_first() -> None:
     assert sequence is not None
     recovery = [el.tag for el in sequence]
     assert recovery == ["WouldAControllerRecoveryHelp", "ClearEntireCostmap", "BackUp"]
+
+
+def test_an_operators_own_behaviour_tree_is_kept(tmp_path: Path) -> None:
+    """The backup-recovery tree fills only an empty ``default_nav_to_pose_bt_xml``."""
+    mod = _import_launch_module()
+    assert mod._leaves_nav_bt_empty(str(_CONFIG_PATH))
+    cfg = yaml.safe_load(_CONFIG_PATH.read_text())
+    cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/opt/site/tree.xml"
+    own = tmp_path / "own.yaml"
+    own.write_text(yaml.safe_dump(cfg))
+    assert not mod._leaves_nav_bt_empty(str(own))
+    del cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"]
+    own.write_text(yaml.safe_dump(cfg))
+    assert not mod._leaves_nav_bt_empty(str(own))  # RewrittenYaml adds no key
