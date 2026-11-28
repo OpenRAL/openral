@@ -277,13 +277,13 @@ _In-process Transformers open-vocabulary detector — `omlab/omdet-turbo-swin-ti
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_detector.py`
 _In-process Meta SAM 3 (`facebook/sam3`, SAM License) text-prompted detector — `engine: sam3_hf`, `rskills/sam3-locator` (on demand) and `rskills/sam3-continuous` (always on). Same interface as `OmDetTurboDetector`; reuses its `query_to_classes` and `build_objects_metadata_from_results`. One forward pass per query label; each instance becomes one detection named with that label, its mask reduced to `ObjectDetection2D.contour` by `mask_contour`._
 
-- `mask_contour(mask) -> list[tuple[float, float]] | None` (L56) — Largest external `cv2.findContours` outline of a binary mask, `cv2.approxPolyDP` at 1% of the perimeter, coarsened until ≤ 64 points; `None` for an empty/degenerate mask.
+- `mask_contour(mask) -> list[tuple[float, float]] | None` (L59) — Largest external `cv2.findContours` outline of a binary mask, `cv2.approxPolyDP` at 1% of the perimeter, coarsened until ≤ 64 points; `None` for an empty/degenerate mask.
 
-- `class Sam3Detector` (L89) — `__init__(*, labels, model_id, weights_source, score_threshold=0.5, device="auto")` — stores config; `Sam3Processor` + `Sam3Model` come from the process-wide `acquire_sam3` cache on first `detect()` (bf16 on CUDA, fp32 on CPU; `repo@sha` split into `revision=`), so a `Sam3PointSegmenter` in the same process shares the weights. Every forward pass holds `SAM3_FORWARD_LOCK`; a CUDA OOM empties the cache and retries once.
-  - `set_query(text) -> None` (L149) — Retarget the persistent vocabulary (the `detector_query` topic), parsed via `query_to_classes`.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L157) — Locate every label of the current vocabulary.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L174) — One-shot locate for `query` without mutating the vocabulary (the `locate_in_view` service); `score_threshold` overrides the floor for this call only.
-  - `close() -> None` (L273) — Drops this detector's reference (`release_sam3`); the last user frees the model and empties the CUDA cache. Idempotent.
+- `class Sam3Detector` (L92) — `__init__(*, labels, model_id, weights_source, score_threshold=0.5, device="auto")` — stores config; `Sam3Processor` + `Sam3Model` come from the process-wide `acquire_sam3` cache on first `detect()` (bf16 on CUDA, fp32 on CPU; `repo@sha` split into `revision=`), so a `Sam3PointSegmenter` in the same process shares the weights. Every forward pass holds `SAM3_FORWARD_LOCK`; a CUDA OOM empties the cache and retries once.
+  - `set_query(text) -> None` (L152) — Retarget the persistent vocabulary (the `detector_query` topic), parsed via `query_to_classes`.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L160) — Locate every label of the current vocabulary.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query, score_threshold=None) -> ObjectsMetadata | None` (L177) — One-shot locate for `query` without mutating the vocabulary (the `locate_in_view` service); `score_threshold` overrides the floor for this call only.
+  - `close() -> None` (L281) — Drops this detector's reference (`release_sam3`); the last user frees the model and empties the CUDA cache. Idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_shared.py`
 _One SAM 3 per process: a refcounted cache keyed by `(weights_source, device)` and a lock held around every SAM 3 forward pass, so the locator and the point segmenter share one model and never stack activation peaks. The tracker head reuses the detector's `vision_encoder.backbone` (identical keys and weights; +24 MiB measured)._
@@ -291,13 +291,13 @@ _One SAM 3 per process: a refcounted cache keyed by `(weights_source, device)` a
 - `SAM3_FORWARD_LOCK` (L33) — process-wide `threading.Lock` held around every SAM 3 forward pass (detector and tracker).
 - `class SharedSam3` (L40) — Dataclass: one loaded SAM 3 — `key`, `torch`, `device`, `dtype`, `model` (`Sam3Model`), `processor`, `tracker_model` / `tracker_processor` (`None` until asked for), `users`.
 - `acquire_sam3(weights_source, device="auto", *, tracker=False) -> SharedSam3` (L67) — Loads `Sam3Model` + `Sam3Processor` on first use (bf16 on CUDA), and with `tracker=True` a `Sam3TrackerModel` + `Sam3TrackerProcessor` whose backbone is replaced by the detector's; counts the user. Raises `ROSRuntimeError` without torch / transformers.
-- `release_sam3(entry) -> None` (L133) — Drops one user; the last frees the model (and the CUDA cache).
+- `release_sam3(entry) -> None` (L152) — Drops one user; the last frees the model (and the CUDA cache).
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_segmenter.py`
 _SAM 3 point / box segmenter — `engine: sam3_hf` (`rskills/sam3-grasped-object-mask`). `Sam2Segmenter`'s public surface and prompt validation on `Sam3TrackerModel`, from the shared SAM 3._
 
 - `class Sam3PointSegmenter(Sam2Segmenter)` (L39) — same constructor and `segment` contract (area-ascending candidates, never by score); loads via `acquire_sam3(..., tracker=True)`, casts float inputs to the shared dtype, runs under `SAM3_FORWARD_LOCK` and empties the CUDA cache after a pass; `close` only drops its reference, so a deactivated segmenter never frees the backbone a co-resident locator serves from.
-  - `close() -> None` (L87) — Drops this segmenter's reference (`release_sam3`); the last user frees the model. Idempotent.
+  - `close() -> None` (L90) — Drops this segmenter's reference (`release_sam3`); the last user frees the model. Idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/segmenter_factory.py`
 _gi-free dispatch seam for `kind: segmenter` rSkills — the sibling of `detector_factory.py`. Dispatch keys on the required `manifest.segmenter.engine` (no legacy `runtime`-keyed fallback for this kind). Reuses `weights_source_from_manifest` from the detector factory rather than reimplementing `hf://` stripping._
