@@ -309,6 +309,51 @@ TEST_F(SelfFilterNode, RemovesTheRobotAtTheCloudStampAndKeepsTheWorld) {
 
 namespace {
 
+// #773: a carrier's contents box on `root` (x = 1 m), gated on whether the base moves.
+// `cam` is static over `root`, so the base reads parked; a frame TF cannot place reads
+// unknown, which counts as moving.
+class CarrierContentsNode : public SelfFilterNode {
+protected:
+  std::vector<rclcpp::Parameter> extra_params() const override {
+    return {
+        {"carrier_contents_links", std::vector<std::string>{"root"}},
+        {"carrier_contents_boxes", std::vector<double>{1.0, 0, 0, 0, 0, 0, 0.1, 0.1, 0.1}},
+        {"carrier_contents_motion_frame", motion_frame()},
+    };
+  }
+  virtual std::string motion_frame() const { return "cam"; }
+
+  /// Robot (x 0.5), contents (x 1.0) and world (x 2.0): the width of what reaches the map.
+  std::uint32_t forwarded_width() {
+    const rclcpp::Time now = peer_->now();
+    send_joint_state(0.0, now);
+    spin_for(100ms);
+    cloud_pub_->publish(
+        make_cloud({{0.5F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}, {2.0F, 0.0F, 0.0F}}, now));
+    spin_for(400ms);
+    return received_.load() == 1 ? last_.width : 0U;
+  }
+};
+
+class CarrierContentsUnknownMotionNode : public CarrierContentsNode {
+protected:
+  std::string motion_frame() const override { return "nowhere"; }
+};
+
+}  // namespace
+
+TEST_F(CarrierContentsNode, AParkedCarriersContentsAreMapped) {
+  EXPECT_EQ(forwarded_width(), 2U) << "contents and world kept, the robot dropped";
+  EXPECT_EQ(filter_->totals().contents_filtered, 0U);
+}
+
+TEST_F(CarrierContentsUnknownMotionNode, ContentsAreDroppedWhenTheBaseMotionIsUnknown) {
+  EXPECT_EQ(forwarded_width(), 1U) << "only the world point survives";
+  EXPECT_EQ(filter_->totals().contents_filtered, 1U);
+}
+
+namespace {
+
 // A fixed arm posed in its manifest `base_frame`, not its root link's name: an MJCF-lowered
 // model names its root after the MJCF body (`wx250s/base_link`), which no TF tree carries,
 // while the kernel checks the model in `base_frame` (the twin's MJCF world).
