@@ -717,7 +717,12 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     import json as _json
     from types import SimpleNamespace
 
-    from openral_core.exceptions import ROSEStopRequested, ROSPlanningError, ROSRuntimeError
+    from openral_core.exceptions import (
+        ROSCollisionImminent,
+        ROSEStopRequested,
+        ROSPlanningError,
+        ROSRuntimeError,
+    )
 
     runner = _load_runner()
     cls: Any = next(
@@ -765,6 +770,10 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     outcome["run"] = ROSEStopRequested("safety stop latched")
     with pytest.raises(ROSEStopRequested):
         plan(goal, cancellable=False)
+    # Any other safety violation is never a planning failure either: it reaches the supervisor.
+    outcome["run"] = ROSCollisionImminent("arm link within the margin of a voxel")
+    with pytest.raises(ROSCollisionImminent):
+        plan(goal, cancellable=False)
 
 
 def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause() -> None:
@@ -772,7 +781,7 @@ def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause(
     becomes the goal's result (safety_estop, abort), not an exception after a success."""
     from types import SimpleNamespace
 
-    from openral_core.exceptions import ROSEStopRequested
+    from openral_core.exceptions import ROSCollisionImminent, ROSEStopRequested
 
     runner = _load_runner()
     cls: Any = next(
@@ -800,6 +809,17 @@ def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause(
     assert calls == ["home", "abort"]  # the move ran first; the goal aborted, never succeeded
     assert result.success is False and result.failure_reason.startswith("safety_estop:")
     assert result.failure_kind != 0
+
+    # Any other safety violation propagates to the safety supervisor, before any transition.
+    def collides() -> None:
+        calls.append("home")
+        raise ROSCollisionImminent("arm link within the margin of a voxel")
+
+    node._home_at_goal_end = collides
+    calls.clear()
+    with pytest.raises(ROSCollisionImminent):
+        finalize(goal, "succeed", SimpleNamespace(success=True, failure_reason="", failure_kind=0))
+    assert calls == ["home"]
 
 
 def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> None:

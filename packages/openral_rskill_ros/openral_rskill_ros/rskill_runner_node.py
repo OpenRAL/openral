@@ -2955,7 +2955,7 @@ if _ROS2_AVAILABLE:
             plus the prose it stamps on ``failure_reason``. The policy never starts
             from an unreachable / colliding state.
             """
-            from openral_core.exceptions import ROSError, ROSEStopRequested
+            from openral_core.exceptions import ROSError, ROSSafetyViolation
             from openral_msgs.action import ExecuteRskill
 
             skill_id = self.get_parameter("approach_skill_id").get_parameter_value().string_value
@@ -2988,7 +2988,7 @@ if _ROS2_AVAILABLE:
                 )
                 if not self._run_approach_skill(approach, goal_handle):
                     return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
-            except ROSEStopRequested:
+            except ROSSafetyViolation:
                 # A safety stop is not a planning failure. ``ROSEStopRequested``
                 # is a ``ROSError``, so without this it fell into the branch
                 # below and the goal reported FAILURE_PLANNING_ERROR — the
@@ -3813,9 +3813,10 @@ if _ROS2_AVAILABLE:
             ``moveit_scene_node``), and every waypoint replays through the kernel. No
             ``move_group``: the move fails (``ROSPlanningError``); it never falls back.
 
-            Nothing to do when every joint is held (``home_held_joints``): not named by the
-            home pose, a gripper, or already home. A joint measured outside its range is
-            planned home (MoveIt clamps the start state), never taken as home.
+            Nothing to do when every planned joint is already home (``arms_at_home``). The
+            plan commands every joint of the ``openral_home`` group (``home_held_joints``
+            are outside it), and arrival is checked for every one of them. A joint measured
+            outside its range is planned home (MoveIt clamps the start state).
 
             Args:
                 goal_handle: The goal, for cancellation between waypoints.
@@ -3851,9 +3852,9 @@ if _ROS2_AVAILABLE:
             joints = self._description.joints
             names = [joint.name for joint in joints]
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            held = home_held_joints(joints, home, measured)
-            if held.issuperset(names):
+            if arms_at_home(joints, home, measured):
                 return
+            held = home_held_joints(joints, home)
             target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
             outcome = self._plan_arms_home(goal_handle, cancellable=cancellable)
             if outcome is None:
@@ -3879,7 +3880,7 @@ if _ROS2_AVAILABLE:
                     collision, no path) or the skill could not be built.
                 ROSEStopRequested: A safety stop during the replay.
             """
-            from openral_core.exceptions import ROSError, ROSEStopRequested, ROSPlanningError
+            from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
             from openral_msgs.action import ExecuteRskill
 
             assert self._description is not None
@@ -3903,8 +3904,8 @@ if _ROS2_AVAILABLE:
                 )
                 if not self._run_approach_skill(skill, goal_handle, cancellable=cancellable):
                     return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
-            except ROSEStopRequested:
-                raise
+            except ROSSafetyViolation:
+                raise  # an e-stop or any other violation is never a planning failure
             except ROSError as exc:
                 raise ROSPlanningError(
                     f"move home with MoveIt ({skill_id}) failed: {type(exc).__name__}: {exc!s}"
@@ -3916,12 +3917,16 @@ if _ROS2_AVAILABLE:
             return None
 
         def _home_before_final(self, result: Any, transition: str) -> str:
-            """Run the goal-end move home; a safety stop in it aborts the goal with its cause."""
-            from openral_core.exceptions import ROSSafetyViolation
+            """Run the goal-end move home; an e-stop in it aborts the goal with its cause.
+
+            Only ``ROSEStopRequested`` becomes the goal's result (as an e-stop in the rollout
+            does); any other ``ROSSafetyViolation`` propagates to the safety supervisor.
+            """
+            from openral_core.exceptions import ROSEStopRequested
 
             try:
                 self._home_at_goal_end()
-            except ROSSafetyViolation as exc:
+            except ROSEStopRequested as exc:
                 self.get_logger().error(f"rskill_runner.arms_home_safety_stop: {exc!s}")
                 result.success = False
                 result.failure_reason = f"safety_estop:{exc!s}"
@@ -5656,42 +5661,57 @@ def hold_action(
 _STOW_HOLD_TOLERANCE = 1e-3
 
 
-def home_held_joints(
-    joints: Sequence[Any], home: Mapping[str, float], measured: Sequence[float]
-) -> frozenset[str]:
-    """The joints a move to ``home`` holds at their measured value instead of commanding.
+def home_held_joints(joints: Sequence[Any], home: Mapping[str, float]) -> frozenset[str]:
+    """The joints a move to ``home`` never commands: outside the ``openral_home`` group.
 
-    Every joint ``home`` does not name (the base joints among them), every ``role: gripper``
-    joint (a jaw closed on an object stays closed), and a joint within
-    ``_STOW_HOLD_TOLERANCE`` of its home value. None of these is in the ``openral_home``
-    planning group except a joint already home, which the plan leaves where it is. A joint
-    measured outside its ``position_limits`` is NOT held: MoveIt clamps the start state into
-    the limits (``CheckStartStateBounds``) and plans it home, so an arm out of range is never
-    taken as home.
+    Every joint ``home`` does not name (the base joints among them) and every
+    ``role: gripper`` joint (a jaw closed on an object stays closed). Every other joint is
+    planned to its home value, even one already there: MoveIt moves the whole group along
+    the path, so the arrival check covers every one of them.
 
     Example:
         >>> from types import SimpleNamespace as J
         >>> joints = [
-        ...     J(name="base_yaw", role="base", position_limits=None),
-        ...     J(name="lift", role="torso", position_limits=(0.0, 0.35)),
-        ...     J(name="arm_2", role="arm", position_limits=(-1.0, 1.0)),
-        ...     J(name="jaw", role="gripper", position_limits=(0.0, 0.8)),
+        ...     J(name="base_yaw", role="base"),
+        ...     J(name="lift", role="torso"),
+        ...     J(name="arm_2", role="arm"),
+        ...     J(name="jaw", role="gripper"),
         ... ]
-        >>> home = {"lift": 0.0, "arm_2": -0.45, "jaw": 0.76}
-        >>> sorted(home_held_joints(joints, home, [0.7, -0.0005, 0.3, 0.1]))
-        ['base_yaw', 'jaw', 'lift']
-        >>> sorted(home_held_joints(joints, home, [0.7, -0.002, 0.3, 0.1]))  # out of range
+        >>> sorted(home_held_joints(joints, {"lift": 0.0, "arm_2": -0.45, "jaw": 0.76}))
         ['base_yaw', 'jaw']
     """
-    held: set[str] = set()
+    return frozenset(
+        j.name for j in joints if j.name not in home or getattr(j, "role", None) == "gripper"
+    )
+
+
+def arms_at_home(
+    joints: Sequence[Any], home: Mapping[str, float], measured: Sequence[float]
+) -> bool:
+    """Whether every planned joint (``home_held_joints`` excluded) measures at its home value.
+
+    Within ``_STOW_HOLD_TOLERANCE`` and inside its ``position_limits``: a joint measured out
+    of range is never taken as home (MoveIt clamps the start state and plans it back).
+
+    Example:
+        >>> from types import SimpleNamespace as J
+        >>> joints = [J(name="lift", role="torso", position_limits=(0.0, 0.35))]
+        >>> (
+        ...     arms_at_home(joints, {"lift": 0.0}, [-0.0005]),
+        ...     arms_at_home(joints, {"lift": 0.0}, [0.0]),
+        ... )
+        (False, True)
+    """
+    held = home_held_joints(joints, home)
     for joint, m in zip(joints, measured, strict=True):
-        if (
-            joint.name not in home
-            or getattr(joint, "role", None) == "gripper"
-            or abs(m - home[joint.name]) <= _STOW_HOLD_TOLERANCE
+        if joint.name in held:
+            continue
+        limits = getattr(joint, "position_limits", None)
+        if abs(m - home[joint.name]) > _STOW_HOLD_TOLERANCE or (
+            limits is not None and not limits[0] <= m <= limits[1]
         ):
-            held.add(joint.name)
-    return frozenset(held)
+            return False
+    return True
 
 
 def starting_pose_ramp_steps(

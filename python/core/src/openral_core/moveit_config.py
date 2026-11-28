@@ -491,7 +491,50 @@ def _manifest_named(desc: RobotDescription, urdf_text: str) -> ET.Element:
         mimic = el.find("mimic")
         if mimic is not None:
             mimic.set("joint", renamed.get(mimic.attrib["joint"], mimic.attrib["joint"]))
+    _add_fixed_attachments(desc, root)
     return root
+
+
+def _add_fixed_attachments(desc: RobotDescription, root: ET.Element) -> None:
+    """Each ``fixed_attachments`` link the URDF lacks, as a fixed joint to its parent.
+
+    A rigid mount the manifest declares beyond the URDF (a carrier a scene rides on the
+    robot, a bracket): the kernel already poses its ``collision_geometry`` there, so MoveIt's
+    model carries the same link. One whose parent is not in the model is skipped.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(
+        ...     fixed_attachments=[
+        ...         NS(
+        ...             name="tote_mount",
+        ...             parent_link="base",
+        ...             child_link="Tote",
+        ...             origin_xyz=(0.1, 0.0, 0.3),
+        ...             origin_rpy=(0.0, 0.0, 0.0),
+        ...         )
+        ...     ]
+        ... )
+        >>> root = ET.fromstring('<robot name="r"><link name="base"/></robot>')
+        >>> _add_fixed_attachments(desc, root)
+        >>> [el.get("name") for el in root.findall("link")], root.find("joint").get("type")
+        (['base', 'Tote'], 'fixed')
+    """
+    links = {el.attrib["name"] for el in root.findall("link")}
+    for a in getattr(desc, "fixed_attachments", ()):
+        if a.child_link in links or a.parent_link not in links:
+            continue
+        ET.SubElement(root, "link", name=a.child_link)
+        joint = ET.SubElement(root, "joint", name=a.name, type="fixed")
+        ET.SubElement(joint, "parent", link=a.parent_link)
+        ET.SubElement(joint, "child", link=a.child_link)
+        ET.SubElement(
+            joint,
+            "origin",
+            xyz=" ".join(_num(v) for v in a.origin_xyz),
+            rpy=" ".join(_num(v) for v in a.origin_rpy),
+        )
+        links.add(a.child_link)
 
 
 def _manifest_link_names(desc: RobotDescription) -> set[str]:
