@@ -709,8 +709,8 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
 
 
 def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_back() -> None:
-    """The move home builds the MoveGroup joint-goal skill retargeted at the ``openral_home``
-    group and the home pose (grippers excluded), replays it, and turns any planning failure
+    """The move home builds the MoveIt rSkill with the ``home`` named pose (planned in the
+    ``openral_home`` group, grippers excluded), replays it, and turns any planning failure
     (no move_group, a colliding start) into ``ROSPlanningError``; a safety stop passes through
     unchanged and a cancel is reported, never a fallback ramp (aisle h10)."""
     import json as _json
@@ -745,7 +745,7 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
             ],
         ),
         _skill_resolver=lambda **_kw: None,  # an opaque resolver: built, then checked
-        get_parameter=lambda _n: SimpleNamespace(value="rskills/rskill-moveit-joints"),
+        get_parameter=lambda _n: SimpleNamespace(value="rskills/rskill-moveit"),
         _build_and_check=build,
         _run_approach_skill=run,
     )
@@ -753,10 +753,8 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     goal = SimpleNamespace(is_cancel_requested=False)
 
     assert plan(goal, cancellable=False) is None
-    assert _json.loads(built[-1]) == {
-        "joint": {"joint_names": ["lift", "arm_2"], "positions": [0.0, -0.45]},
-        "request": {"group_name": "openral_home"},
-    }
+    # The unified MoveIt rSkill lowers this per robot (openral_rskill.moveit_goal).
+    assert _json.loads(built[-1]) == {"target": "named_pose", "named_pose": "home"}
     assert shut  # the planning skill is shut down after the move
     outcome["run"] = False
     assert plan(goal, cancellable=True)[1] == "cancelled"

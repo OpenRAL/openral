@@ -44,6 +44,9 @@ __all__ = ["LookAtRskill", "build_look_at_constraints", "resolve_camera_sensor"]
 log = structlog.get_logger(__name__)
 
 _DEFAULT_CAMERA = "wrist"
+#: How far out along a ``direction`` the aimed-at point is placed (m). Any distance aims the
+#: same way; 1 m keeps the gaze math well conditioned.
+_DIRECTION_REACH_M = 1.0
 _DEFAULT_POSITION_TOLERANCE_M = 0.02
 _DEFAULT_ORIENTATION_TOLERANCE_RAD = 0.15
 _TF_LOOKUP_TIMEOUT_S = 5.0
@@ -134,7 +137,9 @@ class LookAtRskill(ROSActionRskill):
 
     Consumes the merged goal's ``look_at`` block instead of raw constraints:
 
-    - ``target_xyz`` (required): the 3-D point to aim at, in ``frame_id``.
+    - ``target_xyz``: the 3-D point to aim at, in ``frame_id``; or
+    - ``direction``: a direction to look in, in ``frame_id`` (the point
+      ``_DIRECTION_REACH_M`` along it from the camera's current position).
     - ``frame_id``: planning frame both poses are expressed in.
     - ``camera``: sensor name from the robot manifest (default ``"wrist"``).
     - ``standoff_m``: optional — re-position the camera this far from the
@@ -156,7 +161,25 @@ class LookAtRskill(ROSActionRskill):
                 "object — the manifest's default_goal_json must carry one (and the "
                 "LLM's goal_params_json may override its fields)."
             )
-        target = params.get("target_xyz")
+        direction = params.get("direction")
+        self._direction: tuple[float, float, float] | None = None
+        if direction is not None:
+            if (
+                not isinstance(direction, (list, tuple))
+                or len(direction) != _XYZ_LEN
+                or math.hypot(*(float(v) for v in direction)) < _MIN_DIRECTION_NORM
+            ):
+                raise ROSConfigError(
+                    f"LookAtRskill({self.name!r}): look_at.direction must be a non-zero "
+                    f"[x, y, z]; got {direction!r}."
+                )
+            norm = math.hypot(*(float(v) for v in direction))
+            self._direction = (
+                float(direction[0]) / norm,
+                float(direction[1]) / norm,
+                float(direction[2]) / norm,
+            )
+        target = params.get("target_xyz", [0.0, 0.0, 0.0] if direction is not None else None)
         if (
             not isinstance(target, (list, tuple))
             or len(target) != _XYZ_LEN
@@ -226,6 +249,12 @@ class LookAtRskill(ROSActionRskill):
     def _lower_constraints(self) -> None:
         """Compute the gaze pose from live TF and write the MoveGroup constraints."""
         current = self._current_camera_xyz()
+        if self._direction is not None:  # look along it: aim at a point out that way
+            self._target_xyz = (
+                current[0] + self._direction[0] * _DIRECTION_REACH_M,
+                current[1] + self._direction[1] * _DIRECTION_REACH_M,
+                current[2] + self._direction[2] * _DIRECTION_REACH_M,
+            )
         if self._standoff_m is not None:
             direction = np.asarray(current, dtype=np.float64) - np.asarray(
                 self._target_xyz, dtype=np.float64

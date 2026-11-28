@@ -853,7 +853,7 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("home_arms", False)
             # The MoveGroup joint-goal skill the move home is planned with (group
             # ``openral_home`` of the launch's generated MoveIt model).
-            self.declare_parameter("home_skill_id", "rskills/rskill-moveit-joints")
+            self.declare_parameter("home_skill_id", "rskills/rskill-moveit")
             self._home_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
@@ -3858,19 +3858,11 @@ if _ROS2_AVAILABLE:
                 ROSEStopRequested: A safety stop during the replay.
             """
             from openral_core.exceptions import ROSError, ROSEStopRequested, ROSPlanningError
-            from openral_core.moveit_config import MOVEIT_HOME_GROUP, home_group_joints
             from openral_msgs.action import ExecuteRskill
 
             assert self._description is not None
-            home = self._description.home_pose or {}
-            group = home_group_joints(self._description)
             skill_id = str(self.get_parameter("home_skill_id").value)
-            goal_params = json.dumps(
-                {
-                    "joint": {"joint_names": group, "positions": [home[n] for n in group]},
-                    "request": {"group_name": MOVEIT_HOME_GROUP},
-                }
-            )
+            goal_params = json.dumps({"target": "named_pose", "named_pose": "home"})
             resolver = self._skill_resolver
             skill: rSkillBase | None = None
             try:
@@ -5186,6 +5178,19 @@ class ManifestSkillResolver:
         builder = (
             manifest.ros_integration.goal_builder if manifest.ros_integration is not None else None
         )
+        if builder == "moveit":
+            # The one MoveIt rSkill: the reasoner's goal in this robot's own terms,
+            # lowered to the joint / pose / look-at adapter and its planning group.
+            from openral_rskill.moveit_goal import lower_moveit_goal
+
+            try:
+                params = json.loads(goal_params_json) if goal_params_json else {}
+            except json.JSONDecodeError as exc:
+                raise ROSConfigError(f"MoveIt goal_params_json is not JSON: {exc}") from exc
+            if description is None:
+                raise ROSConfigError("the MoveIt rSkill needs the robot description")
+            builder, lowered = lower_moveit_goal(params, description)
+            goal_params_json = json.dumps(lowered)
         skill = _ros_action_adapter_cls(builder)(
             manifest=manifest,
             ros_node=self._ros_node,

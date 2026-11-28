@@ -9726,7 +9726,7 @@ class RosIntegration(BaseModel):
     default_goal_json: str = Field(min_length=2, max_length=10_000)
     ros_dependencies: list[str] = Field(default_factory=list)
     completes_task_on_success: bool = False
-    goal_builder: Literal["joint", "pose", "look_at"] | None = None
+    goal_builder: Literal["joint", "pose", "look_at", "moveit"] | None = None
     """Optional goal-lowering adapter over the shared
     ``ROSActionRskill`` MoveGroup engine. ``None`` (the default) sends
     ``default_goal_json`` + LLM overrides verbatim (the raw-IDL escape hatch).
@@ -9739,6 +9739,10 @@ class RosIntegration(BaseModel):
       quaternion array with ``quaternion_order``, ``link_name``) → MoveGroup
       position + orientation constraints for a Cartesian end-effector goal
       (``PoseGoalRskill``).
+    * ``"moveit"`` — the reasoner-level goal of the one MoveIt rSkill
+      (``target``: named pose / joints / end-effector pose / look-at, in the robot's
+      own names), lowered per robot by ``openral_rskill.moveit_goal`` into one of the
+      three below.
     * ``"look_at"`` — a ``look_at`` block (``target_xyz``, ``camera``, …) → the
       same pose-constraint lowering, with the gaze pose computed from the
       camera's live TF pose (``LookAtRskill``,
