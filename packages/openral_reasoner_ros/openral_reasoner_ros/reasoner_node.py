@@ -6193,6 +6193,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # it is the runner's backstop, not the usual stop (the reward-watcher is).
         patience_s = self._effective_patience_s(call)
         goal.deadline_s = patience_s
+        if call.start_from_home:  # unset on older builds of the action: only written when asked
+            goal.start_from_home = True
         # The grounded grasp/place declarations (no region: the runner strips one anyway and
         # only the producer measures). The runner stamps and attributes them at goal start.
         grounded = self._grounded_declarations

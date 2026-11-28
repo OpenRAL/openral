@@ -502,12 +502,13 @@ def test_a_wider_arrival_tolerance_never_skips_the_ramp() -> None:
         rclpy.shutdown(context=ctx)
 
 
-def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> None:
-    """The stow: the first goal's start records the pose; a base-only goal ramps back to it and
-    waits for arrival; the base, the grippers and out-of-range joints are held (aisle t60-t63)."""
+def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None:
+    """Home: the named joints ramp to ``home_pose`` and arrival is waited for; the base, the
+    grippers, joints at home and out-of-range joints are held; no home pose is a no-op unless
+    the reasoner asked for it (aisle t60-t63)."""
     from types import SimpleNamespace
 
-    from openral_core.exceptions import ROSRuntimeError
+    from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 
     runner = _load_runner()
     joints = [
@@ -522,7 +523,13 @@ def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> Non
         )
     ]
     names = [j.name for j in joints]
-    measured = {"q": [0.0, 0.0, 0.0, -4.4e-7, -0.45, 0.76]}  # the lift a hair below its range
+    description = SimpleNamespace(
+        name="amr",
+        joints=joints,
+        base_joints=names[:3],
+        home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},  # a gripper named: still held
+    )
+    measured = {"q": [1.5, -2.0, 0.7, 0.2, 0.3, 0.1]}  # drove; a restock left the arm out
     ramps: list[tuple[list[float], frozenset[str]]] = []
     arrives = {"on": True}
 
@@ -532,56 +539,49 @@ def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> Non
             measured["q"] = list(pose)
 
     log = SimpleNamespace(info=lambda *_a, **_k: None)
-    params = {"stow_arms_before_base_skill": True, "action_applied_timeout_s": 0.1}
     node = SimpleNamespace(
-        _description=SimpleNamespace(joints=joints, base_joints=names[:3]),
+        _description=description,
         _hal=SimpleNamespace(
             read_state=lambda: SimpleNamespace(name=names, position=list(measured["q"]))
         ),
-        _stow_pose=None,
         _cancel_requested=False,
+        _home_pose_missing_logged=False,
         get_logger=lambda: log,
-        get_parameter=lambda name: SimpleNamespace(value=params[name]),
+        get_parameter=lambda _name: SimpleNamespace(value=0.1),  # action_applied_timeout_s
         _interpolate_starting_pose=ramp,
         _raise_if_safety_aborted=lambda _where: None,
         _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
     )
     cls: Any = next(
-        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_stow_arms")
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_move_arms_home")
     )
     node._joint_positions_in_manifest_order = cls._joint_positions_in_manifest_order
     node._wait_arms_stowed = MethodType(cls._wait_arms_stowed, node)
-    record = MethodType(cls._record_stow_pose, node)
-    stow = MethodType(cls._stow_arms, node)
+    home = MethodType(cls._move_arms_home, node)
     goal = SimpleNamespace(is_cancel_requested=False)
     base = {"base_x", "base_y", "base_yaw"}
 
-    stow(goal, "nav")  # nothing recorded yet: nothing moves
-    assert ramps == []
-    record("restock")  # the first goal of any kind records, before it moves anything
-    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45, 0.76]  # clamped into range
-    measured["q"] = [1.5, -2.0, 0.7, 0.2, 0.3, 0.1]  # drove; a restock left the arm out, jaw shut
-    record("nav")  # later goals keep the first pose
-    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45, 0.76]
-    stow(goal, "nav")
-    # The jaw holds (a carton it still grips is not dropped); lift and arm go back.
+    home(goal, "nav", required=False)
+    # The jaw holds (a carton it still grips is not dropped); lift and arm go home.
     assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45, 0.1], frozenset(base | {"jaw"}))]
-    # A joint at its stow value, or measured out of range (the lift 2 mm below 0), is held.
+    # A joint at home, or measured out of range (the lift 2 mm below 0), is held.
     measured["q"] = [1.5, -2.0, 0.7, -0.002, 0.3, 0.1]
-    stow(goal, "nav")
+    home(goal, "nav", required=False)
     assert ramps[-1] == ([1.5, -2.0, 0.7, -0.002, -0.45, 0.1], frozenset(base | {"jaw", "lift"}))
-    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already stowed: nothing to command
-    stow(goal, "nav")
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to command
+    home(goal, "nav", required=False)
     assert len(ramps) == 2
-    # The arms never arrive: the goal fails before the base moves.
+    # The arms never arrive: the goal fails before the skill (or the drive) starts.
     measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
     arrives["on"] = False
-    with pytest.raises(ROSRuntimeError, match="arms not stowed"):
-        stow(goal, "nav")
-    arrives["on"] = True
-    params["stow_arms_before_base_skill"] = False
-    stow(goal, "nav")
+    with pytest.raises(ROSRuntimeError, match="not at the home pose"):
+        home(goal, "restock", required=True)
+    # No home pose: a drive goes as it is; a goal that asked for home is refused.
+    description.home_pose = None
+    home(goal, "nav", required=False)
     assert len(ramps) == 3
+    with pytest.raises(ROSConfigError, match="declares no home_pose"):
+        home(goal, "restock", required=True)
 
 
 def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:

@@ -85,7 +85,7 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 (2), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
 (120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
 `base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
-`stow_arms_before_base_skill` (off; `deploy_e2e` turns it on in station mode).
+`home_arms_before_base_skill` (off; `deploy_e2e` turns it on in station mode).
 
 ## Safety behaviour
 
@@ -167,12 +167,17 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   `base_settle_timeout_s` refuses the goal with `ROSRuntimeError`: the kernel retires a
   station's allowances when the base moves 0.02 m / 0.02 rad, and an arm mid-reach then
   latches. The check does not hold the base afterwards.
-- **Arm stow before a drive.** With `stow_arms_before_base_skill`, the pose every joint had
-  when the node's first goal started is the stow pose. Before each base-only skill the
-  runner ramps the arms back to it through the kernel-checked starting-pose ramp, waits for
-  the measured joints to arrive, and fails the goal (`ROSRuntimeError`) if they do not. The
-  base joints, `role: gripper` joints, and any joint already at its stow value or measured
-  outside its range are held, not commanded (`stow_held_joints`).
+- **Arms home before a drive.** A robot may declare a `home_pose` in its manifest (joint name
+  -> target): arms clear of its cameras and inside its footprint. With
+  `home_arms_before_base_skill`, the runner moves the named joints there before each base-only
+  skill, through the kernel-checked starting-pose ramp, waits for them to arrive, and fails the
+  goal (`ROSRuntimeError`) if they do not. A robot with no home pose drives as it is.
+- **Start from home.** The reasoner may set `start_from_home` on an `execute_rskill` goal: the
+  arms go home before the skill's declarations and grounding wait, so the target is grounded
+  with the arms out of the view. A robot with no home pose refuses that goal
+  (`ROSConfigError`).
+- Either move holds every joint the home pose does not name, the `role: gripper` joints, and
+  any joint already at its home value or measured outside its range (`home_held_joints`).
 - **Isaac twin starting pose.** For the OpenAMRobot 2.0 and OpenArm Isaac scenes the launch
   sets `starting_pose_tolerance` to 0.08 rad (`_runner_starting_pose_tolerance`) because the
   arm settles short of the pose without gravity feed-forward; real hardware and MuJoCo keep

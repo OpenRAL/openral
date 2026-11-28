@@ -4809,8 +4809,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 "station_perception_nodes": station_nodes or [""],
                 # ... and the tracker's station switch (empty = none: a fixed base).
                 "station_perception_service": _STATION_PERCEPTION_SERVICE if station else "",
-                # ... and the arms ramp back to their first-goal pose before each drive.
-                "stow_arms_before_base_skill": station,
+                # ... and the arms go to the manifest's home_pose (if any) before each drive.
+                "home_arms_before_base_skill": station,
                 # Issue #418 step 1.4: the runner waits for its TARGET queries to ground
                 # and, under grounding_required, refuses the goal. Checked present above
                 # (`_object_tracking`) whenever tracking is on.
