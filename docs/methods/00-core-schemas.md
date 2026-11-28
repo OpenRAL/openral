@@ -887,14 +887,15 @@ _MoveIt's robot model for any robot, generated from its manifest so `move_group`
 - const `MOVEIT_ALL_GROUP = "openral_all"` — The group of every joint MoveIt may move (a joint goal over several arms). (L39)
 - const `PATH_CHECK_FRACTION = 0.0005` — OMPL's collision-check step along a path (*calibration point*: 0.005 let an r1pro finger pass through its torso). (L71)
 - `all_group_joints(desc) -> list[str]` (L47) — Every joint but the planar base's and the grippers.
-- `end_effector_tip_link(desc, ee_name) -> str` (L417) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
+- `end_effector_tip_link(desc, ee_name) -> str` (L476) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
 - `manifest_link_aliases(desc, urdf_text) -> dict[str, str]` (L218) — Manifest links the URDF names differently (an MJCF-derived manifest), mapped through the matched joints.
-- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L449) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
-- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L482) — KDL per chain group; position-only under six joints.
+- `model_link(desc, urdf_text, link) -> str` (L439) — The name the generated model gives a manifest link: the model renames vendor/MJCF links to the manifest's names, except one the manifest also names by its URDF name.
+- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L507) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
+- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L541) — KDL per chain group; position-only under six joints.
 - `moveit_ompl_groups(desc, urdf_text) -> dict[str, dict[str, float]]` (L74) — `ompl.<group>.longest_valid_segment_fraction` for every group.
 - `moveit_source_urdf(desc, manifest_dir=None) -> str` (L257) — The URDF text the model is built from: `assets.urdf`, else `assets.mjcf` converted by `mjcf_to_urdf`; `ROSConfigError` with neither (pusht_2d) or a runtime-only URDF, `AssetRefError` when the ref does not resolve. A manifest gripper joint the model lacks (sawyer's bare-arm MJCF) is left out of the model; any other unmatched joint raises.
 - `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L322) — The URDF with every manifest joint renamed (mimics too), `±inf` bounds dropped (urdfdom cannot parse them), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
-- `moveit_srdf(desc, urdf_text) -> str` (L498) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+- `moveit_srdf(desc, urdf_text) -> str` (L559) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
 
 ### `python/core/src/openral_core/mjcf_urdf.py`
 

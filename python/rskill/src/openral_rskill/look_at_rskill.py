@@ -202,6 +202,16 @@ class LookAtRskill(ROSActionRskill):
         )
         self._sensor = resolve_camera_sensor(self._description, camera)
         self._link_name, self._link_t_cam = _camera_mount(self._sensor)
+        # A camera declared on a parent link without a mount transform is a TF frame the
+        # robot model does not carry (it is published by the sim / driver): constrain the
+        # parent link, with the parent←camera offset read from TF when the goal is lowered.
+        self._mount_from_tf = (
+            self._sensor.parent_frame is not None
+            and self._sensor.static_transform_xyz_rpy is None
+            and self._sensor.frame_id != self._sensor.parent_frame
+        )
+        if self._mount_from_tf:
+            self._link_name = str(self._sensor.parent_frame)
         self._constraints_lowered = False
 
         try:
@@ -246,9 +256,32 @@ class LookAtRskill(ROSActionRskill):
         t = tf.transform.translation
         return (float(t.x), float(t.y), float(t.z))
 
+    def _parent_t_camera(self) -> NDArrayOrNone:
+        """``parent_frame ← camera frame`` from TF, as a homogeneous matrix."""
+        import rclpy.duration  # noqa: PLC0415  # reason: ROS runtime dep
+        import rclpy.time  # noqa: PLC0415  # reason: ROS runtime dep
+        from openral_core.exceptions import ROSRuntimeError  # noqa: PLC0415
+
+        try:
+            tf = self._tf_buffer.lookup_transform(
+                str(self._sensor.parent_frame),
+                self._sensor.frame_id,
+                rclpy.time.Time(),
+                timeout=rclpy.duration.Duration(seconds=_TF_LOOKUP_TIMEOUT_S),
+            )
+        except Exception as exc:  # reason: tf2 raises several lookup/extrapolation types
+            raise ROSRuntimeError(
+                f"LookAtRskill({self.name!r}): no TF {self._sensor.parent_frame!r} <- "
+                f"{self._sensor.frame_id!r} within {_TF_LOOKUP_TIMEOUT_S}s ({exc})"
+            ) from exc
+        t, r = tf.transform.translation, tf.transform.rotation
+        return homogeneous_from_quat_xyz((t.x, t.y, t.z), (r.x, r.y, r.z, r.w))
+
     def _lower_constraints(self) -> None:
         """Compute the gaze pose from live TF and write the MoveGroup constraints."""
         current = self._current_camera_xyz()
+        if self._mount_from_tf:
+            self._link_t_cam = self._parent_t_camera()
         if self._direction is not None:  # look along it: aim at a point out that way
             self._target_xyz = (
                 current[0] + self._direction[0] * _DIRECTION_REACH_M,

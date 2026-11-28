@@ -93,6 +93,7 @@ class _Model:
     tips: dict[str, str]  # end-effector chain group -> tip link (camera groups: no pose goal)
     position_only: set[str]
     home: dict[str, float]
+    desc: Any  # the RobotDescription the model was generated from
 
 
 def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
@@ -160,6 +161,7 @@ def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
         tips=tips,
         position_only={g for g, k in kin.items() if k["position_only_ik"]},
         home={j: v for j, v in home.items() if j in groups.get(MOVEIT_HOME_GROUP, [])},
+        desc=desc,
     )
     return model, params
 
@@ -345,6 +347,108 @@ def _start_state(client: _Client, rng: random.Random) -> tuple[dict[str, float],
     pytest.fail(f"no collision-free start state in {SAMPLE_TRIES} samples")
 
 
+#: The reasoner's home goal.
+_HOME = {"target": "named_pose", "named_pose": "home"}
+#: A camera chain needs two joints to aim (a lift alone only raises it).
+LOOK_AT_MIN_JOINTS = 2
+#: How far a look-at goal turns the camera's current view (rad): "look a little left".
+LOOK_AT_TURN_RAD = 0.25
+
+
+def _arm(arm: str | None) -> dict[str, str]:
+    return {} if arm is None else {"arm": arm}
+
+
+def _constraints(entry: dict[str, Any]) -> Any:
+    from moveit_msgs.msg import Constraints
+    from openral_rskill.ros_action_rskill import _set_message_fields
+
+    c = Constraints()
+    _set_message_fields(c, entry)
+    return c
+
+
+def _via_skill(desc: Any, goal: dict[str, Any]) -> tuple[str, Any]:
+    """``goal`` as rskill-moveit sends it: lowered for the robot, built by its adapter."""
+    from openral_rskill.joint_goal_rskill import joint_constraints_from_block
+    from openral_rskill.moveit_goal import lower_moveit_goal
+    from openral_rskill.pose_goal_rskill import build_pose_constraints, pose_from_block
+
+    builder, lowered = lower_moveit_goal(goal, desc)
+    group = lowered["request"]["group_name"]
+    if builder == "joint":
+        return group, _constraints(joint_constraints_from_block(lowered["joint"]))
+    assert builder == "pose", builder
+    pose, link, _tool, pos_tol, orient_tol = pose_from_block(lowered["pose"])
+    entry = build_pose_constraints(
+        pose=pose,
+        link_name=link,
+        position_tolerance_m=pos_tol,
+        orientation_axis_tolerances_rad=(orient_tol, orient_tol, orient_tol),
+    )
+    return group, _constraints(entry)
+
+
+def _matrix(pose: Any) -> Any:
+    import numpy as np
+
+    q, p = pose.orientation, pose.position
+    x, y, z, w = q.x, q.y, q.z, q.w
+    m = np.eye(4)
+    m[:3, :3] = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]
+    m[:3, 3] = [p.x, p.y, p.z]
+    return m
+
+
+def _look_at_via_skill(desc: Any, client: Any, root: str, camera: str) -> tuple[str, Any]:
+    """A look-at as rskill-moveit sends it: turn the camera's current view a little left.
+
+    Lowered by ``lower_moveit_goal`` (``direction``), then built as ``LookAtRskill`` does:
+    the aimed-at point along the direction from the camera's current position, the gaze
+    pose there (``compute_gaze_pose``), constraints on the camera's mount link.
+    """
+    import numpy as np
+    from openral_core.geometry import compute_gaze_pose
+    from openral_rskill.look_at_rskill import (
+        _DIRECTION_REACH_M,
+        _camera_mount,
+        build_look_at_constraints,
+        resolve_camera_sensor,
+    )
+    from openral_rskill.moveit_goal import lower_moveit_goal
+
+    sensor = resolve_camera_sensor(desc, camera)
+    mount, link_t_cam = _camera_mount(sensor)
+    if sensor.parent_frame and sensor.static_transform_xyz_rpy is None:
+        # The skill reads parent←camera from TF; no TF here, so the camera sits on its parent.
+        mount, link_t_cam = sensor.parent_frame, None
+    cam = _matrix(client.fk_pose(client.state, mount))
+    if link_t_cam is not None:
+        cam = cam @ link_t_cam
+    view = cam[:3, 2]  # an optical frame looks along +z
+    c, s = math.cos(LOOK_AT_TURN_RAD), math.sin(LOOK_AT_TURN_RAD)
+    direction = [c * view[0] - s * view[1], s * view[0] + c * view[1], view[2]]
+    builder, lowered = lower_moveit_goal(
+        {
+            "target": "look_at",
+            "camera": camera,
+            "look_at": {"direction": direction, "frame_id": root},
+        },
+        desc,
+    )
+    assert builder == "look_at", builder
+    here = tuple(float(v) for v in cam[:3, 3])
+    unit = np.asarray(direction) / np.linalg.norm(direction)
+    target = tuple(float(v) for v in np.asarray(here) + unit * _DIRECTION_REACH_M)
+    gaze = compute_gaze_pose(here, target, frame_id=root, view_axis="+z")
+    entry = build_look_at_constraints(camera_goal=gaze, link_name=mount, link_t_cam=link_t_cam)
+    return lowered["request"]["group_name"], _constraints(entry)
+
+
 _MOVE_GROUP = ("ros2", "run", "moveit_ros_move_group", "move_group", "--ros-args")
 
 
@@ -378,7 +482,7 @@ _PLANNABLE = [r for r in _all_robots() if r not in EXPECTED_NO_MODEL]
 
 @pytest.mark.parametrize("name", _PLANNABLE)
 def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain: int) -> None:
-    from openral_core.moveit_config import MOVEIT_HOME_GROUP
+    from openral_core.moveit_config import MOVEIT_ALL_GROUP
 
     model, params = _model(name, tmp_path)
     proc = _move_group(params, tmp_path)
@@ -400,8 +504,8 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
             errs: list[int] = []
             took = 0.0
             for _ in range(GOAL_TRIES):
-                constraints = goal()
-                err, took = (-1, 0.0) if constraints is None else client.plan(group, constraints)
+                lowered = goal()  # (planning group, constraints), as the skill would send
+                err, took = (-1, 0.0) if lowered is None else client.plan(*lowered)
                 errs.append(err)
                 if err == SUCCESS:
                     break
@@ -409,27 +513,51 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
 
         # One generator per group: a group added to the model never shifts another's goals.
         group_rng = {g: random.Random(f"{name}/{g}") for g in model.groups}
+        desc = model.desc
 
-        def joint_goal(group: str) -> Any:
+        def sample(group: str) -> dict[str, float] | None:
             target = _sample(client, start, group, group_rng[group])
-            return target and _joint_goal({j: target[j] for j in model.groups[group]})
+            return None if target is None else {j: target[j] for j in model.groups[group]}
 
-        def pose_goal(group: str) -> Any:
-            other = _sample(client, start, group, group_rng[group])
+        def joints_goal(group: str, arm: str | None) -> Any:
+            target = sample(group)
+            if target is None:
+                return None
+            return _via_skill(desc, {"target": "joints", "joints": target, **_arm(arm)})
+
+        def pose_goal(arm: str) -> Any:
+            other = sample(arm)
             if other is None:
                 return None
-            tip = model.tips[group]
-            only = group in model.position_only
-            return _pose_goal(model.root, tip, client.fk_pose(other, tip), only)
+            pose = client.fk_pose(other, model.tips[arm])
+            p, q = pose.position, pose.orientation
+            block: dict[str, Any] = {
+                "position": [p.x, p.y, p.z],
+                "orientation_xyzw": [q.x, q.y, q.z, q.w],
+                "frame_id": model.root,
+            }
+            if arm in model.position_only:  # a chain under six joints reaches positions only
+                block["orientation_tolerance_rad"] = math.pi
+            return _via_skill(desc, {"target": "pose", "arm": arm, "pose": block})
 
-        for group in model.groups:
-            if group == MOVEIT_HOME_GROUP:
-                attempt(group, "home_pose", lambda: _joint_goal(model.home))
+        def look_goal(camera: str) -> Any:
+            return _look_at_via_skill(desc, client, model.root, camera)
+
+        if model.home:
+            attempt("home", "named_pose", lambda: _via_skill(desc, _HOME))
+        if MOVEIT_ALL_GROUP in model.groups:
+            attempt(MOVEIT_ALL_GROUP, "joints", lambda: joints_goal(MOVEIT_ALL_GROUP, None))
+        arms = [e.name for e in desc.end_effectors if e.name in model.tips]
+        for arm in arms:
+            attempt(arm, "joints", lambda a=arm: joints_goal(a, a))
+            kind = "position" if arm in model.position_only else "pose"
+            attempt(arm, kind, lambda a=arm: pose_goal(a))
+        cameras = [s.name for s in desc.sensors if s.name in model.groups and s.name not in arms]
+        for camera in cameras:
+            if len(model.groups[camera]) < LOOK_AT_MIN_JOINTS:  # a lift cannot aim a camera
+                rows.append((camera, "look_at", [], 0.0))
                 continue
-            attempt(group, "joint", lambda g=group: joint_goal(g))
-            if group in model.tips:  # a camera's goal is a look-at, not its mount's pose
-                kind = "position" if group in model.position_only else "pose"
-                attempt(group, kind, lambda g=group: pose_goal(g))
+            attempt(camera, "look_at", lambda c=camera: look_goal(c))
     finally:
         client.close()
         _kill(proc)
@@ -438,5 +566,5 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
         for g, kind, errs, t in rows
     )
     print("\n" + table)
-    failed = [r for r in rows if r[2][-1] != SUCCESS]
+    failed = [r for r in rows if r[2] and r[2][-1] != SUCCESS]
     assert not failed, f"{name}: goals that did not plan:\n{table}"

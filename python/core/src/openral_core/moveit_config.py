@@ -360,34 +360,93 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
         >>> [g[0].tag for g in out.iter("geometry")]
         ['cylinder', 'sphere', 'sphere']
     """
-    root = ET.fromstring(urdf_text)
-    renamed = _matched_joints(desc, parse_urdf_joints(urdf_text))
-    aliases = manifest_link_aliases(desc, urdf_text)
-    for tag in _DROPPED_TAGS:
-        for el in list(root.findall(tag)):
-            root.remove(el)
+    root = _manifest_named(desc, urdf_text)
     specs = {j.name: j for j in desc.joints}
     for el in root.iter("joint"):
         _drop_infinite_bounds(el)
         if "name" in el.attrib and el.find("parent") is not None:
-            el.set("name", renamed.get(el.attrib["name"], el.attrib["name"]))
             _set_position_limits(el, specs.get(el.attrib["name"]))
-        mimic = el.find("mimic")
-        if mimic is not None:
-            mimic.set("joint", renamed.get(mimic.attrib["joint"], mimic.attrib["joint"]))
     links = {el.attrib["name"]: el for el in root.findall("link")}
     for link in links.values():
         for el in list(link):
             if el.tag in ("collision", "visual"):
                 link.remove(el)
     for index, g in enumerate(desc.collision_geometry):
-        target = links.get(aliases.get(g.link_name, g.link_name))
+        target = links.get(model_link(desc, urdf_text, g.link_name))
         if target is None:
             raise ROSConfigError(
                 f"collision_geometry link {g.link_name!r} of {desc.name!r} is not a URDF link"
             )
         _add_primitive(target, g, mesh_dir, index)
     return ET.tostring(root, encoding="unicode")
+
+
+def _manifest_named(desc: RobotDescription, urdf_text: str) -> ET.Element:
+    """The URDF tree in the manifest's names: joints (``match_urdf_joint``) and links.
+
+    A link the manifest names differently (``manifest_link_aliases``: an MJCF-derived
+    manifest, or vendor-prefixed MJCF bodies) takes the manifest's name, so MoveIt, the
+    runner's goals and the kernel's geometry name every link alike. A link whose manifest
+    name another URDF link already has keeps its own. Transmission / ros2_control / Gazebo
+    blocks, whose joint references the renaming would leave dangling, are dropped.
+    Idempotent: a tree already in manifest names is returned unchanged.
+    """
+    root = ET.fromstring(urdf_text)
+    renamed = _matched_joints(desc, parse_urdf_joints(urdf_text))
+    link_names = _link_renames(desc, urdf_text)
+    for tag in _DROPPED_TAGS:
+        for el in list(root.findall(tag)):
+            root.remove(el)
+    for el in root.findall("link"):
+        el.set("name", link_names.get(el.attrib["name"], el.attrib["name"]))
+    for el in root.iter("joint"):
+        if "name" in el.attrib and el.find("parent") is not None:
+            el.set("name", renamed.get(el.attrib["name"], el.attrib["name"]))
+        for ref in ("parent", "child"):
+            node = el.find(ref)
+            if node is not None and "link" in node.attrib:
+                node.set("link", link_names.get(node.attrib["link"], node.attrib["link"]))
+        mimic = el.find("mimic")
+        if mimic is not None:
+            mimic.set("joint", renamed.get(mimic.attrib["joint"], mimic.attrib["joint"]))
+    return root
+
+
+def _manifest_link_names(desc: RobotDescription) -> set[str]:
+    """Every link name the manifest itself uses."""
+    names = {j.parent_link for j in desc.joints} | {j.child_link for j in desc.joints}
+    names |= {g.link_name for g in getattr(desc, "collision_geometry", ())}
+    names |= {link for pair in getattr(desc, "allowed_collision_pairs", ()) for link in pair}
+    return {str(n) for n in names if n}
+
+
+def _link_renames(desc: RobotDescription, urdf_text: str) -> dict[str, str]:
+    """``{urdf_link: manifest_link}``: the URDF links that take their manifest name.
+
+    Only a link the manifest does not also name under its URDF name (a manifest may use
+    both: the MJCF body and its alias); that one keeps its URDF name and the alias is
+    resolved where it is looked up (``model_link``).
+    """
+    present = {el.attrib["name"] for el in ET.fromstring(urdf_text).findall("link")}
+    used = _manifest_link_names(desc)
+    renames: dict[str, str] = {}
+    for manifest, urdf in manifest_link_aliases(desc, urdf_text).items():
+        if manifest not in present and urdf not in used and urdf not in renames:
+            renames[urdf] = manifest
+    return renames
+
+
+def model_link(desc: RobotDescription, urdf_text: str, link: str) -> str:
+    """The name the generated model gives the manifest's ``link`` (usually ``link`` itself)."""
+    renames = _link_renames(desc, urdf_text)
+    if link in renames.values() or link not in manifest_link_aliases(desc, urdf_text):
+        return link
+    urdf = manifest_link_aliases(desc, urdf_text)[link]
+    return renames.get(urdf, urdf)
+
+
+def _named_text(desc: RobotDescription, urdf_text: str) -> str:
+    return ET.tostring(_manifest_named(desc, urdf_text), encoding="unicode")
 
 
 def _urdf_root(urdf_text: str) -> str:
@@ -440,10 +499,9 @@ def end_effector_tip_link(desc: RobotDescription, ee_name: str) -> str:
     return ee_name
 
 
-def _sensor_mount_link(sensor: object, links: set[str], aliases: dict[str, str]) -> str | None:
-    frame = getattr(sensor, "parent_frame", None) or getattr(sensor, "frame_id", None)
-    frame = aliases.get(str(frame), frame)
-    return str(frame) if frame in links else None
+def _sensor_mount_link(frame: str, links: set[str]) -> str | None:
+    """The link a camera hangs from (its ``parent_frame``, else its own frame), if a link."""
+    return frame if frame in links else None
 
 
 def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str, str]]:
@@ -454,13 +512,13 @@ def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str
     sensor), to its mount link, for look-at goals. A chain with no movable joint (a fixed
     camera) is no group. ``openral_home`` is a joint group, not listed here.
     """
+    source = urdf_text
+    urdf_text = _named_text(desc, urdf_text)  # links and joints in the manifest's names
     root = _urdf_root(urdf_text)
     links = {el.attrib["name"] for el in ET.fromstring(urdf_text).findall("link")}
-    aliases = manifest_link_aliases(desc, urdf_text)
     groups: dict[str, tuple[str, str]] = {}
     for ee in desc.end_effectors:
-        tip = end_effector_tip_link(desc, ee.name)
-        tip = aliases.get(tip, tip)
+        tip = model_link(desc, source, end_effector_tip_link(desc, ee.name))
         if tip not in links:
             raise ROSConfigError(
                 f"end effector {ee.name!r} of {desc.name!r} resolves to {tip!r}, which is no "
@@ -469,7 +527,8 @@ def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str
         if _chain_movable(urdf_text, tip):
             groups[ee.name] = (root, tip)
     for sensor in desc.sensors:
-        mount = _sensor_mount_link(sensor, links, aliases)
+        frame = getattr(sensor, "parent_frame", None) or getattr(sensor, "frame_id", None)
+        mount = _sensor_mount_link(model_link(desc, source, str(frame)), links)
         if mount is not None and sensor.name not in groups and _chain_movable(urdf_text, mount):
             groups[sensor.name] = (root, mount)
     return groups
@@ -486,7 +545,9 @@ def moveit_kinematics(desc: RobotDescription, urdf_text: str) -> dict[str, dict[
     reach an arbitrary orientation).
     """
     out: dict[str, dict[str, object]] = {}
-    for name, (_base, tip) in moveit_groups(desc, urdf_text).items():
+    groups = moveit_groups(desc, urdf_text)
+    urdf_text = _named_text(desc, urdf_text)
+    for name, (_base, tip) in groups.items():
         out[name] = {
             "kinematics_solver": "kdl_kinematics_plugin/KDLKinematicsPlugin",
             "kinematics_solver_timeout": 0.05,
@@ -552,9 +613,8 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
         )
-    aliases = manifest_link_aliases(desc, urdf_text)
     for pair in desc.allowed_collision_pairs:
-        a, b = (aliases.get(link, link) for link in pair)
+        a, b = (model_link(desc, urdf_text, link) for link in pair)
         if a != b:
             ET.SubElement(robot, "disable_collisions", link1=a, link2=b, reason="openral")
     return ET.tostring(robot, encoding="unicode")
