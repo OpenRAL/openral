@@ -516,7 +516,14 @@ def test_gpu_out_of_memory_retires_the_skill() -> None:
 
     oom = _palette_after_rskill_failure(palette, "broken", runtime, evidence("gpu_out_of_memory"))
     assert oom.execute_rskill_ids == frozenset({"healthy"})
-    for retryable in (evidence("quantization_mismatch"), "", "not json", "[1]"):
+    for retryable in (
+        evidence("quantization_mismatch"),
+        "",
+        "not json",
+        "[1]",
+        '{"state": []}',
+        '{"state": {}}',
+    ):
         assert _palette_after_rskill_failure(palette, "broken", runtime, retryable) == palette
 
 
