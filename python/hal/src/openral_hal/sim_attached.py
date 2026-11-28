@@ -535,6 +535,10 @@ class SimAttachedHAL:
     #: ``reset_episode`` can start a fresh episode (the HAL node advertises the service).
     episode_reset_supported: bool = True
 
+    #: Whether the graded goal's rubric already grades a held object not placed (its
+    #: ``set_task`` reply); sent with each grade (``_notify_placement_grade``).
+    _placement_require_released: bool = False
+
     def __init__(
         self,
         env: SimEnv,
@@ -1744,7 +1748,9 @@ class SimAttachedHAL:
         )
 
     def add_placement_grade_listener(self, listener: Callable[[dict[str, object]], None]) -> None:
-        """Call ``listener`` with ``{prompt, grade, score}`` on each grade of the graded goal.
+        """Call ``listener`` with each grade of the graded goal.
+
+        The grade is ``{prompt, grade, score, require_released}``.
 
         The scene's success condition for the goal's prompt (its ``placement_success``
         rubric): the HAL node publishes it so the rSkill runner reports it as the goal's
@@ -1764,6 +1770,8 @@ class SimAttachedHAL:
             "prompt": self._placement_prompt,
             "grade": self._placement_grade,
             "score": scores.get(self._placement_grade, 0.0),
+            # A grade without it may count a still-held object as placed.
+            "require_released": self._placement_require_released,
         }
         for listener in self._placement_grade_listeners:
             try:
@@ -3032,6 +3040,7 @@ class SimAttachedHAL:
         self._placement_scores = (
             {str(k): float(v) for k, v in scores.items()} if reply.get("graded") else None
         )
+        self._placement_require_released = bool(reply.get("require_released", False))
         if self._placement_scores is not None:
             # The starting grade, so a goal that never improves reads `fail`.
             self._notify_placement_grade()

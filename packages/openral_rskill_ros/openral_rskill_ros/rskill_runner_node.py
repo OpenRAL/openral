@@ -2476,7 +2476,7 @@ if _ROS2_AVAILABLE:
                 # Issue #635: once the goal's `end_on_success` condition has settled the
                 # policy is done, so the goal ends here instead of on its budget. A scene
                 # that grades the goal's prompt decides instead: its success grade ends it.
-                if self._scene_grade_met() or (
+                if self._scene_grade_met(snapshot.tracked_objects) or (
                     self._goal_scene_grade is None
                     and self._success_condition_met(snapshot.tracked_objects)
                 ):
@@ -3548,10 +3548,17 @@ if _ROS2_AVAILABLE:
                         goal_scene_grade(grade, self._goal_prompt) or self._goal_scene_grade
                     )
 
-        def _scene_grade_met(self) -> bool:
-            """True once the scene grades the running goal a success (latched for the Result)."""
+        def _scene_grade_met(self, tracked: Any) -> bool:
+            """True once the scene grades the running goal a success with the object let go.
+
+            Latched for the Result. ``tracked`` is the world-state snapshot's tracked set: a
+            grade that does not itself require release (``scene_grade_ends_goal``) ends the
+            goal only once that set shows nothing held.
+            """
+            if not scene_grade_ends_goal(self._goal_scene_grade, tracked):
+                return False
             outcome = scene_grade_outcome(self._goal_scene_grade)
-            if outcome is None or outcome.verdict is not TaskVerdict.SUCCEEDED:
+            if outcome is None:
                 return False
             self._goal_task_outcome = outcome
             self._goal_completed_by = "scene"
@@ -5547,6 +5554,34 @@ def goal_scene_grade(grade: dict[str, Any] | None, prompt: str) -> dict[str, Any
     if grade is None or not prompt or grade.get("prompt") != prompt:
         return None
     return grade
+
+
+def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
+    """Whether a scene grade ends the goal: its success grade, with the object let go.
+
+    A rubric with ``require_released`` already grades a held object not placed. Without it
+    a gripper holding the object still in the target passes, so the goal ends only once
+    ``tracked`` (a ``TrackedObjectSet``) shows no ``BOUND`` track; with no tracked set it
+    runs on (its outcome at the end is still the scene's grade).
+
+    Example:
+        >>> ok = {"prompt": "p", "grade": "complete", "score": 1.0, "require_released": True}
+        >>> scene_grade_ends_goal(ok, None)
+        True
+        >>> scene_grade_ends_goal({**ok, "require_released": False}, None)
+        False
+        >>> scene_grade_ends_goal({**ok, "score": 0.5}, None)
+        False
+    """
+    outcome = scene_grade_outcome(grade)
+    if grade is None or outcome is None or outcome.verdict is not TaskVerdict.SUCCEEDED:
+        return False
+    if grade.get("require_released") is True:
+        return True
+    from openral_core import TrackStatus
+
+    objects = getattr(tracked, "objects", None)
+    return objects is not None and all(o.status is not TrackStatus.BOUND for o in objects)
 
 
 def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:

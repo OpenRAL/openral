@@ -119,7 +119,8 @@ class _AtomicParameterUpdateFuture(Protocol):
     ) -> None: ...
 
 
-#: Each grade of the graded goal: ``std_msgs/String`` JSON ``{"prompt", "grade", "score"}``.
+#: Each grade of the graded goal: ``std_msgs/String`` JSON
+#: ``{"prompt", "grade", "score", "require_released"}``.
 PLACEMENT_GRADE_TOPIC = "/openral/sim/placement_grade"
 
 
