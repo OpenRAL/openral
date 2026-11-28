@@ -26,10 +26,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openral_core.exceptions import ROSConfigError
-from openral_core.urdf_joints import match_urdf_joint, parse_urdf_joints
+from openral_core.urdf_joints import UrdfJoint, match_urdf_joint, parse_urdf_joints
 
 if TYPE_CHECKING:
-    from openral_core.schemas import LinkCollisionGeometry, RobotDescription
+    from openral_core.schemas import JointSpec, LinkCollisionGeometry, RobotDescription
 
 #: The planning group a move home plans in.
 MOVEIT_HOME_GROUP = "openral_home"
@@ -56,21 +56,21 @@ ACCEL_RAMP_S = 0.5
 
 
 def moveit_joint_limits(desc: RobotDescription) -> dict[str, dict[str, float | bool]]:
-    """``robot_description_planning.joint_limits`` for the home group's joints.
+    """``robot_description_planning.joint_limits`` for every joint MoveIt may plan.
 
-    Velocity from ``JointSpec.velocity_limit``; acceleration that velocity over
+    Every manifest joint the URDF carries (the chain groups plan joints outside the home
+    group). Velocity from ``JointSpec.velocity_limit``; acceleration that velocity over
     ``ACCEL_RAMP_S``. A joint with no velocity limit gets none (MoveIt then uses the URDF's).
 
     Example:
         >>> from types import SimpleNamespace as NS
-        >>> desc = NS(home_pose={"j1": 0.0}, joints=[NS(name="j1", role="arm", velocity_limit=2.0)])
+        >>> desc = NS(base_joints=None, joints=[NS(name="j1", role="arm", velocity_limit=2.0)])
         >>> moveit_joint_limits(desc)["j1"]["max_acceleration"]
         4.0
     """
-    group = set(home_group_joints(desc))
     limits: dict[str, dict[str, float | bool]] = {}
-    for j in desc.joints:
-        if j.name in group and j.velocity_limit:
+    for j in _urdf_driven(desc):
+        if j.velocity_limit:
             v = float(j.velocity_limit)
             limits[j.name] = {
                 "has_velocity_limits": True,
@@ -154,12 +154,83 @@ def _add_primitive(
             ET.SubElement(_collision(link, centre, (0, 0, 0)), "sphere", radius=_num(r))
 
 
+def _urdf_driven(desc: RobotDescription) -> list[JointSpec]:
+    """The manifest joints a URDF carries: all but the planar base's."""
+    base = set(desc.base_joints or ())
+    return [j for j in desc.joints if j.name not in base and j.role != "base"]
+
+
+def _matched_joints(desc: RobotDescription, urdf: dict[str, UrdfJoint]) -> dict[str, str]:
+    """``{urdf_joint: manifest_joint}`` for every manifest joint the URDF carries."""
+    matched: dict[str, str] = {}
+    for j in _urdf_driven(desc):
+        matched[match_urdf_joint(j, urdf, set(matched))] = j.name
+    return matched
+
+
+def manifest_link_aliases(desc: RobotDescription, urdf_text: str) -> dict[str, str]:
+    """``{manifest_link: urdf_link}`` for the manifest's links the URDF names differently.
+
+    A manifest derived from the MJCF can name a link the URDF does not have
+    (``openarm_left_link0`` for ``openarm_left_base_link``). The joints matched to URDF
+    joints (``match_urdf_joint``; ``mimic_joints`` by name or ``sim_joint_name``) say which
+    URDF link it is: the matched joint's parent (child) for the manifest joint's parent
+    (child). Only links the URDF lacks, and only when every matched joint agrees. The link's
+    frame is taken to be the URDF link's: the manifest declares no frame of its own for it.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> urdf = '''<robot name="r"><link name="base"/><link name="l1"/>
+        ...   <joint name="j1" type="revolute"><parent link="base"/><child link="l1"/>
+        ...     <limit lower="-1" upper="1"/></joint></robot>'''
+        >>> j1 = NS(name="j1", role="arm", parent_link="mjcf_base", child_link="l1")
+        >>> manifest_link_aliases(NS(base_joints=None, joints=[j1], mimic_joints=[]), urdf)
+        {'mjcf_base': 'base'}
+    """
+    urdf = parse_urdf_joints(urdf_text)
+    links = {el.attrib["name"] for el in ET.fromstring(urdf_text).findall("link")}
+    by_manifest = {m: urdf[u] for u, m in _matched_joints(desc, urdf).items()}
+    pairs = [(j.parent_link, j.child_link, by_manifest[j.name]) for j in _urdf_driven(desc)]
+    for m in desc.mimic_joints or ():
+        u = urdf.get(m.name) or urdf.get(m.sim_joint_name or "")
+        if u is not None:
+            pairs.append((m.parent_link, m.child_link, u))
+    found: dict[str, set[str]] = {}
+    for parent, child, u in pairs:
+        for name, target in ((parent, u.parent), (child, u.child)):
+            if name and name not in links:
+                found.setdefault(str(name), set()).add(target)
+    return {name: next(iter(t)) for name, t in found.items() if len(t) == 1}
+
+
+def _set_position_limits(el: ET.Element, spec: JointSpec | None) -> None:
+    """Bound URDF joint ``el`` by its manifest ``position_limits``, as the kernel bounds it.
+
+    A vendor URDF's limits can be placeholders (``±10`` rad) or absent (``continuous``);
+    MoveIt must not plan where the kernel refuses. A gripper's limits are skipped: they may
+    be a normalised jaw fraction, not the joint's unit.
+    """
+    if spec is None or spec.position_limits is None or spec.role == "gripper":
+        return
+    if el.get("type") == "continuous":
+        el.set("type", "revolute")
+    limit = el.find("limit")
+    if limit is None:
+        limit = ET.SubElement(el, "limit", effort=_num(spec.effort_limit or 0.0))
+        limit.set("velocity", _num(spec.velocity_limit or 0.0))
+    lower, upper = spec.position_limits
+    limit.set("lower", _num(lower))
+    limit.set("upper", _num(upper))
+
+
 def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = None) -> str:
     """The robot's URDF as MoveIt's ``robot_description``: manifest joint names, kernel shapes.
 
     Every manifest joint the URDF carries (the planar base joints are not URDF joints) is
-    renamed to its manifest name, mimic references included. Every link's collision is
-    replaced by its ``collision_geometry`` primitives; a link with none has no collision.
+    renamed to its manifest name, mimic references included, and bounded by its manifest
+    ``position_limits`` (``_set_position_limits``). Every link's collision is replaced by its
+    ``collision_geometry`` primitives (a link the URDF names differently by its
+    ``manifest_link_aliases`` name); a link with none has no collision.
     Visuals and transmission / ros2_control / Gazebo blocks are dropped. With ``mesh_dir``,
     a box carrying ``tight_geometry`` hull vertices becomes that hull, written there as an
     STL: the kernel checks those boxes by their hulls, and their boxes overlap at the joints.
@@ -175,36 +246,34 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
         ...   <joint name="vendor_j1" type="revolute"><parent link="base"/><child link="l1"/>
         ...     <limit lower="-1" upper="1" velocity="1" effort="1"/></joint></robot>'''
         >>> j1 = NS(name="j1", role="arm", parent_link="base", child_link="l1", sim_joint_name=None)
+        >>> j1.position_limits = (-0.5, 0.5)
         >>> capsule = CapsuleShape(radius_m=0.05, length_m=0.2)
         >>> desc = NS(
         ...     name="r",
         ...     base_joints=None,
         ...     joints=[j1],
+        ...     mimic_joints=[],
         ...     collision_geometry=[LinkCollisionGeometry(link_name="l1", shape=capsule)],
         ... )
         >>> out = ET.fromstring(moveit_urdf(desc, urdf))
         >>> [j.get("name") for j in out.iter("joint")]
         ['j1']
+        >>> out.find("joint/limit").get("upper")
+        '0.5'
         >>> [g[0].tag for g in out.iter("geometry")]
         ['cylinder', 'sphere', 'sphere']
     """
     root = ET.fromstring(urdf_text)
-    urdf = parse_urdf_joints(urdf_text)
-    base = set(desc.base_joints or ())
-    claimed: set[str] = set()
-    renamed: dict[str, str] = {}
-    for j in desc.joints:
-        if j.name in base or j.role == "base":
-            continue
-        u = match_urdf_joint(j, urdf, claimed)
-        claimed.add(u)
-        renamed[u] = j.name
+    renamed = _matched_joints(desc, parse_urdf_joints(urdf_text))
+    aliases = manifest_link_aliases(desc, urdf_text)
     for tag in _DROPPED_TAGS:
         for el in list(root.findall(tag)):
             root.remove(el)
+    specs = {j.name: j for j in desc.joints}
     for el in root.iter("joint"):
         if "name" in el.attrib and el.find("parent") is not None:
             el.set("name", renamed.get(el.attrib["name"], el.attrib["name"]))
+            _set_position_limits(el, specs.get(el.attrib["name"]))
         mimic = el.find("mimic")
         if mimic is not None:
             mimic.set("joint", renamed.get(mimic.attrib["joint"], mimic.attrib["joint"]))
@@ -214,7 +283,7 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
             if el.tag in ("collision", "visual"):
                 link.remove(el)
     for index, g in enumerate(desc.collision_geometry):
-        target = links.get(g.link_name)
+        target = links.get(aliases.get(g.link_name, g.link_name))
         if target is None:
             raise ROSConfigError(
                 f"collision_geometry link {g.link_name!r} of {desc.name!r} is not a URDF link"
@@ -273,8 +342,9 @@ def end_effector_tip_link(desc: RobotDescription, ee_name: str) -> str:
     return ee_name
 
 
-def _sensor_mount_link(sensor: object, links: set[str]) -> str | None:
+def _sensor_mount_link(sensor: object, links: set[str], aliases: dict[str, str]) -> str | None:
     frame = getattr(sensor, "parent_frame", None) or getattr(sensor, "frame_id", None)
+    frame = aliases.get(str(frame), frame)
     return str(frame) if frame in links else None
 
 
@@ -288,9 +358,11 @@ def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str
     """
     root = _urdf_root(urdf_text)
     links = {el.attrib["name"] for el in ET.fromstring(urdf_text).findall("link")}
+    aliases = manifest_link_aliases(desc, urdf_text)
     groups: dict[str, tuple[str, str]] = {}
     for ee in desc.end_effectors:
         tip = end_effector_tip_link(desc, ee.name)
+        tip = aliases.get(tip, tip)
         if tip not in links:
             raise ROSConfigError(
                 f"end effector {ee.name!r} of {desc.name!r} resolves to {tip!r}, which is no "
@@ -299,7 +371,7 @@ def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str
         if _chain_movable(urdf_text, tip):
             groups[ee.name] = (root, tip)
     for sensor in desc.sensors:
-        mount = _sensor_mount_link(sensor, links)
+        mount = _sensor_mount_link(sensor, links, aliases)
         if mount is not None and sensor.name not in groups and _chain_movable(urdf_text, mount):
             groups[sensor.name] = (root, mount)
     return groups
@@ -342,12 +414,20 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         >>> desc = NS(
         ...     name="r",
         ...     home_pose={"j1": 0.0, "jaw": 0.5},
-        ...     joints=[NS(name="j1", role="arm"), NS(name="jaw", role="gripper")],
+        ...     joints=[
+        ...         NS(name="j1", role="arm", parent_link="base", child_link="l1"),
+        ...         NS(name="jaw", role="gripper", parent_link="l1", child_link="l2"),
+        ...     ],
+        ...     base_joints=None,
+        ...     mimic_joints=[],
         ...     end_effectors=[],
         ...     sensors=[],
         ...     allowed_collision_pairs=[("base", "l1")],
         ... )
-        >>> urdf = '<robot name="r"><link name="base"/></robot>'
+        >>> urdf = '''<robot name="r"><link name="base"/><link name="l1"/><link name="l2"/>
+        ...   <joint name="j1" type="revolute"><parent link="base"/><child link="l1"/></joint>
+        ...   <joint name="jaw" type="revolute"><parent link="l1"/><child link="l2"/></joint>
+        ... </robot>'''
         >>> srdf = ET.fromstring(moveit_srdf(desc, urdf))
         >>> [j.get("name") for j in srdf.find("group").iter("joint")]
         ['j1']
@@ -370,6 +450,9 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
         )
-    for a, b in desc.allowed_collision_pairs:
-        ET.SubElement(robot, "disable_collisions", link1=a, link2=b, reason="openral")
+    aliases = manifest_link_aliases(desc, urdf_text)
+    for pair in desc.allowed_collision_pairs:
+        a, b = (aliases.get(link, link) for link in pair)
+        if a != b:
+            ET.SubElement(robot, "disable_collisions", link1=a, link2=b, reason="openral")
     return ET.tostring(robot, encoding="unicode")
