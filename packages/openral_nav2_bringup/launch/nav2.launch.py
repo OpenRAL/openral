@@ -363,6 +363,81 @@ def _dock_differential(params: dict[str, Any]) -> None:
     progress["movement_time_allowance"] = 20.0
 
 
+#: Nav2's costmap ``footprint_padding`` default (neither shipped config overrides it).
+NAV2_FOOTPRINT_PADDING_M = 0.01
+#: The backup-recovery tree's reverse speed (m/s), capped by the robot's own
+#: ``max_base_linear_speed_m_s``: slow, since the base backs up beside an obstacle.
+BACKUP_SPEED_M_S = 0.10
+
+
+def backup_distance_m(
+    footprint_polygon: list[tuple[float, float]] | None, padding_m: float
+) -> float | None:
+    """How far a base backs up before it can turn in place, from its footprint.
+
+    A base whose edge touches an obstacle can turn in place once nothing is within its
+    circumscribed radius. The obstacle is at least the inscribed radius away (the nearest
+    edge to the base origin), so backing straight off by ``circumscribed - inscribed``,
+    plus the costmap's footprint padding, clears it wherever it touched. A round base (or
+    one that declares only ``footprint_radius``) turns in place anywhere: ``None``.
+
+    Args:
+        footprint_polygon: The manifest's base-frame ``(x, y)`` outline, the base origin
+            inside it.
+        padding_m: The costmap's ``footprint_padding``.
+
+    Returns:
+        The distance in metres, or ``None`` when there is no polygon or it is round
+        enough that the difference is under a centimetre.
+
+    Example:
+        >>> round(backup_distance_m([(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)], 0.01), 3)
+        0.21
+        >>> backup_distance_m(None, 0.01) is None
+        True
+    """
+    if not footprint_polygon:
+        return None
+    pts = [(float(x), float(y)) for x, y in footprint_polygon]
+    circumscribed = max(math.hypot(x, y) for x, y in pts)
+    inscribed = min(_origin_to_segment(a, b) for a, b in zip(pts, pts[1:] + pts[:1], strict=True))
+    gap = circumscribed - inscribed
+    if gap < 0.01:  # reason: under a centimetre is round
+        return None
+    return round(gap + padding_m, 3)
+
+
+def _origin_to_segment(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Distance from the base origin ``(0, 0)`` to the segment ``a``-``b``."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length2 = dx * dx + dy * dy
+    t = 0.0 if length2 == 0.0 else max(0.0, min(1.0, -(a[0] * dx + a[1] * dy) / length2))
+    return math.hypot(a[0] + t * dx, a[1] + t * dy)
+
+
+def _backup_recovery_bt_file(backup_m: float, speed_m_s: float) -> str:
+    """``BACKUP_RECOVERY_BT_XML`` with its FollowPath recovery's BackUp sized for this base.
+
+    Written to a temp file: Nav2 reads the tree by path.
+    """
+    import tempfile
+    import xml.etree.ElementTree as ET
+
+    tree = ET.parse(BACKUP_RECOVERY_BT_XML)
+    backup = tree.find(".//RecoveryNode[@name='FollowPath']/Sequence/BackUp")
+    if backup is None:
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError(f"{BACKUP_RECOVERY_BT_XML}: no BackUp in the FollowPath recovery")
+    backup.set("backup_dist", f"{backup_m:g}")
+    backup.set("backup_speed", f"{speed_m_s:g}")
+    with tempfile.NamedTemporaryFile(
+        "wb", prefix="nav2_backup_recovery_", suffix=".xml", delete=False
+    ) as out:
+        tree.write(out, encoding="utf-8", xml_declaration=False)
+    return out.name
+
+
 def _leaves_nav_bt_empty(params_file: str) -> bool:
     """Whether ``params_file`` names ``bt_navigator``'s ``default_nav_to_pose_bt_xml`` as ``""``.
 
@@ -447,10 +522,17 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
             differential=description.base_kinematics == "differential",
         )
 
-    # The lidar base names this key empty; see the XML's header. A params file that names
-    # its own tree (or omits the key) keeps it.
-    if _leaves_nav_bt_empty(params_file):
-        rewrites["default_nav_to_pose_bt_xml"] = BACKUP_RECOVERY_BT_XML
+        # The backup-recovery tree, sized for this base, where the params file leaves the key
+        # empty (both shipped configs; see the XML's header). A params file naming its own
+        # tree, or a base whose footprint needs no backing off, keeps Nav2's stock tree.
+        if _leaves_nav_bt_empty(params_file):
+            backup_m = backup_distance_m(description.footprint_polygon, NAV2_FOOTPRINT_PADDING_M)
+            if backup_m is not None:
+                speed = min(
+                    BACKUP_SPEED_M_S,
+                    description.safety.max_base_linear_speed_m_s or BACKUP_SPEED_M_S,
+                )
+                rewrites["default_nav_to_pose_bt_xml"] = _backup_recovery_bt_file(backup_m, speed)
     resolved_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites=rewrites,

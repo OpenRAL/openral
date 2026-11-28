@@ -223,17 +223,24 @@ control that fails when the old gate is restored.
 
 `bt_navigator` runs `behavior_trees/navigate_to_pose_backup_recovery.xml`: Nav2's stock
 `navigate_to_pose_w_replanning_and_recovery` tree with one change. When `FollowPath` fails,
-its own recovery clears the local costmap and then backs the base up 0.30 m at 0.10 m/s
-(`BackUp`, collision-checked on the local costmap), before the controller is retried.
+its own recovery clears the local costmap and then backs the base straight up (`BackUp`,
+collision-checked on the local costmap) before the controller is retried.
 
 The stock tree reaches `BackUp` only as its fourth round-robin recovery. A reasoner that
 re-sends a stuck goal after one failure restarts that round robin every time, so the base
 never backed out: a docked AMR whose MPPI stalled beside its shelf sat there for a whole run
 (aisle t58).
 
-The launch fills `default_nav_to_pose_bt_xml` only where the params file leaves it `""`
-(both shipped configs do). A params file that names its own tree, or omits the key, keeps
-Nav2's behaviour for that file.
+**Sized per base.** The backup distance comes from the robot manifest's `footprint_polygon`
+(`backup_distance_m`): circumscribed radius minus inscribed radius, plus the costmap's
+footprint padding. A base that touched an obstacle anywhere on its outline can then turn in
+place. The speed is 0.10 m/s, capped by the manifest's `max_base_linear_speed_m_s`. The
+launch writes the sized tree to a temp file and points `default_nav_to_pose_bt_xml` at it.
+
+Nav2's stock tree is kept for:
+- a base with no `footprint_polygon`, or a round one (it turns in place anywhere);
+- a params file that names its own tree, or omits the key. The launch fills it only where it
+  is `""` (both shipped configs).
 
 ## Bring-up robustness
 
