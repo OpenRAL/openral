@@ -2708,8 +2708,7 @@ if _ROS2_AVAILABLE:
             if (
                 "out of memory" in low
                 or "outofmemory" in type(exc).__name__.lower()
-                or "cublas_status_alloc_failed" in low
-                or "cudaerrormemoryallocation" in low
+                or re.search(r"\b(cublas_status_alloc_failed|cudaerrormemoryallocation)\b", low)
             ):
                 return f"ROSGPUMemoryError: {text}", int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR)
             if "must have the same dtype" in low or "quantiz" in low:

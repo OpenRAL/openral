@@ -64,6 +64,9 @@ def test_label_runtime_failure_cuda_oom() -> None:
         assert RskillRunnerNode._label_runtime_failure(RuntimeError(msg)).startswith(
             "ROSGPUMemoryError:"
         ), msg
+    assert not RskillRunnerNode._label_runtime_failure(
+        ValueError("unknown option: cudaErrorMemoryAllocationFallback")
+    ).startswith("ROSGPUMemoryError:")
 
 
 def test_label_runtime_failure_dtype() -> None:
