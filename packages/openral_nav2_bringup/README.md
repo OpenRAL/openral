@@ -32,7 +32,7 @@ cuVSLAM + nvblox `/map` for visual.
 |---|---|---|
 | `slam_backend` | `lidar` | `lidar` or `none` selects `nav2_panda_mobile.yaml`; `visual` selects `nav2_visual.yaml` |
 | `params_file` | `""` | Explicit Nav2 params file; empty selects by `slam_backend` |
-| `robot_yaml` | `""` | Rewrites the params with `RobotDescription.nav2_param_overrides()` (footprint, radius, inflation, motion model), clamps Nav2's velocity limits to the manifest's `max_base_*` bounds, docks a differential base through the rotation shim (below), and enables the scan filter's self half |
+| `robot_yaml` | `""` | Rewrites the params with `RobotDescription.nav2_param_overrides()` (footprint, radius, inflation, motion model), clamps Nav2's velocity limits to the manifest's `max_base_*` bounds, docks a differential base through the rotation shim (below), sizes the backup-recovery tree (below; without `robot_yaml` Nav2's stock tree runs), and enables the scan filter's self half |
 | `payload_scan_filter` | `true` | Run `payload_scan_filter_node` (lidar backend only) |
 | `cmd_vel_relay` | `false` | Run `twist_to_action_relay_node.py` (see below) |
 | `use_sim_time` / `autostart` / `use_composition` | `true` / `true` / `False` | Passed to Nav2 |
@@ -221,26 +221,37 @@ control that fails when the old gate is restored.
 
 ## Controller recovery
 
-`bt_navigator` runs `behavior_trees/navigate_to_pose_backup_recovery.xml`: Nav2's stock
-`navigate_to_pose_w_replanning_and_recovery` tree with one change. When `FollowPath` fails,
-its own recovery clears the local costmap and then backs the base straight up (`BackUp`,
-collision-checked on the local costmap) before the controller is retried.
+With a `robot_yaml`, `bt_navigator` runs a backup-recovery tree that the launch builds from
+Nav2's installed `navigate_to_pose_w_replanning_and_recovery.xml` (`backup_recovery_tree`).
+It makes one change: when `FollowPath` fails, its own recovery first backs the base straight up
+(`ForceSuccess(BackUp)`), and then clears the local costmap and retries the controller.
+
+- **Back up, then clear.** BackUp collision-checks the reverse path on the local costmap. That
+  costmap still holds what was marked behind the base earlier, including bearings the lidar
+  cannot see right now.
+- **A failed backup still retries.** If BackUp fails (blocked behind, out of time),
+  `ForceSuccess` lets the stock clear-and-retry run anyway.
 
 The stock tree reaches `BackUp` only as its fourth round-robin recovery. A reasoner that
 re-sends a stuck goal after one failure restarts that round robin every time, so the base
 never backed out: a docked AMR whose MPPI stalled beside its shelf sat there for a whole run
 (aisle t58).
 
-**Sized per base.** The backup distance comes from the robot manifest's `footprint_polygon`
-(`backup_distance_m`): circumscribed radius minus inscribed radius, plus the costmap's
-footprint padding. A base that touched an obstacle dead ahead (a docked base facing its
-shelf) can then turn in place; one beside or behind it is not cleared by backing straight. The speed is 0.10 m/s, capped by the manifest's `max_base_linear_speed_m_s`. The
-launch writes the sized tree to a temp file and points `default_nav_to_pose_bt_xml` at it.
+**Sized per base** (`nav_to_pose_tree`, `backup_distance_m`). The distance is what a base needs
+to turn in place after touching an obstacle dead ahead (a docked base facing its shelf). It is
+the circumscribed radius of the padded `footprint_polygon` minus where the +x ray leaves it,
+plus one local-costmap cell. The padding and the resolution are read from the params file
+(Nav2's defaults otherwise): openamrobot_v2 backs up 0.095 m. An obstacle beside the base is not
+cleared by backing straight. The speed is 0.10 m/s, capped by the manifest's
+`max_base_linear_speed_m_s`. The launch logs which tree it chose and why. It writes the tree
+and a params copy naming it by full path to temp files, which are removed when the launch
+shuts down.
 
-Nav2's stock tree is kept for:
-- a base with no `footprint_polygon`, or a round one (it turns in place anywhere);
-- a params file that names its own tree, or omits the key. The launch fills it only where it
-  is `""` (both shipped configs).
+Nav2's stock tree is kept, and the key is left unset (an empty `default_nav_to_pose_bt_xml`
+is read as the tree's file name and aborts every goal), for:
+- a launch without `robot_yaml`;
+- a base with no `footprint_polygon`, or one whose front already reaches its turning circle;
+- a params file that names its own `default_nav_to_pose_bt_xml`.
 
 ## Bring-up robustness
 

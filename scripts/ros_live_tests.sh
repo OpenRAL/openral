@@ -315,6 +315,10 @@ ISOLATED_TARGETS=(
     # upstream binary applies the cut TWICE, from two differently-scoped
     # parameters.
     tests/integration/test_nav2_global_costmap_height_live.py
+    # PR #785: the launch hands bt_navigator a tree it runs -- Nav2's stock one by
+    # path without robot_yaml (an empty key aborts every goal, "Empty Tree"), the
+    # footprint-sized backup-recovery tree with one. Real launch, every Nav2 server.
+    tests/integration/test_nav2_backup_tree_live.py
     # Nav2's side of issue #108: a filtered scan keeps a carried payload out
     # of the cost grid, and a self-return inside the robot's own footprint is
     # dropped while a real obstacle at the same bearing survives -- only a

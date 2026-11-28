@@ -21,7 +21,7 @@ install(PROGRAMS
 )
 
 install(
-  DIRECTORY launch config behavior_trees
+  DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}
 )
 
