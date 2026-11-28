@@ -419,7 +419,8 @@ def _detector_node_class() -> type:
             self.declare_parameter("locate_in_view_service", "/openral/perception/locate_in_view")
             self.declare_parameter("detector_id", "")
 
-            self._last_pub_ns = 0
+            # Last continuous tick that ran the detector, published or not (max_rate_hz).
+            self._last_tick_ns = 0
             self._skill_live = False
             self._status_sub: Any = None
             self._status_gids: frozenset[tuple[int, ...]] = frozenset()
@@ -821,12 +822,16 @@ def _detector_node_class() -> type:
                     "continuous leg resumed: the paused-on action's status publisher is gone"
                 )
             now_ns = self.get_clock().now().nanoseconds
-            if now_ns - self._last_pub_ns < self._min_period_ns:
+            if now_ns - self._last_tick_ns < self._min_period_ns:
                 return
             frame = select_locate_frame(self._frames.get(self._primary_id, ()), 0)
             if frame is None:
                 return
             _, bgr, w, h = frame
+            # Every tick spends the period, also one that sees nothing or fails: max_rate_hz
+            # caps detector passes, not publishes (a quiet scene or a failing load must not
+            # run the model on every camera frame).
+            self._last_tick_ns = now_ns
             # Best-effort producer: one bad frame must not kill the leg — but it
             # must never fail SILENTLY. The real detector publishes nothing when it
             # sees nothing, so a swallowed detect() crash (e.g. a CUDA
@@ -853,7 +858,6 @@ def _detector_node_class() -> type:
             if self._tracker is not None:
                 md = md.model_copy(update={"detections": self._tracker.assign(list(md.detections))})
             md = self._stamp_camera(self._primary_id, md)
-            self._last_pub_ns = now_ns
             out = PromptStamped()
             out.header.stamp = msg.header.stamp
             out.header.frame_id = self._sensor_id
