@@ -59,6 +59,9 @@ bt_navigator:
     # Isaac boot (Spark, 2026-11-16). Bring-up only.
     wait_for_service_timeout: 30000
     action_server_result_timeout: 900.0
+    # Filled by nav2.launch.py with this package's behavior_trees/
+    # navigate_to_pose_backup_recovery.xml ("" = Nav2's stock tree).
+    default_nav_to_pose_bt_xml: ""
     navigators: ["navigate_to_pose", "navigate_through_poses"]
     navigate_to_pose:
       plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
