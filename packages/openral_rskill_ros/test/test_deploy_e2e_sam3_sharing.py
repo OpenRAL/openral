@@ -45,8 +45,10 @@ def _module() -> Any:
     return module
 
 
-def _compose(segmenter: str) -> list[Any]:
-    """An OpenArm Isaac deploy with SAM 3 detector + locator, tracking and the segmenter."""
+def _compose(
+    segmenter: str, *, detector: str = "sam3-continuous", locator: str = "sam3-locator"
+) -> list[Any]:
+    """An OpenArm Isaac deploy with a detector, a locator, tracking and the segmenter."""
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
 
@@ -66,8 +68,8 @@ def _compose(segmenter: str) -> list[Any]:
     cfg["enable_octomap"] = "true"
     cfg["enable_reasoner"] = "true"
     cfg["enable_object_detector"] = "true"
-    cfg["object_detector_manifest"] = str(_RSKILLS / "sam3-continuous" / "rskill.yaml")
-    cfg["object_detector_locators"] = str(_RSKILLS / "sam3-locator" / "rskill.yaml")
+    cfg["object_detector_manifest"] = str(_RSKILLS / detector / "rskill.yaml")
+    cfg["object_detector_locators"] = str(_RSKILLS / locator / "rskill.yaml")
     cfg["enable_vision_attachment"] = "true"
     cfg["vision_attachment_segmenter_manifest"] = str(_RSKILLS / segmenter / "rskill.yaml")
     cfg["object_tracking"] = "tracking"
@@ -168,3 +170,27 @@ def test_a_sam2_segmenter_keeps_its_own_process() -> None:
     assert "openral_ros_image_detector" not in names  # the detector still folds in
     assert _LOCATOR_NODE in names and "openral_segmenter" in names
     assert "sam3_perception_node.py" not in _nodes(entities)
+
+
+def test_a_graph_without_a_sam3_locator_composes_as_before() -> None:
+    """OmDet detector + locator, SAM 2.1 segmenter: three processes, nothing folded."""
+    from launch_ros.actions import LifecycleNode
+
+    entities = _compose(
+        "rskill-sam2_1-any-grasped_object_mask-bf16",
+        detector="omdet-turbo-indoor",
+        locator="omdet-turbo-locator",
+    )
+    names = _node_names(entities)
+    assert "openral_ros_image_detector" in names and "openral_segmenter" in names
+    assert "sam3_perception_node.py" not in _nodes(entities)
+    assert "openral_ros_image_detector" in _peers(entities, "vram_lifecycle_peers")
+    (locator,) = [
+        e
+        for e in entities
+        if isinstance(e, LifecycleNode)
+        and _text(e._Node__node_name).startswith("openral_ros_image_detector_")
+    ]
+    (params,) = locator._Node__parameters
+    keys = {_text(k) for k in params}
+    assert not keys & {"continuous_leg", "pause_continuous_on_action_status"}

@@ -42,8 +42,11 @@ _STATUS_TOPIC = "/test_gate/execute_rskill/_action/status"
 @pytest.fixture
 def offline_hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """No network and an empty HF cache: the gated SAM 3 cannot load."""
-    pytest.importorskip("transformers")
+    transformers = pytest.importorskip("transformers")
     from huggingface_hub import constants
+
+    # Import SAM 3 now, so a tick's failed load takes milliseconds, not the import's seconds.
+    _ = transformers.Sam3Model
 
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
@@ -67,7 +70,7 @@ def graph(offline_hub: None) -> Iterator[tuple[Any, Any]]:
             Parameter("sensor_id", value="top"),
             Parameter("continuous_leg", value="on"),
             Parameter("pause_continuous_on_action_status", value=_STATUS_TOPIC),
-            Parameter("max_rate_hz", value=0.2),  # one tick per 5 s: never two in a test
+            Parameter("max_rate_hz", value=0.1),  # the node's floor: one tick per 10 s
         ]
     )
     node.trigger_configure()
@@ -133,8 +136,29 @@ def test_a_failed_tick_spends_the_rate_period(graph: tuple[Any, Any]) -> None:
     pub = _image_pub(peer)
     assert _send_frames_until(graph, pub, lambda: node._last_tick_ns != 0)
     first = node._last_tick_ns
-    # More frames inside the 5 s period: the failed load is not retried per frame.
+    # More frames inside the 10 s period: the failed load is not retried per frame.
     for _ in range(5):
         pub.publish(_frame())
         _spin_until(graph, lambda: False, timeout_s=0.1)
     assert node._last_tick_ns == first
+
+
+def test_the_pause_holds_for_the_reporting_server_not_a_restarted_one(
+    graph: tuple[Any, Any],
+) -> None:
+    node, peer = graph
+    images = _image_pub(peer)
+    runner = _status_pub(peer, executing=True)
+    assert _spin_until(graph, lambda: node._skill_live)
+    # Paused: frames arrive, the detector never runs.
+    for _ in range(5):
+        images.publish(_frame())
+        _spin_until(graph, lambda: False, timeout_s=0.1)
+    assert node._last_tick_ns == 0
+
+    # The runner dies mid-goal and a new one comes up before the next frame. An idle
+    # action server publishes no status, so nothing will ever say the goal ended.
+    peer.destroy_publisher(runner)
+    _status_pub(peer, executing=False)
+    assert _send_frames_until(graph, images, lambda: node._last_tick_ns != 0)
+    assert not node._skill_live
