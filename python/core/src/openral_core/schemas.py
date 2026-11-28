@@ -2328,6 +2328,7 @@ _ASSET_SCHEMES = (
     "robotwin:",
     "robosuite:",
     "behavior:",
+    "simpler:",
 )
 _ROS2_DYNAMIC = "ros2://robot_description"
 

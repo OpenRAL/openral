@@ -79,6 +79,7 @@ _REMOTE_ASSET_PREFIXES = (
     "robotwin:",
     "robosuite:",
     "behavior:",
+    "simpler:",
 )
 
 _SCENE_TIERS: dict[str, type[DeployScene]] = {

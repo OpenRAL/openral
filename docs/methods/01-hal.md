@@ -468,6 +468,12 @@ _Fetches Unitree's official H2 description files at pinned commits, each beside 
 - const `UNITREE_ROS_SHA: str` (L55) — pinned `unitreerobotics/unitree_ros` commit.
 - const `UNITREE_MUJOCO_SHA: str` (L57) — pinned `unitreerobotics/unitree_mujoco` commit.
 
+### `python/hal/src/openral_hal/_simpler_assets.py`
+_Fetches SimplerEnv's Google robot URDF (`google_robot_meta_sim_fix_fingertip.urdf`) + the 34 meshes it names from the Apache-2.0 `simpler-env/ManiSkill2_real2sim` at a pinned commit with per-file SHA-256 (nothing vendored) — backs the `simpler:` asset ref._
+
+- `ensure_simpler_file(name) -> Path` (L128) — The URDF `name` (only `google_robot_meta_sim_fix_fingertip.urdf`) @ `cd45dd27` into `$OPENRAL_CACHE_DIR/simpler/<sha>/`, keeping the repository layout so its relative mesh refs resolve. Raises `ROSConfigError` on another name, a failed download or a digest mismatch.
+- const `MANISKILL2_REAL2SIM_SHA: str` (L26) — pinned `simpler-env/ManiSkill2_real2sim` commit (the submodule SimplerEnv `52a5088` pins).
+
 ### `python/hal/src/openral_hal/_galaxea_a1_assets.py`
 _Fetches Galaxea's A1 URDF + 9 STL meshes from the unlicensed `userguide-galaxea/robot_descriptions` at a pinned commit with per-file SHA-256 (nothing vendored) — backs the `galaxea:a1` asset ref._
 

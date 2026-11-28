@@ -188,7 +188,7 @@ def test_urdf_less_robots_declare_no_urdf() -> None:
         "aloha_bimanual",
         "sawyer",
         "widowx",
-        "google_robot",
+        "gr1",
         "pusht_2d",
     } <= less
 

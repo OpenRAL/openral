@@ -5,7 +5,8 @@ move home). It must agree with the safety kernel, which checks every waypoint it
 so its model is built from the same facts the kernel uses, not from a hand-kept MoveIt
 package per robot:
 
-- the robot's URDF for the kinematic tree, with every joint renamed to its manifest name
+- the robot's URDF for the kinematic tree (an MJCF-only robot's MJCF tree, converted:
+  ``moveit_source_urdf``), with every joint renamed to its manifest name
   (``match_urdf_joint``), so MoveIt reads ``/joint_states`` and plans in the names the
   HAL and the runner use;
 - the kernel's own ``collision_geometry`` as the only collision shapes, and
@@ -199,10 +200,18 @@ def _urdf_driven(desc: RobotDescription) -> list[JointSpec]:
 
 
 def _matched_joints(desc: RobotDescription, urdf: dict[str, UrdfJoint]) -> dict[str, str]:
-    """``{urdf_joint: manifest_joint}`` for every manifest joint the URDF carries."""
+    """``{urdf_joint: manifest_joint}`` for every manifest joint the URDF carries.
+
+    A gripper joint the model lacks (an MJCF of the bare arm) is left out: MoveIt plans
+    no gripper. Any other unmatched joint is an error.
+    """
     matched: dict[str, str] = {}
     for j in _urdf_driven(desc):
-        matched[match_urdf_joint(j, urdf, set(matched))] = j.name
+        try:
+            matched[match_urdf_joint(j, urdf, set(matched))] = j.name
+        except ROSConfigError:
+            if j.role != "gripper":
+                raise
     return matched
 
 
@@ -228,7 +237,11 @@ def manifest_link_aliases(desc: RobotDescription, urdf_text: str) -> dict[str, s
     urdf = parse_urdf_joints(urdf_text)
     links = {el.attrib["name"] for el in ET.fromstring(urdf_text).findall("link")}
     by_manifest = {m: urdf[u] for u, m in _matched_joints(desc, urdf).items()}
-    pairs = [(j.parent_link, j.child_link, by_manifest[j.name]) for j in _urdf_driven(desc)]
+    pairs = [
+        (j.parent_link, j.child_link, by_manifest[j.name])
+        for j in _urdf_driven(desc)
+        if j.name in by_manifest
+    ]
     for m in desc.mimic_joints or ():
         u = urdf.get(m.name) or urdf.get(m.sim_joint_name or "")
         if u is not None:
@@ -239,6 +252,32 @@ def manifest_link_aliases(desc: RobotDescription, urdf_text: str) -> dict[str, s
             if name and name not in links:
                 found.setdefault(str(name), set()).add(target)
     return {name: next(iter(t)) for name, t in found.items() if len(t) == 1}
+
+
+def moveit_source_urdf(desc: RobotDescription, manifest_dir: Path | None = None) -> str:
+    """The URDF text MoveIt's model is built from: ``assets.urdf``, else ``assets.mjcf``'s tree.
+
+    A robot that ships only an MJCF gets its kinematic tree converted
+    (``openral_core.mjcf_urdf.mjcf_to_urdf``), MJCF names kept.
+
+    Raises:
+        ROSConfigError: The manifest has neither, or its URDF is runtime-only
+            (``ros2://robot_description``).
+        AssetRefError: The reference does not resolve (``AssetFetchError`` offline).
+    """
+    from openral_core.assets import resolve_asset  # noqa: PLC0415  # reason: fetchers stay lazy
+
+    if desc.assets.urdf is not None:
+        path = resolve_asset(desc.assets.urdf.ref, "urdf", manifest_dir=manifest_dir)
+        if path is None:
+            raise ROSConfigError(f"robot {desc.name!r} has a runtime-only URDF")
+        return path.read_text(encoding="utf-8")
+    mjcf = desc.assets.mjcf and resolve_asset(desc.assets.mjcf, "mjcf", manifest_dir=manifest_dir)
+    if mjcf:
+        from openral_core.mjcf_urdf import mjcf_to_urdf  # noqa: PLC0415  # reason: mujoco is lazy
+
+        return mjcf_to_urdf(mjcf)
+    raise ROSConfigError(f"robot {desc.name!r} has no URDF or MJCF to build MoveIt's model from")
 
 
 def _set_position_limits(el: ET.Element, spec: JointSpec | None) -> None:
@@ -261,6 +300,25 @@ def _set_position_limits(el: ET.Element, spec: JointSpec | None) -> None:
     limit.set("upper", _num(upper))
 
 
+def _drop_infinite_bounds(el: ET.Element) -> None:
+    """Drop a ``±inf`` joint bound, which urdfdom cannot parse; a revolute becomes continuous.
+
+    Example:
+        >>> el = ET.fromstring('<joint type="continuous"><limit lower="-inf" upper="inf"/></joint>')
+        >>> _drop_infinite_bounds(el)
+        >>> el.find("limit").attrib
+        {}
+    """
+    limit = el.find("limit")
+    if limit is None:
+        return
+    for bound in ("lower", "upper"):
+        if bound in limit.attrib and not math.isfinite(float(limit.attrib[bound])):
+            del limit.attrib[bound]
+            if el.get("type") == "revolute":
+                el.set("type", "continuous")
+
+
 def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = None) -> str:
     """The robot's URDF as MoveIt's ``robot_description``: manifest joint names, kernel shapes.
 
@@ -269,6 +327,7 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     ``position_limits`` (``_set_position_limits``). Every link's collision is replaced by its
     ``collision_geometry`` primitives (a link the URDF names differently by its
     ``manifest_link_aliases`` name); a link with none has no collision.
+    A ``±inf`` bound urdfdom cannot parse is dropped (``_drop_infinite_bounds``).
     Visuals and transmission / ros2_control / Gazebo blocks are dropped. With ``mesh_dir``,
     a box carrying ``tight_geometry`` hull vertices becomes that hull, written there as an
     STL: the kernel checks those boxes by their hulls, and their boxes overlap at the joints.
@@ -309,6 +368,7 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
             root.remove(el)
     specs = {j.name: j for j in desc.joints}
     for el in root.iter("joint"):
+        _drop_infinite_bounds(el)
         if "name" in el.attrib and el.find("parent") is not None:
             el.set("name", renamed.get(el.attrib["name"], el.attrib["name"]))
             _set_position_limits(el, specs.get(el.attrib["name"]))

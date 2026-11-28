@@ -12,6 +12,7 @@ from openral_core.moveit_config import (
     MOVEIT_HOME_GROUP,
     home_group_joints,
     moveit_joint_limits,
+    moveit_source_urdf,
     moveit_srdf,
     moveit_urdf,
 )
@@ -95,22 +96,8 @@ _ROBOTS = Path(__file__).resolve().parents[2] / "robots"
 #: Robots with no MoveIt model, and the evidence: the substring their generation fails with.
 #: A robot that starts generating (or fails differently) fails its test until it moves out.
 EXPECTED_NO_MODEL: dict[str, str] = {
-    # No assets.urdf: nothing to build a kinematic model from.
-    "aloha_bimanual": "no URDF",
-    "anvil_openarm_v2": "no URDF",
-    "google_robot": "no URDF",
-    "pusht_2d": "no URDF",
-    "sawyer": "no URDF",
-    "widowx": "no URDF",
-    # The end effector declares no parent_link, no manifest joint is named after it and
-    # the gripper's fingers are vendor `fixed` joints, not manifest joints.
-    "galaxea_a1": "declare its end_effectors[].parent_link",
-    # The manifest's joints and links are robosuite MJCF names (`waist_yaw`, parent
-    # `world`); the Wiki-GRx URDF names them `waist_yaw_joint` under `base_link`.
-    "gr1": "manifest joint 'waist_yaw' matches no URDF joint",
-    # No home_pose, no end_effectors, no camera: no group to plan.
-    "h1": "nothing for MoveIt to plan",
-    "h2": "nothing for MoveIt to plan",
+    # 2-D pseudo-robot, not a manipulator: no URDF or MJCF, no kinematic tree.
+    "pusht_2d": "no URDF or MJCF",
 }
 
 
@@ -119,18 +106,15 @@ def _all_robots() -> list[str]:
 
 
 def _generate(name: str, mesh_dir: Path) -> tuple[RobotDescription, str, str]:
-    """``(desc, urdf, srdf)`` for robot ``name``; ``ROSConfigError("no URDF")`` without one."""
-    from openral_core.assets import AssetRefError, resolve_asset
+    """``(desc, urdf, srdf)`` for robot ``name`` (``moveit_source_urdf``: URDF, else MJCF)."""
+    from openral_core.assets import AssetRefError
 
     desc = RobotDescription.from_yaml(str(_ROBOTS / name / "robot.yaml"))
-    if desc.assets is None or desc.assets.urdf is None:
-        raise ROSConfigError(f"{name}: no URDF in the manifest")
     try:
-        path = resolve_asset(desc.assets.urdf.ref, "urdf", manifest_dir=_ROBOTS / name)
+        source = moveit_source_urdf(desc, _ROBOTS / name)
     except (AssetRefError, OSError) as exc:  # a fetched description not cached offline
-        pytest.skip(f"{name}: URDF {desc.assets.urdf.ref!r} not resolvable here: {exc}")
-    assert path is not None
-    urdf = moveit_urdf(desc, path.read_text(encoding="utf-8"), mesh_dir)
+        pytest.skip(f"{name}: description not resolvable here: {exc}")
+    urdf = moveit_urdf(desc, source, mesh_dir)
     return desc, urdf, moveit_srdf(desc, urdf)
 
 

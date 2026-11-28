@@ -3386,18 +3386,19 @@ def _moveit_home_nodes(
     warning, when MoveIt is not installed: the move home then fails, it does not ramp.
 
     Raises:
-        ROSConfigError: The manifest's URDF cannot be resolved.
+        ROSConfigError: The manifest's URDF (else MJCF) cannot be resolved.
     """
     from ament_index_python.packages import (
         PackageNotFoundError,
         get_package_share_directory,
     )
-    from openral_core.assets import AssetRefError, resolve_asset
+    from openral_core.assets import AssetRefError
     from openral_core.exceptions import ROSConfigError
     from openral_core.moveit_config import (
         moveit_joint_limits,
         moveit_kinematics,
         moveit_ompl_groups,
+        moveit_source_urdf,
         moveit_srdf,
         moveit_urdf,
     )
@@ -3410,19 +3411,12 @@ def _moveit_home_nodes(
             "home cannot be planned and will fail. Install ros-${ROS_DISTRO}-moveit."
         )
         return []
-    if description.assets.urdf is None:
-        raise ROSConfigError(f"robot {description.name!r} has no assets.urdf for MoveIt")
     try:
-        urdf_path = resolve_asset(
-            description.assets.urdf.ref, "urdf", manifest_dir=pathlib.Path(robot_yaml).parent
-        )
+        urdf_text = moveit_source_urdf(description, pathlib.Path(robot_yaml).parent)
     except AssetRefError as exc:
         raise ROSConfigError(
-            f"MoveIt: cannot resolve the URDF of {description.name!r}: {exc}"
+            f"MoveIt: cannot resolve the description of {description.name!r}: {exc}"
         ) from exc
-    if urdf_path is None:
-        raise ROSConfigError(f"MoveIt: {description.name!r} has a runtime-only URDF")
-    urdf_text = urdf_path.read_text(encoding="utf-8")
     mesh_dir = pathlib.Path(tempfile.mkdtemp(prefix="openral_moveit_"))
     remap = [("joint_states", joint_states_topic)] if joint_states_topic else []
     return [
