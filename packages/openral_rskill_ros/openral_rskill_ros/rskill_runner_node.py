@@ -43,7 +43,7 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast, runtime_checkable
 
@@ -835,18 +835,19 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("station_perception_timeout_s", 120.0)
             # A manipulation skill at a station starts once the base has held still for
             # ``base_settle_window_s`` (graph clock) within these tolerances, waiting at most
-            # ``base_settle_timeout_s`` (then it starts anyway, logged). ``0`` timeout = off.
+            # ``base_settle_timeout_s`` (then the goal is refused). ``0`` timeout = off.
             # *Calibration points* (base_settled).
             self.declare_parameter("base_settle_window_s", 0.5)
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
             # Station mode: before a base-only skill, ramp the arms back to the pose they had
-            # at this node's first goal (the boot / spawn pose), whatever the last skill left
-            # them in. A restock policy ends with the arms over the shelf: driving so is a
-            # collision risk, and at the next stop they hid the tote from the head camera
-            # (aisle t60: every grasp query at stop 2 masked the arms, ``no_mask``). The same
-            # kernel-checked ramp as ``starting_pose``; the base joints hold.
+            # when this node's first goal started (the boot / spawn pose, before any skill of
+            # this node moved them), whatever the last skill left them in. A restock policy
+            # ends with the arms over the shelf: driving so is a collision risk, and at the
+            # next stop they hid the tote from the head camera (aisle t60: every grasp query
+            # at stop 2 masked the arms, ``no_mask``). The same kernel-checked ramp as
+            # ``starting_pose``, then an arrival check; the base and gripper joints hold.
             self.declare_parameter("stow_arms_before_base_skill", False)
             self._stow_pose: list[float] | None = None
             self._station_clients: dict[str, Any] = {}
@@ -1857,6 +1858,7 @@ if _ROS2_AVAILABLE:
                     # tracker opens a declaration's queries, and starts their search timers,
                     # when the latched declaration arrives. A failed activation refuses the
                     # goal (ROSPerceptionStale).
+                    self._record_stow_pose(rskill_id)
                     self._station_perception_for(rskill_id=rskill_id, manifest=manifest)
                     if wanted is False:
                         self._stow_arms(goal_handle, rskill_id)
@@ -3764,57 +3766,113 @@ if _ROS2_AVAILABLE:
                 for node in reversed(nodes):
                     self._station_transition(node, active=False, raise_on_failure=False)
 
-        def _stow_arms(self, goal_handle: Any, rskill_id: str) -> None:
-            """Ramp the arms to the stow pose before a base-only skill.
+        def _record_stow_pose(self, rskill_id: str) -> None:
+            """Record the stow pose at the first goal's start (``stow_arms_before_base_skill``).
 
-            Gated by ``stow_arms_before_base_skill``.
-            The stow pose is every joint's measured position at the first base-only goal (the
-            arms untouched since boot); later calls ramp back to it, base joints held at their
-            measured value. A safety stop raises (``_raise_if_safety_aborted``), failing this
-            goal before the base moves.
+            Every joint's measured position before any skill of this node has moved the
+            robot, clamped into each joint's declared range: a spawn reading a hair past a
+            limit (the lift at -4e-7 m, aisle t61) would fail every later ramp's range check.
+            A node restarted with the arms already out records that pose: it cannot know.
             """
+            if self._stow_pose is not None:
+                return
+            if not bool(self.get_parameter("stow_arms_before_base_skill").value):
+                return
+            if self._description is None or self._hal is None:
+                return
+            names = [joint.name for joint in self._description.joints]
+            measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+            self._stow_pose = [
+                v
+                if j.position_limits is None
+                else min(max(v, j.position_limits[0]), j.position_limits[1])
+                for j, v in zip(self._description.joints, measured, strict=True)
+            ]
+            self.get_logger().info(
+                f"rskill_runner.stow_pose_recorded skill={rskill_id} "
+                + " ".join(f"{n}={v:.3f}" for n, v in zip(names, self._stow_pose, strict=True))
+            )
+
+        def _stow_arms(self, goal_handle: Any, rskill_id: str) -> None:
+            """Ramp the arms to the stow pose before a base-only skill, and wait for arrival.
+
+            Gated by ``stow_arms_before_base_skill``; the pose is ``_record_stow_pose``'s.
+            Held, not commanded (the kernel then takes their measured value unchecked, as the
+            starting pose holds the joints it does not name):
+
+            - the base joints;
+            - the ``role: gripper`` joints: a jaw still closed on an object stays closed;
+            - a joint already at its stow value, or measured outside its declared range. A
+              lift reading -1e-6 m put the ramp's first waypoint below its 0 limit and the
+              kernel latched (aisle t63); any out-of-range start does the same.
+
+            A safety stop raises (``_raise_if_safety_aborted``) and a missed arrival raises
+            ``ROSRuntimeError``, failing this goal before the base moves.
+            """
+            if self._stow_pose is None:
+                return
             if not bool(self.get_parameter("stow_arms_before_base_skill").value):
                 return
             assert self._description is not None
             assert self._hal is not None
-            names = [joint.name for joint in self._description.joints]
+            joints = self._description.joints
+            names = [joint.name for joint in joints]
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            base = frozenset(self._description.base_joints or ())
-            if self._stow_pose is None:
-                # Into each joint's declared range: a spawn reading a hair past a limit (the
-                # lift at -4e-7 m, aisle t61) would fail every later ramp's range check.
-                self._stow_pose = [
-                    v
-                    if j.position_limits is None
-                    else min(max(v, j.position_limits[0]), j.position_limits[1])
-                    for j, v in zip(self._description.joints, measured, strict=True)
-                ]
-                self.get_logger().info(
-                    f"rskill_runner.stow_pose_recorded skill={rskill_id} "
-                    + " ".join(f"{n}={v:.3f}" for n, v in zip(names, measured, strict=True))
-                )
+            held = stow_held_joints(
+                joints, self._description.base_joints or (), measured, self._stow_pose
+            )
+            if held.issuperset(names):
                 return
-            # A joint already at its stow value is held, not commanded: the kernel then takes
-            # its measured value unchecked, as the starting pose holds the joints it does not
-            # name. Commanded, a lift reading -1e-6 m put the ramp's first waypoint below the
-            # lift's 0 limit and the kernel latched (aisle t63).
-            held = base | {
-                n
-                for n, m, s in zip(names, measured, self._stow_pose, strict=True)
-                if abs(m - s) <= _STOW_HOLD_TOLERANCE
-            }
             target = [
                 m if n in held else s
                 for n, m, s in zip(names, measured, self._stow_pose, strict=True)
             ]
-            if held.issuperset(names):
-                return
-            outcome = self._interpolate_starting_pose(
-                target, goal_handle, held_joints=frozenset(held)
-            )
+            outcome = self._interpolate_starting_pose(target, goal_handle, held_joints=held)
+            if outcome is None:
+                self._wait_arms_stowed(target, held, names, goal_handle)
             self.get_logger().info(
                 f"rskill_runner.arms_stowed skill={rskill_id} "
                 f"outcome={'done' if outcome is None else outcome[1]}"
+            )
+
+        def _wait_arms_stowed(
+            self, target: list[float], held: frozenset[str], names: list[str], goal_handle: Any
+        ) -> None:
+            """Block until the commanded joints measure at ``target``; raise if they never do.
+
+            The ramp is paced on the wall clock, so a sim running slower than real time has
+            published its last waypoint while the arms are still moving: the base must not
+            start driving then. Bounded by ``action_applied_timeout_s``.
+
+            Raises:
+                ROSRuntimeError: The arms were not at the stow pose within the timeout.
+            """
+            from openral_core.exceptions import ROSRuntimeError
+
+            assert self._hal is not None
+            bounds = self._starting_pose_bounds()
+            timeout_s = float(self.get_parameter("action_applied_timeout_s").value)
+            deadline = time.monotonic() + timeout_s
+            measured: list[float] = []
+            while time.monotonic() < deadline:
+                self._raise_if_safety_aborted("stowing the arms")
+                if self._cancel_requested or goal_handle.is_cancel_requested:
+                    return  # the goal ends on its own cancel check, before the base moves
+                measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+                want = [
+                    m if n in held else t for n, m, t in zip(names, measured, target, strict=True)
+                ]
+                if starting_pose_reached(measured, want, bounds):
+                    return
+                time.sleep(0.02)
+            off = [
+                (n, round(t - m, 4))
+                for n, m, t in zip(names, measured, target, strict=True)
+                if n not in held and abs(t - m) > _STOW_HOLD_TOLERANCE
+            ]
+            raise ROSRuntimeError(
+                f"arms not stowed within {timeout_s:g} s; the base stays put. "
+                f"(joint, stow - measured): {off}"
             )
 
         def _wait_base_settled(self, rskill_id: str) -> None:
@@ -3824,10 +3882,17 @@ if _ROS2_AVAILABLE:
             creeping from Nav2's final turn then leaves it within seconds and the skill aborts.
             Polls the HAL's cached ``/joint_states`` on the graph clock. No-op without
             ``base_joints`` or with ``base_settle_timeout_s`` 0.
+
+            Raises:
+                ROSRuntimeError: The base was still moving at the timeout. The goal is
+                    refused before anything is declared or activated: an arm skill on a
+                    moving base loses its allowances mid-reach and latches the kernel.
             """
+            from openral_core.exceptions import ROSRuntimeError
+
             base = list(self._description.base_joints or []) if self._description else []
             timeout_s = float(self.get_parameter("base_settle_timeout_s").value)
-            if len(base) < 3 or timeout_s <= 0.0:  # [x, y, yaw]
+            if len(base) < 3 or timeout_s <= 0.0 or self._hal is None:  # [x, y, yaw]
                 return
             window_s = float(self.get_parameter("base_settle_window_s").value)
             tol_m = float(self.get_parameter("base_settle_tolerance_m").value)
@@ -3842,8 +3907,9 @@ if _ROS2_AVAILABLE:
                     state = self._hal.read_state()
                     pos = dict(zip(state.name, state.position, strict=False))
                     samples.append((now_s, pos[base[0]], pos[base[1]], pos[base[2]]))
-                except (ROSError, KeyError):
-                    pass
+                except (ROSError, KeyError) as exc:
+                    # No sample this poll; the window then simply fills later.
+                    self.get_logger().debug(f"rskill_runner.base_settle_read_failed {exc!r}")
                 samples = [s for s in samples if s[0] >= now_s - window_s - 0.2]
                 if base_settled(
                     samples, window_s=window_s, tolerance_m=tol_m, tolerance_rad=tol_rad
@@ -3856,10 +3922,12 @@ if _ROS2_AVAILABLE:
                 if now_s - start_s > timeout_s or time.monotonic() > wall_deadline:
                     self.get_logger().warning(
                         f"rskill_runner.base_not_settled skill={rskill_id} after "
-                        f"{now_s - start_s:.2f} s (graph clock): starting anyway; the kernel "
-                        "retires the station's allowances if the base keeps moving"
+                        f"{now_s - start_s:.2f} s (graph clock): goal refused"
                     )
-                    return
+                    raise ROSRuntimeError(
+                        f"the base did not hold still for {window_s:g} s within "
+                        f"{timeout_s:g} s; {rskill_id} is not started on a moving base"
+                    )
                 time.sleep(0.02)
 
         def _station_service(self) -> str:
@@ -5433,6 +5501,46 @@ def hold_action(
 
 #: A stow joint within this of its stow value (rad, or m) is held, not commanded.
 _STOW_HOLD_TOLERANCE = 1e-3
+
+
+def stow_held_joints(
+    joints: Sequence[Any],
+    base_joints: Iterable[str],
+    measured: Sequence[float],
+    stow: Sequence[float],
+) -> frozenset[str]:
+    """The joints an arm stow holds at their measured value instead of commanding.
+
+    The base joints, every ``role: gripper`` joint (a jaw closed on an object stays
+    closed), a joint within ``_STOW_HOLD_TOLERANCE`` of its stow value, and a joint
+    measured outside its ``position_limits`` (a ramp starting out of range puts its first
+    waypoints out of range too, which the kernel refuses).
+
+    Example:
+        >>> from types import SimpleNamespace as J
+        >>> joints = [
+        ...     J(name="base_yaw", role="base", position_limits=None),
+        ...     J(name="lift", role="torso", position_limits=(0.0, 0.35)),
+        ...     J(name="arm_2", role="arm", position_limits=(-1.0, 1.0)),
+        ...     J(name="jaw", role="gripper", position_limits=(0.0, 0.8)),
+        ... ]
+        >>> sorted(
+        ...     stow_held_joints(
+        ...         joints, ["base_yaw"], [0.7, -0.002, 0.3, 0.1], [0.0, 0.0, -0.45, 0.76]
+        ...     )
+        ... )
+        ['base_yaw', 'jaw', 'lift']
+    """
+    held = set(base_joints)
+    for joint, m, s in zip(joints, measured, stow, strict=True):
+        limits = joint.position_limits
+        if (
+            getattr(joint, "role", None) == "gripper"
+            or abs(m - s) <= _STOW_HOLD_TOLERANCE
+            or (limits is not None and not limits[0] <= m <= limits[1])
+        ):
+            held.add(joint.name)
+    return frozenset(held)
 
 
 def starting_pose_ramp_steps(

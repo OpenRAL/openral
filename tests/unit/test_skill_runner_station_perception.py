@@ -503,60 +503,128 @@ def test_a_wider_arrival_tolerance_never_skips_the_ramp() -> None:
 
 
 def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> None:
-    """The stow: the first base-only goal records the pose; later ones ramp back to it,
-    the base joints held at their measured value; off, nothing moves (aisle t60)."""
+    """The stow: the first goal's start records the pose; a base-only goal ramps back to it and
+    waits for arrival; the base, the grippers and out-of-range joints are held (aisle t60-t63)."""
     from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSRuntimeError
 
     runner = _load_runner()
     joints = [
-        SimpleNamespace(name=n, position_limits=lim)
-        for n, lim in (
-            ("base_x", None),
-            ("base_y", None),
-            ("base_yaw", None),
-            ("lift", (0.0, 0.35)),
-            ("arm_2", (-1.0, 1.0)),
+        SimpleNamespace(name=n, role=role, position_limits=lim)
+        for n, role, lim in (
+            ("base_x", "base", None),
+            ("base_y", "base", None),
+            ("base_yaw", "base", None),
+            ("lift", "torso", (0.0, 0.35)),
+            ("arm_2", "arm", (-1.0, 1.0)),
+            ("jaw", "gripper", (0.0, 0.8)),
         )
     ]
-    measured = {"q": [0.0, 0.0, 0.0, -4.4e-7, -0.45]}  # the lift a hair below its range
+    names = [j.name for j in joints]
+    measured = {"q": [0.0, 0.0, 0.0, -4.4e-7, -0.45, 0.76]}  # the lift a hair below its range
     ramps: list[tuple[list[float], frozenset[str]]] = []
+    arrives = {"on": True}
+
+    def ramp(pose: list[float], _gh: Any, *, held_joints: frozenset[str]) -> None:
+        ramps.append((pose, held_joints))
+        if arrives["on"]:  # the arms follow the ramp
+            measured["q"] = list(pose)
+
     log = SimpleNamespace(info=lambda *_a, **_k: None)
+    params = {"stow_arms_before_base_skill": True, "action_applied_timeout_s": 0.1}
     node = SimpleNamespace(
-        _description=SimpleNamespace(joints=joints, base_joints=["base_x", "base_y", "base_yaw"]),
+        _description=SimpleNamespace(joints=joints, base_joints=names[:3]),
         _hal=SimpleNamespace(
-            read_state=lambda: SimpleNamespace(
-                name=[j.name for j in joints], position=list(measured["q"])
-            )
+            read_state=lambda: SimpleNamespace(name=names, position=list(measured["q"]))
         ),
         _stow_pose=None,
+        _cancel_requested=False,
         get_logger=lambda: log,
-        _interpolate_starting_pose=lambda pose, _gh, *, held_joints: ramps.append(
-            (pose, held_joints)
-        ),
+        get_parameter=lambda name: SimpleNamespace(value=params[name]),
+        _interpolate_starting_pose=ramp,
+        _raise_if_safety_aborted=lambda _where: None,
+        _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
     )
-    params = {"stow_arms_before_base_skill": True}
-    node.get_parameter = lambda name: SimpleNamespace(value=params[name])
     cls: Any = next(
         v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_stow_arms")
     )
     node._joint_positions_in_manifest_order = cls._joint_positions_in_manifest_order
+    node._wait_arms_stowed = MethodType(cls._wait_arms_stowed, node)
+    record = MethodType(cls._record_stow_pose, node)
     stow = MethodType(cls._stow_arms, node)
+    goal = SimpleNamespace(is_cancel_requested=False)
+    base = {"base_x", "base_y", "base_yaw"}
 
-    stow(None, "nav")  # first base-only goal: records, moves nothing
-    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45] and ramps == []  # clamped in range
-    measured["q"] = [1.5, -2.0, 0.7, 0.9, 0.3]  # drove, and a restock left the arms out
-    stow(None, "nav")
-    assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45], frozenset({"base_x", "base_y", "base_yaw"}))]
-    # A joint already at its stow value (the lift reading -1e-6 m, below its 0 limit) is held.
-    measured["q"] = [1.5, -2.0, 0.7, -1.3e-6, 0.3]
-    stow(None, "nav")
-    assert ramps[-1] == (
-        [1.5, -2.0, 0.7, -1.3e-6, -0.45],
-        frozenset({"base_x", "base_y", "base_yaw", "lift"}),
-    )
-    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45]  # already stowed: nothing to command
-    stow(None, "nav")
+    stow(goal, "nav")  # nothing recorded yet: nothing moves
+    assert ramps == []
+    record("restock")  # the first goal of any kind records, before it moves anything
+    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45, 0.76]  # clamped into range
+    measured["q"] = [1.5, -2.0, 0.7, 0.2, 0.3, 0.1]  # drove; a restock left the arm out, jaw shut
+    record("nav")  # later goals keep the first pose
+    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45, 0.76]
+    stow(goal, "nav")
+    # The jaw holds (a carton it still grips is not dropped); lift and arm go back.
+    assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45, 0.1], frozenset(base | {"jaw"}))]
+    # A joint at its stow value, or measured out of range (the lift 2 mm below 0), is held.
+    measured["q"] = [1.5, -2.0, 0.7, -0.002, 0.3, 0.1]
+    stow(goal, "nav")
+    assert ramps[-1] == ([1.5, -2.0, 0.7, -0.002, -0.45, 0.1], frozenset(base | {"jaw", "lift"}))
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already stowed: nothing to command
+    stow(goal, "nav")
     assert len(ramps) == 2
+    # The arms never arrive: the goal fails before the base moves.
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
+    arrives["on"] = False
+    with pytest.raises(ROSRuntimeError, match="arms not stowed"):
+        stow(goal, "nav")
+    arrives["on"] = True
     params["stow_arms_before_base_skill"] = False
-    stow(None, "nav")
-    assert len(ramps) == 2
+    stow(goal, "nav")
+    assert len(ramps) == 3
+
+
+def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
+    """The settle wait returns once the base holds still, and refuses the goal if it never does:
+    an arm skill on a creeping base loses its station allowances mid-reach (aisle t53, t62)."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSRuntimeError
+
+    runner = _load_runner()
+    base = ["base_x", "base_y", "base_yaw"]
+    sim = {"t": 0.0, "yaw": 0.0, "rate": 0.0}
+
+    def now() -> SimpleNamespace:
+        sim["t"] += 0.05  # the graph clock advances per read
+        sim["yaw"] += sim["rate"] * 0.05
+        return SimpleNamespace(nanoseconds=int(sim["t"] * 1e9))
+
+    logs: list[str] = []
+    log = SimpleNamespace(info=logs.append, warning=logs.append, debug=logs.append)
+    params = {
+        "base_settle_timeout_s": 2.0,
+        "base_settle_window_s": 0.5,
+        "base_settle_tolerance_m": 0.002,
+        "base_settle_tolerance_rad": 0.002,
+    }
+    node = SimpleNamespace(
+        _description=SimpleNamespace(base_joints=base),
+        _hal=SimpleNamespace(
+            read_state=lambda: SimpleNamespace(name=base, position=[0.0, 0.0, sim["yaw"]])
+        ),
+        get_clock=lambda: SimpleNamespace(now=now),
+        get_logger=lambda: log,
+        get_parameter=lambda name: SimpleNamespace(value=params[name]),
+    )
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_wait_base_settled")
+    )
+    wait = MethodType(cls._wait_base_settled, node)
+
+    wait("restock")  # still: returns
+    assert any("rskill_runner.base_settled" in line for line in logs)
+    sim["rate"] = 0.02  # 0.02 rad/s creep: 0.01 rad over the window, five times the tolerance
+    with pytest.raises(ROSRuntimeError, match="did not hold still"):
+        wait("restock")
+    assert any("rskill_runner.base_not_settled" in line for line in logs)
