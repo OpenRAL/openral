@@ -59,7 +59,7 @@ def test_moveit_joints_rskill_plans_and_replays_waypoints(
     """The wrapped MoveIt rSkill returns a real trajectory and replays it.
 
     End-to-end exercise of the adapter contract: (1) load the in-tree
-    ``OpenRAL/rskill-moveit`` manifest from
+    ``OpenRAL/rskill-moveit-multi-motion`` manifest from
     ``rskills/rskill-moveit/rskill.yaml`` (no HF Hub fetch), with the Franka home as a lowered
     ``joints`` goal; (2) construct
     ``ROSActionRskill`` against the running ``move_group`` on the canonical Franka panda

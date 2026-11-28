@@ -287,7 +287,7 @@ def rskill_matches_robot(
 
 
 def _skill_label(rskill_id: str) -> str:
-    """``OpenRAL/rskill-moveit`` → ``moveit``."""
+    """``OpenRAL/rskill-moveit-multi-motion`` → ``moveit``."""
     return rskill_id.rsplit("/", 1)[-1].removeprefix("rskill-")
 
 

@@ -591,3 +591,36 @@ def test_deactivating_while_waiting_for_the_runner_drops_the_dispatch(
             _teardown(executor, nodes)
         finally:
             rclpy.shutdown()
+
+
+def test_start_from_home_on_a_robot_without_one_is_refused_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start_from_home request the robot cannot honour is refused, not sent: the runner's
+    FAILURE_CONFIG_ERROR would retire the skill from the palette, and the skill is fine."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_core import ExecuteRskillTool
+
+    _isolate_domain(monkeypatch, 2)
+    rclpy.init()
+    executor = None
+    nodes: list[Any] = []
+    try:
+        reasoner, sub_node, _failures = _reasoner_with_failure_sub(server_wait_s=1.0)
+        nodes += [reasoner, sub_node]
+        executor = rclpy.executors.SingleThreadedExecutor()
+        executor.add_node(reasoner)
+        executor.add_node(sub_node)
+        assert reasoner._robot_description is None or not reasoner._robot_description.home_pose
+        call = ExecuteRskillTool(
+            rskill_id=_VLA_ID, prompt="pick the cube", deadline_s=0.0, start_from_home=True
+        )
+        reasoner._dispatch_execute_rskill(call, traceparent=None)
+        assert not reasoner._rskill_inflight, "nothing was dispatched"
+        assert _VLA_ID in reasoner._palette.execute_rskill_ids, "the skill stays offered"
+    finally:
+        try:
+            _teardown(executor, nodes)
+        finally:
+            rclpy.shutdown()

@@ -576,10 +576,11 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     home(goal, "nav", required=False)
     # Planned and arrived: lift and arm home, the jaw (a carton it still grips) untouched.
     assert len(plans) == 1 and measured["q"] == [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]
-    # The lift measured out of range (2 mm below 0) is held; the arm still plans home.
-    measured["q"] = [1.5, -2.0, 0.7, -0.002, 0.3, 0.1]
+    # The lift measured out of range (2 mm below 0) is not taken as home: it is planned
+    # home too (MoveIt clamps the start state into its limits).
+    measured["q"] = [1.5, -2.0, 0.7, -0.002, -0.45, 0.1]
     home(goal, "nav", required=False)
-    assert len(plans) == 2
+    assert len(plans) == 2 and measured["q"][3] == 0.0
     measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to plan
     home(goal, "nav", required=False)
     assert len(plans) == 2
@@ -764,3 +765,84 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     outcome["run"] = ROSEStopRequested("safety stop latched")
     with pytest.raises(ROSEStopRequested):
         plan(goal, cancellable=False)
+
+
+def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause() -> None:
+    """The goal-end move home runs before the goal's terminal transition: a safety stop in it
+    becomes the goal's result (safety_estop, abort), not an exception after a success."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSEStopRequested
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_finalize_goal")
+    )
+    calls: list[str] = []
+    errors: list[str] = []
+
+    def stopped() -> None:
+        calls.append("home")
+        raise ROSEStopRequested("safety stop latched while moving the arms home")
+
+    node = SimpleNamespace(
+        _home_at_goal_end=stopped,
+        get_logger=lambda: SimpleNamespace(error=errors.append, warning=errors.append),
+    )
+    node._home_before_final = MethodType(cls._home_before_final, node)
+    finalize = MethodType(cls._finalize_goal, node)
+    goal = SimpleNamespace(
+        succeed=lambda: calls.append("succeed"), abort=lambda: calls.append("abort")
+    )
+    result = SimpleNamespace(success=True, failure_reason="", failure_kind=0)
+
+    finalize(goal, "succeed", result)
+    assert calls == ["home", "abort"]  # the move ran first; the goal aborted, never succeeded
+    assert result.success is False and result.failure_reason.startswith("safety_estop:")
+    assert result.failure_kind != 0
+
+
+def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> None:
+    """MoveIt plans the starting pose's arm joints (the unified joints goal, no base, no
+    gripper); the gripper targets then go through the kernel-checked ramp with every other
+    joint held, so verification finds the whole pose established."""
+    import json as _json
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v
+        for v in vars(runner).values()
+        if isinstance(v, type) and hasattr(v, "_dispatch_moveit_approach")
+    )
+    built: list[str] = []
+    ramps: list[tuple[list[float], frozenset[str]]] = []
+    joints = [
+        SimpleNamespace(name="base_x", role="base"),
+        SimpleNamespace(name="j1", role="arm"),
+        SimpleNamespace(name="jaw", role="gripper"),
+    ]
+
+    def resolve(**kw: Any) -> Any:
+        built.append(kw["goal_params_json"])
+        return SimpleNamespace(shutdown=lambda: None)
+
+    def ramp(pose: list[float], _gh: Any, *, held_joints: frozenset[str]) -> None:
+        ramps.append((pose, held_joints))
+
+    param = SimpleNamespace(
+        get_parameter_value=lambda: SimpleNamespace(string_value="rskills/rskill-moveit")
+    )
+    node = SimpleNamespace(
+        _description=SimpleNamespace(joints=joints, base_joints=["base_x"]),
+        get_parameter=lambda _n: param,
+        get_logger=lambda: SimpleNamespace(info=lambda *_a: None),
+        _resolve_and_check_skill=resolve,
+        _run_approach_skill=lambda _s, _g: True,
+        _interpolate_starting_pose=ramp,
+    )
+    approach = MethodType(cls._dispatch_moveit_approach, node)
+
+    assert approach([0.0, 0.4, 0.8], SimpleNamespace(is_cancel_requested=False)) is None
+    assert _json.loads(built[-1]) == {"target": "joints", "joints": {"j1": 0.4}}
+    assert ramps == [([0.0, 0.4, 0.8], frozenset({"base_x", "j1"}))]

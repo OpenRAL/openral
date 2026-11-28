@@ -11,9 +11,11 @@ tags:
 - aloha_agilex
 - droid_franka_robotiq
 - franka_panda
+- g1
 - makermods_metal
 - makermods_metal_station
 - openamrobot_v2
+- openarm_v2
 - panda_mobile
 - r1pro
 - rizon4
@@ -27,9 +29,11 @@ tags:
 - embodiment:aloha_agilex
 - embodiment:droid_franka_robotiq
 - embodiment:franka_panda
+- embodiment:g1
 - embodiment:makermods_metal
 - embodiment:makermods_metal_station
 - embodiment:openamrobot_v2
+- embodiment:openarm_v2
 - embodiment:panda_mobile
 - embodiment:r1pro
 - embodiment:rizon4
@@ -53,26 +57,3 @@ openral:
   dtype: fp32
 ---
 
-# rskill-moveit
-
-One MoveIt rSkill for every robot OpenRAL ships. The reasoner says what it wants in the
-robot's own terms and the skill plans it with `move_group` on a MoveIt model generated from
-the robot's manifest (`openral_core.moveit_config`): no per-robot MoveIt package.
-
-| `target` | Goal | Group planned in |
-|---|---|---|
-| `named_pose` | `"home"`: the manifest's `home_pose` | `openral_home` |
-| `pose` | `pose.position` (+ `orientation_rpy` / `orientation_xyzw`, `frame_id`) for `arm`'s tip link | the end effector's name |
-| `look_at` | `look_at.target_xyz` (a point) or `look_at.direction` (from the camera) for `camera` | the camera's name |
-| `joints` | `joints: {name: value}` | `openral_home`, or `arm` |
-
-Examples:
-
-```json
-{"target": "named_pose", "named_pose": "home"}
-{"target": "pose", "arm": "left_gripper", "pose": {"position": [0.45, 0.2, 0.9], "orientation_rpy": [0, 1.57, 0]}}
-{"target": "look_at", "camera": "head", "look_at": {"direction": [1, 0, -0.5]}}
-```
-
-Plan-only: the runner replays every waypoint through the safety kernel. `move_group` sees
-the kernel's own collision geometry and world voxels (`moveit_scene_node`).

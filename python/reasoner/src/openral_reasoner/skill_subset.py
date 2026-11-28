@@ -47,6 +47,9 @@ _SCENE_WEIGHT = 1.0
 _TEXT_WEIGHT = 1.0
 
 SUPPORT_ACTIONS: frozenset[RSkillAction] = frozenset({RSkillAction.LOOK, RSkillAction.NAVIGATE})
+#: What a support skill may declare besides support actions: a motion primitive (the MoveIt
+#: rSkill both aims a camera and reaches), never a task such as pick or place.
+_SUPPORT_SKILL_ACTIONS: frozenset[RSkillAction] = SUPPORT_ACTIONS | {RSkillAction.REACH}
 """Actions of the skills the system prompt's own workflow calls for around any object
 task (APPROACH with navigation, FRAME with a look-at). A task text rarely names them
 ("pick up the bowl" says nothing about aiming the camera), so the best skill of each
@@ -304,7 +307,8 @@ def _support_ids(
 ) -> list[str]:
     """Best skill (by ``rank``) per ``SUPPORT_ACTIONS`` action, up to ``slots`` new ids.
 
-    Only skills whose actions are all support actions qualify. An action already
+    Only skills whose actions are all support actions (or the ``reach`` motion primitive,
+    ``_SUPPORT_SKILL_ACTIONS``) qualify: never a task policy. An action already
     covered by a ``chosen`` id (e.g. the look-at skill in flight) needs no slot,
     and neither consumes the budget nor blocks the other action.
     """
@@ -319,7 +323,7 @@ def _support_ids(
         candidates = [
             e.rskill_id
             for e in entries
-            if action in e.actions and set(e.actions) <= SUPPORT_ACTIONS
+            if action in e.actions and set(e.actions) <= _SUPPORT_SKILL_ACTIONS
         ]
         best = min(candidates, key=rank) if candidates else None
         if best is not None and best not in picked and best not in taken:

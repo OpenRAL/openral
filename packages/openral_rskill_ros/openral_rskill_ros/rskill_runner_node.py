@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import itertools
 import json
 import math
 import os
@@ -127,37 +128,52 @@ def station_perception_wanted(manifest: RSkillManifest) -> bool | None:
     return manifest.actuates_manipulator
 
 
+#: Observations a settle window needs at least: one is compared with nothing.
+_MIN_SETTLE_SAMPLES = 2
+
+
 def base_settled(
     samples: Sequence[tuple[float, float, float, float]],
     *,
     window_s: float,
     tolerance_m: float,
     tolerance_rad: float,
+    max_gap_s: float = 0.2,
 ) -> bool:
     """Whether a base held still over the last ``window_s`` of ``(t_s, x, y, yaw)`` samples.
 
     Still means every sample in the window lies within ``tolerance_m`` (planar) and
-    ``tolerance_rad`` (yaw, wrapped) of the newest one, and the samples span the window.
+    ``tolerance_rad`` (yaw, wrapped) of the newest one, and the samples cover the window
+    (one at or before its start, none more than ``max_gap_s`` after the previous one).
     A diff-drive Isaac base keeps creeping in yaw for ~3 s after Nav2's in-place turn
     stops (0.03 rad measured, q5090 2026-11-28): a station anchored mid-creep is left
     (kernel ``station_motion_rotation_rad`` 0.02) and the restock aborts.
 
     Example:
-        >>> still = [(0.0, 1.0, 2.0, 0.5), (0.3, 1.0, 2.0, 0.5005), (0.6, 1.0, 2.0, 0.501)]
+        >>> still = [(t / 10, 1.0, 2.0, 0.5 + t * 1e-4) for t in range(7)]  # 0.0 .. 0.6 s
         >>> base_settled(still, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
         True
-        >>> creep = [(0.0, 1.0, 2.0, 0.50), (0.3, 1.0, 2.0, 0.503), (0.6, 1.0, 2.0, 0.506)]
+        >>> creep = [(t / 10, 1.0, 2.0, 0.5 + t * 1e-3) for t in range(7)]
         >>> base_settled(creep, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
         False
-        >>> base_settled(still[1:], window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        >>> base_settled(still[3:], window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        False
+        >>> gap = [(0.0, 0.0, 0.0, 0.0), (0.6, 0.1, 0.0, 0.0)]  # read failures in between
+        >>> base_settled(gap, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
         False
     """
-    if not samples or samples[-1][0] - samples[0][0] < window_s:
+    if not samples:
         return False
     t_end, x_end, y_end, yaw_end = samples[-1]
-    for t, x, y, yaw in samples:
-        if t < t_end - window_s:
-            continue
+    # The window must be observed throughout: the samples reaching back to its start (one
+    # at or before it) with no gap longer than ``max_gap_s`` between them. A read-failure
+    # gap would otherwise let the newest sample pass by comparing it with itself.
+    covering = [smp for smp in samples if smp[0] >= t_end - window_s - max_gap_s]
+    if len(covering) < _MIN_SETTLE_SAMPLES or covering[0][0] > t_end - window_s:
+        return False
+    if any(b[0] - a[0] > max_gap_s for a, b in itertools.pairwise(covering)):
+        return False
+    for _t, x, y, yaw in covering:
         if math.hypot(x - x_end, y - y_end) > tolerance_m:
             return False
         if abs(math.remainder(yaw - yaw_end, 2.0 * math.pi)) > tolerance_rad:
@@ -1927,7 +1943,7 @@ if _ROS2_AVAILABLE:
                     result.success = False
                     result.failure_reason = f"{type(exc).__name__}: {exc!s}"
                     result.failure_kind = _failure_kind_for_exception(exc)
-                    self._finalize_goal(goal_handle, "abort")
+                    self._finalize_goal(goal_handle, "abort", result)
                     self._reset_active_goal()
                     return result
                 except Exception as exc:  # reason: loading weights is torch work too
@@ -1952,7 +1968,7 @@ if _ROS2_AVAILABLE:
                     result.success = False
                     result.failure_reason = _reason
                     result.failure_kind = _failure_kind
-                    self._finalize_goal(goal_handle, "abort")
+                    self._finalize_goal(goal_handle, "abort", result)
                     self._reset_active_goal()
                     return result
 
@@ -2060,7 +2076,7 @@ if _ROS2_AVAILABLE:
                         result.success = False
                         result.failure_reason = f"{_kind}: {exc!s}"
                         result.failure_kind = _failure_kind_for_exception(exc)
-                        self._finalize_goal(goal_handle, "abort")
+                        self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
                     except Exception as exc:  # reason: torch inference
@@ -2079,7 +2095,7 @@ if _ROS2_AVAILABLE:
                         result.success = False
                         result.failure_reason = _reason
                         result.failure_kind = _failure_kind
-                        self._finalize_goal(goal_handle, "abort")
+                        self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
 
@@ -2125,7 +2141,7 @@ if _ROS2_AVAILABLE:
                             else f"deadline_exceeded: elapsed=?s budget={deadline_s:.1f}s"
                         )
                         result.failure_kind = ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
-                        self._finalize_goal(goal_handle, "abort")
+                        self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
 
@@ -2133,7 +2149,7 @@ if _ROS2_AVAILABLE:
                     result.failure_reason = ""
                     result.failure_kind = ExecuteRskill.Result.FAILURE_NONE
                     result.outcome_summary = self._goal_outcome_summary
-                    self._finalize_goal(goal_handle, "succeed")
+                    self._finalize_goal(goal_handle, "succeed", result)
                     self._reset_active_goal()
                     return result
                 finally:
@@ -2650,7 +2666,7 @@ if _ROS2_AVAILABLE:
                 result.success = False
                 result.failure_reason = f"safety_estop:{exc!s}"
                 result.failure_kind = _failure_kind_for_exception(exc)
-                self._finalize_goal(goal_handle, "abort")
+                self._finalize_goal(goal_handle, "abort", result)
                 self._reset_active_goal()
                 return True
             except ROSSafetyViolation:
@@ -2668,7 +2684,7 @@ if _ROS2_AVAILABLE:
             result.success = False
             result.failure_reason = reason
             result.failure_kind = failure_kind
-            self._finalize_goal(goal_handle, "abort")
+            self._finalize_goal(goal_handle, "abort", result)
             self._reset_active_goal()
             return True
 
@@ -2690,11 +2706,11 @@ if _ROS2_AVAILABLE:
                 span.record_exception(not_found)
                 result.failure_reason = f"{type(not_found).__name__}: {not_found!s}"
                 result.failure_kind = ExecuteRskill.Result.FAILURE_OBJECT_NOT_FOUND
-                self._finalize_goal(goal_handle, "abort")
+                self._finalize_goal(goal_handle, "abort", result)
             else:
                 result.failure_reason = "cancelled"
                 result.failure_kind = ExecuteRskill.Result.FAILURE_CANCELLED
-                self._finalize_goal(goal_handle, "canceled")
+                self._finalize_goal(goal_handle, "canceled", result)
             self._reset_active_goal()
 
         def _end_safety_stopped(
@@ -2706,7 +2722,7 @@ if _ROS2_AVAILABLE:
             result.success = False
             result.failure_reason = f"safety_estop:{exc!s}"
             result.failure_kind = _failure_kind_for_exception(exc)
-            self._finalize_goal(goal_handle, "abort")
+            self._finalize_goal(goal_handle, "abort", result)
             self._reset_active_goal()
 
         def _note_unterminated_wrapped(self, skill: Any) -> None:
@@ -2736,8 +2752,15 @@ if _ROS2_AVAILABLE:
                 return True
             return False
 
-        def _finalize_goal(self, goal_handle: ServerGoalHandle, transition: str) -> None:
+        def _finalize_goal(
+            self, goal_handle: ServerGoalHandle, transition: str, result: Any = None
+        ) -> None:
             """Apply a terminal goal transition, tolerating a racing goal state.
+
+            A manipulation goal's move home (``_home_at_goal_end``) runs first, while the goal
+            is still active: a safety stop during it becomes this goal's result
+            (``safety_estop:``, as a stop in the rollout does) and the transition an abort,
+            instead of escaping after the goal has already succeeded.
 
             ``transition`` is ``abort`` / ``succeed`` / ``canceled``.
             The reasoner cancels an in-flight goal at the patience ceiling (and may
@@ -2748,6 +2771,8 @@ if _ROS2_AVAILABLE:
             DEFAULT (empty) Result — the reasoner then saw ``status=6 reason=''``. Make
             the transition best-effort so the populated Result is still returned.
             """
+            if result is not None:
+                transition = self._home_before_final(result, transition)
             try:
                 getattr(goal_handle, transition)()
             except Exception as exc:  # reason: RCLError on a racing goal state
@@ -2984,6 +3009,14 @@ if _ROS2_AVAILABLE:
             self.get_logger().info(
                 f"MoveIt approach reached {len(pose)}-D starting_pose via {skill_id!r}."
             )
+            # MoveIt plans no gripper: the starting pose's gripper targets go through the
+            # kernel-checked ramp, every other joint held, so the verification that follows
+            # finds the whole pose established.
+            grippers = {j.name for j in self._description.joints if j.role == "gripper"}
+            if grippers & set(names):
+                return self._interpolate_starting_pose(
+                    list(pose), goal_handle, held_joints=frozenset(set(names) - grippers)
+                )
             return None
 
         def _run_approach_skill(
@@ -3781,7 +3814,8 @@ if _ROS2_AVAILABLE:
             ``move_group``: the move fails (``ROSPlanningError``); it never falls back.
 
             Nothing to do when every joint is held (``home_held_joints``): not named by the
-            home pose, a gripper, already home, or measured outside its range.
+            home pose, a gripper, or already home. A joint measured outside its range is
+            planned home (MoveIt clamps the start state), never taken as home.
 
             Args:
                 goal_handle: The goal, for cancellation between waypoints.
@@ -3880,6 +3914,20 @@ if _ROS2_AVAILABLE:
                     with contextlib.suppress(Exception):
                         skill.shutdown()
             return None
+
+        def _home_before_final(self, result: Any, transition: str) -> str:
+            """Run the goal-end move home; a safety stop in it aborts the goal with its cause."""
+            from openral_core.exceptions import ROSSafetyViolation
+
+            try:
+                self._home_at_goal_end()
+            except ROSSafetyViolation as exc:
+                self.get_logger().error(f"rskill_runner.arms_home_safety_stop: {exc!s}")
+                result.success = False
+                result.failure_reason = f"safety_estop:{exc!s}"
+                result.failure_kind = _failure_kind_for_exception(exc)
+                return "abort"
+            return transition
 
         def _home_at_goal_end(self) -> None:
             """Move the arms home as a manipulation goal ends, before its declarations go.
@@ -5614,10 +5662,12 @@ def home_held_joints(
     """The joints a move to ``home`` holds at their measured value instead of commanding.
 
     Every joint ``home`` does not name (the base joints among them), every ``role: gripper``
-    joint (a jaw closed on an object stays closed), a joint within ``_STOW_HOLD_TOLERANCE``
-    of its home value, and a joint measured outside its ``position_limits`` (a ramp
-    starting out of range puts its first waypoints out of range too, which the kernel
-    refuses).
+    joint (a jaw closed on an object stays closed), and a joint within
+    ``_STOW_HOLD_TOLERANCE`` of its home value. None of these is in the ``openral_home``
+    planning group except a joint already home, which the plan leaves where it is. A joint
+    measured outside its ``position_limits`` is NOT held: MoveIt clamps the start state into
+    the limits (``CheckStartStateBounds``) and plans it home, so an arm out of range is never
+    taken as home.
 
     Example:
         >>> from types import SimpleNamespace as J
@@ -5628,17 +5678,17 @@ def home_held_joints(
         ...     J(name="jaw", role="gripper", position_limits=(0.0, 0.8)),
         ... ]
         >>> home = {"lift": 0.0, "arm_2": -0.45, "jaw": 0.76}
-        >>> sorted(home_held_joints(joints, home, [0.7, -0.002, 0.3, 0.1]))
+        >>> sorted(home_held_joints(joints, home, [0.7, -0.0005, 0.3, 0.1]))
         ['base_yaw', 'jaw', 'lift']
+        >>> sorted(home_held_joints(joints, home, [0.7, -0.002, 0.3, 0.1]))  # out of range
+        ['base_yaw', 'jaw']
     """
     held: set[str] = set()
     for joint, m in zip(joints, measured, strict=True):
-        limits = joint.position_limits
         if (
             joint.name not in home
             or getattr(joint, "role", None) == "gripper"
             or abs(m - home[joint.name]) <= _STOW_HOLD_TOLERANCE
-            or (limits is not None and not limits[0] <= m <= limits[1])
         ):
             held.add(joint.name)
     return frozenset(held)

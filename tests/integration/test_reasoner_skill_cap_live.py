@@ -37,7 +37,7 @@ _SMOLVLA_YAML = _RSKILLS / "smolvla-libero" / "rskill.yaml"
 _ROBOT_YAML = _REPO_ROOT / "robots" / "franka_panda" / "robot.yaml"
 _CAP = 2
 _ASK = "move the end-effector to the pre-grasp pose"
-_EEF_POSE = "OpenRAL/rskill-moveit"
+_EEF_POSE = "OpenRAL/rskill-moveit-multi-motion"
 
 
 @pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)

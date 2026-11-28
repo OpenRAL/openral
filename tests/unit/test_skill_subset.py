@@ -47,7 +47,7 @@ from tests.integration.fakes.fake_llm import FakeToolUseClient
 from tests.unit.conftest import _CaptureProcessor
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_MOVEIT = "OpenRAL/rskill-moveit"
+_MOVEIT = "OpenRAL/rskill-moveit-multi-motion"
 _MANISKILL = "OpenRAL/rskill-smolvla-franka_panda-maniskill3-bf16"
 
 
@@ -112,15 +112,21 @@ def test_subset_ranks_the_matching_skill_first(
     assert expected in subset.offered
 
 
-def test_libero_task_offers_libero_skills(franka_palette: ToolPalette) -> None:
-    """A LIBERO pick-and-place task gets pick/place/bowl skills, not the MoveIt ones."""
+def test_look_at_keeps_a_slot_on_an_object_task(franka_palette: ToolPalette) -> None:
+    """The system prompt FRAMEs a target with look-at before grasping; the task never says so.
+
+    The MoveIt rSkill (reach + look) fills the look support slot; the rest are the bowl
+    skills.
+    """
     subset = select_skill_subset(
         franka_palette, query="pick up the black bowl and place it on the plate", k=4
     )
-    for rskill_id in set(subset.offered) - set(subset.support):
+    assert _MOVEIT in subset.offered
+    assert subset.support == (_MOVEIT,)
+    assert len(subset.offered) == 4
+    for rskill_id in set(subset.offered) - {_MOVEIT}:
         entry = next(e for e in franka_palette.skills if e.rskill_id == rskill_id)
         assert "bowl" in entry.objects
-    assert _MOVEIT not in subset.offered
 
 
 def test_sticky_skill_is_kept_and_unknown_sticky_ignored(franka_palette: ToolPalette) -> None:
@@ -366,7 +372,7 @@ def test_operator_reply_mid_mission_changes_the_offer(franka_palette: ToolPalett
     core = ReasonerCore(client=FakeToolUseClient(responses=[]), max_skill_tools=4)
     renderer = _mission_renderer("pick up the black bowl and place it on the plate")
     before = core.offered_palette(franka_palette, renderer)
-    assert _MOVEIT not in before.execute_rskill_ids
+    assert before.execute_rskill_ids & {_MOVEIT} == {_MOVEIT}  # the look slot
     renderer.append_prompt(
         PromptRecord(
             text="first move the end-effector to the pre-grasp pose",
@@ -378,7 +384,8 @@ def test_operator_reply_mid_mission_changes_the_offer(franka_palette: ToolPalett
         PromptRecord(text="perception: a mug appeared", metadata_json="", stamp_ns=1)
     )
     after = core.offered_palette(franka_palette, renderer)
-    assert _MOVEIT in after.execute_rskill_ids
+    assert _MOVEIT in after.execute_rskill_ids  # now ranked for the reply, not only the slot
+    assert after.execute_rskill_ids != before.execute_rskill_ids
 
 
 def test_every_recompute_is_logged(franka_palette: ToolPalette) -> None:
@@ -535,7 +542,7 @@ def test_equal_scores_prefer_higher_precision(franka_palette: ToolPalette) -> No
     from openral_reasoner.skill_subset import PRECISION_RANK
 
     subset = select_skill_subset(franka_palette, query=_BOWL_TASK, k=4)
-    assert set(subset.offered) == {_ACT, _COSMOS3, _SMOLVLA, _XVLA}
+    assert set(subset.offered) == {_MOVEIT, _ACT, _COSMOS3, _SMOLVLA}  # MoveIt: the look slot
     by_id = {e.rskill_id: e for e in franka_palette.skills}
     tied = [i for i, s in subset.scores if s == subset.max_score]
     ranks = [PRECISION_RANK[by_id[i].quantization_dtype] for i in tied]
@@ -559,10 +566,10 @@ def test_substitute_skill_rotates_beyond_the_top_k(franka_palette: ToolPalette) 
     mission = renderer.mission
     assert mission is not None
     first = core.offered_palette(franka_palette, renderer).execute_rskill_ids
-    assert first == {_ACT, _COSMOS3, _SMOLVLA, _XVLA}
+    assert first == {_MOVEIT, _ACT, _COSMOS3, _SMOLVLA}
     seen: set[str] = set(first)
-    # The retry slot holds 1 of the 4 slots, so each failure brings in 3 untried
-    # skills: the 6 attempts reach all 8 tied LIBERO skills.
+    # The look slot (MoveIt) and the retry slot hold 2 of the 4 slots, so each failure
+    # brings in 2 untried skills: 6 attempts reach all 8 tied LIBERO skills.
     attempts = (
         _ACT,
         _COSMOS3,

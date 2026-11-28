@@ -99,7 +99,7 @@ separators; every token uses underscores internally, so a name parses by a plain
 
 For a VLA the `<model>` token must match `model_family` (a `smolvla` checkpoint
 cannot be named `pi05`). A ROS-wrapper skill has no weights and drops the quant
-segment, for example `OpenRAL/rskill-moveit`. A full example:
+segment, for example `OpenRAL/rskill-moveit-multi-motion`. A full example:
 `OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16`.
 
 On a mismatch the publisher prints a suggested name (`expected_repo_name`). To

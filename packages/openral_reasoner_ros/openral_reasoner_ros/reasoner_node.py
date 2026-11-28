@@ -5814,7 +5814,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return True
         return False
 
-    def _dispatch_execute_rskill(  # noqa: PLR0911, PLR0915  # reason: linear refusal gates before the goal is sent
+    def _dispatch_execute_rskill(  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear refusal gates before the goal is sent
         self,
         call: ExecuteRskillTool,
         *,
@@ -5889,6 +5889,27 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     reflection=(
                         "this skill failed permanently earlier (see its failure) and is "
                         "withdrawn — use a different skill, or report it to the operator."
+                    ),
+                    stamp_ns=self.get_clock().now().nanoseconds,
+                )
+            )
+            return
+        # A request the robot cannot honour is refused here, not sent: the runner would
+        # refuse it with FAILURE_CONFIG_ERROR, which retires the (usable) skill.
+        description = self._robot_description
+        if call.start_from_home and (description is None or not description.home_pose):
+            self.get_logger().warning(
+                f"dispatch: refusing execute_rskill {call.rskill_id!r} with start_from_home — "
+                "the robot declares no home_pose",
+            )
+            self._renderer.append_execution(
+                ExecutionEventRecord(
+                    rskill_id=call.rskill_id,
+                    outcome="failed",
+                    summary="refused: start_from_home, but this robot declares no home pose",
+                    reflection=(
+                        "this robot has no home pose: dispatch the skill again without "
+                        "start_from_home."
                     ),
                     stamp_ns=self.get_clock().now().nanoseconds,
                 )

@@ -35,12 +35,12 @@ def test_franka_panda_palette_surfaces_wrapped_moveit_skill() -> None:
     caps = RobotCapabilities(embodiment_tags=["franka_panda"])
     palette = build_tool_palette(installed_skills=_load_intree(), robot_capabilities=caps)
     ids = {s.rskill_id for s in palette.skills}
-    assert "OpenRAL/rskill-moveit" in ids, (
+    assert "OpenRAL/rskill-moveit-multi-motion" in ids, (
         f"expected wrapped-MoveIt rSkill in Franka palette, got {sorted(ids)!r}"
     )
-    moveit_id = "OpenRAL/rskill-moveit"
+    moveit_id = "OpenRAL/rskill-moveit-multi-motion"
     moveit = next(s for s in palette.skills if s.rskill_id == moveit_id)
-    assert moveit.actions == (RSkillAction.REACH,)
+    assert moveit.actions == (RSkillAction.REACH, RSkillAction.LOOK)
     assert "MoveIt" in moveit.description
 
 
@@ -94,9 +94,9 @@ def test_palette_does_not_distinguish_vla_from_ros_wrapper() -> None:
     # MoveIt wrapper (kind: ros_action) AND any Franka VLA must both
     # appear. We don't pin which VLA — just that at least one VLA
     # surfaces alongside the wrapper.
-    assert "OpenRAL/rskill-moveit" in ids
+    assert "OpenRAL/rskill-moveit-multi-motion" in ids
     vla_ids = ids - {
-        "OpenRAL/rskill-moveit",
+        "OpenRAL/rskill-moveit-multi-motion",
         "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose",
     }
     assert vla_ids, (
