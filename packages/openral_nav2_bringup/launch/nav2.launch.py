@@ -376,9 +376,12 @@ def backup_distance_m(
     """How far a base backs up before it can turn in place, from its footprint.
 
     A base whose edge touches an obstacle can turn in place once nothing is within its
-    circumscribed radius. The obstacle is at least the inscribed radius away (the nearest
-    edge to the base origin), so backing straight off by ``circumscribed - inscribed``,
-    plus the costmap's footprint padding, clears it wherever it touched. A round base (or
+    circumscribed radius. An obstacle dead ahead is at least the inscribed radius away (the
+    nearest edge to the base origin), so backing straight off by ``circumscribed -
+    inscribed``, plus the costmap's footprint padding, clears it (a docked base facing its
+    shelf). An obstacle beside the base is not cleared by backing straight: that needs
+    ``sqrt(circumscribed**2 - inscribed**2)``, and one behind it stops BackUp's collision
+    check. A round base (or
     one that declares only ``footprint_radius``) turns in place anywhere: ``None``.
 
     Args:
