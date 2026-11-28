@@ -2221,6 +2221,10 @@ def _workspace_explained_cells(
     return object_tracking == "on" and workspace_contact_enabled and requested
 
 
+#: The skill runner's ``ExecuteRskill`` action (``/openral/execute_rskill``, fixed for every
+#: robot) status topic: live goals mean a skill is running.
+_EXECUTE_RSKILL_STATUS_TOPIC = "/openral/execute_rskill/_action/status"
+
 # Detector callback rate cap by ``DetectorEngine`` (unlisted engines, e.g. RT-DETR ONNX: 5 Hz).
 _DETECTOR_MAX_RATE_HZ = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "sam3_hf": 2.0, "ovb_sidecar": 0.3}
 
@@ -4295,7 +4299,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # advisory /openral/reward/active_task has two publishers, and
                 # the reasoner's dispatch watchdog clears it exactly when the
                 # runner dies — which would silence this node's headline case.
-                "arm_status_topic": "/openral/execute_rskill/_action/status",
+                "arm_status_topic": _EXECUTE_RSKILL_STATUS_TOPIC,
                 # Gap between two consecutive chunks is one VLA inference, not
                 # the node's 0.2 s standalone default. Reuses the horizon the
                 # actuation path already applies to this stream
@@ -5985,9 +5989,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 locator_params["max_rate_hz"] = max_rate_hz
                 # Paused while a skill runs, as the reasoner paused the separate detector:
                 # SAM 3 on every TOP frame beside a drive or a policy jitters the sim.
-                locator_params["pause_continuous_on_action_status"] = (
-                    "/openral/execute_rskill/_action/status"
-                )
+                locator_params["pause_continuous_on_action_status"] = _EXECUTE_RSKILL_STATUS_TOPIC
             autostart.append(_poll_autostart(spec["node"], 120.0))
             if spec is locator_specs[0] and sam3.host_segmenter:
                 sam3_locator_params = locator_params  # launched with the segmenter below
