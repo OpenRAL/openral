@@ -397,6 +397,24 @@ class LaunchInvocation:
     once the file exists."""
 
 
+def _is_rskill_alias(token: str) -> bool:
+    """Whether a manifest token is an ``rskills/`` alias, not a path.
+
+    An alias is a bare name: no path separator and no file suffix. Anything else is a
+    path, resolved as paths always were.
+
+    Example:
+        >>> _is_rskill_alias("sam3-continuous")
+        True
+        >>> _is_rskill_alias("rskills/sam3-continuous/rskill.yaml"), _is_rskill_alias("det.yml")
+        (False, False)
+        >>> _is_rskill_alias("my/detector")
+        False
+    """
+    path = Path(token)
+    return bool(token) and path.name == token and not path.suffix
+
+
 def repo_root_from(start: Path) -> Path:
     """Locate the repo root holding the ``robots/`` + ``rskills/`` manifest trees.
 
@@ -1842,7 +1860,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         # A manifest path (``…/rskill.yaml``) or a short alias resolved to
         # ``rskills/<alias>/rskill.yaml``, as for the locators below.
         manifest_token = Path(object_detector_manifest)
-        if manifest_token.suffix != ".yaml":
+        if _is_rskill_alias(object_detector_manifest):
             manifest_token = repo_root / "rskills" / object_detector_manifest / "rskill.yaml"
         resolved_object_detector_manifest = str(manifest_token.resolve())
         # An ONNX skill ships its model.onnx beside its manifest: use it, so a
@@ -2279,7 +2297,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # exactly as before. The launch couples it to the kernel's attached check.
     if vision_leg is not None and vision_leg.enabled:
         segmenter_manifest = Path(vision_leg.segmenter_manifest)
-        if segmenter_manifest.suffix != ".yaml":
+        if _is_rskill_alias(vision_leg.segmenter_manifest):
             # An rskills/ alias (``sam3-grasped-object-mask``), as for the locators.
             segmenter_manifest = repo_root / "rskills" / segmenter_manifest / "rskill.yaml"
         elif not segmenter_manifest.is_absolute():
