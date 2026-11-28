@@ -5824,15 +5824,26 @@ def within_limits(
 ) -> bool:
     """Whether every joint not in ``skip`` measures inside its ``position_limits``.
 
+    Within ``_STOW_HOLD_TOLERANCE`` of a limit counts as inside: a joint resting on its hard
+    stop reads a hair past it (the aisle AMR's lift at -1e-6 m, q5090 h18), and the move
+    home could never arrive there (it waited out the deadman watchdog).
+
     Example:
         >>> from types import SimpleNamespace as J
         >>> lift = J(name="lift", position_limits=(0.0, 0.35))
-        >>> within_limits([lift], [-0.0005]), within_limits([lift], [-0.0005], {"lift"})
-        (False, True)
+        >>> within_limits([lift], [-1e-6]), within_limits([lift], [-0.002])
+        (True, False)
+        >>> within_limits([lift], [-0.002], {"lift"})
+        True
     """
+    slack = _STOW_HOLD_TOLERANCE
     for joint, m in zip(joints, measured, strict=True):
         limits = getattr(joint, "position_limits", None)
-        if joint.name not in skip and limits is not None and not limits[0] <= m <= limits[1]:
+        if (
+            joint.name not in skip
+            and limits is not None
+            and not limits[0] - slack <= m <= limits[1] + slack
+        ):
             return False
     return True
 
@@ -5842,17 +5853,18 @@ def arms_at_home(
 ) -> bool:
     """Whether every planned joint (``home_held_joints`` excluded) measures at its home value.
 
-    Within ``_STOW_HOLD_TOLERANCE`` and inside its ``position_limits``: a joint measured out
-    of range is never taken as home (MoveIt clamps the start state and plans it back).
+    Within ``_STOW_HOLD_TOLERANCE`` and inside its ``position_limits`` (``within_limits``,
+    the move home's arrival check too): a joint resting on its hard stop is home, one
+    measured further out of range is not (MoveIt clamps the start state and plans it back).
 
     Example:
         >>> from types import SimpleNamespace as J
         >>> joints = [J(name="lift", role="torso", position_limits=(0.0, 0.35))]
         >>> (
-        ...     arms_at_home(joints, {"lift": 0.0}, [-0.0005]),
-        ...     arms_at_home(joints, {"lift": 0.0}, [0.0]),
+        ...     arms_at_home(joints, {"lift": 0.0}, [-1e-6]),
+        ...     arms_at_home(joints, {"lift": 0.0}, [0.002]),
         ... )
-        (False, True)
+        (True, False)
     """
     held = home_held_joints(joints, home)
     return within_limits(joints, measured, held) and all(
