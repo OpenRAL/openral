@@ -2612,8 +2612,42 @@ def test_a_run_no_success_condition_names_is_unknown(on_scene: bool) -> None:
     assert (outcome.verdict, outcome.source) == (TaskVerdict.UNKNOWN, "none")
 
 
-def _grade(name: str, score: float, prompt: str = _CUBE_PROMPT) -> dict[str, Any]:
-    return {"prompt": prompt, "grade": name, "score": score}
+def _grade(
+    name: str, score: float, prompt: str = _CUBE_PROMPT, *, require_released: bool = True
+) -> dict[str, Any]:
+    return {"prompt": prompt, "grade": name, "score": score, "require_released": require_released}
+
+
+def test_a_success_grade_that_may_count_a_held_object_waits_for_the_release() -> None:
+    """The rubric does not require release, so its success grade may count an object the
+    gripper still holds in the target. Nothing shows the hand empty (no tracked set): the
+    goal runs on to its budget, and its outcome is still the scene's success."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    result, ran_s = _judged_run(
+        deadline_s=2.0, scene_grades=((0.2, _grade("complete", 1.0, require_released=False)),)
+    )
+
+    assert ran_s >= 2.0, "a success grade ended the goal before anything showed the release"
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
+
+
+def test_a_success_grade_ends_the_goal_once_the_tracker_shows_the_hand_empty() -> None:
+    """The same grade, with the tracker reporting the cube resting (not BOUND): let go."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    marker = _scene_success_conditions()[_CUBE_PROMPT].region.pose.xyz
+    result, ran_s = _judged_run(
+        deadline_s=20.0,
+        cube_xyz=marker,
+        scene_grades=((0.2, _grade("complete", 1.0, require_released=False)),),
+    )
+
+    assert result.success, result.failure_reason
+    assert ran_s < 10.0, f"ran {ran_s:.1f} s of a 20 s budget"
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
 
 
 def test_a_scene_grade_published_before_the_goal_decides_it() -> None:

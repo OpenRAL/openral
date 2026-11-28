@@ -4306,6 +4306,12 @@ class IsaacManifestScene(IsaacSceneBase):
             "graded": self._placement_success is not None,
             "grade_scores": self._grade_scores if self._placement_success is not None else {},
             "prompts": sorted(self._placement_by_prompt or {}),
+            # Whether a grade already means the robot let go (its touch restarts the rest
+            # window); without it a held object still in the target grades placed.
+            "require_released": bool(
+                self._placement_success is not None
+                and self._placement_success.get("require_released")
+            ),
         }
         return {**reply, "ungraded": ungraded} if ungraded else reply
 

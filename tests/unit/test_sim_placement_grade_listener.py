@@ -17,21 +17,27 @@ from openral_hal.sim_attached import SimAttachedHAL
 
 
 class _Env:
-    def __init__(self, graded: bool = True) -> None:
+    def __init__(self, graded: bool = True, require_released: bool = False) -> None:
         self._graded = graded
+        self._require_released = require_released
 
     def set_task(self, prompt: str) -> dict[str, Any]:
         if not self._graded:  # Isaac's reply for a goal with no candidate object left (#786)
             return {"graded": False, "grade_scores": {}, "ungraded": "no carton left"}
-        return {"graded": True, "grade_scores": {"fail": 0.0, "partial": 0.5, "complete": 1.0}}
+        return {
+            "graded": True,
+            "grade_scores": {"fail": 0.0, "partial": 0.5, "complete": 1.0},
+            "require_released": self._require_released,
+        }
 
 
-def _hal(graded: bool = True) -> SimAttachedHAL:
+def _hal(graded: bool = True, require_released: bool = False) -> SimAttachedHAL:
     hal = SimAttachedHAL.__new__(SimAttachedHAL)  # the grading state only, no env boot
-    hal._env = _Env(graded)  # type: ignore[assignment]  # reason: a set_task-only stand-in
+    hal._env = _Env(graded, require_released)  # type: ignore[assignment]  # reason: set_task-only
     hal._step_count = 0
     hal._active_task = hal._placement_prompt = ""
     hal._placement_scores = None
+    hal._placement_require_released = False
     hal._placement_grade_listeners = []
     hal._placement_grade = hal._placement_best = "fail"
     hal._set_task_failed = False
@@ -60,6 +66,18 @@ def test_a_grade_after_the_goal_ends_reaches_no_listener() -> None:
     hal.set_active_task("")
     hal._observe_placement_grade("complete")
     assert [g["grade"] for g in seen] == ["fail"]
+
+
+@pytest.mark.parametrize("require_released", [False, True])
+def test_each_grade_says_whether_it_already_means_released(require_released: bool) -> None:
+    """Without the rubric's ``require_released`` a held object in the target grades placed:
+    the runner waits for the release before ending the goal on such a grade."""
+    hal = _hal(require_released=require_released)
+    seen: list[dict[str, object]] = []
+    hal.add_placement_grade_listener(seen.append)
+    hal.set_active_task("p")
+    hal._observe_placement_grade("complete")
+    assert [g["require_released"] for g in seen] == [require_released, require_released]
 
 
 def test_an_ungraded_goal_reaches_no_listener() -> None:
