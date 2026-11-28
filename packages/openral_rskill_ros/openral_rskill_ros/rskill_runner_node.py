@@ -3839,12 +3839,13 @@ if _ROS2_AVAILABLE:
 
             Every end but a safety stop: success, failure and cancel (the cancel is the
             goal's, not this move's, so the move ignores it). Its failures are logged, not
-            raised: the goal's own result stands, and the next drive's check retries.
+            raised: the goal's own result stands, and the next drive's check retries. A
+            safety stop during the move is raised (CLAUDE.md §1: never silenced).
             """
             goal_handle, self._home_after_goal = self._home_after_goal, None
             if goal_handle is None or self._estop_latched:
                 return
-            from openral_core.exceptions import ROSError
+            from openral_core.exceptions import ROSError, ROSSafetyViolation
 
             with self._goal_lock:
                 self._cancel_requested = False
@@ -3852,6 +3853,8 @@ if _ROS2_AVAILABLE:
                 self._move_arms_home(
                     goal_handle, self._active_skill_id, required=False, cancellable=False
                 )
+            except ROSSafetyViolation:
+                raise
             except ROSError as exc:
                 self.get_logger().warning(f"rskill_runner.arms_home_failed at goal end: {exc!s}")
 
@@ -3868,7 +3871,9 @@ if _ROS2_AVAILABLE:
 
             The ramp is paced on the wall clock, so a sim running slower than real time has
             published its last waypoint while the arms are still moving: the base must not
-            start driving then. Bounded by ``action_applied_timeout_s``.
+            start driving then. Bounded by ``action_applied_timeout_s`` on the graph clock
+            (sim time under ``use_sim_time``: a 0.25x sim needs 4x the wall time), with a
+            wall backstop as in ``_wait_base_settled``. Samples at least once.
 
             Raises:
                 ROSRuntimeError: The arms were not at the stow pose within the timeout.
@@ -3878,9 +3883,11 @@ if _ROS2_AVAILABLE:
             assert self._hal is not None
             bounds = self._starting_pose_bounds()
             timeout_s = float(self.get_parameter("action_applied_timeout_s").value)
-            deadline = time.monotonic() + timeout_s
+            clock = self.get_clock()
+            start_s = clock.now().nanoseconds * 1e-9
+            wall_deadline = time.monotonic() + max(timeout_s * 20.0, 30.0)  # sim may crawl
             measured: list[float] = []
-            while time.monotonic() < deadline:
+            while True:
                 self._raise_if_safety_aborted("moving the arms home")
                 if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
                     return  # the goal ends on its own cancel check, before the base moves
@@ -3890,6 +3897,9 @@ if _ROS2_AVAILABLE:
                 ]
                 if starting_pose_reached(measured, want, bounds):
                     return
+                now_s = clock.now().nanoseconds * 1e-9
+                if now_s - start_s >= timeout_s or time.monotonic() >= wall_deadline:
+                    break
                 time.sleep(0.02)
             off = [
                 (n, round(t - m, 4))
@@ -4515,8 +4525,17 @@ if _ROS2_AVAILABLE:
             return response
 
         def _reset_active_goal(self) -> None:
-            """Clear the per-goal state under the lock."""
-            self._home_at_goal_end()
+            """Clear the per-goal state under the lock.
+
+            The goal-end home move runs first, while the goal's declarations are live; the
+            reset below runs whatever it raises (a safety stop is re-raised after it).
+            """
+            try:
+                self._home_at_goal_end()
+            finally:
+                self._clear_goal_state()
+
+        def _clear_goal_state(self) -> None:
             # The declaration is scoped to this goal and dies with it — success,
             # failure, abort, or cancel, all of which land here (HZ-0097-3).
             self._retract_place_declaration()

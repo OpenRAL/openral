@@ -541,6 +541,13 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
             measured["q"] = list(pose)
 
     log = SimpleNamespace(info=lambda *_a, **_k: None)
+    clock = {"t": 0.0}
+    params = {"action_applied_timeout_s": 0.1}
+
+    def now() -> SimpleNamespace:
+        clock["t"] += 0.05  # the graph clock advances per read
+        return SimpleNamespace(nanoseconds=int(clock["t"] * 1e9))
+
     node = SimpleNamespace(
         _description=description,
         _hal=SimpleNamespace(
@@ -549,7 +556,8 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
         _cancel_requested=False,
         _home_pose_missing_logged=False,
         get_logger=lambda: log,
-        get_parameter=lambda _name: SimpleNamespace(value=0.1),  # action_applied_timeout_s
+        get_parameter=lambda name: SimpleNamespace(value=params[name]),
+        get_clock=lambda: SimpleNamespace(now=now),
         _interpolate_starting_pose=ramp,
         _raise_if_safety_aborted=lambda _where: None,
         _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
@@ -578,10 +586,13 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     arrives["on"] = False
     with pytest.raises(ROSRuntimeError, match="not at the home pose"):
         home(goal, "restock", required=True)
+    params["action_applied_timeout_s"] = 0.0  # still sampled once: a typed error, not a crash
+    with pytest.raises(ROSRuntimeError, match=r"\('arm_2', -0\.75\)"):
+        home(goal, "restock", required=True)
     # No home pose: a drive goes as it is; a goal that asked for home is refused.
     description.home_pose = None
     home(goal, "nav", required=False)
-    assert len(ramps) == 3
+    assert len(ramps) == 4
     with pytest.raises(ROSConfigError, match="declares no home_pose"):
         home(goal, "restock", required=True)
 
@@ -591,7 +602,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     are retracted; never after a safety stop; a failed move is logged, not raised (q5090 h5)."""
     from types import SimpleNamespace
 
-    from openral_core.exceptions import ROSRuntimeError
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
 
     runner = _load_runner()
     cls: Any = next(
@@ -617,6 +628,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
         get_logger=lambda: SimpleNamespace(warning=warnings.append),
     )
     node._home_at_goal_end = MethodType(cls._home_at_goal_end, node)
+    node._clear_goal_state = MethodType(cls._clear_goal_state, node)
     reset = MethodType(cls._reset_active_goal, node)
 
     reset()
@@ -635,6 +647,17 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     node._home_after_goal, node._estop_latched, node._move_arms_home = object(), False, fails
     reset()  # logged; the goal's own result stands
     assert any("arms_home_failed" in w for w in warnings)
+
+    def stopped(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
+        raise ROSEStopRequested("safety stop latched while moving the arms home")
+
+    node._home_after_goal, node._move_arms_home = object(), stopped
+    node._active_goal = object()
+    events.clear()
+    with pytest.raises(ROSEStopRequested):  # never silenced (CLAUDE.md §1) ...
+        reset()
+    assert events == ["retract_place", "retract_grasp"]  # ... and the goal is still cleared
+    assert node._active_goal is None
 
 
 def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
