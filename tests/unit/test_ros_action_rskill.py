@@ -1167,7 +1167,9 @@ def test_a_moveit_start_measured_past_a_limit_is_sent_clamped() -> None:
     MoveIt a start_state diff with joint4 clamped to its upper limit, nothing else.
     """
     skill, robot = _moveit_replay_skill([0.0, 0.2, 0.4])
-    skill.step(_panda_world_state(robot, [0.0] * len(robot.joints)))
+    action = _one(skill.step(_panda_world_state(robot, [0.0] * len(robot.joints))))
+    # The arm the plan moves owns the waypoint; the unplanned fingers are not commanded.
+    assert action.joint_names == list(_PANDA_ARM)
     start = skill._client.sent_goal.request["start_state"]
     (limits,) = [j.position_limits for j in robot.joints if j.name == "panda_joint4"]
     assert limits is not None

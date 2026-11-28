@@ -236,7 +236,8 @@ def test_a_calibration_offset_folds_into_the_model_exactly() -> None:
         if _attr(j, "child", "link", "") == roll.child_link
     )
     tip = "gripper"
-    for value in (-1.0, 0.0, 0.7):
+    assert roll.position_limits is not None
+    for value in (-1.0, 0.0, 0.7, *roll.position_limits):  # the limits too: no clamp region
         reported = {"wrist_roll": value}
         calibrated = {vendor_roll: value + math.pi / 2}
         np.testing.assert_allclose(
@@ -244,3 +245,40 @@ def test_a_calibration_offset_folds_into_the_model_exactly() -> None:
             _fk(vendor, tip, calibrated),
             atol=1e-7,  # exact up to the URDF's 9-digit numbers
         )
+
+
+def test_a_calibration_curve_short_of_the_joint_limits_is_refused() -> None:
+    """urdf_value clamps outside the curve and a folded offset cannot: with curve
+    (0, 0)-(1, 1) and limits [-1, 2], a target of 2 would plan to URDF 2, not urdf_value's 1."""
+    from types import SimpleNamespace
+
+    from openral_core.moveit_config import _curve_offset
+
+    short = SimpleNamespace(
+        name="j", role="arm", urdf_curve=((0.0, 0.0), (1.0, 1.0)), position_limits=(-1.0, 2.0)
+    )
+    with pytest.raises(ROSConfigError, match="not its position_limits"):
+        _curve_offset(short)  # type: ignore[arg-type]
+    covering = SimpleNamespace(**{**vars(short), "urdf_curve": ((-1.0, -1.0), (2.0, 2.0))})
+    assert _curve_offset(covering) == (1, 0.0)  # type: ignore[arg-type]
+
+
+def test_a_gripper_reported_as_a_fraction_poses_its_urdf_jaw_in_radians() -> None:
+    """DROID's Robotiq reports finger_joint as an open fraction (0.0 closed = 0.7854 rad):
+    MoveIt reads the fraction on an input joint the URDF finger_joint mimics."""
+    from openral_core.assets import resolve_asset
+
+    root = _ROBOTS / "droid_franka_robotiq"
+    desc = RobotDescription.from_yaml(str(root / "robot.yaml"))
+    assert desc.assets.urdf is not None
+    urdf_path = resolve_asset(desc.assets.urdf.ref, "urdf", manifest_dir=root)
+    assert urdf_path is not None
+    model = ET.fromstring(moveit_urdf(desc, urdf_path.read_text(encoding="utf-8")))
+    joints = {str(j.get("name")): j for j in model.iter("joint")}
+    finger = joints["finger_joint__urdf"].find("mimic")
+    assert finger is not None
+    assert finger.get("joint") == "finger_joint"
+    assert float(finger.get("offset", "0")) == pytest.approx(0.7853982)
+    assert float(finger.get("multiplier", "1")) == pytest.approx(-0.7853982)
+    # Every other mimic follows the input joint, not the renamed URDF joint.
+    assert not [j for j in model.iter("mimic") if j.get("joint") == "finger_joint__urdf"]

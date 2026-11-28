@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openral_core.exceptions import ROSConfigError
@@ -66,9 +67,10 @@ def test_a_camera_looks_at_a_point_or_along_a_direction() -> None:
         ({"target": "pose", "arm": "tail", "pose": {"position": [0, 0, 0]}}, "is not one of"),
         ({"target": "look_at", "camera": "nose", "look_at": {"direction": [1, 0, 0]}}, "camera"),
         ({"target": "joints", "joints": {"wing": 1.0}}, "has no joints"),
+        ([], "must be a JSON object"),  # goal_params_json "[]"
     ],
 )
-def test_a_goal_the_robot_cannot_mean_is_refused(goal: dict[str, object], match: str) -> None:
+def test_a_goal_the_robot_cannot_mean_is_refused(goal: Any, match: str) -> None:
     with pytest.raises(ROSConfigError, match=match):
         lower_moveit_goal(goal, _robot("openamrobot_v2"))
 

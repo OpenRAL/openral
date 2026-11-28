@@ -3370,6 +3370,19 @@ _MOVEIT_OMPL: dict[str, object] = {
 }
 
 
+#: The one MoveIt rSkill (``rskills/rskill-moveit``), whose ``/move_action`` this launch
+#: provides from the robot's generated model (``_moveit_home_nodes``).
+_MOVEIT_SKILL_ID = "OpenRAL/rskill-moveit-multi-motion"
+
+
+def _moveit_skill_robots() -> frozenset[str]:
+    """The robots rskill-moveit runs on (``embodiment_tags``): their deploys get ``move_group``."""
+    from openral_rskill.loader import parse_rskill_manifest
+
+    path = _REPO_ROOT / "rskills" / "rskill-moveit" / "rskill.yaml"
+    return frozenset(parse_rskill_manifest(path).embodiment_tags) if path.is_file() else frozenset()
+
+
 def _ros_package_found(name: str) -> bool:
     """Whether ROS package ``name`` is installed (its share directory resolves)."""
     from ament_index_python.packages import (
@@ -6652,8 +6665,13 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             )
         )
 
-    if station and description.home_pose:
-        # The arms' move home is planned by MoveIt around the kernel's voxels.
+    if (
+        (station and description.home_pose)
+        or approach_skill_id == _MOVEIT_SKILL_ID
+        or description.name in _moveit_skill_robots()
+    ):
+        # The arms' move home, a MoveIt approach and the reasoner's rskill-moveit goals are
+        # planned by MoveIt around the kernel's voxels: every deploy that may send one.
         nodes.extend(
             _moveit_home_nodes(description, robot_yaml, runtime_joint_states_topic, use_sim_time)
         )

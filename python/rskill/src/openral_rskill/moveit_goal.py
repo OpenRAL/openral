@@ -184,8 +184,9 @@ def lower_moveit_goal(
         (``request``, ``planning_options``) pass through.
 
     Raises:
-        ROSConfigError: An unknown target, a missing or malformed field, an arm or camera
-            the robot does not have, a named pose it does not declare.
+        ROSConfigError: A goal that is not an object, an unknown target, a missing or
+            malformed field, an arm or camera the robot does not have, a named pose it does
+            not declare.
 
     Example:
         >>> from types import SimpleNamespace as NS
@@ -206,6 +207,8 @@ def lower_moveit_goal(
         >>> builder, g["pose"]["link_name"], g["request"]["group_name"]
         ('pose', 'link7', 'hand')
     """
+    if not isinstance(goal, Mapping):
+        raise ROSConfigError(f"MoveIt goal must be a JSON object, got {type(goal).__name__}")
     target = goal.get("target")
     if target not in _LOWER:
         raise ROSConfigError(f"MoveIt goal: 'target' must be one of {list(_LOWER)}, got {target!r}")

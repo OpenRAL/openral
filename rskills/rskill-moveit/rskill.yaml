@@ -4,7 +4,10 @@
 # the robot's own terms; `ros_integration.goal_builder: moveit` lowers it per robot
 # (`openral_rskill.moveit_goal`) onto the joint / pose / look-at adapters over the shared
 # `ROSActionRskill` MoveGroup engine, in a planning group of the robot's MoveIt model,
-# which the deploy launch generates from its manifest (`openral_core.moveit_config`):
+# which the deploy launch generates from its manifest (`openral_core.moveit_config`) and
+# serves (`move_group`, OMPL: hence `pipeline_id: ompl`, never cuMotion) on every deploy of
+# a robot listed below, in station mode with a home pose, or with this skill as the
+# approach (any other deploy needs a `/move_action` server on the same model). Groups:
 # `openral_home` for the home pose, one group per end effector (named after it), one per
 # camera a joint chain moves (named after the sensor). It replaces rskill-moveit-joints,
 # -eef-pose and -look-at, which each hard-coded the Franka's group and joints.
@@ -76,6 +79,7 @@ ros_integration:
   default_goal_json: |
     {
       "request": {
+        "pipeline_id": "ompl",
         "num_planning_attempts": 5,
         "allowed_planning_time": 5.0,
         "max_velocity_scaling_factor": 0.3,

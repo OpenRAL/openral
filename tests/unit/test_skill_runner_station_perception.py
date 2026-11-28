@@ -605,6 +605,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     are retracted; never after a safety stop; a failed move is logged, not raised (q5090 h5)."""
     from types import SimpleNamespace
 
+    from openral_core import GraspDeclaration
     from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
 
     runner = _load_runner()
@@ -625,6 +626,8 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
         _goal_lock=threading.Lock(),
         _active_skill_id="restock",
         _move_arms_home=move,
+        # The hand may hold the object: its allowance is kept for the move, before it starts.
+        _extend_grasp_declaration=lambda budget_s: events.append(f"extend_grasp:{budget_s:g}"),
         _retract_place_declaration=lambda: events.append("retract_place"),
         _retract_grasp_declaration=lambda: events.append("retract_grasp"),
         _publish_active_task=lambda _t: None,
@@ -635,9 +638,11 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     reset = MethodType(cls._reset_active_goal, node)
 
     reset()
-    assert events == ["home", "retract_place", "retract_grasp"]  # home first, allowances live
+    # Home first, its grasp allowance extended to the cap; then the allowances go.
+    cap = f"extend_grasp:{GraspDeclaration.MAX_TIMEOUT_S:g}"
+    assert events == [cap, "home", "retract_place", "retract_grasp"]
     reset()  # the handle was consumed: a second reset moves nothing
-    assert events[3:] == ["retract_place", "retract_grasp"]
+    assert events[4:] == ["retract_place", "retract_grasp"]
 
     node._home_after_goal, node._estop_latched = object(), True  # a safety stop: never move
     events.clear()
@@ -659,7 +664,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     events.clear()
     with pytest.raises(ROSEStopRequested):  # never silenced (CLAUDE.md §1) ...
         reset()
-    assert events == ["retract_place", "retract_grasp"]  # ... and the goal is still cleared
+    assert events[-2:] == ["retract_place", "retract_grasp"]  # ... and the goal is still cleared
     assert node._active_goal is None
 
 
@@ -668,11 +673,19 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
     an arm skill on a creeping base loses its station allowances mid-reach (aisle t53, t62)."""
     from types import SimpleNamespace
 
-    from openral_core.exceptions import ROSRuntimeError
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
 
     runner = _load_runner()
     base = ["base_x", "base_y", "base_yaw"]
-    sim = {"t": 0.0, "yaw": 0.0, "rate": 0.0}
+    sim = {"t": 0.0, "yaw": 0.0, "rate": 0.0, "frame": 0, "frames": 1, "estop": 0}
+
+    def read_state() -> SimpleNamespace:
+        sim["frame"] += sim["frames"]  # 0: the HAL's cached frame, re-read
+        return SimpleNamespace(name=base, position=[0.0, 0.0, sim["yaw"]], stamp_ns=sim["frame"])
+
+    def safety(where: str) -> None:
+        if sim["estop"]:
+            raise ROSEStopRequested(f"safety stop latched while {where}")
 
     def now() -> SimpleNamespace:
         sim["t"] += 0.05  # the graph clock advances per read
@@ -689,9 +702,9 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
     }
     node = SimpleNamespace(
         _description=SimpleNamespace(base_joints=base),
-        _hal=SimpleNamespace(
-            read_state=lambda: SimpleNamespace(name=base, position=[0.0, 0.0, sim["yaw"]])
-        ),
+        _hal=SimpleNamespace(read_state=read_state),
+        _raise_if_safety_aborted=safety,
+        _cancel_requested=False,
         get_clock=lambda: SimpleNamespace(now=now),
         get_logger=lambda: log,
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
@@ -707,6 +720,14 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
     with pytest.raises(ROSRuntimeError, match="did not hold still"):
         wait("restock")
     assert any("rskill_runner.base_not_settled" in line for line in logs)
+    # Re-reading the HAL's cached frame is one observation, not a still window.
+    sim.update(rate=0.0, frames=0)
+    with pytest.raises(ROSRuntimeError, match="did not hold still"):
+        wait("restock")
+    # A safety stop ends the wait as the stop, not as a settle timeout.
+    sim.update(frames=1, estop=1)
+    with pytest.raises(ROSEStopRequested):
+        wait("restock")
 
 
 def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_back() -> None:
@@ -801,7 +822,10 @@ def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause(
     node._home_before_final = MethodType(cls._home_before_final, node)
     finalize = MethodType(cls._finalize_goal, node)
     goal = SimpleNamespace(
-        succeed=lambda: calls.append("succeed"), abort=lambda: calls.append("abort")
+        succeed=lambda: calls.append("succeed"),
+        abort=lambda: calls.append("abort"),
+        canceled=lambda: calls.append("canceled"),
+        is_cancel_requested=False,
     )
     result = SimpleNamespace(success=True, failure_reason="", failure_kind=0)
 
@@ -820,6 +844,15 @@ def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause(
     with pytest.raises(ROSCollisionImminent):
         finalize(goal, "succeed", SimpleNamespace(success=True, failure_reason="", failure_kind=0))
     assert calls == ["home"]
+
+    # A cancel the server accepted while the goal-end home ran is answered as cancelled.
+    node._home_at_goal_end = lambda: calls.append("home")
+    goal.is_cancel_requested = True
+    calls.clear()
+    result = SimpleNamespace(success=True, failure_reason="", failure_kind=0)
+    finalize(goal, "succeed", result)
+    assert calls == ["home", "canceled"]
+    assert result.success is False and result.failure_reason == "cancelled"
 
 
 def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> None:

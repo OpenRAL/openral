@@ -35,6 +35,7 @@ def test_the_amr_declares_a_home_pose_of_arm_and_lift_joints_only() -> None:
         ({"lift_joint": 1.0}, "outside its position_limits"),
         ({"lift_joint": float("nan")}, "finite"),
         ({}, "at least one joint"),
+        ({"left_gripper": 0.5}, "non-gripper joint"),  # nothing a move home plans
     ],
 )
 def test_a_home_pose_that_drives_names_nothing_or_leaves_its_range_is_refused(

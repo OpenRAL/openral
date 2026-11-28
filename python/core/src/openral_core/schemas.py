@@ -3713,7 +3713,7 @@ class RobotDescription(BaseModel):
 
     @model_validator(mode="after")
     def _validate_home_pose(self) -> RobotDescription:
-        """A home pose names movable non-base joints, each target finite and in its range."""
+        """A home pose names movable non-base joints, one not a gripper, each in its range."""
         if self.home_pose is None:
             return self
         if not self.home_pose:
@@ -3733,6 +3733,9 @@ class RobotDescription(BaseModel):
                 raise ValueError(
                     f"home_pose[{name!r}]={value} is outside its position_limits {limits}"
                 )
+        if all(by_name[n].role == "gripper" for n in self.home_pose):
+            # A move home never drives a gripper (it may hold an object): nothing to plan.
+            raise ValueError("home_pose must name at least one non-gripper joint")
         return self
 
     @model_validator(mode="after")

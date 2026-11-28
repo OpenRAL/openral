@@ -766,10 +766,16 @@ class ROSActionRskill(rSkillBase):
             else:  # untimed plan: one waypoint per call
                 self._waypoint_index = min(self._waypoint_index + 1, last)
 
+        # The joints the plan moves own the action (ADR-0102): the rows stay full-dof, but a
+        # joint the planner never scheduled (a jaw held at the value cached when planning
+        # began) is left at the HAL's held target rather than commanded to that stale value.
+        owned = [name for _, name in self._planned_joints]
+        n_dof = len(self._waypoints[self._waypoint_index])
         return Action(
             control_mode=ControlMode.JOINT_POSITION,
             horizon=1,
             joint_targets=[self._waypoints[self._waypoint_index]],
+            joint_names=owned if owned and len(owned) < n_dof else None,
         )
 
     def _final_waypoint_error(self, world_state: Any) -> float | None:  # noqa: ANN401  # reason: WorldState or None on test paths

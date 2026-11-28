@@ -328,6 +328,15 @@ def _curve_offset(spec: JointSpec) -> tuple[float, float] | None:
             f"joint {spec.name!r}: urdf_curve is not an offset (slope {slope:g}); MoveIt "
             "cannot plan a non-gripper joint through a non-linear calibration"
         )
+    limits = getattr(spec, "position_limits", None)
+    xs = [x for x, _ in curve]
+    if limits is not None and not min(xs) <= limits[0] <= limits[1] <= max(xs):
+        # urdf_value clamps outside the curve; the folded offset does not.
+        raise ROSConfigError(
+            f"joint {spec.name!r}: urdf_curve covers [{min(xs):g}, {max(xs):g}], not its "
+            f"position_limits {tuple(limits)}; MoveIt's folded offset would disagree with "
+            "urdf_value where the curve clamps"
+        )
     return round(slope), round(offset, 12)
 
 
@@ -443,10 +452,11 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     root = _manifest_named(desc, urdf_text)
     specs = {j.name: j for j in desc.joints}
     _freeze_undriven(root, set(specs))
-    for el in root.iter("joint"):
+    for el in list(root.iter("joint")):
         if "name" in el.attrib and el.find("parent") is not None:
             _set_position_limits(el, specs.get(el.attrib["name"]))
             _fold_curve(el, specs.get(el.attrib["name"]))
+            _gripper_input(root, el, specs.get(el.attrib["name"]))
         # After the manifest's bounds: an unbounded manifest joint stays continuous.
         _drop_infinite_bounds(el)
     links = {el.attrib["name"]: el for el in root.findall("link")}
@@ -494,6 +504,76 @@ def _manifest_named(desc: RobotDescription, urdf_text: str) -> ET.Element:
             mimic.set("joint", renamed.get(mimic.attrib["joint"], mimic.attrib["joint"]))
     _add_fixed_attachments(desc, root)
     return root
+
+
+def _gripper_input(root: ET.Element, el: ET.Element, spec: JointSpec | None) -> None:
+    """Make a gripper reported in its own units (``urdf_curve``) drive its URDF joint.
+
+    MoveIt never plans a gripper but poses its links from ``/joint_states`` for collision
+    checks; a Robotiq ``finger_joint`` reported as an open fraction (``0.0`` closed) read as
+    radians draws the jaw open. The manifest name becomes an input joint (on a link with no
+    geometry) in the reported unit, and the URDF joint (``<name>__urdf``) mimics it:
+    ``urdf = slope * v + offset``. Mimics of the URDF joint are re-pointed at the input with
+    the factors composed (MoveIt follows one mimic level only).
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> root = ET.fromstring(
+        ...     '<robot><link name="hand"/><link name="f"/><link name="g"/>'
+        ...     '<joint name="jaw" type="revolute"><parent link="hand"/><child link="f"/></joint>'
+        ...     '<joint name="jaw2" type="revolute"><parent link="hand"/><child link="g"/>'
+        ...     '<mimic joint="jaw" multiplier="-1"/></joint></robot>'
+        ... )
+        >>> jaw = NS(
+        ...     name="jaw",
+        ...     role="gripper",
+        ...     urdf_curve=((0.0, 0.8), (1.0, 0.0)),
+        ...     position_limits=(0.0, 1.0),
+        ...     velocity_limit=2.0,
+        ... )
+        >>> _gripper_input(root, root.find("joint"), jaw)
+        >>> [
+        ...     (j.get("name"), (j.find("mimic").attrib if j.find("mimic") is not None else None))
+        ...     for j in root.iter("joint")
+        ... ]  # doctest: +NORMALIZE_WHITESPACE
+        [('jaw__urdf', {'joint': 'jaw', 'multiplier': '-0.8', 'offset': '0.8'}),
+         ('jaw2', {'joint': 'jaw', 'multiplier': '0.8', 'offset': '-0.8'}),
+         ('jaw', None)]
+    """
+    curve = getattr(spec, "urdf_curve", None)
+    if spec is None or not curve or spec.role != "gripper":
+        return
+    if el.get("type") not in ("revolute", "prismatic", "continuous"):
+        return
+    # ponytail: the chord of a multi-point (non-linear) unit curve; the jaw's collision pose
+    # between its points is approximate there. Exact for every manifest's two-point curve.
+    (x0, y0), (x1, y1) = curve[0], curve[-1]
+    slope = (y1 - y0) / (x1 - x0)
+    offset = y0 - slope * x0
+    name = el.attrib["name"]
+    for mimic in root.iter("mimic"):
+        if mimic.get("joint") == name:
+            mult = float(mimic.get("multiplier", "1"))
+            mimic.set("multiplier", _num(mult * slope))
+            mimic.set("offset", _num(mult * offset + float(mimic.get("offset", "0"))))
+    el.set("name", f"{name}__urdf")
+    ET.SubElement(el, "mimic", joint=name, multiplier=_num(slope), offset=_num(offset))
+    parent = el.find("parent")
+    assert parent is not None
+    ET.SubElement(root, "link", name=f"{name}__input")
+    kind = "prismatic" if el.get("type") == "prismatic" else "revolute"
+    joint = ET.SubElement(root, "joint", name=name, type=kind)
+    ET.SubElement(joint, "parent", link=parent.get("link", ""))
+    ET.SubElement(joint, "child", link=f"{name}__input")
+    lower, upper = spec.position_limits or (min(x0, x1), max(x0, x1))
+    ET.SubElement(
+        joint,
+        "limit",
+        lower=_num(lower),
+        upper=_num(upper),
+        effort="0",
+        velocity=_num(spec.velocity_limit or 1.0),
+    )
 
 
 def _freeze_undriven(root: ET.Element, driven: set[str]) -> None:
