@@ -15,7 +15,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from openral_core import (
@@ -359,9 +359,10 @@ class _FakeActionClient:
     """Minimal stand-in for ``rclpy.action.ActionClient``."""
 
     wrapper: _FakeResultWrapper
+    sent_goal: Any = None
 
     def send_goal_async(self, goal: Any) -> Any:
-        del goal
+        self.sent_goal = goal
         return _DoneFuture(_FakeGoalHandle(self.wrapper))
 
 
@@ -747,6 +748,18 @@ def _panda_world_state(robot: RobotDescription, positions: list[float]) -> World
     )
 
 
+@dataclass
+class _FakeMoveGroupGoal:
+    """``MoveGroup.Goal``'s ``request``, as the dict ``set_message_fields`` copies in."""
+
+    request: dict[str, Any] = field(default_factory=dict)
+    SLOT_TYPES: ClassVar[tuple[None]] = (None,)  # rosidl reads it: not a nested-message array
+
+    @staticmethod
+    def get_fields_and_field_types() -> dict[str, str]:
+        return {"request": "dict"}
+
+
 def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDescription]:
     """``rskill-moveit`` on the Franka, the wrapped server answering a timed plan.
 
@@ -775,7 +788,7 @@ def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDe
         prompt_metadata_json="",
     )
     skill._interface_kind = "action"
-    skill._interface_type = type("_FakeIDL", (), {"Goal": dataclass(type("Goal", (), {}))})
+    skill._interface_type = type("_FakeIDL", (), {"Goal": _FakeMoveGroupGoal})
     skill._client = _FakeActionClient(_FakeResultWrapper(status=4, result=result))
     skill._goal_dict = {}
     skill._info = skill._info.model_copy(update={"state": RSkillState.ACTIVE})
@@ -1145,3 +1158,21 @@ def test_a_rejected_goal_names_its_servers_lifecycle_state(
         host.destroy_node()
         client.destroy_node()
         rclpy.shutdown(context=context)
+
+
+def test_a_moveit_start_measured_past_a_limit_is_sent_clamped() -> None:
+    """q5090 h15: CheckStartStateBounds refuses a start a hair outside the limits.
+
+    The Franka's joint4 range is [-3.0718, -0.0698]; at all-zero the skill sends
+    MoveIt a start_state diff with joint4 clamped to its upper limit, nothing else.
+    """
+    skill, robot = _moveit_replay_skill([0.0, 0.2, 0.4])
+    skill.step(_panda_world_state(robot, [0.0] * len(robot.joints)))
+    start = skill._client.sent_goal.request["start_state"]
+    (limits,) = [j.position_limits for j in robot.joints if j.name == "panda_joint4"]
+    assert limits is not None
+    upper = limits[1]
+    assert start == {
+        "is_diff": True,
+        "joint_state": {"name": ["panda_joint4"], "position": [upper]},
+    }

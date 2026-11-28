@@ -5,10 +5,14 @@ checks) and publishes ``/planning_scene_world`` (``moveit_msgs/PlanningSceneWorl
 one octomap, so ``move_group`` plans around the same voxels. MoveIt 2.12 refuses a start
 state in collision, so every occupied cell whose centre lies within ``padding_m`` of the
 robot's current manifest collision volume (``RobotDescription.collision_geometry``, link
-poses from TF) is dropped first. The maths is ROS-free in ``openral_core.moveit_scene``.
+poses from TF; a ``fixed_attachments`` child without a TF frame is posed from its parent's)
+is dropped first. The maths is ROS-free in ``openral_core.moveit_scene``.
 
 Parameters:
     robot_yaml: ``robots/<id>/robot.yaml`` (``RobotDescription.from_yaml``). Required.
+    geometry_json: ``{"collision_geometry": [...], "fixed_attachments": [...]}`` of the
+        description ``move_group``'s model is built from, overriding ``robot_yaml``'s: a sim
+        scene adds links (a carried tote) the manifest lacks. Default ``""``.
     input_topic: default ``/openral/world_voxels``.
     output_topic: default ``/planning_scene_world``.
     rate_hz: max publish rate, default 2.0; publishes only when a new grid arrived.
@@ -19,6 +23,7 @@ Parameters:
 from __future__ import annotations
 
 import array
+import json
 import math
 from typing import Any
 
@@ -48,6 +53,7 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
     from moveit_msgs.msg import PlanningSceneWorld
     from octomap_msgs.msg import Octomap
     from openral_core.exceptions import ROSConfigError
+    from openral_core.kinematics import transform_from_xyz_rpy
     from openral_core.moveit_scene import (
         OCTREE_KEY_OFFSET,
         cells_clear_of_robot,
@@ -55,8 +61,9 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
         occupied_cell_indices,
         octree_binary,
     )
-    from openral_core.schemas import RobotDescription
+    from openral_core.schemas import FixedAttachment, LinkCollisionGeometry, RobotDescription
     from openral_msgs.msg import OccupancyVoxels
+    from pydantic import TypeAdapter
     from rclpy.node import Node
     from rclpy.qos import QoSProfile, QoSReliabilityPolicy
 
@@ -68,10 +75,25 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
             self.declare_parameter("output_topic", "/planning_scene_world")
             self.declare_parameter("rate_hz", 2.0)
             self.declare_parameter("padding_m", -1.0)
+            self.declare_parameter("geometry_json", "")
             path = str(self.get_parameter("robot_yaml").value)
             if not path:
                 raise ROSConfigError("moveit_scene_node needs the robot_yaml parameter.")
-            self._geometry = RobotDescription.from_yaml(path).collision_geometry
+            desc = RobotDescription.from_yaml(path)
+            self._geometry = list(desc.collision_geometry)
+            self._attached = {a.child_link: a for a in desc.fixed_attachments}
+            given = str(self.get_parameter("geometry_json").value)
+            if given:
+                data = json.loads(given)
+                self._geometry = TypeAdapter(list[LinkCollisionGeometry]).validate_python(
+                    data["collision_geometry"]
+                )
+                self._attached = {
+                    a.child_link: a
+                    for a in TypeAdapter(list[FixedAttachment]).validate_python(
+                        data["fixed_attachments"]
+                    )
+                }
             self._tf = tf2_ros.Buffer()
             self._listener = tf2_ros.TransformListener(self._tf, self)
             self._missing: set[str] = set()
@@ -89,22 +111,37 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
         def _on_grid(self, msg: Any) -> None:
             self._latest = msg
 
+        def _tf_pose(self, frame: str, link: str) -> Any:
+            try:
+                tf = self._tf.lookup_transform(
+                    frame, link, rclpy.time.Time(), rclpy.duration.Duration(seconds=0.05)
+                ).transform
+            except Exception:  # reason: any tf2 failure means no pose from TF
+                return None
+            q, t = tf.rotation, tf.translation
+            return grid_pose((t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
+
+        def _pose(self, frame: str, link: str, depth: int = 0) -> Any:
+            """``link`` in ``frame``: from TF, else its ``fixed_attachments`` parent's."""
+            pose = self._tf_pose(frame, link)
+            row = self._attached.get(link)
+            if pose is None and row is not None and depth < len(self._attached):
+                parent = self._pose(frame, row.parent_link, depth + 1)
+                if parent is not None:
+                    pose = parent @ transform_from_xyz_rpy(row.origin_xyz, row.origin_rpy)
+            return pose
+
         def _link_poses(self, frame: str) -> dict[str, Any]:
             poses: dict[str, Any] = {}
             for link in {g.link_name for g in self._geometry}:
-                try:
-                    tf = self._tf.lookup_transform(
-                        frame, link, rclpy.time.Time(), rclpy.duration.Duration(seconds=0.05)
-                    ).transform
-                except Exception as exc:  # reason: any tf2 failure just skips the link
+                pose = self._pose(frame, link)
+                if pose is None:
                     if link not in self._missing:
                         self._missing.add(link)
                         self.get_logger().warning(
-                            f"no TF {frame}<-{link} ({exc}); link skipped when clearing start state"
+                            f"no TF {frame}<-{link}; link skipped when clearing start state"
                         )
                     continue
-                q, t = tf.rotation, tf.translation
-                pose = grid_pose((t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
                 poses[link] = pose
             return poses
 

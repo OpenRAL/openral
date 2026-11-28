@@ -3460,7 +3460,18 @@ def _moveit_home_nodes(
             executable="moveit_scene_node",
             name="openral_moveit_scene",
             output="log",
-            parameters=[{"robot_yaml": robot_yaml, "use_sim_time": use_sim_time}],
+            parameters=[
+                {
+                    "robot_yaml": robot_yaml,
+                    # The model's own links: a sim scene adds some (a carried tote).
+                    "geometry_json": json.dumps(
+                        description.model_dump(
+                            mode="json", include={"collision_geometry", "fixed_attachments"}
+                        )
+                    ),
+                    "use_sim_time": use_sim_time,
+                }
+            ],
         ),
     ]
 
