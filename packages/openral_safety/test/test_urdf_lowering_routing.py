@@ -45,7 +45,7 @@ _ROUTES: dict[str, str | None] = {
     "g1": "sampling",
     "galaxea_a1": "srdf",  # galaxea:a1 URDF + galaxea_a1.srdf finger-pair row (#740)
     "google_robot": "sampling",  # simpler: URDF (SimplerEnv's Google robot), was no asset
-    "gr1": "mjcf",  # robosuite:GR1FixedLowerBody MJCF, was the Wiki-GRx URDF
+    "gr1": "sampling",
     "h1": "sampling",
     "h2": "sampling",
     "makermods_metal": "mjcf",

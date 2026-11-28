@@ -911,11 +911,11 @@ _MoveIt's robot model for any robot, generated from its manifest so `move_group`
 - `manifest_link_aliases(desc, urdf_text) -> dict[str, str]` (L218) — Manifest links the URDF names differently (an MJCF-derived manifest), mapped through the matched joints.
 - `model_link(desc, urdf_text, link) -> str` (L439) — The name the generated model gives a manifest link: the model renames vendor/MJCF links to the manifest's names, except one the manifest also names by its URDF name.
 - `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L507) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
-- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L541) — KDL per chain group; position-only under six joints.
+- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L556) — KDL per chain group; position-only under six joints.
 - `moveit_ompl_groups(desc, urdf_text) -> dict[str, dict[str, float]]` (L74) — `ompl.<group>.longest_valid_segment_fraction` for every group.
 - `moveit_source_urdf(desc, manifest_dir=None) -> str` (L257) — The URDF text the model is built from: `assets.urdf`, else `assets.mjcf` converted by `mjcf_to_urdf`; `ROSConfigError` with neither (pusht_2d) or a runtime-only URDF, `AssetRefError` when the ref does not resolve. A manifest gripper joint the model lacks (sawyer's bare-arm MJCF) is left out of the model; any other unmatched joint raises.
 - `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L322) — The URDF with every manifest joint renamed (mimics too), `±inf` bounds dropped (urdfdom cannot parse them), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
-- `moveit_srdf(desc, urdf_text) -> str` (L559) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+- `moveit_srdf(desc, urdf_text) -> str` (L583) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
 
 ### `python/core/src/openral_core/mjcf_urdf.py`
 

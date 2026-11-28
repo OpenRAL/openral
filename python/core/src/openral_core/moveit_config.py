@@ -538,20 +538,44 @@ def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str
 _FULL_POSE_DOF = 6
 
 
-def moveit_kinematics(desc: RobotDescription, urdf_text: str) -> dict[str, dict[str, object]]:
-    """``robot_description_kinematics``: KDL for every chain group.
+#: pick_ik for a camera's chain under six joints. A look-at needs the aim (orientation)
+#: within its tolerance and the camera roughly where it is; KDL cannot solve orientation on
+#: such a chain at all. Thresholds are the look-at adapter's tolerances (0.02 m, 0.15 rad).
+_PICK_IK_LOOK = {
+    "kinematics_solver": "pick_ik/PickIkPlugin",
+    "kinematics_solver_timeout": 0.1,
+    "mode": "global",
+    "position_scale": 1.0,
+    "rotation_scale": 1.0,
+    "position_threshold": 0.02,
+    "orientation_threshold": 0.15,
+    "stop_optimization_on_valid_solution": True,
+}
 
-    A chain of fewer than six movable joints solves position only (a 5-DoF arm cannot
-    reach an arbitrary orientation).
+
+def moveit_kinematics(
+    desc: RobotDescription, urdf_text: str, *, pick_ik: bool = False
+) -> dict[str, dict[str, object]]:
+    """``robot_description_kinematics``: an IK solver for every chain group.
+
+    KDL for a chain of six or more joints. Under six joints KDL solves position only: right
+    for an arm (its pose goals are positions), wrong for a camera, whose look-at is an aim.
+    A camera's short chain gets pick_ik (``_PICK_IK_LOOK``) when ``pick_ik``
+    (ros-${ROS_DISTRO}-pick-ik is installed), else KDL position-only.
     """
+    cameras = {s.name for s in desc.sensors}
     out: dict[str, dict[str, object]] = {}
     groups = moveit_groups(desc, urdf_text)
     urdf_text = _named_text(desc, urdf_text)
     for name, (_base, tip) in groups.items():
+        short = len(_chain_movable(urdf_text, tip)) < _FULL_POSE_DOF
+        if short and pick_ik and name in cameras:
+            out[name] = dict(_PICK_IK_LOOK)
+            continue
         out[name] = {
             "kinematics_solver": "kdl_kinematics_plugin/KDLKinematicsPlugin",
             "kinematics_solver_timeout": 0.05,
-            "position_only_ik": len(_chain_movable(urdf_text, tip)) < _FULL_POSE_DOF,
+            "position_only_ik": short,
         }
     return out
 

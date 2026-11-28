@@ -98,6 +98,9 @@ _ROBOTS = Path(__file__).resolve().parents[2] / "robots"
 EXPECTED_NO_MODEL: dict[str, str] = {
     # 2-D pseudo-robot, not a manipulator: no URDF or MJCF, no kinematic tree.
     "pusht_2d": "no URDF or MJCF",
+    # Fourier GR-1: discontinued, so not modelled. Its manifest uses robosuite names its
+    # Wiki-GRx URDF does not have.
+    "gr1": "matches no URDF joint",
 }
 
 

@@ -16,14 +16,14 @@ name: "gr1"
 embodiment_kind: "humanoid"
 base_frame: "base_link"
 
-# The robot is robosuite's GR1 MJCF (robosuite/models/assets/robots/gr1/robot.xml)
-# composed as `GR1FixedLowerBody` (legs fixed, waist + head + arms + Fourier hands),
-# the robosuite >= 1.5 composition closest to RoboCasa's ArmsAndWaistFourierHands
-# (which also fixes the head; the head joints are in the MJCF, no manifest joint
-# drives them). Each joint's `sim_joint_name` is its name there. No URDF: the
-# Wiki-GRx GR1 URDF names neither these joints nor these links.
+# robot_state_publisher wiring. The Wiki-GRx-Models GR1
+# URDF declares ``base_link`` as the root (verified
+# /home/<user>/.cache/robot_descriptions/Wiki-GRx-Models/GRX/GR1/
+# GR1T1/urdf/GR1T1_nohand.urdf), matching our base_frame.
+# Unified asset block (URDF only).
 assets:
-  mjcf: "robosuite:GR1FixedLowerBody"
+  urdf:
+    ref: "rd:gr1_description"
 
 # Joints: 3-DoF waist + 7-DoF right arm + 7-DoF left arm. Limits mirror
 # the GR1 MJCF shipped by robosuite
@@ -33,7 +33,6 @@ assets:
 # end-effector spec below.
 joints:
   - name: "waist_yaw"
-    sim_joint_name: "robot0_torso_waist_yaw"
     joint_type: "revolute"
     parent_link: "world"
     child_link: "waist_yaw_link"
@@ -42,7 +41,6 @@ joints:
     effort_limit: 80.0
     actuator_kind: "bldc"
   - name: "waist_pitch"
-    sim_joint_name: "robot0_torso_waist_pitch"
     joint_type: "revolute"
     parent_link: "waist_yaw_link"
     child_link: "waist_pitch_link"
@@ -51,7 +49,6 @@ joints:
     effort_limit: 80.0
     actuator_kind: "bldc"
   - name: "waist_roll"
-    sim_joint_name: "robot0_torso_waist_roll"
     joint_type: "revolute"
     parent_link: "waist_pitch_link"
     child_link: "waist_roll_link"
@@ -60,7 +57,6 @@ joints:
     effort_limit: 80.0
     actuator_kind: "bldc"
   - name: "right_shoulder_pitch"
-    sim_joint_name: "robot0_r_shoulder_pitch"
     joint_type: "revolute"
     parent_link: "waist_roll_link"
     child_link: "right_shoulder_pitch_link"
@@ -69,7 +65,6 @@ joints:
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "right_shoulder_roll"
-    sim_joint_name: "robot0_r_shoulder_roll"
     joint_type: "revolute"
     parent_link: "right_shoulder_pitch_link"
     child_link: "right_shoulder_roll_link"
@@ -78,7 +73,6 @@ joints:
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "right_shoulder_yaw"
-    sim_joint_name: "robot0_r_shoulder_yaw"
     joint_type: "revolute"
     parent_link: "right_shoulder_roll_link"
     child_link: "right_shoulder_yaw_link"
@@ -87,7 +81,6 @@ joints:
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "right_elbow"
-    sim_joint_name: "robot0_r_elbow_pitch"
     joint_type: "revolute"
     parent_link: "right_shoulder_yaw_link"
     child_link: "right_elbow_link"
@@ -96,7 +89,6 @@ joints:
     effort_limit: 30.0
     actuator_kind: "bldc"
   - name: "right_wrist_yaw"
-    sim_joint_name: "robot0_r_wrist_yaw"
     joint_type: "revolute"
     parent_link: "right_elbow_link"
     child_link: "right_wrist_yaw_link"
@@ -105,7 +97,6 @@ joints:
     effort_limit: 15.0
     actuator_kind: "bldc"
   - name: "right_wrist_roll"
-    sim_joint_name: "robot0_r_wrist_roll"
     joint_type: "revolute"
     parent_link: "right_wrist_yaw_link"
     child_link: "right_wrist_roll_link"
@@ -114,7 +105,6 @@ joints:
     effort_limit: 15.0
     actuator_kind: "bldc"
   - name: "right_wrist_pitch"
-    sim_joint_name: "robot0_r_wrist_pitch"
     joint_type: "revolute"
     parent_link: "right_wrist_roll_link"
     child_link: "right_wrist_pitch_link"
@@ -123,7 +113,6 @@ joints:
     effort_limit: 15.0
     actuator_kind: "bldc"
   - name: "left_shoulder_pitch"
-    sim_joint_name: "robot0_l_shoulder_pitch"
     joint_type: "revolute"
     parent_link: "waist_roll_link"
     child_link: "left_shoulder_pitch_link"
@@ -132,7 +121,6 @@ joints:
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "left_shoulder_roll"
-    sim_joint_name: "robot0_l_shoulder_roll"
     joint_type: "revolute"
     parent_link: "left_shoulder_pitch_link"
     child_link: "left_shoulder_roll_link"
@@ -141,7 +129,6 @@ joints:
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "left_shoulder_yaw"
-    sim_joint_name: "robot0_l_shoulder_yaw"
     joint_type: "revolute"
     parent_link: "left_shoulder_roll_link"
     child_link: "left_shoulder_yaw_link"
@@ -150,7 +137,6 @@ joints:
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "left_elbow"
-    sim_joint_name: "robot0_l_elbow_pitch"
     joint_type: "revolute"
     parent_link: "left_shoulder_yaw_link"
     child_link: "left_elbow_link"
@@ -159,7 +145,6 @@ joints:
     effort_limit: 30.0
     actuator_kind: "bldc"
   - name: "left_wrist_yaw"
-    sim_joint_name: "robot0_l_wrist_yaw"
     joint_type: "revolute"
     parent_link: "left_elbow_link"
     child_link: "left_wrist_yaw_link"
@@ -168,7 +153,6 @@ joints:
     effort_limit: 15.0
     actuator_kind: "bldc"
   - name: "left_wrist_roll"
-    sim_joint_name: "robot0_l_wrist_roll"
     joint_type: "revolute"
     parent_link: "left_wrist_yaw_link"
     child_link: "left_wrist_roll_link"
@@ -177,7 +161,6 @@ joints:
     effort_limit: 15.0
     actuator_kind: "bldc"
   - name: "left_wrist_pitch"
-    sim_joint_name: "robot0_l_wrist_pitch"
     joint_type: "revolute"
     parent_link: "left_wrist_roll_link"
     child_link: "left_wrist_pitch_link"

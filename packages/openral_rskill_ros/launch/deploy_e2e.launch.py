@@ -3370,6 +3370,20 @@ _MOVEIT_OMPL: dict[str, object] = {
 }
 
 
+def _ros_package_found(name: str) -> bool:
+    """Whether ROS package ``name`` is installed (its share directory resolves)."""
+    from ament_index_python.packages import (
+        PackageNotFoundError,
+        get_package_share_directory,
+    )
+
+    try:
+        get_package_share_directory(name)
+    except PackageNotFoundError:
+        return False
+    return True
+
+
 def _moveit_home_nodes(
     description: RobotDescription,
     robot_yaml: str,
@@ -3388,10 +3402,6 @@ def _moveit_home_nodes(
     Raises:
         ROSConfigError: The manifest's URDF (else MJCF) cannot be resolved.
     """
-    from ament_index_python.packages import (
-        PackageNotFoundError,
-        get_package_share_directory,
-    )
     from openral_core.assets import AssetRefError
     from openral_core.exceptions import ROSConfigError
     from openral_core.moveit_config import (
@@ -3403,9 +3413,7 @@ def _moveit_home_nodes(
         moveit_urdf,
     )
 
-    try:
-        get_package_share_directory("moveit_ros_move_group")
-    except PackageNotFoundError:
+    if not _ros_package_found("moveit_ros_move_group"):
         print(  # reason: launch-time operator notice, before any logger exists
             "[deploy_e2e] MoveIt (moveit_ros_move_group) is not installed: the arms' move "
             "home cannot be planned and will fail. Install ros-${ROS_DISTRO}-moveit."
@@ -3435,7 +3443,9 @@ def _moveit_home_nodes(
                     "planning_pipelines": ["ompl"],
                     "default_planning_pipeline": "ompl",
                     # KDL IK per arm / camera chain, for end-effector pose and look-at goals.
-                    "robot_description_kinematics": moveit_kinematics(description, urdf_text),
+                    "robot_description_kinematics": moveit_kinematics(
+                        description, urdf_text, pick_ik=_ros_package_found("pick_ik")
+                    ),
                     "ompl": {**_MOVEIT_OMPL, **moveit_ompl_groups(description, urdf_text)},
                     "allow_trajectory_execution": False,
                     "moveit_manage_controllers": False,
