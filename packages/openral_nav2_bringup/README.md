@@ -219,6 +219,22 @@ is a `VoxelLayer` with a true z column.
 `tests/integration/test_nav2_global_costmap_height_live.py` pins it, with a paired
 control that fails when the old gate is restored.
 
+## Controller recovery
+
+`bt_navigator` runs `behavior_trees/navigate_to_pose_backup_recovery.xml`: Nav2's stock
+`navigate_to_pose_w_replanning_and_recovery` tree with one change. When `FollowPath` fails,
+its own recovery clears the local costmap and then backs the base up 0.30 m at 0.10 m/s
+(`BackUp`, collision-checked on the local costmap), before the controller is retried.
+
+The stock tree reaches `BackUp` only as its fourth round-robin recovery. A reasoner that
+re-sends a stuck goal after one failure restarts that round robin every time, so the base
+never backed out: a docked AMR whose MPPI stalled beside its shelf sat there for a whole run
+(aisle t58).
+
+The launch fills `default_nav_to_pose_bt_xml` only where the params file leaves it `""`
+(both shipped configs do). A params file that names its own tree, or omits the key, keeps
+Nav2's behaviour for that file.
+
 ## Bring-up robustness
 
 **Bond timeout.** `lifecycle_manager_navigation` holds a bond with each server
