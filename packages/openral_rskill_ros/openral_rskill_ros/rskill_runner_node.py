@@ -841,6 +841,14 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
+            # Station mode: before a base-only skill, ramp the arms back to the pose they had
+            # at this node's first goal (the boot / spawn pose), whatever the last skill left
+            # them in. A restock policy ends with the arms over the shelf: driving so is a
+            # collision risk, and at the next stop they hid the tote from the head camera
+            # (aisle t60: every grasp query at stop 2 masked the arms, ``no_mask``). The same
+            # kernel-checked ramp as ``starting_pose``; the base joints hold.
+            self.declare_parameter("stow_arms_before_base_skill", False)
+            self._stow_pose: list[float] | None = None
             self._station_clients: dict[str, Any] = {}
             self._description: RobotDescription | None = robot_description
             self._aggregator: WorldStateAggregator | None = aggregator
@@ -1850,6 +1858,8 @@ if _ROS2_AVAILABLE:
                     # when the latched declaration arrives. A failed activation refuses the
                     # goal (ROSPerceptionStale).
                     self._station_perception_for(rskill_id=rskill_id, manifest=manifest)
+                    if wanted is False:
+                        self._stow_arms(goal_handle, rskill_id)
                     if declare:
                         self._arm_place_declaration(
                             req,
@@ -3753,6 +3763,39 @@ if _ROS2_AVAILABLE:
                 self._station_switch(False, raise_on_failure=False)
                 for node in reversed(nodes):
                     self._station_transition(node, active=False, raise_on_failure=False)
+
+        def _stow_arms(self, goal_handle: Any, rskill_id: str) -> None:
+            """Ramp the arms to the stow pose before a base-only skill.
+
+            Gated by ``stow_arms_before_base_skill``.
+            The stow pose is every joint's measured position at the first base-only goal (the
+            arms untouched since boot); later calls ramp back to it, base joints held at their
+            measured value. A safety stop raises (``_raise_if_safety_aborted``), failing this
+            goal before the base moves.
+            """
+            if not bool(self.get_parameter("stow_arms_before_base_skill").value):
+                return
+            assert self._description is not None
+            assert self._hal is not None
+            names = [joint.name for joint in self._description.joints]
+            measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+            base = frozenset(self._description.base_joints or ())
+            if self._stow_pose is None:
+                self._stow_pose = measured
+                self.get_logger().info(
+                    f"rskill_runner.stow_pose_recorded skill={rskill_id} "
+                    + " ".join(f"{n}={v:.3f}" for n, v in zip(names, measured, strict=True))
+                )
+                return
+            target = [
+                m if n in base else s
+                for n, m, s in zip(names, measured, self._stow_pose, strict=True)
+            ]
+            outcome = self._interpolate_starting_pose(target, goal_handle, held_joints=base)
+            self.get_logger().info(
+                f"rskill_runner.arms_stowed skill={rskill_id} "
+                f"outcome={'done' if outcome is None else outcome[1]}"
+            )
 
         def _wait_base_settled(self, rskill_id: str) -> None:
             """Block until the base holds still (``base_settled``), or the timeout passes.

@@ -500,3 +500,44 @@ def test_a_wider_arrival_tolerance_never_skips_the_ramp() -> None:
     finally:
         node.destroy_node()
         rclpy.shutdown(context=ctx)
+
+
+def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> None:
+    """The stow: the first base-only goal records the pose; later ones ramp back to it,
+    the base joints held at their measured value; off, nothing moves (aisle t60)."""
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    joints = [SimpleNamespace(name=n) for n in ("base_x", "base_y", "base_yaw", "arm_1", "arm_2")]
+    measured = {"q": [0.0, 0.0, 0.0, 0.0, -0.45]}
+    ramps: list[tuple[list[float], frozenset[str]]] = []
+    log = SimpleNamespace(info=lambda *_a, **_k: None)
+    node = SimpleNamespace(
+        _description=SimpleNamespace(joints=joints, base_joints=["base_x", "base_y", "base_yaw"]),
+        _hal=SimpleNamespace(
+            read_state=lambda: SimpleNamespace(
+                name=[j.name for j in joints], position=list(measured["q"])
+            )
+        ),
+        _stow_pose=None,
+        get_logger=lambda: log,
+        _interpolate_starting_pose=lambda pose, _gh, *, held_joints: ramps.append(
+            (pose, held_joints)
+        ),
+    )
+    params = {"stow_arms_before_base_skill": True}
+    node.get_parameter = lambda name: SimpleNamespace(value=params[name])
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_stow_arms")
+    )
+    node._joint_positions_in_manifest_order = cls._joint_positions_in_manifest_order
+    stow = MethodType(cls._stow_arms, node)
+
+    stow(None, "nav")  # first base-only goal: records, moves nothing
+    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45] and ramps == []
+    measured["q"] = [1.5, -2.0, 0.7, 0.9, 0.3]  # drove, and a restock left the arms out
+    stow(None, "nav")
+    assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45], frozenset({"base_x", "base_y", "base_yaw"}))]
+    params["stow_arms_before_base_skill"] = False
+    stow(None, "nav")
+    assert len(ramps) == 1
