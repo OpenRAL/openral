@@ -234,6 +234,8 @@ backend_options:
 
 **Placement grading.** `backend_options.placement_success` maps a prompt (the scene's `task.instruction`, verbatim) to scene objects and named world-frame `regions`. Once an object rests for `settle_s`, the `grades` rubric scores it (`IsaacPlacementGrade`; first match wins, else `fail` 0). The default rubric is `complete` (in its target, upright: 1.0), `partial` (in its target, fallen: 0.5) and `semi` (in a neighbouring region: 0.25). The episode takes its worst object's grade, and reaching the first grade ends it with `success`. Without the block an Isaac scene has no task reward. A region with `relative_to: <object>` is a box in that object's frame, so it turns with the object.
 
+`any_of` lists objects that fill a slot as well as `object` does (several robots in one world, each with its own copy of a carton): the placement grades the best of them. Under `deploy sim` a robot is never graded on an object a peer robot's `link_attachments` carry, nor on one that already scored (in its target or adjacent region) when the goal started; the same prompt dispatched again is a retry and keeps that snapshot. A prompt with a placement left with no object is ungraded. Without `any_of` a placement grades its `object` alone. An object fills at most one placement of a task.
+
 ```yaml
 task:
   instruction: "put the cracker box on the shelf"

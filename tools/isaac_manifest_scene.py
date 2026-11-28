@@ -70,7 +70,7 @@ from __future__ import annotations
 import math
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -518,6 +518,68 @@ def episode_grade(
     if scores[worst] < float(some_placed["score"]):
         return str(some_placed["name"])
     return worst
+
+
+def placement_candidates(
+    placement: Mapping[str, Any], peer_carried: Collection[str], scoring_at_start: Collection[str]
+) -> list[str]:
+    """The objects ``placement`` grades the best of, for one robot.
+
+    Without ``any_of``: its ``object``, exactly as ever. With ``any_of``: the pool
+    (``object`` and ``any_of``) less the objects a peer robot's link attachments carry (that
+    robot's own copies) and those already scoring when the goal started
+    (``scoring_objects``: an earlier goal's). Empty: nothing is left for the goal to place.
+
+    Example:
+        >>> slot = {"object": "carton", "any_of": ["carton_b", "carton_2"]}
+        >>> placement_candidates(slot, {"carton_b"}, {"carton"})
+        ['carton_2']
+        >>> placement_candidates(slot, {"carton_b"}, {"carton", "carton_2"})
+        []
+        >>> placement_candidates({"object": "carton"}, {"carton"}, {"carton"})
+        ['carton']
+    """
+    names = [str(placement["object"]), *map(str, placement.get("any_of", ()))]
+    if len(names) == 1:
+        return names
+    return [n for n in names if n not in peer_carried and n not in scoring_at_start]
+
+
+def scoring_objects(
+    placement: dict[str, Any],
+    poses: Mapping[str, tuple[Any, Any]],
+    up_axes: Mapping[str, NDArray[np.float64]],
+    upright_tol_deg: float,
+    grades: Sequence[Mapping[str, Any]],
+) -> set[str]:
+    """The objects of ``poses`` (name -> ``(position, quat_wxyz)``) that ``placement_grade``
+    scores other than ``fail`` against ``placement`` (a target or an adjacent region) now.
+
+    Example:
+        >>> import numpy as np
+        >>> slot = {
+        ...     "target": {"min": [0, 0, 0], "max": [1, 1, 1]},
+        ...     "adjacent": [{"min": [0, 1, 0], "max": [1, 2, 1]}],
+        ... }
+        >>> rubric = [{"name": "semi", "score": 0.25, "region": "adjacent"}]
+        >>> level, up = np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0])
+        >>> poses = {"a": ([0.5, 1.5, 0.5], level), "b": ([5.0, 5.0, 0.0], level)}
+        >>> scoring_objects(slot, poses, {"a": up, "b": up}, 20.0, rubric)
+        {'a'}
+    """
+    return {
+        name
+        for name, (pos, quat) in poses.items()
+        if placement_grade(
+            np.asarray(pos, dtype=np.float64),
+            np.asarray(quat, dtype=np.float64),
+            up_axes[name],
+            placement,
+            upright_tol_deg,
+            grades,
+        )
+        != "fail"
+    }
 
 
 def worst_grade(grades: Iterable[str], scores: Mapping[str, float]) -> str:
@@ -4179,8 +4241,10 @@ class IsaacManifestScene(IsaacSceneBase):
         self._grade_scores = grade_scores(self._grades)
         if self._some_placed is not None:
             self._grade_scores[str(self._some_placed["name"])] = float(self._some_placed["score"])
-        # Objects already in a target when the goal starts (set_task): an earlier goal's.
-        self._already_placed: set[str] = set()
+        # The goal's prompt and the `any_of` objects already scoring when it started
+        # (`set_task`): an earlier goal's, which this goal does not place.
+        self._task_prompt = ""
+        self._scoring_at_start: set[str] = set()
         declared = {str(o["name"]): o for o in self._objects}
         # A stage object (no declared pose) keeps its authored orientation: up is +z.
         self._up_axis = {
@@ -4199,28 +4263,74 @@ class IsaacManifestScene(IsaacSceneBase):
         the prompt's rubric, or none for a prompt it does not grade; a ``sim run``
         scene keeps the rubric it resolved at build. Reply: ``graded``,
         ``grade_scores`` (``{}`` when ungraded) and ``prompts`` (the graded prompts).
+
+        A placement with ``any_of`` grades the objects that were not scoring when the goal
+        started (``placement_candidates``). The same prompt dispatched again is a retry and
+        keeps that snapshot, so an object the first attempt left half-placed can still
+        complete it. A placement left with no object makes the prompt ungraded: the reply
+        adds ``ungraded`` (why), and nothing is graded.
         """
+        ungraded = ""
         if self._placement_by_prompt is not None:
+            # ponytail: a retry is "the same prompt as the last goal"; two tour stops that send
+            # one prompt back to back read as a retry. A goal id would tell them apart.
+            retry, kept = instruction == self._task_prompt, self._scoring_at_start
             self._activate_placement_success(self._placement_by_prompt.get(instruction))
             if self._placement_success is not None:
-                self._already_placed = self._objects_in_targets()
-        return {
+                self._task_prompt = instruction
+                self._scoring_at_start = kept if retry else self._scoring_now()
+                ps = self._placement_success
+                empty = [
+                    str(p["object"])
+                    for p, names in zip(ps["placements"], self._candidates(), strict=True)
+                    if not names
+                ]
+                if empty:
+                    ungraded = (
+                        f"no object left to grade for {empty}: each is a peer robot's or was "
+                        "already in place when the goal started"
+                    )
+                    print(
+                        f"[isaac_manifest_scene] {instruction!r} ungraded: {ungraded}", flush=True
+                    )
+                    self._activate_placement_success(None)
+        reply = {
             "graded": self._placement_success is not None,
             "grade_scores": self._grade_scores if self._placement_success is not None else {},
             "prompts": sorted(self._placement_by_prompt or {}),
         }
+        return {**reply, "ungraded": ungraded} if ungraded else reply
 
-    def _objects_in_targets(self) -> set[str]:
-        """Graded objects resting in any of their placement's target boxes now."""
+    def _candidates(self) -> list[list[str]]:
+        """Per active placement, the objects this robot is graded on (``placement_candidates``)."""
         ps = self._placement_success
         assert ps is not None  # reason: only called with a rubric active
-        found = set()
+        if not any(p.get("any_of") for p in ps["placements"]):
+            return [[str(p["object"])] for p in ps["placements"]]  # no pool: as ever
+        peer_carried = {
+            name
+            for robot in self._robots()
+            if robot is not self
+            for att in robot._attachments
+            for name in att.carries
+        }
+        return [
+            placement_candidates(p, peer_carried, self._scoring_at_start) for p in ps["placements"]
+        ]
+
+    def _scoring_now(self) -> set[str]:
+        """The ``any_of`` placements' objects that grade other than ``fail`` where they lie now."""
+        ps = self._placement_success
+        assert ps is not None  # reason: only called with a rubric active
+        found: set[str] = set()
         for placement in map(self._placement_now, ps["placements"]):
-            boxes = (placement["target"], *placement.get("also_targets", ()))
-            for name in (str(placement["object"]), *map(str, placement.get("any_of", ()))):
-                pos = np.asarray(self._object_prims[name].get_world_pose()[0], dtype=np.float64)
-                if any(_in_box(pos, b) for b in boxes):
-                    found.add(name)
+            if not placement.get("any_of"):
+                continue
+            names = (str(placement["object"]), *map(str, placement["any_of"]))
+            poses = {n: self._object_prims[n].get_world_pose() for n in names}
+            found |= scoring_objects(
+                placement, poses, self._up_axis, float(ps["upright_tol_deg"]), self._grades
+            )
         return found
 
     def _grade_placements(self) -> str:
@@ -4263,24 +4373,10 @@ class IsaacManifestScene(IsaacSceneBase):
                 self._grades,
             )
 
-        # A robot that carries objects (a tote's cartons) is graded on its own: several robots
-        # run the same prompts, and a peer's carton in the same slot at its shelf is not ours.
-        # One that carries none of a slot's objects is graded on those no peer carries.
-        own = {name for att in self._attachments for name in att.carries}
-        peers = {
-            name
-            for robot in self._robots()
-            if robot is not self
-            for att in robot._attachments
-            for name in att.carries
-        }
-        for placement in map(self._placement_now, ps["placements"]):
-            # The best of the interchangeable objects (`any_of`): whichever the robot placed.
-            names = [str(placement["object"]), *map(str, placement.get("any_of", ()))]
-            names = [n for n in names if n in own] or [n for n in names if n not in peers]
-            # One already in a target at goal start was an earlier goal's: this goal places
-            # another. With none other left (a retry, a slot of one object) it grades as before.
-            names = [n for n in names if n not in self._already_placed] or names
+        # The best of each placement's candidates: whichever the robot placed.
+        for placement, names in zip(
+            map(self._placement_now, ps["placements"]), self._candidates(), strict=True
+        ):
             grades.append(
                 max(
                     (grade_one(n, placement) for n in names),
@@ -4650,13 +4746,20 @@ class IsaacManifestScene(IsaacSceneBase):
             objects[name] = oriented_box(
                 base_from_world @ world_from_local, rng.GetMin(), rng.GetMax()
             )
+        ps = self._placement_success
         placements = [
             {
-                "object": str(p["object"]),
+                # This robot's first candidate: its own copy, not a peer robot's (`any_of`).
+                "object": names[0] if names else str(p["object"]),
+                "candidates": names,
                 "target": _base_box(base_from_world, p["target"]),
                 "adjacent": [_base_box(base_from_world, a) for a in p.get("adjacent", [])],
             }
-            for p in map(self._placement_now, (self._placement_success or {}).get("placements", []))
+            for p, names in zip(
+                map(self._placement_now, (ps or {}).get("placements", [])),
+                self._candidates() if ps is not None else [],
+                strict=True,
+            )
         ]
         return {"frame": "base_frame", "objects": objects, "placements": placements}
 

@@ -1286,7 +1286,10 @@ class IsaacPlacement(BaseModel):
     (``stock_object``, ``carton_b``). Grading never reads it.
     ``any_of`` are other scene objects that fill the slot as well as ``object`` does (a tote
     of interchangeable cartons, where the policy picks whichever it reaches): the placement
-    grades the best of them. Empty: only ``object`` counts.
+    grades the best of them, less those a peer robot's link attachments carry (that robot's
+    own copies) and those already scoring when the goal started (an earlier goal's; the same
+    prompt dispatched again is a retry and keeps that snapshot). Empty: only ``object``
+    counts, exactly as without ``any_of``. A name sits in one placement of a task.
     ``context`` are the detector labels of what stands beside the object and the hand may
     brush on the way in (a tote's other cartons): queried as ``CONTEXT`` (count ``all``),
     so the tracked neighbours explain their own cells to the kernel. Never targets; never
@@ -1440,7 +1443,9 @@ class IsaacPlacementSuccess(BaseModel):
         for prompt, placements in self.tasks.items():
             if not placements:
                 raise ValueError(f"placement_success.tasks[{prompt!r}] places no object")
-            objects = [p.object for p in placements]
+            # One object fills one placement: a name in two placements' pools (`object`,
+            # `any_of`) would let one orange count for "two oranges on the plate".
+            objects = [name for p in placements for name in (p.object, *p.any_of)]
             if len(set(objects)) != len(objects):
                 raise ValueError(
                     f"placement_success.tasks[{prompt!r}] places an object twice: {objects}"
@@ -1776,13 +1781,14 @@ class IsaacSimOptions(BaseModel):
             )
         for ps in self.placement_success.tasks.values():
             for p in ps:
-                if any(
-                    regions[r].relative_to == p.object
-                    for r in (p.target, *p.also_targets, *p.adjacent)
-                ):
-                    raise ValueError(
-                        f"placement_success places {p.object!r} in a region relative_to itself"
-                    )
+                for name in (p.object, *p.any_of):
+                    if any(
+                        regions[r].relative_to == name
+                        for r in (p.target, *p.also_targets, *p.adjacent)
+                    ):
+                        raise ValueError(
+                            f"placement_success places {name!r} in a region relative_to itself"
+                        )
         placed = {
             name
             for ps in self.placement_success.tasks.values()
