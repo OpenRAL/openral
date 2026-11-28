@@ -4265,13 +4265,22 @@ class IsaacManifestScene(IsaacSceneBase):
 
         # A robot that carries objects (a tote's cartons) is graded on its own: several robots
         # run the same prompts, and a peer's carton in the same slot at its shelf is not ours.
+        # One that carries none of a slot's objects is graded on those no peer carries.
         own = {name for att in self._attachments for name in att.carries}
+        peers = {
+            name
+            for robot in self._robots()
+            if robot is not self
+            for att in robot._attachments
+            for name in att.carries
+        }
         for placement in map(self._placement_now, ps["placements"]):
             # The best of the interchangeable objects (`any_of`): whichever the robot placed.
             names = [str(placement["object"]), *map(str, placement.get("any_of", ()))]
-            names = [n for n in names if not own or n in own] or names
-            # One already in a target at goal start was an earlier goal's: this goal places another.
-            names = [n for n in names if n not in self._already_placed]
+            names = [n for n in names if n in own] or [n for n in names if n not in peers]
+            # One already in a target at goal start was an earlier goal's: this goal places
+            # another. With none other left (a retry, a slot of one object) it grades as before.
+            names = [n for n in names if n not in self._already_placed] or names
             grades.append(
                 max(
                     (grade_one(n, placement) for n in names),
