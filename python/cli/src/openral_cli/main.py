@@ -61,6 +61,7 @@ from openral_sim.cli import sim_app
 from openral_sim.registry import SCENES
 from rich.box import MINIMAL, ROUNDED
 from rich.console import Console, Group, RenderableType
+from rich.markup import escape
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
@@ -4636,19 +4637,54 @@ app.add_typer(profile_app, name="profile")
 # ── openral.cli entry-point seam ──────────────────────────────────
 
 
-def _item_name(item: CommandInfo | TyperInfo) -> str:
-    """Name of a Typer ``CommandInfo`` or ``TyperInfo`` (explicit, else derived)."""
-    if item.name:
-        return str(item.name)
+_PROBE = "openral-plugin-probe"
+
+
+def _item_names(item: CommandInfo | TyperInfo) -> set[str]:
+    """The names ``item`` adds to its group's Click group, as Typer resolves them.
+
+    Built by Typer itself, so every naming rule of the installed Typer applies: a derived
+    command name is lowercased and hyphenated, a group may take its name from its callback,
+    and an unnamed group's commands are merged into its parent under their own names.
+    """
+    probe = typer.Typer()
+    probe.command(_PROBE)(lambda: None)  # a second entry: Typer then builds a group
     if isinstance(item, CommandInfo):
-        return item.callback.__name__.replace("_", "-") if item.callback else ""
-    return (item.typer_instance.info.name or "") if item.typer_instance else ""
+        probe.registered_commands.append(item)
+    else:
+        probe.registered_groups.append(item)
+    click_group = typer.main.get_command(probe)
+    assert isinstance(click_group, click.Group)
+    return set(click_group.commands) - {_PROBE}
 
 
 def _command_names(group: typer.Typer) -> set[str]:
     """Names of the commands and sub-groups registered on ``group``."""
     items: list[CommandInfo | TyperInfo] = [*group.registered_commands, *group.registered_groups]
-    return {_item_name(i) for i in items}
+    return set().union(*(_item_names(i) for i in items))
+
+
+def _drop_replacements(
+    ep_name: str, key: str, group: typer.Typer, seen: set[str], start: tuple[int, int]
+) -> None:
+    """Remove the items a plugin appended to ``group`` that reuse a name in ``seen``."""
+    lists: tuple[tuple[list[Any], int], ...] = (
+        (group.registered_commands, start[0]),
+        (group.registered_groups, start[1]),
+    )
+    for items, first in lists:
+        for item in list(items[first:]):
+            names = _item_names(item)
+            if names & seen:
+                items.remove(item)
+                where = f"{key} " if key else ""
+                clash = ", ".join(sorted(names & seen))
+                _err.print(
+                    f"[yellow]warning:[/yellow] openral.cli plugin {escape(repr(ep_name))} "
+                    f"may not replace {escape(where + clash)}; ignored"
+                )
+            else:
+                seen |= names
 
 
 def _register_plugin_commands(eps: Iterable[EntryPoint] | None = None) -> None:
@@ -4657,8 +4693,9 @@ def _register_plugin_commands(eps: Iterable[EntryPoint] | None = None) -> None:
     Each entry point loads ``register(groups)``, where ``groups`` maps ``"deploy"``,
     ``"robot"``, ``"sim"`` and ``""`` (the root app) to their Typer apps. A plugin that
     fails is skipped with one stderr warning; one that re-registers an existing command
-    has the duplicate removed, so a plugin can add but never replace. A plugin that raises
-    mid-``register`` is rolled back. Never raises.
+    (by any name Typer resolves for it, see ``_item_names``) has the duplicate removed, so
+    a plugin can add but never replace. A plugin that raises mid-``register`` is rolled
+    back. Never raises.
 
     Plugins load while ``openral_cli.main`` is still importing, so a plugin must not import
     ``openral_cli.main`` at module level. The seam only catches appended duplicates; it does
@@ -4669,40 +4706,28 @@ def _register_plugin_commands(eps: Iterable[EntryPoint] | None = None) -> None:
             eps = entry_points(group="openral.cli")
         eps = list(eps)
     except Exception as exc:  # reason: a broken metadata lookup must not break the CLI
-        _err.print(f"[yellow]warning:[/yellow] openral.cli plugin lookup failed: {exc}")
+        _err.print(
+            f"[yellow]warning:[/yellow] openral.cli plugin lookup failed: {escape(str(exc))}"
+        )
         return
     groups = {"": app, "deploy": deploy_app, "robot": robot_app, "sim": sim_app}
     for ep in eps:
-        before = {k: _command_names(g) for k, g in groups.items()}
         counts = {
             k: (len(g.registered_commands), len(g.registered_groups)) for k, g in groups.items()
         }
         try:
+            before = {k: _command_names(g) for k, g in groups.items()}
             ep.load()(dict(groups))
+            for key, group in groups.items():
+                _drop_replacements(ep.name, key, group, before[key], counts[key])
         except Exception as exc:  # reason: plugins are third-party code
             for key, group in groups.items():
                 del group.registered_commands[counts[key][0] :]
                 del group.registered_groups[counts[key][1] :]
-            _err.print(f"[yellow]warning:[/yellow] openral.cli plugin {ep.name!r} skipped: {exc}")
-            continue
-        for key, group in groups.items():
-            n_cmds, n_groups = counts[key]
-            seen = before[key]
-            lists: tuple[tuple[list[Any], int], ...] = (
-                (group.registered_commands, n_cmds),
-                (group.registered_groups, n_groups),
+            _err.print(
+                f"[yellow]warning:[/yellow] openral.cli plugin {escape(repr(ep.name))} "
+                f"skipped: {escape(str(exc))}"
             )
-            for items, start in lists:
-                for item in items[start:]:
-                    if _item_name(item) in seen:
-                        items.remove(item)
-                        where = f"{key} " if key else ""
-                        _err.print(
-                            f"[yellow]warning:[/yellow] openral.cli plugin {ep.name!r} "
-                            f"may not replace {where}{_item_name(item)!r}; ignored"
-                        )
-                    else:
-                        seen.add(_item_name(item))
 
 
 _register_plugin_commands()
