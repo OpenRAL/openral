@@ -860,6 +860,37 @@ _Manifest forward kinematics and oriented-box helpers, moved down from `openral_
 - `link_transform(description, root, link, positions) -> NDArray` (L160) — `T_root<-link` at joint positions by name, mimic- and `urdf_curve`-aware (never tf's jaw-fraction-as-radians); `ROSConfigError` off the subtree or on a missing position.
 - `box_gap_lower_bound_m(a, b) -> float` (L198) — Separating-axis (15 axes) lower bound on the distance between two oriented boxes; exact on a face normal, `<= 0` exactly on overlap. Not a kernel mirror (see `14-duplication-watch.md` "Convex distance").
 
+### `python/core/src/openral_core/moveit_config.py`
+
+_MoveIt's robot model for any robot, generated from its manifest so `move_group` agrees with the safety kernel: the URDF tree with manifest joint names, the kernel's `collision_geometry` as the only collision shapes (tight hulls as STL meshes), `allowed_collision_pairs` as the only self-collision exemptions, one `openral_home` group. The deploy launch passes the strings as parameters (`_moveit_home_nodes`)._
+
+- const `MOVEIT_HOME_GROUP = "openral_home"` — The planning group a move home plans in. (L35)
+- const `ACCEL_RAMP_S = 0.5` — Seconds a planned joint takes to reach its velocity limit (*calibration point*; manifests carry no acceleration limit). (L55)
+- `home_group_joints(desc) -> list[str]` (L43) — The joints `home_pose` names, grippers excluded, in manifest order.
+- `moveit_joint_limits(desc) -> dict[str, dict[str, float | bool]]` (L58) — `robot_description_planning.joint_limits` for the home group: `velocity_limit`, and that over `ACCEL_RAMP_S`.
+- `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L157) — The URDF with every manifest joint renamed (mimics too), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
+- `moveit_srdf(desc, urdf_text) -> str` (L226) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+
+### `python/core/src/openral_core/urdf_joints.py`
+
+_URDF joints and which one each manifest joint drives, by the URDF's own structure (moved here from the Isaac backend, which re-exports them; MoveIt's model needs them too)._
+
+- `class UrdfJoint` — One `<joint>`: name, type, parent, child, limits, mimic. (L23)
+- `parse_urdf_joints(source) -> dict[str, UrdfJoint]` (L35) — Every joint of a URDF file (`Path`) or XML text (`str`).
+- `urdf_subtree_links(urdf, root) -> set[str]` (L74) — Every link below `root`.
+- `match_urdf_joint(j, urdf, claimed) -> str` (L89) — The URDF joint a manifest joint drives: its name, the same (parent, child), `sim_joint_name`, else the one unclaimed movable non-mimic joint below its parent link; `ROSConfigError` otherwise.
+
+### `python/core/src/openral_core/moveit_scene.py`
+
+_ROS-free maths behind the MoveIt world-octomap bridge (`moveit_scene_node`): decode the kernel's oriented `OccupancyVoxels` lattice, drop cells near the robot's manifest collision volume (MoveIt 2.12 refuses a start state in collision), encode the rest as an OcTree binary stream (octomap depth 16, key = cell index + 32768, so the octomap pose is the grid pose). Byte-checked against liboctomap `writeBinaryData`._
+
+- const `OCTREE_KEY_OFFSET = 32768` — Added to a cell index to get its octree key. (L32)
+- `occupied_cell_indices(occupancy, size_x, size_y, size_z) -> NDArray[int64]` (L39) — `(N, 3)` indices of non-zero cells (row-major, x fastest).
+- `quat_to_matrix(q_xyzw) -> NDArray` (L69) — Rotation of a unit quaternion; `ROSConfigError` when not unit (incl. all-zero).
+- `grid_pose(origin, q_xyzw) -> NDArray` (L95) — `(4, 4)` lattice pose in the message frame.
+- `cells_clear_of_robot(indices, resolution, t_frame_grid, geometry, link_poses, padding_m) -> NDArray[int64]` (L123) — Cells whose centre is more than `padding_m` from every capsule/sphere/box primitive; links without a pose are skipped.
+- `octree_binary(keys) -> bytes` (L162) — OcTree binary stream of the occupied keys, unpruned; `b""` when empty; `ROSConfigError` for a key outside `[0, 65536)`.
+
 ### `python/core/src/openral_core/perception_geometry.py`
 
 _Pre-grasp target geometry (design note `docs/reference/real-pick-place-design.md` §2.2): seed from the voxel map, SAM prompt projection, a measured region from mask + depth, a map cross-check and a re-prompt tracking gate. Pure numpy, no ROS; the producer node that wires it is a follow-up. Every threshold is a calibration point; the caps are the Safety-WG placeholders. Moved down from `openral_hal._grasp_target` (issue #418) so the Layer-2 tracker can import it._
