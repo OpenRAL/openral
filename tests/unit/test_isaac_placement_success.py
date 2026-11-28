@@ -655,3 +655,29 @@ def test_a_goal_with_no_object_left_is_ungraded(scene_mod: Any) -> None:
     reply = scene.set_task(_PROMPT)
     assert reply["graded"] is False and "carton" in reply["ungraded"]
     assert scene._placement_success is None
+
+
+def test_a_retry_of_an_ungraded_goal_stays_ungraded(scene_mod: Any) -> None:
+    """Every pool object was in place when the goal started; one is taken out before the
+    same prompt is dispatched again. The retry keeps the goal's snapshot: still ungraded."""
+    prims = _prims("carton", "carton_2")
+    scene = _robot(scene_mod, "a", ("carton", "carton_2"), prims)
+    prims["carton"].pose = (_IN_SLOT, _LEVEL)
+    prims["carton_2"].pose = (_IN_ADJACENT, _LEVEL)
+    assert scene.set_task(_PROMPT)["graded"] is False
+    prims["carton_2"].pose = (_ELSEWHERE, _LEVEL)
+    assert scene.set_task(_PROMPT)["graded"] is False
+
+
+def test_a_sim_run_rubric_snapshots_the_pool_at_its_first_tick(scene_mod: Any) -> None:
+    """``sim run`` boots with its rubric and never calls ``set_task``: a pool object resting
+    in the slot when the episode starts does not complete it; the one the robot places does."""
+    prims = _prims("carton", "carton_2")
+    scene = _robot(scene_mod, "a", ("carton", "carton_2"), prims)
+    spec = scene._placement_by_prompt[_PROMPT]
+    scene._placement_by_prompt = None
+    scene._activate_placement_success(spec)
+    prims["carton_2"].pose = (_IN_SLOT, _LEVEL)
+    assert _grade(scene) == "fail"
+    prims["carton"].pose = (_IN_SLOT + np.array([0.1, 0.0, 0.0]), _LEVEL)
+    assert _grade(scene) == "complete"

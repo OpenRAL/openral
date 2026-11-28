@@ -4245,6 +4245,9 @@ class IsaacManifestScene(IsaacSceneBase):
         # (`set_task`): an earlier goal's, which this goal does not place.
         self._task_prompt = ""
         self._scoring_at_start: set[str] = set()
+        # A rubric with no goal-start snapshot yet (`sim run`'s, which no `set_task` starts)
+        # takes it at its first grading tick, where the episode's objects lie.
+        self._snapshot_due = spec is not None
         declared = {str(o["name"]): o for o in self._objects}
         # A stage object (no declared pose) keeps its authored orientation: up is +z.
         self._up_axis = {
@@ -4268,7 +4271,8 @@ class IsaacManifestScene(IsaacSceneBase):
         started (``placement_candidates``). The same prompt dispatched again is a retry and
         keeps that snapshot, so an object the first attempt left half-placed can still
         complete it. A placement left with no object makes the prompt ungraded: the reply
-        adds ``ungraded`` (why), and nothing is graded.
+        adds ``ungraded`` (why), and nothing is graded; a retry of it stays ungraded. A ``sim run``
+        rubric takes its snapshot at its first grading tick, where the episode's objects lie.
         """
         ungraded = ""
         if self._placement_by_prompt is not None:
@@ -4279,6 +4283,7 @@ class IsaacManifestScene(IsaacSceneBase):
             if self._placement_success is not None:
                 self._task_prompt = instruction
                 self._scoring_at_start = kept if retry else self._scoring_now()
+                self._snapshot_due = False
                 ps = self._placement_success
                 empty = [
                     str(p["object"])
@@ -4293,7 +4298,10 @@ class IsaacManifestScene(IsaacSceneBase):
                     print(
                         f"[isaac_manifest_scene] {instruction!r} ungraded: {ungraded}", flush=True
                     )
+                    snapshot = self._scoring_at_start
                     self._activate_placement_success(None)
+                    # Still this goal: a retry of it keeps the snapshot and stays ungraded.
+                    self._task_prompt, self._scoring_at_start = instruction, snapshot
         reply = {
             "graded": self._placement_success is not None,
             "grade_scores": self._grade_scores if self._placement_success is not None else {},
@@ -4323,9 +4331,7 @@ class IsaacManifestScene(IsaacSceneBase):
         ps = self._placement_success
         assert ps is not None  # reason: only called with a rubric active
         found: set[str] = set()
-        for placement in map(self._placement_now, ps["placements"]):
-            if not placement.get("any_of"):
-                continue
+        for placement in map(self._placement_now, (p for p in ps["placements"] if p.get("any_of"))):
             names = (str(placement["object"]), *map(str, placement["any_of"]))
             poses = {n: self._object_prims[n].get_world_pose() for n in names}
             found |= scoring_objects(
@@ -4337,6 +4343,9 @@ class IsaacManifestScene(IsaacSceneBase):
         """Advance each placed object's rest window and grade the episode (worst placement)."""
         ps = self._placement_success
         assert ps is not None  # reason: only called when placement_success is set
+        if self._snapshot_due:
+            self._snapshot_due = False
+            self._scoring_at_start = self._scoring_now()
         self._grade_clock_s += float(self.sim_dt_per_tick_s or 0.0)
         now = self._grade_clock_s
         settle_s = float(ps["settle_s"])
