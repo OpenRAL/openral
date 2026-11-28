@@ -198,6 +198,28 @@ def test_a_stop_against_a_peer_robot_names_the_other_robot() -> None:
     assert "clear the obstacle" not in hint and "self-collision" not in hint
 
 
+def test_an_unmeasured_payload_against_a_peer_robot_still_says_wait_for_it() -> None:
+    """#767 review: a carried stand-in hitting a peer cell must not get only the re-grasp
+    hint; the wait-for-the-other-robot guidance stays, and the stand-in is named."""
+    hint = reflect_on_failure(
+        "aborted",
+        "safety_estop:...",
+        failure_kind="FAILURE_SAFETY_ESTOP",
+        evidence_json=CollisionEvidence(
+            collision_kind="peer",
+            link_a="attached:pinch:right_gripper@12083333964",
+            link_b_or_object="peer_voxel_303044",
+            min_distance_m=-0.01,
+            horizon_step=0,
+            payload_evidence_kind="pinch_fallback",
+            payload_evidence_ref="untracked_grasp",
+        ).model_dump_json(),
+    )
+    assert "another robot" in hint and "wait for the other robot" in hint
+    assert "stand-in" in hint and "until an operator resets it" in hint
+    assert "re-grasp" not in hint and "clear the obstacle" not in hint
+
+
 def test_a_stalled_clock_is_not_reported_as_a_stuck_skill() -> None:
     """A ``clock_stalled`` deadline miss means the stack stopped, not the skill."""
     stalled = TimeoutEvidence(

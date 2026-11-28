@@ -391,6 +391,22 @@ def _reflect_on_safety_stop(evidence_json: str) -> str:
 
 def _reflect_on_collision(evidence: CollisionEvidence) -> str:
     """Strategy hint for a kernel collision stop: a carried stand-in, the robot, the world."""
+    # Peer first (#767): an unmeasured stand-in against another robot still needs the
+    # wait-for-the-robot guidance, not only the re-grasp one.
+    if evidence.collision_kind == "peer":
+        stand_in = (
+            " (what the hand carries was checked as a conservative stand-in, see evidence: "
+            "payload_evidence_kind)"
+            if evidence.payload_evidence_kind in _UNMEASURED_PAYLOAD_KINDS
+            else ""
+        )
+        return (
+            "the safety kernel stopped a collision with another robot of this workcell (see "
+            f"evidence: which link, against which peer cell){stand_in} — the stop stays latched "
+            "until an operator resets it, so no goal runs before that; then wait for the other "
+            "robot to move away or ask the operator, repeating the same motion beside it will "
+            "stop again."
+        )
     if evidence.payload_evidence_kind in _UNMEASURED_PAYLOAD_KINDS:
         return (
             "the safety kernel stopped what the hand carries, but perception never measured "
@@ -406,14 +422,6 @@ def _reflect_on_collision(evidence: CollisionEvidence) -> str:
             "stop stays latched until an operator resets it, so no goal runs before that; "
             "then change the approach or start pose, the commanded arm configuration hits "
             "the robot itself and repeating it will stop again."
-        )
-    if evidence.collision_kind == "peer":
-        return (
-            "the safety kernel stopped a collision with another robot of this workcell (see "
-            "evidence: which link, against which peer cell) — the stop stays latched until an "
-            "operator resets it, so no goal runs before that; then wait for the other robot "
-            "to move away or ask the operator, repeating the same motion beside it will stop "
-            "again."
         )
     where = (
         ""
