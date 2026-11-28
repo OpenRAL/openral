@@ -547,6 +547,16 @@ def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> Non
     measured["q"] = [1.5, -2.0, 0.7, 0.9, 0.3]  # drove, and a restock left the arms out
     stow(None, "nav")
     assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45], frozenset({"base_x", "base_y", "base_yaw"}))]
+    # A joint already at its stow value (the lift reading -1e-6 m, below its 0 limit) is held.
+    measured["q"] = [1.5, -2.0, 0.7, -1.3e-6, 0.3]
+    stow(None, "nav")
+    assert ramps[-1] == (
+        [1.5, -2.0, 0.7, -1.3e-6, -0.45],
+        frozenset({"base_x", "base_y", "base_yaw", "lift"}),
+    )
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45]  # already stowed: nothing to command
+    stow(None, "nav")
+    assert len(ramps) == 2
     params["stow_arms_before_base_skill"] = False
     stow(None, "nav")
-    assert len(ramps) == 1
+    assert len(ramps) == 2

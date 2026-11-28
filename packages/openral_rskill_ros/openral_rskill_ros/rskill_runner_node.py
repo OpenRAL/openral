@@ -3794,11 +3794,24 @@ if _ROS2_AVAILABLE:
                     + " ".join(f"{n}={v:.3f}" for n, v in zip(names, measured, strict=True))
                 )
                 return
+            # A joint already at its stow value is held, not commanded: the kernel then takes
+            # its measured value unchecked, as the starting pose holds the joints it does not
+            # name. Commanded, a lift reading -1e-6 m put the ramp's first waypoint below the
+            # lift's 0 limit and the kernel latched (aisle t63).
+            held = base | {
+                n
+                for n, m, s in zip(names, measured, self._stow_pose, strict=True)
+                if abs(m - s) <= _STOW_HOLD_TOLERANCE
+            }
             target = [
-                m if n in base else s
+                m if n in held else s
                 for n, m, s in zip(names, measured, self._stow_pose, strict=True)
             ]
-            outcome = self._interpolate_starting_pose(target, goal_handle, held_joints=base)
+            if held.issuperset(names):
+                return
+            outcome = self._interpolate_starting_pose(
+                target, goal_handle, held_joints=frozenset(held)
+            )
             self.get_logger().info(
                 f"rskill_runner.arms_stowed skill={rskill_id} "
                 f"outcome={'done' if outcome is None else outcome[1]}"
@@ -5416,6 +5429,10 @@ def hold_action(
             "stamp_ns": time.time_ns(),
         }
     )
+
+
+#: A stow joint within this of its stow value (rad, or m) is held, not commanded.
+_STOW_HOLD_TOLERANCE = 1e-3
 
 
 def starting_pose_ramp_steps(
