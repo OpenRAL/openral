@@ -913,6 +913,9 @@ def _link_attachment_carriers(
     links |= {j.parent_link for j in description.joints} | {
         f.parent_link for f in description.fixed_attachments
     }
+    links |= {m.child_link for m in description.mimic_joints} | {
+        m.parent_link for m in description.mimic_joints
+    }
     fixed = list(description.fixed_attachments)
     geometry = list(description.collision_geometry)
     pairs = list(description.allowed_collision_pairs)
@@ -1064,7 +1067,7 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
             )
         lo = [min(c[i] for c in corners) for i in range(3)]
         hi = [max(c[i] for c in corners) for i in range(3)]
-        hi[2] += float(entry["contents_above_m"])  # type: ignore[arg-type]  # reason: YAML number
+        hi[2] += float(entry["contents_above_m"])
         links.append(str(entry["prim"]).replace("/", "_"))
         boxes.extend([(a + b) / 2 for a, b in zip(lo, hi, strict=True)] + [0.0, 0.0, 0.0])
         boxes.extend((b - a) / 2 for a, b in zip(lo, hi, strict=True))
