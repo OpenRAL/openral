@@ -223,15 +223,119 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     return ET.tostring(root, encoding="unicode")
 
 
-def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
-    """MoveIt's ``robot_description_semantic``: the home group and the kernel's exemptions.
+def _urdf_root(urdf_text: str) -> str:
+    """The URDF's root link: the one link that is no joint's child."""
+    root = ET.fromstring(urdf_text)
+    children = {c.attrib["link"] for c in root.iter("child")}
+    roots = [el.attrib["name"] for el in root.findall("link") if el.attrib["name"] not in children]
+    if len(roots) != 1:
+        raise ROSConfigError(f"URDF has {len(roots)} root links {roots}; MoveIt needs one")
+    return roots[0]
 
-    The group is ``home_group_joints``; ``disable_collisions`` is exactly the manifest's
-    ``allowed_collision_pairs`` (the kernel's self-collision matrix). No virtual joint:
-    the URDF root is MoveIt's model frame, as it is the voxel grid's base frame.
+
+def _chain_movable(urdf_text: str, tip: str) -> list[str]:
+    """Movable URDF joints from the root down to ``tip``, root first (``[]`` if not a link)."""
+    joints = parse_urdf_joints(urdf_text)
+    by_child = {j.child: j for j in joints.values()}
+    chain: list[str] = []
+    link = tip
+    while link in by_child:
+        j = by_child[link]
+        if j.joint_type not in ("fixed", "floating") and j.mimic is None:
+            chain.append(j.name)
+        link = j.parent
+    return chain[::-1]
+
+
+def end_effector_tip_link(desc: RobotDescription, ee_name: str) -> str:
+    """The link an end effector's arm chain ends at (MoveIt plans its pose goals for it).
+
+    In order: its declared ``parent_link``; the parent link of the joint named after it
+    (a gripper joint); the parent link of the robot's only gripper joint; else the end
+    effector's own name as a link (``tool0``, ``flange``). The MoveIt model generator
+    checks the result is a URDF link; the runner resolves it the same way, with no URDF.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(name="r", end_effectors=[NS(name="tool0", parent_link=None)], joints=[])
+        >>> end_effector_tip_link(desc, "tool0")
+        'tool0'
+    """
+    ee = next((e for e in desc.end_effectors if e.name == ee_name), None)
+    if ee is not None and ee.parent_link:
+        return str(ee.parent_link)
+    named = next((j for j in desc.joints if j.name == ee_name), None)
+    if named is not None:
+        return str(named.parent_link)
+    grippers = [j for j in desc.joints if j.role == "gripper"]
+    if len(grippers) == 1:
+        return str(grippers[0].parent_link)
+    return ee_name
+
+
+def _sensor_mount_link(sensor: object, links: set[str]) -> str | None:
+    frame = getattr(sensor, "parent_frame", None) or getattr(sensor, "frame_id", None)
+    return str(frame) if frame in links else None
+
+
+def moveit_groups(desc: RobotDescription, urdf_text: str) -> dict[str, tuple[str, str]]:
+    """Every chain group MoveIt plans in: ``{name: (base_link, tip_link)}``.
+
+    One per end effector (named after it), from the URDF root to its tip link
+    (``end_effector_tip_link``), and one per camera a joint chain moves (named after the
+    sensor), to its mount link, for look-at goals. A chain with no movable joint (a fixed
+    camera) is no group. ``openral_home`` is a joint group, not listed here.
+    """
+    root = _urdf_root(urdf_text)
+    links = {el.attrib["name"] for el in ET.fromstring(urdf_text).findall("link")}
+    groups: dict[str, tuple[str, str]] = {}
+    for ee in desc.end_effectors:
+        tip = end_effector_tip_link(desc, ee.name)
+        if tip not in links:
+            raise ROSConfigError(
+                f"end effector {ee.name!r} of {desc.name!r} resolves to {tip!r}, which is no "
+                "URDF link; declare its end_effectors[].parent_link"
+            )
+        if _chain_movable(urdf_text, tip):
+            groups[ee.name] = (root, tip)
+    for sensor in desc.sensors:
+        mount = _sensor_mount_link(sensor, links)
+        if mount is not None and sensor.name not in groups and _chain_movable(urdf_text, mount):
+            groups[sensor.name] = (root, mount)
+    return groups
+
+
+#: Movable joints a chain needs to reach an arbitrary 6-D pose.
+_FULL_POSE_DOF = 6
+
+
+def moveit_kinematics(desc: RobotDescription, urdf_text: str) -> dict[str, dict[str, object]]:
+    """``robot_description_kinematics``: KDL for every chain group.
+
+    A chain of fewer than six movable joints solves position only (a 5-DoF arm cannot
+    reach an arbitrary orientation).
+    """
+    out: dict[str, dict[str, object]] = {}
+    for name, (_base, tip) in moveit_groups(desc, urdf_text).items():
+        out[name] = {
+            "kinematics_solver": "kdl_kinematics_plugin/KDLKinematicsPlugin",
+            "kinematics_solver_timeout": 0.05,
+            "position_only_ik": len(_chain_movable(urdf_text, tip)) < _FULL_POSE_DOF,
+        }
+    return out
+
+
+def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
+    """MoveIt's ``robot_description_semantic``: the planning groups and the kernel's exemptions.
+
+    ``openral_home`` (``home_group_joints``) when the robot declares a home pose, one chain
+    group per end effector and moving camera (``moveit_groups``), and a ``home`` named state
+    for each group the home pose fully covers. ``disable_collisions`` is exactly the
+    manifest's ``allowed_collision_pairs`` (the kernel's self-collision matrix). No virtual
+    joint: the URDF root is MoveIt's model frame, as it is the voxel grid's base frame.
 
     Raises:
-        ROSConfigError: The robot declares no ``home_pose`` (nothing to plan).
+        ROSConfigError: The robot has nothing to plan (no home pose, no arm, no moving camera).
 
     Example:
         >>> from types import SimpleNamespace as NS
@@ -239,23 +343,33 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ...     name="r",
         ...     home_pose={"j1": 0.0, "jaw": 0.5},
         ...     joints=[NS(name="j1", role="arm"), NS(name="jaw", role="gripper")],
+        ...     end_effectors=[],
+        ...     sensors=[],
         ...     allowed_collision_pairs=[("base", "l1")],
         ... )
-        >>> srdf = ET.fromstring(moveit_srdf(desc, '<robot name="r"/>'))
+        >>> urdf = '<robot name="r"><link name="base"/></robot>'
+        >>> srdf = ET.fromstring(moveit_srdf(desc, urdf))
         >>> [j.get("name") for j in srdf.find("group").iter("joint")]
         ['j1']
         >>> srdf.find("disable_collisions").attrib["link2"]
         'l1'
     """
-    joints = home_group_joints(desc)
-    if not joints:
+    home_joints = home_group_joints(desc)
+    chains = moveit_groups(desc, urdf_text)
+    if not home_joints and not chains:
         raise ROSConfigError(
-            f"robot {desc.name!r} declares no home_pose: MoveIt has no group to plan"
+            f"robot {desc.name!r} has nothing for MoveIt to plan: no home_pose, no arm, "
+            "no moving camera"
         )
     robot = ET.Element("robot", name=ET.fromstring(urdf_text).attrib.get("name", desc.name))
-    group = ET.SubElement(robot, "group", name=MOVEIT_HOME_GROUP)
-    for name in joints:
-        ET.SubElement(group, "joint", name=name)
+    if home_joints:
+        group = ET.SubElement(robot, "group", name=MOVEIT_HOME_GROUP)
+        for name in home_joints:
+            ET.SubElement(group, "joint", name=name)
+    for name, (base, tip) in chains.items():
+        ET.SubElement(
+            ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
+        )
     for a, b in desc.allowed_collision_pairs:
         ET.SubElement(robot, "disable_collisions", link1=a, link2=b, reason="openral")
     return ET.tostring(robot, encoding="unicode")
