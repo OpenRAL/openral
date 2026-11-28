@@ -49,10 +49,14 @@ instance mask's largest external outline, simplified to at most 64 pixel points
 in the same frame as the box. The robot console draws the contours on the
 camera tile. It emits no action chunks and drives no actuators.
 
+When `deploy_e2e` folds this leg into a SAM 3 tracker locator on the same weights and
+`score_threshold` (one SAM 3 per robot), the locator's `detector_query` topic also
+retargets this leg's vocabulary.
+
 | Field | Value |
 | --- | --- |
 | Actions | `detect` |
-| Objects | box (retarget via the `detector_query` topic) |
+| Objects | box (set by `object_detector_query`; a standalone continuous node is not retargetable) |
 | Scenes  | warehouse, indoor |
 | Embodiment | embodiment-agnostic (any RGB camera ≥ 640×480) |
 
