@@ -17,7 +17,7 @@ and every non-literal `failure_bus.topic_for(<source>)` is `{source}`, a `Failur
 Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 `just lint` and pre-commit fail when this page is stale.
 
-## Topics (62)
+## Topics (63)
 
 | Name | Type | Publishers | Subscribers |
 |---|---|---|---|
