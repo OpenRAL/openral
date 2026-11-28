@@ -15,7 +15,6 @@ Three tiers, as in ``test_sam3_detector.py``:
 
 from __future__ import annotations
 
-import importlib.util
 import pathlib
 import sys
 import types
@@ -179,6 +178,45 @@ def test_a_tracker_that_fails_to_load_leaves_no_ownerless_model(
     release_sam3(det)
 
 
+def test_a_tracker_processor_that_fails_publishes_no_half_tracker(
+    fake_transformers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tracker's model and processor land together: a failed processor load is retried."""
+    import transformers
+
+    original = transformers.Sam3TrackerProcessor.from_pretrained
+
+    def boom(cls: Any, repo: str, *, revision: str) -> Any:
+        raise RuntimeError("processor download failed")
+
+    det = acquire_sam3("facebook/sam3@abc", "cpu")
+    monkeypatch.setattr(transformers.Sam3TrackerProcessor, "from_pretrained", classmethod(boom))
+    with pytest.raises(RuntimeError, match="processor download failed"):
+        acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    assert det.tracker_model is None and det.tracker_processor is None
+    monkeypatch.setattr(transformers.Sam3TrackerProcessor, "from_pretrained", original)
+    seg = acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    assert seg.tracker_model is not None and seg.tracker_processor is not None
+    release_sam3(seg)
+    release_sam3(det)
+
+
+def test_gated_weights_without_access_raise_a_typed_actionable_error(
+    fake_transformers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 401/403 (transformers raises OSError) names the licence page and HF_TOKEN."""
+    import transformers
+    from openral_core.exceptions import ROSRuntimeError
+
+    def gated(cls: Any, repo: str, *, revision: str, dtype: Any = None) -> Any:
+        raise OSError(f"You are trying to access a gated repo {repo}. 401 Client Error")
+
+    monkeypatch.setattr(transformers.Sam3Model, "from_pretrained", classmethod(gated))
+    with pytest.raises(ROSRuntimeError, match=r"huggingface\.co/facebook/sam3.*HF_TOKEN"):
+        acquire_sam3("facebook/sam3@abc", "cpu")
+    assert ("facebook/sam3@abc", "cpu") not in sam3_shared._CACHE
+
+
 def test_closing_the_segmenter_leaves_the_detector_loaded(fake_transformers: list[str]) -> None:
     det = Sam3Detector(
         labels=["box"], model_id="d", weights_source="facebook/sam3@abc", device="cpu"
@@ -320,18 +358,32 @@ def _cuda_present() -> bool:
     return bool(torch.cuda.is_available())
 
 
-def _hub_token_present() -> bool:
-    if importlib.util.find_spec("huggingface_hub") is None:
-        return False
-    from huggingface_hub import get_token
+def _sam3_weights_unreachable(manifest: pathlib.Path) -> str | None:
+    """Why the pinned gated SAM 3 snapshot can't load here, or ``None`` when it can.
 
-    return get_token() is not None
+    A cached snapshot loads with no network or token; otherwise it downloads only with a
+    token and the Hub reachable. The reason matches ``[capability_gaps.hf-cache]``.
+    """
+    from huggingface_hub import constants, get_token, try_to_load_from_cache
+    from openral_core.schemas import RSkillManifest
+    from openral_rskill import split_repo_revision
+
+    uri = RSkillManifest.from_yaml(str(manifest)).weights_uri or ""
+    repo, rev = split_repo_revision(uri.removeprefix("hf://"))
+    if isinstance(try_to_load_from_cache(repo, "model.safetensors", revision=rev), str):
+        return None
+    if constants.HF_HUB_OFFLINE or get_token() is None:
+        return (
+            f"{repo}@{rev} is not in the local HF cache, and the gated repo needs an HF "
+            "token whose account accepted the SAM License, online, to fetch it"
+        )
+    return None
 
 
 @pytest.mark.skipif(not _cuda_present(), reason="requires a CUDA GPU (CLAUDE.md §1.12)")
 def test_e2e_segments_a_located_cat_on_the_shared_backbone() -> None:
-    if not _hub_token_present():
-        pytest.skip("facebook/sam3 is gated: needs an HF token whose account accepted the licence")
+    if (reason := _sam3_weights_unreachable(_LOCATOR)) is not None:
+        pytest.skip(reason)
     import numpy as np
     from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
     from PIL import Image
