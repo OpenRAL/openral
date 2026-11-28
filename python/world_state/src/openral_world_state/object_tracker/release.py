@@ -151,18 +151,23 @@ def release_track(
         released = _released(_gravity_box(track.box.frame_id, t, half))
     except ValueError as tilted_exc:
         # The tilted body's yaw box breaks the caps (t22, 2026-11-26: a 0.15 m carton let go
-        # at a tilt enclosed to 0.18 x 0.16 x 0.21 m half-extents). It settles upright under
-        # gravity, so keep the object's own (capped) box, yaw-aligned at the release pose,
-        # instead of losing the track and with it the place evidence.
-        yaw = math.atan2(float(t[1, 0]), float(t[0, 0]))
-        upright = t.copy()
-        upright[:3, :3] = [
+        # at a tilt enclosed to 0.18 x 0.16 x 0.21 m half-extents). Gravity settles it on
+        # the face nearest the floor, so keep the object's own (capped) box as it will rest:
+        # its most vertical body axis up, yawed along the next one, at the release pose.
+        # This is the settled footprint, not the envelope of the body at the release pose.
+        rot = t[:3, :3]
+        up = max((2, 0, 1), key=lambda i: round(abs(float(rot[2, i])), 9))  # z wins a tie
+        along, across = (i for i in (0, 1, 2) if i != up)
+        yaw = math.atan2(float(rot[1, along]), float(rot[0, along]))
+        settled = t.copy()
+        settled[:3, :3] = [
             [math.cos(yaw), -math.sin(yaw), 0.0],
             [math.sin(yaw), math.cos(yaw), 0.0],
             [0.0, 0.0, 1.0],
         ]
+        settled_half = np.asarray([half[along], half[across], half[up]])
         try:
-            released = _released(_gravity_box(track.box.frame_id, upright, half))
+            released = _released(_gravity_box(track.box.frame_id, settled, settled_half))
             log.info("object_tracker.release_upright", object_id=object_id, tilted=str(tilted_exc))
         except ValueError as exc:
             log.warning(
