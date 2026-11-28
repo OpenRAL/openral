@@ -508,8 +508,17 @@ def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> Non
     from types import SimpleNamespace
 
     runner = _load_runner()
-    joints = [SimpleNamespace(name=n) for n in ("base_x", "base_y", "base_yaw", "arm_1", "arm_2")]
-    measured = {"q": [0.0, 0.0, 0.0, 0.0, -0.45]}
+    joints = [
+        SimpleNamespace(name=n, position_limits=lim)
+        for n, lim in (
+            ("base_x", None),
+            ("base_y", None),
+            ("base_yaw", None),
+            ("lift", (0.0, 0.35)),
+            ("arm_2", (-1.0, 1.0)),
+        )
+    ]
+    measured = {"q": [0.0, 0.0, 0.0, -4.4e-7, -0.45]}  # the lift a hair below its range
     ramps: list[tuple[list[float], frozenset[str]]] = []
     log = SimpleNamespace(info=lambda *_a, **_k: None)
     node = SimpleNamespace(
@@ -534,7 +543,7 @@ def test_a_base_only_skill_ramps_the_arms_back_to_their_first_goal_pose() -> Non
     stow = MethodType(cls._stow_arms, node)
 
     stow(None, "nav")  # first base-only goal: records, moves nothing
-    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45] and ramps == []
+    assert node._stow_pose == [0.0, 0.0, 0.0, 0.0, -0.45] and ramps == []  # clamped in range
     measured["q"] = [1.5, -2.0, 0.7, 0.9, 0.3]  # drove, and a restock left the arms out
     stow(None, "nav")
     assert ramps == [([1.5, -2.0, 0.7, 0.0, -0.45], frozenset({"base_x", "base_y", "base_yaw"}))]

@@ -3781,7 +3781,14 @@ if _ROS2_AVAILABLE:
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
             base = frozenset(self._description.base_joints or ())
             if self._stow_pose is None:
-                self._stow_pose = measured
+                # Into each joint's declared range: a spawn reading a hair past a limit (the
+                # lift at -4e-7 m, aisle t61) would fail every later ramp's range check.
+                self._stow_pose = [
+                    v
+                    if j.position_limits is None
+                    else min(max(v, j.position_limits[0]), j.position_limits[1])
+                    for j, v in zip(self._description.joints, measured, strict=True)
+                ]
                 self.get_logger().info(
                     f"rskill_runner.stow_pose_recorded skill={rskill_id} "
                     + " ".join(f"{n}={v:.3f}" for n, v in zip(names, measured, strict=True))
