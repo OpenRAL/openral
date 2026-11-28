@@ -442,6 +442,7 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     """
     root = _manifest_named(desc, urdf_text)
     specs = {j.name: j for j in desc.joints}
+    _freeze_undriven(root, set(specs))
     for el in root.iter("joint"):
         if "name" in el.attrib and el.find("parent") is not None:
             _set_position_limits(el, specs.get(el.attrib["name"]))
@@ -493,6 +494,31 @@ def _manifest_named(desc: RobotDescription, urdf_text: str) -> ET.Element:
             mimic.set("joint", renamed.get(mimic.attrib["joint"], mimic.attrib["joint"]))
     _add_fixed_attachments(desc, root)
     return root
+
+
+def _freeze_undriven(root: ET.Element, driven: set[str]) -> None:
+    """Fix every movable URDF joint no manifest joint drives and no mimic follows.
+
+    Wheels and passive casters: nothing publishes their state on ``/joint_states`` and
+    MoveIt never plans them, but ``move_group`` refuses to plan until it knows every
+    movable joint ("the complete state of the robot is not yet known"; q5090 aisle h14).
+
+    Example:
+        >>> root = ET.fromstring('''<robot><joint name="j1" type="revolute"/>
+        ...   <joint name="wheel" type="continuous"><axis xyz="0 1 0"/></joint></robot>''')
+        >>> _freeze_undriven(root, {"j1"})
+        >>> [(j.get("name"), j.get("type")) for j in root.iter("joint")]
+        [('j1', 'revolute'), ('wheel', 'fixed')]
+    """
+    for el in root.iter("joint"):
+        if el.get("type") in ("fixed", None) or el.get("name") in driven:
+            continue
+        if el.find("mimic") is not None:
+            continue
+        el.set("type", "fixed")
+        for tag in ("axis", "limit", "dynamics", "safety_controller"):
+            for child in el.findall(tag):
+                el.remove(child)
 
 
 def _add_fixed_attachments(desc: RobotDescription, root: ET.Element) -> None:
