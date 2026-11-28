@@ -296,7 +296,7 @@ def _dispatch_repl_line(line: str) -> None:
         app(args=tokens, prog_name="openral", standalone_mode=False)
     except click.exceptions.UsageError as exc:
         exc.show()
-    except click.exceptions.Abort:
+    except typer.Abort:  # click.exceptions.Abort before Typer 0.29, its own after
         console.print("[yellow]aborted[/yellow]")
     except SystemExit:
         # Some commands still call sys.exit; swallow it so the REPL survives.
@@ -4653,9 +4653,9 @@ def _item_names(item: CommandInfo | TyperInfo) -> set[str]:
         probe.registered_commands.append(item)
     else:
         probe.registered_groups.append(item)
-    click_group = typer.main.get_command(probe)
-    assert isinstance(click_group, click.Group)
-    return set(click_group.commands) - {_PROBE}
+    # Typer >= 0.29 builds its own vendored Click group, not a `click.Group`: read `.commands`.
+    commands: dict[str, Any] = typer.main.get_command(probe).commands  # type: ignore[attr-defined]
+    return set(commands) - {_PROBE}
 
 
 def _command_names(group: typer.Typer) -> set[str]:
