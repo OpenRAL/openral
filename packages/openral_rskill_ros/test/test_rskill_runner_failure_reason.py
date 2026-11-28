@@ -249,3 +249,25 @@ def test_classify_runtime_failure_agrees_with_its_label() -> None:
         assert failure_kind == kind
         # The thin label projection can never disagree with the pair.
         assert RskillRunnerNode._label_runtime_failure(exc) == reason
+
+
+def test_release_after_load_oom_frees_the_half_built_policy() -> None:
+    """Only the traceback holds a policy that OOMed mid-load; releasing drops it."""
+    import weakref
+
+    from openral_rskill_ros.rskill_runner_node import _release_after_load_oom
+
+    class _Policy:
+        pass
+
+    def _load() -> None:
+        policy = _Policy()
+        refs.append(weakref.ref(policy))
+        raise RuntimeError("CUDA out of memory")
+
+    refs: list[weakref.ref[_Policy]] = []
+    try:
+        _load()
+    except RuntimeError as exc:
+        _release_after_load_oom(exc)
+        assert refs[0]() is None

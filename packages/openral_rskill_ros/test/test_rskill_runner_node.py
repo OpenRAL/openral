@@ -1587,7 +1587,9 @@ def test_untyped_step_failure_carries_unknown_kind() -> None:
         "CUDA error: CUBLAS_STATUS_ALLOC_FAILED when calling `cublasCreate(handle)`",
     ],
 )
-def test_out_of_memory_while_loading_carries_a_typed_reason(message: str) -> None:
+def test_out_of_memory_while_loading_carries_a_typed_reason(
+    message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A CUDA OOM while the policy loads ends typed, never as an empty-reason abort.
 
     Observed live (two-robot restock aisle): ``to_empty`` OOMed inside the resolver, the
@@ -1595,11 +1597,16 @@ def test_out_of_memory_while_loading_carries_a_typed_reason(message: str) -> Non
     reason=''`` and kept re-dispatching the same load.
     """
     from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros import rskill_runner_node
+
+    released: list[BaseException] = []
+    monkeypatch.setattr(rskill_runner_node, "_release_after_load_oom", released.append)
 
     def _oom(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError(message)
 
     result = _dispatch_and_get_result(_oom)
+    assert len(released) == 1  # the half-loaded policy's VRAM is handed back
     assert not result.success
     assert result.failure_reason.startswith("ROSGPUMemoryError:"), result.failure_reason
     assert result.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
