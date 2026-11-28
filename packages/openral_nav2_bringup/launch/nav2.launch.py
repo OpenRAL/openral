@@ -13,7 +13,9 @@ mobile base. Base ships panda_mobile's values (``robot_radius: 0.35``, ``inflati
 tuning in the base file, but are clamped to the manifest's kernel ``BODY_TWIST`` bounds
 (``_cap_speeds``) so Nav2 never commands a twist the safety kernel would E-stop. A
 ``base_kinematics: differential`` base also gets ``_dock_differential`` (rotation shim around MPPI,
-tight goal checker) so it ends on the goal pose.
+tight goal checker) so it ends on the goal pose. ``robot_yaml`` also sizes the backup-recovery
+navigate-to-pose tree (``nav_to_pose_tree``: a stuck controller backs the base up first); without
+it Nav2's stock tree runs.
 
 Unlike slam_toolbox (idles until the Reasoner activates it), Nav2 is always-on: each sub-node is a
 ``LifecycleNode`` driven by ``lifecycle_manager_navigation`` (``autostart=true``). The Reasoner
@@ -29,7 +31,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -41,6 +43,9 @@ from launch.actions import (
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+
+if TYPE_CHECKING:
+    from openral_core import RobotDescription
 
 #: How long ``lifecycle_manager_navigation`` waits for a managed server's bond
 #: heartbeat before declaring it dead and tearing down the whole Nav2 stack.
@@ -140,8 +145,10 @@ def generate_launch_description() -> LaunchDescription:
                 "inflation_radius from the footprint, motion_model from "
                 "base_kinematics) so one shared base file serves any mobile "
                 "base; a differential base also gets the rotation-shim "
-                "docking rewrite (controller plugin, goal/progress checkers). "
-                "Empty string uses params_file verbatim."
+                "docking rewrite (controller plugin, goal/progress checkers), and "
+                "bt_navigator gets the backup-recovery tree sized from its "
+                "footprint_polygon. Empty string uses params_file verbatim and "
+                "Nav2's stock navigate_to_pose tree."
             ),
         ),
         DeclareLaunchArgument(
@@ -363,95 +370,163 @@ def _dock_differential(params: dict[str, Any]) -> None:
     progress["movement_time_allowance"] = 20.0
 
 
-#: Nav2's costmap ``footprint_padding`` default (neither shipped config overrides it).
+#: Nav2's costmap defaults, used where the params file does not set them.
 NAV2_FOOTPRINT_PADDING_M = 0.01
-#: The backup-recovery tree's reverse speed (m/s), capped by the robot's own
-#: ``max_base_linear_speed_m_s``: slow, since the base backs up beside an obstacle.
+NAV2_COSTMAP_RESOLUTION_M = 0.05
+#: The backup's reverse speed (m/s), capped by the robot's own ``max_base_linear_speed_m_s``:
+#: slow, since the base backs up beside an obstacle.
 BACKUP_SPEED_M_S = 0.10
+#: Under this a base's front already reaches its turning circle: no backup.
+_MIN_BACKUP_M = 0.01
+
+
+def _padded(
+    footprint_polygon: list[tuple[float, float]], padding_m: float
+) -> list[tuple[float, float]]:
+    """The outline as Nav2's ``padFootprint`` pads it: each vertex pushed out in x and y."""
+
+    def out(v: float) -> float:
+        return v + math.copysign(padding_m, v) if v != 0.0 else v
+
+    return [(out(float(x)), out(float(y))) for x, y in footprint_polygon]
 
 
 def backup_distance_m(
-    footprint_polygon: list[tuple[float, float]] | None, padding_m: float
+    footprint_polygon: list[tuple[float, float]] | None, padding_m: float, margin_m: float
 ) -> float | None:
-    """How far a base backs up before it can turn in place, from its footprint.
+    """How far a base backs straight off an obstacle dead ahead before it can turn in place.
 
-    A base whose edge touches an obstacle can turn in place once nothing is within its
-    circumscribed radius. An obstacle dead ahead is at least the inscribed radius away (the
-    nearest edge to the base origin), so backing straight off by ``circumscribed -
-    inscribed``, plus the costmap's footprint padding, clears it (a docked base facing its
-    shelf). An obstacle beside the base is not cleared by backing straight: that needs
-    ``sqrt(circumscribed**2 - inscribed**2)``, and one behind it stops BackUp's collision
-    check. A round base (or
-    one that declares only ``footprint_radius``) turns in place anywhere: ``None``.
+    Turning in place sweeps the padded outline's circumscribed circle. An obstacle dead ahead
+    is no nearer than where the +x ray leaves the padded outline, so backing off
+    ``circumscribed - front`` clears it; ``margin_m`` (one costmap cell) covers the cell the
+    obstacle is marked in. An obstacle beside the base is not cleared by backing straight, and
+    one behind it stops BackUp's collision check.
 
     Args:
-        footprint_polygon: The manifest's base-frame ``(x, y)`` outline, the base origin
-            inside it.
+        footprint_polygon: The manifest's base-frame ``(x, y)`` outline, the base origin inside.
         padding_m: The costmap's ``footprint_padding``.
+        margin_m: Added once (the local costmap's resolution).
 
     Returns:
-        The distance in metres, or ``None`` when there is no polygon or it is round
-        enough that the difference is under a centimetre.
+        The distance in metres; ``None`` without a polygon, when the +x ray does not leave it
+        (origin outside), or when the front already reaches the turning circle.
 
     Example:
-        >>> round(backup_distance_m([(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)], 0.01), 3)
-        0.21
-        >>> backup_distance_m(None, 0.01) is None
+        >>> backup_distance_m([(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)], 0.01, 0.05)
+        0.154
+        >>> backup_distance_m(None, 0.01, 0.05) is None
         True
     """
     if not footprint_polygon:
         return None
-    pts = [(float(x), float(y)) for x, y in footprint_polygon]
+    pts = _padded(footprint_polygon, padding_m)
     circumscribed = max(math.hypot(x, y) for x, y in pts)
-    inscribed = min(_origin_to_segment(a, b) for a, b in zip(pts, pts[1:] + pts[:1], strict=True))
-    gap = circumscribed - inscribed
-    if gap < 0.01:  # reason: under a centimetre is round
+    crossings = [
+        ax + (bx - ax) * (-ay) / (by - ay)
+        for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1], strict=True)
+        if ay != by and min(ay, by) <= 0.0 <= max(ay, by)
+    ]
+    front = min((x for x in crossings if x > 0.0), default=None)
+    if front is None or circumscribed - front < _MIN_BACKUP_M:
         return None
-    return round(gap + padding_m, 3)
+    return round(circumscribed - front + margin_m, 3)
 
 
-def _origin_to_segment(a: tuple[float, float], b: tuple[float, float]) -> float:
-    """Distance from the base origin ``(0, 0)`` to the segment ``a``-``b``."""
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    length2 = dx * dx + dy * dy
-    t = 0.0 if length2 == 0.0 else max(0.0, min(1.0, -(a[0] * dx + a[1] * dy) / length2))
-    return math.hypot(a[0] + t * dx, a[1] + t * dy)
+def nav_to_pose_tree(
+    params: dict[str, Any], description: RobotDescription | None
+) -> tuple[float, float] | str:
+    """The backup tree's ``(backup_dist, backup_speed)`` for this base, or why the stock one stays.
 
+    Args:
+        params: The Nav2 params file, loaded.
+        description: The robot manifest (``robot_yaml``), ``None`` without one.
 
-def _backup_recovery_bt_file(backup_m: float, speed_m_s: float) -> str:
-    """``BACKUP_RECOVERY_BT_XML`` with its FollowPath recovery's BackUp sized for this base.
-
-    Written to a temp file: Nav2 reads the tree by path.
+    Returns:
+        The BackUp sizing, or the reason Nav2's stock tree is kept: the params file names its
+        own tree, there is no ``robot_yaml`` or ``footprint_polygon``, or the base needs no
+        backup (``backup_distance_m``).
     """
-    import tempfile
-    import xml.etree.ElementTree as ET
+    navigator = (params.get("bt_navigator") or {}).get("ros__parameters") or {}
+    if navigator.get("default_nav_to_pose_bt_xml"):
+        return "the params file names its own default_nav_to_pose_bt_xml"
+    if description is None:
+        return "no robot_yaml"
+    if not description.footprint_polygon:
+        return f"{description.name} has no footprint_polygon"
+    local = ((params.get("local_costmap") or {}).get("local_costmap") or {}).get(
+        "ros__parameters"
+    ) or {}
+    backup_m = backup_distance_m(
+        description.footprint_polygon,
+        float(local.get("footprint_padding", NAV2_FOOTPRINT_PADDING_M)),
+        float(local.get("resolution", NAV2_COSTMAP_RESOLUTION_M)),
+    )
+    if backup_m is None:
+        return f"{description.name}'s footprint turns in place beside an obstacle ahead"
+    linear_cap = description.safety.max_base_linear_speed_m_s
+    return backup_m, min(BACKUP_SPEED_M_S, linear_cap or BACKUP_SPEED_M_S)
 
-    tree = ET.parse(BACKUP_RECOVERY_BT_XML)
-    backup = tree.find(".//RecoveryNode[@name='FollowPath']/Sequence/BackUp")
-    if backup is None:
+
+def _stock_nav_to_pose_tree() -> str:
+    """Nav2's installed ``navigate_to_pose_w_replanning_and_recovery.xml``."""
+    share = get_package_share_directory("nav2_bt_navigator")
+    return os.path.join(share, "behavior_trees", "navigate_to_pose_w_replanning_and_recovery.xml")
+
+
+def backup_recovery_tree(stock_xml: str, backup_m: float, speed_m_s: float) -> str:
+    """Nav2's stock navigate-to-pose tree whose controller recovery first backs the base up.
+
+    In the inner ``FollowPath`` recovery, ``ForceSuccess(BackUp)`` goes before the local
+    costmap clear: BackUp collision-checks the reverse path on the costmap that still holds
+    what was marked behind the base, and a backup that fails (blocked, out of time) still
+    leaves the stock clear-and-retry. The stock tree reaches BackUp only as its fourth
+    round-robin recovery, which a reasoner that re-sends a stuck goal never reaches (aisle t58).
+
+    Args:
+        stock_xml: Path of the stock tree.
+        backup_m: ``backup_dist``.
+        speed_m_s: ``backup_speed``.
+
+    Returns:
+        The XML text.
+
+    Raises:
+        ROSConfigError: The stock tree has no FollowPath recovery that clears a costmap.
+    """
+    import xml.etree.ElementTree as ET  # reason: launch-time only
+
+    tree = ET.parse(stock_xml)
+    sequence = tree.find(".//RecoveryNode[@name='FollowPath']/Sequence")
+    clear = sequence.find("ClearEntireCostmap") if sequence is not None else None
+    if sequence is None or clear is None:
         from openral_core.exceptions import ROSConfigError  # reason: launch-time only
 
-        raise ROSConfigError(f"{BACKUP_RECOVERY_BT_XML}: no BackUp in the FollowPath recovery")
-    backup.set("backup_dist", f"{backup_m:g}")
-    backup.set("backup_speed", f"{speed_m_s:g}")
-    with tempfile.NamedTemporaryFile(
-        "wb", prefix="nav2_backup_recovery_", suffix=".xml", delete=False
-    ) as out:
-        tree.write(out, encoding="utf-8", xml_declaration=False)
+        raise ROSConfigError(f"{stock_xml}: no ClearEntireCostmap in the FollowPath recovery")
+    force = ET.Element("ForceSuccess")
+    ET.SubElement(
+        force,
+        "BackUp",
+        backup_dist=f"{backup_m:g}",
+        backup_speed=f"{speed_m_s:g}",
+        error_code_id="{backup_code_id}",
+    )
+    sequence.insert(list(sequence).index(clear), force)
+    return ET.tostring(tree.getroot(), encoding="unicode")
+
+
+def _temp_file(prefix: str, suffix: str, text: str) -> str:
+    """Write ``text`` to a new temp file (removed on launch shutdown) and return its path."""
+    import tempfile  # reason: launch-time only
+
+    with tempfile.NamedTemporaryFile("w", prefix=prefix, suffix=suffix, delete=False) as out:
+        out.write(text)
     return out.name
 
 
-def _leaves_nav_bt_empty(params_file: str) -> bool:
-    """Whether ``params_file`` names ``bt_navigator``'s ``default_nav_to_pose_bt_xml`` as ``""``.
-
-    Only then does the launch fill in the backup-recovery tree: an operator's own tree in a
-    custom params file is not replaced.
-    """
-    import yaml  # reason: launch-time only
-
-    params = yaml.safe_load(Path(params_file).read_text()) or {}
-    navigator = (params.get("bt_navigator") or {}).get("ros__parameters") or {}
-    return bool(navigator.get("default_nav_to_pose_bt_xml") == "")
+def _unlink(paths: list[str]) -> None:
+    """Remove the launch's temp files; one already gone is skipped."""
+    for path in paths:
+        Path(path).unlink(missing_ok=True)
 
 
 def _speed_capped_params_file(
@@ -510,7 +585,13 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     if not params_file:
         params_file = _params_path_for_backend(slam_backend)
 
+    import yaml  # reason: launch-time only
+    from launch.actions import LogInfo, RegisterEventHandler  # reason: launch-time only
+    from launch.event_handlers import OnShutdown  # reason: launch-time only
+
     rewrites: dict[str, str] = {}
+    description = None
+    temp_files: list[str] = []
     if robot_yaml:
         from openral_core import (
             RobotDescription,  # reason: defer schema import to launch time
@@ -518,24 +599,39 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
 
         description = RobotDescription.from_yaml(robot_yaml)
         rewrites = description.nav2_param_overrides()
-        params_file = _speed_capped_params_file(
+        capped = _speed_capped_params_file(
             params_file,
             description.safety.max_base_linear_speed_m_s,
             description.safety.max_base_angular_speed_rad_s,
             differential=description.base_kinematics == "differential",
         )
+        if capped != params_file:
+            temp_files.append(capped)
+        params_file = capped
 
-        # The backup-recovery tree, sized for this base, where the params file leaves the key
-        # empty (both shipped configs; see the XML's header). A params file naming its own
-        # tree, or a base whose footprint needs no backing off, keeps Nav2's stock tree.
-        if _leaves_nav_bt_empty(params_file):
-            backup_m = backup_distance_m(description.footprint_polygon, NAV2_FOOTPRINT_PADDING_M)
-            if backup_m is not None:
-                speed = min(
-                    BACKUP_SPEED_M_S,
-                    description.safety.max_base_linear_speed_m_s or BACKUP_SPEED_M_S,
-                )
-                rewrites["default_nav_to_pose_bt_xml"] = _backup_recovery_bt_file(backup_m, speed)
+    # The backup-recovery tree, sized for this base (``nav_to_pose_tree``), set by full path in
+    # a params copy (``RewrittenYaml`` adds no key). Otherwise the key stays unset and Nav2
+    # loads its stock tree: an empty string would be taken as the tree's file name.
+    params = yaml.safe_load(Path(params_file).read_text()) or {}
+    choice = nav_to_pose_tree(params, description)
+    if isinstance(choice, str):
+        tree_log = f"nav2: Nav2's stock navigate_to_pose tree ({choice})"
+    else:
+        backup_m, speed = choice
+        tree = _temp_file(
+            "nav2_backup_recovery_",
+            ".xml",
+            backup_recovery_tree(_stock_nav_to_pose_tree(), backup_m, speed),
+        )
+        params.setdefault("bt_navigator", {}).setdefault("ros__parameters", {})[
+            "default_nav_to_pose_bt_xml"
+        ] = tree
+        params_file = _temp_file("nav2_params_", ".yaml", yaml.safe_dump(params))
+        temp_files += [tree, params_file]
+        tree_log = (
+            f"nav2: backup-recovery navigate_to_pose tree {tree} "
+            f"(backup_dist={backup_m:g} m, backup_speed={speed:g} m/s)"
+        )
     resolved_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites=rewrites,
@@ -544,6 +640,9 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     from launch_ros.actions import SetParameter  # reason: launch-time only
 
     actions: list[object] = [
+        LogInfo(msg=tree_log),
+        # The temp params copies and tree live as long as the launch.
+        RegisterEventHandler(OnShutdown(on_shutdown=lambda _event, _context: _unlink(temp_files))),
         # `bond_timeout` cannot go in the params file: upstream
         # `navigation_launch.py` hands `lifecycle_manager_navigation` only
         # `{autostart, node_names}` and never the params file, so a
@@ -564,7 +663,7 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
                     }.items(),
                 ),
             ],
-        )
+        ),
     ]
     payload_scan_filter = LaunchConfiguration("payload_scan_filter").perform(context)
     if payload_scan_filter.strip().lower() in ("true", "1", "yes"):
@@ -585,6 +684,3 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
 # Used by ``test/test_nav2_launch.py`` for hermetic argument validation
 # without spawning a real ROS 2 graph.
 DEFAULT_PARAMS_PATH = Path(__file__).resolve().parent.parent / "config" / "nav2_panda_mobile.yaml"
-# Backs the base up on the controller's first failure (a docked AMR leaving its shelf).
-_BT_DIR = Path(__file__).resolve().parent.parent / "behavior_trees"
-BACKUP_RECOVERY_BT_XML = str(_BT_DIR / "navigate_to_pose_backup_recovery.xml")

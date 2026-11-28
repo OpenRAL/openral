@@ -8,6 +8,7 @@ that the panda_mobile-tuned config keeps its critical knobs.
 from __future__ import annotations
 
 import ast
+import copy
 import importlib.util
 import math
 import os
@@ -540,67 +541,107 @@ def test_differential_docking_caps_the_shim_turn_and_accepts_a_wrapped_mppi() ->
     assert follow_path["rotate_to_heading_angular_vel"] == pytest.approx(0.3)
 
 
-def test_controller_failure_backs_the_base_up_first() -> None:
-    """The lidar base points Nav2 at the backup-recovery tree, whose FollowPath recovery backs up.
+def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
+    """The tree is Nav2's installed stock tree plus one ``ForceSuccess(BackUp)``, before the clear.
 
     A docked AMR that MPPI leaves stuck must back out on the controller's FIRST failure: the
     reasoner re-sends a stuck goal after one failure, so the stock round robin never reaches
-    BackUp (aisle t58).
+    BackUp (aisle t58). Backing up before the clear checks the reverse path on the costmap that
+    still remembers what is behind the base; ``ForceSuccess`` keeps the stock clear-and-retry
+    when the backup fails.
     """
     import xml.etree.ElementTree as ET
 
-    cfg = yaml.safe_load(_CONFIG_PATH.read_text())
-    assert cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] == ""
-    src = _LAUNCH_FILE.read_text()
-    assert 'rewrites["default_nav_to_pose_bt_xml"] = _backup_recovery_bt_file(' in src
-    assert "DIRECTORY launch config behavior_trees" in _CMAKELISTS.read_text()
-    tree = ET.parse(_PKG_DIR / "behavior_trees" / "navigate_to_pose_backup_recovery.xml")
-    follow = tree.find(".//RecoveryNode[@name='FollowPath']")
-    assert follow is not None
-    sequence = follow.find("Sequence")
-    assert sequence is not None
-    recovery = [el.tag for el in sequence]
-    assert recovery == ["WouldAControllerRecoveryHelp", "ClearEntireCostmap", "BackUp"]
-
-
-def test_an_operators_own_behaviour_tree_is_kept(tmp_path: Path) -> None:
-    """The backup-recovery tree fills only an empty ``default_nav_to_pose_bt_xml``."""
     mod = _import_launch_module()
-    assert mod._leaves_nav_bt_empty(str(_CONFIG_PATH))
-    cfg = yaml.safe_load(_CONFIG_PATH.read_text())
-    cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/opt/site/tree.xml"
-    own = tmp_path / "own.yaml"
-    own.write_text(yaml.safe_dump(cfg))
-    assert not mod._leaves_nav_bt_empty(str(own))
-    del cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"]
-    own.write_text(yaml.safe_dump(cfg))
-    assert not mod._leaves_nav_bt_empty(str(own))  # RewrittenYaml adds no key
+    stock = mod._stock_nav_to_pose_tree()
+    built = ET.fromstring(mod.backup_recovery_tree(stock, 0.095, 0.05))
+    sequence = built.find(".//RecoveryNode[@name='FollowPath']/Sequence")
+    assert sequence is not None
+    assert [el.tag for el in sequence] == [
+        "WouldAControllerRecoveryHelp",
+        "ForceSuccess",
+        "ClearEntireCostmap",
+    ]
+    (backup,) = list(sequence[1])
+    assert backup.tag == "BackUp"
+    assert float(backup.get("backup_dist", "nan")) == pytest.approx(0.095)
+    assert float(backup.get("backup_speed", "nan")) == pytest.approx(0.05)
+    # Nothing else differs from the installed stock tree.
+    sequence.remove(sequence[1])
+    assert ET.tostring(built) == ET.tostring(ET.parse(stock).getroot())
 
 
-def test_the_backup_distance_comes_from_each_bases_own_footprint() -> None:
-    """Back off ``circumscribed - inscribed`` (+ padding): enough to turn in place beside an
-    obstacle the base touched anywhere. A round base, or one without a polygon, needs none."""
-    import xml.etree.ElementTree as ET
+def test_shipped_configs_leave_the_tree_key_unset() -> None:
+    """An empty ``default_nav_to_pose_bt_xml`` is a file name to Nav2: every goal aborts.
 
+    nav2 1.3.14, reproduced: ``Behavior tree threw exception: Empty Tree``. The launch sets the
+    key by full path or not at all.
+    """
+    for name in ("nav2_panda_mobile.yaml", "nav2_visual.yaml"):
+        cfg = yaml.safe_load((_PKG_DIR / "config" / name).read_text())
+        assert "default_nav_to_pose_bt_xml" not in cfg["bt_navigator"]["ros__parameters"]
+
+
+def test_the_tree_choice_per_launch() -> None:
+    """Sized for a base with a footprint polygon; Nav2's stock tree, with the reason, otherwise."""
     from openral_core import RobotDescription
 
     mod = _import_launch_module()
-    rect = [(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)]
-    # hypot(0.4, 0.3) = 0.5 circumscribed, 0.3 inscribed (the side), + 0.01 padding.
-    assert mod.backup_distance_m(rect, 0.01) == pytest.approx(0.21)
-    octagon = [(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4)) for k in range(8)]
-    assert mod.backup_distance_m([(0.3 * x, 0.3 * y) for x, y in octagon], 0.01) is not None
+    cfg = yaml.safe_load(_CONFIG_PATH.read_text())
+    amr = RobotDescription.from_yaml(str(_PKG_DIR.parents[1] / "robots/openamrobot_v2/robot.yaml"))
+    backup_m, speed = mod.nav_to_pose_tree(cfg, amr)
+    assert backup_m == pytest.approx(0.095, abs=1e-3)
+    assert speed == pytest.approx(min(0.10, amr.safety.max_base_linear_speed_m_s or 0.10))
+    assert mod.nav_to_pose_tree(cfg, None) == "no robot_yaml"
+    assert "no footprint_polygon" in mod.nav_to_pose_tree(
+        cfg, amr.model_copy(update={"footprint_polygon": None})
+    )
     circle = [
         (0.3 * math.cos(k * math.pi / 32), 0.3 * math.sin(k * math.pi / 32)) for k in range(64)
     ]
-    assert mod.backup_distance_m(circle, 0.01) is None  # turns in place anywhere
-    assert mod.backup_distance_m(None, 0.01) is None
-    amr = RobotDescription.from_yaml(str(_PKG_DIR.parents[1] / "robots/openamrobot_v2/robot.yaml"))
-    backup_m = mod.backup_distance_m(amr.footprint_polygon, mod.NAV2_FOOTPRINT_PADDING_M)
-    assert backup_m == pytest.approx(0.176, abs=1e-3)
-    path = mod._backup_recovery_bt_file(backup_m, 0.05)
-    node = ET.parse(path).find(".//RecoveryNode[@name='FollowPath']/Sequence/BackUp")
-    Path(path).unlink()
-    assert node is not None
-    assert float(node.get("backup_dist", "nan")) == pytest.approx(0.176)
-    assert float(node.get("backup_speed", "nan")) == pytest.approx(0.05)
+    assert "turns in place" in mod.nav_to_pose_tree(
+        cfg, amr.model_copy(update={"footprint_polygon": circle})
+    )
+    own = copy.deepcopy(cfg)
+    own["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/opt/site/tree.xml"
+    assert "names its own" in mod.nav_to_pose_tree(own, amr)
+    # Padding and resolution come from the params file when it sets them.
+    local = cfg["local_costmap"]["local_costmap"]["ros__parameters"]
+    local.update(footprint_padding=0.0, resolution=0.1)
+    assert mod.nav_to_pose_tree(cfg, amr)[0] == pytest.approx(
+        math.hypot(0.415, 0.19) - 0.415 + 0.1, abs=1e-3
+    )
+
+
+def test_the_backup_distance_clears_an_obstacle_dead_ahead() -> None:
+    """Back off ``circumscribed - front`` of the padded outline, plus one costmap cell: enough
+    to turn in place by an obstacle dead ahead. Not enough for one beside the base."""
+    mod = _import_launch_module()
+    rect = [(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)]
+    # Padded to 0.41 x 0.31: circumscribed hypot(0.41, 0.31), front 0.41, + 0.05.
+    assert mod.backup_distance_m(rect, 0.01, 0.05) == pytest.approx(
+        math.hypot(0.41, 0.31) - 0.41 + 0.05, abs=1e-3
+    )
+    # Origin off-centre towards the back: the front is nearer the turning circle's edge.
+    shifted = [(x - 0.2, y) for x, y in rect]
+    assert mod.backup_distance_m(shifted, 0.0, 0.0) == pytest.approx(
+        math.hypot(0.6, 0.3) - 0.2, abs=1e-3
+    )
+    # A concave outline (a notch in the front): the nearer +x crossing counts.
+    notched = [
+        (0.4, 0.3),
+        (-0.4, 0.3),
+        (-0.4, -0.3),
+        (0.4, -0.3),
+        (0.4, -0.1),
+        (0.2, 0.0),
+        (0.4, 0.1),
+    ]
+    assert mod.backup_distance_m(notched, 0.0, 0.0) == pytest.approx(0.5 - 0.2, abs=1e-3)
+    circle = [
+        (0.3 * math.cos(k * math.pi / 32), 0.3 * math.sin(k * math.pi / 32)) for k in range(64)
+    ]
+    assert mod.backup_distance_m(circle, 0.01, 0.05) is None
+    assert mod.backup_distance_m(None, 0.01, 0.05) is None
+    outside = [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)]  # origin outside the outline
+    assert mod.backup_distance_m(outside, 0.0, 0.0) is None
