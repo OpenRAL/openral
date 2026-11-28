@@ -751,7 +751,8 @@ if _ROS2_AVAILABLE:
             # set, the runner dispatches this rSkill (the unified rskill-moveit
             # MoveGroup skill) retargeted at the next skill's starting_pose,
             # preferred over the checked joint ramp. ``openral deploy sim`` /
-            # ``deploy run`` may set it to ``rskills/rskill-moveit``.
+            # ``deploy run`` may set it to ``OpenRAL/rskill-moveit-multi-motion`` (a manifest
+            # name: the runner resolves ids by name, never as a path).
             self.declare_parameter("approach_skill_id", "")
             # Preload: resolve + load one rSkill right after on_activate, in a
             # worker thread, so the first goal finds it GPU-resident. The
@@ -869,7 +870,7 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("home_arms", False)
             # The MoveGroup joint-goal skill the move home is planned with (group
             # ``openral_home`` of the launch's generated MoveIt model).
-            self.declare_parameter("home_skill_id", "rskills/rskill-moveit")
+            self.declare_parameter("home_skill_id", "OpenRAL/rskill-moveit-multi-motion")
             self._home_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
@@ -2943,8 +2944,8 @@ if _ROS2_AVAILABLE:
         ) -> tuple[int, str] | None:
             """Run the MoveIt approach rSkill retargeted at ``pose``.
 
-            Resolves the ``approach_skill_id`` rSkill (``rskills/rskill-moveit``) with the
-            goal ``{"target": "joints", "joints": {name: value}}`` over ``pose`` (the
+            Resolves the ``approach_skill_id`` rSkill (``OpenRAL/rskill-moveit-multi-motion``)
+            with the goal ``{"target": "joints", "joints": {name: value}}`` over ``pose`` (the
             next skill's ``starting_pose``), then runs it through the standard skill loop:
             ``ROSActionRskill`` sends the MoveGroup goal, MoveIt plans a collision-free
             trajectory (self + planning-scene/world), and each waypoint replays through

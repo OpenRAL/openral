@@ -751,7 +751,7 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
             ],
         ),
         _skill_resolver=lambda **_kw: None,  # an opaque resolver: built, then checked
-        get_parameter=lambda _n: SimpleNamespace(value="rskills/rskill-moveit"),
+        get_parameter=lambda _n: SimpleNamespace(value="OpenRAL/rskill-moveit-multi-motion"),
         _build_and_check=build,
         _run_approach_skill=run,
     )
@@ -851,7 +851,9 @@ def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> Non
         ramps.append((pose, held_joints))
 
     param = SimpleNamespace(
-        get_parameter_value=lambda: SimpleNamespace(string_value="rskills/rskill-moveit")
+        get_parameter_value=lambda: SimpleNamespace(
+            string_value="OpenRAL/rskill-moveit-multi-motion"
+        )
     )
     node = SimpleNamespace(
         _description=SimpleNamespace(joints=joints, base_joints=["base_x"]),

@@ -244,7 +244,7 @@ class LaunchInvocation:
     reset_to_pose_service: str
     """Deprecated launch-compatibility value; startup motion uses checked actions."""
     approach_skill_id: str
-    """MoveIt approach rSkill URI (e.g. ``rskills/rskill-moveit``)
+    """MoveIt approach rSkill id (e.g. ``OpenRAL/rskill-moveit-multi-motion``)
     forwarded into the launch as ``approach_skill_id:=…`` so the skill_runner
     plans a collision-free MoveGroup motion to the next skill's ``starting_pose``
     instead of the runner's kernel-checked joint ramp. Empty (the default) uses
@@ -4148,7 +4148,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         "--approach-skill-id",
         help=(
             "MoveIt approach rSkill URI (e.g. "
-            "``rskills/rskill-moveit``). When set, the runner plans a "
+            "``OpenRAL/rskill-moveit-multi-motion``). When set, the runner plans a "
             "collision-free MoveGroup motion to each skill's starting_pose "
             "instead of the checked joint ramp (needs a running move_group)."
         ),

@@ -88,3 +88,21 @@ def test_a_joint_goal_without_an_arm_plans_in_the_all_joints_group() -> None:
     assert goal["request"]["group_name"] == "openral_all"
     with pytest.raises(ROSConfigError, match="base or gripper joints"):
         lower_moveit_goal({"target": "joints", "joints": {"base_yaw": 0.1}}, amr)
+
+
+def test_the_runners_moveit_skill_ids_resolve_by_name_in_tree() -> None:
+    """The runner resolves skill ids by manifest name under its search paths, never as a
+    path (relative to whatever directory it runs in): its move-home default must be a
+    name the in-tree index finds (q5090 h13: a path default was looked up on the Hub)."""
+    import re as _re
+
+    from openral_rskill.loader import manifest_paths_by_name
+
+    runner = (
+        _ROBOTS.parent / "packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py"
+    ).read_text(encoding="utf-8")
+    match = _re.search(r'declare_parameter\("home_skill_id", "([^"]+)"\)', runner)
+    assert match is not None
+    index = manifest_paths_by_name([_ROBOTS.parent / "rskills"])
+    assert match.group(1) in index, f"{match.group(1)!r} is not an in-tree manifest name"
+    assert index[match.group(1)].parent.name == "rskill-moveit"
