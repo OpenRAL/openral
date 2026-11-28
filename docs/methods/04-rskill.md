@@ -262,6 +262,12 @@ _ROS-wrapping rSkill adapter — bridges arbitrary ROS 2 action / service server
   - `_poll_future(future, *, deadline_s, what, graph_clock=True, stoppable=True)` — Polls a wrapped future under `node_execution_budget(self._node, …)`: on the graph clock when `graph_clock` and the host node runs on sim time, else on `time.monotonic()`. Raises the typed `ROSDeadlineMissed` (`FAILURE_DEADLINE_MISSED`) naming `deadline_exceeded` / `clock_stalled`; a non-positive `deadline_s` lapses at once (fail closed). Only the result-only result wait (Nav2: the server moves the robot) uses the graph clock — goal acceptance, service responses and a MoveIt plan result are compute/IPC and pass `graph_clock=False`; a lapsed result wait cancels the wrapped goal before re-raising. With `stoppable` (all but goal acceptance) a non-`None` `stop_check()` also raises `ROSDeadlineMissed`. (L1207)
   - `_rejection_reason() -> str` (L1124) — Appended to the `ROSRuntimeError` of a rejected goal: finds the node serving the action (the name resolved like the `ActionClient`'s, `Node.resolve_topic_name`: namespace and remaps) and reads its lifecycle state via `get_state` (`_poll_future`, `_REJECTION_PROBE_TIMEOUT_S` = 1 s per wait). Reports a state other than `active` (retrying can succeed if the stack comes up; changing the goal will not), an active server (check the goal), a node the graph lists no `get_state` for (not a lifecycle node), or a `get_state` that did not answer in time (state unknown); `""` when no node serves the action.
 
+### `python/rskill/src/openral_rskill/moveit_goal.py`
+
+_The one MoveIt rSkill's goal (`rskills/rskill-moveit`, `goal_builder: "moveit"`), lowered per robot: `target` named_pose / joints / pose / look_at in the robot's own names, onto the joint / pose / look-at adapters in a group of its generated MoveIt model._
+
+- `lower_moveit_goal(goal, desc) -> tuple[Builder, dict]` (L175) — The adapter and its goal block + `request.group_name` (`openral_home`, `openral_all`, the end effector's or camera's name); `ROSConfigError` for a goal the robot cannot mean.
+
 ### `python/rskill/src/openral_rskill/look_at_rskill.py`
 _Camera-aiming MoveGroup skill. Selected by `make_default_skill_resolver` when `manifest.ros_integration.goal_builder == "look_at"` (new `RosIntegration.goal_builder` field; `RSkillAction` gains `LOOK = "look"`)._
 

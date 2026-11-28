@@ -2938,11 +2938,18 @@ if _ROS2_AVAILABLE:
                 self.get_parameter("approach_skill_revision").get_parameter_value().string_value
                 or "main"
             )
-            # The unified MoveIt goal: every starting_pose joint, by name.
+            # The unified MoveIt goal: every starting_pose joint MoveIt plans (the base and
+            # the grippers stay where they are), by name; it plans in ``openral_all``.
+            from openral_core.moveit_config import all_group_joints
+
             assert self._description is not None
             names = [joint.name for joint in self._description.joints]
+            planned = set(all_group_joints(self._description))
             goal_params_json = json.dumps(
-                {"target": "joints", "joints": dict(zip(names, pose, strict=True))}
+                {
+                    "target": "joints",
+                    "joints": {n: v for n, v in zip(names, pose, strict=True) if n in planned},
+                }
             )
 
             approach: rSkillBase | None = None

@@ -71,3 +71,20 @@ def test_a_camera_looks_at_a_point_or_along_a_direction() -> None:
 def test_a_goal_the_robot_cannot_mean_is_refused(goal: dict[str, object], match: str) -> None:
     with pytest.raises(ROSConfigError, match=match):
         lower_moveit_goal(goal, _robot("openamrobot_v2"))
+
+
+def test_a_joint_goal_without_an_arm_plans_in_the_all_joints_group() -> None:
+    amr = _robot("openamrobot_v2")
+    # Both arms of a robot with a home pose: the home group covers them.
+    _, goal = lower_moveit_goal(
+        {"target": "joints", "joints": {"left_joint4": 1.2, "right_joint4": 1.2}}, amr
+    )
+    assert goal["request"]["group_name"] == "openral_home"
+    # Both arms of one without (a policy's starting pose): every planned joint's group.
+    _, goal = lower_moveit_goal(
+        {"target": "joints", "joints": {"left_joint1": 0.2, "right_joint1": -0.2}},
+        _robot("rizon_dual"),
+    )
+    assert goal["request"]["group_name"] == "openral_all"
+    with pytest.raises(ROSConfigError, match="base or gripper joints"):
+        lower_moveit_goal({"target": "joints", "joints": {"base_yaw": 0.1}}, amr)

@@ -407,12 +407,15 @@ def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain:
                     break
             rows.append((group, kind, errs, took))
 
+        # One generator per group: a group added to the model never shifts another's goals.
+        group_rng = {g: random.Random(f"{name}/{g}") for g in model.groups}
+
         def joint_goal(group: str) -> Any:
-            target = _sample(client, start, group, rng)
+            target = _sample(client, start, group, group_rng[group])
             return target and _joint_goal({j: target[j] for j in model.groups[group]})
 
         def pose_goal(group: str) -> Any:
-            other = _sample(client, start, group, rng)
+            other = _sample(client, start, group, group_rng[group])
             if other is None:
                 return None
             tip = model.tips[group]

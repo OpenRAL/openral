@@ -872,11 +872,19 @@ _Manifest forward kinematics and oriented-box helpers, moved down from `openral_
 _MoveIt's robot model for any robot, generated from its manifest so `move_group` agrees with the safety kernel: the URDF tree with manifest joint names, the kernel's `collision_geometry` as the only collision shapes (tight hulls as STL meshes), `allowed_collision_pairs` as the only self-collision exemptions, one `openral_home` group. The deploy launch passes the strings as parameters (`_moveit_home_nodes`)._
 
 - const `MOVEIT_HOME_GROUP = "openral_home"` — The planning group a move home plans in. (L35)
-- const `ACCEL_RAMP_S = 0.5` — Seconds a planned joint takes to reach its velocity limit (*calibration point*; manifests carry no acceleration limit). (L55)
-- `home_group_joints(desc) -> list[str]` (L43) — The joints `home_pose` names, grippers excluded, in manifest order.
-- `moveit_joint_limits(desc) -> dict[str, dict[str, float | bool]]` (L58) — `robot_description_planning.joint_limits` for the home group: `velocity_limit`, and that over `ACCEL_RAMP_S`.
-- `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L206) — The URDF with every manifest joint renamed (mimics too), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
-- `moveit_srdf(desc, urdf_text) -> str` (L373) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+- const `ACCEL_RAMP_S = 0.5` — Seconds a planned joint takes to reach its velocity limit (*calibration point*; manifests carry no acceleration limit). (L93)
+- `home_group_joints(desc) -> list[str]` (L81) — The joints `home_pose` names, grippers excluded, in manifest order.
+- `moveit_joint_limits(desc) -> dict[str, dict[str, float | bool]]` (L96) — `robot_description_planning.joint_limits` for the home group: `velocity_limit`, and that over `ACCEL_RAMP_S`.
+- const `MOVEIT_ALL_GROUP = "openral_all"` — The group of every joint MoveIt may move (a joint goal over several arms). (L38)
+- const `PATH_CHECK_FRACTION = 0.0005` — OMPL's collision-check step along a path (*calibration point*: 0.005 let an r1pro finger pass through its torso). (L70)
+- `all_group_joints(desc) -> list[str]` (L46) — Every joint but the planar base's and the grippers.
+- `end_effector_tip_link(desc, ee_name) -> str` (L357) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
+- `manifest_link_aliases(desc, urdf_text) -> dict[str, str]` (L209) — Manifest links the URDF names differently (an MJCF-derived manifest), mapped through the matched joints.
+- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L389) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
+- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L422) — KDL per chain group; position-only under six joints.
+- `moveit_ompl_groups(desc, urdf_text) -> dict[str, dict[str, float]]` (L73) — `ompl.<group>.longest_valid_segment_fraction` for every group.
+- `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L264) — The URDF with every manifest joint renamed (mimics too), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
+- `moveit_srdf(desc, urdf_text) -> str` (L438) — The `openral_home` group and `disable_collisions` = `allowed_collision_pairs`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
 
 ### `python/core/src/openral_core/urdf_joints.py`
 

@@ -12,8 +12,8 @@ Goal keys (``goal_params_json``):
 
 - ``target``: ``"named_pose"`` | ``"joints"`` | ``"pose"`` | ``"look_at"``.
 - ``named_pose``: ``"home"`` — the manifest's ``home_pose``.
-- ``joints``: ``{joint: value}`` with ``arm`` (default: the robot's only arm), or joints of
-  the home pose only.
+- ``joints``: ``{joint: value}``: in ``arm``'s group when named, else ``openral_home`` when
+  all are home-pose joints, else ``openral_all`` (no base or gripper joints).
 - ``pose``: ``{"position": [x, y, z], "orientation_rpy": [r, p, y]`` or
   ``"orientation_xyzw": [...]``, ``"frame_id"``, optional ``"tool_frame"``} for ``arm``'s
   tip link (``end_effector_tip_link``).
@@ -29,7 +29,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from openral_core.exceptions import ROSConfigError
 from openral_core.moveit_config import (
+    MOVEIT_ALL_GROUP,
     MOVEIT_HOME_GROUP,
+    all_group_joints,
     end_effector_tip_link,
     home_group_joints,
 )
@@ -99,8 +101,17 @@ def _joints(goal: Mapping[str, Any], desc: RobotDescription) -> tuple[str, dict[
     if unknown:
         raise ROSConfigError(f"MoveIt goal: {desc.name!r} has no joints {unknown}")
     home_joints = set(home_group_joints(desc))
-    in_home = "arm" not in goal and bool(home_joints) and set(targets) <= home_joints
-    group = MOVEIT_HOME_GROUP if in_home else _arm(goal, desc)
+    if "arm" in goal:
+        group = _arm(goal, desc)
+    elif home_joints and set(targets) <= home_joints:
+        group = MOVEIT_HOME_GROUP
+    elif set(targets) <= set(all_group_joints(desc)):
+        group = MOVEIT_ALL_GROUP
+    else:
+        fixed = sorted(set(targets) - set(all_group_joints(desc)))
+        raise ROSConfigError(
+            f"MoveIt goal: joints {fixed} are base or gripper joints, which MoveIt does not plan"
+        )
     return group, {
         "joint": {"joint_names": list(targets), "positions": [float(v) for v in targets.values()]}
     }

@@ -33,11 +33,49 @@ if TYPE_CHECKING:
 
 #: The planning group a move home plans in.
 MOVEIT_HOME_GROUP = "openral_home"
+#: The planning group of every joint MoveIt may move: a joint goal over several arms (the
+#: approach to a policy's starting pose) plans in it.
+MOVEIT_ALL_GROUP = "openral_all"
 
 # URDF elements MoveIt does not need, whose joint references the renaming would leave
 # dangling (transmissions, ros2_control, Gazebo plugins), and the visual meshes, which
 # move_group never loads and whose package:// paths need not resolve here.
 _DROPPED_TAGS = ("transmission", "ros2_control", "gazebo")
+
+
+def all_group_joints(desc: RobotDescription) -> list[str]:
+    """Every joint MoveIt may move: all but the planar base's and the grippers, in order.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(
+        ...     base_joints=["x"],
+        ...     joints=[
+        ...         NS(name="x", role="base"),
+        ...         NS(name="j1", role="arm"),
+        ...         NS(name="jaw", role="gripper"),
+        ...     ],
+        ... )
+        >>> all_group_joints(desc)
+        ['j1']
+    """
+    base = set(desc.base_joints or ())
+    return [j.name for j in desc.joints if j.name not in base and j.role not in ("base", "gripper")]
+
+
+#: OMPL's collision-check step along a path, as a fraction of the state space's extent.
+#: MoveIt's 0.005 let a finger pass through the r1pro's torso between checked states (a
+#: torso joint swings a whole arm); 0.0005 checks every waypoint gap finely enough, at about
+#: 10x the planning time. *Calibration point.*
+PATH_CHECK_FRACTION = 0.0005
+
+
+def moveit_ompl_groups(desc: RobotDescription, urdf_text: str) -> dict[str, dict[str, float]]:
+    """Per-group OMPL settings (``ompl.<group>.*``) for every planning group."""
+    names = [*moveit_groups(desc, urdf_text)]
+    names += [MOVEIT_ALL_GROUP] if all_group_joints(desc) else []
+    names += [MOVEIT_HOME_GROUP] if home_group_joints(desc) else []
+    return {n: {"longest_valid_segment_fraction": PATH_CHECK_FRACTION} for n in names}
 
 
 def home_group_joints(desc: RobotDescription) -> list[str]:
@@ -442,10 +480,14 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
             "no moving camera"
         )
     robot = ET.Element("robot", name=ET.fromstring(urdf_text).attrib.get("name", desc.name))
-    if home_joints:
-        group = ET.SubElement(robot, "group", name=MOVEIT_HOME_GROUP)
-        for name in home_joints:
-            ET.SubElement(group, "joint", name=name)
+    for group_name, joints in (
+        (MOVEIT_HOME_GROUP, home_joints),
+        (MOVEIT_ALL_GROUP, all_group_joints(desc)),
+    ):
+        if joints:
+            group = ET.SubElement(robot, "group", name=group_name)
+            for name in joints:
+                ET.SubElement(group, "joint", name=name)
     for name, (base, tip) in chains.items():
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip

@@ -3394,7 +3394,13 @@ def _moveit_home_nodes(
     )
     from openral_core.assets import AssetRefError, resolve_asset
     from openral_core.exceptions import ROSConfigError
-    from openral_core.moveit_config import moveit_joint_limits, moveit_srdf, moveit_urdf
+    from openral_core.moveit_config import (
+        moveit_joint_limits,
+        moveit_kinematics,
+        moveit_ompl_groups,
+        moveit_srdf,
+        moveit_urdf,
+    )
 
     try:
         get_package_share_directory("moveit_ros_move_group")
@@ -3434,7 +3440,9 @@ def _moveit_home_nodes(
                     },
                     "planning_pipelines": ["ompl"],
                     "default_planning_pipeline": "ompl",
-                    "ompl": _MOVEIT_OMPL,
+                    # KDL IK per arm / camera chain, for end-effector pose and look-at goals.
+                    "robot_description_kinematics": moveit_kinematics(description, urdf_text),
+                    "ompl": {**_MOVEIT_OMPL, **moveit_ompl_groups(description, urdf_text)},
                     "allow_trajectory_execution": False,
                     "moveit_manage_controllers": False,
                     "publish_robot_description_semantic": True,
