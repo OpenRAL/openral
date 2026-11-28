@@ -1178,3 +1178,30 @@ def test_a_moveit_start_measured_past_a_limit_is_sent_clamped() -> None:
         "is_diff": True,
         "joint_state": {"name": ["panda_joint4"], "position": [upper]},
     }
+
+
+def test_a_replay_never_runs_ahead_of_an_arm_the_kernel_holds() -> None:
+    """q5090 aisle h17: the kernel's workspace brake held the hand at its last accepted
+    command once the replay led it by `max_lead_m`; a replay paced by the clock alone kept
+    leading further, every later chunk was held too, and the arm never moved. The replay
+    commands at most the waypoint after the one the arm reached, and resumes when it follows."""
+    times_s = [0.0, 0.05, 0.1, 0.15, 0.2]
+    skill, robot = _moveit_replay_skill(times_s)
+    start = [0.0] * len(robot.joints)
+    held = _panda_world_state(robot, start)  # the arm stays at waypoint 0
+    first = _one(skill.step(held)).joint_targets
+    assert first is not None
+    targets: list[float] = []
+    for _ in range(int(0.4 / _TICK_S)):  # twice the plan's length on the clock
+        action = _one(skill.step(held))
+        assert action.joint_targets is not None
+        targets = action.joint_targets[0]
+        assert targets in skill._waypoints[:2]  # never past waypoint 1
+        time.sleep(_TICK_S)
+    assert targets == skill._waypoints[1]  # and it is due by now
+    # The hold lifts: the arm follows every command, and the plan completes.
+    with pytest.raises(ROSRskillGoalSatisfied, match="reached the final of 5 waypoints"):
+        command = skill._waypoints[1]
+        for _ in range(300):
+            command = _one(skill.step(_panda_world_state(robot, command))).joint_targets[0]  # type: ignore[index]
+            time.sleep(_TICK_S)

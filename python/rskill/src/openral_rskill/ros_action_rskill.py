@@ -522,8 +522,12 @@ class ROSActionRskill(rSkillBase):
         # (robot-order index, joint name) of every joint the wrapped planner moves:
         # the joints whose measured position decides "final waypoint reached".
         self._planned_joints: list[tuple[int, str]] = []
-        # Started on the first replay tick: times the plan + settle on the node's clock.
+        # Started on the first replay tick: times the plan + settle on the node's clock,
+        # restarted from the reached waypoint's time whenever the arm reaches a new one.
         self._replay_budget: ExecutionBudget | None = None
+        # The furthest waypoint the measured joints have reached: the replay commands at
+        # most the one after it (``_track_reached``).
+        self._reached_index: int = 0
         # Set once the wrapped action's result has been awaited.
         self._result_consumed: bool = False
         # Result-only mode: ``_summarize_wrapped_outcome`` of the awaited result.
@@ -737,11 +741,10 @@ class ROSActionRskill(rSkillBase):
         last = len(self._waypoints) - 1
         if self._replay_budget is None:
             # First replay tick: waypoint 0 goes out and the plan's clock starts.
-            planned_s = self._waypoint_times[-1] if self._waypoint_times else 0.0
-            self._replay_budget = node_execution_budget(
-                self._node, planned_s + _REPLAY_SETTLE_TIMEOUT_S
-            )
+            self._restart_replay_budget()
         else:
+            if self._track_reached(world_state):
+                self._restart_replay_budget()
             error = self._final_waypoint_error(world_state)
             if (
                 self._waypoint_index == last
@@ -760,11 +763,17 @@ class ROSActionRskill(rSkillBase):
                     f"{measured}, tolerance {_FINAL_WAYPOINT_TOL_RAD} rad, settle bound "
                     f"{_REPLAY_SETTLE_TIMEOUT_S:.1f}s past the plan; {miss.kind}: {miss.detail})."
                 )
+            # Never more than one waypoint past the last one the arm reached: a replay
+            # running ahead of an arm the kernel holds (its workspace brake holds the hand
+            # at its last accepted command once the command leads it by `max_lead_m`)
+            # only leads further, and every later chunk is held too (q5090 aisle h17).
+            ahead = min(self._reached_index + 1, last)
             if self._waypoint_times:
-                due = bisect_right(self._waypoint_times, self._replay_budget.elapsed_s()) - 1
-                self._waypoint_index = max(self._waypoint_index, min(due, last))
+                since = self._waypoint_times[self._reached_index]
+                due = bisect_right(self._waypoint_times, since + self._replay_budget.elapsed_s())
+                self._waypoint_index = max(self._waypoint_index, min(due - 1, ahead))
             else:  # untimed plan: one waypoint per call
-                self._waypoint_index = min(self._waypoint_index + 1, last)
+                self._waypoint_index = min(self._waypoint_index + 1, ahead)
 
         # The joints the plan moves own the action (ADR-0102): the rows stay full-dof, but a
         # joint the planner never scheduled (a jaw held at the value cached when planning
@@ -777,6 +786,37 @@ class ROSActionRskill(rSkillBase):
             joint_targets=[self._waypoints[self._waypoint_index]],
             joint_names=owned if owned and len(owned) < n_dof else None,
         )
+
+    def _restart_replay_budget(self) -> None:
+        """Time the rest of the plan from the reached waypoint, plus the settle bound."""
+        planned_s = self._waypoint_times[-1] if self._waypoint_times else 0.0
+        since = self._waypoint_times[self._reached_index] if self._waypoint_times else 0.0
+        self._replay_budget = node_execution_budget(
+            self._node, planned_s - since + _REPLAY_SETTLE_TIMEOUT_S
+        )
+
+    def _track_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
+        """Advance ``_reached_index`` to the furthest waypoint the arm now measures at.
+
+        Reached means every planned joint within ``_FINAL_WAYPOINT_TOL_RAD`` of it. Returns
+        whether it advanced (the arm is following, so the settle bound restarts).
+        """
+        joint_state = getattr(world_state, "joint_state", None)
+        if joint_state is None or not self._planned_joints:
+            return False
+        measured = dict(zip(joint_state.name, joint_state.position, strict=False))
+        if any(name not in measured for _, name in self._planned_joints):
+            return False
+        before = self._reached_index
+        for k in range(len(self._waypoints) - 1, self._reached_index, -1):
+            wp = self._waypoints[k]
+            if all(
+                abs(float(measured[name]) - wp[i]) <= _FINAL_WAYPOINT_TOL_RAD
+                for i, name in self._planned_joints
+            ):
+                self._reached_index = k
+                break
+        return self._reached_index > before
 
     def _final_waypoint_error(self, world_state: Any) -> float | None:  # noqa: ANN401  # reason: WorldState or None on test paths
         """Worst ``|measured - final|`` over the planned joints; ``None`` when unmeasurable.
