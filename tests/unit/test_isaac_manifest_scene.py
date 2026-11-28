@@ -1779,3 +1779,28 @@ def test_a_stopped_wheel_base_parks_only_at_rest_and_a_drive_releases_it(
 
     scene._drive_wheels(0.5, 0.0)  # a navigation skill drives: released
     assert scene._wheel_hold is None and scene._root_hold is None
+
+
+def test_an_estop_reparks_a_pushed_base_where_it_is_now(_manifest_scene_mod: Any) -> None:
+    """A parked base pushed off its park: the e-stop hold must not keep driving it back to
+    the old wheel angles and root pose. It is re-parked at the present pose, wheels at zero."""
+    from types import SimpleNamespace
+
+    speeds: list[tuple[float, float]] = []
+    latched: list[str] = []
+    scene = SimpleNamespace(
+        _robot=SimpleNamespace(get_joint_positions=lambda: np.zeros(4, dtype=np.float32)),
+        _target=np.zeros(4, dtype=np.float32),
+        _arm_dof_idx=[0, 1],
+        _drive_joint_positions=lambda target: None,
+        _wheel_idx=[2, 3],
+        _wheel_twist=(0.3, 0.0),
+        _wheel_hold=(1.0, 1.0),  # the old park, before the push
+        _root_hold=(0.0, 0.0, 0.0),
+        _latch_base=lambda: latched.append("present"),
+        _set_wheel_speeds=lambda left, right: speeds.append((left, right)),
+    )
+    _manifest_scene_mod.IsaacManifestScene.hold_present_pose(scene)
+    assert latched == ["present"]
+    assert speeds == [(0.0, 0.0)]
+    assert scene._wheel_twist == (0.0, 0.0)

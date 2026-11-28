@@ -796,9 +796,11 @@ class ROSActionRskill(rSkillBase):
         )
 
     def _track_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
-        """Advance ``_reached_index`` to the furthest waypoint the arm now measures at.
+        """Advance ``_reached_index`` to the furthest issued waypoint the arm now measures at.
 
-        Reached means every planned joint within ``_FINAL_WAYPOINT_TOL_RAD`` of it. Returns
+        Reached means every planned joint within ``_FINAL_WAYPOINT_TOL_RAD`` of it. Only a
+        waypoint already commanded counts: a later one the start happens to lie near (a path
+        that detours and comes back) would skip the detour. Returns
         whether it advanced (the arm is following, so the settle bound restarts).
         """
         joint_state = getattr(world_state, "joint_state", None)
@@ -808,7 +810,7 @@ class ROSActionRskill(rSkillBase):
         if any(name not in measured for _, name in self._planned_joints):
             return False
         before = self._reached_index
-        for k in range(len(self._waypoints) - 1, self._reached_index, -1):
+        for k in range(self._waypoint_index, self._reached_index, -1):
             wp = self._waypoints[k]
             if all(
                 abs(float(measured[name]) - wp[i]) <= _FINAL_WAYPOINT_TOL_RAD

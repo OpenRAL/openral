@@ -282,3 +282,68 @@ def test_a_gripper_reported_as_a_fraction_poses_its_urdf_jaw_in_radians() -> Non
     assert float(finger.get("multiplier", "1")) == pytest.approx(-0.7853982)
     # Every other mimic follows the input joint, not the renamed URDF joint.
     assert not [j for j in model.iter("mimic") if j.get("joint") == "finger_joint__urdf"]
+
+
+def _mimic_of(model: ET.Element, joint: str) -> tuple[str, float, float]:
+    el = next(j for j in model.iter("joint") if j.get("name") == joint)
+    mimic = el.find("mimic")
+    assert mimic is not None, joint
+    return (
+        str(mimic.get("joint")),
+        float(mimic.get("multiplier", "1")),
+        float(mimic.get("offset", "0")),
+    )
+
+
+def test_a_driven_gripper_the_urdf_couples_as_a_follower_leads_both_fingers() -> None:
+    """MakerMods Metal reports its gripper through joint8, which the URDF couples to joint7
+    (`mimic joint7 x -1`). Undriven joint7 was frozen and the opening moved no finger: at a
+    reported 0.5 the kernel has the fingers at +0.025 / -0.025 m, and so must MoveIt."""
+    from openral_core.moveit_config import moveit_source_urdf
+
+    root = _ROBOTS / "makermods_metal"
+    desc = RobotDescription.from_yaml(str(root / "robot.yaml"))
+    model = ET.fromstring(moveit_urdf(desc, moveit_source_urdf(desc, root)))
+    for finger, expected in (("gripper__urdf", 0.025), ("joint7", -0.025)):
+        leader, mult, off = _mimic_of(model, finger)
+        assert leader == "gripper"
+        assert mult * 0.5 + off == pytest.approx(expected)
+
+
+def test_the_followers_of_a_calibrated_joint_read_its_calibrated_value() -> None:
+    """A joint whose urdf_curve is an offset (urdf = v + 0.5) folds it into its origin; its
+    1:1 URDF follower must still read the calibrated 0.5 at a reported 0, not 0."""
+    from types import SimpleNamespace
+
+    from openral_core.schemas import CapsuleShape, LinkCollisionGeometry
+
+    urdf = """<robot name="r"><link name="base"/><link name="a"/><link name="b"/>
+      <joint name="j" type="revolute"><parent link="base"/><child link="a"/>
+        <axis xyz="0 0 1"/><limit lower="-3" upper="3" velocity="1" effort="1"/></joint>
+      <joint name="f" type="revolute"><parent link="base"/><child link="b"/>
+        <axis xyz="0 0 1"/><limit lower="-3" upper="3" velocity="1" effort="1"/>
+        <mimic joint="j" multiplier="1"/></joint></robot>"""
+    j = SimpleNamespace(
+        name="j",
+        role="arm",
+        parent_link="base",
+        child_link="a",
+        sim_joint_name=None,
+        position_limits=(-1.0, 1.0),
+        urdf_curve=((-1.0, -0.5), (1.0, 1.5)),
+        velocity_limit=1.0,
+        effort_limit=1.0,
+    )
+    desc = SimpleNamespace(
+        name="r",
+        base_joints=None,
+        joints=[j],
+        mimic_joints=[],
+        collision_geometry=[
+            LinkCollisionGeometry(link_name="a", shape=CapsuleShape(radius_m=0.01, length_m=0.1))
+        ],
+    )
+    model = ET.fromstring(moveit_urdf(desc, urdf))  # type: ignore[arg-type]
+    leader, mult, off = _mimic_of(model, "f")
+    assert leader == "j"
+    assert mult * 0.0 + off == pytest.approx(0.5)

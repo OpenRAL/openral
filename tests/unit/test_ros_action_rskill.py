@@ -251,19 +251,23 @@ def test_trajectory_mode_replays_waypoints_then_signals_completion() -> None:
     skill._planned_joints = [(0, "j_a"), (1, "j_b")]
     # Drive into ACTIVE state so step() doesn't reject the call.
     skill._info = skill._info.model_copy(update={"state": RSkillState.ACTIVE})
-    at_final = WorldState(
-        stamp_ns=0, joint_state=JointState(name=["j_a", "j_b"], position=[0.5, 0.6], stamp_ns=0)
-    )
 
-    a0 = _one(skill.step(at_final))
+    def at(position: list[float]) -> WorldState:
+        return WorldState(
+            stamp_ns=0, joint_state=JointState(name=["j_a", "j_b"], position=position, stamp_ns=0)
+        )
+
+    at_final = at([0.5, 0.6])
+
+    a0 = _one(skill.step(at([0.1, 0.2])))
     assert a0.control_mode is ControlMode.JOINT_POSITION
     assert a0.horizon == 1
     assert a0.joint_targets == [[0.1, 0.2]]
 
-    a1 = _one(skill.step(at_final))
+    a1 = _one(skill.step(at([0.1, 0.2])))  # the arm follows each command
     assert a1.joint_targets == [[0.3, 0.4]]
 
-    a2 = _one(skill.step(at_final))
+    a2 = _one(skill.step(at([0.3, 0.4])))
     assert a2.joint_targets == [[0.5, 0.6]]
 
     # No measured joint state: never "reached", the final waypoint is held.
@@ -1205,3 +1209,18 @@ def test_a_replay_never_runs_ahead_of_an_arm_the_kernel_holds() -> None:
         for _ in range(300):
             command = _one(skill.step(_panda_world_state(robot, command))).joint_targets[0]  # type: ignore[index]
             time.sleep(_TICK_S)
+
+
+def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
+    """A path that detours and comes back: the start lies within tolerance of waypoint 3,
+    but the arm has not followed the detour. The replay still commands 1, 2, 3 in order."""
+    skill = _make_skill(_trajectory_manifest(), _two_dof_robot())
+    skill._result_consumed = True
+    skill._waypoints = [[0.0, 0.0], [0.0, 1.0], [0.04, 1.0], [0.04, 0.0], [1.0, 0.0]]
+    skill._planned_joints = [(0, "j_a"), (1, "j_b")]
+    skill._info = skill._info.model_copy(update={"state": RSkillState.ACTIVE})
+    start = WorldState(
+        stamp_ns=0, joint_state=JointState(name=["j_a", "j_b"], position=[0.0, 0.0], stamp_ns=0)
+    )
+    sent = [_one(skill.step(start)).joint_targets for _ in range(4)]
+    assert sent == [[[0.0, 0.0]], [[0.0, 1.0]], [[0.0, 1.0]], [[0.0, 1.0]]]  # waits at the detour

@@ -901,3 +901,30 @@ def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> Non
     assert approach([0.0, 0.4, 0.8], SimpleNamespace(is_cancel_requested=False)) is None
     assert _json.loads(built[-1]) == {"target": "joints", "joints": {"j1": 0.4}}
     assert ramps == [([0.0, 0.4, 0.8], frozenset({"base_x", "j1"}))]
+
+
+def test_only_a_plan_only_moveit_wrapper_may_serve_the_move_home() -> None:
+    """`home_skill_id` skips the embodiment gate (the model is this robot's own), so it must
+    name a MoveGroup wrapper that replays its plan; a learned policy there is refused."""
+    from openral_core.exceptions import ROSConfigError
+    from openral_rskill.loader import parse_rskill_manifest
+
+    runner = _load_runner()
+    moveit = parse_rskill_manifest(Path("rskills/rskill-moveit/rskill.yaml"))
+    runner._check_home_skill(moveit, False)  # the shipped home skill passes
+    policy = parse_rskill_manifest(Path("rskills/pi05-metal-pick-place/rskill.yaml"))
+    with pytest.raises(ROSConfigError, match="not a plan-only MoveIt"):
+        runner._check_home_skill(policy, False)
+
+
+def test_move_group_comes_up_for_every_robot_rskill_moveit_runs_on(launch_module: Any) -> None:
+    """Provisioned by the dispatch tree and the dispatch's own embodiment rule, and the
+    reasoner's palette is re-seeded once /move_action is advertised."""
+    from openral_core.schemas import RobotDescription
+
+    amr = RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml")
+    assert launch_module._moveit_skill_runs_on(amr)
+    pusht = RobotDescription.from_yaml("robots/pusht_2d/robot.yaml")
+    assert not launch_module._moveit_skill_runs_on(pusht)
+    cmd = launch_module._palette_reseed_cmd(lifecycle_node="", action="/move_action")
+    assert cmd[cmd.index("--action") + 1] == "/move_action"

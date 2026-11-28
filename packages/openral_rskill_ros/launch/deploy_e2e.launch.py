@@ -3350,19 +3350,22 @@ def _rsp_urdf_joint_map(
     return urdf_joint_map(description, pathlib.Path(urdf).read_text(encoding="utf-8"))
 
 
-def _palette_reseed_cmd(*, lifecycle_node: str, timeout_s: float = 120.0) -> list[str]:
-    """The ``wait_for_action_and_signal_palette.py`` command for ``/navigate_to_pose``.
+def _palette_reseed_cmd(
+    *, lifecycle_node: str, timeout_s: float = 120.0, action: str = "/navigate_to_pose"
+) -> list[str]:
+    """The ``wait_for_action_and_signal_palette.py`` command for ``action``.
 
     Fires ``/openral/skill_registry_changed`` once the action is advertised (and, when
     ``lifecycle_node`` is given, that node is active), so the reasoner re-seeds its palette
-    with the Nav2 rSkill. ``""`` waits on the action alone (a platform's own Nav2, whose
-    start time OpenRAL does not control: give it a longer ``timeout_s``).
+    with the rSkill that wraps it (Nav2's ``/navigate_to_pose``, MoveIt's ``/move_action``).
+    ``""`` waits on the action alone (a platform's own Nav2, whose start time OpenRAL does
+    not control: give it a longer ``timeout_s``).
     """
     cmd = [
         sys.executable,
         str(_REPO_ROOT / "tools" / "wait_for_action_and_signal_palette.py"),
         "--action",
-        "/navigate_to_pose",
+        action,
         "--timeout-s",
         str(timeout_s),
     ]
@@ -3394,12 +3397,24 @@ _MOVEIT_OMPL: dict[str, object] = {
 _MOVEIT_SKILL_ID = "OpenRAL/rskill-moveit-multi-motion"
 
 
-def _moveit_skill_robots() -> frozenset[str]:
-    """The robots rskill-moveit runs on (``embodiment_tags``): their deploys get ``move_group``."""
-    from openral_rskill.loader import parse_rskill_manifest
+def _moveit_skill_runs_on(description: RobotDescription) -> bool:
+    """Whether rskill-moveit, from the tree the runner dispatches from, runs on this robot.
 
-    path = _REPO_ROOT / "rskills" / "rskill-moveit" / "rskill.yaml"
-    return frozenset(parse_rskill_manifest(path).embodiment_tags) if path.is_file() else frozenset()
+    The dispatch tree (``_RSKILLS_DIR``, which honours ``OPENRAL_REPO_ROOT``) and the
+    dispatch's own embodiment rule (``rSkill.check_embodiment_tags``): a deploy whose
+    reasoner can send the skill gets its ``move_group``.
+    """
+    from openral_core.exceptions import ROSCapabilityMismatch
+    from openral_rskill.loader import parse_rskill_manifest, rSkill
+
+    path = pathlib.Path(_RSKILLS_DIR) / "rskill-moveit" / "rskill.yaml"
+    if not path.is_file():
+        return False
+    try:
+        rSkill.check_embodiment_tags(parse_rskill_manifest(path), description.capabilities)
+    except ROSCapabilityMismatch:
+        return False
+    return True
 
 
 def _ros_package_found(name: str) -> bool:
@@ -3504,6 +3519,13 @@ def _moveit_home_nodes(
                     "use_sim_time": use_sim_time,
                 }
             ],
+        ),
+        # The reasoner seeds its palette at configure and drops a wrapped skill whose
+        # action is not yet advertised: re-seed it once /move_action is, so rskill-moveit
+        # (reach, look, home) joins the palette whenever move_group comes up.
+        ExecuteProcess(
+            cmd=_palette_reseed_cmd(lifecycle_node="", timeout_s=600.0, action="/move_action"),
+            output="log",
         ),
     ]
 
@@ -6705,7 +6727,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     if (
         (station and description.home_pose)
         or approach_skill_id == _MOVEIT_SKILL_ID
-        or description.name in _moveit_skill_robots()
+        or _moveit_skill_runs_on(description)
     ):
         # The arms' move home, a MoveIt approach and the reasoner's rskill-moveit goals are
         # planned by MoveIt around the kernel's voxels: every deploy that may send one.

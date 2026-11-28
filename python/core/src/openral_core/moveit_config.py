@@ -350,7 +350,7 @@ def _axis_rotation(axis: list[float], angle: float) -> list[list[float]]:
     ]
 
 
-def _fold_curve(el: ET.Element, spec: JointSpec | None) -> None:
+def _fold_curve(el: ET.Element, spec: JointSpec | None) -> tuple[float, float] | None:
     """Fold a joint's calibration offset into its URDF origin, so MoveIt plans reported values.
 
     ``urdf = slope * v + offset`` with ``slope`` +-1: a revolute joint turns by
@@ -359,7 +359,7 @@ def _fold_curve(el: ET.Element, spec: JointSpec | None) -> None:
     """
     folded = None if spec is None else _curve_offset(spec)
     if folded is None:
-        return
+        return None
     slope, offset = folded
     origin = el.find("origin")
     if origin is None:
@@ -386,6 +386,7 @@ def _fold_curve(el: ET.Element, spec: JointSpec | None) -> None:
         if axis_el is None:
             axis_el = ET.SubElement(el, "axis")
         axis_el.set("xyz", " ".join(_num(-v) for v in axis))
+    return folded
 
 
 def _drop_infinite_bounds(el: ET.Element) -> None:
@@ -451,11 +452,14 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
     """
     root = _manifest_named(desc, urdf_text)
     specs = {j.name: j for j in desc.joints}
+    _reroot_driven_mimics(root, set(specs))
     _freeze_undriven(root, set(specs))
     for el in list(root.iter("joint")):
         if "name" in el.attrib and el.find("parent") is not None:
             _set_position_limits(el, specs.get(el.attrib["name"]))
-            _fold_curve(el, specs.get(el.attrib["name"]))
+            folded = _fold_curve(el, specs.get(el.attrib["name"]))
+            if folded is not None:  # its URDF followers read the calibrated value too
+                _compose_followers(root, el.attrib["name"], *folded)
             _gripper_input(root, el, specs.get(el.attrib["name"]))
         # After the manifest's bounds: an unbounded manifest joint stays continuous.
         _drop_infinite_bounds(el)
@@ -506,6 +510,67 @@ def _manifest_named(desc: RobotDescription, urdf_text: str) -> ET.Element:
     return root
 
 
+def _compose_followers(
+    root: ET.Element, leader: str, slope: float, offset: float, to: str | None = None
+) -> None:
+    """Re-express every mimic of ``leader`` on a joint ``v`` with ``leader = slope * v + offset``.
+
+    A follower ``f = m * leader + o`` then reads ``f = (m * slope) * v + (m * offset + o)``,
+    following ``to`` (default: ``leader`` itself, now reading ``v``).
+    """
+    for mimic in root.iter("mimic"):
+        if mimic.get("joint") == leader:
+            mimic.set("joint", to or leader)
+            mult = float(mimic.get("multiplier", "1"))
+            mimic.set("multiplier", _num(mult * slope))
+            mimic.set("offset", _num(mult * offset + float(mimic.get("offset", "0"))))
+
+
+def _reroot_driven_mimics(root: ET.Element, driven: set[str]) -> None:
+    """Make a driven joint the URDF mimics the leader of its coupling, not a follower.
+
+    MakerMods Metal reports its gripper through ``joint8``, which the URDF couples to
+    ``joint7`` (``<mimic joint="joint7" multiplier="-1"/>``). Undriven ``joint7`` would be
+    frozen and the reported opening would move neither finger. The driven joint drops its
+    mimic; its old leader ``L`` becomes its follower (``L = (d - o) / m``), and every other
+    follower of ``L`` is composed onto it. A coupling with a zero multiplier is left alone.
+
+    Example:
+        >>> root = ET.fromstring(
+        ...     '<robot><joint name="j7" type="prismatic"/>'
+        ...     '<joint name="j8" type="prismatic"><mimic joint="j7" multiplier="-1"/></joint>'
+        ...     "</robot>"
+        ... )
+        >>> _reroot_driven_mimics(root, {"j8"})
+        >>> [
+        ...     (j.get("name"), j.find("mimic").attrib if j.find("mimic") is not None else None)
+        ...     for j in root.iter("joint")
+        ... ]  # doctest: +NORMALIZE_WHITESPACE
+        [('j7', {'joint': 'j8', 'multiplier': '-1', 'offset': '0'}), ('j8', None)]
+    """
+    joints = {el.get("name"): el for el in root.iter("joint")}
+    for name in sorted(driven):
+        el = joints.get(name)
+        mimic = None if el is None else el.find("mimic")
+        if el is None or mimic is None:
+            continue
+        leader = mimic.get("joint", "")
+        mult = float(mimic.get("multiplier", "1"))
+        off = float(mimic.get("offset", "0"))
+        if leader in driven or leader not in joints or mult == 0.0:
+            continue
+        el.remove(mimic)
+        # Followers of the old leader follow the driven joint: L = (d - off) / mult.
+        _compose_followers(root, leader, 1.0 / mult, -off / mult, to=name)
+        ET.SubElement(
+            joints[leader],
+            "mimic",
+            joint=name,
+            multiplier=_num(1.0 / mult),
+            offset=_num(-off / mult),
+        )
+
+
 def _gripper_input(root: ET.Element, el: ET.Element, spec: JointSpec | None) -> None:
     """Make a gripper reported in its own units (``urdf_curve``) drive its URDF joint.
 
@@ -551,11 +616,7 @@ def _gripper_input(root: ET.Element, el: ET.Element, spec: JointSpec | None) -> 
     slope = (y1 - y0) / (x1 - x0)
     offset = y0 - slope * x0
     name = el.attrib["name"]
-    for mimic in root.iter("mimic"):
-        if mimic.get("joint") == name:
-            mult = float(mimic.get("multiplier", "1"))
-            mimic.set("multiplier", _num(mult * slope))
-            mimic.set("offset", _num(mult * offset + float(mimic.get("offset", "0"))))
+    _compose_followers(root, name, slope, offset)
     el.set("name", f"{name}__urdf")
     ET.SubElement(el, "mimic", joint=name, multiplier=_num(slope), offset=_num(offset))
     parent = el.find("parent")

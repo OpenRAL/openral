@@ -942,6 +942,9 @@ if _ROS2_AVAILABLE:
             self._active_place_declaration: Any = None
             # The grasp-phase declaration currently on the wire, or ``None``.
             self._active_grasp_declaration: Any = None
+            # Serializes extending and retracting it: an extension that read the declaration
+            # before a retraction (an e-stop's) must not republish it active afterwards.
+            self._grasp_declaration_lock = threading.RLock()
             # This goal's declaration named another hand than the scene's (appended to the
             # failure reason, so the reasoner can correct the hand on its retry).
             self._grasp_hand_note = ""
@@ -1883,11 +1886,17 @@ if _ROS2_AVAILABLE:
                     # waited for; a skill that grasps must name what it grasps.
                     tracking = self._object_tracking_mode() != "off"
                     goal_grasp = bool(getattr(req, "grasp_declaration_valid", False))
+                    from_home = bool(getattr(req, "start_from_home", False))
+                    home_arms = bool(self.get_parameter("home_arms").value)
                     self._goal_resolved = None
+                    # Homing needs the manifest too: a base-only skill is classified (and
+                    # homed before it drives) and a refused skill never moves the arms.
                     manifest = (
                         self._goal_manifest(rskill_id=rskill_id, revision=revision)
                         if tracking
                         or goal_grasp
+                        or home_arms
+                        or from_home
                         or self._station_nodes()
                         or self._station_service()
                         else None
@@ -1920,9 +1929,11 @@ if _ROS2_AVAILABLE:
                     # The arms to the manifest's home pose: before every drive (station mode),
                     # or when the reasoner asked (start_from_home). Before the declarations
                     # and the grounding wait, so the target is grounded with the arms clear.
-                    from_home = bool(getattr(req, "start_from_home", False))
-                    home_arms = bool(self.get_parameter("home_arms").value)
                     if from_home or (wanted is False and home_arms):
+                        if manifest is not None:
+                            # The skill's own gates first: one the robot cannot run is
+                            # refused before the arms move (no weights load here).
+                            self._check_manifest(manifest)
                         self._move_arms_home(goal_handle, rskill_id, required=from_home)
                     if wanted and home_arms:
                         self._home_after_goal = goal_handle  # home again when this goal ends
@@ -3171,12 +3182,17 @@ if _ROS2_AVAILABLE:
 
             self._raise_if_safety_aborted("moving to starting_pose")
             current = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            deltas = [end - start for start, end in zip(current, target, strict=True)]
+            # Timed by the commanded joints only: a held joint (a base 10 m from the pose's
+            # x) is never moved, so its residual must not stretch the ramp.
+            timed = [
+                c if n in held_joints else t for n, c, t in zip(names, current, target, strict=True)
+            ]
+            deltas = [end - start for start, end in zip(current, timed, strict=True)]
             rate_hz = self._control_rate_hz()
             # Skipped only within the manifest's tolerance: a looser `starting_pose_tolerance`
             # (a sim twin's arrival allowance) must not leave a joint that far off unramped.
             steps = starting_pose_ramp_steps(
-                current, target, self._starting_pose_bounds(arrival=False), rate_hz
+                current, timed, self._starting_pose_bounds(arrival=False), rate_hz
             )
             if steps == 0:
                 return None
@@ -4007,6 +4023,8 @@ if _ROS2_AVAILABLE:
                     if isinstance(resolver, TwoPhaseSkillResolver)
                     else None
                 )
+                if resolved is not None:
+                    _check_home_skill(resolved.manifest, _commercial_deployment())
                 skill = self._build_and_check(
                     rskill_id=skill_id,
                     revision="",
@@ -4647,11 +4665,16 @@ if _ROS2_AVAILABLE:
             ``budget_s`` + the margin from now, capped at ``GraspDeclaration.MAX_TIMEOUT_S``;
             past the cap the goal still ends before it lapses (``declaration_expiry_miss``).
             """
+            with self._grasp_declaration_lock:
+                decl = self._active_grasp_declaration
+                if decl is None or self._estop_latched:
+                    return  # retracted (or stopping): never re-armed from here
+                self._extend_live_grasp_declaration(decl, budget_s)
+
+        def _extend_live_grasp_declaration(self, decl: Any, budget_s: float) -> None:
+            """``_extend_grasp_declaration``'s republish, under ``_grasp_declaration_lock``."""
             from openral_core import GraspDeclaration
 
-            decl = self._active_grasp_declaration
-            if decl is None:
-                return
             margin = GraspDeclaration.TIMEOUT_MARGIN_S
             elapsed_s = max(0.0, (self.get_clock().now().nanoseconds - int(decl.stamp_ns)) / 1e9)
             wanted = min(elapsed_s + budget_s + margin, GraspDeclaration.MAX_TIMEOUT_S)
@@ -4669,6 +4692,10 @@ if _ROS2_AVAILABLE:
 
         def _retract_grasp_declaration(self) -> None:
             """Retract the grasp declaration in force, if any. Idempotent."""
+            with self._grasp_declaration_lock:
+                self._retract_grasp_declaration_locked()
+
+        def _retract_grasp_declaration_locked(self) -> None:
             declaration = self._active_grasp_declaration
             if declaration is None:
                 return
@@ -5139,6 +5166,36 @@ def _ros_action_adapter_cls(builder: str | None) -> type[ROSActionRskill]:
 
         return JointGoalRskill
     return ROSActionRskill
+
+
+def _check_home_skill(manifest: RSkillManifest, commercial_deployment: bool) -> None:
+    """Refuse a ``home_skill_id`` that is not a plan-only MoveIt wrapper, or not licensed here.
+
+    The runner's own move home skips the embodiment gate (the model is generated from this
+    robot's manifest), so ``home_skill_id`` must name what that exemption is for: a
+    ``ros_action`` ``MoveGroup`` wrapper that replays its plan (``result_trajectory_field``)
+    with ``planning_options.plan_only`` (``ROSActionRskill`` enforces the merged goal's).
+    The license gate still applies.
+
+    Raises:
+        ROSConfigError: Any other skill kind or interface, or a license that blocks this
+            deployment.
+    """
+    from openral_core.exceptions import ROSConfigError
+    from openral_rskill.loader import rSkill
+
+    ros = manifest.ros_integration
+    if (
+        manifest.kind != "ros_action"
+        or ros is None
+        or ros.interface_type != "MoveGroup"
+        or ros.result_trajectory_field is None
+    ):
+        raise ROSConfigError(
+            f"home_skill_id {manifest.name!r} is not a plan-only MoveIt (MoveGroup) wrapper "
+            f"(kind={manifest.kind!r}); the move home runs only such a skill"
+        )
+    rSkill._check_license(manifest, commercial_use=commercial_deployment)
 
 
 def check_manifest_gates(

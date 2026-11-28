@@ -4016,10 +4016,12 @@ class IsaacManifestScene(IsaacSceneBase):
         self._drive_joint_positions(self._target)
         if self._wheel_idx:
             # The wheels brake the base to a stop; the next zero-twist step parks it once it
-            # is at rest (never a dead stop from speed). A parked base stays parked.
+            # is at rest (never a dead stop from speed). A parked base is re-parked where it
+            # is now: pushed off its old park, it must not be driven back to it after the stop.
             self._wheel_twist = (0.0, 0.0)
-            if self._wheel_hold is None:
-                self._set_wheel_speeds(0.0, 0.0)
+            if self._wheel_hold is not None:
+                self._latch_base()
+            self._set_wheel_speeds(0.0, 0.0)
 
     def _planar_world(self) -> tuple[float, float, float, float]:
         """World ``(x, y, z, yaw)`` of the base without the mount height.

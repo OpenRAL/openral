@@ -1,7 +1,7 @@
 """``ros2 run openral_rskill_ros moveit_scene_node`` — kernel voxels as a MoveIt world octomap.
 
 Subscribes ``/openral/world_voxels`` (``OccupancyVoxels``, the grid the safety kernel
-checks) and publishes ``/planning_scene_world`` (``moveit_msgs/PlanningSceneWorld``) with
+checks) and publishes ``/planning_scene`` (a ``moveit_msgs/PlanningScene`` diff) with
 one octomap, so ``move_group`` plans around the same voxels. MoveIt 2.12 refuses a start
 state in collision, so every occupied cell whose centre lies within ``padding_m`` of the
 robot's current manifest collision volume (``RobotDescription.collision_geometry``, link
@@ -14,7 +14,9 @@ Parameters:
         description ``move_group``'s model is built from, overriding ``robot_yaml``'s: a sim
         scene adds links (a carried tote) the manifest lacks. Default ``""``.
     input_topic: default ``/openral/world_voxels``.
-    output_topic: default ``/planning_scene_world``.
+    output_topic: default ``/planning_scene``. A diff whose world carries only the octomap
+        replaces the octomap and nothing else (MoveIt's ``/planning_scene_world`` callback
+        clears every world object first); an empty grid clears it.
     rate_hz: max publish rate, default 2.0; publishes only when a new grid arrived.
     padding_m: drop radius around the robot; ``< 0`` (default) means half the cell
         diagonal plus 5 mm.
@@ -50,7 +52,7 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
     import numpy as np
     import rclpy.duration
     import tf2_ros
-    from moveit_msgs.msg import PlanningSceneWorld
+    from moveit_msgs.msg import PlanningScene
     from octomap_msgs.msg import Octomap
     from openral_core.exceptions import ROSConfigError
     from openral_core.kinematics import transform_from_xyz_rpy
@@ -72,7 +74,7 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
             super().__init__("openral_moveit_scene")
             self.declare_parameter("robot_yaml", "")
             self.declare_parameter("input_topic", "/openral/world_voxels")
-            self.declare_parameter("output_topic", "/planning_scene_world")
+            self.declare_parameter("output_topic", "/planning_scene")
             self.declare_parameter("rate_hz", 2.0)
             self.declare_parameter("padding_m", -1.0)
             self.declare_parameter("geometry_json", "")
@@ -103,7 +105,7 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
                 OccupancyVoxels, str(self.get_parameter("input_topic").value), self._on_grid, qos
             )
             self._pub = self.create_publisher(
-                PlanningSceneWorld, str(self.get_parameter("output_topic").value), qos
+                PlanningScene, str(self.get_parameter("output_topic").value), qos
             )
             rate = max(float(self.get_parameter("rate_hz").value), 1e-3)
             self.create_timer(1.0 / rate, self._tick)
@@ -169,7 +171,8 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
             cells = cells_clear_of_robot(
                 cells, res, t_grid, self._geometry, self._link_poses(msg.header.frame_id), padding
             )
-            out = PlanningSceneWorld()
+            scene = PlanningScene(is_diff=True)
+            out = scene.world
             out.octomap.header = msg.header
             out.octomap.origin.position.x, out.octomap.origin.position.y = o.x, o.y
             out.octomap.origin.position.z = o.z
@@ -180,6 +183,6 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
             # sequence<int8>: array("b") reinterprets each byte as signed (0xFF -> -1).
             oc.data = array.array("b", octree_binary(cells + OCTREE_KEY_OFFSET))
             out.octomap.octomap = oc
-            self._pub.publish(out)
+            self._pub.publish(scene)
 
     return MoveitSceneNode()
