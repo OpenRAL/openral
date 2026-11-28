@@ -34,6 +34,7 @@ single-process invocation is a thin wrapper that sends a goal to this server.
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import math
 import os
@@ -167,6 +168,25 @@ def _cuda_allocated_mb() -> float | None:
     from openral_rskill._diagnostics import gpu_allocated_mb
 
     return gpu_allocated_mb(no_import=True)
+
+
+def _release_after_load_oom(exc: BaseException) -> None:
+    """Give back the VRAM a policy that OOMed mid-load had already taken.
+
+    Nothing holds the half-built policy but the traceback's frames, and the
+    caching allocator keeps the blocks reserved even once they are free, so
+    other processes on the card (the detector, the simulator) cannot use
+    them. Drop the frames, collect, flush. Best-effort; never imports torch.
+    """
+    exc.__traceback__ = None
+    for chained in (exc.__cause__, exc.__context__):
+        if chained is not None:
+            chained.__traceback__ = None
+    torch = sys.modules.get("torch")
+    with contextlib.suppress(Exception):
+        gc.collect()
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 # Type for an opaque injected skill resolver. Takes the goal's rskill_id /
@@ -1857,6 +1877,8 @@ if _ROS2_AVAILABLE:
                     self.get_logger().error(
                         f"rskill_runner.load_failed: kind={type(exc).__name__} reason={exc!s}"
                     )
+                    if _reason.startswith("ROSGPUMemoryError:"):
+                        _release_after_load_oom(exc)
                     result.success = False
                     result.failure_reason = _reason
                     result.failure_kind = _failure_kind
