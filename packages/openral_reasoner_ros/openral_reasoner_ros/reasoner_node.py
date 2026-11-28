@@ -134,6 +134,7 @@ from openral_reasoner.context import (
     reflect_on_reward_plateau,
     render_playbooks_block,
     render_robot_self_model,
+    task_outcome_judged,
     task_outcome_judged_success,
     task_outcome_text,
 )
@@ -164,8 +165,10 @@ from openral_reasoner.mission import (
 from openral_reasoner.node_policy import (
     CASCADE_PROMPT_SOURCES,
     OPERATOR_PROMPT_TOPIC,
+    asks_completion_after_budget,
     forgets_conversation,
     is_operator_prompt,
+    judged_prompt_is_task,
     prompt_correlation_id,
     should_rebuild_mission,
     task_step_without_verifier,
@@ -4754,6 +4757,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         dispatch_mission_generation: int | None = None,
         dispatch_completes_task: bool | None = None,
         judged_success: bool = False,
+        judged: bool = False,
+        budget_ended: bool = False,
     ) -> None:
         """Verify the active mission task against the reward signal after a skill returns.
 
@@ -4766,8 +4771,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         Before that, ``task_step_without_verifier`` settles what no reward verdict
         has to: a judged success (``judged_success``: the run's ``TaskOutcome`` came
-        from the scene's grade or a declared ``SuccessCondition``) on the task's
-        ``final_step`` completes the task, reward monitor or not; a ``succeeded``
+        from the scene's grade or a declared ``SuccessCondition``) of a goal whose
+        prompt is the task's own text (``judged_prompt_is_task``) on the task's
+        ``final_step`` completes the task, reward monitor or not; a goal that ran out
+        its budget (``budget_ended``) with nothing to judge it (``judged`` False) and no
+        reward monitor asks the model once whether the task is done
+        (``asks_completion_after_budget``, ``_adjudicate_completion_async``): yes
+        completes it, anything else settles it as below; a ``succeeded``
         skill whose manifest sets
         ``completes_task_on_success`` completes the task (only its step when the
         goal was not the task's ``final_step``), a task past its dispatch bound is
@@ -4808,33 +4818,48 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             dispatch_completes_task = entry is not None and entry.completes_task_on_success
         if not succeeded:  # counted once, here; the reward gate never counts it again
             self._count_failure(active)
-        step = task_step_without_verifier(
-            succeeded=succeeded,
-            completes_task_on_success=dispatch_completes_task,
+        # A judged success judges the goal's prompt: it is the task's only when it IS the task.
+        judged_success = judged_success and judged_prompt_is_task(call.prompt, active.text)
+        if asks_completion_after_budget(
+            budget_ended=budget_ended,
+            judged=judged,
             reward_available=self._task_progress_available,
-            attempts=active.attempts,
-            failures=active.failures,
             final_step=call.final_step,
-            judged_success=judged_success,
-        )
-        if step is not None:
-            action, verdict = step
+        ):
             self.get_logger().info(
-                f"mission: {action} task {active.task_id} after {call.rskill_id!r} "
-                f"(attempt {active.attempts}) — {verdict}",
+                f"mission: {call.rskill_id!r} ran out its budget with nothing judging task "
+                f"{active.task_id}; asking whether it is done",
             )
-            if action == "step":
-                self._on_tick(force=True, tier="C", trigger="mission_advance")  # next step
-                return
-            self._apply_mission_verdict(
-                action,
-                verdict,
-                mission=mission,
-                active=active,
-                progress_now=0.0,
-                success_now=0.0,
-                traceparent=traceparent,
-            )
+
+            def _asked(done: bool | None) -> None:
+                if self._renderer.mission is not mission:
+                    return  # a new goal replaced the mission under us
+                now = mission.active()
+                if now is None or now.task_id != active.task_id or now.text != active.text:
+                    return  # the mission advanced under us
+                if done is True:
+                    self._complete_active_and_advance(
+                        now,
+                        "the model judged the task done after its budget",
+                        traceparent=traceparent,
+                    )
+                    return
+                self.get_logger().info(
+                    f"mission: task {now.task_id} not judged done after its budget ({done})",
+                )
+                self._settle_task_without_verifier(
+                    call, now, mission=mission, succeeded=succeeded,
+                    completes_task=dispatch_completes_task, judged_success=False,
+                    traceparent=traceparent,
+                )  # fmt: skip
+
+            self._adjudicate_completion_async(active.text, _asked)
+            return
+        if self._settle_task_without_verifier(
+            call, active, mission=mission, succeeded=succeeded,
+            completes_task=dispatch_completes_task, judged_success=judged_success,
+            traceparent=traceparent,
+        ):  # fmt: skip
             return
         if not self._task_progress_available:
             if succeeded:
@@ -4902,6 +4927,48 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             f"mission verify: querying reward for active task {active.text[:60]!r} "
             f"(attempt {active.attempts})",
         )
+
+    def _settle_task_without_verifier(
+        self,
+        call: ExecuteRskillTool,
+        active: TaskState,
+        *,
+        mission: MissionState,
+        succeeded: bool,
+        completes_task: bool,
+        judged_success: bool,
+        traceparent: str | None,
+    ) -> bool:
+        """Apply ``task_step_without_verifier``'s verdict, if it has one; True when it did."""
+        step = task_step_without_verifier(
+            succeeded=succeeded,
+            completes_task_on_success=completes_task,
+            reward_available=self._task_progress_available,
+            attempts=active.attempts,
+            failures=active.failures,
+            final_step=call.final_step,
+            judged_success=judged_success,
+        )
+        if step is None:
+            return False
+        action, verdict = step
+        self.get_logger().info(
+            f"mission: {action} task {active.task_id} after {call.rskill_id!r} "
+            f"(attempt {active.attempts}) — {verdict}",
+        )
+        if action == "step":
+            self._on_tick(force=True, tier="C", trigger="mission_advance")  # next step
+            return True
+        self._apply_mission_verdict(
+            action,
+            verdict,
+            mission=mission,
+            active=active,
+            progress_now=0.0,
+            success_now=0.0,
+            traceparent=traceparent,
+        )
+        return True
 
     def _on_mission_verify_response(
         self,
@@ -6882,6 +6949,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 traceparent=traceparent,
                 dispatch_task_id=dispatch_task_id,
                 dispatch_mission_generation=dispatch_mission_generation,
+                judged=task_outcome_judged(str(getattr(result, "task_outcome_json", "") or "")),
+                budget_ended=failure_kind == _failure_kind_value("FAILURE_DEADLINE_MISSED"),
             )
 
     def _on_execute_rskill_deadline(
