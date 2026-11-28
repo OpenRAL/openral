@@ -160,9 +160,9 @@ if ! command -v just >/dev/null 2>&1; then
 fi
 
 # Login shells (incl. `ssh host bash -lc ...`) read ~/.profile; ~/.bashrc is skipped
-# by non-interactive ssh commands. Idempotent via the marker line.
+# by non-interactive ssh commands. Optional 2nd arg: target file. Idempotent via the marker line.
 add_to_profile() {
-    local dir="$1" f="${HOME}/.profile"
+    local dir="$1" f="${2:-${HOME}/.profile}"
     grep -qs '^# openral: PATH$' "$f" && return 0
     printf '\n# openral: PATH\nexport PATH="%s:$PATH"\n' "$dir" >> "$f"
 }
@@ -173,7 +173,13 @@ add_to_profile() {
 # version here so the user sees them even when uv decided everything was fine.
 TOOL_BIN="$(uv tool dir --bin 2>/dev/null || echo "${HOME}/.local/bin")"
 add_to_profile "${TOOL_BIN}"
-info "added ${TOOL_BIN} to ~/.profile (new login shells and \`ssh host bash -lc\` see it; open a new shell or \`source ~/.profile\` now)"
+PROFILES="~/.profile"
+# macOS login zsh reads ~/.zprofile, never ~/.profile.
+if [ "$(uname -s)" = Darwin ]; then
+    add_to_profile "${TOOL_BIN}" "${HOME}/.zprofile"
+    PROFILES="~/.profile and ~/.zprofile"
+fi
+info "added ${TOOL_BIN} to ${PROFILES} (new login shells and \`ssh host bash -lc\` see it; open a new shell now)"
 
 # ── 5. Verify ──────────────────────────────────────────────────────────────────
 
