@@ -70,6 +70,7 @@ __all__ = [
     "reflect_on_retry_cap",
     "render_playbooks_block",
     "render_robot_self_model",
+    "task_outcome_judged",
     "task_outcome_judged_success",
     "task_outcome_text",
 ]
@@ -535,6 +536,29 @@ def task_outcome_judged_success(task_outcome_json: str) -> bool:
         "scene",
         "success_condition",
     }
+
+
+def task_outcome_judged(task_outcome_json: str) -> bool:
+    """True when something judged the run's task: the scene's grade or a declared condition.
+
+    ``source`` ``scene`` or ``success_condition``, whatever the verdict (an undecided
+    condition was still declared). A skill's or a completion check's own word, ``none``,
+    an empty or unreadable payload are not a judgement.
+
+    Example:
+        >>> from openral_core import TaskOutcome, TaskVerdict
+        >>> none = TaskOutcome(verdict=TaskVerdict.UNKNOWN, reason="no success condition")
+        >>> task_outcome_judged(none.model_dump_json()), task_outcome_judged("")
+        (False, False)
+        >>> failed = TaskOutcome(verdict=TaskVerdict.FAILED, source="scene", reason="partial")
+        >>> task_outcome_judged(failed.model_dump_json())
+        True
+    """
+    try:
+        outcome = TaskOutcome.model_validate_json(task_outcome_json or "")
+    except ValidationError:
+        return False
+    return outcome.source in {"scene", "success_condition"}
 
 
 def task_outcome_text(task_outcome_json: str) -> str:
