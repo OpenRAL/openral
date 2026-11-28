@@ -537,3 +537,26 @@ def test_differential_docking_caps_the_shim_turn_and_accepts_a_wrapped_mppi() ->
     mod._dock_differential(params)  # idempotent: the shim-wrapped file is accepted again
     follow_path = params["controller_server"]["ros__parameters"]["FollowPath"]
     assert follow_path["rotate_to_heading_angular_vel"] == pytest.approx(0.3)
+
+
+def test_controller_failure_backs_the_base_up_first() -> None:
+    """The lidar base points Nav2 at the backup-recovery tree, whose FollowPath recovery backs up.
+
+    A docked AMR that MPPI leaves stuck must back out on the controller's FIRST failure: the
+    reasoner re-sends a stuck goal after one failure, so the stock round robin never reaches
+    BackUp (aisle t58).
+    """
+    import xml.etree.ElementTree as ET
+
+    cfg = yaml.safe_load(_CONFIG_PATH.read_text())
+    assert cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] == ""
+    src = _LAUNCH_FILE.read_text()
+    assert 'rewrites["default_nav_to_pose_bt_xml"] = BACKUP_RECOVERY_BT_XML' in src
+    assert "DIRECTORY launch config behavior_trees" in _CMAKELISTS.read_text()
+    tree = ET.parse(_PKG_DIR / "behavior_trees" / "navigate_to_pose_backup_recovery.xml")
+    follow = tree.find(".//RecoveryNode[@name='FollowPath']")
+    assert follow is not None
+    sequence = follow.find("Sequence")
+    assert sequence is not None
+    recovery = [el.tag for el in sequence]
+    assert recovery == ["WouldAControllerRecoveryHelp", "ClearEntireCostmap", "BackUp"]

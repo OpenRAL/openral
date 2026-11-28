@@ -434,6 +434,8 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
             differential=description.base_kinematics == "differential",
         )
 
+    # The lidar base names this key ("" = Nav2's stock tree); see the XML's header.
+    rewrites["default_nav_to_pose_bt_xml"] = BACKUP_RECOVERY_BT_XML
     resolved_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites=rewrites,
@@ -483,3 +485,6 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
 # Used by ``test/test_nav2_launch.py`` for hermetic argument validation
 # without spawning a real ROS 2 graph.
 DEFAULT_PARAMS_PATH = Path(__file__).resolve().parent.parent / "config" / "nav2_panda_mobile.yaml"
+# Backs the base up on the controller's first failure (a docked AMR leaving its shelf).
+_BT_DIR = Path(__file__).resolve().parent.parent / "behavior_trees"
+BACKUP_RECOVERY_BT_XML = str(_BT_DIR / "navigate_to_pose_backup_recovery.xml")
