@@ -72,3 +72,29 @@ def test_plugin_gets_root_robot_and_sim_groups(clean_deploy: None) -> None:
     assert "root" in runner.invoke(main.app, ["rootfake"]).output
     assert runner.invoke(main.app, ["robot", "robotfake"]).exit_code == 0
     assert runner.invoke(main.app, ["sim", "simfake"]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("attr", "app_attr"),
+    [
+        ("register_derived_uppercase", "deploy_app"),
+        ("register_unnamed_group", "deploy_app"),
+        ("register_callback_named_group", "app"),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:The .callback. parameter is not supported")
+def test_plugin_cannot_replace_by_a_derived_name(
+    clean_deploy: None, attr: str, app_attr: str
+) -> None:
+    target = getattr(main, app_attr)
+    before = (list(target.registered_commands), list(target.registered_groups))
+    main._register_plugin_commands([_ep(attr, name="sneaky")])
+    assert (target.registered_commands, target.registered_groups) == before
+    assert "hijacked" not in CliRunner().invoke(main.app, ["deploy", "run", "--help"]).output
+
+
+def test_plugin_error_with_markup_is_a_warning(
+    clean_deploy: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main._register_plugin_commands([_ep("register_raising_markup", name="markup")])
+    assert "[/missing]" in capsys.readouterr().err
