@@ -841,14 +841,18 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
-            # Before a base-only skill, move the arms to the manifest's ``home_pose`` (clear of
-            # the cameras and the footprint), whatever the last skill left them in. A restock
-            # policy ends with the arms over the shelf: driving so is a collision risk, and at
-            # the next stop they hid the tote from the head camera (aisle t60: every grasp query
-            # at stop 2 masked the arms, ``no_mask``). The same kernel-checked ramp as
-            # ``starting_pose``, then an arrival check. No-op on a robot with no home pose.
-            self.declare_parameter("home_arms_before_base_skill", False)
+            # Move the arms to the manifest's ``home_pose`` (clear of the cameras and the
+            # footprint) at the end of every manipulation goal, and check they are there before
+            # a base-only skill. A restock policy ends with the arms over the shelf: driving so
+            # is a collision risk, and at the next stop they hid the tote from the head camera
+            # (aisle t60: every grasp query at stop 2 masked the arms, ``no_mask``). At the
+            # goal's end its declarations, and so the kernel's workspace allowances, are still
+            # live: a move from inside a tote after they are retracted latches on the first
+            # waypoint (q5090 h5). The same kernel-checked ramp as ``starting_pose``, then an
+            # arrival check. No-op on a robot with no home pose.
+            self.declare_parameter("home_arms", False)
             self._home_pose_missing_logged = False
+            self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
             self._description: RobotDescription | None = robot_description
             self._aggregator: WorldStateAggregator | None = aggregator
@@ -1862,11 +1866,11 @@ if _ROS2_AVAILABLE:
                     # or when the reasoner asked (start_from_home). Before the declarations
                     # and the grounding wait, so the target is grounded with the arms clear.
                     from_home = bool(getattr(req, "start_from_home", False))
-                    if from_home or (
-                        wanted is False
-                        and bool(self.get_parameter("home_arms_before_base_skill").value)
-                    ):
+                    home_arms = bool(self.get_parameter("home_arms").value)
+                    if from_home or (wanted is False and home_arms):
                         self._move_arms_home(goal_handle, rskill_id, required=from_home)
+                    if wanted and home_arms:
+                        self._home_after_goal = goal_handle  # home again when this goal ends
                     if declare:
                         self._arm_place_declaration(
                             req,
@@ -3045,6 +3049,7 @@ if _ROS2_AVAILABLE:
             goal_handle: Any,
             *,
             held_joints: frozenset[str] = frozenset(),
+            cancellable: bool = True,
         ) -> tuple[int, str] | None:
             """Publish a bounded starting-pose ramp through the safety kernel.
 
@@ -3083,7 +3088,7 @@ if _ROS2_AVAILABLE:
             next_deadline = time.perf_counter()
             for index in range(1, steps + 1):
                 self._raise_if_safety_aborted("moving to starting_pose")
-                if self._cancel_requested or goal_handle.is_cancel_requested:
+                if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
                     return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
                 self._current_tick_index = self._next_tick_index
                 self._next_tick_index += 1
@@ -3771,7 +3776,9 @@ if _ROS2_AVAILABLE:
                 for node in reversed(nodes):
                     self._station_transition(node, active=False, raise_on_failure=False)
 
-        def _move_arms_home(self, goal_handle: Any, rskill_id: str, *, required: bool) -> None:
+        def _move_arms_home(
+            self, goal_handle: Any, rskill_id: str, *, required: bool, cancellable: bool = True
+        ) -> None:
             """Ramp the joints ``home_pose`` names to it, and wait for them to arrive.
 
             Held, not commanded (``home_held_joints``): every joint the home pose does not
@@ -3785,6 +3792,8 @@ if _ROS2_AVAILABLE:
                 rskill_id: The goal's skill, for the log.
                 required: The reasoner asked (``start_from_home``): a robot without a home
                     pose refuses the goal. Otherwise a missing home pose is a no-op.
+                cancellable: Whether the goal's cancel stops the move (not at a goal's end,
+                    where the cancel being honoured is the goal's own).
 
             Raises:
                 ROSConfigError: ``required`` and the robot declares no ``home_pose``.
@@ -3815,16 +3824,45 @@ if _ROS2_AVAILABLE:
             if held.issuperset(names):
                 return
             target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
-            outcome = self._interpolate_starting_pose(target, goal_handle, held_joints=held)
+            outcome = self._interpolate_starting_pose(
+                target, goal_handle, held_joints=held, cancellable=cancellable
+            )
             if outcome is None:
-                self._wait_arms_stowed(target, held, names, goal_handle)
+                self._wait_arms_stowed(target, held, names, goal_handle, cancellable=cancellable)
             self.get_logger().info(
                 f"rskill_runner.arms_home skill={rskill_id} "
                 f"outcome={'done' if outcome is None else outcome[1]}"
             )
 
+        def _home_at_goal_end(self) -> None:
+            """Move the arms home as a manipulation goal ends, before its declarations go.
+
+            Every end but a safety stop: success, failure and cancel (the cancel is the
+            goal's, not this move's, so the move ignores it). Its failures are logged, not
+            raised: the goal's own result stands, and the next drive's check retries.
+            """
+            goal_handle, self._home_after_goal = self._home_after_goal, None
+            if goal_handle is None or self._estop_latched:
+                return
+            from openral_core.exceptions import ROSError
+
+            with self._goal_lock:
+                self._cancel_requested = False
+            try:
+                self._move_arms_home(
+                    goal_handle, self._active_skill_id, required=False, cancellable=False
+                )
+            except ROSError as exc:
+                self.get_logger().warning(f"rskill_runner.arms_home_failed at goal end: {exc!s}")
+
         def _wait_arms_stowed(
-            self, target: list[float], held: frozenset[str], names: list[str], goal_handle: Any
+            self,
+            target: list[float],
+            held: frozenset[str],
+            names: list[str],
+            goal_handle: Any,
+            *,
+            cancellable: bool = True,
         ) -> None:
             """Block until the commanded joints measure at ``target``; raise if they never do.
 
@@ -3844,7 +3882,7 @@ if _ROS2_AVAILABLE:
             measured: list[float] = []
             while time.monotonic() < deadline:
                 self._raise_if_safety_aborted("moving the arms home")
-                if self._cancel_requested or goal_handle.is_cancel_requested:
+                if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
                     return  # the goal ends on its own cancel check, before the base moves
                 measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
                 want = [
@@ -3859,7 +3897,7 @@ if _ROS2_AVAILABLE:
                 if n not in held and abs(t - m) > _STOW_HOLD_TOLERANCE
             ]
             raise ROSRuntimeError(
-                f"arms not at the home pose within {timeout_s:g} s; the skill does not start. "
+                f"arms not at the home pose within {timeout_s:g} s. "
                 f"(joint, home - measured): {off}"
             )
 
@@ -4479,6 +4517,7 @@ if _ROS2_AVAILABLE:
 
         def _reset_active_goal(self) -> None:
             """Clear the per-goal state under the lock."""
+            self._home_at_goal_end()
             # The declaration is scoped to this goal and dies with it — success,
             # failure, abort, or cancel, all of which land here (HZ-0097-3).
             self._retract_place_declaration()
