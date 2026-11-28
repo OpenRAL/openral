@@ -159,6 +159,26 @@ def test_tracker_reuses_the_detectors_backbone(fake_transformers: list[str]) -> 
     assert det.model is None and det.tracker_model is None
 
 
+def test_a_tracker_that_fails_to_load_leaves_no_ownerless_model(
+    fake_transformers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker load that raises (CUDA OOM) uncaches a model nobody holds; a held one stays."""
+    import transformers
+
+    def boom(cls: Any, repo: str, *, revision: str, dtype: Any = None) -> Any:
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(transformers.Sam3TrackerModel, "from_pretrained", classmethod(boom))
+    with pytest.raises(RuntimeError, match="out of memory"):
+        acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    assert ("facebook/sam3@abc", "cpu") not in sam3_shared._CACHE  # nobody could release it
+    det = acquire_sam3("facebook/sam3@abc", "cpu")
+    with pytest.raises(RuntimeError, match="out of memory"):
+        acquire_sam3("facebook/sam3@abc", "cpu", tracker=True)
+    assert det.users == 1 and det.model is not None  # the locator keeps serving
+    release_sam3(det)
+
+
 def test_closing_the_segmenter_leaves_the_detector_loaded(fake_transformers: list[str]) -> None:
     det = Sam3Detector(
         labels=["box"], model_id="d", weights_source="facebook/sam3@abc", device="cpu"
@@ -197,6 +217,7 @@ class _TrackerProcessor:
         return _Batch(
             pixel_values=torch.zeros(1, 3, 4, 4),
             original_sizes=torch.tensor([[h, w]]),
+            input_points=torch.tensor([[[[1003.0, 6.0]]]]),
             input_labels=torch.tensor([[[1]]]),
         )
 
@@ -247,7 +268,10 @@ def test_segment_packs_prompts_casts_and_orders_by_area() -> None:
         }
     ]
     sent = model.inputs[0]
-    assert sent["pixel_values"].dtype is torch.bfloat16  # float inputs in the shared dtype
+    assert sent["pixel_values"].dtype is torch.bfloat16  # the image in the shared dtype
+    # Prompt coordinates stay float32: bf16 would move x=1003 to 1004.
+    assert sent["input_points"].dtype is torch.float32
+    assert sent["input_points"][0, 0, 0, 0].item() == 1003.0
     assert sent["input_labels"].dtype is torch.int64  # integer inputs untouched
     assert "original_sizes" not in sent and sent["multimask_output"] is True
     assert model.lock_held == [True]  # the pass holds the process-wide SAM 3 lock

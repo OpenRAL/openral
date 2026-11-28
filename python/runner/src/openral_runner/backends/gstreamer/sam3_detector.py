@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import structlog
 from openral_core import ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
 
@@ -45,6 +46,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 __all__ = ["Sam3Detector", "mask_contour"]
+
+log = structlog.get_logger(__name__)
 
 # Pixel threshold on SAM 3's per-instance mask logits (post-processor default).
 _MASK_THRESHOLD = 0.5
@@ -220,13 +223,18 @@ class Sam3Detector:
         contours: list[list[tuple[float, float]] | None] = []
         cuda = self._device.startswith("cuda")
         for label in classes:
+            result = None
             try:
                 result = self._infer(rgb, label, threshold, height, width)
             except self._torch.cuda.OutOfMemoryError:
                 if not cuda:
                     raise
-                # The GPU is shared with the dispatched policy: hand back our cache, retry once.
+            if result is None:
+                # The GPU is shared with the dispatched policy: hand back our cache, retry
+                # once. Out here, not in the except block: there the traceback still holds
+                # the failed pass's frames, and with them the tensors this must free.
                 self._torch.cuda.empty_cache()
+                log.warning("sam3_detector.oom_retry", label=label, sensor_id=sensor_id)
                 result = self._infer(rgb, label, threshold, height, width)
             found = [float(s) for s in result["scores"].tolist()]
             labels += [label] * len(found)

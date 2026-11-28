@@ -115,19 +115,38 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
                 processor=Sam3Processor.from_pretrained(repo, revision=revision),
             )
             _CACHE[key] = entry
-        if tracker and entry.tracker_model is None:
-            # Loaded whole (from_pretrained has no "skip the backbone"), then the duplicate
-            # backbone is swapped for the detector's and freed before it reaches the GPU.
-            tracker_model: Any = Sam3TrackerModel.from_pretrained(
-                repo, revision=revision, dtype=entry.dtype
-            )
-            tracker_model.vision_encoder.backbone = entry.model.vision_encoder.backbone
-            entry.tracker_model = tracker_model.to(device).eval()
-            entry.tracker_processor = Sam3TrackerProcessor.from_pretrained(repo, revision=revision)
-            if device.startswith("cuda"):
-                torch.cuda.empty_cache()
+        try:
+            if tracker and entry.tracker_model is None:
+                # Loaded whole (from_pretrained has no "skip the backbone"), then the
+                # duplicate backbone is swapped for the detector's and freed before it
+                # reaches the GPU.
+                tracker_model: Any = Sam3TrackerModel.from_pretrained(
+                    repo, revision=revision, dtype=entry.dtype
+                )
+                tracker_model.vision_encoder.backbone = entry.model.vision_encoder.backbone
+                entry.tracker_model = tracker_model.to(device).eval()
+                entry.tracker_processor = Sam3TrackerProcessor.from_pretrained(
+                    repo, revision=revision
+                )
+                if device.startswith("cuda"):
+                    torch.cuda.empty_cache()
+        except BaseException:
+            # A tracker that would not load (CUDA OOM) must not leave a model nobody holds
+            # cached: no user could ever release it.
+            if entry.users == 0:
+                _free(entry)
+            raise
         entry.users += 1
         return entry
+
+
+def _free(entry: SharedSam3) -> None:
+    """Uncache ``entry`` and drop its models (and its CUDA cache). Caller holds ``_CACHE_LOCK``."""
+    if _CACHE.get(entry.key) is entry:
+        del _CACHE[entry.key]
+    entry.model = entry.processor = entry.tracker_model = entry.tracker_processor = None
+    if entry.device.startswith("cuda"):  # best-effort VRAM reclaim
+        entry.torch.cuda.empty_cache()
 
 
 def release_sam3(entry: SharedSam3) -> None:
@@ -155,8 +174,4 @@ def release_sam3(entry: SharedSam3) -> None:
         entry.users -= 1
         if entry.users > 0:
             return
-        if _CACHE.get(entry.key) is entry:
-            del _CACHE[entry.key]
-        entry.model = entry.processor = entry.tracker_model = entry.tracker_processor = None
-        if entry.device.startswith("cuda"):  # best-effort VRAM reclaim
-            entry.torch.cuda.empty_cache()
+        _free(entry)

@@ -68,8 +68,11 @@ class Sam3PointSegmenter(Sam2Segmenter):
     def _predict(self, image: PILImage, prompts: dict[str, Any]) -> tuple[Any, Any]:
         """One tracker pass under ``SAM3_FORWARD_LOCK``: ``(masks, iou_scores)``."""
         inputs = self._processor(images=image, return_tensors="pt", **prompts).to(self._device)
+        # Only the image goes to the compute dtype. Prompt points and boxes are pixel
+        # coordinates: bf16 steps by 4 px near 1000, enough to move a point onto the
+        # neighbouring object. The prompt encoder casts them itself, after normalising.
         model_inputs = {
-            k: (v.to(self._dtype) if v.is_floating_point() else v)
+            k: (v.to(self._dtype) if k == "pixel_values" else v)
             for k, v in inputs.items()
             if k != "original_sizes"
         }
