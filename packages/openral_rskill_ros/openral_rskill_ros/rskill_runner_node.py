@@ -3897,8 +3897,7 @@ if _ROS2_AVAILABLE:
                 if n not in held and abs(t - m) > _STOW_HOLD_TOLERANCE
             ]
             raise ROSRuntimeError(
-                f"arms not at the home pose within {timeout_s:g} s. "
-                f"(joint, home - measured): {off}"
+                f"arms not at the home pose within {timeout_s:g} s. (joint, home - measured): {off}"
             )
 
         def _wait_base_settled(self, rskill_id: str) -> None:
