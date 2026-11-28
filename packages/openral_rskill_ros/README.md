@@ -83,7 +83,9 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 `place_approach_enabled`, `place_zones_json`, `object_tracking`, `object_queries_json`,
 `grounding_wait_s`, `grounding_required`, `grounding_wait_wall_s` (60), `grounding_context_wait_s`
 (2), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
-(120).
+(120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
+`base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
+`stow_arms_before_base_skill` (off; `deploy_e2e` turns it on in station mode).
 
 ## Safety behaviour
 
@@ -159,6 +161,18 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   off. A failed activation refuses the goal with `ROSPerceptionStale`; a failed deactivation
   is only logged. The tracker stays active when off so its held-payload stream keeps the
   kernel's attachment input fresh.
+- **Base at rest before an arm skill.** In station mode a skill that actuates an arm or
+  gripper starts only once the base has held still for `base_settle_window_s` within
+  `base_settle_tolerance_m` / `_rad` (`base_settled`). A base still moving after
+  `base_settle_timeout_s` refuses the goal with `ROSRuntimeError`: the kernel retires a
+  station's allowances when the base moves 0.02 m / 0.02 rad, and an arm mid-reach then
+  latches. The check does not hold the base afterwards.
+- **Arm stow before a drive.** With `stow_arms_before_base_skill`, the pose every joint had
+  when the node's first goal started is the stow pose. Before each base-only skill the
+  runner ramps the arms back to it through the kernel-checked starting-pose ramp, waits for
+  the measured joints to arrive, and fails the goal (`ROSRuntimeError`) if they do not. The
+  base joints, `role: gripper` joints, and any joint already at its stow value or measured
+  outside its range are held, not commanded (`stow_held_joints`).
 - **Isaac twin starting pose.** For the OpenAMRobot 2.0 and OpenArm Isaac scenes the launch
   sets `starting_pose_tolerance` to 0.08 rad (`_runner_starting_pose_tolerance`) because the
   arm settles short of the pose without gravity feed-forward; real hardware and MuJoCo keep
