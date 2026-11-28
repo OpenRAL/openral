@@ -159,18 +159,21 @@ if ! command -v just >/dev/null 2>&1; then
     uv tool install rust-just || warn "could not install just — \`openral\` itself is unaffected."
 fi
 
+# Login shells (incl. `ssh host bash -lc ...`) read ~/.profile; ~/.bashrc is skipped
+# by non-interactive ssh commands. Idempotent via the marker line.
+add_to_profile() {
+    local dir="$1" f="${HOME}/.profile"
+    grep -qs '^# openral: PATH$' "$f" && return 0
+    printf '\n# openral: PATH\nexport PATH="%s:$PATH"\n' "$dir" >> "$f"
+}
+
 # ── 4. PATH guidance ───────────────────────────────────────────────────────────
 
 # `uv tool install` prints its own PATH instructions; we re-emit a compact
 # version here so the user sees them even when uv decided everything was fine.
 TOOL_BIN="$(uv tool dir --bin 2>/dev/null || echo "${HOME}/.local/bin")"
-case ":${PATH}:" in
-    *":${TOOL_BIN}:"*) ;;
-    *)
-        warn "${TOOL_BIN} is not on your \$PATH. Add this line to ~/.bashrc / ~/.zshrc:"
-        printf '  export PATH="%s:$PATH"\n' "${TOOL_BIN}"
-        ;;
-esac
+add_to_profile "${TOOL_BIN}"
+info "added ${TOOL_BIN} to ~/.profile (new login shells and \`ssh host bash -lc\` see it; open a new shell or \`source ~/.profile\` now)"
 
 # ── 5. Verify ──────────────────────────────────────────────────────────────────
 

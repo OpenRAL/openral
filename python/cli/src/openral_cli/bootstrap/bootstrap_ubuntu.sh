@@ -161,6 +161,14 @@ fi
 UV_VERSION="${OPENRAL_UV_VERSION:-0.12.5}"
 JUST_VERSION="${OPENRAL_JUST_VERSION:-1.58.0}"
 arch="$(uname -m)"
+# Login shells (incl. `ssh host bash -lc ...`) read ~/.profile; ~/.bashrc is skipped
+# by non-interactive ssh commands. Idempotent via the marker line.
+add_to_profile() {
+    local dir="$1" f="${HOME}/.profile"
+    grep -qs '^# openral: PATH$' "$f" && return 0
+    printf '\n# openral: PATH\nexport PATH="%s:$PATH"\n' "$dir" >> "$f"
+}
+
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL -o "$1" "$2"; }
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -174,7 +182,7 @@ if ! command -v uv >/dev/null 2>&1; then
   install -m 0755 "${tmp}/${uv}/uv" "${tmp}/${uv}/uvx" "${HOME}/.local/bin/"
   rm -rf "${tmp}"
 fi
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> "${HOME}/.bashrc"
+add_to_profile "${HOME}/.local/bin"
 
 if ! command -v just >/dev/null 2>&1; then
   tmp="$(mktemp -d)"
