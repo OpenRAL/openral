@@ -57,7 +57,6 @@ openral:
   dtype: fp32
 ---
 
-
 # rskill-moveit-multi-motion
 
 One MoveIt rSkill for every robot OpenRAL ships: plan an arm or a camera, collision-free,
