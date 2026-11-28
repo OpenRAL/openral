@@ -80,7 +80,7 @@ Deploy scenes are timing-faithful: one scene step is one control period of the r
 - **RoboCasa and LIBERO** deploy scenes pin `backend_options.control_freq_hz` to the robot's rate. Without the pin they keep robosuite's native 20 Hz, the rate the benchmark numbers use, so benchmark scenes leave it unset.
 - **Bare MuJoCo twins** (`MujocoArmHAL`) derive their physics steps per action from the same rate at connect.
 
-A `DeployScene` may list two or more robots under `robots:` (unique names; `nav_goals` and `place_zones` are then in the shared scene frame). `sim run` refuses such a scene. No shipped scene uses it yet.
+A scene with several robots is a fleet scene for `openral deploy fleet` (OpenRAL Pro). `DeployScene` and `SimScene` refuse a `robots:` key and name `deploy fleet`; `deploy sim` and `sim run` start one robot.
 
 ## SimScene catalogue (`scenes/sim/`)
 
