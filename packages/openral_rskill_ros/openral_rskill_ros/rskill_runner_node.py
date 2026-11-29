@@ -961,6 +961,9 @@ if _ROS2_AVAILABLE:
             # Issue #418: the newest /openral/tracked_objects set (TrackedObjectSet), or
             # ``None``; read by the grounding wait.
             self._tracked_set: Any = None
+            # What the hands hold, per the newest /openral/attachment_state (object ids): a
+            # goal that fails still holding leaves the arms where they are.
+            self._held_object_ids: list[str] = []
             # Issue #635, per goal: the judge of its declared SuccessCondition (None:
             # none declared) and what else completed the goal ("skill" | "checker").
             self._goal_success_judge: SuccessJudge | None = None
@@ -1329,6 +1332,18 @@ if _ROS2_AVAILABLE:
                 QoSProfile(
                     reliability=QoSReliabilityPolicy.RELIABLE,
                     durability=QoSDurabilityPolicy.VOLATILE,
+                    depth=1,
+                ),
+            )
+            from openral_msgs.msg import AttachmentState as _AttachmentStateMsg
+
+            self._attachment_sub = self.create_subscription(
+                _AttachmentStateMsg,
+                "/openral/attachment_state",
+                self._on_attachment_state,
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
                     depth=1,
                 ),
             )
@@ -3616,6 +3631,10 @@ if _ROS2_AVAILABLE:
                 return ()
             return tuple(TypeAdapter(list[ObjectQuery]).validate_json(raw))
 
+        def _on_attachment_state(self, msg: Any) -> None:
+            """Keep what the hands hold (the set the kernel checks as payload)."""
+            self._held_object_ids = [str(o.object_id) for o in msg.objects if o.attach_link]
+
         def _on_tracked_objects(self, msg: Any) -> None:
             """Keep the tracker's newest set (issue #418 grounding wait)."""
             from openral_core import TrackedObjectSet
@@ -4013,9 +4032,9 @@ if _ROS2_AVAILABLE:
 
             Raises:
                 ROSPlanningError: MoveIt could not plan (no ``move_group``, start or goal in
-                    collision, no path) even with the fingers allowed to touch the robot's
-                    carrier (the one retry, after a refused plan), or the skill could not be
-                    built.
+                    collision, no path) even with the hand allowed the contacts the kernel
+                    tolerates by phase (the one retry, after a refused plan), or the skill
+                    could not be built.
                 ROSEStopRequested: A safety stop during the replay.
             """
             from openral_core.exceptions import ROSPlanningError, ROSRuntimeError
@@ -4024,31 +4043,31 @@ if _ROS2_AVAILABLE:
             skill_id = str(self.get_parameter("home_skill_id").value)
             try:
                 return self._plan_arms_home_once(
-                    goal_handle, skill_id, cancellable=cancellable, finger_contacts=False
+                    goal_handle, skill_id, cancellable=cancellable, hand_contacts=False
                 )
             except ROSPlanningError as exc:
                 if not isinstance(exc.__cause__, ROSRuntimeError):
                     raise  # it planned and moved: a stall is not a refused start
-                # MoveIt refused to plan (a skill stopped mid-pick leaves a finger in the
-                # carrier, a start MoveIt calls in collision). Once more, the fingers allowed
-                # to touch the carrier for this plan only.
+                # MoveIt refused to plan (a skill stopped mid-pick leaves the hand in what the
+                # robot carries, a start MoveIt calls in collision). Once more, the hand
+                # allowed the contacts the kernel tolerates by phase, for this plan only.
                 self.get_logger().warning(
-                    f"rskill_runner.arms_home_retry allow_finger_contacts=true after: {exc!s}"
+                    f"rskill_runner.arms_home_retry allow_hand_contacts=true after: {exc!s}"
                 )
             return self._plan_arms_home_once(
-                goal_handle, skill_id, cancellable=cancellable, finger_contacts=True
+                goal_handle, skill_id, cancellable=cancellable, hand_contacts=True
             )
 
         def _plan_arms_home_once(
-            self, goal_handle: Any, skill_id: str, *, cancellable: bool, finger_contacts: bool
+            self, goal_handle: Any, skill_id: str, *, cancellable: bool, hand_contacts: bool
         ) -> tuple[int, str] | None:
-            """One plan-and-replay of ``_plan_arms_home``; ``finger_contacts`` per the rSkill."""
+            """One plan-and-replay of ``_plan_arms_home``; ``hand_contacts`` per the rSkill."""
             from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
             from openral_msgs.action import ExecuteRskill
 
             goal: dict[str, object] = {"target": "named_pose", "named_pose": "home"}
-            if finger_contacts:
-                goal["allow_finger_contacts"] = True
+            if hand_contacts:
+                goal["allow_hand_contacts"] = True
             goal_params = json.dumps(goal)
             resolver = self._skill_resolver
             skill: rSkillBase | None = None
@@ -4087,9 +4106,24 @@ if _ROS2_AVAILABLE:
 
             Only ``ROSEStopRequested`` becomes the goal's result (as an e-stop in the rollout
             does); any other ``ROSSafetyViolation`` propagates to the safety supervisor.
+
+            A goal that did not succeed and ends with something in a hand
+            (``/openral/attachment_state``) skips the move and says so in its
+            ``failure_reason``.
             """
             from openral_core.exceptions import ROSEStopRequested
 
+            held = list(self._held_object_ids)
+            if transition != "succeed" and held and self._home_after_goal is not None:
+                # A goal that failed mid-carry: the reasoner decides (retry the skill, or
+                # release), never a free-space move with something in the hand. The next
+                # drive still plans the arms home first, and is refused if it cannot.
+                self._home_after_goal = None
+                note = f"holding {', '.join(held)}: the arms were not moved home"
+                self.get_logger().warning(f"rskill_runner.arms_home_skipped {note}")
+                reason = str(result.failure_reason)
+                result.failure_reason = f"{reason}; {note}" if reason else note
+                return transition
             try:
                 self._home_at_goal_end()
             except ROSEStopRequested as exc:

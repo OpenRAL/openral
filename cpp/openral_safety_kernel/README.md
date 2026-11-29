@@ -510,7 +510,7 @@ open.
   `exemption_provider` empty (default) = no provider. A provider is refused (ERROR
   `safety.exemption_provider refused`, `/diagnostics exemption_provider=refused: <why>`, kernel
   unchanged) on: `hal_mode` other than `sim`; an empty or unknown `exemption_provider_links`
-  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (5); a
+  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (6); a
   throwing or false `initialize`; or an unsound `workspace_contact_config()`.
 - **Fail closed.** Providers are consulted only after every open check and open exemption, only for
   a pair that would otherwise trip, only with **every robot link of the pair** in the mask, and for

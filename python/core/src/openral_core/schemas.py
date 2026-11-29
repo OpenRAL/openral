@@ -884,8 +884,7 @@ def sim_scene_description(
 
 
 #: Suffix of the fixed joint ``sim_scene_description`` adds for a scene carrier: its child
-#: link is the carrier. MoveIt reads it to plan the hand around a carrier the kernel lets
-#: the hand touch.
+#: link is the carrier (``moveit_config.moveit_hand_contact_pairs`` reads it).
 CARRIER_JOINT_SUFFIX = "_carrier_joint"
 
 
@@ -970,11 +969,10 @@ def _link_attachment_carriers(
             )
         )
         geometry.extend(prims)
-        # The hand reaches into the carrier for what it carries: its links (the #349 hand,
-        # `hand_links`: fingers, gripper, wrist) may touch it. The rest of each arm and the
-        # base are checked against it.
-        hand = set(description.hand_links()) if description.grasp_contact_links() else set()
-        pairs.extend((name, other) for other in sorted(rigid | hand))
+        # Only geometric facts are allowed pairs. The hand reaching into the carrier is a
+        # contact phase: the kernel offers a hand-against-carrier pair to its exemption
+        # provider (API v6), and a planned motion keeps clear of it.
+        pairs.extend((name, other) for other in sorted(rigid))
         links.add(name)
     return {
         "fixed_attachments": fixed,

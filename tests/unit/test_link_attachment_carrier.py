@@ -36,39 +36,40 @@ def test_carrier_is_a_rigid_link_of_the_carrying_link_with_its_rigid_pairs_allow
     assert ("Tote", "lift_carriage_link") in pairs
     assert ("Tote", "adapter_plate_link") in pairs
     assert ("Tote", "openarm_left_base_link") in pairs  # the arm's pedestal is bolted on
-    assert ("Tote", "openarm_left_ee_link1") in pairs  # the hand reaches in for the contents
-    assert ("Tote", "openarm_left_ee_base_link") in pairs
+    # The hand reaching in is a contact phase (the kernel's provider), never a static pair.
+    assert ("Tote", "openarm_left_ee_link1") not in pairs
+    assert ("Tote", "openarm_left_ee_base_link") not in pairs
     assert ("Tote", "openarm_left_link5") not in pairs  # the forearm is checked
     assert ("Tote", "lift_column_base_link") not in pairs  # the lift moves the carriage
 
 
-def test_moveit_plans_the_hand_around_the_carrier_the_kernel_lets_it_reach_into() -> None:
+def test_moveit_checks_exactly_the_pairs_the_kernel_checks() -> None:
     import xml.etree.ElementTree as ET
     from pathlib import Path
 
-    from openral_core.moveit_config import moveit_srdf
+    from openral_core.moveit_config import moveit_hand_contact_pairs, moveit_srdf
 
     desc = sim_scene_description(RobotDescription.from_yaml(AMR), {"link_attachments": [_tote()]})
     urdf = (Path(AMR).parent / "openamrobot_v2.urdf").read_text(encoding="utf-8")
     srdf = ET.fromstring(moveit_srdf(desc, urdf))
     off = {frozenset((d.get("link1"), d.get("link2"))) for d in srdf.iter("disable_collisions")}
-    # The kernel lets the hand touch the tote (the policy reaches in for the contents), but a
-    # planned motion (the move home) must go around it: v9B pushed a finger into the tote wall.
-    assert ("Tote", "openarm_left_ee_link1") in set(desc.allowed_collision_pairs)
+    # One matrix: a plan goes around the tote (v9B pushed a finger into its wall), as the
+    # kernel refuses the contact outside a contact phase.
     assert frozenset(("Tote", "openarm_left_ee_link1")) not in off
-    assert frozenset(("Tote", "openarm_left_ee_base_link")) not in off
-    # Rigidly fixed pairs never move relative to each other: still not checked.
-    assert frozenset(("Tote", "lift_carriage_link")) in off
-    assert frozenset(("Tote", "openarm_left_base_link")) in off
+    assert frozenset(("Tote", "lift_carriage_link")) in off  # rigid: never checked
+    # The phase's pairs: every hand link against the carrier, and nothing else.
+    contact = moveit_hand_contact_pairs(desc)
+    assert ("Tote", "openarm_left_ee_link1") in contact
+    assert {a for a, _ in contact} == {"Tote"} and {b for _, b in contact} == set(desc.hand_links())
 
 
-def test_moveit_keeps_a_clearance_from_the_carrier_the_kernel_checks_exactly(
+def test_moveit_keeps_one_clearance_from_the_world_and_from_what_the_robot_carries(
     tmp_path: object,
 ) -> None:
     import xml.etree.ElementTree as ET
     from pathlib import Path
 
-    from openral_core.moveit_config import MOVEIT_CARRIER_CLEARANCE_M, moveit_urdf
+    from openral_core.moveit_config import MOVEIT_CLEARANCE_M, moveit_planning_params, moveit_urdf
 
     desc = sim_scene_description(RobotDescription.from_yaml(AMR), {"link_attachments": [_tote()]})
     urdf = (Path(AMR).parent / "openamrobot_v2.urdf").read_text(encoding="utf-8")
@@ -76,8 +77,11 @@ def test_moveit_keeps_a_clearance_from_the_carrier_the_kernel_checks_exactly(
     box = out.find("link[@name='Tote']/collision/geometry/box")
     assert box is not None
     # v14B: a plan skimmed the rim by ~1 mm; the arm, ~1 cm behind, hooked a finger on it.
-    grown = [2 * (h + MOVEIT_CARRIER_CLEARANCE_M) for h in FLOOR["shape"]["half_extents_m"]]  # type: ignore[index]
+    # A carrier is world that rides the robot: MoveIt's padding does not reach it, so its
+    # shapes are grown by the same clearance.
+    grown = [2 * (h + MOVEIT_CLEARANCE_M) for h in FLOOR["shape"]["half_extents_m"]]  # type: ignore[index]
     assert [float(v) for v in box.get("size", "").split()] == pytest.approx(grown)
+    assert moveit_planning_params(desc)["default_robot_padding"] == MOVEIT_CLEARANCE_M
     # The kernel's own geometry is unchanged.
     tote = next(g for g in desc.collision_geometry if g.link_name == "Tote")
     assert list(tote.shape.half_extents_m) == FLOOR["shape"]["half_extents_m"]  # type: ignore[union-attr,index]

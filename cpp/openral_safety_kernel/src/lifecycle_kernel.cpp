@@ -2083,6 +2083,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       voxel_grid_.provider_gate.provider = provider_.get();
       voxel_grid_.provider_gate.links = provider_links_.empty() ? nullptr : provider_links_.data();
       voxel_grid_.provider_gate.links_n = provider_links_.size();
+      voxel_grid_.provider_gate.carriers =
+          carrier_links_.size() == provider_links_.size() ? carrier_links_.data() : nullptr;
       voxel_grid_.provider_gate.row = 0;
       const ProviderGate* const provider_gate =
           provider_ != nullptr ? &voxel_grid_.provider_gate : nullptr;

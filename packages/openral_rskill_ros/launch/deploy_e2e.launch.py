@@ -3453,9 +3453,9 @@ def _moveit_home_nodes(
     from openral_core.exceptions import ROSConfigError
     from openral_core.moveit_config import (
         moveit_collision_geometry,
-        moveit_joint_limits,
         moveit_kinematics,
         moveit_ompl_groups,
+        moveit_planning_params,
         moveit_source_urdf,
         moveit_srdf,
         moveit_urdf,
@@ -3485,9 +3485,7 @@ def _moveit_home_nodes(
                 {
                     "robot_description": moveit_urdf(description, urdf_text, mesh_dir),
                     "robot_description_semantic": moveit_srdf(description, urdf_text),
-                    "robot_description_planning": {
-                        "joint_limits": moveit_joint_limits(description)
-                    },
+                    "robot_description_planning": moveit_planning_params(description),
                     "planning_pipelines": ["ompl"],
                     "default_planning_pipeline": "ompl",
                     # KDL IK per arm / camera chain, for end-effector pose and look-at goals.
@@ -3512,7 +3510,7 @@ def _moveit_home_nodes(
                 {
                     "robot_yaml": robot_yaml,
                     # The model's own links: a sim scene adds some (a carried tote).
-                    # MoveIt's shapes (a carrier grown by its clearance), so the voxels
+                    # MoveIt's shapes (a carrier grown by the planning clearance), so the voxels
                     # inside the model it plans with are the ones dropped.
                     "geometry_json": json.dumps(
                         {
@@ -5006,7 +5004,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # names the one the prompt names (`zone:<name>`).
                 "place_zones_json": place_zones_json,
                 # A sim scene's carriers as robot links: the runner's MoveIt goals name
-                # them as MoveIt's model does (a move home's allow_finger_contacts).
+                # them as MoveIt's model does (a move home's allow_hand_contacts).
                 "scene_links_json": json.dumps(
                     description.model_dump(
                         mode="json",

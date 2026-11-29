@@ -633,6 +633,10 @@ struct ProviderGate {
   /// and lead (after the per-row allowance). Null = no verdict (the provider did not enable the
   /// rule, the in-tree rule is on, or no workspace is live). Never applied by the kernel itself.
   const WorkspaceContactRegion* workspace{nullptr};
+  /// API v6: the kernel's carrier links (`collision_carrier_links`, `links_n` entries; null =
+  /// none). A self pair of one mask link and one carrier link is offered to the provider too: a
+  /// hand reaching into what the robot carries is a contact phase, never a static allowed pair.
+  const std::uint8_t* carriers{nullptr};
 };
 
 /// A dense, fixed-capacity 3-D occupancy voxel grid in the robot base frame —

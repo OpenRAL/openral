@@ -824,8 +824,27 @@ def test_replay_never_reports_goal_satisfied_while_the_arm_has_not_moved(
                     f"(final waypoint up to 2.356 rad away): {exc}"
                 )
             time.sleep(_TICK_S)
-    # Not before the plan's 0.4 s plus the 0.3 s settle bound.
-    assert time.monotonic() - t0 >= 0.7
+    # Not before the 0.2 s step to the next waypoint plus the 0.3 s settle bound.
+    assert time.monotonic() - t0 >= 0.5
+
+
+def test_a_blocked_replay_fails_after_one_step_not_after_the_whole_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Aisle v14B: a finger hooked on a tote rim held a 35 s plan's goal for 45 s. The
+    replay commands at most the next waypoint, so the arm not reaching it within that step
+    plus the settle bound is the failure; the rest of the plan is never waited out."""
+    from openral_rskill import ros_action_rskill
+
+    monkeypatch.setattr(ros_action_rskill, "_REPLAY_SETTLE_TIMEOUT_S", 0.3, raising=False)
+    skill, robot = _moveit_replay_skill([0.0, 0.1, 30.0])
+    stuck = _panda_world_state(robot, [0.0] * len(robot.joints))
+    t0 = time.monotonic()
+    with pytest.raises(ROSDeadlineMissed, match="past the next waypoint"):
+        for _ in range(1000):
+            skill.step(stuck)
+            time.sleep(_TICK_S)
+    assert time.monotonic() - t0 < 5.0
 
 
 def test_replay_paces_by_time_from_start_and_completes_once_reached() -> None:
