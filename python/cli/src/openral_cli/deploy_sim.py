@@ -3212,7 +3212,8 @@ def _run_launch(
     whatever the process-group topology:
 
     1. Forward SIGINT/SIGTERM/SIGHUP (a closed ssh session sends the last, and
-       stops the graph rather than leaving it running) to the launch's session so ``ros2 launch``
+       stops the graph rather than leaving it running; an ignored SIGHUP, as under
+       ``nohup``, stays ignored) to the launch's session so ``ros2 launch``
        runs its graceful shutdown. Each node then unwinds its own
        ``main()``: rclpy's SIGINT handler shuts the context and raises out
        of ``spin``, and the ``finally`` runs the teardown — for the HAL
@@ -3244,40 +3245,51 @@ def _run_launch(
     launch_tag = uuid.uuid4().hex
     if orphan_guard:
         env = {**env, "OPENRAL_LAUNCH_TAG": launch_tag}  # _launch_guard.LAUNCH_TAG_ENV
-    proc = _spawn_launch(argv, env)
-    if orphan_guard:
-        _spawn_orphan_guard(proc.pid, launch_tag)
+    proc: subprocess.Popen[bytes] | None = None
+    pending = False
 
     def _forward(_signum: int, _frame: object) -> None:
+        nonlocal pending
+        if proc is None:  # before the spawn returned: forwarded right after it
+            pending = True
+            return
         with contextlib.suppress(ProcessLookupError, OSError):
             os.killpg(proc.pid, signal.SIGINT)
 
-    prev_int = signal.signal(signal.SIGINT, _forward)
-    prev_term = signal.signal(signal.SIGTERM, _forward)
-    prev_hup = signal.signal(signal.SIGHUP, _forward)  # closed ssh session
+    # Installed before the spawn, so a signal in between cannot orphan the graph.
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    if previous[signal.SIGHUP] is signal.SIG_IGN:  # `nohup`: a hang-up must not stop it
+        del previous[signal.SIGHUP]
+    for signum in previous:
+        signal.signal(signum, _forward)  # SIGHUP: a closed ssh session
     try:
+        proc = _spawn_launch(argv, env)
+        if orphan_guard:
+            _spawn_orphan_guard(proc.pid, launch_tag)
+        if pending:
+            _forward(signal.SIGINT, None)
         proc.wait()
     finally:
-        signal.signal(signal.SIGINT, prev_int)
-        signal.signal(signal.SIGTERM, prev_term)
-        signal.signal(signal.SIGHUP, prev_hup)
-        _terminate_launch_group(proc, grace_s=grace_s)
-        # ``ros2 launch`` spawns its nodes in their OWN process groups, so
-        # ``killpg`` on the launch's group only reaps them via ros2
-        # launch's *graceful* shutdown — which, under a heavy graph
-        # (nav2 + slam + sidecar), routinely does not finish before the
-        # launch process itself exits, leaving the nodes (and the
-        # own-session rldx sidecar) orphaned. Sweep by argv signature as
-        # the bulletproof backstop: it matches every graph process
-        # regardless of parentage or process group. The sweep cannot tell
-        # this run's survivors from a concurrent sibling's live graph, so
-        # ``OPENRAL_SKIP_ORPHAN_REAP=1`` (parallel workers on one host, each
-        # on its own ROS_DOMAIN_ID) skips it here too, exactly as at startup;
-        # those harnesses reap by domain instead (``_reap_domain`` in
-        # ``tools/_ceiling_probe.py``).
-        if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") != "1":
-            _kill_orphan_openral_graph_processes(env)
-    return proc.returncode if proc.returncode is not None else 0
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        if proc is not None:  # else the spawn raised: nothing was started
+            _terminate_launch_group(proc, grace_s=grace_s)
+            # ``ros2 launch`` spawns its nodes in their OWN process groups, so
+            # ``killpg`` on the launch's group only reaps them via ros2
+            # launch's *graceful* shutdown — which, under a heavy graph
+            # (nav2 + slam + sidecar), routinely does not finish before the
+            # launch process itself exits, leaving the nodes (and the
+            # own-session rldx sidecar) orphaned. Sweep by argv signature as
+            # the bulletproof backstop: it matches every graph process
+            # regardless of parentage or process group. The sweep cannot tell
+            # this run's survivors from a concurrent sibling's live graph, so
+            # ``OPENRAL_SKIP_ORPHAN_REAP=1`` (parallel workers on one host, each
+            # on its own ROS_DOMAIN_ID) skips it here too, exactly as at startup;
+            # those harnesses reap by domain instead (``_reap_domain`` in
+            # ``tools/_ceiling_probe.py``).
+            if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") != "1":
+                _kill_orphan_openral_graph_processes(env)
+    return 0 if proc.returncode is None else proc.returncode
 
 
 DDS_TRANSPORT_READY_MARKER: Final[str] = "dds_transport_ready:"
