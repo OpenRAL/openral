@@ -874,10 +874,17 @@ if _ROS2_AVAILABLE:
             # The MoveGroup joint-goal skill the move home is planned with (group
             # ``openral_home`` of the launch's generated MoveIt model).
             self.declare_parameter("home_skill_id", "OpenRAL/rskill-moveit-multi-motion")
+            # A sim scene's carriers as robot links (sim_scene_description's
+            # fixed_attachments / collision_geometry / allowed_collision_pairs, JSON), so
+            # the MoveIt goals this runner lowers name the carrier as MoveIt's model does.
+            # Empty = the manifest's robot.
+            self.declare_parameter("scene_links_json", "")
             self._home_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
-            self._description: RobotDescription | None = robot_description
+            self._description: RobotDescription | None = _with_scene_links(
+                robot_description, str(self.get_parameter("scene_links_json").value)
+            )
             self._aggregator: WorldStateAggregator | None = aggregator
             self._skill_resolver: SkillResolver | None = skill_resolver
 
@@ -4006,15 +4013,43 @@ if _ROS2_AVAILABLE:
 
             Raises:
                 ROSPlanningError: MoveIt could not plan (no ``move_group``, start or goal in
-                    collision, no path) or the skill could not be built.
+                    collision, no path) even with the fingers allowed to touch the robot's
+                    carrier (the one retry, after a refused plan), or the skill could not be
+                    built.
                 ROSEStopRequested: A safety stop during the replay.
             """
-            from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
-            from openral_msgs.action import ExecuteRskill
+            from openral_core.exceptions import ROSPlanningError, ROSRuntimeError
 
             assert self._description is not None
             skill_id = str(self.get_parameter("home_skill_id").value)
-            goal_params = json.dumps({"target": "named_pose", "named_pose": "home"})
+            try:
+                return self._plan_arms_home_once(
+                    goal_handle, skill_id, cancellable=cancellable, finger_contacts=False
+                )
+            except ROSPlanningError as exc:
+                if not isinstance(exc.__cause__, ROSRuntimeError):
+                    raise  # it planned and moved: a stall is not a refused start
+                # MoveIt refused to plan (a skill stopped mid-pick leaves a finger in the
+                # carrier, a start MoveIt calls in collision). Once more, the fingers allowed
+                # to touch the carrier for this plan only.
+                self.get_logger().warning(
+                    f"rskill_runner.arms_home_retry allow_finger_contacts=true after: {exc!s}"
+                )
+            return self._plan_arms_home_once(
+                goal_handle, skill_id, cancellable=cancellable, finger_contacts=True
+            )
+
+        def _plan_arms_home_once(
+            self, goal_handle: Any, skill_id: str, *, cancellable: bool, finger_contacts: bool
+        ) -> tuple[int, str] | None:
+            """One plan-and-replay of ``_plan_arms_home``; ``finger_contacts`` per the rSkill."""
+            from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
+            from openral_msgs.action import ExecuteRskill
+
+            goal: dict[str, object] = {"target": "named_pose", "named_pose": "home"}
+            if finger_contacts:
+                goal["allow_finger_contacts"] = True
+            goal_params = json.dumps(goal)
             resolver = self._skill_resolver
             skill: rSkillBase | None = None
             try:
@@ -5957,6 +5992,32 @@ def starting_pose_ramp_steps(
             for start, end, (speed, _) in zip(current, target, bounds, strict=True)
         ),
     )
+
+
+def _with_scene_links(
+    desc: RobotDescription | None, scene_links_json: str
+) -> RobotDescription | None:
+    """``desc`` with a sim scene's carrier links (``scene_links_json``), or as it is.
+
+    Example:
+        >>> from openral_core import RobotDescription, sim_scene_description
+        >>> import json
+        >>> base = RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml")
+        >>> box = {"shape": {"shape": "box", "half_extents_m": [0.1, 0.1, 0.01]}}
+        >>> tote = {"prim": "Tote", "link": "lift_carriage_link", "collision": [box]}
+        >>> scene = sim_scene_description(base, {"link_attachments": [tote]})
+        >>> keys = {"fixed_attachments", "collision_geometry", "allowed_collision_pairs"}
+        >>> links = json.dumps(scene.model_dump(mode="json", include=keys))
+        >>> "Tote" in {f.child_link for f in _with_scene_links(base, links).fixed_attachments}
+        True
+        >>> _with_scene_links(base, "") is base
+        True
+    """
+    if desc is None or not scene_links_json:
+        return desc
+    from openral_core import RobotDescription
+
+    return RobotDescription.model_validate({**dict(desc), **json.loads(scene_links_json)})
 
 
 def resolve_control_rate_source(

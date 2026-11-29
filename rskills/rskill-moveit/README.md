@@ -73,6 +73,12 @@ The reasoner sends one of four goals in `goal_params_json`:
   `target_xyz`): aim a camera a joint chain moves.
 - `{"target": "joints", "joints": {"<joint>": value}}`: joint targets.
 
+Any goal may add `"allow_finger_contacts": true`: for that one plan the fingers may touch the
+tote the robot carries (a scene carrier), so a move that starts with a finger in it (a skill
+stopped mid-pick) can plan out. Otherwise MoveIt plans every hand link around the carrier,
+though the safety kernel lets the hand reach into it. The runner's move home asks for it only
+when MoveIt refuses the plain plan.
+
 ## How it works
 
 `openral_rskill.moveit_goal.lower_moveit_goal` lowers the goal onto the joint, pose or look-at

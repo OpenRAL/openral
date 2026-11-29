@@ -267,7 +267,8 @@ _ROS-wrapping rSkill adapter — bridges arbitrary ROS 2 action / service server
 
 _The one MoveIt rSkill's goal (`rskills/rskill-moveit`, `goal_builder: "moveit"`), lowered per robot: `target` named_pose / joints / pose / look_at in the robot's own names, onto the joint / pose / look-at adapters in a group of its generated MoveIt model._
 
-- `lower_moveit_goal(goal, desc) -> tuple[Builder, dict]` (L175) — The adapter and its goal block + `request.group_name` (`openral_home`, `openral_all`, the end effector's or camera's name); `ROSConfigError` for a goal the robot cannot mean.
+- `lower_moveit_goal(goal, desc) -> tuple[Builder, dict]` (L216) — The adapter and its goal block + `request.group_name` (`openral_home`, `openral_all`, the end effector's or camera's name); `ROSConfigError` for a goal the robot cannot mean. `allow_finger_contacts: true` adds `planning_options.planning_scene_diff`.
+- `finger_contact_scene_diff(desc) -> dict` (L171) — A `PlanningScene` diff whose full collision matrix (MoveIt replaces it whole) is `moveit_allowed_pairs(desc, finger_contacts=True)`.
 
 ### `python/rskill/src/openral_rskill/look_at_rskill.py`
 _Camera-aiming MoveGroup skill. Selected by `make_default_skill_resolver` when `manifest.ros_integration.goal_builder == "look_at"` (new `RosIntegration.goal_builder` field; `RSkillAction` gains `LOOK = "look"`)._

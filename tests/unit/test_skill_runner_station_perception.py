@@ -734,12 +734,15 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     """The move home builds the MoveIt rSkill with the ``home`` named pose (planned in the
     ``openral_home`` group, grippers excluded), replays it, and turns any planning failure
     (no move_group, a colliding start) into ``ROSPlanningError``; a safety stop passes through
-    unchanged and a cancel is reported, never a fallback ramp (aisle h10)."""
+    unchanged and a cancel is reported, never a fallback ramp (aisle h10). A refused plan is
+    retried once with the fingers allowed to touch the robot's carrier (a skill stopped
+    mid-pick, v13B); a plan that ran and stalled is not."""
     import json as _json
     from types import SimpleNamespace
 
     from openral_core.exceptions import (
         ROSCollisionImminent,
+        ROSDeadlineMissed,
         ROSEStopRequested,
         ROSPlanningError,
         ROSRuntimeError,
@@ -775,7 +778,10 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         get_parameter=lambda _n: SimpleNamespace(value="OpenRAL/rskill-moveit-multi-motion"),
         _build_and_check=build,
         _run_approach_skill=run,
+        get_logger=lambda: SimpleNamespace(warning=warnings.append),
     )
+    warnings: list[str] = []
+    node._plan_arms_home_once = MethodType(cls._plan_arms_home_once, node)
     plan = MethodType(cls._plan_arms_home, node)
     goal = SimpleNamespace(is_cancel_requested=False)
 
@@ -786,8 +792,29 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     outcome["run"] = False
     assert plan(goal, cancellable=True)[1] == "cancelled"
     outcome["run"] = ROSRuntimeError("MoveGroup action server /move_action not available")
+    built.clear()
     with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
         plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_finger_contacts") for b in built] == [None, True]
+    assert any("allow_finger_contacts=true" in w for w in warnings)
+    # The retry plans out of the carrier: the move home succeeds.
+    calls = iter([ROSRuntimeError("STATUS_ABORTED: start state in collision"), True])
+
+    def refused_then_runs(_skill: Any, _gh: Any, *, cancellable: bool) -> bool:
+        step = next(calls)
+        if isinstance(step, Exception):
+            raise step
+        return bool(step)
+
+    node._run_approach_skill = refused_then_runs
+    assert plan(goal, cancellable=False) is None
+    node._run_approach_skill = run
+    # A plan that ran and stalled is not retried with the fingers relaxed.
+    outcome["run"] = ROSDeadlineMissed("final waypoint not reached")
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert len(built) == 1
     outcome["run"] = ROSEStopRequested("safety stop latched")
     with pytest.raises(ROSEStopRequested):
         plan(goal, cancellable=False)

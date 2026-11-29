@@ -883,6 +883,12 @@ def sim_scene_description(
         ) from exc
 
 
+#: Suffix of the fixed joint ``sim_scene_description`` adds for a scene carrier: its child
+#: link is the carrier. MoveIt reads it to plan the hand around a carrier the kernel lets
+#: the hand touch.
+CARRIER_JOINT_SUFFIX = "_carrier_joint"
+
+
 def _link_attachment_carriers(
     description: RobotDescription, raw: object
 ) -> dict[str, object] | None:
@@ -956,7 +962,7 @@ def _link_attachment_carriers(
                         grown = True
         fixed.append(
             FixedAttachment(
-                name=f"{name}_carrier_joint",
+                name=f"{name}{CARRIER_JOINT_SUFFIX}",
                 parent_link=link,
                 child_link=name,
                 origin_xyz=(0.0, 0.0, 0.0),

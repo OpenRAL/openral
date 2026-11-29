@@ -3452,6 +3452,7 @@ def _moveit_home_nodes(
     from openral_core.assets import AssetRefError
     from openral_core.exceptions import ROSConfigError
     from openral_core.moveit_config import (
+        moveit_collision_geometry,
         moveit_joint_limits,
         moveit_kinematics,
         moveit_ompl_groups,
@@ -3511,10 +3512,16 @@ def _moveit_home_nodes(
                 {
                     "robot_yaml": robot_yaml,
                     # The model's own links: a sim scene adds some (a carried tote).
+                    # MoveIt's shapes (a carrier grown by its clearance), so the voxels
+                    # inside the model it plans with are the ones dropped.
                     "geometry_json": json.dumps(
-                        description.model_dump(
-                            mode="json", include={"collision_geometry", "fixed_attachments"}
-                        )
+                        {
+                            "collision_geometry": [
+                                g.model_dump(mode="json")
+                                for g in moveit_collision_geometry(description)
+                            ],
+                            **description.model_dump(mode="json", include={"fixed_attachments"}),
+                        }
                     ),
                     "use_sim_time": use_sim_time,
                 }
@@ -4998,6 +5005,20 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # The station's declared place zones: the goal-scope place declaration
                 # names the one the prompt names (`zone:<name>`).
                 "place_zones_json": place_zones_json,
+                # A sim scene's carriers as robot links: the runner's MoveIt goals name
+                # them as MoveIt's model does (a move home's allow_finger_contacts).
+                "scene_links_json": json.dumps(
+                    description.model_dump(
+                        mode="json",
+                        include={
+                            "fixed_attachments",
+                            "collision_geometry",
+                            "allowed_collision_pairs",
+                        },
+                    )
+                )
+                if carrier_links
+                else "",
                 "object_tracking": object_tracking,
                 # Station mode: the perception nodes the runner toggles per skill (empty on a
                 # fixed base / tracking off; launch_ros refuses an empty list, hence [""]).

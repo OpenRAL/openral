@@ -42,6 +42,47 @@ def test_carrier_is_a_rigid_link_of_the_carrying_link_with_its_rigid_pairs_allow
     assert ("Tote", "lift_column_base_link") not in pairs  # the lift moves the carriage
 
 
+def test_moveit_plans_the_hand_around_the_carrier_the_kernel_lets_it_reach_into() -> None:
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from openral_core.moveit_config import moveit_srdf
+
+    desc = sim_scene_description(RobotDescription.from_yaml(AMR), {"link_attachments": [_tote()]})
+    urdf = (Path(AMR).parent / "openamrobot_v2.urdf").read_text(encoding="utf-8")
+    srdf = ET.fromstring(moveit_srdf(desc, urdf))
+    off = {frozenset((d.get("link1"), d.get("link2"))) for d in srdf.iter("disable_collisions")}
+    # The kernel lets the hand touch the tote (the policy reaches in for the contents), but a
+    # planned motion (the move home) must go around it: v9B pushed a finger into the tote wall.
+    assert ("Tote", "openarm_left_ee_link1") in set(desc.allowed_collision_pairs)
+    assert frozenset(("Tote", "openarm_left_ee_link1")) not in off
+    assert frozenset(("Tote", "openarm_left_ee_base_link")) not in off
+    # Rigidly fixed pairs never move relative to each other: still not checked.
+    assert frozenset(("Tote", "lift_carriage_link")) in off
+    assert frozenset(("Tote", "openarm_left_base_link")) in off
+
+
+def test_moveit_keeps_a_clearance_from_the_carrier_the_kernel_checks_exactly(
+    tmp_path: object,
+) -> None:
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from openral_core.moveit_config import MOVEIT_CARRIER_CLEARANCE_M, moveit_urdf
+
+    desc = sim_scene_description(RobotDescription.from_yaml(AMR), {"link_attachments": [_tote()]})
+    urdf = (Path(AMR).parent / "openamrobot_v2.urdf").read_text(encoding="utf-8")
+    out = ET.fromstring(moveit_urdf(desc, urdf, Path(str(tmp_path))))
+    box = out.find("link[@name='Tote']/collision/geometry/box")
+    assert box is not None
+    # v14B: a plan skimmed the rim by ~1 mm; the arm, ~1 cm behind, hooked a finger on it.
+    grown = [2 * (h + MOVEIT_CARRIER_CLEARANCE_M) for h in FLOOR["shape"]["half_extents_m"]]  # type: ignore[index]
+    assert [float(v) for v in box.get("size", "").split()] == pytest.approx(grown)
+    # The kernel's own geometry is unchanged.
+    tote = next(g for g in desc.collision_geometry if g.link_name == "Tote")
+    assert list(tote.shape.half_extents_m) == FLOOR["shape"]["half_extents_m"]  # type: ignore[union-attr,index]
+
+
 def test_only_this_scene_robots_carrier_applies(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENRAL_SCENE_ROBOT", "a")
     base = RobotDescription.from_yaml(AMR)
