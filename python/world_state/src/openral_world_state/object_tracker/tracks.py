@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 from openral_core import TrackedObject, TrackedObjectSet, TrackStatus
 from openral_core.exceptions import ROSConfigError
 from openral_core.object_primitives import point_box_gap_m
+from pydantic import ValidationError
 
 __all__ = ["LIVE", "TrackStore", "age_tracks", "associate"]
 
@@ -166,9 +167,28 @@ class TrackStore:
             self._revision += 1
 
     def snapshot(self, stamp_ns: int) -> TrackedObjectSet:
-        """The whole table as one ``TrackedObjectSet``."""
+        """The whole table as one ``TrackedObjectSet``, less any row its schema refuses.
+
+        Rows are updated through ``model_copy`` (no validation), so a row may sit in a state
+        ``TrackedObject`` refuses (a refit past the grasp-region volume cap). Such a row is left
+        out of the published set and logged, never raised: the set's validation killed the
+        tracker node (openral-pro#109). Leaving it out fails closed: no consumer can exempt
+        anything on a track it is not shown.
+        """
+        rows: list[TrackedObject] = []
+        for row in self.all():
+            try:
+                TrackedObject.model_validate(row.model_dump())
+            except ValidationError as exc:
+                log.warning(
+                    "object_tracker.row_withheld",
+                    object_id=row.object_id,
+                    reason=exc.errors()[0]["msg"],
+                )
+                continue
+            rows.append(row)
         return TrackedObjectSet(
-            frame_id=self.frame_id, stamp_ns=stamp_ns, revision=self._revision, objects=self.all()
+            frame_id=self.frame_id, stamp_ns=stamp_ns, revision=self._revision, objects=rows
         )
 
 
