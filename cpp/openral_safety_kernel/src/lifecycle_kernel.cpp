@@ -2617,16 +2617,26 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             for (std::size_t d = 0; d < robot_ndof; ++d) {
               q_check_[d] = slot_commanded_[d] != 0 ? row[d] : q_meas_[d];
             }
+            const bool as_published = msg->tick_group_size <= 1 && ws_plain != nullptr;
+            if (as_published) {
+              // The previous row, before the composed check advances `ws_plain` past it.
+              std::copy(ws_plain->begin(), ws_plain->end(), workspace_prev_published_.begin());
+            }
             if (check_config(q_check_.data(), static_cast<int>(s), 0.0, ws_plain)) {
               return true;
             }
             // ... and, ungrouped, also as published: only a HAL staging a slot group
             // (tick_group_size > 1) composes by name; RosControlHAL and an ungrouped
             // OpenArmRealHAL action execute the full row, zero padding included. Only
-            // ever an extra check: it can refuse, never accept. Speed and lead unknown
-            // (nullptr): `ws_plain` belongs to the composed rows, and advancing it to this
-            // zero-padded pose would make the next row's speed read from the padding.
-            if (msg->tick_group_size <= 1 && check_config(row, static_cast<int>(s), 0.0, nullptr)) {
+            // ever an extra check: it can refuse, never accept. Measured from a copy of
+            // the composed chain's previous row (`ws_plain` is advanced by the composed
+            // check above, so the copy is taken first): the padding never feeds the next
+            // row's speed, and the published row is read at its own speed and lead. With
+            // unknown speed (nullptr) the workspace rule could never apply here, so a slow
+            // hand touching inside the workspace was refused every chunk (openral-pro#109).
+            if (msg->tick_group_size <= 1 &&
+                check_config(row, static_cast<int>(s), 0.0,
+                             as_published ? &workspace_prev_published_ : nullptr)) {
               return true;
             }
             // ... and, additionally, at this tick's other committed targets.
@@ -4102,6 +4112,7 @@ SafetyKernelLifecycleNode::configure_workspace_measurement(const std::vector<std
   }
   workspace_prev_plain_.assign(n_links, Transform{});
   workspace_prev_partner_.assign(n_links, Transform{});
+  workspace_prev_published_.assign(n_links, Transform{});
   workspace_creep_prev_.assign(n_links, Transform{});
   workspace_meas_pose_.assign(n_links, Transform{});
   workspace_last_warn_.assign(n_links, std::chrono::steady_clock::time_point{});

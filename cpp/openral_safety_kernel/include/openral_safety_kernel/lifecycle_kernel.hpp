@@ -867,6 +867,9 @@ private:
   /// sized to the model's links at configure; never allocated on the hot path.
   std::vector<Transform> workspace_prev_plain_;
   std::vector<Transform> workspace_prev_partner_;
+  /// The plain chain's previous row, copied for an ungrouped slot row's as-published check
+  /// (its zero padding must not advance the plain chain).
+  std::vector<Transform> workspace_prev_published_;
   std::vector<Transform> workspace_creep_prev_;  ///< the brake creep's previous scaled row
   std::vector<double> q_workspace_;              ///< row 0's previous configuration (n_dof)
   /// The jaw columns (`workspace_contact_jaw_joints`) and the row they are reset
