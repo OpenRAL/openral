@@ -19,10 +19,11 @@ Goal keys (``goal_params_json``):
   tip link (``end_effector_tip_link``).
 - ``look_at``: ``{"target_xyz": [x, y, z]}`` or ``{"direction": [dx, dy, dz]}`` (from the
   camera), optional ``"frame_id"``, for ``camera``.
-- ``allow_hand_contacts``: ``true`` lets the hand links touch what the robot carries (a
-  scene carrier, e.g. a tote it rides) for this one plan, so a move that starts with the
-  hand in it (a skill stopped mid-pick) can plan out. They are the contacts the safety
-  kernel's exemption provider tolerates by phase; every other pair keeps the model's checks.
+- ``allow_hand_contacts``: ``true`` waives the planning clearance between the hand links and
+  what the robot carries (a scene carrier, e.g. a tote it rides) for this one plan: the hand
+  is checked against the carrier's exact shapes, so a move that starts with the hand in it
+  (a skill stopped mid-pick) can plan out, and never through it. Every other pair keeps the
+  model's checks.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from openral_core.exceptions import ROSConfigError
 from openral_core.moveit_config import (
     MOVEIT_ALL_GROUP,
+    MOVEIT_EXACT_SUFFIX,
     MOVEIT_HOME_GROUP,
     all_group_joints,
     end_effector_tip_link,
@@ -170,11 +172,13 @@ def _look_at(goal: Mapping[str, Any], desc: RobotDescription) -> tuple[str, dict
 
 
 def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
-    """A ``PlanningScene`` diff whose collision matrix also lets the hand touch a carrier.
+    """A ``PlanningScene`` diff that waives the planning clearance between hand and carrier.
 
-    MoveIt replaces the scene's whole matrix with a diff's, so this is the model's own
-    (``allowed_collision_pairs``) plus ``moveit_hand_contact_pairs``: the contacts the
-    kernel's exemption provider tolerates by phase, and no others.
+    The hand links are checked against each scene carrier's exact shapes (its
+    ``MOVEIT_EXACT_SUFFIX`` twin) instead of its grown ones: the plan may start inside the
+    clearance (a skill stopped mid-pick, the hand in the tote) but never goes through the
+    carrier, which the kernel would refuse. MoveIt replaces the scene's whole matrix with a
+    diff's, so this carries the model's own pairs (``allowed_collision_pairs``) too.
 
     Example:
         >>> from types import SimpleNamespace as NS
@@ -184,24 +188,33 @@ def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
         ...     hand_links=lambda: ("finger",),
         ... )
         >>> acm = hand_contact_scene_diff(desc)["allowed_collision_matrix"]
-        >>> acm["entry_names"]
-        ['Tote', 'finger', 'lift']
-        >>> [e["enabled"] for e in acm["entry_values"]][0]
-        [False, True, True]
+        >>> acm["entry_names"], acm["default_entry_names"]
+        (['Tote', 'Tote_exact', 'finger', 'lift'], ['Tote_exact'])
+        >>> [e["enabled"] for e in acm["entry_values"]][:2]
+        [[False, True, True, True], [True, False, False, True]]
     """
     # ponytail: manifest link names; a robot whose manifest aliases a URDF link
     # (model_link) gets that pair checked, i.e. stricter, until the runner passes the URDF.
-    pairs = [*desc.allowed_collision_pairs, *moveit_hand_contact_pairs(desc)]
-    names = sorted({link for pair in pairs for link in pair})
+    contact = moveit_hand_contact_pairs(desc)
+    pairs = [*desc.allowed_collision_pairs, *contact]
+    twins = sorted({c + MOVEIT_EXACT_SUFFIX for c, _ in contact})
+    names = sorted({link for pair in pairs for link in pair} | set(twins))
     index = {n: i for i, n in enumerate(names)}
     matrix = [[False] * len(names) for _ in names]
     for a, b in pairs:
         matrix[index[a]][index[b]] = matrix[index[b]][index[a]] = a != b
+    checked = {(c + MOVEIT_EXACT_SUFFIX, h) for c, h in contact}
+    for twin in twins:  # allowed against everything but the hand links
+        for other in names:
+            allowed = other != twin and (twin, other) not in checked
+            matrix[index[twin]][index[other]] = matrix[index[other]][index[twin]] = allowed
     return {
         "is_diff": True,
         "allowed_collision_matrix": {
             "entry_names": names,
             "entry_values": [{"enabled": row} for row in matrix],
+            "default_entry_names": twins,
+            "default_entry_values": [True] * len(twins),
         },
     }
 

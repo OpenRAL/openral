@@ -73,10 +73,10 @@ The reasoner sends one of four goals in `goal_params_json`:
   `target_xyz`): aim a camera a joint chain moves.
 - `{"target": "joints", "joints": {"<joint>": value}}`: joint targets.
 
-Any goal may add `"allow_hand_contacts": true`: for that one plan the hand links may touch
-what the robot carries (a scene carrier, e.g. a tote), so a move that starts with the hand in
-it (a skill stopped mid-pick) can plan out. Those are the contacts the safety kernel's
-exemption provider tolerates by phase, and the kernel still checks every waypoint. Otherwise
+Any goal may add `"allow_hand_contacts": true`: for that one plan the planning clearance
+between the hand links and what the robot carries (a scene carrier, e.g. a tote) is waived,
+so a move that starts with the hand in it (a skill stopped mid-pick) can plan out. The hand
+is still checked against the carrier's exact shapes, and the kernel checks every waypoint. Otherwise
 a plan keeps every link `MOVEIT_CLEARANCE_M` (2.5 cm) from the world's voxels and from what
 the robot carries. The runner's move home asks for it only when MoveIt refuses the plain
 plan.

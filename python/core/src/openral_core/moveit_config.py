@@ -476,6 +476,19 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
                 f"collision_geometry link {g.link_name!r} of {desc.name!r} is not a URDF link"
             )
         _add_primitive(target, g, mesh_dir, index)
+    # A carrier's exact (kernel) shapes too, on a twin link nothing is checked against
+    # (``moveit_srdf``) until a goal asks for ``allow_hand_contacts``.
+    for carrier in sorted(_carrier_links(desc)):
+        twin = ET.SubElement(root, "link", name=carrier + MOVEIT_EXACT_SUFFIX)
+        joint = ET.SubElement(
+            root, "joint", name=f"{carrier}{MOVEIT_EXACT_SUFFIX}_joint", type="fixed"
+        )
+        ET.SubElement(joint, "parent", link=model_link(desc, urdf_text, carrier))
+        ET.SubElement(joint, "child", link=carrier + MOVEIT_EXACT_SUFFIX)
+        for index, g in enumerate(g for g in desc.collision_geometry if g.link_name == carrier):
+            _add_primitive(
+                twin, g.model_copy(update={"link_name": twin.attrib["name"]}), mesh_dir, index
+            )
     return ET.tostring(root, encoding="unicode")
 
 
@@ -881,6 +894,12 @@ def moveit_kinematics(
 #: (aisle v14B).
 MOVEIT_CLEARANCE_M = 0.025
 
+#: Suffix of a scene carrier's twin link in MoveIt's model: the carrier's exact (kernel)
+#: shapes. Checked against nothing by default; a goal's ``allow_hand_contacts`` checks the
+#: hand against it instead of the grown carrier, so that plan may start inside the clearance
+#: but never goes through the carrier.
+MOVEIT_EXACT_SUFFIX = "_exact"
+
 
 def _carrier_links(desc: RobotDescription) -> set[str]:
     """The scene carriers ``sim_scene_description`` made links of ``desc``."""
@@ -939,8 +958,9 @@ def moveit_hand_contact_pairs(desc: RobotDescription) -> list[tuple[str, str]]:
     Never in ``allowed_collision_pairs`` (``sim_scene_description`` allows a carrier only
     against the links rigid with it), so a plan keeps the hand clear of what the robot
     carries. The kernel's exemption provider may tolerate them while a task is live and the
-    hand is slow; a plan that starts in such a contact (a skill stopped mid-pick) asks for
-    exactly these (the MoveIt goal's ``allow_hand_contacts``).
+    hand is slow; a plan that starts inside the clearance of such a pair (a skill stopped
+    mid-pick) has the hand checked against the carrier's exact shapes for these pairs (the
+    MoveIt goal's ``allow_hand_contacts``).
 
     Example:
         >>> from types import SimpleNamespace as NS
@@ -1012,6 +1032,8 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
         )
+    for carrier in sorted(_carrier_links(desc)):
+        ET.SubElement(robot, "disable_default_collisions", link=carrier + MOVEIT_EXACT_SUFFIX)
     for pair in desc.allowed_collision_pairs:
         a, b = (model_link(desc, urdf_text, link) for link in pair)
         if a != b:

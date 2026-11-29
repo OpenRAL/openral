@@ -82,6 +82,15 @@ def test_moveit_keeps_one_clearance_from_the_world_and_from_what_the_robot_carri
     grown = [2 * (h + MOVEIT_CLEARANCE_M) for h in FLOOR["shape"]["half_extents_m"]]  # type: ignore[index]
     assert [float(v) for v in box.get("size", "").split()] == pytest.approx(grown)
     assert moveit_planning_params(desc)["default_robot_padding"] == MOVEIT_CLEARANCE_M
+    # Its exact shapes ride a twin link, checked against nothing until a goal asks.
+    exact = out.find("link[@name='Tote_exact']/collision/geometry/box")
+    assert exact is not None
+    kernel = [2 * h for h in FLOOR["shape"]["half_extents_m"]]  # type: ignore[index]
+    assert [float(v) for v in exact.get("size", "").split()] == pytest.approx(kernel)
+    from openral_core.moveit_config import moveit_srdf
+
+    srdf = ET.fromstring(moveit_srdf(desc, urdf))
+    assert [d.get("link") for d in srdf.iter("disable_default_collisions")] == ["Tote_exact"]
     # The kernel's own geometry is unchanged.
     tote = next(g for g in desc.collision_geometry if g.link_name == "Tote")
     assert list(tote.shape.half_extents_m) == FLOOR["shape"]["half_extents_m"]  # type: ignore[union-attr,index]

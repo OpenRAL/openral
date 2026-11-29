@@ -867,19 +867,20 @@ _MoveIt's robot model for any robot, generated from its manifest so `move_group`
 - const `MOVEIT_ALL_GROUP = "openral_all"` — The group of every joint MoveIt may move (a joint goal over several arms). (L40)
 - const `PATH_CHECK_FRACTION = 0.0005` — OMPL's collision-check step along a path (*calibration point*: 0.005 let an r1pro finger pass through its torso). (L72)
 - `all_group_joints(desc) -> list[str]` (L48) — Every joint but the planar base's and the grippers.
-- `end_effector_tip_link(desc, ee_name) -> str` (L769) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
+- `end_effector_tip_link(desc, ee_name) -> str` (L782) — The link an arm chain ends at: `parent_link`, the parent of the joint named after it, the parent of the only gripper joint, else its own name.
 - `manifest_link_aliases(desc, urdf_text) -> dict[str, str]` (L219) — Manifest links the URDF names differently (an MJCF-derived manifest), mapped through the matched joints.
-- `model_link(desc, urdf_text, link) -> str` (L732) — The name the generated model gives a manifest link: the model renames vendor/MJCF links to the manifest's names, except one the manifest also names by its URDF name.
-- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L800) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
-- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L849) — KDL per chain group; position-only under six joints.
+- `model_link(desc, urdf_text, link) -> str` (L745) — The name the generated model gives a manifest link: the model renames vendor/MJCF links to the manifest's names, except one the manifest also names by its URDF name.
+- `moveit_groups(desc, urdf_text) -> dict[str, tuple[str, str]]` (L813) — One chain group per end effector and per camera a joint chain moves: `(base_link, tip_link)`.
+- `moveit_kinematics(desc, urdf_text) -> dict[str, dict[str, object]]` (L862) — KDL per chain group; position-only under six joints.
 - `moveit_ompl_groups(desc, urdf_text) -> dict[str, dict[str, float]]` (L75) — `ompl.<group>.longest_valid_segment_fraction` for every group.
 - `moveit_source_urdf(desc, manifest_dir=None) -> str` (L258) — The URDF text the model is built from: `assets.urdf`, else `assets.mjcf` converted by `mjcf_to_urdf`; `ROSConfigError` with neither (pusht_2d) or a runtime-only URDF, `AssetRefError` when the ref does not resolve. A manifest gripper joint the model lacks (sawyer's bare-arm MJCF) is left out of the model; any other unmatched joint raises.
 - `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L412) — The URDF with every manifest joint renamed (mimics too), `±inf` bounds dropped (urdfdom cannot parse them), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
-- `MOVEIT_CLEARANCE_M` (L882) — `0.025`: the clearance every MoveIt plan keeps: MoveIt's padding against the world's voxels (`moveit_planning_params`), and a scene carrier's shapes grown by it (the kernel checks the exact ones).
-- `moveit_planning_params(desc) -> dict[str, object]` (L918) — `robot_description_planning`: `moveit_joint_limits(desc)` and `default_robot_padding = MOVEIT_CLEARANCE_M`.
-- `moveit_collision_geometry(desc) -> list[LinkCollisionGeometry]` (L905) — MoveIt's shapes: the kernel's, a scene carrier's grown by `MOVEIT_CLEARANCE_M`; `moveit_urdf` and `moveit_scene_node`'s voxel drop use them.
-- `moveit_hand_contact_pairs(desc) -> list[tuple[str, str]]` (L936) — The pairs only a contact phase tolerates: each scene carrier with each hand link (`hand_links()`); never in `allowed_collision_pairs`. A MoveIt goal's `allow_hand_contacts` allows exactly these for one plan.
-- `moveit_srdf(desc, urdf_text) -> str` (L958) — The `openral_home` group and `disable_collisions` = the manifest's `allowed_collision_pairs` (the kernel's matrix); no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+- `MOVEIT_CLEARANCE_M` (L895) — `0.025`: the clearance every MoveIt plan keeps: MoveIt's padding against the world's voxels (`moveit_planning_params`), and a scene carrier's shapes grown by it (the kernel checks the exact ones).
+- `MOVEIT_EXACT_SUFFIX` (L901) — `"_exact"`: a scene carrier's twin link in MoveIt's model with its exact (kernel) shapes; `disable_default_collisions` in the SRDF, checked against the hand only under a goal's `allow_hand_contacts` (clearance waived, never the collision).
+- `moveit_planning_params(desc) -> dict[str, object]` (L937) — `robot_description_planning`: `moveit_joint_limits(desc)` and `default_robot_padding = MOVEIT_CLEARANCE_M`.
+- `moveit_collision_geometry(desc) -> list[LinkCollisionGeometry]` (L924) — MoveIt's shapes: the kernel's, a scene carrier's grown by `MOVEIT_CLEARANCE_M`; `moveit_urdf` and `moveit_scene_node`'s voxel drop use them.
+- `moveit_hand_contact_pairs(desc) -> list[tuple[str, str]]` (L955) — The pairs only a contact phase tolerates: each scene carrier with each hand link (`hand_links()`); never in `allowed_collision_pairs`. A MoveIt goal's `allow_hand_contacts` allows exactly these for one plan.
+- `moveit_srdf(desc, urdf_text) -> str` (L978) — The `openral_home` group and `disable_collisions` = the manifest's `allowed_collision_pairs` (the kernel's matrix); no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
 
 ### `python/core/src/openral_core/mjcf_urdf.py`
 

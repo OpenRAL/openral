@@ -139,6 +139,12 @@ def test_allow_hand_contacts_lets_only_the_hand_touch_the_carrier() -> None:
     assert allowed("Tote", "openarm_left_ee_base_link")
     assert "openarm_left_link5" not in names or not allowed("Tote", "openarm_left_link5")
     assert allowed("Tote", "lift_carriage_link")  # rigid
+    # The clearance is waived, never the collision: the hand is checked against the tote's
+    # exact shapes (v21B: with the pair simply allowed, the plan went through the tote wall
+    # and the kernel's brake held the arm).
+    assert not allowed("Tote_exact", "openarm_left_ee_link1")
+    assert allowed("Tote_exact", "lift_carriage_link") and allowed("Tote_exact", "Tote")
+    assert acm["default_entry_names"] == ["Tote_exact"] and acm["default_entry_values"] == [True]
     # The rest of the model's matrix is kept: MoveIt replaces the whole matrix with a diff's.
     for a, b in amr.allowed_collision_pairs:
         assert a == b or allowed(a, b)
