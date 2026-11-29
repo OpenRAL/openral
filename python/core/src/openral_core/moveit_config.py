@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.schemas import CARRIER_JOINT_SUFFIX
 from openral_core.urdf_joints import UrdfJoint, match_urdf_joint, parse_urdf_joints
 
 if TYPE_CHECKING:
@@ -878,7 +879,9 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
     ``openral_home`` (``home_group_joints``) when the robot declares a home pose, one chain
     group per end effector and moving camera (``moveit_groups``), and a ``home`` named state
     for each group the home pose fully covers. ``disable_collisions`` is exactly the
-    manifest's ``allowed_collision_pairs`` (the kernel's self-collision matrix). No virtual
+    manifest's ``allowed_collision_pairs`` (the kernel's self-collision matrix), less a scene
+    carrier's pairs with the hand links: the kernel tolerates the hand in the carrier, a
+    planned motion avoids it. No virtual
     joint: the URDF root is MoveIt's model frame, as it is the voxel grid's base frame.
 
     Raises:
@@ -929,7 +932,17 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
         )
+    # A scene carrier's hand pairs are the kernel's: the policy reaches into the tote. A
+    # planned motion goes around it (v9B: the move home pushed a finger into the tote wall).
+    carriers = {
+        f.child_link
+        for f in getattr(desc, "fixed_attachments", ())
+        if f.name.endswith(CARRIER_JOINT_SUFFIX)
+    }
+    hand = set(desc.hand_links()) if carriers else set()
     for pair in desc.allowed_collision_pairs:
+        if {*pair} & carriers and {*pair} & hand:
+            continue
         a, b = (model_link(desc, urdf_text, link) for link in pair)
         if a != b:
             ET.SubElement(robot, "disable_collisions", link1=a, link2=b, reason="openral")
