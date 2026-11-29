@@ -707,3 +707,81 @@ def test_a_bad_result_only_parameter_fails_configure(
         assert node.trigger_configure() == TransitionCallbackReturn.FAILURE
     finally:
         node.destroy_node()
+
+
+# ── The policy's own first chunk after the runner's in-goal home move (openral-pro#109) ──
+#
+# The runner moves the arms home with MoveIt inside the goal, before the policy starts: those
+# chunks were the goal's first, so the policy's own load and first inference was judged by the
+# 0.2 s / 8 s stream deadline, not the first-chunk budget (v5B: e-stop at 8.1 s, nothing
+# touching). The runner now says so with feedback state "warming"; the watchdog reopens the
+# first-chunk window once per goal on it.
+
+_ARM_FEEDBACK_TOPIC = "/openral/execute_rskill/_action/feedback"
+
+
+def _warming(goal: int = 1, state: str = "warming") -> Any:
+    from openral_msgs.action import ExecuteRskill
+
+    msg = ExecuteRskill.Impl.FeedbackMessage()
+    msg.goal_id.uuid = list(goal.to_bytes(16, "big"))
+    msg.feedback.state = state
+    return msg
+
+
+def _feedback_pub(harness: _Harness) -> Any:
+    from openral_msgs.action import ExecuteRskill
+
+    return harness.helper.create_publisher(
+        ExecuteRskill.Impl.FeedbackMessage, _ARM_FEEDBACK_TOPIC, 10
+    )
+
+
+def test_a_warming_policy_after_the_home_move_gets_the_first_chunk_budget(
+    ros_context: None,
+) -> None:
+    harness = _Harness(_gated_node("deadman_warming", first_chunk_deadline_s=5.0), "dm_warm")
+    feedback = _feedback_pub(harness)
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)  # the home move's chunks
+        feedback.publish(_warming())
+        harness.idle(0.6)  # six stream deadlines of policy warm-up
+        assert harness.estop == [], "braked a policy warming up after the home move"
+        harness.stream(0.2)  # the policy's first chunks
+        assert _timeout_failures(harness.failures) == []
+        # Its stream deadline applies again once it streams.
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
+    ros_context: None,
+) -> None:
+    harness = _Harness(_gated_node("deadman_warm_once", first_chunk_deadline_s=5.0), "dm_once")
+    feedback = _feedback_pub(harness)
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        feedback.publish(_warming(goal=7))  # another goal: relaxes nothing
+        harness.idle(0.05)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+    harness = _Harness(_gated_node("deadman_warm_twice", first_chunk_deadline_s=5.0), "dm_twice")
+    feedback = _feedback_pub(harness)
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        feedback.publish(_warming())
+        harness.idle(0.05)
+        harness.stream(0.2)
+        feedback.publish(_warming())  # a second warming in the same goal: not again
+        harness.idle(0.05)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()

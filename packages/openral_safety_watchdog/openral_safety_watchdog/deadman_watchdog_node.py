@@ -212,6 +212,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         # the status QoS is KEEP_LAST depth 1, so [A:done] -> [A:done, B:live]
         # can coalesce and the deadman sees live -> live.
         self._live_goal_ids: frozenset[bytes] = frozenset()
+        # Goals whose window a "warming" feedback already reopened: once per goal, so the
+        # reopen stays bounded by one more first-chunk budget.
+        self._warmed_goal_ids: set[bytes] = set()
         # Set once the safety layer has confirmed OUR latch (latched=True seen
         # while triggered). Only then does a latched=False mean "reset".
         self._kernel_latched_seen: bool = False
@@ -267,6 +270,18 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             self.get_logger().info(
                 f"safety.deadman_window_gated arm_status_topic={arm_status_topic!r}"
             )
+            # The runner's feedback on the same action: state "warming" after its in-goal
+            # arms-home move says the policy's own first chunk is still to come
+            # (openral-pro#109). Sibling of the status topic, by the action naming rule.
+            if arm_status_topic.endswith("/_action/status"):
+                from openral_msgs.action import ExecuteRskill
+
+                self._feedback_sub = self.create_subscription(
+                    ExecuteRskill.Impl.FeedbackMessage,
+                    arm_status_topic.removesuffix("/status") + "/feedback",
+                    self._on_arm_feedback,
+                    10,
+                )
             result_only_topic = (
                 self.get_parameter("result_only_topic").get_parameter_value().string_value
             )
@@ -366,6 +381,29 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._last_safe_ns = time.time_ns()
         self._chunk_seen_in_window = True
 
+    def _on_arm_feedback(self, msg: Any) -> None:
+        """Reopen the first-chunk window once per live goal on feedback state "warming".
+
+        The runner moves the arms home inside the goal before the policy starts; those
+        chunks are the window's first, so the policy's own load and first inference was
+        judged by the stream deadline (v5B: an e-stop 8.1 s in, nothing touching). Bounded:
+        only for a goal that is live and has streamed, at most once per goal, and the
+        reopened window is the same ``first_chunk_deadline_s``.
+        """
+        if msg.feedback.state != "warming":
+            return
+        goal = bytes(msg.goal_id.uuid)
+        if goal not in self._live_goal_ids or goal in self._warmed_goal_ids:
+            return
+        if not self._chunk_seen_in_window:
+            return  # still inside its first-chunk window: nothing to reopen
+        self._warmed_goal_ids.add(goal)
+        now = time.time_ns()
+        self._last_safe_ns = now
+        self._window_opened_ns = now
+        self._chunk_seen_in_window = False
+        self.get_logger().info("safety.deadman_window_reopened reason=warming")
+
     def _on_arm_status(self, msg: Any) -> None:
         """Open/close the execution window from the runner's goal status.
 
@@ -392,6 +430,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         elif not live_ids:
             self._chunk_seen_in_window = False
         self._live_goal_ids = live_ids
+        self._warmed_goal_ids &= live_ids
         self._window_open = bool(live_ids)
 
     def _on_result_only_goal(self, msg: Any) -> None:

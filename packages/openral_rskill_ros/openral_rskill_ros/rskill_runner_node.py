@@ -1935,6 +1935,17 @@ if _ROS2_AVAILABLE:
                             # refused before the arms move (no weights load here).
                             self._check_manifest(manifest)
                         self._move_arms_home(goal_handle, rskill_id, required=from_home)
+                        # The home move streamed chunks; the policy's own first chunk is
+                        # still to come. The deadman reopens its first-chunk window once on
+                        # this (openral-pro#109: an 8 s stream e-stop during the warm-up).
+                        warming = ExecuteRskill.Feedback()
+                        warming.state = "warming"
+                        try:
+                            goal_handle.publish_feedback(warming)
+                        except Exception as exc:  # reason: a concurrent cancel ends the goal
+                            self.get_logger().debug(
+                                f"rskill_runner: warming feedback skipped: {exc!s}"
+                            )
                     if wanted and home_arms:
                         self._home_after_goal = goal_handle  # home again when this goal ends
                     if declare:
