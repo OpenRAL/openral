@@ -409,6 +409,29 @@ def test_a_mobile_manipulator_filter_poses_the_model_in_its_base_frame(
     assert fixed["base_frame"] == arm.base_frame == "openarm_base"
 
 
+def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleType) -> None:
+    """The voxel bridge's self-body clear gets exactly the self-filter's model, padding,
+    joint-state stream and base frame (the two-robot aisle's AMR), and is off without a model."""
+    pytest.importorskip("openral_safety", reason="the collision lowering lives in openral_safety")
+    from openral_core import RobotDescription
+    from openral_safety.envelope_loader import collision_params_from_description
+
+    amr = RobotDescription.from_yaml(str(REPO_ROOT / "robots/openamrobot_v2/robot.yaml"))
+    collision = collision_params_from_description(amr)
+    base_dofs = launch_module._collision_base_dofs(amr, collision)
+    topic = "/openral_hal/joint_states"
+    filt = launch_module._self_filter_params(collision, amr, topic, 0.03, base_dofs=base_dofs)
+    clear = launch_module._bridge_self_clear_params(
+        collision, amr, topic, 0.03, base_dofs=base_dofs
+    )
+    for key, value in filt.items():
+        if key.startswith("collision_") or key in ("base_frame", "joint_states_topic"):
+            assert clear[key] == value, key
+    assert clear["self_clear_enabled"] is True
+    assert clear["self_clear_padding_m"] == filt["padding_m"] == 0.03
+    assert launch_module._bridge_self_clear_params({}, amr, topic, 0.03) == {}
+
+
 @pytest.mark.parametrize("robot", ["openamrobot_v2", "panda_mobile", "panda_mobile_vslam"])
 def test_every_mobile_manifest_has_a_base_chain_the_kernel_and_filter_can_pose(
     launch_module: ModuleType, robot: str
