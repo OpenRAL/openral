@@ -1,7 +1,7 @@
 """``rskill-nav2-navigate-to-pose`` manifest, loaded via the real loader.
 
 Its MoveIt ``ros_action`` siblings each have a dedicated test naming them
-(``test_look_at_rskill.py`` for ``rskill-moveit-look-at``; the generic
+(``test_look_at_rskill.py`` for ``rskill-moveit``; the generic
 per-kind checks in ``test_rskill_manifest.py``), but nothing named this one.
 No mocks (CLAUDE.md §1.11): loads the real on-disk manifest through
 ``openral_rskill.loader.load_rskill_manifest`` — the same resolver every
@@ -108,6 +108,6 @@ def test_navigation_success_completes_the_reasoner_task() -> None:
     ri = load_rskill_manifest(_URI).ros_integration
     assert ri is not None
     assert ri.completes_task_on_success is True
-    moveit = load_rskill_manifest("rskills/rskill-moveit-joints").ros_integration
+    moveit = load_rskill_manifest("rskills/rskill-moveit").ros_integration
     assert moveit is not None
     assert moveit.completes_task_on_success is False

@@ -79,6 +79,7 @@ _REMOTE_ASSET_PREFIXES = (
     "robotwin:",
     "robosuite:",
     "behavior:",
+    "simpler:",
 )
 
 _SCENE_TIERS: dict[str, type[DeployScene]] = {
@@ -235,6 +236,12 @@ def _check_assets(
 ) -> list[CheckFinding]:
     findings: list[CheckFinding] = []
     for kind, ref in _asset_refs(robot):
+        if ref.startswith("simpler:") and kind != "urdf":
+            # Checked offline: the scheme only serves URDFs (``_resolve_simpler``).
+            findings.append(
+                _error("asset_ref", f"robots/{robot_id} [{kind}]", f"{ref} is a urdf, not a {kind}")
+            )
+            continue
         if ref.startswith(_REMOTE_ASSET_PREFIXES) and not resolve_remote_assets:
             continue
         try:

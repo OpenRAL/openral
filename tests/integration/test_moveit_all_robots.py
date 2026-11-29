@@ -1,0 +1,664 @@
+"""Every robot plans with a real ``move_group`` on the model generated from its own manifest.
+
+No per-robot MoveIt package: ``openral_core.moveit_config`` builds the URDF, SRDF,
+kinematics and joint limits; this test starts ``move_group`` on them (OMPL, the deploy
+launch's adapters, plan-only), publishes ``/joint_states`` at a collision-free start state
+and sends plan-only ``MoveGroup`` goals per planning group:
+
+- every chain group: a joint goal to a random valid configuration of its joints;
+- every end-effector group: also a pose goal for its tip link at the FK pose
+  (``/compute_fk``) of another one (position only under six DoF, as its KDL solver is).
+  A camera group gets no pose goal: a camera's goal is a look-at, not its mount's pose;
+- every camera group that can aim (two joints or more): a look-at tilting its view. A camera
+  whose mount the skill reads from TF at run time is planned with an identity mount (the
+  camera on its parent link): planning is checked, not the live skill's TF-based goal;
+- ``openral_home``: a joint goal to ``home_pose``; ``openral_all``: a joint goal over all of
+  its joints, through the skill when they lower to it, else sent to it directly.
+
+Goals go through rskill-moveit's lowering (``lower_moveit_goal``), and the group it picks
+must be the one under test. A camera group's joint goal is sent directly (the skill sends
+cameras look-ats only).
+
+Each goal's MoveIt error code and planning time is printed as a table (``pytest -s``).
+Robots with no model are ``tests/unit/test_moveit_config.py::EXPECTED_NO_MODEL``.
+
+Gates: ROS 2 sourced, ``rclpy`` / ``moveit_msgs`` importable and ``moveit_ros_move_group``
+installed; otherwise it skips. Runs ``move_group`` in its own process group on a private
+``ROS_DOMAIN_ID`` with ``ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`` and kills it after.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import math
+import os
+import random
+import signal
+import subprocess
+import threading
+import time
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.integration._ros_pkg import ros_pkg_available
+from tests.unit.test_moveit_config import _ROBOTS, EXPECTED_NO_MODEL, _all_robots
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("ROS_DISTRO") or not ros_pkg_available("moveit_ros_move_group"),
+    reason="needs a sourced ROS 2 with MoveIt (moveit_ros_move_group)",
+)
+pytest.importorskip("rclpy")
+pytest.importorskip("moveit_msgs")
+
+#: Seconds OMPL may plan one goal.
+PLANNING_TIME_S = 5.0
+#: Random configurations tried before a group is declared to have no valid one.
+SAMPLE_TRIES = 200
+#: Goals tried per group and goal type before it counts as failed (OMPL is randomized).
+GOAL_TRIES = 2
+#: OMPL's motion-check resolution, a fraction of the group's joint-space extent (MoveIt's
+#: default 0.005). A torso joint swings a whole arm: at the default, R1 Pro's plans pass
+#: OMPL and then fail ``ValidateSolution`` (finger through torso between checked states).
+LONGEST_VALID_SEGMENT_FRACTION = 0.0005
+#: ``MoveItErrorCodes.SUCCESS``.
+SUCCESS = 1
+
+_OMPL: dict[str, object] = {
+    "planning_plugins": ["ompl_interface/OMPLPlanner"],
+    "request_adapters": [
+        f"default_planning_request_adapters/{a}"
+        for a in (
+            "ResolveConstraintFrames",
+            "ValidateWorkspaceBounds",
+            "CheckStartStateBounds",
+            "CheckStartStateCollision",
+        )
+    ],
+    "response_adapters": [
+        f"default_planning_response_adapters/{a}"
+        for a in ("AddTimeOptimalParameterization", "ValidateSolution")
+    ],
+}
+
+
+@dataclass
+class _Joint:
+    name: str
+    lower: float
+    upper: float
+
+
+@dataclass
+class _Model:
+    root: str
+    joints: dict[str, _Joint]  # every movable, non-mimic URDF joint (what /joint_states carries)
+    groups: dict[str, list[str]]  # SRDF group -> its movable joints
+    tips: dict[str, str]  # end-effector chain group -> tip link (camera groups: no pose goal)
+    position_only: set[str]
+    home: dict[str, float]
+    desc: Any  # the RobotDescription the model was generated from
+
+
+def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
+    """The generated model of robot ``name`` and ``move_group``'s parameters for it."""
+    from openral_core.moveit_config import (
+        MOVEIT_HOME_GROUP,
+        moveit_joint_limits,
+        moveit_kinematics,
+    )
+    from openral_core.urdf_joints import parse_urdf_joints
+
+    from tests.unit.test_moveit_config import _generate
+
+    try:
+        desc, urdf, srdf = _generate(name, mesh_dir)
+    except pytest.skip.Exception:
+        # Only a remote (fetched) description may be unavailable; a local one must resolve.
+        from openral_core.schemas import RobotDescription
+
+        manifest = RobotDescription.from_yaml(str(_ROBOTS / name / "robot.yaml"))
+        ref = manifest.assets.urdf.ref if manifest.assets.urdf else manifest.assets.mjcf
+        if str(ref or "").startswith("file:"):
+            pytest.fail(f"{name}: its local description {ref} does not resolve")
+        raise
+    parsed = parse_urdf_joints(urdf)
+    joints = {
+        n: _Joint(
+            n,
+            -math.pi if j.lower is None or j.joint_type == "continuous" else j.lower,
+            math.pi if j.upper is None or j.joint_type == "continuous" else j.upper,
+        )
+        for n, j in parsed.items()
+        if j.joint_type not in ("fixed", "floating", "planar") and j.mimic is None
+    }
+    by_child = {j.child: j for j in parsed.values()}
+    kin = moveit_kinematics(desc, urdf, pick_ik=ros_pkg_available("pick_ik"))
+    groups: dict[str, list[str]] = {}
+    tips: dict[str, str] = {}
+    for g in ET.fromstring(srdf).findall("group"):
+        gname = g.attrib["name"]
+        chain = g.find("chain")
+        if chain is None:
+            groups[gname] = [j.attrib["name"] for j in g.iter("joint")]
+            continue
+        if gname in {e.name for e in desc.end_effectors}:
+            tips[gname] = chain.attrib["tip_link"]
+        walked: list[str] = []
+        link = chain.attrib["tip_link"]
+        while link != chain.attrib["base_link"]:
+            walked.append(by_child[link].name)
+            link = by_child[link].parent
+        groups[gname] = [j for j in reversed(walked) if j in joints]
+    home = {j: float(v) for j, v in (desc.home_pose or {}).items()}
+    params = {
+        "robot_description": urdf,
+        "robot_description_semantic": srdf,
+        "robot_description_kinematics": kin,
+        "robot_description_planning": {"joint_limits": moveit_joint_limits(desc)},
+        "planning_pipelines": ["ompl"],
+        "default_planning_pipeline": "ompl",
+        "ompl": {
+            **_OMPL,
+            **{
+                g: {"longest_valid_segment_fraction": LONGEST_VALID_SEGMENT_FRACTION}
+                for g in groups
+            },
+        },
+        "allow_trajectory_execution": False,
+        "moveit_manage_controllers": False,
+    }
+    model = _Model(
+        root=_root(urdf),
+        joints=joints,
+        groups=groups,
+        tips=tips,
+        position_only={g for g, k in kin.items() if k.get("position_only_ik")},
+        home={j: v for j, v in home.items() if j in groups.get(MOVEIT_HOME_GROUP, [])},
+        desc=desc,
+    )
+    return model, params
+
+
+def _root(urdf: str) -> str:
+    tree = ET.fromstring(urdf)
+    children = {c.attrib["link"] for c in tree.iter("child")}
+    return next(
+        el.attrib["name"] for el in tree.findall("link") if el.attrib["name"] not in children
+    )
+
+
+@pytest.fixture
+def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """A private DDS domain on localhost for this test's ``move_group`` and node."""
+    domain = 100 + (os.getpid() + int(time.time())) % 100
+    monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
+    yield domain
+
+
+class _Client:
+    """``/joint_states`` publisher and the ``move_group`` services and action, spun in a thread."""
+
+    def __init__(self, model: _Model, domain: int) -> None:
+        import rclpy
+        from moveit_msgs.action import MoveGroup
+        from moveit_msgs.srv import GetPositionFK, GetStateValidity
+        from rclpy.action import ActionClient
+        from rclpy.executors import SingleThreadedExecutor
+        from sensor_msgs.msg import JointState
+
+        self.model = model
+        self.ctx = rclpy.Context()
+        rclpy.init(context=self.ctx, domain_id=domain)
+        self.node = rclpy.create_node("moveit_all_robots_probe", context=self.ctx)
+        self.state: dict[str, float] = {}
+        self._pub = self.node.create_publisher(JointState, "joint_states", 10)
+        self._msg = JointState
+        self.node.create_timer(0.05, self._publish)
+        self.validity = self.node.create_client(GetStateValidity, "check_state_validity")
+        self.fk = self.node.create_client(GetPositionFK, "compute_fk")
+        self.move = ActionClient(self.node, MoveGroup, "move_action")
+        self._exec = SingleThreadedExecutor(context=self.ctx)
+        self._exec.add_node(self.node)
+        self._thread = threading.Thread(target=self._exec.spin, daemon=True)
+        self._thread.start()
+
+    def _publish(self) -> None:
+        msg = self._msg()
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.name = list(self.state)
+        msg.position = list(self.state.values())
+        self._pub.publish(msg)
+
+    def close(self) -> None:
+        self._exec.shutdown()
+        self.node.destroy_node()
+        self.ctx.try_shutdown()
+
+    def _wait(self, future: Any, timeout: float) -> Any:
+        end = time.monotonic() + timeout
+        while not future.done():
+            if time.monotonic() > end:
+                raise TimeoutError("move_group did not answer")
+            time.sleep(0.01)
+        return future.result()
+
+    def robot_state(self, positions: dict[str, float]) -> Any:
+        from moveit_msgs.msg import RobotState
+
+        rs = RobotState()
+        rs.joint_state.name = list(positions)
+        rs.joint_state.position = list(positions.values())
+        return rs
+
+    def valid(self, positions: dict[str, float], group: str) -> bool:
+        from moveit_msgs.srv import GetStateValidity
+
+        req = GetStateValidity.Request()
+        req.robot_state = self.robot_state(positions)
+        req.group_name = group
+        return bool(self._wait(self.validity.call_async(req), 10.0).valid)
+
+    def fk_pose(self, positions: dict[str, float], link: str) -> Any:
+        from moveit_msgs.srv import GetPositionFK
+
+        req = GetPositionFK.Request()
+        req.header.frame_id = self.model.root
+        req.fk_link_names = [link]
+        req.robot_state = self.robot_state(positions)
+        res = self._wait(self.fk.call_async(req), 10.0)
+        assert res.error_code.val == SUCCESS, f"compute_fk({link}): {res.error_code.val}"
+        return res.pose_stamped[0].pose
+
+    def plan(
+        self, group: str, constraints: Any, start: dict[str, Any] | None = None
+    ) -> tuple[int, float]:
+        from moveit_msgs.action import MoveGroup
+
+        goal = MoveGroup.Goal()
+        req = goal.request
+        req.group_name = group
+        req.num_planning_attempts = 1
+        req.allowed_planning_time = PLANNING_TIME_S
+        req.max_velocity_scaling_factor = 1.0
+        req.max_acceleration_scaling_factor = 1.0
+        req.start_state.is_diff = True
+        if start is not None:
+            req.start_state.joint_state.name = start["joint_state"]["name"]
+            req.start_state.joint_state.position = start["joint_state"]["position"]
+        req.goal_constraints = [constraints]
+        goal.planning_options.plan_only = True
+        handle = self._wait(self.move.send_goal_async(goal), 10.0)
+        assert handle.accepted, f"{group}: goal rejected"
+        result = self._wait(handle.get_result_async(), PLANNING_TIME_S + 20.0).result
+        return int(result.error_code.val), float(result.planning_time)
+
+
+def _joint_goal(positions: dict[str, float]) -> Any:
+    from moveit_msgs.msg import Constraints, JointConstraint
+
+    c = Constraints()
+    for name, value in positions.items():
+        c.joint_constraints.append(
+            JointConstraint(
+                joint_name=name,
+                position=value,
+                tolerance_above=1e-3,
+                tolerance_below=1e-3,
+                weight=1.0,
+            )
+        )
+    return c
+
+
+def _pose_goal(frame: str, link: str, pose: Any, position_only: bool) -> Any:
+    from geometry_msgs.msg import Pose
+    from moveit_msgs.msg import Constraints, OrientationConstraint, PositionConstraint
+    from shape_msgs.msg import SolidPrimitive
+
+    c = Constraints()
+    pc = PositionConstraint(link_name=link, weight=1.0)
+    pc.header.frame_id = frame
+    pc.constraint_region.primitives = [
+        SolidPrimitive(type=SolidPrimitive.SPHERE, dimensions=[5e-3])
+    ]
+    pc.constraint_region.primitive_poses = [Pose(position=pose.position)]
+    c.position_constraints.append(pc)
+    if not position_only:
+        oc = OrientationConstraint(link_name=link, orientation=pose.orientation, weight=1.0)
+        oc.header.frame_id = frame
+        oc.absolute_x_axis_tolerance = oc.absolute_y_axis_tolerance = 0.02
+        oc.absolute_z_axis_tolerance = 0.02
+        c.orientation_constraints.append(oc)
+    return c
+
+
+def _sample(
+    client: _Client, base: dict[str, float], group: str, rng: random.Random
+) -> dict[str, float] | None:
+    """A collision-free configuration of ``group``'s joints, the rest held at ``base``."""
+    for _ in range(SAMPLE_TRIES):
+        trial = dict(base)
+        for name in client.model.groups[group]:
+            j = client.model.joints[name]
+            trial[name] = rng.uniform(j.lower, j.upper)
+        if client.valid(trial, group):
+            return trial
+    return None
+
+
+def _start_state(client: _Client, rng: random.Random) -> tuple[dict[str, float], str]:
+    """A collision-free whole-robot start: zero clamped into limits, else home, else sampled.
+
+    Validated for the whole robot (an empty group name), not one group: every group's goals
+    start from it.
+    """
+    model = client.model
+    group = ""
+    zero = {n: min(max(0.0, j.lower), j.upper) for n, j in model.joints.items()}
+    if client.valid(zero, group):
+        return zero, "zero"
+    home = {**zero, **{n: v for n, v in model.home.items() if n in model.joints}}
+    if model.home and client.valid(home, group):
+        return home, "home_pose"
+    for _ in range(SAMPLE_TRIES):
+        trial = {n: rng.uniform(j.lower, j.upper) for n, j in model.joints.items()}
+        if client.valid(trial, group):
+            return trial, "sampled"
+    pytest.fail(f"no collision-free start state in {SAMPLE_TRIES} samples")
+
+
+#: The reasoner's home goal.
+_HOME = {"target": "named_pose", "named_pose": "home"}
+#: A camera chain needs two joints to aim (a lift alone only raises it).
+LOOK_AT_MIN_JOINTS = 2
+#: Look-at goals this test cannot stand in for, and why (each is a known gap to close).
+KNOWN_LOOK_AT_GAPS: dict[tuple[str, str], str] = {
+    ("so101_follower", "wrist"): (
+        "its manifest declares no wrist-camera mount transform: the skill reads it from TF at "
+        "run time, this test assumes the camera on the gripper link, whose +z a 5-joint "
+        "wrist cannot tilt in place. Declare the mount (static_transform_xyz_rpy) to close."
+    ),
+}
+#: How far a look-at goal tilts the camera's current view (rad): "look a little down".
+LOOK_AT_TURN_RAD = 0.25
+
+
+def _arm(arm: str | None) -> dict[str, str]:
+    return {} if arm is None else {"arm": arm}
+
+
+def _constraints(entry: dict[str, Any]) -> Any:
+    from moveit_msgs.msg import Constraints
+    from openral_rskill.ros_action_rskill import _set_message_fields
+
+    c = Constraints()
+    _set_message_fields(c, entry)
+    return c
+
+
+def _via_skill(desc: Any, goal: dict[str, Any]) -> tuple[str, Any]:
+    """``goal`` as rskill-moveit sends it: lowered for the robot, built by its adapter."""
+    from openral_rskill.joint_goal_rskill import joint_constraints_from_block
+    from openral_rskill.moveit_goal import lower_moveit_goal
+    from openral_rskill.pose_goal_rskill import build_pose_constraints, pose_from_block
+
+    builder, lowered = lower_moveit_goal(goal, desc)
+    group = lowered["request"]["group_name"]
+    if builder == "joint":
+        return group, _constraints(joint_constraints_from_block(lowered["joint"]))
+    assert builder == "pose", builder
+    pose, link, _tool, pos_tol, orient_tol = pose_from_block(lowered["pose"])
+    entry = build_pose_constraints(
+        pose=pose,
+        link_name=link,
+        position_tolerance_m=pos_tol,
+        orientation_axis_tolerances_rad=(orient_tol, orient_tol, orient_tol),
+    )
+    return group, _constraints(entry)
+
+
+def _matrix(pose: Any) -> Any:
+    import numpy as np
+
+    q, p = pose.orientation, pose.position
+    x, y, z, w = q.x, q.y, q.z, q.w
+    m = np.eye(4)
+    m[:3, :3] = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]
+    m[:3, 3] = [p.x, p.y, p.z]
+    return m
+
+
+def _look_at_via_skill(desc: Any, client: Any, root: str, camera: str) -> tuple[str, Any]:
+    """A look-at as rskill-moveit sends it: tilt the camera's current view a little.
+
+    Lowered by ``lower_moveit_goal`` (``direction``), then built as ``LookAtRskill`` does:
+    the aimed-at point along the direction from the camera's current position, the gaze
+    pose there (``compute_gaze_pose``), constraints on the camera's mount link.
+
+    An approximation for a camera whose mount the skill reads from TF at run time (a
+    ``parent_frame`` without ``static_transform_xyz_rpy``): with no TF here it is given an
+    identity mount (the camera on its parent link). That checks MoveIt plans a look-at for
+    the group, not the goal the live skill would build from TF.
+    """
+    import numpy as np
+    from openral_core.geometry import compute_gaze_pose
+    from openral_rskill.look_at_rskill import (
+        _DIRECTION_REACH_M,
+        _camera_mount,
+        build_look_at_constraints,
+        resolve_camera_sensor,
+    )
+    from openral_rskill.moveit_goal import lower_moveit_goal
+
+    sensor = resolve_camera_sensor(desc, camera)
+    mount, link_t_cam = _camera_mount(sensor)
+    if sensor.parent_frame and sensor.static_transform_xyz_rpy is None:
+        # The skill reads parent←camera from TF; no TF here, so the camera sits on its parent.
+        mount, link_t_cam = sensor.parent_frame, None
+    cam = _matrix(client.fk_pose(client.state, mount))
+    if link_t_cam is not None:
+        cam = cam @ link_t_cam
+    # Tilt the view about the camera's own horizontal axis (an optical frame looks along +z,
+    # x to the right): every wrist and head can tilt near in place, while turning left can
+    # take a base joint that swings the camera away (so101's shoulder pan).
+    view, right = cam[:3, 2], cam[:3, 0]
+    c, s = math.cos(LOOK_AT_TURN_RAD), math.sin(LOOK_AT_TURN_RAD)
+    direction = list(c * view + s * np.cross(right, view))
+    builder, lowered = lower_moveit_goal(
+        {
+            "target": "look_at",
+            "camera": camera,
+            "look_at": {"direction": direction, "frame_id": root},
+        },
+        desc,
+    )
+    assert builder == "look_at", builder
+    here = (float(cam[0, 3]), float(cam[1, 3]), float(cam[2, 3]))
+    unit = np.asarray(direction) / np.linalg.norm(direction)
+    aim = np.asarray(here) + unit * _DIRECTION_REACH_M
+    target = (float(aim[0]), float(aim[1]), float(aim[2]))
+    gaze = compute_gaze_pose(here, target, frame_id=root, view_axis="+z")
+    entry = build_look_at_constraints(camera_goal=gaze, link_name=mount, link_t_cam=link_t_cam)
+    return lowered["request"]["group_name"], _constraints(entry)
+
+
+_MOVE_GROUP = ("ros2", "run", "moveit_ros_move_group", "move_group", "--ros-args")
+
+
+def _move_group(params: dict[str, Any], workdir: Path) -> subprocess.Popen[bytes]:
+    """``move_group`` on ``params``, in its own process group, logging to ``workdir``."""
+    params_file = workdir / "move_group.yaml"
+    params_file.write_text(yaml.safe_dump({"move_group": {"ros__parameters": params}}))
+    log = (workdir / "move_group.log").open("wb")
+    return subprocess.Popen(
+        [*_MOVE_GROUP, "--params-file", str(params_file)],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    for sig in (signal.SIGINT, signal.SIGKILL):
+        if proc.poll() is not None:
+            return
+        os.killpg(proc.pid, sig)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+
+
+#: Robots whose model generates (the unit test proves it); one live ``move_group`` each.
+_PLANNABLE = [r for r in _all_robots() if r not in EXPECTED_NO_MODEL]
+
+
+@pytest.mark.parametrize("name", _PLANNABLE)
+def test_every_group_of_every_robot_plans(name: str, tmp_path: Path, ros_domain: int) -> None:
+    from openral_core.moveit_config import MOVEIT_ALL_GROUP, MOVEIT_HOME_GROUP
+
+    model, params = _model(name, tmp_path)
+    rows: list[tuple[str, str, list[int], float]] = []
+    # Unwound in reverse even if one step raises: the client closes, move_group is killed.
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
+        for ready in (client.validity, client.fk):
+            assert ready.wait_for_service(timeout_sec=60.0), (
+                tmp_path / "move_group.log"
+            ).read_text()
+        assert client.move.wait_for_server(timeout_sec=30.0), "no /move_action"
+        rng = random.Random(name)
+        start, how = _start_state(client, rng)
+        client.state = start
+        time.sleep(1.0)  # move_group's state monitor takes the first /joint_states
+
+        def attempt(group: str, kind: str, goal: Callable[[], Any]) -> None:
+            """Plan ``goal()`` in ``group``; a failure gets one fresh goal (OMPL is random).
+
+            ``goal()`` returns the (planning group, constraints) sent, as the skill lowered
+            them: the group must be ``group``, the one under test.
+            """
+            errs: list[int] = []
+            took = 0.0
+            for _ in range(GOAL_TRIES):
+                lowered = goal()
+                if lowered is not None:
+                    assert lowered[0] == group, f"{kind} goal lowered to {lowered[0]}, not {group}"
+                err, took = (-1, 0.0) if lowered is None else client.plan(*lowered)
+                errs.append(err)
+                if err == SUCCESS:
+                    break
+            rows.append((group, kind, errs, took))
+
+        # One generator per group: a group added to the model never shifts another's goals.
+        group_rng = {g: random.Random(f"{name}/{g}") for g in model.groups}
+        desc = model.desc
+
+        def sample(group: str) -> dict[str, float] | None:
+            target = _sample(client, start, group, group_rng[group])
+            return None if target is None else {j: target[j] for j in model.groups[group]}
+
+        def joints_goal(group: str, arm: str | None) -> Any:
+            target = sample(group)
+            if target is None:
+                return None
+            return _via_skill(desc, {"target": "joints", "joints": target, **_arm(arm)})
+
+        def pose_goal(arm: str) -> Any:
+            other = sample(arm)
+            if other is None:
+                return None
+            pose = client.fk_pose(other, model.tips[arm])
+            p, q = pose.position, pose.orientation
+            block: dict[str, Any] = {
+                "position": [p.x, p.y, p.z],
+                "orientation_xyzw": [q.x, q.y, q.z, q.w],
+                "frame_id": model.root,
+            }
+            if arm in model.position_only:  # a chain under six joints reaches positions only
+                block["orientation_tolerance_rad"] = math.pi
+            return _via_skill(desc, {"target": "pose", "arm": arm, "pose": block})
+
+        def all_goal() -> Any:
+            target = sample(MOVEIT_ALL_GROUP)
+            if target is None:
+                return None
+            if model.home and set(target) <= set(model.home):
+                # Every joint is a home joint: the skill would lower it to openral_home.
+                return MOVEIT_ALL_GROUP, _joint_goal(target)
+            return _via_skill(desc, {"target": "joints", "joints": target})
+
+        def camera_joints_goal(camera: str) -> Any:
+            target = sample(camera)  # the skill sends a camera look-ats only: sent directly
+            return None if target is None else (camera, _joint_goal(target))
+
+        def look_goal(camera: str) -> Any:
+            return _look_at_via_skill(desc, client, model.root, camera)
+
+        if model.home:
+            attempt(MOVEIT_HOME_GROUP, "named_pose", lambda: _via_skill(desc, _HOME))
+        if MOVEIT_ALL_GROUP in model.groups:
+            attempt(MOVEIT_ALL_GROUP, "joints", all_goal)
+        arms = [e.name for e in desc.end_effectors if e.name in model.tips]
+        for arm in arms:
+            attempt(arm, "joints", functools.partial(joints_goal, arm, arm))
+            kind = "position" if arm in model.position_only else "pose"
+            attempt(arm, kind, functools.partial(pose_goal, arm))
+        cameras = [s.name for s in desc.sensors if s.name in model.groups and s.name not in arms]
+        for camera in cameras:
+            attempt(camera, "joints", functools.partial(camera_joints_goal, camera))
+            if len(model.groups[camera]) < LOOK_AT_MIN_JOINTS:  # a lift cannot aim a camera
+                rows.append((camera, "look_at", [], 0.0))
+                continue
+            if (name, camera) in KNOWN_LOOK_AT_GAPS:
+                print(f"\n{name}/{camera} look_at skipped: {KNOWN_LOOK_AT_GAPS[(name, camera)]}")
+                rows.append((camera, "look_at", [], 0.0))
+                continue
+            attempt(camera, "look_at", functools.partial(look_goal, camera))
+    table = "\n".join(
+        f"{name:23} {g:15} {kind:9} start={how:7} err={','.join(map(str, errs)):11} {t:6.3f}s"
+        for g, kind, errs, t in rows
+    )
+    print("\n" + table)
+    failed = [r for r in rows if r[2] and r[2][-1] != SUCCESS]
+    assert not failed, f"{name}: goals that did not plan:\n{table}"
+
+
+@pytest.mark.skipif(not ros_pkg_available("moveit_ros_move_group"), reason="MoveIt not installed")
+def test_a_start_a_hair_outside_a_limit_still_plans_home(tmp_path: Path, ros_domain: int) -> None:
+    """q5090 aisle h15: the AMR's lift measured 1e-6 m below its lower limit, and
+    CheckStartStateBounds refused every move home. The skill clamps the start instead."""
+    from openral_rskill.ros_action_rskill import clamped_start_state
+
+    model, params = _model("openamrobot_v2", tmp_path)
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
+        assert client.move.wait_for_server(timeout_sec=60.0), "no /move_action"
+        start = {j: 0.0 for j in model.joints} | {"left_joint4": 1.2, "right_joint4": 1.2}
+        start["lift_joint"] = -1e-6  # the lift's lower limit is 0.0
+        client.state = start
+        time.sleep(1.0)
+        group, constraints = _via_skill(model.desc, _HOME)
+        clamp = clamped_start_state(model.desc, start)
+        assert clamp is not None
+        err, _took = client.plan(group, constraints, clamp)
+    assert err == SUCCESS, (tmp_path / "move_group.log").read_text()[-3000:]

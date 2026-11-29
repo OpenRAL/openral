@@ -31,6 +31,10 @@ Grammar (``resolve_asset(ref, kind)``):
   dataset at a pinned revision), with absolute mesh paths and the collision
   meshes upstream does not ship dropped; as an MJCF, the deploy-sim twin built
   from it (visual meshes as convex collision, planar base, position actuators).
+* ``simpler:<file>`` — a robot description file of SimplerEnv's Apache-2.0
+  ``simpler-env/ManiSkill2_real2sim`` repository at a pinned commit with its
+  meshes and per-file SHA-256 (``google_robot``: the Google robot URDF
+  ``google_robot_meta_sim_fix_fingertip.urdf``) (URDF only).
 * ``ros2://robot_description`` — dynamic-detection marker (URDF only); not a
   file, returned as ``None`` for the launch to subscribe at runtime.
 
@@ -123,7 +127,7 @@ def resolve_asset(ref: str, kind: AssetKind, *, manifest_dir: Path | None = None
         f"unrecognized asset ref {ref!r}; expected one of: rd:<module>, "
         f"file:<relpath>, gym_aloha:<scene>, openarm:<variant>, "
         f"unitree:<model>, makermods:<variant>, galaxea:<model>, robotwin:<model>, "
-        f"robosuite:<robot>, behavior:<model>, {_ROS2_DYNAMIC}"
+        f"robosuite:<robot>, behavior:<model>, simpler:<file>, {_ROS2_DYNAMIC}"
     )
 
 
@@ -551,6 +555,34 @@ def _resolve_behavior(model: str, kind: AssetKind) -> Path:
         raise AssetRefError(f"behavior:{model} ({kind}): {exc}") from exc
 
 
+def _resolve_simpler(name: str, kind: AssetKind) -> Path:
+    """Resolve ``simpler:<file>`` to a pinned SimplerEnv robot description (URDF only).
+
+    The files come from ``simpler-env/ManiSkill2_real2sim`` (the submodule SimplerEnv
+    pins), licensed Apache-2.0 (the ``LICENSE`` at the pinned commit), fetched by
+    ``openral_hal._simpler_assets``. A failed download is an ``AssetFetchError``; an
+    unknown file, another kind, a digest mismatch or a missing ``openral_hal`` is an
+    ``AssetRefError``.
+    """
+    from openral_core.exceptions import ROSConfigError
+
+    if kind != "urdf":
+        raise AssetRefError(f"simpler:{name} is a urdf, not a {kind}")
+    try:
+        from openral_hal._pinned_files import is_download_failure
+        from openral_hal._simpler_assets import ensure_simpler_file
+    except ImportError as exc:
+        raise AssetRefError(
+            f"simpler:{name} needs openral_hal ({type(exc).__name__}: {exc})"
+        ) from exc
+    try:
+        return ensure_simpler_file(name)
+    except ROSConfigError as exc:
+        if is_download_failure(exc):
+            raise AssetFetchError(f"simpler:{name}: {exc}") from exc
+        raise AssetRefError(f"simpler:{name}: {exc}") from exc
+
+
 # ``<scheme>:`` → resolver for every scheme but ``file:`` (which also takes the
 # manifest dir). Keep in lock-step with ``openral_core.schemas._ASSET_SCHEMES``.
 _SCHEME_RESOLVERS: tuple[tuple[str, Callable[[str, AssetKind], Path]], ...] = (
@@ -563,4 +595,5 @@ _SCHEME_RESOLVERS: tuple[tuple[str, Callable[[str, AssetKind], Path]], ...] = (
     ("robotwin:", _resolve_robotwin),
     ("robosuite:", _resolve_robosuite),
     ("behavior:", _resolve_behavior),
+    ("simpler:", _resolve_simpler),
 )

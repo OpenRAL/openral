@@ -774,8 +774,8 @@ def test_a_grasping_goal_with_no_declaration_in_force_is_refused_too(scene: str)
 
 
 def test_a_skill_that_grasps_nothing_is_not_asked_for_a_grasp_target() -> None:
-    """A MoveIt look-at actuates the arm and grasps nothing: under tracking it is not refused
-    for naming no object (it then meets the SO-100's manifest gate)."""
+    """A MoveIt motion actuates the arm and grasps nothing: under tracking it is not refused
+    for naming no object (it then fails on its own empty goal, a config error)."""
     from openral_msgs.action import ExecuteRskill
 
     params = {"object_tracking": "tracking", "grounding_wait_s": 0.2}
@@ -787,7 +787,7 @@ def test_a_skill_that_grasps_nothing_is_not_asked_for_a_grasp_target() -> None:
         response = _run_goal(
             executor,
             runtime.skill_runner_node,
-            fill_goal=_named("OpenRAL/rskill-moveit-multi-look_at"),
+            fill_goal=_named("OpenRAL/rskill-moveit-multi-motion"),
         )
     result = response.result
     assert result.failure_kind != ExecuteRskill.Result.FAILURE_PLANNING_ERROR, result.failure_reason

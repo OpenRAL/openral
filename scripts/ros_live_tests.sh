@@ -272,7 +272,6 @@ ISOLATED_TARGETS=(
     packages/openral_rskill_ros/test/test_rskill_runner_shutdown_publish.py
     packages/openral_rskill_ros/test/test_runtime_node_prewarm_shape.py
     packages/openral_rskill_ros/test/test_runtime_node_sigint_shape.py
-    packages/openral_rskill_ros/test/test_starting_pose_dispatch.py
     packages/openral_rskill_ros/test/test_world_state_executor.py
     packages/openral_safety/test/test_lowering_regression.py
     packages/openral_safety/test/test_supervisor_node.py

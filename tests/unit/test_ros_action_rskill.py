@@ -15,7 +15,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from openral_core import (
@@ -251,19 +251,23 @@ def test_trajectory_mode_replays_waypoints_then_signals_completion() -> None:
     skill._planned_joints = [(0, "j_a"), (1, "j_b")]
     # Drive into ACTIVE state so step() doesn't reject the call.
     skill._info = skill._info.model_copy(update={"state": RSkillState.ACTIVE})
-    at_final = WorldState(
-        stamp_ns=0, joint_state=JointState(name=["j_a", "j_b"], position=[0.5, 0.6], stamp_ns=0)
-    )
 
-    a0 = _one(skill.step(at_final))
+    def at(position: list[float]) -> WorldState:
+        return WorldState(
+            stamp_ns=0, joint_state=JointState(name=["j_a", "j_b"], position=position, stamp_ns=0)
+        )
+
+    at_final = at([0.5, 0.6])
+
+    a0 = _one(skill.step(at([0.1, 0.2])))
     assert a0.control_mode is ControlMode.JOINT_POSITION
     assert a0.horizon == 1
     assert a0.joint_targets == [[0.1, 0.2]]
 
-    a1 = _one(skill.step(at_final))
+    a1 = _one(skill.step(at([0.1, 0.2])))  # the arm follows each command
     assert a1.joint_targets == [[0.3, 0.4]]
 
-    a2 = _one(skill.step(at_final))
+    a2 = _one(skill.step(at([0.3, 0.4])))
     assert a2.joint_targets == [[0.5, 0.6]]
 
     # No measured joint state: never "reached", the final waypoint is held.
@@ -359,9 +363,10 @@ class _FakeActionClient:
     """Minimal stand-in for ``rclpy.action.ActionClient``."""
 
     wrapper: _FakeResultWrapper
+    sent_goal: Any = None
 
     def send_goal_async(self, goal: Any) -> Any:
-        del goal
+        self.sent_goal = goal
         return _DoneFuture(_FakeGoalHandle(self.wrapper))
 
 
@@ -732,7 +737,7 @@ def test_merge_nested_flattened_override_surfaces_bad_keys() -> None:
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PANDA_ARM = [f"panda_joint{i}" for i in range(1, 8)]
-#: ``rskills/rskill-moveit-joints`` default joint goal (Franka home).
+#: the Franka home pose the planned trajectory ends at.
 _PANDA_HOME = [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
 _TICK_S = 1.0 / 30.0  # the runner's default control rate
 
@@ -747,8 +752,20 @@ def _panda_world_state(robot: RobotDescription, positions: list[float]) -> World
     )
 
 
+@dataclass
+class _FakeMoveGroupGoal:
+    """``MoveGroup.Goal``'s ``request``, as the dict ``set_message_fields`` copies in."""
+
+    request: dict[str, Any] = field(default_factory=dict)
+    SLOT_TYPES: ClassVar[tuple[None]] = (None,)  # rosidl reads it: not a nested-message array
+
+    @staticmethod
+    def get_fields_and_field_types() -> dict[str, str]:
+        return {"request": "dict"}
+
+
 def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDescription]:
-    """``rskill-moveit-joints`` on the Franka, the wrapped server answering a timed plan.
+    """``rskill-moveit`` on the Franka, the wrapped server answering a timed plan.
 
     The plan moves the 7 arm joints linearly from all-zero to ``_PANDA_HOME``,
     waypoint ``k`` at ``times_s[k]`` — the shape MoveIt's time parameterisation
@@ -756,9 +773,7 @@ def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDe
     """
     trajectory_msgs = pytest.importorskip("trajectory_msgs.msg")
     builtin_interfaces = pytest.importorskip("builtin_interfaces.msg")
-    manifest = RSkillManifest.from_yaml(
-        str(_REPO_ROOT / "rskills/rskill-moveit-joints/rskill.yaml")
-    )
+    manifest = RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills/rskill-moveit/rskill.yaml"))
     robot = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/franka_panda/robot.yaml"))
     jt = trajectory_msgs.JointTrajectory(joint_names=_PANDA_ARM)
     for k, t in enumerate(times_s):
@@ -777,7 +792,7 @@ def _moveit_replay_skill(times_s: list[float]) -> tuple[ROSActionRskill, RobotDe
         prompt_metadata_json="",
     )
     skill._interface_kind = "action"
-    skill._interface_type = type("_FakeIDL", (), {"Goal": dataclass(type("Goal", (), {}))})
+    skill._interface_type = type("_FakeIDL", (), {"Goal": _FakeMoveGroupGoal})
     skill._client = _FakeActionClient(_FakeResultWrapper(status=4, result=result))
     skill._goal_dict = {}
     skill._info = skill._info.model_copy(update={"state": RSkillState.ACTIVE})
@@ -913,9 +928,7 @@ def test_stale_joint_state_snapshot_is_refused(status: str) -> None:
 )
 def test_goal_params_cannot_turn_off_plan_only(override: dict[str, Any]) -> None:
     """``goal_params_json`` must not let move_group execute a plan OpenRAL replays."""
-    manifest = RSkillManifest.from_yaml(
-        str(_REPO_ROOT / "rskills/rskill-moveit-joints/rskill.yaml")
-    )
+    manifest = RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills/rskill-moveit/rskill.yaml"))
     skill = ROSActionRskill(
         manifest=manifest,
         ros_node=None,
@@ -1149,3 +1162,65 @@ def test_a_rejected_goal_names_its_servers_lifecycle_state(
         host.destroy_node()
         client.destroy_node()
         rclpy.shutdown(context=context)
+
+
+def test_a_moveit_start_measured_past_a_limit_is_sent_clamped() -> None:
+    """q5090 h15: CheckStartStateBounds refuses a start a hair outside the limits.
+
+    The Franka's joint4 range is [-3.0718, -0.0698]; at all-zero the skill sends
+    MoveIt a start_state diff with joint4 clamped to its upper limit, nothing else.
+    """
+    skill, robot = _moveit_replay_skill([0.0, 0.2, 0.4])
+    action = _one(skill.step(_panda_world_state(robot, [0.0] * len(robot.joints))))
+    # The arm the plan moves owns the waypoint; the unplanned fingers are not commanded.
+    assert action.joint_names == list(_PANDA_ARM)
+    start = skill._client.sent_goal.request["start_state"]
+    (limits,) = [j.position_limits for j in robot.joints if j.name == "panda_joint4"]
+    assert limits is not None
+    upper = limits[1]
+    assert start == {
+        "is_diff": True,
+        "joint_state": {"name": ["panda_joint4"], "position": [upper]},
+    }
+
+
+def test_a_replay_never_runs_ahead_of_an_arm_the_kernel_holds() -> None:
+    """q5090 aisle h17: the kernel's workspace brake held the hand at its last accepted
+    command once the replay led it by `max_lead_m`; a replay paced by the clock alone kept
+    leading further, every later chunk was held too, and the arm never moved. The replay
+    commands at most the waypoint after the one the arm reached, and resumes when it follows."""
+    times_s = [0.0, 0.05, 0.1, 0.15, 0.2]
+    skill, robot = _moveit_replay_skill(times_s)
+    start = [0.0] * len(robot.joints)
+    held = _panda_world_state(robot, start)  # the arm stays at waypoint 0
+    first = _one(skill.step(held)).joint_targets
+    assert first is not None
+    targets: list[float] = []
+    for _ in range(int(0.4 / _TICK_S)):  # twice the plan's length on the clock
+        action = _one(skill.step(held))
+        assert action.joint_targets is not None
+        targets = action.joint_targets[0]
+        assert targets in skill._waypoints[:2]  # never past waypoint 1
+        time.sleep(_TICK_S)
+    assert targets == skill._waypoints[1]  # and it is due by now
+    # The hold lifts: the arm follows every command, and the plan completes.
+    with pytest.raises(ROSRskillGoalSatisfied, match="reached the final of 5 waypoints"):
+        command = skill._waypoints[1]
+        for _ in range(300):
+            command = _one(skill.step(_panda_world_state(robot, command))).joint_targets[0]  # type: ignore[index]
+            time.sleep(_TICK_S)
+
+
+def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
+    """A path that detours and comes back: the start lies within tolerance of waypoint 3,
+    but the arm has not followed the detour. The replay still commands 1, 2, 3 in order."""
+    skill = _make_skill(_trajectory_manifest(), _two_dof_robot())
+    skill._result_consumed = True
+    skill._waypoints = [[0.0, 0.0], [0.0, 1.0], [0.04, 1.0], [0.04, 0.0], [1.0, 0.0]]
+    skill._planned_joints = [(0, "j_a"), (1, "j_b")]
+    skill._info = skill._info.model_copy(update={"state": RSkillState.ACTIVE})
+    start = WorldState(
+        stamp_ns=0, joint_state=JointState(name=["j_a", "j_b"], position=[0.0, 0.0], stamp_ns=0)
+    )
+    sent = [_one(skill.step(start)).joint_targets for _ in range(4)]
+    assert sent == [[[0.0, 0.0]], [[0.0, 1.0]], [[0.0, 1.0]], [[0.0, 1.0]]]  # waits at the detour

@@ -1032,16 +1032,20 @@ class TestRepoNameIsCanonical:
         from openral_core import repo_name_is_canonical
 
         # ROS wrappers carry no weights → no <quant> segment (4 parts).
-        assert repo_name_is_canonical("OpenRAL/rskill-moveit-multi-eef_pose", kind="ros_action")
+        assert repo_name_is_canonical(
+            "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose", kind="ros_action"
+        )
 
     def test_ros_action_rejects_a_quant_segment(self) -> None:
         from openral_core import repo_name_is_canonical
 
         # A weightless wrapper may not carry any 5th (quant) segment.
         assert not repo_name_is_canonical(
-            "OpenRAL/rskill-moveit-multi-eef_pose-fp32", kind="ros_action"
+            "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose-fp32", kind="ros_action"
         )
-        assert repo_name_is_canonical("OpenRAL/rskill-moveit-multi-eef_pose", kind="ros_action")
+        assert repo_name_is_canonical(
+            "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose", kind="ros_action"
+        )
 
     def test_weight_bearing_kind_requires_a_quant_segment(self) -> None:
         from openral_core import repo_name_is_canonical
@@ -1225,11 +1229,11 @@ class TestExpectedRepoName:
     def test_ros_action_suggestion_has_no_quant_segment(self) -> None:
         from openral_core import expected_repo_name, repo_name_is_canonical
 
-        m = _naming_fixture("rskill-moveit-eef-pose")
+        m = _naming_fixture("rskill-nav2-navigate-to-pose")
         got = expected_repo_name(m)
         # 4 hyphen-parts: rskill-<model>-<robot>-<task> (no quant).
         assert got.split("/", 1)[1].count("-") == 3, got
-        assert got.endswith("-moveit-multi-eef_pose"), got
+        assert got.endswith("-nav2-mobile_base-navigate_to_pose"), got
         assert repo_name_is_canonical(got, kind=m.kind)
 
     def test_all_in_tree_suggestions_are_canonical(self) -> None:

@@ -2,7 +2,7 @@
 
 Reuses the ``moveit_resources_panda_moveit_config`` demo harness from
 ``test_moveit_joints_franka`` (real ``move_group`` + fake hardware +
-``robot_state_publisher``), drives the in-tree ``rskills/rskill-moveit-look-at``
+``robot_state_publisher``), drives the in-tree ``rskills/rskill-moveit``
 manifest with the real franka ``RobotDescription`` (whose
 ``wrist`` sensor is the LIBERO eye-in-hand on ``panda_hand``), and asserts —
 via TF, after the demo *executes* the planned motion — that ``panda_hand``'s
@@ -15,6 +15,7 @@ panda demo package installed — else ``pytest.skip`` (never faked).
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import os
 import time
@@ -51,14 +52,28 @@ def test_look_at_rskill_aims_wrist_camera_at_target(
     from openral_core import RobotDescription, ROSRskillGoalSatisfied, RSkillManifest
     from openral_core.schemas import ControlMode
     from openral_rskill.look_at_rskill import LookAtRskill
+    from openral_rskill.moveit_goal import lower_moveit_goal
 
     repo_root = Path(__file__).resolve().parents[2]
     manifest = RSkillManifest.from_yaml(
-        str(repo_root / "rskills" / "rskill-moveit-look-at" / "rskill.yaml")
+        str(repo_root / "rskills" / "rskill-moveit" / "rskill.yaml")
     )
     description = RobotDescription.from_yaml(
         str(repo_root / "robots" / "franka_panda" / "robot.yaml")
     )
+
+    # The reasoner-level look_at goal, lowered onto LookAtRskill; the stock demo names its
+    # group `panda_arm` (a deploy launch generates the per-robot groups).
+    builder, lowered = lower_moveit_goal(
+        {
+            "target": "look_at",
+            "camera": "wrist",
+            "look_at": {"target_xyz": list(_TARGET_XYZ), "frame_id": "panda_link0"},
+        },
+        description,
+    )
+    assert builder == "look_at"
+    lowered["request"]["group_name"] = "panda_arm"
 
     rclpy.init()
     node: Any = None
@@ -73,6 +88,7 @@ def test_look_at_rskill_aims_wrist_camera_at_target(
             robot_description=description,
             prompt="look at the target point",
             prompt_metadata_json="",
+            goal_params_json=json.dumps(lowered),
         )
         skill.configure()
         skill.activate()

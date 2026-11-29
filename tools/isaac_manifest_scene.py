@@ -1345,6 +1345,17 @@ def urdf_unset_velocity_joints(urdf_text: str) -> set[str]:
 
 # Wheel velocity-drive damping, N*m*s/rad: a tuning value (the twin's servo), not motor data.
 _WHEEL_DAMPING = 1000.0
+# Wheel hold at a zero twist, 1/s: the speed target per radian off the held angle. With
+# the damping above that is a 2e4 N*m/rad hold, as a motor controller's zero-speed loop.
+_WHEEL_HOLD_GAIN = 20.0
+# A parked base's brake. Tire-on-floor traction (rubber on concrete, a calibration point,
+# not robot data): the root's velocity change per substep is capped at mu * g * dt, so the
+# arms' reaction never moves the base but a push harder than its grip (a peer robot) does.
+_BRAKE_TRACTION = 0.8
+_GRAVITY = 9.81
+# The base latches once it moves slower than this (m/s, rad/s): a coasting base is braked by
+# its wheels, never stopped dead.
+_REST_SPEED = 0.01
 
 
 def urdf_diff_drive(urdf_text: str) -> dict[str, Any] | None:
@@ -1453,6 +1464,39 @@ def wheel_odometry_step(
 def _wrapped_delta(new: float, old: float) -> float:
     """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
     return (new - old + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def wheel_hold_speeds(
+    angles: Sequence[float], hold: Sequence[float], gain: float = _WHEEL_HOLD_GAIN
+) -> list[float]:
+    """Wheel speed targets (rad/s) that pull each wheel back to its held angle.
+
+    A velocity drive with damping only lets a stopped wheel creep under any steady
+    torque (an arm swinging on the base); this adds the stiffness. Angles read wrapped.
+
+        >>> [round(v, 6) for v in wheel_hold_speeds([0.1, -0.2], [0.0, 0.0], gain=10.0)]
+        [-1.0, 2.0]
+        >>> [round(v, 6) for v in wheel_hold_speeds([-3.1], [3.1], gain=1.0)]
+        [-0.083185]
+    """
+    return [-gain * _wrapped_delta(q, h) for q, h in zip(angles, hold, strict=True)]
+
+
+def brake_velocity(now: Sequence[float], servo: Sequence[float], max_change: float) -> list[float]:
+    """The velocity a friction-limited brake leaves: ``now`` moved towards ``servo``.
+
+    The change is capped at ``max_change`` in norm (``mu * g * dt`` for a planar velocity):
+    the brake holds against any push weaker than the tires' grip and slides past it.
+
+        >>> brake_velocity([0.0, 0.0], [0.03, -0.04], max_change=1.0)
+        [0.03, -0.04]
+        >>> [round(v, 6) for v in brake_velocity([1.0, 0.0], [0.0, 0.0], max_change=0.1)]
+        [0.9, 0.0]
+    """
+    dv = [s - n for n, s in zip(now, servo, strict=True)]
+    norm = math.sqrt(sum(d * d for d in dv))
+    scale = 1.0 if norm <= max_change else max_change / norm
+    return [n + d * scale for n, d in zip(now, dv, strict=True)]
 
 
 def _toward(value: float, target: float, step: float) -> float:
@@ -2309,6 +2353,10 @@ class IsaacManifestScene(IsaacSceneBase):
         self._non_wheel_idx: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
         self._wheel_angles: tuple[float, float] | None = None
         self._wheel_twist = (0.0, 0.0)  # (vx, wz) on the wheels, ramped towards the command
+        # Wheel angles held while the base is parked (zero twist, at rest), else None, and
+        # the planar root pose (world x, y, yaw) its brake holds.
+        self._wheel_hold: tuple[float, float] | None = None
+        self._root_hold: tuple[float, float, float] | None = None
         self._mount_z = float(robot_spec.get("mount_z", 0.0))
         # base_frame link pose in the root frame, resolved at build (see _depth_clouds).
         self._root_to_base: NDArray[np.float64] = np.eye(4)
@@ -3826,6 +3874,7 @@ class IsaacManifestScene(IsaacSceneBase):
         """
         self._compensate_gravity()
         self._follow_links()
+        self._hold_wheels()
         if self._spec.get("gripper_followers_track", "target") != "measured" or not self._grippers:
             return
         if self._target is None:
@@ -3863,7 +3912,9 @@ class IsaacManifestScene(IsaacSceneBase):
             return
         q = np.asarray(self._robot.get_joint_positions(), dtype=np.float64)
         left, right = float(q[self._wheel_idx[0]]), float(q[self._wheel_idx[1]])
-        if self._wheel_angles is not None:
+        # Parked: the brake holds the root, so a wheel turning against its hold is slip,
+        # not travel. Odometry stays put (the reference follows the wheels).
+        if self._wheel_angles is not None and self._wheel_hold is None:
             drive = self._diff_drive
             assert drive is not None
             self._base_pose = wheel_odometry_step(
@@ -3890,9 +3941,64 @@ class IsaacManifestScene(IsaacSceneBase):
         v = _toward(v, vx, float(a_lin) * self._base_dt)
         w = _toward(w, wz, float(a_ang) * self._base_dt)
         self._wheel_twist = (v, w)
-        half, radius = float(drive["separation"]) / 2.0, float(drive["radius"])
-        self._set_wheel_speeds((v - w * half) / radius, (v + w * half) / radius)
+        if v == 0.0 and w == 0.0:
+            # Stopped: once the base is at rest, park it (wheels held, brake on), as a real
+            # base's zero-speed loop and brake do, so the arms' reaction cannot move it.
+            # Until then the wheels brake it at a zero speed. Once latched, the hold runs
+            # once per physics substep (``_before_substep``), not again here.
+            if self._wheel_hold is None and self._base_at_rest():
+                self._latch_base()
+            if self._wheel_hold is None:
+                self._set_wheel_speeds(0.0, 0.0)
+        else:
+            self._wheel_hold = self._root_hold = None
+            half, radius = float(drive["separation"]) / 2.0, float(drive["radius"])
+            self._set_wheel_speeds((v - w * half) / radius, (v + w * half) / radius)
         self._update_camera_poses()
+
+    def _read_wheel_angles(self) -> tuple[float, float]:
+        q = np.asarray(self._robot.get_joint_positions(), dtype=np.float64)
+        return float(q[self._wheel_idx[0]]), float(q[self._wheel_idx[1]])
+
+    def _base_at_rest(self) -> bool:
+        lin = np.asarray(self._robot.get_linear_velocity(), dtype=np.float64)
+        ang = np.asarray(self._robot.get_angular_velocity(), dtype=np.float64)
+        return bool(np.hypot(lin[0], lin[1]) < _REST_SPEED and abs(ang[2]) < _REST_SPEED)
+
+    def _latch_base(self) -> None:
+        self._wheel_hold = self._read_wheel_angles()
+        x, y, _z, yaw = self._planar_world()
+        self._root_hold = (x, y, yaw)
+
+    def _hold_wheels(self) -> None:
+        """Hold a parked base where it stopped (every physics substep).
+
+        The wheels are pulled back to their held angles, and a friction-limited brake
+        (``brake_velocity``) servoes the root back to its held pose: the twin's wheels carry
+        too little of the weight (frictionless casters) to keep the base from sliding, so
+        locked wheels alone let an arm's reaction turn it (3 rad in 10 s on the aisle AMR,
+        wheels within 5 mrad). The brake changes the root's velocity by at most
+        ``mu * g * dt`` per substep (yaw: that over the half track), so anything pushing
+        harder than the tires' grip still moves the base. Velocity-level, so stable at any
+        substep.
+        """
+        if self._wheel_hold is None:
+            return
+        left, right = wheel_hold_speeds(self._read_wheel_angles(), self._wheel_hold)
+        self._set_wheel_speeds(left, right)
+        if self._root_hold is None or self._diff_drive is None:
+            return
+        x, y, _z, yaw = self._planar_world()
+        hx, hy, hyaw = self._root_hold
+        k = _WHEEL_HOLD_GAIN
+        max_dv = _BRAKE_TRACTION * _GRAVITY * float(self._physics_dt_s or self._base_dt)
+        lin = [float(v) for v in np.asarray(self._robot.get_linear_velocity()).reshape(-1)]
+        ang = [float(v) for v in np.asarray(self._robot.get_angular_velocity()).reshape(-1)]
+        vx, vy = brake_velocity(lin[:2], [-k * (x - hx), -k * (y - hy)], max_dv)
+        half_track = float(self._diff_drive["separation"]) / 2.0
+        (wz,) = brake_velocity([ang[2]], [-k * _wrapped_delta(yaw, hyaw)], max_dv / half_track)
+        self._robot.set_linear_velocity(np.array([vx, vy, lin[2]]))
+        self._robot.set_angular_velocity(np.array([ang[0], ang[1], wz]))
 
     def hold_present_pose(self) -> None:
         """Hold every slot joint where it is and stop a wheel-driven base at once (an e-stop).
@@ -3909,7 +4015,12 @@ class IsaacManifestScene(IsaacSceneBase):
         self._target[self._arm_dof_idx] = q[self._arm_dof_idx]
         self._drive_joint_positions(self._target)
         if self._wheel_idx:
+            # The wheels brake the base to a stop; the next zero-twist step parks it once it
+            # is at rest (never a dead stop from speed). A parked base is re-parked where it
+            # is now: pushed off its old park, it must not be driven back to it after the stop.
             self._wheel_twist = (0.0, 0.0)
+            if self._wheel_hold is not None:
+                self._latch_base()
             self._set_wheel_speeds(0.0, 0.0)
 
     def _planar_world(self) -> tuple[float, float, float, float]:
@@ -3981,6 +4092,7 @@ class IsaacManifestScene(IsaacSceneBase):
         self._base_pose = [0.0, 0.0, 0.0]
         self._wheel_angles = None
         self._wheel_twist = (0.0, 0.0)
+        self._wheel_hold = self._root_hold = None
         self._activate_placement_success(self._boot_placement_success)
         # world.reset() returns every object, dynamic, to its declared pose.
         self._release_carried()

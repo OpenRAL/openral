@@ -418,10 +418,23 @@ joints:
     has_torque_sensor: false
     actuator_kind: "bldc"
 
-# No end-effector in this menagerie variant — wrist endpoints are
-# bare.  A future `g1_with_hands` revision would add Inspire / Dex-3
-# entries here.
-end_effectors: []
+# Bare wrists in this variant: the URDF's `*_rubber_hand` links are fixed on the
+# wrist-yaw links (no hand joints), so each hand is a passive end effector, there for
+# its arm chain (MoveIt's per-arm group ends at its parent_link). A future
+# `g1_with_hands` revision would make these Inspire / Dex-3 hands.
+end_effectors:
+  - name: "left_hand"
+    kind: "none"
+    hand: "left"
+    n_dof: 0
+    actuated: false
+    parent_link: "left_wrist_yaw_link"
+  - name: "right_hand"
+    kind: "none"
+    hand: "right"
+    n_dof: 0
+    actuated: false
+    parent_link: "right_wrist_yaw_link"
 
 # Forward egocentric head camera (ADR-0087).  The menagerie MJCF ships no
 # <camera>, so the generic HAL camera rig splices this onto `torso_link` at

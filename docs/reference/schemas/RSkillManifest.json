@@ -1111,7 +1111,8 @@
               "enum": [
                 "joint",
                 "pose",
-                "look_at"
+                "look_at",
+                "moveit"
               ],
               "type": "string"
             },

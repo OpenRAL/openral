@@ -1,16 +1,18 @@
 ---
-name: rskill-moveit-look-at
+name: rskill-moveit
 description: >-
-  S1 ROS action skill (weightless). Capabilities: look. Aim a robot-mounted camera (default the wrist camera) at a 3-D point so a later perception query or manipulation skill sees the object framed. Plans a collision-aware arm motion via MoveIt that points the camera's optical axis at look_at.target_xyz. Use after navigating to an approach pose and before locate_in_view / a grasp skill. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 ROS action skill (weightless). Capabilities: reach, look. Move an arm or camera with MoveIt, collision-free. target: "named_pose" (e.g. "home", the robot's declared pose), "pose" (an end effector's tip to a position/orientation), "look_at" (aim `camera` at a point, or a direction like [1, 0, -0.5]), or "joints". Name the end effector with `arm` when the robot has several. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-moveit-multi-look_at
+  rskill_id: OpenRAL/rskill-moveit-multi-motion
   manifest: ./rskill.yaml
   role: s1
   kind: ros_action
-  embodiment_tags: [franka_panda, ur5e, ur10e, so100_follower, openarm, rizon4, sawyer, widowx]
-  actions: [look]
+  embodiment_tags: [aloha_agilex, droid_franka_robotiq, franka_panda, g1, makermods_metal, makermods_metal_station,
+  openamrobot_v2, openarm_v2, panda_mobile, r1pro, rizon4, rizon_dual, so100_follower,
+  so101_follower, ur10e, ur5e]
+  actions: [reach, look]
   chunk_size: 1
   latency_budget: {per_chunk_ms: 2000.0}
   license_code: Apache-2.0
@@ -18,7 +20,7 @@ metadata:
   paper_url: https://moveit.picknik.ai/
 ---
 
-# rskill-moveit-look-at — rSkill discovery view
+# rskill-moveit — rSkill discovery view
 
 > **Generated view, not a hand-written skill.** This `SKILL.md` is a discovery-only
 > mirror of [`rskill.yaml`](./rskill.yaml), produced by `tools/generate_rskill_skillmd.py`.
@@ -28,12 +30,12 @@ metadata:
 
 ## What it is
 
-An OpenRAL **ROS action skill (weightless)** (`role: s1`, `kind: ros_action`). Aim a robot-mounted camera (default the wrist camera) at a 3-D point so a later perception query or manipulation skill sees the object framed. Plans a collision-aware arm motion via MoveIt that points the camera's optical axis at look_at.target_xyz. Use after navigating to an approach pose and before locate_in_view / a grasp skill.
+An OpenRAL **ROS action skill (weightless)** (`role: s1`, `kind: ros_action`). Move an arm or camera with MoveIt, collision-free. target: "named_pose" (e.g. "home", the robot's declared pose), "pose" (an end effector's tip to a position/orientation), "look_at" (aim `camera` at a point, or a direction like [1, 0, -0.5]), or "joints". Name the end effector with `arm` when the robot has several.
 
 ## Capabilities
 
-- **Verbs:** look
-- **Embodiments:** franka_panda · ur5e · ur10e · so100_follower · openarm · rizon4 · sawyer · widowx
+- **Verbs:** reach · look
+- **Embodiments:** aloha_agilex · droid_franka_robotiq · franka_panda · g1 · makermods_metal · makermods_metal_station · openamrobot_v2 · openarm_v2 · panda_mobile · r1pro · rizon4 · rizon_dual · so100_follower · so101_follower · ur10e · ur5e
 
 ## Why this is discovery-only
 
@@ -52,7 +54,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-moveit-multi-look_at")
+skill = rSkill.from_pretrained("OpenRAL/rskill-moveit-multi-motion")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

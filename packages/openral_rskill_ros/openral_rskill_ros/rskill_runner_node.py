@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import itertools
 import json
 import math
 import os
@@ -127,6 +128,62 @@ def station_perception_wanted(manifest: RSkillManifest) -> bool | None:
     return manifest.actuates_manipulator
 
 
+#: Observations a settle window needs at least: one is compared with nothing.
+_MIN_SETTLE_SAMPLES = 2
+#: Longest gap between joint-state observations a settle window accepts, and the newest
+#: one's age when the window is judged.
+_SETTLE_MAX_GAP_S = 0.2
+
+
+def base_settled(
+    samples: Sequence[tuple[float, float, float, float]],
+    *,
+    window_s: float,
+    tolerance_m: float,
+    tolerance_rad: float,
+    max_gap_s: float = _SETTLE_MAX_GAP_S,
+) -> bool:
+    """Whether a base held still over the last ``window_s`` of ``(t_s, x, y, yaw)`` samples.
+
+    Still means every sample in the window lies within ``tolerance_m`` (planar) and
+    ``tolerance_rad`` (yaw, wrapped) of the newest one, and the samples cover the window
+    (one at or before its start, none more than ``max_gap_s`` after the previous one).
+    A diff-drive Isaac base keeps creeping in yaw for ~3 s after Nav2's in-place turn
+    stops (0.03 rad measured, q5090 2026-11-28): a station anchored mid-creep is left
+    (kernel ``station_motion_rotation_rad`` 0.02) and the restock aborts.
+
+    Example:
+        >>> still = [(t / 10, 1.0, 2.0, 0.5 + t * 1e-4) for t in range(7)]  # 0.0 .. 0.6 s
+        >>> base_settled(still, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        True
+        >>> creep = [(t / 10, 1.0, 2.0, 0.5 + t * 1e-3) for t in range(7)]
+        >>> base_settled(creep, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        False
+        >>> base_settled(still[3:], window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        False
+        >>> gap = [(0.0, 0.0, 0.0, 0.0), (0.6, 0.1, 0.0, 0.0)]  # read failures in between
+        >>> base_settled(gap, window_s=0.5, tolerance_m=0.002, tolerance_rad=0.002)
+        False
+    """
+    if not samples:
+        return False
+    t_end, x_end, y_end, yaw_end = samples[-1]
+    # The window must be observed throughout: the samples reaching back to its start (one
+    # at or before it) with no gap longer than ``max_gap_s`` between them. A read-failure
+    # gap would otherwise let the newest sample pass by comparing it with itself.
+    covering = [smp for smp in samples if smp[0] >= t_end - window_s - max_gap_s]
+    if len(covering) < _MIN_SETTLE_SAMPLES or covering[0][0] > t_end - window_s:
+        return False
+    if any(b[0] - a[0] > max_gap_s for a, b in itertools.pairwise(covering)):
+        return False
+    for _t, x, y, yaw in covering:
+        if math.hypot(x - x_end, y - y_end) > tolerance_m:
+            return False
+        if abs(math.remainder(yaw - yaw_end, 2.0 * math.pi)) > tolerance_rad:
+            return False
+    return True
+
+
 def _grasps(manifest: RSkillManifest | None) -> bool:
     """Whether a skill may grasp: a learned policy, or ``actuators_required`` naming a gripper.
 
@@ -140,7 +197,7 @@ def _grasps(manifest: RSkillManifest | None) -> bool:
         >>> from openral_rskill.loader import parse_rskill_manifest
         >>> _grasps(parse_rskill_manifest(Path("rskills/pi05-metal-pick-place/rskill.yaml")))
         True
-        >>> _grasps(parse_rskill_manifest(Path("rskills/rskill-moveit-look-at/rskill.yaml")))
+        >>> _grasps(parse_rskill_manifest(Path("rskills/rskill-moveit/rskill.yaml")))
         False
     """
     if manifest is None:
@@ -694,10 +751,11 @@ if _ROS2_AVAILABLE:
             # ``~/joint_states``), the same topic world_state ingests.
             self.declare_parameter("joint_states_topic", "")
             # MoveIt approach to the manifest ``starting_pose``. When
-            # set, the runner dispatches this rSkill (the rskill-moveit-multi-joints-none
-            # MoveGroup wrapper) retargeted at the next skill's starting_pose,
+            # set, the runner dispatches this rSkill (the unified rskill-moveit
+            # MoveGroup skill) retargeted at the next skill's starting_pose,
             # preferred over the checked joint ramp. ``openral deploy sim`` /
-            # ``deploy run`` may set it to ``rskills/rskill-moveit-joints``.
+            # ``deploy run`` may set it to ``OpenRAL/rskill-moveit-multi-motion`` (a manifest
+            # name: the runner resolves ids by name, never as a path).
             self.declare_parameter("approach_skill_id", "")
             # Preload: resolve + load one rSkill right after on_activate, in a
             # worker thread, so the first goal finds it GPU-resident. The
@@ -795,6 +853,29 @@ if _ROS2_AVAILABLE:
             # Bound on one get_state / change_state round trip; the segmenter's first
             # activation loads and warms its model (the launch's autostart allows 120 s).
             self.declare_parameter("station_perception_timeout_s", 120.0)
+            # A manipulation skill at a station starts once the base has held still for
+            # ``base_settle_window_s`` (graph clock) within these tolerances, waiting at most
+            # ``base_settle_timeout_s`` (then the goal is refused). ``0`` timeout = off.
+            # *Calibration points* (base_settled).
+            self.declare_parameter("base_settle_window_s", 0.5)
+            self.declare_parameter("base_settle_tolerance_m", 0.002)
+            self.declare_parameter("base_settle_tolerance_rad", 0.002)
+            self.declare_parameter("base_settle_timeout_s", 5.0)
+            # Move the arms to the manifest's ``home_pose`` (clear of the cameras and the
+            # footprint) at the end of every manipulation goal, and check they are there before
+            # a base-only skill. A restock policy ends with the arms over the shelf: driving so
+            # is a collision risk, and at the next stop they hid the tote from the head camera
+            # (aisle t60: every grasp query at stop 2 masked the arms, ``no_mask``). At the
+            # goal's end its declarations, and so the kernel's workspace allowances, are still
+            # live: a move from inside a tote after they are retracted latches on the first
+            # waypoint (q5090 h5). The same kernel-checked ramp as ``starting_pose``, then an
+            # arrival check. No-op on a robot with no home pose.
+            self.declare_parameter("home_arms", False)
+            # The MoveGroup joint-goal skill the move home is planned with (group
+            # ``openral_home`` of the launch's generated MoveIt model).
+            self.declare_parameter("home_skill_id", "OpenRAL/rskill-moveit-multi-motion")
+            self._home_pose_missing_logged = False
+            self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
             self._description: RobotDescription | None = robot_description
             self._aggregator: WorldStateAggregator | None = aggregator
@@ -861,6 +942,9 @@ if _ROS2_AVAILABLE:
             self._active_place_declaration: Any = None
             # The grasp-phase declaration currently on the wire, or ``None``.
             self._active_grasp_declaration: Any = None
+            # Serializes extending and retracting it: an extension that read the declaration
+            # before a retraction (an e-stop's) must not republish it active afterwards.
+            self._grasp_declaration_lock = threading.RLock()
             # This goal's declaration named another hand than the scene's (appended to the
             # failure reason, so the reasoner can correct the hand on its retry).
             self._grasp_hand_note = ""
@@ -1802,11 +1886,17 @@ if _ROS2_AVAILABLE:
                     # waited for; a skill that grasps must name what it grasps.
                     tracking = self._object_tracking_mode() != "off"
                     goal_grasp = bool(getattr(req, "grasp_declaration_valid", False))
+                    from_home = bool(getattr(req, "start_from_home", False))
+                    home_arms = bool(self.get_parameter("home_arms").value)
                     self._goal_resolved = None
+                    # Homing needs the manifest too: a base-only skill is classified (and
+                    # homed before it drives) and a refused skill never moves the arms.
                     manifest = (
                         self._goal_manifest(rskill_id=rskill_id, revision=revision)
                         if tracking
                         or goal_grasp
+                        or home_arms
+                        or from_home
                         or self._station_nodes()
                         or self._station_service()
                         else None
@@ -1833,7 +1923,20 @@ if _ROS2_AVAILABLE:
                     # tracker opens a declaration's queries, and starts their search timers,
                     # when the latched declaration arrives. A failed activation refuses the
                     # goal (ROSPerceptionStale).
-                    self._station_perception_for(rskill_id=rskill_id, manifest=manifest)
+                    self._station_perception_for(
+                        rskill_id=rskill_id, manifest=manifest, goal_handle=goal_handle
+                    )
+                    # The arms to the manifest's home pose: before every drive (station mode),
+                    # or when the reasoner asked (start_from_home). Before the declarations
+                    # and the grounding wait, so the target is grounded with the arms clear.
+                    if from_home or (wanted is False and home_arms):
+                        if manifest is not None:
+                            # The skill's own gates first: one the robot cannot run is
+                            # refused before the arms move (no weights load here).
+                            self._check_manifest(manifest)
+                        self._move_arms_home(goal_handle, rskill_id, required=from_home)
+                    if wanted and home_arms:
+                        self._home_after_goal = goal_handle  # home again when this goal ends
                     if declare:
                         self._arm_place_declaration(
                             req,
@@ -1887,7 +1990,7 @@ if _ROS2_AVAILABLE:
                     result.success = False
                     result.failure_reason = f"{type(exc).__name__}: {exc!s}"
                     result.failure_kind = _failure_kind_for_exception(exc)
-                    self._finalize_goal(goal_handle, "abort")
+                    self._finalize_goal(goal_handle, "abort", result)
                     self._reset_active_goal()
                     return result
                 except Exception as exc:  # reason: loading weights is torch work too
@@ -1896,6 +1999,11 @@ if _ROS2_AVAILABLE:
                     # callback: rclpy aborted with an EMPTY Result (``failure_kind=0
                     # reason=''``) and the reasoner kept re-dispatching the same load.
                     # Same labelling as the step path (``_classify_runtime_failure``).
+                    if isinstance(exc, ROSEStopRequested):
+                        # An e-stop in the pre-skill move home or settle wait: the in-rollout
+                        # safety_estop result, not an empty abort.
+                        self._end_safety_stopped(goal_handle, result, span, exc)
+                        return result
                     if isinstance(exc, ROSSafetyViolation):
                         raise  # CLAUDE.md §1: reaches the safety supervisor, never a reason
                     span.record_exception(exc)
@@ -1912,7 +2020,7 @@ if _ROS2_AVAILABLE:
                     result.success = False
                     result.failure_reason = _reason
                     result.failure_kind = _failure_kind
-                    self._finalize_goal(goal_handle, "abort")
+                    self._finalize_goal(goal_handle, "abort", result)
                     self._reset_active_goal()
                     return result
 
@@ -2020,7 +2128,7 @@ if _ROS2_AVAILABLE:
                         result.success = False
                         result.failure_reason = f"{_kind}: {exc!s}"
                         result.failure_kind = _failure_kind_for_exception(exc)
-                        self._finalize_goal(goal_handle, "abort")
+                        self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
                     except Exception as exc:  # reason: torch inference
@@ -2039,7 +2147,7 @@ if _ROS2_AVAILABLE:
                         result.success = False
                         result.failure_reason = _reason
                         result.failure_kind = _failure_kind
-                        self._finalize_goal(goal_handle, "abort")
+                        self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
 
@@ -2085,7 +2193,7 @@ if _ROS2_AVAILABLE:
                             else f"deadline_exceeded: elapsed=?s budget={deadline_s:.1f}s"
                         )
                         result.failure_kind = ExecuteRskill.Result.FAILURE_DEADLINE_MISSED
-                        self._finalize_goal(goal_handle, "abort")
+                        self._finalize_goal(goal_handle, "abort", result)
                         self._reset_active_goal()
                         return result
 
@@ -2093,7 +2201,7 @@ if _ROS2_AVAILABLE:
                     result.failure_reason = ""
                     result.failure_kind = ExecuteRskill.Result.FAILURE_NONE
                     result.outcome_summary = self._goal_outcome_summary
-                    self._finalize_goal(goal_handle, "succeed")
+                    self._finalize_goal(goal_handle, "succeed", result)
                     self._reset_active_goal()
                     return result
                 finally:
@@ -2313,6 +2421,21 @@ if _ROS2_AVAILABLE:
                 miss, budget.budget_s, budget.on_graph_clock, chunks, "rskill.execute"
             )
             return True
+
+        def _grasp_allowance_lapsing(self) -> bool:
+            """Whether the grasp declaration in force is within its expiry margin (no report)."""
+            from openral_rskill.execution_budget import declaration_expiry_miss
+
+            decl = self._active_grasp_declaration
+            return decl is not None and (
+                declaration_expiry_miss(
+                    target_id=str(decl.target_id),
+                    stamp_ns=int(decl.stamp_ns),
+                    timeout_s=float(decl.timeout_s),
+                    now_ns=int(self.get_clock().now().nanoseconds),
+                )
+                is not None
+            )
 
         def _grasp_declaration_lapsing(self, chunks: int) -> bool:
             """Return True once the goal's grasp declaration is about to expire, reporting it.
@@ -2614,7 +2737,7 @@ if _ROS2_AVAILABLE:
                 result.success = False
                 result.failure_reason = f"safety_estop:{exc!s}"
                 result.failure_kind = _failure_kind_for_exception(exc)
-                self._finalize_goal(goal_handle, "abort")
+                self._finalize_goal(goal_handle, "abort", result)
                 self._reset_active_goal()
                 return True
             except ROSSafetyViolation:
@@ -2632,7 +2755,7 @@ if _ROS2_AVAILABLE:
             result.success = False
             result.failure_reason = reason
             result.failure_kind = failure_kind
-            self._finalize_goal(goal_handle, "abort")
+            self._finalize_goal(goal_handle, "abort", result)
             self._reset_active_goal()
             return True
 
@@ -2654,11 +2777,11 @@ if _ROS2_AVAILABLE:
                 span.record_exception(not_found)
                 result.failure_reason = f"{type(not_found).__name__}: {not_found!s}"
                 result.failure_kind = ExecuteRskill.Result.FAILURE_OBJECT_NOT_FOUND
-                self._finalize_goal(goal_handle, "abort")
+                self._finalize_goal(goal_handle, "abort", result)
             else:
                 result.failure_reason = "cancelled"
                 result.failure_kind = ExecuteRskill.Result.FAILURE_CANCELLED
-                self._finalize_goal(goal_handle, "canceled")
+                self._finalize_goal(goal_handle, "canceled", result)
             self._reset_active_goal()
 
         def _end_safety_stopped(
@@ -2670,7 +2793,7 @@ if _ROS2_AVAILABLE:
             result.success = False
             result.failure_reason = f"safety_estop:{exc!s}"
             result.failure_kind = _failure_kind_for_exception(exc)
-            self._finalize_goal(goal_handle, "abort")
+            self._finalize_goal(goal_handle, "abort", result)
             self._reset_active_goal()
 
         def _note_unterminated_wrapped(self, skill: Any) -> None:
@@ -2700,8 +2823,15 @@ if _ROS2_AVAILABLE:
                 return True
             return False
 
-        def _finalize_goal(self, goal_handle: ServerGoalHandle, transition: str) -> None:
+        def _finalize_goal(
+            self, goal_handle: ServerGoalHandle, transition: str, result: Any = None
+        ) -> None:
             """Apply a terminal goal transition, tolerating a racing goal state.
+
+            A manipulation goal's move home (``_home_at_goal_end``) runs first, while the goal
+            is still active: a safety stop during it becomes this goal's result
+            (``safety_estop:``, as a stop in the rollout does) and the transition an abort,
+            instead of escaping after the goal has already succeeded.
 
             ``transition`` is ``abort`` / ``succeed`` / ``canceled``.
             The reasoner cancels an in-flight goal at the patience ceiling (and may
@@ -2712,6 +2842,16 @@ if _ROS2_AVAILABLE:
             DEFAULT (empty) Result — the reasoner then saw ``status=6 reason=''``. Make
             the transition best-effort so the populated Result is still returned.
             """
+            if result is not None:
+                transition = self._home_before_final(result, transition)
+                if transition == "succeed" and goal_handle.is_cancel_requested:
+                    # Cancelled while the goal-end home ran: the accepted cancel is answered.
+                    from openral_msgs.action import ExecuteRskill
+
+                    result.success = False
+                    result.failure_reason = "cancelled"
+                    result.failure_kind = ExecuteRskill.Result.FAILURE_CANCELLED
+                    transition = "canceled"
             try:
                 getattr(goal_handle, transition)()
             except Exception as exc:  # reason: RCLError on a racing goal state
@@ -2882,12 +3022,11 @@ if _ROS2_AVAILABLE:
         ) -> tuple[int, str] | None:
             """Run the MoveIt approach rSkill retargeted at ``pose``.
 
-            Resolves the ``approach_skill_id`` rSkill (``rskill-moveit-multi-joints-none``)
-            with a ``goal_params_json`` that overrides the MoveGroup goal's
-            ``joint`` block positions with ``pose`` (the next skill's ``starting_pose``),
-            then runs it through the standard skill loop — ``ROSActionRskill`` sends
-            the MoveGroup goal, MoveIt plans a collision-free trajectory (self +
-            planning-scene/world), and each waypoint replays through
+            Resolves the ``approach_skill_id`` rSkill (``OpenRAL/rskill-moveit-multi-motion``)
+            with the goal ``{"target": "joints", "joints": {name: value}}`` over ``pose`` (the
+            next skill's ``starting_pose``), then runs it through the standard skill loop:
+            ``ROSActionRskill`` sends the MoveGroup goal, MoveIt plans a collision-free
+            trajectory (self + planning-scene/world), and each waypoint replays through
             ``/openral/candidate_action`` (the kernel checks every step).
 
             Returns ``None`` on success; otherwise ``(failure_kind, reason)`` — the
@@ -2895,38 +3034,27 @@ if _ROS2_AVAILABLE:
             plus the prose it stamps on ``failure_reason``. The policy never starts
             from an unreachable / colliding state.
             """
-            from openral_core.exceptions import ROSError, ROSEStopRequested
+            from openral_core.exceptions import ROSError, ROSSafetyViolation
             from openral_msgs.action import ExecuteRskill
-            from openral_rskill.loader import load_rskill_manifest
-
-            from openral_rskill_ros._starting_pose import (
-                joint_names_from_goal_json,
-                moveit_joint_goal_override,
-            )
 
             skill_id = self.get_parameter("approach_skill_id").get_parameter_value().string_value
             revision = (
                 self.get_parameter("approach_skill_revision").get_parameter_value().string_value
                 or "main"
             )
-            # Build the retarget override from the approach manifest's declared
-            # planning-group joint names + the target starting_pose.
-            try:
-                manifest = load_rskill_manifest(skill_id)
-                integration = manifest.ros_integration
-                if integration is None:
-                    return (
-                        int(ExecuteRskill.Result.FAILURE_CONFIG_ERROR),
-                        f"ROSConfigError: approach skill {skill_id!r} declares no "
-                        "ros_integration (expected a kind: ros_action MoveGroup wrapper).",
-                    )
-                joint_names = joint_names_from_goal_json(integration.default_goal_json)
-                goal_params_json = moveit_joint_goal_override(joint_names, pose)
-            except (ROSError, ValueError) as exc:
-                return (
-                    int(ExecuteRskill.Result.FAILURE_CONFIG_ERROR),
-                    f"ROSConfigError: cannot build MoveIt approach goal: {exc}",
-                )
+            # The unified MoveIt goal: every starting_pose joint MoveIt plans (the base and
+            # the grippers stay where they are), by name; it plans in ``openral_all``.
+            from openral_core.moveit_config import all_group_joints
+
+            assert self._description is not None
+            names = [joint.name for joint in self._description.joints]
+            planned = set(all_group_joints(self._description))
+            goal_params_json = json.dumps(
+                {
+                    "target": "joints",
+                    "joints": {n: v for n, v in zip(names, pose, strict=True) if n in planned},
+                }
+            )
 
             approach: rSkillBase | None = None
             try:
@@ -2939,7 +3067,7 @@ if _ROS2_AVAILABLE:
                 )
                 if not self._run_approach_skill(approach, goal_handle):
                     return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
-            except ROSEStopRequested:
+            except ROSSafetyViolation:
                 # A safety stop is not a planning failure. ``ROSEStopRequested``
                 # is a ``ROSError``, so without this it fell into the branch
                 # below and the goal reported FAILURE_PLANNING_ERROR — the
@@ -2960,9 +3088,19 @@ if _ROS2_AVAILABLE:
             self.get_logger().info(
                 f"MoveIt approach reached {len(pose)}-D starting_pose via {skill_id!r}."
             )
+            # MoveIt plans no gripper: the starting pose's gripper targets go through the
+            # kernel-checked ramp, every other joint held, so the verification that follows
+            # finds the whole pose established.
+            grippers = {j.name for j in self._description.joints if j.role == "gripper"}
+            if grippers & set(names):
+                return self._interpolate_starting_pose(
+                    list(pose), goal_handle, held_joints=frozenset(set(names) - grippers)
+                )
             return None
 
-        def _run_approach_skill(self, approach: rSkillBase, goal_handle: Any) -> bool:
+        def _run_approach_skill(
+            self, approach: rSkillBase, goal_handle: Any, *, cancellable: bool = True
+        ) -> bool:
             """Tick the approach skill to completion, publishing each waypoint.
 
             Mirrors the inner loop of ``_run_until_done_or_deadline`` but for the pre-skill
@@ -2980,7 +3118,8 @@ if _ROS2_AVAILABLE:
                 ROSEStopRequested: When a safety stop is in effect between waypoints
                     (``_raise_if_safety_aborted``).
                 ROSRuntimeError: If the trajectory exceeds ``_MAX_APPROACH_WAYPOINTS`` (a
-                    runaway guard; real MoveIt trajectories are far smaller).
+                    runaway guard; real MoveIt trajectories are far smaller), or the goal's
+                    grasp declaration is about to lapse (``_grasp_allowance_lapsing``).
             """
             from openral_core.exceptions import ROSRskillGoalSatisfied, ROSRuntimeError
 
@@ -2994,8 +3133,14 @@ if _ROS2_AVAILABLE:
                 for _ in range(_MAX_APPROACH_WAYPOINTS):
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
                     self._raise_if_safety_aborted("replaying the MoveIt approach to starting_pose")
-                    if self._cancel_requested or goal_handle.is_cancel_requested:
+                    if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
                         return False
+                    if self._grasp_allowance_lapsing():
+                        # Stop while the kernel still grants the held contact, never after.
+                        raise ROSRuntimeError(
+                            "the goal's grasp declaration is about to lapse: the MoveIt "
+                            "replay stops before its held-contact allowance does"
+                        )
                     snapshot = self._aggregator.snapshot()
                     step_result = approach.step(snapshot)
                     actions = list(step_result) if isinstance(step_result, list) else [step_result]
@@ -3037,12 +3182,17 @@ if _ROS2_AVAILABLE:
 
             self._raise_if_safety_aborted("moving to starting_pose")
             current = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            deltas = [end - start for start, end in zip(current, target, strict=True)]
+            # Timed by the commanded joints only: a held joint (a base 10 m from the pose's
+            # x) is never moved, so its residual must not stretch the ramp.
+            timed = [
+                c if n in held_joints else t for n, c, t in zip(names, current, target, strict=True)
+            ]
+            deltas = [end - start for start, end in zip(current, timed, strict=True)]
             rate_hz = self._control_rate_hz()
             # Skipped only within the manifest's tolerance: a looser `starting_pose_tolerance`
             # (a sim twin's arrival allowance) must not leave a joint that far off unramped.
             steps = starting_pose_ramp_steps(
-                current, target, self._starting_pose_bounds(arrival=False), rate_hz
+                current, timed, self._starting_pose_bounds(arrival=False), rate_hz
             )
             if steps == 0:
                 return None
@@ -3727,7 +3877,7 @@ if _ROS2_AVAILABLE:
             return None
 
         def _station_perception_for(
-            self, *, rskill_id: str, manifest: RSkillManifest | None
+            self, *, rskill_id: str, manifest: RSkillManifest | None, goal_handle: Any = None
         ) -> None:
             """Put the station perception in the state this skill's manifest needs.
 
@@ -3769,6 +3919,9 @@ if _ROS2_AVAILABLE:
             if wanted is None:
                 return
             if wanted:
+                self._wait_base_settled(rskill_id, goal_handle)
+                if self._cancel_requested or (goal_handle and goal_handle.is_cancel_requested):
+                    return  # cancelled while settling: nothing is switched on
                 for node in nodes:  # the segmenter before the tracker that calls it
                     self._station_transition(node, active=True, raise_on_failure=True)
                 self._station_switch(True, raise_on_failure=True)
@@ -3776,6 +3929,291 @@ if _ROS2_AVAILABLE:
                 self._station_switch(False, raise_on_failure=False)
                 for node in reversed(nodes):
                     self._station_transition(node, active=False, raise_on_failure=False)
+
+        def _move_arms_home(
+            self, goal_handle: Any, rskill_id: str, *, required: bool, cancellable: bool = True
+        ) -> None:
+            """Plan the joints ``home_pose`` names to it with MoveIt, and wait for arrival.
+
+            Never a blind joint ramp: a hand inside a tote swept straight to home goes
+            through its wall (aisle h10: the arm stuck 0.17 / 0.42 rad short). ``move_group``
+            plans in the ``openral_home`` group of the robot's generated model
+            (``openral_core.moveit_config``) around the kernel's own voxels (the
+            ``moveit_scene_node``), and every waypoint replays through the kernel. No
+            ``move_group``: the move fails (``ROSPlanningError``); it never falls back.
+
+            Nothing to do when every planned joint is already home (``arms_at_home``). The
+            plan commands every joint of the ``openral_home`` group (``home_held_joints``
+            are outside it), and arrival is checked for every one of them. A joint measured
+            outside its range is planned home (MoveIt clamps the start state).
+
+            Args:
+                goal_handle: The goal, for cancellation between waypoints.
+                rskill_id: The goal's skill, for the log.
+                required: The reasoner asked (``start_from_home``): a robot without a home
+                    pose refuses the goal. Otherwise a missing home pose is a no-op.
+                cancellable: Whether the goal's cancel stops the move (not at a goal's end,
+                    where the cancel being honoured is the goal's own).
+
+            Raises:
+                ROSConfigError: ``required`` and the robot declares no ``home_pose``.
+                ROSPlanningError: MoveIt could not plan or run the move.
+                ROSRuntimeError: The joints did not reach the home pose in time.
+                ROSEStopRequested: A safety stop during the move.
+            """
+            from openral_core.exceptions import ROSConfigError
+
+            assert self._description is not None
+            home = self._description.home_pose
+            if not home:
+                if required:
+                    raise ROSConfigError(
+                        f"start_from_home: robot {self._description.name!r} declares no home_pose"
+                    )
+                if not self._home_pose_missing_logged:
+                    self._home_pose_missing_logged = True
+                    self.get_logger().info(
+                        f"rskill_runner.home_pose_missing robot={self._description.name}: "
+                        "the arms are not moved before a drive"
+                    )
+                return
+            assert self._hal is not None
+            joints = self._description.joints
+            names = [joint.name for joint in joints]
+            measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+            if arms_at_home(joints, home, measured):
+                return
+            held = home_held_joints(joints, home)
+            target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
+            outcome = self._plan_arms_home(goal_handle, cancellable=cancellable)
+            if outcome is None:
+                self._wait_arms_stowed(target, held, names, goal_handle, cancellable=cancellable)
+            self.get_logger().info(
+                f"rskill_runner.arms_home skill={rskill_id} "
+                f"outcome={'done' if outcome is None else outcome[1]}"
+            )
+
+        def _plan_arms_home(self, goal_handle: Any, *, cancellable: bool) -> tuple[int, str] | None:
+            """Plan to the home pose with ``move_group`` and replay it through the kernel.
+
+            Builds ``home_skill_id`` (a ``kind: ros_action`` MoveGroup joint-goal wrapper)
+            retargeted at the home group and pose. The reasoner-facing dispatch gates are
+            not applied: this is the runner's own move on a model generated from this
+            robot's manifest, so any robot with a home pose can make it.
+
+            Returns:
+                ``None`` once the plan has run, or ``(FAILURE_CANCELLED, "cancelled")``.
+
+            Raises:
+                ROSPlanningError: MoveIt could not plan (no ``move_group``, start or goal in
+                    collision, no path) or the skill could not be built.
+                ROSEStopRequested: A safety stop during the replay.
+            """
+            from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
+            from openral_msgs.action import ExecuteRskill
+
+            assert self._description is not None
+            skill_id = str(self.get_parameter("home_skill_id").value)
+            goal_params = json.dumps({"target": "named_pose", "named_pose": "home"})
+            resolver = self._skill_resolver
+            skill: rSkillBase | None = None
+            try:
+                resolved = (
+                    resolver.resolve(rskill_id=skill_id, revision="")
+                    if isinstance(resolver, TwoPhaseSkillResolver)
+                    else None
+                )
+                if resolved is not None:
+                    _check_home_skill(resolved.manifest, _commercial_deployment())
+                skill = self._build_and_check(
+                    rskill_id=skill_id,
+                    revision="",
+                    resolved=resolved,
+                    prompt="move_home",
+                    prompt_metadata_json="",
+                    goal_params_json=goal_params,
+                )
+                if not self._run_approach_skill(skill, goal_handle, cancellable=cancellable):
+                    return (int(ExecuteRskill.Result.FAILURE_CANCELLED), "cancelled")
+            except ROSSafetyViolation:
+                raise  # an e-stop or any other violation is never a planning failure
+            except ROSError as exc:
+                raise ROSPlanningError(
+                    f"move home with MoveIt ({skill_id}) failed: {type(exc).__name__}: {exc!s}"
+                ) from exc
+            finally:
+                if skill is not None:
+                    with contextlib.suppress(Exception):
+                        skill.shutdown()
+            return None
+
+        def _home_before_final(self, result: Any, transition: str) -> str:
+            """Run the goal-end move home; an e-stop in it aborts the goal with its cause.
+
+            Only ``ROSEStopRequested`` becomes the goal's result (as an e-stop in the rollout
+            does); any other ``ROSSafetyViolation`` propagates to the safety supervisor.
+            """
+            from openral_core.exceptions import ROSEStopRequested
+
+            try:
+                self._home_at_goal_end()
+            except ROSEStopRequested as exc:
+                self.get_logger().error(f"rskill_runner.arms_home_safety_stop: {exc!s}")
+                result.success = False
+                result.failure_reason = f"safety_estop:{exc!s}"
+                result.failure_kind = _failure_kind_for_exception(exc)
+                return "abort"
+            return transition
+
+        def _home_at_goal_end(self) -> None:
+            """Move the arms home as a manipulation goal ends, before its declarations go.
+
+            Every end but a safety stop: success, failure and cancel (the cancel is the
+            goal's, not this move's, so the move ignores it). Its failures are logged, not
+            raised: the goal's own result stands, and the next drive's check retries. A
+            safety stop during the move is raised (CLAUDE.md §1: never silenced).
+            """
+            goal_handle, self._home_after_goal = self._home_after_goal, None
+            if goal_handle is None or self._estop_latched:
+                return
+            from openral_core.exceptions import ROSError, ROSSafetyViolation
+
+            with self._goal_lock:
+                self._cancel_requested = False
+            # The hand may still hold the object: keep its contact allowance for the move (to
+            # the declaration cap); the replay stops before it lapses (_grasp_allowance_lapsing).
+            from openral_core import GraspDeclaration
+
+            self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
+            try:
+                self._move_arms_home(
+                    goal_handle, self._active_skill_id, required=False, cancellable=False
+                )
+            except ROSSafetyViolation:
+                raise
+            except ROSError as exc:
+                self.get_logger().warning(f"rskill_runner.arms_home_failed at goal end: {exc!s}")
+
+        def _wait_arms_stowed(
+            self,
+            target: list[float],
+            held: frozenset[str],
+            names: list[str],
+            goal_handle: Any,
+            *,
+            cancellable: bool = True,
+        ) -> None:
+            """Block until the commanded joints measure at ``target``; raise if they never do.
+
+            The ramp is paced on the wall clock, so a sim running slower than real time has
+            published its last waypoint while the arms are still moving: the base must not
+            start driving then. Bounded by ``action_applied_timeout_s`` on the graph clock
+            (sim time under ``use_sim_time``: a 0.25x sim needs 4x the wall time), with a
+            wall backstop as in ``_wait_base_settled``. Samples at least once.
+
+            Raises:
+                ROSRuntimeError: The arms were not at the stow pose within the timeout.
+            """
+            from openral_core.exceptions import ROSRuntimeError
+
+            assert self._hal is not None
+            bounds = self._starting_pose_bounds()
+            timeout_s = float(self.get_parameter("action_applied_timeout_s").value)
+            clock = self.get_clock()
+            start_s = clock.now().nanoseconds * 1e-9
+            wall_deadline = time.monotonic() + max(timeout_s * 20.0, 30.0)  # sim may crawl
+            measured: list[float] = []
+            while True:
+                self._raise_if_safety_aborted("moving the arms home")
+                if cancellable and (self._cancel_requested or goal_handle.is_cancel_requested):
+                    return  # the goal ends on its own cancel check, before the base moves
+                measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+                want = [
+                    m if n in held else t for n, m, t in zip(names, measured, target, strict=True)
+                ]
+                if starting_pose_reached(measured, want, bounds) and within_limits(
+                    self._description.joints if self._description else [], measured, held
+                ):
+                    return
+                now_s = clock.now().nanoseconds * 1e-9
+                if now_s - start_s >= timeout_s or time.monotonic() >= wall_deadline:
+                    break
+                time.sleep(0.02)
+            off = [
+                (n, round(t - m, 4))
+                for n, m, t in zip(names, measured, target, strict=True)
+                if n not in held and abs(t - m) > _STOW_HOLD_TOLERANCE
+            ]
+            raise ROSRuntimeError(
+                f"arms not at the home pose within {timeout_s:g} s. (joint, home - measured): {off}"
+            )
+
+        def _wait_base_settled(self, rskill_id: str, goal_handle: Any = None) -> None:
+            """Block until the base holds still (``base_settled``), or the timeout passes.
+
+            The kernel anchors the station when this skill's allowances go live; a base still
+            creeping from Nav2's final turn then leaves it within seconds and the skill aborts.
+            Polls the HAL's cached ``/joint_states`` on the graph clock. No-op without
+            ``base_joints`` or with ``base_settle_timeout_s`` 0.
+
+            Returns early on the goal's cancel (the caller ends it before activating anything).
+
+            Raises:
+                ROSRuntimeError: The base was still moving at the timeout. The goal is
+                    refused before anything is declared or activated: an arm skill on a
+                    moving base loses its allowances mid-reach and latches the kernel.
+                ROSEStopRequested: A safety stop latched while waiting.
+            """
+            from openral_core.exceptions import ROSRuntimeError
+
+            base = list(self._description.base_joints or []) if self._description else []
+            timeout_s = float(self.get_parameter("base_settle_timeout_s").value)
+            if len(base) < 3 or timeout_s <= 0.0 or self._hal is None:  # [x, y, yaw]
+                return
+            window_s = float(self.get_parameter("base_settle_window_s").value)
+            tol_m = float(self.get_parameter("base_settle_tolerance_m").value)
+            tol_rad = float(self.get_parameter("base_settle_tolerance_rad").value)
+            clock = self.get_clock()
+            start_s = clock.now().nanoseconds * 1e-9
+            wall_deadline = time.monotonic() + max(timeout_s * 20.0, 30.0)  # sim may crawl
+            samples: list[tuple[float, float, float, float]] = []
+            last_stamp: int | None = None
+            while True:
+                self._raise_if_safety_aborted("waiting for the base to settle")
+                if self._cancel_requested or (goal_handle and goal_handle.is_cancel_requested):
+                    return  # the goal ends on its own cancel check, before anything activates
+                now_s = clock.now().nanoseconds * 1e-9
+                try:
+                    state = self._hal.read_state()
+                    # One sample per /joint_states observation, timed when first seen on the
+                    # graph clock: re-reading the cached frame is not a new observation.
+                    if state.stamp_ns != last_stamp:
+                        last_stamp = state.stamp_ns
+                        pos = dict(zip(state.name, state.position, strict=False))
+                        samples.append((now_s, pos[base[0]], pos[base[1]], pos[base[2]]))
+                except (ROSError, KeyError) as exc:
+                    # No sample this poll; the window then simply fills later.
+                    self.get_logger().debug(f"rskill_runner.base_settle_read_failed {exc!r}")
+                samples = [s for s in samples if s[0] >= now_s - window_s - 0.2]
+                fresh = bool(samples) and now_s - samples[-1][0] <= _SETTLE_MAX_GAP_S
+                if fresh and base_settled(
+                    samples, window_s=window_s, tolerance_m=tol_m, tolerance_rad=tol_rad
+                ):
+                    self.get_logger().info(
+                        f"rskill_runner.base_settled skill={rskill_id} "
+                        f"waited_s={now_s - start_s:.2f} (graph clock)"
+                    )
+                    return
+                if now_s - start_s > timeout_s or time.monotonic() > wall_deadline:
+                    self.get_logger().warning(
+                        f"rskill_runner.base_not_settled skill={rskill_id} after "
+                        f"{now_s - start_s:.2f} s (graph clock): goal refused"
+                    )
+                    raise ROSRuntimeError(
+                        f"the base did not hold still for {window_s:g} s within "
+                        f"{timeout_s:g} s; {rskill_id} is not started on a moving base"
+                    )
+                time.sleep(0.02)
 
         def _station_service(self) -> str:
             return str(self.get_parameter("station_perception_service").value or "").strip()
@@ -4227,11 +4665,16 @@ if _ROS2_AVAILABLE:
             ``budget_s`` + the margin from now, capped at ``GraspDeclaration.MAX_TIMEOUT_S``;
             past the cap the goal still ends before it lapses (``declaration_expiry_miss``).
             """
+            with self._grasp_declaration_lock:
+                decl = self._active_grasp_declaration
+                if decl is None or self._estop_latched:
+                    return  # retracted (or stopping): never re-armed from here
+                self._extend_live_grasp_declaration(decl, budget_s)
+
+        def _extend_live_grasp_declaration(self, decl: Any, budget_s: float) -> None:
+            """``_extend_grasp_declaration``'s republish, under ``_grasp_declaration_lock``."""
             from openral_core import GraspDeclaration
 
-            decl = self._active_grasp_declaration
-            if decl is None:
-                return
             margin = GraspDeclaration.TIMEOUT_MARGIN_S
             elapsed_s = max(0.0, (self.get_clock().now().nanoseconds - int(decl.stamp_ns)) / 1e9)
             wanted = min(elapsed_s + budget_s + margin, GraspDeclaration.MAX_TIMEOUT_S)
@@ -4249,6 +4692,10 @@ if _ROS2_AVAILABLE:
 
         def _retract_grasp_declaration(self) -> None:
             """Retract the grasp declaration in force, if any. Idempotent."""
+            with self._grasp_declaration_lock:
+                self._retract_grasp_declaration_locked()
+
+        def _retract_grasp_declaration_locked(self) -> None:
             declaration = self._active_grasp_declaration
             if declaration is None:
                 return
@@ -4337,7 +4784,17 @@ if _ROS2_AVAILABLE:
             return response
 
         def _reset_active_goal(self) -> None:
-            """Clear the per-goal state under the lock."""
+            """Clear the per-goal state under the lock.
+
+            The goal-end home move runs first, while the goal's declarations are live; the
+            reset below runs whatever it raises (a safety stop is re-raised after it).
+            """
+            try:
+                self._home_at_goal_end()
+            finally:
+                self._clear_goal_state()
+
+        def _clear_goal_state(self) -> None:
             # The declaration is scoped to this goal and dies with it — success,
             # failure, abort, or cancel, all of which land here (HZ-0097-3).
             self._retract_place_declaration()
@@ -4711,6 +5168,36 @@ def _ros_action_adapter_cls(builder: str | None) -> type[ROSActionRskill]:
     return ROSActionRskill
 
 
+def _check_home_skill(manifest: RSkillManifest, commercial_deployment: bool) -> None:
+    """Refuse a ``home_skill_id`` that is not a plan-only MoveIt wrapper, or not licensed here.
+
+    The runner's own move home skips the embodiment gate (the model is generated from this
+    robot's manifest), so ``home_skill_id`` must name what that exemption is for: a
+    ``ros_action`` ``MoveGroup`` wrapper that replays its plan (``result_trajectory_field``)
+    with ``planning_options.plan_only`` (``ROSActionRskill`` enforces the merged goal's).
+    The license gate still applies.
+
+    Raises:
+        ROSConfigError: Any other skill kind or interface, or a license that blocks this
+            deployment.
+    """
+    from openral_core.exceptions import ROSConfigError
+    from openral_rskill.loader import rSkill
+
+    ros = manifest.ros_integration
+    if (
+        manifest.kind != "ros_action"
+        or ros is None
+        or ros.interface_type != "MoveGroup"
+        or ros.result_trajectory_field is None
+    ):
+        raise ROSConfigError(
+            f"home_skill_id {manifest.name!r} is not a plan-only MoveIt (MoveGroup) wrapper "
+            f"(kind={manifest.kind!r}); the move home runs only such a skill"
+        )
+    rSkill._check_license(manifest, commercial_use=commercial_deployment)
+
+
 def check_manifest_gates(
     manifest: RSkillManifest,
     *,
@@ -4923,6 +5410,19 @@ class ManifestSkillResolver:
         builder = (
             manifest.ros_integration.goal_builder if manifest.ros_integration is not None else None
         )
+        if builder == "moveit":
+            # The one MoveIt rSkill: the reasoner's goal in this robot's own terms,
+            # lowered to the joint / pose / look-at adapter and its planning group.
+            from openral_rskill.moveit_goal import lower_moveit_goal
+
+            try:
+                params = json.loads(goal_params_json) if goal_params_json else {}
+            except json.JSONDecodeError as exc:
+                raise ROSConfigError(f"MoveIt goal_params_json is not JSON: {exc}") from exc
+            if description is None:
+                raise ROSConfigError("the MoveIt rSkill needs the robot description")
+            builder, lowered = lower_moveit_goal(params, description)
+            goal_params_json = json.dumps(lowered)
         skill = _ros_action_adapter_cls(builder)(
             manifest=manifest,
             ros_node=self._ros_node,
@@ -5345,6 +5845,89 @@ def hold_action(
             ),
             "stamp_ns": time.time_ns(),
         }
+    )
+
+
+#: A joint within this of its home value (rad, or m) is held, not commanded.
+_STOW_HOLD_TOLERANCE = 1e-3
+
+
+def home_held_joints(joints: Sequence[Any], home: Mapping[str, float]) -> frozenset[str]:
+    """The joints a move to ``home`` never commands: outside the ``openral_home`` group.
+
+    Every joint ``home`` does not name (the base joints among them) and every
+    ``role: gripper`` joint (a jaw closed on an object stays closed). Every other joint is
+    planned to its home value, even one already there: MoveIt moves the whole group along
+    the path, so the arrival check covers every one of them.
+
+    Example:
+        >>> from types import SimpleNamespace as J
+        >>> joints = [
+        ...     J(name="base_yaw", role="base"),
+        ...     J(name="lift", role="torso"),
+        ...     J(name="arm_2", role="arm"),
+        ...     J(name="jaw", role="gripper"),
+        ... ]
+        >>> sorted(home_held_joints(joints, {"lift": 0.0, "arm_2": -0.45, "jaw": 0.76}))
+        ['base_yaw', 'jaw']
+    """
+    return frozenset(
+        j.name for j in joints if j.name not in home or getattr(j, "role", None) == "gripper"
+    )
+
+
+def within_limits(
+    joints: Sequence[Any], measured: Sequence[float], skip: Collection[str] = ()
+) -> bool:
+    """Whether every joint not in ``skip`` measures inside its ``position_limits``.
+
+    Within ``_STOW_HOLD_TOLERANCE`` of a limit counts as inside: a joint resting on its hard
+    stop reads a hair past it (the aisle AMR's lift at -1e-6 m, q5090 h18), and the move
+    home could never arrive there (it waited out the deadman watchdog).
+
+    Example:
+        >>> from types import SimpleNamespace as J
+        >>> lift = J(name="lift", position_limits=(0.0, 0.35))
+        >>> within_limits([lift], [-1e-6]), within_limits([lift], [-0.002])
+        (True, False)
+        >>> within_limits([lift], [-0.002], {"lift"})
+        True
+    """
+    slack = _STOW_HOLD_TOLERANCE
+    for joint, m in zip(joints, measured, strict=True):
+        limits = getattr(joint, "position_limits", None)
+        if (
+            joint.name not in skip
+            and limits is not None
+            and not limits[0] - slack <= m <= limits[1] + slack
+        ):
+            return False
+    return True
+
+
+def arms_at_home(
+    joints: Sequence[Any], home: Mapping[str, float], measured: Sequence[float]
+) -> bool:
+    """Whether every planned joint (``home_held_joints`` excluded) measures at its home value.
+
+    Within ``_STOW_HOLD_TOLERANCE`` and inside its ``position_limits`` (``within_limits``,
+    the move home's arrival check too): a joint resting on its hard stop is home, one
+    measured further out of range is not (MoveIt clamps the start state and plans it back).
+
+    Example:
+        >>> from types import SimpleNamespace as J
+        >>> joints = [J(name="lift", role="torso", position_limits=(0.0, 0.35))]
+        >>> (
+        ...     arms_at_home(joints, {"lift": 0.0}, [-1e-6]),
+        ...     arms_at_home(joints, {"lift": 0.0}, [0.002]),
+        ... )
+        (True, False)
+    """
+    held = home_held_joints(joints, home)
+    return within_limits(joints, measured, held) and all(
+        abs(m - home[joint.name]) <= _STOW_HOLD_TOLERANCE
+        for joint, m in zip(joints, measured, strict=True)
+        if joint.name not in held
     )
 
 

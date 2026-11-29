@@ -443,8 +443,21 @@ joints:
     actuator_kind: "bldc"
 
 # The official assets ship bare wrists: `left_hand_link` / `right_hand_link`
-# are fixed frames on the wrist-yaw link, not actuated hands.
-end_effectors: []
+# are fixed frames on the wrist-yaw link, not actuated hands. Passive end effectors
+# hanging from the wrist-yaw links, for the arm chains (MoveIt's per-arm groups).
+end_effectors:
+  - name: "left_hand"
+    kind: "none"
+    hand: "left"
+    n_dof: 0
+    actuated: false
+    parent_link: "left_wrist_yaw_link"
+  - name: "right_hand"
+    kind: "none"
+    hand: "right"
+    n_dof: 0
+    actuated: false
+    parent_link: "right_wrist_yaw_link"
 
 # The URDF's fixed hand frames carry collision meshes (bare wrist caps), so the
 # kernel models them as static links on the wrist-yaw link. Origins verbatim

@@ -93,6 +93,12 @@ from openral_core import (
     sim_scene_description,
 )
 from openral_core.exceptions import ROSConfigError
+from openral_core.urdf_joints import (
+    UrdfJoint,
+    match_urdf_joint,
+    parse_urdf_joints,
+    urdf_subtree_links,
+)
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from openral_sim._sidecar_common import ensure_pip_venv, run_cmd, sidecar_port_for_key
@@ -2008,101 +2014,11 @@ def _sensor_dict(sensor: SensorSpec) -> dict[str, Any]:
     }
 
 
-@dataclass(frozen=True)
-class _UrdfJoint:
-    """One ``<joint>`` of a URDF, as far as the Isaac spec needs it."""
-
-    name: str
-    joint_type: str
-    parent: str
-    child: str
-    lower: float | None
-    upper: float | None
-    mimic: tuple[str, float, float] | None  # (leader, multiplier, offset)
-
-
-def _parse_urdf_joints(urdf_path: Path) -> dict[str, _UrdfJoint]:
-    """``{name: _UrdfJoint}`` for every joint in a URDF (stdlib XML; URDF is XML)."""
-    import xml.etree.ElementTree as ET
-
-    joints: dict[str, _UrdfJoint] = {}
-    for el in ET.parse(urdf_path).getroot().iter("joint"):
-        parent, child = el.find("parent"), el.find("child")
-        if parent is None or child is None:
-            continue  # a <transmission>'s <joint> reference, not a joint
-        limit, mimic = el.find("limit"), el.find("mimic")
-        joints[el.attrib["name"]] = _UrdfJoint(
-            name=el.attrib["name"],
-            joint_type=el.attrib.get("type", "fixed"),
-            parent=parent.attrib["link"],
-            child=child.attrib["link"],
-            lower=None
-            if limit is None or "lower" not in limit.attrib
-            else float(limit.attrib["lower"]),
-            upper=None
-            if limit is None or "upper" not in limit.attrib
-            else float(limit.attrib["upper"]),
-            mimic=None
-            if mimic is None
-            else (
-                mimic.attrib["joint"],
-                float(mimic.attrib.get("multiplier", 1.0)),
-                float(mimic.attrib.get("offset", 0.0)),
-            ),
-        )
-    return joints
-
-
-def _urdf_subtree_links(urdf: dict[str, _UrdfJoint], root: str) -> set[str]:
-    """Every link below ``root`` in the URDF kinematic tree."""
-    children: dict[str, list[str]] = {}
-    for j in urdf.values():
-        children.setdefault(j.parent, []).append(j.child)
-    out: set[str] = set()
-    stack = [root]
-    while stack:
-        for c in children.get(stack.pop(), []):
-            if c not in out:
-                out.add(c)
-                stack.append(c)
-    return out
-
-
-def _match_urdf_joint(j: Any, urdf: dict[str, _UrdfJoint], claimed: set[str]) -> str:
-    """The URDF joint a manifest joint drives, by the URDF's own structure.
-
-    In order: the manifest name itself; the URDF joint with the same
-    ``(parent_link, child_link)``; ``sim_joint_name`` (when it is a URDF joint —
-    it usually names the MuJoCo joint, so it is not trusted first); else the one
-    unclaimed, movable, non-mimic URDF joint below the manifest ``parent_link``
-    (a gripper whose manifest child is a logical link, e.g. ``panda_finger_pair``).
-
-    Raises:
-        ROSConfigError: no match, or an ambiguous subtree.
-    """
-    if j.name in urdf:
-        return str(j.name)
-    for u in urdf.values():
-        if (u.parent, u.child) == (j.parent_link, j.child_link):
-            return u.name
-    if j.sim_joint_name and j.sim_joint_name in urdf:
-        return str(j.sim_joint_name)
-    below = _urdf_subtree_links(urdf, str(j.parent_link))
-    candidates = [
-        u.name
-        for u in urdf.values()
-        if u.child in below
-        and u.joint_type != "fixed"
-        and u.mimic is None
-        and u.name not in claimed
-    ]
-    if len(candidates) == 1:
-        return candidates[0]
-    raise ROSConfigError(
-        f"manifest joint {j.name!r} matches no URDF joint (by name, "
-        f"({j.parent_link!r}, {j.child_link!r}), or sim_joint_name {j.sim_joint_name!r}); "
-        f"movable URDF joints below {j.parent_link!r}: {candidates or 'none'}."
-    )
+# The URDF joint matcher lives in openral_core (MoveIt's config needs it too).
+_UrdfJoint = UrdfJoint
+_parse_urdf_joints = parse_urdf_joints
+_urdf_subtree_links = urdf_subtree_links
+_match_urdf_joint = match_urdf_joint
 
 
 _LIMIT_EPS = 1e-6

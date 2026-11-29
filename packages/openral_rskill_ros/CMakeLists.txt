@@ -7,6 +7,7 @@ find_package(ament_cmake_python REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 
 install(PROGRAMS
+  scripts/moveit_scene_node
   scripts/rskill_runner_node
   scripts/runtime_node
   DESTINATION lib/${PROJECT_NAME}

@@ -84,7 +84,10 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 `place_approach_enabled`, `place_zones_json`, `object_tracking`, `object_queries_json`,
 `grounding_wait_s`, `grounding_required`, `grounding_wait_wall_s` (60), `grounding_context_wait_s`
 (2), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
-(120).
+(120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
+`base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
+`home_arms` (off; `deploy_e2e` turns it on in station mode), `home_skill_id`
+(`OpenRAL/rskill-moveit-multi-motion`: the MoveGroup skill the move home is planned with, by manifest name).
 
 ## Safety behaviour
 
@@ -160,6 +163,32 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   off. A failed activation refuses the goal with `ROSPerceptionStale`; a failed deactivation
   is only logged. The tracker stays active when off so its held-payload stream keeps the
   kernel's attachment input fresh.
+- **Base at rest before an arm skill.** In station mode a skill that actuates an arm or
+  gripper starts only once the base has held still for `base_settle_window_s` within
+  `base_settle_tolerance_m` / `_rad` (`base_settled`). A base still moving after
+  `base_settle_timeout_s` refuses the goal with `ROSRuntimeError`: the kernel retires a
+  station's allowances when the base moves 0.02 m / 0.02 rad, and an arm mid-reach then
+  latches. The check does not hold the base afterwards.
+- **Arms home after manipulation.** A robot may declare a `home_pose` in its manifest (joint
+  name -> target): arms clear of its cameras and inside its footprint. With `home_arms`, the
+  runner moves the named joints there as each manipulation goal ends (success, failure or
+  cancel; not after a safety stop), before the goal's declarations are retracted, so the
+  kernel's workspace allowances still cover a hand leaving a tote. The move is planned by
+  MoveIt, never a blind joint ramp: `deploy_e2e` starts `move_group` (plan-only) on a model
+  generated from the manifest (`openral_core.moveit_config`: manifest joint names, the
+  kernel's collision geometry and self-collision exemptions, group `openral_home`) and
+  `moveit_scene_node`, which feeds it the kernel's `/openral/world_voxels` minus the cells
+  the robot itself occupies. The runner replays the plan through the kernel and waits for
+  arrival. Without MoveIt installed the move fails (`ROSPlanningError`); a failure at a goal's
+  end is logged, and the goal's own result stands. Before each base-only skill the runner checks the arms are home and moves
+  them if not, failing the goal (`ROSRuntimeError`) if they do not arrive. A robot with no home
+  pose drives as it is.
+- **Start from home.** The reasoner may set `start_from_home` on an `execute_rskill` goal: the
+  arms go home before the skill's declarations and grounding wait, so the target is grounded
+  with the arms out of the view. A robot with no home pose refuses that goal
+  (`ROSConfigError`).
+- Either move holds every joint the home pose does not name, the `role: gripper` joints, and
+  any joint already at its home value or measured outside its range (`home_held_joints`).
 - **Isaac twin starting pose.** For the OpenAMRobot 2.0 and OpenArm Isaac scenes the launch
   sets `starting_pose_tolerance` to 0.08 rad (`_runner_starting_pose_tolerance`) because the
   arm settles short of the pose without gravity feed-forward; real hardware and MuJoCo keep

@@ -1,0 +1,110 @@
+"""The one MoveIt rSkill's goal, lowered per robot from its own manifest."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from openral_core.exceptions import ROSConfigError
+from openral_core.schemas import RobotDescription
+from openral_rskill.moveit_goal import lower_moveit_goal
+
+_ROBOTS = Path(__file__).resolve().parents[2] / "robots"
+
+
+def _robot(name: str) -> RobotDescription:
+    return RobotDescription.from_yaml(str(_ROBOTS / name / "robot.yaml"))
+
+
+def test_home_plans_the_declared_home_pose_in_the_home_group() -> None:
+    amr = _robot("openamrobot_v2")
+    builder, goal = lower_moveit_goal({"target": "named_pose", "named_pose": "home"}, amr)
+    assert builder == "joint" and goal["request"]["group_name"] == "openral_home"
+    assert dict(zip(goal["joint"]["joint_names"], goal["joint"]["positions"], strict=True)) == {
+        k: v for k, v in (amr.home_pose or {}).items() if "gripper" not in k
+    }
+
+
+def test_an_end_effector_pose_plans_its_arm_to_its_tip_link() -> None:
+    builder, goal = lower_moveit_goal(
+        {"target": "pose", "arm": "left_gripper", "pose": {"position": [0.5, 0.2, 0.9]}},
+        _robot("openamrobot_v2"),
+    )
+    assert builder == "pose" and goal["request"]["group_name"] == "left_gripper"
+    assert goal["pose"]["link_name"] == "openarm_left_ee_base_link"
+    assert goal["pose"]["orientation"] == [0.0, 0.0, 0.0, 1.0]  # rpy (0, 0, 0)
+    # A one-arm robot needs no `arm`.
+    _, panda = lower_moveit_goal(
+        {
+            "target": "pose",
+            "pose": {"position": [0.4, 0.0, 0.4], "orientation_rpy": [3.14159, 0, 0]},
+        },
+        _robot("franka_panda"),
+    )
+    assert panda["request"]["group_name"] == "panda_hand"
+
+
+def test_a_camera_looks_at_a_point_or_along_a_direction() -> None:
+    r1 = _robot("r1pro")
+    builder, goal = lower_moveit_goal(
+        {"target": "look_at", "camera": "head", "look_at": {"direction": [1, 0, -0.5]}}, r1
+    )
+    assert builder == "look_at" and goal["request"]["group_name"] == "head"
+    assert goal["look_at"] == {
+        "camera": "head",
+        "frame_id": r1.base_frame,
+        "direction": [1.0, 0.0, -0.5],
+    }
+
+
+@pytest.mark.parametrize(
+    ("goal", "match"),
+    [
+        ({"target": "fly"}, "'target' must be one of"),
+        ({"target": "named_pose", "named_pose": "dance"}, "unknown"),
+        ({"target": "pose", "pose": {"position": [0, 0, 0]}}, "name one as 'arm'"),
+        ({"target": "pose", "arm": "tail", "pose": {"position": [0, 0, 0]}}, "is not one of"),
+        ({"target": "look_at", "camera": "nose", "look_at": {"direction": [1, 0, 0]}}, "camera"),
+        ({"target": "joints", "joints": {"wing": 1.0}}, "has no joints"),
+        ([], "must be a JSON object"),  # goal_params_json "[]"
+    ],
+)
+def test_a_goal_the_robot_cannot_mean_is_refused(goal: Any, match: str) -> None:
+    with pytest.raises(ROSConfigError, match=match):
+        lower_moveit_goal(goal, _robot("openamrobot_v2"))
+
+
+def test_a_joint_goal_without_an_arm_plans_in_the_all_joints_group() -> None:
+    amr = _robot("openamrobot_v2")
+    # Both arms of a robot with a home pose: the home group covers them.
+    _, goal = lower_moveit_goal(
+        {"target": "joints", "joints": {"left_joint4": 1.2, "right_joint4": 1.2}}, amr
+    )
+    assert goal["request"]["group_name"] == "openral_home"
+    # Both arms of one without (a policy's starting pose): every planned joint's group.
+    _, goal = lower_moveit_goal(
+        {"target": "joints", "joints": {"left_joint1": 0.2, "right_joint1": -0.2}},
+        _robot("rizon_dual"),
+    )
+    assert goal["request"]["group_name"] == "openral_all"
+    with pytest.raises(ROSConfigError, match="base or gripper joints"):
+        lower_moveit_goal({"target": "joints", "joints": {"base_yaw": 0.1}}, amr)
+
+
+def test_the_runners_moveit_skill_ids_resolve_by_name_in_tree() -> None:
+    """The runner resolves skill ids by manifest name under its search paths, never as a
+    path (relative to whatever directory it runs in): its move-home default must be a
+    name the in-tree index finds (q5090 h13: a path default was looked up on the Hub)."""
+    import re as _re
+
+    from openral_rskill.loader import manifest_paths_by_name
+
+    runner = (
+        _ROBOTS.parent / "packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py"
+    ).read_text(encoding="utf-8")
+    match = _re.search(r'declare_parameter\("home_skill_id", "([^"]+)"\)', runner)
+    assert match is not None
+    index = manifest_paths_by_name([_ROBOTS.parent / "rskills"])
+    assert match.group(1) in index, f"{match.group(1)!r} is not an in-tree manifest name"
+    assert index[match.group(1)].parent.name == "rskill-moveit"

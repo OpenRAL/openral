@@ -101,6 +101,8 @@ end_effectors:
     command_convention: "normalized_open_unit"
     kind: parallel_gripper
     n_dof: 1
+    # The URDF's fingers (`gripper1_axis` / `gripper2_axis`) are fixed joints on arm_seg6.
+    parent_link: arm_seg6
 
 sensors:
   - name: front

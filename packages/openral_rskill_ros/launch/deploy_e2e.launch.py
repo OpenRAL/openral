@@ -3350,25 +3350,184 @@ def _rsp_urdf_joint_map(
     return urdf_joint_map(description, pathlib.Path(urdf).read_text(encoding="utf-8"))
 
 
-def _palette_reseed_cmd(*, lifecycle_node: str, timeout_s: float = 120.0) -> list[str]:
-    """The ``wait_for_action_and_signal_palette.py`` command for ``/navigate_to_pose``.
+def _palette_reseed_cmd(
+    *, lifecycle_node: str, timeout_s: float = 120.0, action: str = "/navigate_to_pose"
+) -> list[str]:
+    """The ``wait_for_action_and_signal_palette.py`` command for ``action``.
 
     Fires ``/openral/skill_registry_changed`` once the action is advertised (and, when
     ``lifecycle_node`` is given, that node is active), so the reasoner re-seeds its palette
-    with the Nav2 rSkill. ``""`` waits on the action alone (a platform's own Nav2, whose
-    start time OpenRAL does not control: give it a longer ``timeout_s``).
+    with the rSkill that wraps it (Nav2's ``/navigate_to_pose``, MoveIt's ``/move_action``).
+    ``""`` waits on the action alone (a platform's own Nav2, whose start time OpenRAL does
+    not control: give it a longer ``timeout_s``).
     """
     cmd = [
         sys.executable,
         str(_REPO_ROOT / "tools" / "wait_for_action_and_signal_palette.py"),
         "--action",
-        "/navigate_to_pose",
+        action,
         "--timeout-s",
         str(timeout_s),
     ]
     if lifecycle_node:
         cmd += ["--lifecycle-node", lifecycle_node]
     return cmd
+
+
+#: MoveIt's OMPL pipeline for the move home: the Jazzy defaults, plan-only. There is no
+#: start-state fixer in Jazzy (CheckStartStateCollision refuses a colliding start), which is
+#: why ``moveit_scene_node`` drops the voxels the robot itself occupies.
+_MOVEIT_OMPL: dict[str, object] = {
+    "planning_plugins": ["ompl_interface/OMPLPlanner"],
+    "request_adapters": [
+        "default_planning_request_adapters/ResolveConstraintFrames",
+        "default_planning_request_adapters/ValidateWorkspaceBounds",
+        "default_planning_request_adapters/CheckStartStateBounds",
+        "default_planning_request_adapters/CheckStartStateCollision",
+    ],
+    "response_adapters": [
+        "default_planning_response_adapters/AddTimeOptimalParameterization",
+        "default_planning_response_adapters/ValidateSolution",
+    ],
+}
+
+
+#: The one MoveIt rSkill (``rskills/rskill-moveit``), whose ``/move_action`` this launch
+#: provides from the robot's generated model (``_moveit_home_nodes``).
+_MOVEIT_SKILL_ID = "OpenRAL/rskill-moveit-multi-motion"
+
+
+def _moveit_skill_runs_on(description: RobotDescription) -> bool:
+    """Whether rskill-moveit, from the tree the runner dispatches from, runs on this robot.
+
+    The dispatch tree (``_RSKILLS_DIR``, which honours ``OPENRAL_REPO_ROOT``) and the
+    dispatch's own embodiment rule (``rSkill.check_embodiment_tags``): a deploy whose
+    reasoner can send the skill gets its ``move_group``.
+    """
+    from openral_core.exceptions import ROSCapabilityMismatch
+    from openral_rskill.loader import parse_rskill_manifest, rSkill
+
+    path = pathlib.Path(_RSKILLS_DIR) / "rskill-moveit" / "rskill.yaml"
+    if not path.is_file():
+        return False
+    try:
+        rSkill.check_embodiment_tags(parse_rskill_manifest(path), description.capabilities)
+    except ROSCapabilityMismatch:
+        return False
+    return True
+
+
+def _ros_package_found(name: str) -> bool:
+    """Whether ROS package ``name`` is installed (its share directory resolves)."""
+    from ament_index_python.packages import (
+        PackageNotFoundError,
+        get_package_share_directory,
+    )
+
+    try:
+        get_package_share_directory(name)
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+def _moveit_home_nodes(
+    description: RobotDescription,
+    robot_yaml: str,
+    joint_states_topic: str,
+    use_sim_time: bool,
+) -> list[Node]:
+    """``move_group`` on the robot's generated MoveIt model, and the voxel scene feeding it.
+
+    The arms' move home is planned, never ramped (``rskill_runner_node._plan_arms_home``):
+    ``move_group`` (plan-only; the runner replays every waypoint through the kernel) loads
+    ``openral_core.moveit_config``'s model of THIS robot (manifest joint names, the kernel's
+    collision geometry and self-collision exemptions, the ``openral_home`` group), and
+    ``moveit_scene_node`` gives it the kernel's own ``/openral/world_voxels``. Empty, with a
+    warning, when MoveIt is not installed: the move home then fails, it does not ramp.
+
+    Raises:
+        ROSConfigError: The manifest's URDF (else MJCF) cannot be resolved.
+    """
+    from openral_core.assets import AssetRefError
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.moveit_config import (
+        moveit_joint_limits,
+        moveit_kinematics,
+        moveit_ompl_groups,
+        moveit_source_urdf,
+        moveit_srdf,
+        moveit_urdf,
+    )
+
+    if not _ros_package_found("moveit_ros_move_group"):
+        print(  # reason: launch-time operator notice, before any logger exists
+            "[deploy_e2e] MoveIt (moveit_ros_move_group) is not installed: the arms' move "
+            "home cannot be planned and will fail. Install ros-${ROS_DISTRO}-moveit."
+        )
+        return []
+    try:
+        urdf_text = moveit_source_urdf(description, pathlib.Path(robot_yaml).parent)
+    except AssetRefError as exc:
+        raise ROSConfigError(
+            f"MoveIt: cannot resolve the description of {description.name!r}: {exc}"
+        ) from exc
+    mesh_dir = pathlib.Path(tempfile.mkdtemp(prefix="openral_moveit_"))
+    remap = [("joint_states", joint_states_topic)] if joint_states_topic else []
+    return [
+        Node(
+            package="moveit_ros_move_group",
+            executable="move_group",
+            name="move_group",
+            output="log",
+            parameters=[
+                {
+                    "robot_description": moveit_urdf(description, urdf_text, mesh_dir),
+                    "robot_description_semantic": moveit_srdf(description, urdf_text),
+                    "robot_description_planning": {
+                        "joint_limits": moveit_joint_limits(description)
+                    },
+                    "planning_pipelines": ["ompl"],
+                    "default_planning_pipeline": "ompl",
+                    # KDL IK per arm / camera chain, for end-effector pose and look-at goals.
+                    "robot_description_kinematics": moveit_kinematics(
+                        description, urdf_text, pick_ik=_ros_package_found("pick_ik")
+                    ),
+                    "ompl": {**_MOVEIT_OMPL, **moveit_ompl_groups(description, urdf_text)},
+                    "allow_trajectory_execution": False,
+                    "moveit_manage_controllers": False,
+                    "publish_robot_description_semantic": True,
+                    "use_sim_time": use_sim_time,
+                }
+            ],
+            remappings=remap,
+        ),
+        Node(
+            package="openral_rskill_ros",
+            executable="moveit_scene_node",
+            name="openral_moveit_scene",
+            output="log",
+            parameters=[
+                {
+                    "robot_yaml": robot_yaml,
+                    # The model's own links: a sim scene adds some (a carried tote).
+                    "geometry_json": json.dumps(
+                        description.model_dump(
+                            mode="json", include={"collision_geometry", "fixed_attachments"}
+                        )
+                    ),
+                    "use_sim_time": use_sim_time,
+                }
+            ],
+        ),
+        # The reasoner seeds its palette at configure and drops a wrapped skill whose
+        # action is not yet advertised: re-seed it once /move_action is, so rskill-moveit
+        # (reach, look, home) joins the palette whenever move_group comes up.
+        ExecuteProcess(
+            cmd=_palette_reseed_cmd(lifecycle_node="", timeout_s=600.0, action="/move_action"),
+            output="log",
+        ),
+    ]
 
 
 def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is naturally linear — arg resolution + node construction + autostart wiring in one place is the clearest expression of the boot order
@@ -4845,6 +5004,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 "station_perception_nodes": station_nodes or [""],
                 # ... and the tracker's station switch (empty = none: a fixed base).
                 "station_perception_service": _STATION_PERCEPTION_SERVICE if station else "",
+                # ... and the arms go to the manifest's home_pose (if any) as each manipulation
+                # goal ends, and are checked there before each drive.
+                "home_arms": station,
                 # Issue #418 step 1.4: the runner waits for its TARGET queries to ground
                 # and, under grounding_required, refuses the goal. Checked present above
                 # (`_object_tracking`) whenever tracking is on.
@@ -6562,6 +6724,17 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             )
         )
 
+    if (
+        (station and description.home_pose)
+        or approach_skill_id == _MOVEIT_SKILL_ID
+        or _moveit_skill_runs_on(description)
+    ):
+        # The arms' move home, a MoveIt approach and the reasoner's rskill-moveit goals are
+        # planned by MoveIt around the kernel's voxels: every deploy that may send one.
+        nodes.extend(
+            _moveit_home_nodes(description, robot_yaml, runtime_joint_states_topic, use_sim_time)
+        )
+
     return [*nodes, *autostart]
 
 
@@ -6737,7 +6910,7 @@ def generate_launch_description() -> LaunchDescription:
             default_value="",
             description=(
                 "MoveIt approach rSkill URI (e.g. "
-                "rskills/rskill-moveit-joints) the skill_runner dispatches to "
+                "OpenRAL/rskill-moveit-multi-motion) the skill_runner dispatches to "
                 "plan a collision-free motion to each skill's starting_pose. "
                 "Empty = kernel-checked joint ramp."
             ),

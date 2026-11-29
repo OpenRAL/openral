@@ -110,7 +110,7 @@ def test_a_scene_composer_naming_foreign_code_does_not_load(
 
 # ROSActionRskill imports ``<ros_integration.package>.action``, which runs the package's
 # ``__init__`` first: the manifest field is a code reference too.
-_MOVEIT_JOINTS = REPO / "rskills" / "rskill-moveit-joints" / "rskill.yaml"
+_MOVEIT = REPO / "rskills" / "rskill-moveit" / "rskill.yaml"
 
 
 @pytest.mark.parametrize("package", ["os", "antigravity", "openral_core.code_refs", "Moveit_msgs"])
@@ -118,7 +118,7 @@ def test_a_ros_integration_package_that_is_not_idl_does_not_load(
     package: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv(ALLOW_EXTERNAL_PLUGINS_ENV, raising=False)
-    raw = yaml.safe_load(_MOVEIT_JOINTS.read_text())
+    raw = yaml.safe_load(_MOVEIT.read_text())
     assert RSkillManifest.model_validate(raw).ros_integration is not None
     raw["ros_integration"]["package"] = package
     with pytest.raises(ValidationError, match=r"ros_integration\.package .*not a ROS interface"):
@@ -129,7 +129,7 @@ def test_the_import_seam_rechecks_a_package_that_skipped_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(ALLOW_EXTERNAL_PLUGINS_ENV, raising=False)
-    raw = yaml.safe_load(_MOVEIT_JOINTS.read_text())["ros_integration"]
+    raw = yaml.safe_load(_MOVEIT.read_text())["ros_integration"]
     integration = RosIntegration.model_construct(**{**raw, "package": "antigravity"})
     with pytest.raises(ROSConfigError, match="not a ROS interface"):
         _import_action_or_service(integration)
@@ -164,7 +164,7 @@ def test_a_foreign_callable_re_exported_by_an_openral_module_is_refused(
 def test_a_refused_code_ref_is_a_validation_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ValueError subclass, so `except (OSError, ValueError)` skip-loops skip the file."""
     monkeypatch.delenv(ALLOW_EXTERNAL_PLUGINS_ENV, raising=False)
-    raw = yaml.safe_load(_MOVEIT_JOINTS.read_text())
+    raw = yaml.safe_load(_MOVEIT.read_text())
     raw["ros_integration"]["package"] = "turtlesim"
     with pytest.raises(ValueError, match="not a ROS interface"):
         RSkillManifest.model_validate(raw)

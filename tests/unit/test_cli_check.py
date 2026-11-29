@@ -52,6 +52,18 @@ def test_graph_flags_dangling_asset_ref(tmp_path: Path) -> None:
     assert "robots/probe" in asset_errors[0].target
 
 
+def test_graph_flags_simpler_ref_on_a_non_urdf_field_offline(tmp_path: Path) -> None:
+    real = yaml.safe_load((REPO_ROOT / "robots" / "franka_panda" / "robot.yaml").read_text())
+    real["assets"] = {"mjcf": "simpler:widowx.urdf"}  # simpler: only serves URDFs
+    robot_dir = tmp_path / "robots" / "probe"
+    robot_dir.mkdir(parents=True)
+    (robot_dir / "robot.yaml").write_text(yaml.safe_dump(real), encoding="utf-8")
+
+    report = check_description_graph(tmp_path)  # remote refs are not resolved
+    asset_errors = [f for f in report.errors if f.rule == "asset_ref"]
+    assert [f.target for f in asset_errors] == ["robots/probe [mjcf]"]
+
+
 def test_graph_flags_unresolvable_scene_robot_id(tmp_path: Path) -> None:
     # A real benchmark scene, copied verbatim, with no matching robot dir present.
     real_scene = (REPO_ROOT / "scenes" / "benchmark" / "libero_object.yaml").read_text()
