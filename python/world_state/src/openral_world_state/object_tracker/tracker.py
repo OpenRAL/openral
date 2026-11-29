@@ -3099,8 +3099,10 @@ def _most_hidden(region: NDArray[np.bool_], robot: NDArray[np.bool_]) -> NDArray
     h, w = region.shape
     k = _BESIDE_PX
     near = np.zeros_like(robot)
-    for dy in range(-k, k + 1):
-        for dx in range(-k, k + 1):
+    # A shift as large as the crop overlaps nothing (and would slice past it: the tracker
+    # node died on a 6x2 crop, openral-pro#109): only shifts inside the crop.
+    for dy in range(-min(k, h - 1), min(k, h - 1) + 1):
+        for dx in range(-min(k, w - 1), min(k, w - 1) + 1):
             near[max(dy, 0) : h + min(dy, 0), max(dx, 0) : w + min(dx, 0)] |= robot[
                 max(-dy, 0) : h + min(-dy, 0), max(-dx, 0) : w + min(-dx, 0)
             ]
