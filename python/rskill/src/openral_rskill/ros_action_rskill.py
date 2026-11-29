@@ -122,6 +122,13 @@ _CANCEL_ERROR_REJECTED = 1
 # 600 N.m/rad joints), which then surfaces as the typed ROSDeadlineMissed below rather
 # than a false success.
 _FINAL_WAYPOINT_TOL_RAD = 0.05
+# An intermediate waypoint counts as reached (the replay may command the next one) within
+# this looser bound. A position drive loaded away from home settles well outside the final
+# tolerance mid-path (OpenArm twin, Isaac: a wrist 0.09 rad off after a restock), and with
+# the final bound on every waypoint the replay stalled there and the home move timed out
+# 1.4-1.7 rad short (openral-pro#109). An arm the kernel holds still stalls it: held, it
+# never comes within this of the waypoint it was refused.
+_TRACK_WAYPOINT_TOL_RAD = 0.15
 # How long past the plan's last ``time_from_start`` (same clock) the drives get to come
 # within ``_FINAL_WAYPOINT_TOL_RAD``. Generous against MoveIt's own execution monitor
 # (planned duration x 1.2 + 0.5 s) so a slow-settling arm is not cut off, bounded so an
@@ -798,7 +805,8 @@ class ROSActionRskill(rSkillBase):
     def _track_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
         """Advance ``_reached_index`` to the furthest issued waypoint the arm now measures at.
 
-        Reached means every planned joint within ``_FINAL_WAYPOINT_TOL_RAD`` of it. Only a
+        Reached means every planned joint within ``_TRACK_WAYPOINT_TOL_RAD`` of it (the final
+        waypoint is still judged on ``_FINAL_WAYPOINT_TOL_RAD`` by ``_step_impl``). Only a
         waypoint already commanded counts: a later one the start happens to lie near (a path
         that detours and comes back) would skip the detour. Returns
         whether it advanced (the arm is following, so the settle bound restarts).
@@ -813,7 +821,7 @@ class ROSActionRskill(rSkillBase):
         for k in range(self._waypoint_index, self._reached_index, -1):
             wp = self._waypoints[k]
             if all(
-                abs(float(measured[name]) - wp[i]) <= _FINAL_WAYPOINT_TOL_RAD
+                abs(float(measured[name]) - wp[i]) <= _TRACK_WAYPOINT_TOL_RAD
                 for i, name in self._planned_joints
             ):
                 self._reached_index = k

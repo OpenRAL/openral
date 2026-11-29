@@ -1224,3 +1224,24 @@ def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
     )
     sent = [_one(skill.step(start)).joint_targets for _ in range(4)]
     assert sent == [[[0.0, 0.0]], [[0.0, 1.0]], [[0.0, 1.0]], [[0.0, 1.0]]]  # waits at the detour
+
+
+def test_a_replay_follows_an_arm_that_settles_off_its_intermediate_waypoints() -> None:
+    """openral-pro#109 (OpenArm twin, Isaac): a position drive loaded away from home settles
+    0.09 rad off mid-path. Judged on the final tolerance, every intermediate waypoint stalled
+    the replay and the home move timed out far short. Intermediate waypoints are reached
+    within ``_TRACK_WAYPOINT_TOL_RAD``; the final one still needs ``_FINAL_WAYPOINT_TOL_RAD``.
+    """
+    times_s = [0.0, 0.05, 0.1, 0.15, 0.2]
+    skill, robot = _moveit_replay_skill(times_s)
+    start = [0.0] * len(robot.joints)
+    command = _one(skill.step(_panda_world_state(robot, start))).joint_targets[0]  # type: ignore[index]
+    final = skill._waypoints[-1]
+    with pytest.raises(ROSRskillGoalSatisfied, match="reached the final of 5 waypoints"):
+        for _ in range(300):
+            # The arm settles 0.09 rad off on its first joint, except at the final pose.
+            settled = list(command)
+            if command != final:
+                settled[0] += 0.09
+            command = _one(skill.step(_panda_world_state(robot, settled))).joint_targets[0]  # type: ignore[index]
+            time.sleep(_TICK_S)
