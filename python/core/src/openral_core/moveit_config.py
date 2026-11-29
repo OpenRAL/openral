@@ -469,7 +469,7 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
         for el in list(link):
             if el.tag in ("collision", "visual"):
                 link.remove(el)
-    for index, g in enumerate(desc.collision_geometry):
+    for index, g in enumerate(moveit_collision_geometry(desc)):
         target = links.get(model_link(desc, urdf_text, g.link_name))
         if target is None:
             raise ROSConfigError(
@@ -873,6 +873,47 @@ def moveit_kinematics(
     return out
 
 
+#: Clearance MoveIt keeps from a scene carrier: its shapes are this much larger in MoveIt's
+#: model (the kernel checks the exact ones). A planned move skimmed the tote rim by ~1 mm and
+#: the arm, ~1 cm behind its command, hooked a finger on it (aisle v14B). A robot link, so
+#: MoveIt's link padding (world checks only) does not reach it.
+MOVEIT_CARRIER_CLEARANCE_M = 0.025
+
+
+def _carrier_links(desc: RobotDescription) -> set[str]:
+    """The scene carriers ``sim_scene_description`` made links of ``desc``."""
+    return {
+        f.child_link
+        for f in getattr(desc, "fixed_attachments", ())
+        if f.name.endswith(CARRIER_JOINT_SUFFIX)
+    }
+
+
+def _inflated(g: LinkCollisionGeometry, by: float) -> LinkCollisionGeometry:
+    """``g`` grown by ``by`` on every side (a box's hull is dropped for its grown box)."""
+    shape = g.shape
+    update: dict[str, object] = (
+        {"half_extents_m": tuple(h + by for h in shape.half_extents_m)}
+        if shape.shape == "box"
+        else {"radius_m": shape.radius_m + by}
+    )
+    return g.model_copy(update={"shape": shape.model_copy(update=update), "tight_geometry": None})
+
+
+def moveit_collision_geometry(desc: RobotDescription) -> list[LinkCollisionGeometry]:
+    """MoveIt's collision shapes: the kernel's, a scene carrier's grown by the clearance.
+
+    ``moveit_urdf`` builds the model from them and ``moveit_scene_node`` drops the voxels
+    inside them, so the grown carrier never starts a plan in collision with its own map
+    cells.
+    """
+    carriers = _carrier_links(desc)
+    return [
+        _inflated(g, MOVEIT_CARRIER_CLEARANCE_M) if g.link_name in carriers else g
+        for g in desc.collision_geometry
+    ]
+
+
 def moveit_allowed_pairs(
     desc: RobotDescription, *, finger_contacts: bool = False
 ) -> list[tuple[str, str]]:
@@ -898,11 +939,7 @@ def moveit_allowed_pairs(
         >>> moveit_allowed_pairs(desc, finger_contacts=True)
         [('Tote', 'lift'), ('Tote', 'finger')]
     """
-    carriers = {
-        f.child_link
-        for f in getattr(desc, "fixed_attachments", ())
-        if f.name.endswith(CARRIER_JOINT_SUFFIX)
-    }
+    carriers = _carrier_links(desc)
     hand = set(desc.hand_links()) if carriers else set()
     fingers = set(desc.grasp_contact_links()) if carriers and finger_contacts else set()
     return [

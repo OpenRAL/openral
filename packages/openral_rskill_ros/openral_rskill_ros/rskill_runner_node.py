@@ -874,10 +874,17 @@ if _ROS2_AVAILABLE:
             # The MoveGroup joint-goal skill the move home is planned with (group
             # ``openral_home`` of the launch's generated MoveIt model).
             self.declare_parameter("home_skill_id", "OpenRAL/rskill-moveit-multi-motion")
+            # A sim scene's carriers as robot links (sim_scene_description's
+            # fixed_attachments / collision_geometry / allowed_collision_pairs, JSON), so
+            # the MoveIt goals this runner lowers name the carrier as MoveIt's model does.
+            # Empty = the manifest's robot.
+            self.declare_parameter("scene_links_json", "")
             self._home_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
-            self._description: RobotDescription | None = robot_description
+            self._description: RobotDescription | None = _with_scene_links(
+                robot_description, str(self.get_parameter("scene_links_json").value)
+            )
             self._aggregator: WorldStateAggregator | None = aggregator
             self._skill_resolver: SkillResolver | None = skill_resolver
 
@@ -5985,6 +5992,32 @@ def starting_pose_ramp_steps(
             for start, end, (speed, _) in zip(current, target, bounds, strict=True)
         ),
     )
+
+
+def _with_scene_links(
+    desc: RobotDescription | None, scene_links_json: str
+) -> RobotDescription | None:
+    """``desc`` with a sim scene's carrier links (``scene_links_json``), or as it is.
+
+    Example:
+        >>> from openral_core import RobotDescription, sim_scene_description
+        >>> import json
+        >>> base = RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml")
+        >>> box = {"shape": {"shape": "box", "half_extents_m": [0.1, 0.1, 0.01]}}
+        >>> tote = {"prim": "Tote", "link": "lift_carriage_link", "collision": [box]}
+        >>> scene = sim_scene_description(base, {"link_attachments": [tote]})
+        >>> keys = {"fixed_attachments", "collision_geometry", "allowed_collision_pairs"}
+        >>> links = json.dumps(scene.model_dump(mode="json", include=keys))
+        >>> "Tote" in {f.child_link for f in _with_scene_links(base, links).fixed_attachments}
+        True
+        >>> _with_scene_links(base, "") is base
+        True
+    """
+    if desc is None or not scene_links_json:
+        return desc
+    from openral_core import RobotDescription
+
+    return RobotDescription.model_validate({**dict(desc), **json.loads(scene_links_json)})
 
 
 def resolve_control_rate_source(

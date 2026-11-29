@@ -875,8 +875,10 @@ _MoveIt's robot model for any robot, generated from its manifest so `move_group`
 - `moveit_ompl_groups(desc, urdf_text) -> dict[str, dict[str, float]]` (L75) — `ompl.<group>.longest_valid_segment_fraction` for every group.
 - `moveit_source_urdf(desc, manifest_dir=None) -> str` (L258) — The URDF text the model is built from: `assets.urdf`, else `assets.mjcf` converted by `mjcf_to_urdf`; `ROSConfigError` with neither (pusht_2d) or a runtime-only URDF, `AssetRefError` when the ref does not resolve. A manifest gripper joint the model lacks (sawyer's bare-arm MJCF) is left out of the model; any other unmatched joint raises.
 - `moveit_urdf(desc, urdf_text, mesh_dir=None) -> str` (L412) — The URDF with every manifest joint renamed (mimics too), `±inf` bounds dropped (urdfdom cannot parse them), collisions replaced by the kernel primitives (capsule = cylinder + 2 spheres; a tight-hull box = its hull mesh in `mesh_dir`), visuals and transmission / ros2_control / Gazebo blocks dropped.
-- `moveit_allowed_pairs(desc, *, finger_contacts=False) -> list[tuple[str, str]]` (L876) — The pairs MoveIt never checks (manifest names): `allowed_collision_pairs` less a scene carrier's pairs with the hand links; `finger_contacts` puts the fingers' carrier pairs back (a plan out of the carrier).
-- `moveit_srdf(desc, urdf_text) -> str` (L915) — The `openral_home` group and `disable_collisions` = `moveit_allowed_pairs(desc)`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
+- `MOVEIT_CARRIER_CLEARANCE_M` (L880) — `0.025`: how much larger a scene carrier's shapes are in MoveIt's model (the kernel checks the exact ones).
+- `moveit_collision_geometry(desc) -> list[LinkCollisionGeometry]` (L903) — MoveIt's shapes: the kernel's, a scene carrier's grown by `MOVEIT_CARRIER_CLEARANCE_M`; `moveit_urdf` and `moveit_scene_node`'s voxel drop use them.
+- `moveit_allowed_pairs(desc, *, finger_contacts=False) -> list[tuple[str, str]]` (L917) — The pairs MoveIt never checks (manifest names): `allowed_collision_pairs` less a scene carrier's pairs with the hand links; `finger_contacts` puts the fingers' carrier pairs back (a plan out of the carrier).
+- `moveit_srdf(desc, urdf_text) -> str` (L952) — The `openral_home` group and `disable_collisions` = `moveit_allowed_pairs(desc)`; no virtual joint (the URDF root is the model frame). `ROSConfigError` without a home pose.
 
 ### `python/core/src/openral_core/mjcf_urdf.py`
 

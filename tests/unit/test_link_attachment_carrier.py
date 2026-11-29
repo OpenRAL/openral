@@ -62,6 +62,27 @@ def test_moveit_plans_the_hand_around_the_carrier_the_kernel_lets_it_reach_into(
     assert frozenset(("Tote", "openarm_left_base_link")) in off
 
 
+def test_moveit_keeps_a_clearance_from_the_carrier_the_kernel_checks_exactly(
+    tmp_path: object,
+) -> None:
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from openral_core.moveit_config import MOVEIT_CARRIER_CLEARANCE_M, moveit_urdf
+
+    desc = sim_scene_description(RobotDescription.from_yaml(AMR), {"link_attachments": [_tote()]})
+    urdf = (Path(AMR).parent / "openamrobot_v2.urdf").read_text(encoding="utf-8")
+    out = ET.fromstring(moveit_urdf(desc, urdf, Path(str(tmp_path))))
+    box = out.find("link[@name='Tote']/collision/geometry/box")
+    assert box is not None
+    # v14B: a plan skimmed the rim by ~1 mm; the arm, ~1 cm behind, hooked a finger on it.
+    grown = [2 * (h + MOVEIT_CARRIER_CLEARANCE_M) for h in FLOOR["shape"]["half_extents_m"]]  # type: ignore[index]
+    assert [float(v) for v in box.get("size", "").split()] == pytest.approx(grown)
+    # The kernel's own geometry is unchanged.
+    tote = next(g for g in desc.collision_geometry if g.link_name == "Tote")
+    assert list(tote.shape.half_extents_m) == FLOOR["shape"]["half_extents_m"]  # type: ignore[union-attr,index]
+
+
 def test_only_this_scene_robots_carrier_applies(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENRAL_SCENE_ROBOT", "a")
     base = RobotDescription.from_yaml(AMR)
