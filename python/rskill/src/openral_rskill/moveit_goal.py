@@ -19,6 +19,9 @@ Goal keys (``goal_params_json``):
   tip link (``end_effector_tip_link``).
 - ``look_at``: ``{"target_xyz": [x, y, z]}`` or ``{"direction": [dx, dy, dz]}`` (from the
   camera), optional ``"frame_id"``, for ``camera``.
+- ``allow_finger_contacts``: ``true`` lets the fingers touch the robot's scene carrier (a
+  tote it rides) for this one plan, so a move that starts with a finger in it (a skill
+  stopped mid-pick) can plan out; every other pair keeps the model's checks.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from openral_core.moveit_config import (
     all_group_joints,
     end_effector_tip_link,
     home_group_joints,
+    moveit_allowed_pairs,
 )
 
 if TYPE_CHECKING:
@@ -164,6 +168,43 @@ def _look_at(goal: Mapping[str, Any], desc: RobotDescription) -> tuple[str, dict
     return str(camera), {"look_at": block}
 
 
+def finger_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
+    """A ``PlanningScene`` diff whose collision matrix also lets the fingers touch a carrier.
+
+    MoveIt replaces the scene's whole matrix with a diff's, so this is the model's own
+    (``moveit_allowed_pairs``) plus the fingers' pairs with each scene carrier.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(
+        ...     fixed_attachments=[NS(name="Tote_carrier_joint", child_link="Tote")],
+        ...     allowed_collision_pairs=[("Tote", "lift"), ("Tote", "finger")],
+        ...     hand_links=lambda: ("finger",),
+        ...     grasp_contact_links=lambda: ("finger",),
+        ... )
+        >>> acm = finger_contact_scene_diff(desc)["allowed_collision_matrix"]
+        >>> acm["entry_names"]
+        ['Tote', 'finger', 'lift']
+        >>> [e["enabled"] for e in acm["entry_values"]][0]
+        [False, True, True]
+    """
+    # ponytail: manifest link names; a robot whose manifest aliases a URDF link
+    # (model_link) gets that pair checked, i.e. stricter, until the runner passes the URDF.
+    pairs = moveit_allowed_pairs(desc, finger_contacts=True)
+    names = sorted({link for pair in pairs for link in pair})
+    index = {n: i for i, n in enumerate(names)}
+    matrix = [[False] * len(names) for _ in names]
+    for a, b in pairs:
+        matrix[index[a]][index[b]] = matrix[index[b]][index[a]] = a != b
+    return {
+        "is_diff": True,
+        "allowed_collision_matrix": {
+            "entry_names": names,
+            "entry_values": [{"enabled": row} for row in matrix],
+        },
+    }
+
+
 _LOWER = {
     "named_pose": ("joint", _named_pose),
     "joints": ("joint", _joints),
@@ -181,7 +222,8 @@ def lower_moveit_goal(
         ``(builder, goal)``: ``builder`` picks the adapter (``joint`` / ``pose`` /
         ``look_at``); ``goal`` carries its block and ``request.group_name``, merged over
         the manifest's request defaults by the adapter. Keys other than the goal keys
-        (``request``, ``planning_options``) pass through.
+        (``request``, ``planning_options``) pass through; ``allow_finger_contacts``
+        adds ``planning_options.planning_scene_diff`` (``finger_contact_scene_diff``).
 
     Raises:
         ROSConfigError: A goal that is not an object, an unknown target, a missing or
@@ -216,5 +258,10 @@ def lower_moveit_goal(
     group, out = lower(goal, desc)
     if "planning_options" in goal:
         out["planning_options"] = goal["planning_options"]
+    if goal.get("allow_finger_contacts") is True:
+        out["planning_options"] = {
+            **dict(out.get("planning_options") or {}),
+            "planning_scene_diff": finger_contact_scene_diff(desc),
+        }
     out["request"] = {**dict(goal.get("request") or {}), "group_name": group}
     return builder, out  # type: ignore[return-value]  # reason: _LOWER's builder strings are Builder literals

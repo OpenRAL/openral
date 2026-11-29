@@ -126,6 +126,11 @@ goal_params_schema:
         frame_id:
           type: string
       required: ["position"]
+    allow_finger_contacts:
+      type: boolean
+      description: >
+        Let the fingers touch the tote the robot carries, for this plan only: a move that
+        starts with a finger in it (a skill stopped mid-pick) can then plan out.
     camera:
       type: string
       description: "The camera to aim, for look_at."

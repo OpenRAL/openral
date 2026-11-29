@@ -108,3 +108,36 @@ def test_the_runners_moveit_skill_ids_resolve_by_name_in_tree() -> None:
     index = manifest_paths_by_name([_ROBOTS.parent / "rskills"])
     assert match.group(1) in index, f"{match.group(1)!r} is not an in-tree manifest name"
     assert index[match.group(1)].parent.name == "rskill-moveit"
+
+
+def test_allow_finger_contacts_lets_only_the_fingers_touch_the_carrier() -> None:
+    from openral_core import sim_scene_description
+    from openral_core.moveit_config import moveit_allowed_pairs
+
+    tote = {
+        "prim": "Tote",
+        "link": "lift_carriage_link",
+        "collision": [
+            {
+                "shape": {"shape": "box", "half_extents_m": [0.12, 0.18, 0.005]},
+                "origin_xyz_rpy": [0.37, 0.0, -0.42, 0.0, 0.0, 0.0],
+            }
+        ],
+    }
+    amr = sim_scene_description(_robot("openamrobot_v2"), {"link_attachments": [tote]})
+    home = {"target": "named_pose", "named_pose": "home"}
+    _, plain = lower_moveit_goal(home, amr)
+    assert "planning_scene_diff" not in plain.get("planning_options", {})
+    _, goal = lower_moveit_goal({**home, "allow_finger_contacts": True}, amr)
+    acm = goal["planning_options"]["planning_scene_diff"]["allowed_collision_matrix"]
+    names = acm["entry_names"]
+
+    def allowed(a: str, b: str) -> bool:
+        return bool(acm["entry_values"][names.index(a)]["enabled"][names.index(b)])
+
+    assert allowed("Tote", "openarm_left_ee_link1") and allowed("openarm_left_ee_link1", "Tote")
+    assert not allowed("Tote", "openarm_left_ee_base_link")  # the gripper body is still checked
+    assert allowed("Tote", "lift_carriage_link")  # rigid
+    # The rest of the model's matrix is kept: MoveIt replaces the whole matrix with a diff's.
+    for a, b in moveit_allowed_pairs(amr):
+        assert a == b or allowed(a, b)

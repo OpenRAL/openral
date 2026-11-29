@@ -873,6 +873,45 @@ def moveit_kinematics(
     return out
 
 
+def moveit_allowed_pairs(
+    desc: RobotDescription, *, finger_contacts: bool = False
+) -> list[tuple[str, str]]:
+    """The link pairs MoveIt never checks, in manifest link names.
+
+    The manifest's ``allowed_collision_pairs`` (the kernel's self-collision matrix), less a
+    scene carrier's pairs with the hand links: the kernel tolerates the hand in the carrier
+    (the policy reaches in for its contents), a planned motion goes around it (aisle runs
+    v2B-v11B: every move home pushed a finger into the tote wall). ``finger_contacts`` puts
+    the fingers' (``grasp_contact_links``) pairs with each carrier back: a plan that starts
+    with a finger in the carrier (a skill stopped mid-pick) can leave it.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(
+        ...     fixed_attachments=[NS(name="Tote_carrier_joint", child_link="Tote")],
+        ...     allowed_collision_pairs=[("Tote", "lift"), ("Tote", "finger"), ("Tote", "wrist")],
+        ...     hand_links=lambda: ("finger", "wrist"),
+        ...     grasp_contact_links=lambda: ("finger",),
+        ... )
+        >>> moveit_allowed_pairs(desc)
+        [('Tote', 'lift')]
+        >>> moveit_allowed_pairs(desc, finger_contacts=True)
+        [('Tote', 'lift'), ('Tote', 'finger')]
+    """
+    carriers = {
+        f.child_link
+        for f in getattr(desc, "fixed_attachments", ())
+        if f.name.endswith(CARRIER_JOINT_SUFFIX)
+    }
+    hand = set(desc.hand_links()) if carriers else set()
+    fingers = set(desc.grasp_contact_links()) if carriers and finger_contacts else set()
+    return [
+        (a, b)
+        for a, b in desc.allowed_collision_pairs
+        if not ({a, b} & carriers and {a, b} & hand) or {a, b} & fingers
+    ]
+
+
 def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
     """MoveIt's ``robot_description_semantic``: the planning groups and the kernel's exemptions.
 
@@ -932,17 +971,7 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
         )
-    # A scene carrier's hand pairs are the kernel's: the policy reaches into the tote. A
-    # planned motion goes around it (v9B: the move home pushed a finger into the tote wall).
-    carriers = {
-        f.child_link
-        for f in getattr(desc, "fixed_attachments", ())
-        if f.name.endswith(CARRIER_JOINT_SUFFIX)
-    }
-    hand = set(desc.hand_links()) if carriers else set()
-    for pair in desc.allowed_collision_pairs:
-        if {*pair} & carriers and {*pair} & hand:
-            continue
+    for pair in moveit_allowed_pairs(desc):
         a, b = (model_link(desc, urdf_text, link) for link in pair)
         if a != b:
             ET.SubElement(robot, "disable_collisions", link1=a, link2=b, reason="openral")

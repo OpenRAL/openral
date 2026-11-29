@@ -4006,15 +4006,43 @@ if _ROS2_AVAILABLE:
 
             Raises:
                 ROSPlanningError: MoveIt could not plan (no ``move_group``, start or goal in
-                    collision, no path) or the skill could not be built.
+                    collision, no path) even with the fingers allowed to touch the robot's
+                    carrier (the one retry, after a refused plan), or the skill could not be
+                    built.
                 ROSEStopRequested: A safety stop during the replay.
             """
-            from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
-            from openral_msgs.action import ExecuteRskill
+            from openral_core.exceptions import ROSPlanningError, ROSRuntimeError
 
             assert self._description is not None
             skill_id = str(self.get_parameter("home_skill_id").value)
-            goal_params = json.dumps({"target": "named_pose", "named_pose": "home"})
+            try:
+                return self._plan_arms_home_once(
+                    goal_handle, skill_id, cancellable=cancellable, finger_contacts=False
+                )
+            except ROSPlanningError as exc:
+                if not isinstance(exc.__cause__, ROSRuntimeError):
+                    raise  # it planned and moved: a stall is not a refused start
+                # MoveIt refused to plan (a skill stopped mid-pick leaves a finger in the
+                # carrier, a start MoveIt calls in collision). Once more, the fingers allowed
+                # to touch the carrier for this plan only.
+                self.get_logger().warning(
+                    f"rskill_runner.arms_home_retry allow_finger_contacts=true after: {exc!s}"
+                )
+            return self._plan_arms_home_once(
+                goal_handle, skill_id, cancellable=cancellable, finger_contacts=True
+            )
+
+        def _plan_arms_home_once(
+            self, goal_handle: Any, skill_id: str, *, cancellable: bool, finger_contacts: bool
+        ) -> tuple[int, str] | None:
+            """One plan-and-replay of ``_plan_arms_home``; ``finger_contacts`` per the rSkill."""
+            from openral_core.exceptions import ROSError, ROSPlanningError, ROSSafetyViolation
+            from openral_msgs.action import ExecuteRskill
+
+            goal: dict[str, object] = {"target": "named_pose", "named_pose": "home"}
+            if finger_contacts:
+                goal["allow_finger_contacts"] = True
+            goal_params = json.dumps(goal)
             resolver = self._skill_resolver
             skill: rSkillBase | None = None
             try:
