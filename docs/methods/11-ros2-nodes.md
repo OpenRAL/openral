@@ -360,8 +360,8 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
 
 _Kernel voxels as a MoveIt world octomap: `/openral/world_voxels` to `/planning_scene` (a `PlanningScene` diff carrying only the octomap, so MoveIt keeps its other world objects; an empty grid clears it), minus cells within `padding_m` of the robot's collision volume (TF link poses; a `fixed_attachments` child without a TF frame is posed from its parent's). Parameters `robot_yaml`, `geometry_json` (the `collision_geometry` / `fixed_attachments` of the model `move_group` plans with, overriding `robot_yaml`'s: a sim scene adds a carried tote), `input_topic`, `output_topic`, `rate_hz=2.0`, `padding_m` (<0: half cell diagonal + 5 mm)._
 
-- `main() -> int` (L33) — `ros2 run openral_rskill_ros moveit_scene_node`.
-- `make_moveit_scene_node() -> Node` (L50) — Builds the node; publishes only when a newer grid arrived, at most `rate_hz`.
+- `main() -> int` (L34) — `ros2 run openral_rskill_ros moveit_scene_node`.
+- `make_moveit_scene_node() -> Node` (L51) — Builds the node; publishes only when a newer grid arrived, at most `rate_hz`.
 
 ### `packages/openral_rskill_ros/scripts/runtime_node`
 

@@ -739,6 +739,7 @@ class ROSActionRskill(rSkillBase):
                 )
 
         last = len(self._waypoints) - 1
+        command: list[float] | None = None
         if self._replay_budget is None:
             # First replay tick: waypoint 0 goes out and the plan's clock starts.
             self._restart_replay_budget()
@@ -770,9 +771,10 @@ class ROSActionRskill(rSkillBase):
             # only leads further, and every later chunk is held too (q5090 aisle h17).
             ahead = min(self._reached_index + 1, last)
             if self._waypoint_times:
-                since = self._waypoint_times[self._reached_index]
-                due = bisect_right(self._waypoint_times, since + self._replay_budget.elapsed_s())
+                now_s = self._waypoint_times[self._reached_index] + self._replay_budget.elapsed_s()
+                due = bisect_right(self._waypoint_times, now_s)
                 self._waypoint_index = max(self._waypoint_index, min(due - 1, ahead))
+                command = self._command_between_waypoints(now_s)
             else:  # untimed plan: one waypoint per call
                 self._waypoint_index = min(self._waypoint_index + 1, ahead)
 
@@ -784,9 +786,27 @@ class ROSActionRskill(rSkillBase):
         return Action(
             control_mode=ControlMode.JOINT_POSITION,
             horizon=1,
-            joint_targets=[self._waypoints[self._waypoint_index]],
+            joint_targets=[command or self._waypoints[self._waypoint_index]],
             joint_names=owned if owned and len(owned) < n_dof else None,
         )
+
+    def _command_between_waypoints(self, now_s: float) -> list[float] | None:
+        """The plan at ``now_s``, between the issued waypoint and the next; ``None`` at one.
+
+        A waypoint a whole planner step ahead is a jump the kernel reads as a command
+        leading the hand (aisle v20B: 10.1 cm on a 10 cm bound, the brake held the arm and
+        the replay resent the same waypoint until it timed out). The command instead moves
+        along the segment at the control rate, never past the waypoint after the one the
+        arm reached.
+        """
+        i = self._waypoint_index
+        times = self._waypoint_times
+        if i + 1 >= len(self._waypoints) or i > self._reached_index:
+            return None  # the last waypoint, or already one ahead of the arm
+        span = times[i + 1] - times[i]
+        frac = min(max((now_s - times[i]) / span, 0.0), 1.0) if span > 0.0 else 1.0
+        a, b = self._waypoints[i], self._waypoints[i + 1]
+        return [x + frac * (y - x) for x, y in zip(a, b, strict=True)]
 
     def _restart_replay_budget(self) -> None:
         """Time the step to the next waypoint from the reached one, plus the settle bound.
