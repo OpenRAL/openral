@@ -19,7 +19,8 @@ Parameters:
         clears every world object first); an empty grid clears it.
     rate_hz: publish rate, default 2.0: the newest grid, filtered at the robot's pose then.
     padding_m: drop radius around the robot; ``< 0`` (default) means half the cell
-        diagonal plus 5 mm plus MoveIt's own padding (``MOVEIT_CLEARANCE_M``).
+        diagonal plus 5 mm plus the corner reach of MoveIt's own padding
+        (``sqrt(3) * MOVEIT_CLEARANCE_M``).
 """
 
 from __future__ import annotations
@@ -171,7 +172,9 @@ def make_moveit_scene_node() -> Any:  # reason: rclpy node, untyped
             padding = float(self.get_parameter("padding_m").value)
             if padding < 0.0:
                 # Also MoveIt's own padding of the robot: a cell inside it starts in collision.
-                padding = res * math.sqrt(3.0) / 2.0 + 0.005 + MOVEIT_CLEARANCE_M
+                # MoveIt pads a box into a larger box, so its corner reaches sqrt(3) times
+                # the padding (aisle v18B: every move home refused on `<octomap> - Tote`).
+                padding = (res / 2.0 + MOVEIT_CLEARANCE_M) * math.sqrt(3.0) + 0.005
             cells = cells_clear_of_robot(
                 cells, res, t_grid, self._geometry, self._link_poses(msg.header.frame_id), padding
             )
