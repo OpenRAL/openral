@@ -45,6 +45,16 @@ This package points at
 `rskill.yaml` manifest: capability checking, camera-slot aliasing, LeIsaac's
 per-joint unit calibration, the 60 Hz time base, and local registry integration.
 
+## Preview
+
+LeIsaac PickOrange ("Grab orange and place into plate"), one episode (seed 0) in Isaac Sim 6.1, bf16 on an RTX 5090: success, all three oranges on the plate in 1571 steps (26 s at 60 Hz) (recorded OpenRAL run, `openral sim run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/leisaac-pick-orange_success_start.jpg) | ![mid](media/leisaac-pick-orange_success_mid.jpg) | ![end](media/leisaac-pick-orange_success_end.jpg) |
+
+Full clip: [leisaac-pick-orange_success.mp4](media/leisaac-pick-orange_success.mp4)
+
 ## What this skill does
 
 Picks the three oranges off LeIsaac's kitchen counter and puts them on the plate.

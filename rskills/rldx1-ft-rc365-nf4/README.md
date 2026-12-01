@@ -55,6 +55,24 @@ whose README is canonical for the RLDX-1 family's architecture, license,
 auto-managed sidecar lifecycle, and NF4 quantization. Read it first. Below: only this checkpoint's
 RC365-specific contract.
 
+## Preview
+
+robocasa pick, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robocasa-pick_success_start.jpg) | ![mid](media/robocasa-pick_success_mid.jpg) | ![end](media/robocasa-pick_success_end.jpg) |
+
+Full clip: [robocasa-pick_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/robocasa-pick_rldx1-rc365-nf4_success/full.mp4)
+
+rc nav, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/rc-nav_success_start.jpg) | ![mid](media/rc-nav_success_mid.jpg) | ![end](media/rc-nav_success_end.jpg) |
+
+Full clip: [rc-nav_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/simulation/rc-nav_rldx1-rc365-nf4_success/full.mp4)
+
 ## Run
 
 The `rldx` adapter auto-spawns the sidecar with `--embodiment-tag GENERAL_EMBODIMENT` (the model card's own inference example) on first observation:

@@ -29,6 +29,12 @@ A `kind: playbook` rSkill: a symbolic S2 decision procedure the Reasoner
 reads, not a neural policy. It has no weights; the authored
 [`PLAYBOOK.md`](./PLAYBOOK.md) is its runtime.
 
+## Preview
+
+![Flow diagram of the find-object playbook](media/preview.png)
+
+A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.md`: recall, memory prior, ranked candidate places, and a bounded navigate / open / look loop that ends in a confirmed pose or an operator handoff.
+
 ## What this skill does
 
 Locates a named object the request didn't give a pose for. It recalls the object

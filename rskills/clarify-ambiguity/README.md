@@ -30,6 +30,12 @@ A `kind: playbook` rSkill: a symbolic S2 decision procedure the Reasoner
 reads, not a neural policy. It has no weights; the authored
 [`PLAYBOOK.md`](./PLAYBOOK.md) is its runtime.
 
+## Preview
+
+![Flow diagram of the clarify-ambiguity playbook](media/preview.png)
+
+A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.md`: detect the ambiguity, resolve it from memory, then the scene, and ask the operator only when it is still ambiguous before an irreversible action.
+
 ## What this skill does
 
 Resolves an underspecified or ambiguous goal **before** acting. When the request

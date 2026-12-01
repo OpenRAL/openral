@@ -57,3 +57,13 @@ Differences from the canonical sibling:
   vendor agreement with RLWRLD for commercial deployment).
 
 Upstream: <https://huggingface.co/RLWRLD/RLDX-1-FT-SIMPLER-WIDOWX>
+
+## Preview
+
+simpler env, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/simpler-env_fail_start.jpg) | ![mid](media/simpler-env_fail_mid.jpg) | ![end](media/simpler-env_fail_end.jpg) |
+
+Full clip: [simpler-env_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/simpler-env_rldx1-widowx-nf4_fail/full.mp4)

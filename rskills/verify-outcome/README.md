@@ -30,6 +30,12 @@ A `kind: playbook` rSkill: a symbolic S2 decision procedure the Reasoner
 reads, not a neural policy. It has no weights; the authored
 [`PLAYBOOK.md`](./PLAYBOOK.md) is its runtime.
 
+## Preview
+
+![Flow diagram of the verify-outcome playbook](media/preview.png)
+
+A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.md`: a yes/no scene question, a reward-monitor cross-check and an optional pose check, classified as success, failure or a question to the operator.
+
 ## What this skill does
 
 Closes the loop after a skill or subtask completes (Inner Monologue). The action
