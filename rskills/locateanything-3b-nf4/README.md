@@ -46,6 +46,12 @@ license_link: https://huggingface.co/nvidia/LocateAnything-3B/blob/main/LICENSE
 > **No actuators.** The wrapped upstream weights are NVIDIA non-commercial
 > research/evaluation weights.
 
+## Preview
+
+![LocateAnything-3B boxes on a LIBERO sim frame](media/preview.png)
+
+Real output of this skill's `LocateAnythingDetector` (built by `build_manifest_detector` from this manifest; NF4 weights from `weights_uri`, bf16 compute, CUDA sidecar, 2.9 GB VRAM, `max_side` 512) for the query `can</c>bottle</c>box</c>basket</c>milk carton` on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480). The model gives no per-box score, so every box reads 1.00; the milk carton came back as two boxes, `milk` and `carton`.
+
 ## Quick Start
 
 ```bash
