@@ -335,7 +335,8 @@ std::size_t clear_identity_cells(openral_msgs::msg::OccupancyVoxels& grid,
 
 std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
                                   const std::vector<PayloadPrimitive>& body, const SelfMask& mask,
-                                  const std::vector<IdentityPiece>& keep) {
+                                  const std::vector<IdentityPiece>& keep,
+                                  const IdentityKeepOut& keep_out) {
   if (body.size() != mask.size()) {
     return 0;  // the mask was not built from these primitives: clear nothing
   }
@@ -345,7 +346,8 @@ std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
     cleared += clear_cells_near(grid, body[i].pose.getOrigin(),
                                 primitive_bounding_radius(body[i]) + mask.padding(i),
                                 [&](const tf2::Vector3& c) {
-                                  return mask.contains(c) && !identity_covers(keep, c, half_cell);
+                                  return mask.contains(c) && !identity_covers(keep, c, half_cell) &&
+                                         !identity_keeps(keep_out, c, grid.resolution);
                                 });
   }
   return cleared;

@@ -177,13 +177,15 @@ std::size_t clear_identity_cells(openral_msgs::msg::OccupancyVoxels& grid,
 /// The robot's own body, MoveIt's occupancy-map convention: clear from `grid` every
 /// occupied cell whose centre `mask` contains (within its padding of one of `body`, the
 /// robot's collision primitives posed in the grid's frame, a box refined by its tight
-/// hull) unless a `keep` piece (a held payload) covers it ⊕ half a cell. `mask` must have
-/// been built from `body`, in order (`SelfMask::set`); otherwise nothing is cleared.
+/// hull) unless a `keep` piece (a held payload) covers it ⊕ half a cell or `keep_out` keeps
+/// it (`identity_keeps`: every tracked object's box). `mask` must have been built from
+/// `body`, in order (`SelfMask::set`); otherwise nothing is cleared.
 /// No dilation past the mask's padding. Never marks. Returns cells cleared.
 /// Hazard row owed, Safety-WG review pending: this removes occupancy.
 std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
                                   const std::vector<PayloadPrimitive>& body, const SelfMask& mask,
-                                  const std::vector<IdentityPiece>& keep);
+                                  const std::vector<IdentityPiece>& keep,
+                                  const IdentityKeepOut& keep_out);
 
 /// Append to `out` the poses from `a` (exclusive) to `b` (inclusive), interpolated
 /// so no point within `reach_m` of the link origin moves more than `step_m` between

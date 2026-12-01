@@ -155,9 +155,24 @@ protected:
     octomap_pub_->publish(msg);
   }
 
-  void send_world_state(bool holding) {
+  void send_world_state(bool holding, bool tracked_at_a = false) {
     openral_msgs::msg::WorldStateStamped state;
     state.header.stamp = peer_->now();
+    if (tracked_at_a) {
+      // A tracked object resting against the link at A (review of #796: a real object the
+      // clear would erase). Its box is a keep-out, as for every other clear.
+      state.tracked_objects_valid = true;
+      state.tracked_objects.frame_id = "base_link";
+      openral_msgs::msg::TrackedObject track;
+      track.object_id = "trk:1";
+      track.box.frame_id = "base_link";
+      track.box.pose.position.x = kA.x();
+      track.box.pose.position.y = kA.y();
+      track.box.pose.position.z = kA.z();
+      track.box.pose.orientation.w = 1.0;
+      track.box.half_extents.x = track.box.half_extents.y = track.box.half_extents.z = 0.01;
+      state.tracked_objects.objects.push_back(track);
+    }
     if (holding) {
       // A 2 cm sphere held at the hand (geometry-only evidence: identity clearing
       // keeps it mapped, and the self-body clear must not take it either).
@@ -186,10 +201,11 @@ protected:
 
   /// ~1 s of live octrees and world states, and (unless `q` is NaN) a 50 Hz joint-state
   /// stream stamped `joint_age` ago.
-  void run(double q, bool holding = false, rclcpp::Duration joint_age = rclcpp::Duration(0, 0)) {
+  void run(double q, bool holding = false, rclcpp::Duration joint_age = rclcpp::Duration(0, 0),
+           bool tracked_at_a = false) {
     for (int i = 0; i < 6; ++i) {
       send_octree();
-      send_world_state(holding);
+      send_world_state(holding, tracked_at_a);
       for (int k = 0; k < 8; ++k) {
         if (!std::isnan(q)) {
           send_joint_state(q, peer_->now() - joint_age);
@@ -273,6 +289,13 @@ TEST_F(BridgeSelfBodyClearing, AHeldPayloadsCellsAreNeverClearedAsTheBody) {
   EXPECT_TRUE(occupied(kA)) << "the payload's cell, inside the hand's padding, stays";
   EXPECT_FALSE(occupied(kB)) << "the rest of the body is still cleared";
   EXPECT_TRUE(occupied(kC));
+}
+
+TEST_F(BridgeSelfBodyClearing, ATrackedObjectsCellsAreNeverClearedAsTheBody) {
+  start();
+  run(0.0, false, rclcpp::Duration(0, 0), true);
+  // (Without the track, A is cleared: ACellInsideTheBodyOrItsPaddingIsClearedOneJustOutsideIsKept.)
+  EXPECT_TRUE(occupied(kA)) << "a tracked object's cell, inside the link, stays";
 }
 
 }  // namespace

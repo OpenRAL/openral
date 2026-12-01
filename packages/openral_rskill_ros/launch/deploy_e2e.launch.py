@@ -964,6 +964,7 @@ def _bridge_self_clear_params(
     padding_m: float,
     *,
     base_dofs: list[int] | None = None,
+    sim_self_filtered: bool = True,
 ) -> dict[str, object]:
     """``octomap_voxel_bridge``'s self-body clear: the robot's own body is never world.
 
@@ -976,7 +977,10 @@ def _bridge_self_clear_params(
     from ``joint_states_topic`` with the model the self-filter poses
     (``_posed_model_params``). It fails closed (a missing or stale joint state clears
     nothing) and never clears a held payload's cells. Empty (off) for a robot with no
-    collision model. Safety-WG review + hazard-log row owed.
+    collision model. Only in sim, and only where the self-filter runs
+    (``sim_self_filtered``): elsewhere octomap already ray-clears the robot's volume, so the
+    clear could only erase real world cells, and the real-hardware path waits on Safety-WG
+    review and its hazard-log row.
 
     Example:
         >>> from openral_core import RobotDescription
@@ -986,8 +990,12 @@ def _bridge_self_clear_params(
         >>> p = _bridge_self_clear_params({"collision_n_links": 1}, d, "/joint_states", 0.02)
         >>> p["self_clear_enabled"], p["self_clear_padding_m"], p["base_frame"]
         (True, 0.02, 'openarm_base')
+        >>> _bridge_self_clear_params(
+        ...     {"collision_n_links": 1}, d, "/joint_states", 0.02, sim_self_filtered=False
+        ... )
+        {}
     """
-    if int(cast("int", collision_params.get("collision_n_links", 0))) <= 0:
+    if not sim_self_filtered or int(cast("int", collision_params.get("collision_n_links", 0))) <= 0:
         return {}
     return {
         **_posed_model_params(description, collision_params, base_dofs),
@@ -5994,6 +6002,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         runtime_joint_states_topic or "/joint_states",
                         rig.robot_self_filter_padding_m,
                         base_dofs=base_dofs,
+                        sim_self_filtered=hal_mode == "sim" and bool(self_filter_nodes),
                     ),
                     "base_frame": octomap_base_frame,
                     "octomap_topic": "/octomap_binary",

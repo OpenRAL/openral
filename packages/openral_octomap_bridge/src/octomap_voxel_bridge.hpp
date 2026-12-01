@@ -81,6 +81,9 @@
 
 namespace openral_octomap_bridge {
 
+/// Joint samples further apart than this do not pose one configuration (self-body clear).
+inline constexpr double kSelfClearMaxSkewS = 0.05;
+
 class OctomapVoxelBridge : public rclcpp::Node {
 public:
   explicit OctomapVoxelBridge(const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
@@ -356,14 +359,18 @@ private:
              "collision_base_dofs", std::vector<std::int64_t>{})) {
       base_dofs.push_back(static_cast<std::size_t>(d));
     }
+    // Read once here: a later `ros2 param set` would report a value the node ignores.
+    rcl_interfaces::msg::ParameterDescriptor startup_only;
+    startup_only.read_only = true;
     // The self-filter's `padding_m` (DeployRuntime.robot_self_filter_padding_m): the
     // same blind shell, no wider.
-    self_clear_padding_m_ = this->declare_parameter<double>("self_clear_padding_m", 0.02);
+    self_clear_padding_m_ =
+        this->declare_parameter<double>("self_clear_padding_m", 0.02, startup_only);
     // How old the newest AND the oldest required joint sample may be (either way: a
     // future stamp is a disagreeing clock). The body is posed where it was measured,
     // never extrapolated.
     self_clear_max_age_s_ =
-        this->declare_parameter<double>("self_clear_max_joint_state_age_s", 0.1);
+        this->declare_parameter<double>("self_clear_max_joint_state_age_s", 0.1, startup_only);
     const auto joint_states_topic =
         this->declare_parameter<std::string>("joint_states_topic", "/joint_states");
     const auto& names = declared.joint_names;
@@ -410,7 +417,7 @@ private:
     }
     self_joints_ = std::make_unique<PeerJoints>(names.size());
     self_joint_sub_ = this->create_subscription<sensor_msgs::msg::JointState>(
-        joint_states_topic, rclcpp::SensorDataQoS().keep_last(50),
+        joint_states_topic, rclcpp::SensorDataQoS().keep_last(10),
         [this](sensor_msgs::msg::JointState::SharedPtr msg) { on_self_joint_state(*msg); });
     self_clear_ok_ = true;
     RCLCPP_WARN(this->get_logger(),
@@ -459,9 +466,36 @@ private:
                 !within_age(age_s(self_joints_->newest_ns(self_required_)),
                             self_clear_max_age_s_))) {
       why = "joint state stale or from the future";
+    } else if (!self_required_.empty() &&
+               static_cast<double>(self_joints_->newest_ns(self_required_) -
+                                   self_joints_->oldest_ns(self_required_)) *
+                       1e-9 >
+                   kSelfClearMaxSkewS) {
+      // Joints sampled far apart pose distal links where the arm never was.
+      why = "joint samples too far apart to pose one configuration";
     } else if (state == nullptr || !within_age((now - rclcpp::Time(state->header.stamp)).seconds(),
                                                attached_state_timeout_s_)) {
       why = "no fresh world state, so a held payload is unknown";
+    }
+    if (why == nullptr && state->tracked_objects_valid &&
+        !tracked_set_usable(*state, base_frame_)) {
+      why = "the tracked set is not in the grid's frame";
+    }
+    if (why == nullptr) {
+      // Every tracked object's box is kept, as every other clear keeps them: a real object
+      // resting against a link is never erased by it.
+      self_keep_out_ = IdentityKeepOut{};
+      self_keep_out_.floor_point = tf2::Vector3(0.0, 0.0, -1e9);  // no floor plane here
+      if (state->tracked_objects_valid) {
+        for (const auto& track : state->tracked_objects.objects) {
+          PayloadPrimitive box;
+          if (!track_box(track, box)) {
+            why = "a tracked object's box cannot be placed";
+            break;
+          }
+          self_keep_out_.boxes.push_back(box);
+        }
+      }
     }
     if (why == nullptr) {
       self_keep_.clear();
@@ -499,7 +533,8 @@ private:
     place_self_primitives(self_model_, self_link_world_, tf2::Transform::getIdentity(), self_body_,
                           &self_hulls_);
     self_mask_.set(self_body_, self_clear_padding_m_, self_hulls_);
-    const std::size_t cleared = clear_self_body_cells(grid, self_body_, self_mask_, self_keep_);
+    const std::size_t cleared =
+        clear_self_body_cells(grid, self_body_, self_mask_, self_keep_, self_keep_out_);
     if (cleared > 0) {
       // Declared static geometry is never cleared.
       mark_base_points(grid, static_points_);
@@ -950,6 +985,7 @@ private:
   SelfMask self_mask_;
   std::vector<IdentityPiece> self_pieces_;
   std::vector<IdentityPiece> self_keep_;
+  IdentityKeepOut self_keep_out_;  ///< every tracked object's box (self-body clear)
   std::uint64_t self_cleared_total_{0};
   std::uint64_t self_clear_refused_{0};
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr self_joint_sub_;
