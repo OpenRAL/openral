@@ -70,7 +70,7 @@ def test_shipped_skill_dtype_is_unchanged(skill: str, default: str | None, expec
 
 
 def test_internvla_runs_bf16_on_open_and_nf4_under_pro(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``quantization.extra.pro_dtype``: one manifest, bf16 on open, NF4 once Pro is installed.
+    """``quantization.pro_default``: one manifest, bf16 on open, NF4 once Pro is installed.
 
     Runs either way: the expectation follows whether Pro is installed on this host.
     """
@@ -83,13 +83,13 @@ def test_internvla_runs_bf16_on_open_and_nf4_under_pro(monkeypatch: pytest.Monke
     # The VRAM checks budget the same dtype the load picks.
     assert manifest.active_min_vram_gb(pro_installed=False) == 16.6
     assert manifest.active_min_vram_gb(pro_installed=True) == 7.0
-    # An explicit override still wins over pro_dtype.
+    # An explicit override still wins over pro_default.
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")
     assert plan_quantization(_spec(skill), manifest, default="bf16").dtype == "bf16"
 
 
 def test_vram_checks_budget_the_resolved_dtype(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pair check budgets what loads: an env override beats ``pro_dtype``.
+    """The pair check budgets what loads: an env override beats ``pro_default``.
 
     A Pro host running InternVLA-N1 with ``OPENRAL_QUANTIZATION_DTYPE=bf16`` loads
     16.6 GB; budgeting the manifest's Pro dtype (7.0 GB) accepted a pair that OOMs.
@@ -116,17 +116,21 @@ def test_vram_checks_budget_the_resolved_dtype(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "nf4")
     assert resolved_runtime_dtype(vla) == QuantizationDtype.INT4
 
-    # A resolved dtype with no declared size is still refused, not budgeted at 0.
-    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "fp16")
-    with pytest.raises(ROSConfigError, match="VLA fp16"):
-        assert_vla_reward_fits(
-            vla, reward, 80.0, pro_installed=True, vla_dtype=resolved_runtime_dtype(vla)
-        )
+    # A dtype the rSkill does not ship (neither its default nor a variant) is
+    # refused before any VRAM budgeting (ADR-0139), including tokens the schema
+    # has no dtype for.
+    for token in ("fp16", "q3_k"):
+        monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, token)
+        with pytest.raises(ROSConfigError, match=f"does not ship dtype '{token}'"):
+            resolved_runtime_dtype(vla)
 
-    # A token the schema has no dtype for cannot key min_vram_gb at all.
-    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "q3_k")
-    with pytest.raises(ROSConfigError, match="not a QuantizationDtype"):
-        resolved_runtime_dtype(vla)
+    # A resolved dtype with no declared size is still refused, not budgeted at 0.
+    unsized = vla.model_copy(update={"min_vram_gb": {QuantizationDtype.INT4: 7.0}})
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")
+    with pytest.raises(ROSConfigError, match="VLA bf16"):
+        assert_vla_reward_fits(
+            unsized, reward, 80.0, pro_installed=True, vla_dtype=resolved_runtime_dtype(unsized)
+        )
 
 
 def test_resolved_dtype_reads_policy_extras_like_the_runner(

@@ -1047,12 +1047,12 @@ class TestRepoNameIsCanonical:
             "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose", kind="ros_action"
         )
 
-    def test_weight_bearing_kind_requires_a_quant_segment(self) -> None:
+    def test_weight_bearing_kind_needs_no_quant_segment(self) -> None:
         from openral_core import repo_name_is_canonical
 
-        # A VLA needs the 5th (quant) segment; the 4-part ROS shape is rejected.
-        assert not repo_name_is_canonical("OpenRAL/rskill-smolvla-franka_panda-libero", kind="vla")
-        # ...and `none` is not a valid quant token for a weight-bearing kind.
+        # ADR-0139: the precision is a manifest variant, so a VLA id has 4 parts.
+        assert repo_name_is_canonical("OpenRAL/rskill-smolvla-franka_panda-libero", kind="vla")
+        # A legacy 5th segment must still be a real quant token: `none` is not one.
         assert not repo_name_is_canonical(
             "OpenRAL/rskill-smolvla-franka_panda-libero-none", kind="vla"
         )
@@ -1165,7 +1165,8 @@ class TestExpectedRepoName:
             embodiment_tags=["franka_panda"],
             evaluated_tasks=["libero_spatial/3"],
         )
-        assert expected_repo_name(m) == "openral/rskill-smolvla-franka_panda-libero_spatial-fp32"
+        # A name without a legacy dtype segment gets the ADR-0139 shape (no dtype).
+        assert expected_repo_name(m) == "openral/rskill-smolvla-franka_panda-libero_spatial"
 
     def test_preserves_owner_prefix(self) -> None:
         from openral_core import expected_repo_name
@@ -1182,13 +1183,14 @@ class TestExpectedRepoName:
             embodiment_tags=["franka_panda"],
             evaluated_tasks=["robotwin"],
         )
-        assert expected_repo_name(m) == "openral/rskill-lingbot_vla2-franka_panda-robotwin-fp32"
+        assert expected_repo_name(m) == "openral/rskill-lingbot_vla2-franka_panda-robotwin"
 
     def test_int4_maps_to_nf4_token(self) -> None:
+        """A legacy id (it still ends in a dtype) keeps its dtype segment until migrated."""
         from openral_core import expected_repo_name
 
         m = self._vla(
-            "openral/rskill-x",
+            "openral/rskill-wrong-so100-x-bf16",
             embodiment_tags=["so100_follower"],
             evaluated_tasks=["libero_object"],
             quantization={"dtype": "int4", "backend": "pytorch"},

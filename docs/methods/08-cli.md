@@ -150,9 +150,11 @@ Two controls, covering different directions: confinement stops a sim reaching a 
 ### `python/cli/src/openral_cli/_hf_publish.py`
 _Shared HF Hub publishing helpers, de-duped from `tools/rskill_publisher.py`._
 
-- `resolve_token(token_arg: str | None = None) -> str` — Resolve the HF token from arg → `HF_TOKEN` → `HUGGINGFACE_HUB_TOKEN`. Raises `ROSConfigError` with actionable hint when missing. (L47)
-- `ensure_private(api: HfApi, repo_id: str, *, repo_type: str = "model") -> None` — Re-fetch repo metadata and raise `ROSConfigError` if the repo is public. Critical safety gate; `repo_type` supports `"model"` / `"dataset"` / `"space"`. (L80)
-- `IGNORE_PATTERNS: Final[list[str]]` — Glob patterns excluded from every upload (`.env`, `__pycache__`, `*.key`, etc.). (L35)
+- `resolve_token(token_arg: str | None = None) -> str` — Resolve the HF token from arg → `HF_TOKEN` → `HUGGINGFACE_HUB_TOKEN`. Raises `ROSConfigError` with actionable hint when missing. (L87)
+- `ensure_private(api: HfApi, repo_id: str, *, repo_type: str = "model") -> None` — Re-fetch repo metadata and raise `ROSConfigError` if the repo is public. Critical safety gate; `repo_type` supports `"model"` / `"dataset"` / `"space"`. (L120)
+- `IGNORE_PATTERNS: Final[list[str]]` — Glob patterns excluded from every upload (`.env`, `__pycache__`, `*.key`, etc.). (L44)
+- `DEVICE_BOUND_SUFFIXES: Final[frozenset[str]]` — `{.engine, .plan, .trt}`: TensorRT engines, compiled for one GPU and TensorRT version, never published (ADR-0139).
+- `refuse_device_bound_artifacts(folder: Path) -> None` — Raise `ROSConfigError` listing any device-compiled file under `folder`; the rSkill publisher (dry run too) and `tools/quantize_rskill.py` call it before uploading.
 
 ### `python/cli/src/openral_cli/_rskill_doc_validator.py`
 _rSkill README + manifest publish-readiness validator (the publish gate)._

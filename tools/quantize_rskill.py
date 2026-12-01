@@ -539,6 +539,9 @@ def _verify_auto_map_complete(out_dir: Path) -> None:
 
 def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None:
     """Create the target repo (idempotent) and upload the contents of ``out_dir``."""
+    from openral_cli._hf_publish import refuse_device_bound_artifacts
+
+    refuse_device_bound_artifacts(out_dir)
     api = HfApi(token=token)
     print(f"[quantize] ensuring HF repo {target_repo} exists...", flush=True)
     api.create_repo(repo_id=target_repo, repo_type="model", exist_ok=True, private=False)
