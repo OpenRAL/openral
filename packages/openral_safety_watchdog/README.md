@@ -56,6 +56,8 @@ activation would E-stop and latch on every boot, so the node has an explicit gat
 | `result_only_topic` | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` from the rskill runner: a goal that publishes no chunks (a wrapped result-only rSkill, Nav2), with the runner's own wall bound. Gated mode only; empty disables it, so every goal keeps the first-chunk window. |
 | `result_only_grace_s` | `30.0` | Added to an announced bound: the runner's goal-accept wait (up to 15 s, not stoppable) and its cancel of the wrapped goal (up to 5 s + 5 s) can run past its budget. Must be finite and > 0, else configure fails. |
 | `result_only_max_s` | `1800.0` | Ceiling on a result-only window, whatever bound the runner announces; a capped bound is logged as a warning. Must be finite and > 0, else configure fails. |
+
+A `ResultOnlyGoal` with `ends_at_next_chunk` covers one blocking step of a goal, not the whole goal: the runner sends it before each MoveIt plan it makes (the moves home, the approach to a starting pose), with the plan's own bound. The step is held to that bound plus `result_only_grace_s`, and the goal's next chunk ends the window, so the stream deadline applies again (openral-pro#109: planning past 8 s on a loaded host e-stopped a healthy runner).
 | `safety_status_topic` | `/openral/safety_status` | Latched `SafetyStatus`. The post-estop latch is released only on a `latched=True` → `latched=False` **transition** observed after this node latched (see below); a sample older than `SAFETY_STATUS_LIVENESS_S` (3 s, HZ-0096-1) is ignored as unknown. Empty makes the node one-shot per activation. |
 
 The window is re-based whenever a goal id that was not live becomes live — not

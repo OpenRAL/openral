@@ -2573,7 +2573,10 @@ if _ROS2_AVAILABLE:
                 skill.stop_check = _goal_ended
                 if skill.result_only:
                     self._announce_result_only_goal(
-                        goal_handle, skill, budget, wall_start_ns=budget_wall_start_ns
+                        goal_handle,
+                        str(skill.name),
+                        float(budget.wall_bound_s),
+                        wall_start_ns=budget_wall_start_ns,
                     )
             # Absolute deadlines absorb tick work into the configured period.
             chunk_index, next_tick_deadline = 0, time.perf_counter()
@@ -3136,6 +3139,18 @@ if _ROS2_AVAILABLE:
 
             assert self._hal is not None
             assert self._aggregator is not None
+            # The first step plans (MoveIt) and publishes nothing until the plan returns: the
+            # deadman bounds that step by the plan's own deadline, not the 8 s stream
+            # deadline (openral-pro#109: planning past 8 s on a loaded host e-stopped it).
+            bound = getattr(approach, "dispatch_wall_bound_s", None)
+            if isinstance(bound, float):
+                self._announce_result_only_goal(
+                    goal_handle,
+                    str(getattr(approach, "name", "moveit")),
+                    bound,
+                    wall_start_ns=time.time_ns(),
+                    until_next_chunk=True,
+                )
             # The replay holds a waypoint until it is due / reached, so it must be ticked at
             # the control rate like the main loop, not spun.
             period_s = 1.0 / max(self._control_rate_hz(), 1.0)
@@ -3350,22 +3365,21 @@ if _ROS2_AVAILABLE:
         def _announce_result_only_goal(
             self,
             goal_handle: Any,  # reason: rclpy ServerGoalHandle is untyped
-            skill: ROSActionRskill,
-            budget: ExecutionBudget,
+            rskill_id: str,
+            bound_s: float,
             *,
             wall_start_ns: int,
+            until_next_chunk: bool = False,
         ) -> None:
             """Tell the deadman watchdog this goal publishes no chunks, and its wall bound.
 
             Without it the watchdog's first-chunk window e-stops every Nav2 goal longer
             than that window. The bound is the one this runner enforces itself
             (``ExecutionBudget.wall_bound_s``); a disabled budget announces nothing, so the
-            goal keeps the first-chunk window.
+            goal keeps the first-chunk window. ``until_next_chunk``: only one blocking
+            step publishes none (a MoveIt plan), and the window ends at the next chunk.
             """
-            if self._result_only_pub is None:
-                return
-            bound_s = float(budget.wall_bound_s)
-            if bound_s <= 0.0:
+            if self._result_only_pub is None or bound_s <= 0.0:
                 return
             from openral_msgs.msg import ResultOnlyGoal
 
@@ -3373,12 +3387,14 @@ if _ROS2_AVAILABLE:
             msg.goal_uuid = [int(b) for b in goal_handle.goal_id.uuid]
             msg.wall_start.sec = wall_start_ns // 1_000_000_000
             msg.wall_start.nanosec = wall_start_ns % 1_000_000_000
-            msg.rskill_id = str(skill.name)
+            msg.rskill_id = rskill_id
             msg.wall_bound_s = bound_s
+            msg.ends_at_next_chunk = until_next_chunk
             if self._publish_unless_shut_down(self._result_only_pub, msg, "result-only goal"):
                 self.get_logger().info(
-                    f"rskill_runner.result_only_goal: {skill.name!r} publishes no chunks; "
-                    f"deadman bound {bound_s:.1f} s wall"
+                    f"rskill_runner.result_only_goal: {rskill_id!r} publishes no chunks"
+                    + (" until its plan returns" if until_next_chunk else "")
+                    + f"; deadman bound {bound_s:.1f} s wall"
                 )
 
         def _publish_episode_marker(self, *, phase: int, task_string: str, success: bool) -> None:
