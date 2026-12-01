@@ -854,6 +854,28 @@ def test_a_goal_s_arrival_tolerance_counts_a_sagging_arm_as_arrived() -> None:
             assert not arrives
 
 
+def test_the_arrival_allowance_never_reaches_a_prismatic_joint() -> None:
+    """Review of #802: the allowance is radians; the AMR's lift (prismatic, metres) keeps the
+    default, or it would count as arrived 10 cm off its target."""
+    manifest = RSkillManifest.from_yaml(str(_REPO_ROOT / "rskills/rskill-moveit/rskill.yaml"))
+    amr = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/openamrobot_v2/robot.yaml"))
+    skill = ROSActionRskill(
+        manifest=manifest,
+        ros_node=None,
+        robot_description=amr,
+        prompt="move home",
+        prompt_metadata_json="",
+    )
+    skill._arrival_tol = 0.1
+    assert "lift_joint" in skill._prismatic
+    assert skill._joint_tol("lift_joint") == 0.05
+    assert skill._joint_tol("left_joint2") == 0.1
+    from openral_rskill.ros_action_rskill import MAX_ARRIVAL_TOLERANCE_RAD, take_arrival_tolerance
+
+    with pytest.raises(ROSConfigError, match="arrival_tolerance_rad"):
+        take_arrival_tolerance({"arrival_tolerance_rad": MAX_ARRIVAL_TOLERANCE_RAD + 0.01})
+
+
 def test_replay_paces_by_time_from_start_and_completes_once_reached() -> None:
     """An arm that tracks every command: waypoints go out on schedule, then success."""
     times_s = [0.0, 0.3, 0.6]

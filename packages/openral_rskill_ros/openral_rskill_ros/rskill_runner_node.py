@@ -3224,8 +3224,12 @@ if _ROS2_AVAILABLE:
             set for an Isaac twin whose arms sag under gravity): a replay held to the default
             0.05 rad never counted a sagging shoulder home (aisle v23B: 0.083 rad).
             """
+            from openral_rskill.ros_action_rskill import MAX_ARRIVAL_TOLERANCE_RAD
+
             tolerance = float(self.get_parameter("starting_pose_tolerance").value)
-            return {"arrival_tolerance_rad": tolerance} if tolerance > 0.0 else {}
+            if not tolerance > 0.05:  # the replay's default; never tighter (NaN: none)
+                return {}
+            return {"arrival_tolerance_rad": min(tolerance, MAX_ARRIVAL_TOLERANCE_RAD)}
 
         def _starting_pose_bounds(self, *, arrival: bool = True) -> list[tuple[float, float]]:
             """Per-joint (max speed, tolerance) for the starting-pose move.
