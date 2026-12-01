@@ -47,6 +47,12 @@ openral:
 > [PekingU/rtdetr_v2_r50vd](https://huggingface.co/PekingU/rtdetr_v2_r50vd)
 > (Apache-2.0). This repo adds the OpenRAL `rskill.yaml` manifest.
 
+## Preview
+
+![RT-DETRv2 r50vd detections on a RoboCasa kitchen sim frame](media/preview.png)
+
+Real output of this skill's ONNX `model.onnx` (the Hub copy) through `build_manifest_detector`'s `ObjectsDetector` CPU tier (onnxruntime, fp32) on a RoboCasa GR1 kitchen sim frame (`rskills/rldx1-ft-gr1-nf4/media/rc-pick-cup_success_start.jpg`, 480×480), score ≥ 0.5. The cup and toaster are right; the "knife" and "scissors" boxes are the robot's fingers.
+
 ## What it does
 
 RT-DETRv2-R50 detects 80 COCO-category objects in each camera frame and

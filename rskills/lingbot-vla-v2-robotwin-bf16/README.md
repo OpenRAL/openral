@@ -49,8 +49,13 @@ processor pipeline.
 
 ## Preview
 
-No rollout media ships with this package yet. Two `robotwin/place_empty_cup` episodes
-were run on an RTX 5090 (see [Evaluation](#evaluation)).
+RoboTwin 2.0 `place_empty_cup` ("place the empty cup on the cup mat"), one episode (seed 0) in SAPIEN on the aloha-agilex, bf16 on an RTX 5090: success in 140 steps (recorded OpenRAL run, `openral benchmark scene`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robotwin-place-cup_success_start.jpg) | ![mid](media/robotwin-place-cup_success_mid.jpg) | ![end](media/robotwin-place-cup_success_end.jpg) |
+
+Full clip: [robotwin-place-cup_success.mp4](media/robotwin-place-cup_success.mp4)
 
 ## What this skill does
 
