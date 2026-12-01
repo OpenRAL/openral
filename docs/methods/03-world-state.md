@@ -220,17 +220,17 @@ _Size-aware map confirmation (#418 step 4)._
 ### `python/world_state/src/openral_world_state/object_tracker/tracks.py`
 _Track table, association by continuity, source-time ageing (#418 steps 5-6)._
 
-- const `LIVE` — Statuses a fit refreshes by continuity (TENTATIVE, CONFIRMED, OCCLUDED, SPLIT, BOUND). (L40)
-- `class TrackStore(frame_id)` — The `TrackedObject` rows; every change bumps `revision`. Contract for binding/release: `get`, `all`, `replace`. (L52)
-  - `revision` (property) — Strictly increasing. (L96)
-  - `get(object_id) -> TrackedObject | None` — (L100)
-  - `all() -> list[TrackedObject]` — Mint order. (L104)
-  - `replace(obj) -> None` — Swap the row for an updated copy; bumps `revision`; `ROSConfigError` on an unknown id, a frame mismatch or an epoch going backwards; logs status transitions. Never mints. (L108)
-  - `mint(**fields) -> TrackedObject` — TENTATIVE `trk:<n>`, never reused; past 32 rows the oldest LOST is dropped, else `ROSConfigError`. (L137)
-  - `drop(object_id) -> None` — Forget a row. (L163)
-  - `snapshot(stamp_ns) -> TrackedObjectSet` — (L168)
-- `associate(tracks, centroid, *, voxel_m) -> tuple[str | None, str]` — `continuity` (a live box holds the centroid or its centre is within a voxel), `tie` (two candidates within one voxel of each other: update nothing, HZ-0115-2), `inferred` (exactly one LOST track within a diameter), else `new`; a RELEASED track takes no fit (never followed: the object is found afresh under a new id). (L183) A SPLIT track takes no fit by continuity (its box holds two bodies: a neighbour inside it is a new object). The tracker ignores a refit of a CONFIRMED/OCCLUDED track whose new box splits on the map (`split_refit_ignored`).
-- `age_tracks(store, now_ns, *, max_age_s, lost_s, keep_lost_s, held=frozenset()) -> None` — Source-clock ageing: CONFIRMED/OCCLUDED without a confirming grid → TENTATIVE (ineligible); TENTATIVE/SPLIT without evidence → LOST; LOST forgotten after `keep_lost_s`. BOUND/RELEASED are not aged here. (L257) A `held` track (a live untracked / provisional hold's candidate, `ObjectTracker.held_ids` from the session) is never aged: Spark banana R335 aged one TENTATIVE mid-carry and the kernel dropped the payload's own cells.
+- const `LIVE` — Statuses a fit refreshes by continuity (TENTATIVE, CONFIRMED, OCCLUDED, SPLIT, BOUND). (L41)
+- `class TrackStore(frame_id)` — The `TrackedObject` rows; every change bumps `revision`. Contract for binding/release: `get`, `all`, `replace`. (L53)
+  - `revision` (property) — Strictly increasing. (L97)
+  - `get(object_id) -> TrackedObject | None` — (L101)
+  - `all() -> list[TrackedObject]` — Mint order. (L105)
+  - `replace(obj) -> None` — Swap the row for an updated copy; bumps `revision`; `ROSConfigError` on an unknown id, a frame mismatch or an epoch going backwards; logs status transitions. Never mints. (L109)
+  - `mint(**fields) -> TrackedObject` — TENTATIVE `trk:<n>`, never reused; past 32 rows the oldest LOST is dropped, else `ROSConfigError`. (L138)
+  - `drop(object_id) -> None` — Forget a row. (L164)
+  - `snapshot(stamp_ns) -> TrackedObjectSet` — (L169)
+- `associate(tracks, centroid, *, voxel_m) -> tuple[str | None, str]` — `continuity` (a live box holds the centroid or its centre is within a voxel), `tie` (two candidates within one voxel of each other: update nothing, HZ-0115-2), `inferred` (exactly one LOST track within a diameter), else `new`; a RELEASED track takes no fit (never followed: the object is found afresh under a new id). (L203) A SPLIT track takes no fit by continuity (its box holds two bodies: a neighbour inside it is a new object). The tracker ignores a refit of a CONFIRMED/OCCLUDED track whose new box splits on the map (`split_refit_ignored`).
+- `age_tracks(store, now_ns, *, max_age_s, lost_s, keep_lost_s, held=frozenset()) -> None` — Source-clock ageing: CONFIRMED/OCCLUDED without a confirming grid → TENTATIVE (ineligible); TENTATIVE/SPLIT without evidence → LOST; LOST forgotten after `keep_lost_s`. BOUND/RELEASED are not aged here. (L277) A `held` track (a live untracked / provisional hold's candidate, `ObjectTracker.held_ids` from the session) is never aged: Spark banana R335 aged one TENTATIVE mid-carry and the kernel dropped the payload's own cells.
 
 ### `python/world_state/src/openral_world_state/object_tracker/grounding.py`
 _Standing queries (#418 Addendum G): a query lives as long as its goal; never a first-frame snapshot._
