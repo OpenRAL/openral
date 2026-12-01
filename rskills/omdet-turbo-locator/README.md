@@ -47,6 +47,12 @@ This package wraps `hf://omlab/omdet-turbo-swin-tiny-hf` with a `rskill.yaml`
 manifest. It does **not** copy model weights — they are the same Apache-2.0
 checkpoint as its continuous sibling [`omdet-turbo-indoor`](../omdet-turbo-indoor/).
 
+## Preview
+
+![OmDet-Turbo locator detections on a LIBERO sim frame](media/preview.png)
+
+Real output of this skill's `OmDetTurboDetector` backend (built by `build_manifest_detector` from this manifest) for the query `"can, bottle, box, basket, milk carton"` on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480), on CUDA with the backend's default fp32 load, score ≥ 0.3. Boxes returned under several labels show them all.
+
 ## What this skill does
 
 Answers on-demand open-vocabulary localization queries from the reasoner: given

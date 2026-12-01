@@ -30,6 +30,12 @@ A `kind: playbook` rSkill: a symbolic S2 decision procedure the Reasoner
 reads, not a neural policy. It has no weights; the authored
 [`PLAYBOOK.md`](./PLAYBOOK.md) is its runtime.
 
+## Preview
+
+![Flow diagram of the stage-for-manipulation playbook](media/preview.png)
+
+A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.md`: stage the base when there is one, approach the skill's pre-grasp with MoveIt, and hand back only once `query_scene` confirms the pose.
+
 ## What this skill does
 
 Moves the robot into a manipulation skill's declared pre-grasp / `starting_pose`

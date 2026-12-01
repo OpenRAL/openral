@@ -54,6 +54,16 @@ manifest that adds capability checking, license surfacing, latency budgets,
 and local registry integration. It does **not** copy model weights; they
 live on the Hub.
 
+## Preview
+
+libero spatial, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_success_start.jpg) | ![mid](media/libero-spatial_success_mid.jpg) | ![end](media/libero-spatial_success_end.jpg) |
+
+Full clip: [libero-spatial_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/libero-spatial_molmoact2-nf4_success/full.mp4)
+
 ## What this skill does
 
 Performs LIBERO table-top manipulation — picking, placing, opening, and

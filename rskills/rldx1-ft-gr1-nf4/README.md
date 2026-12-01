@@ -50,6 +50,16 @@ whose README is canonical for the RLDX-1 family's architecture, license,
 auto-managed sidecar lifecycle, and NF4 quantization. Read it first. Below: only this checkpoint's
 GR-1-specific contract.
 
+## Preview
+
+rc pick cup, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/rc-pick-cup_success_start.jpg) | ![mid](media/rc-pick-cup_success_mid.jpg) | ![end](media/rc-pick-cup_success_end.jpg) |
+
+Full clip: [rc-pick-cup_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/simulation/rc-pick-cup_rldx1-gr1-nf4_success/full.mp4)
+
 ## Run
 
 The `rldx` adapter auto-spawns the sidecar (`--embodiment-tag GENERAL_EMBODIMENT`, the model card's own inference example) on first observation:

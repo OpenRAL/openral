@@ -75,6 +75,16 @@ subfolder checkpoint (the upstream repo has no root `model.safetensors`).
 > `reproduced_locally: true`: 1 episode per task over the 10 LIBERO-Spatial
 > tasks (seed 0, max 280 steps), `avg_success_rate` 0.9.
 
+## Preview
+
+libero spatial, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_success_start.jpg) | ![mid](media/libero-spatial_success_mid.jpg) | ![end](media/libero-spatial_success_end.jpg) |
+
+Full clip: [libero-spatial_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/libero-spatial_gr00t-n17_success/full.mp4)
+
 ## Upstream model, architecture & training
 
 | Field | Value |

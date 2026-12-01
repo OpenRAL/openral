@@ -41,6 +41,16 @@ openral:
 
 This package wraps [`lerobot/smolvla_libero`](https://huggingface.co/lerobot/smolvla_libero) with a `rskill.yaml` manifest that adds capability checking, license surfacing, latency budgets, and local registry integration. It does **not** copy model weights. (`HuggingFaceVLA/smolvla_libero` was the earlier wrap; its config does not match the paper — see the `rskill.yaml` header.)
 
+## Preview
+
+libero object, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-object_success_start.jpg) | ![mid](media/libero-object_success_mid.jpg) | ![end](media/libero-object_success_end.jpg) |
+
+Full clip: [libero-object_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/libero-object_smolvla_success/full.mp4)
+
 ## Quick start
 
 ```python
