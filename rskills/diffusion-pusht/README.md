@@ -38,6 +38,16 @@ openral:
 This package wraps [`lerobot/diffusion_pusht`](https://huggingface.co/lerobot/diffusion_pusht)
 with a `rskill.yaml` manifest. It does **not** copy model weights.
 
+## Preview
+
+pusht, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/pusht_success_start.jpg) | ![mid](media/pusht_success_mid.jpg) | ![end](media/pusht_success_end.jpg) |
+
+Full clip: [pusht_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/pusht_diffusion_success/full.mp4)
+
 ## Upstream model
 
 | Field | Value |

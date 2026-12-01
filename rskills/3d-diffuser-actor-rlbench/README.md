@@ -44,6 +44,24 @@ openral:
 3D Diffuser Actor — a diffusion policy over end-effector **keyposes** for RLBench,
 running on the CoppeliaSim/PyRep RLBench benchmark backend.
 
+## Preview
+
+rlbench drawer, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/rlbench-drawer_success_start.jpg) | ![mid](media/rlbench-drawer_success_mid.jpg) | ![end](media/rlbench-drawer_success_end.jpg) |
+
+Full clip: [rlbench-drawer_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/rlbench-drawer_3d-diffuser_success/full.mp4)
+
+rlbench jar, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/rlbench-jar_success_start.jpg) | ![mid](media/rlbench-jar_success_mid.jpg) | ![end](media/rlbench-jar_success_end.jpg) |
+
+Full clip: [rlbench-jar_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/rlbench-jar_3d-diffuser_success/full.mp4)
+
 ## What this skill does
 
 Predicts the next end-effector keypose (position + orientation + gripper) from
