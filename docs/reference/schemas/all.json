@@ -14101,6 +14101,7 @@
           "enum": [
             "unknown",
             "succeeded",
+            "partial",
             "failed"
           ],
           "title": "TaskVerdict",

@@ -101,6 +101,7 @@ string outcome_summary
 uint8 TASK_UNKNOWN   = 0
 uint8 TASK_SUCCEEDED = 1
 uint8 TASK_FAILED    = 2
+uint8 TASK_PARTIAL   = 3   # a scene graded the placement above zero, short of success
 uint8 task_outcome
 # task_outcome_json — the `openral_core.TaskOutcome` behind it (verdict, source, reason
 # and the tracked object it was read from); decode with `TaskOutcome.model_validate_json`.

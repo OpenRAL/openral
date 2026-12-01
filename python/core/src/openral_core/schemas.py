@@ -6696,6 +6696,9 @@ class TaskVerdict(StrEnum):
 
     UNKNOWN = "unknown"
     SUCCEEDED = "succeeded"
+    #: Done, short of full credit: a scene graded the placement above zero but below its
+    #: success grade (e.g. ``partial``, ``semi``). The task ends; the reasoner moves on.
+    PARTIAL = "partial"
     FAILED = "failed"
 
 

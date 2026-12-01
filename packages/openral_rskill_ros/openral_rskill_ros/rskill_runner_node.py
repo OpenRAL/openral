@@ -3822,6 +3822,7 @@ if _ROS2_AVAILABLE:
             kinds = ExecuteRskill.Result
             result.task_outcome = {
                 TaskVerdict.SUCCEEDED: kinds.TASK_SUCCEEDED,
+                TaskVerdict.PARTIAL: kinds.TASK_PARTIAL,
                 TaskVerdict.FAILED: kinds.TASK_FAILED,
                 TaskVerdict.UNKNOWN: kinds.TASK_UNKNOWN,
             }[outcome.verdict]
@@ -6247,7 +6248,10 @@ def goal_scene_grade(grade: dict[str, Any] | None, prompt: str) -> dict[str, Any
 
 
 def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
-    """Whether a scene grade ends the goal: its success grade, with the object let go.
+    """Whether a scene grade ends the goal: any grade above zero, with the object let go.
+
+    A ``partial`` or ``semi`` placement is an outcome too: the goal ends and reports it
+    (``TaskVerdict.PARTIAL``) instead of running the policy on to its budget.
 
     A rubric with ``require_released`` already grades a held object not placed. Without it
     a gripper holding the object still in the target passes, so the goal ends only once
@@ -6260,11 +6264,13 @@ def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
         True
         >>> scene_grade_ends_goal({**ok, "require_released": False}, None)
         False
-        >>> scene_grade_ends_goal({**ok, "score": 0.5}, None)
+        >>> scene_grade_ends_goal({**ok, "score": 0.25}, None)
+        True
+        >>> scene_grade_ends_goal({**ok, "score": 0.0}, None)
         False
     """
     outcome = scene_grade_outcome(grade)
-    if grade is None or outcome is None or outcome.verdict is not TaskVerdict.SUCCEEDED:
+    if grade is None or outcome is None or outcome.verdict is TaskVerdict.FAILED:
         return False
     if grade.get("require_released") is True:
         return True
@@ -6279,7 +6285,8 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
 
     ``grade`` is the HAL's ``/openral/sim/placement_grade`` for the goal's prompt. The
     rubric's success grade (its first, the only one scoring 1.0, whatever the scene names
-    it) succeeds; any other grade fails. A scene that grades the prompt decides the goal;
+    it) succeeds; a lower grade above zero (``partial``, ``semi``) is ``partial``; zero fails.
+    A scene that grades the prompt decides the goal;
     the tracker's judgement is only for scenes without one.
 
     Example:
@@ -6288,6 +6295,8 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
         >>> scene_grade_outcome({"prompt": "p", "grade": "placed", "score": 1.0}).verdict.value
         'succeeded'
         >>> scene_grade_outcome({"prompt": "p", "grade": "partial", "score": 0.5}).verdict.value
+        'partial'
+        >>> scene_grade_outcome({"prompt": "p", "grade": "fail", "score": 0.0}).verdict.value
         'failed'
         >>> scene_grade_outcome(None) is None
         True
@@ -6296,10 +6305,18 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
         return None
     name = str(grade.get("grade", ""))
     try:
-        success = float(grade.get("score", 0.0)) >= 1.0
+        score = float(grade.get("score", 0.0))
     except (TypeError, ValueError):
-        success = False  # an unreadable score is not a success
-    verdict = TaskVerdict.SUCCEEDED if success else TaskVerdict.FAILED
+        score = 0.0  # an unreadable score is not a success
+    if not score >= 0.0:  # NaN
+        score = 0.0
+    verdict = (
+        TaskVerdict.SUCCEEDED
+        if score >= 1.0
+        else TaskVerdict.PARTIAL
+        if score > 0.0
+        else TaskVerdict.FAILED
+    )
     return TaskOutcome(
         verdict=verdict,
         source="scene",

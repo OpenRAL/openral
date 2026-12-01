@@ -512,9 +512,11 @@ def reflect_on_failure(
 
 
 def task_outcome_judged_success(task_outcome_json: str) -> bool:
-    """True when the run's ``TaskOutcome`` is a *judged* success.
+    """True when the run's ``TaskOutcome`` is a *judged* success, full or partial.
 
-    Judged by the scene's own success condition (``scene``) or a declared
+    A ``partial`` verdict (a scene graded the placement above zero, short of its success
+    grade) completes the task too: the mission moves on, and the grade is in the outcome
+    text. Judged by the scene's own success condition (``scene``) or a declared
     ``SuccessCondition`` (``success_condition``). A skill's or a completion check's
     own "done" is not a judgement of the task, and an unreadable payload never reads
     as a success.
@@ -524,6 +526,9 @@ def task_outcome_judged_success(task_outcome_json: str) -> bool:
         >>> ok = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="scene", reason="graded")
         >>> task_outcome_judged_success(ok.model_dump_json())
         True
+        >>> semi = TaskOutcome(verdict=TaskVerdict.PARTIAL, source="scene", reason="'semi'")
+        >>> task_outcome_judged_success(semi.model_dump_json())
+        True
         >>> said = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="skill", reason="done")
         >>> task_outcome_judged_success(said.model_dump_json()), task_outcome_judged_success("{")
         (False, False)
@@ -532,7 +537,7 @@ def task_outcome_judged_success(task_outcome_json: str) -> bool:
         outcome = TaskOutcome.model_validate_json(task_outcome_json or "")
     except ValidationError:
         return False
-    return outcome.verdict is TaskVerdict.SUCCEEDED and outcome.source in {
+    return outcome.verdict in {TaskVerdict.SUCCEEDED, TaskVerdict.PARTIAL} and outcome.source in {
         "scene",
         "success_condition",
     }
