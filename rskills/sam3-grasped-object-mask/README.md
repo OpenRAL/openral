@@ -45,6 +45,12 @@ This package wraps `hf://facebook/sam3` with a `rskill.yaml` manifest. It does
 License on the [model page](https://huggingface.co/facebook/sam3) and export
 `HF_TOKEN` before first use.
 
+## Preview
+
+![SAM 3 point-prompted masks on an SO-101 wrist frame](media/preview.png)
+
+Real output of this skill's `Sam3PointSegmenter` (built by `build_manifest_segmenter` from this manifest) for one positive point at (0.52 W, 0.68 H) on the SO-101 wrist frame `rskills/rskill-smolvla-so101-eraser_place-bf16/media/wrist_mid.png` (320×240, holding an eraser), bf16 on CUDA. All three returned candidates are shown, area ascending, with their advisory scores; the same frame and point as the SAM 2.1 segmenter's preview.
+
 ## What this skill does
 
 Given a camera frame and point prompts (positive at the object, optional
