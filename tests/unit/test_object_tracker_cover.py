@@ -629,7 +629,16 @@ def test_a_placement_is_forgotten_once_the_target_leaves_it() -> None:
     tr._note_placed(t.model_copy(update={"status": TrackStatus.CONFIRMED}))
     tr.store.replace(t.model_copy(update={"status": TrackStatus.CONFIRMED}))
     assert len(tr._resting_placed()) == 1, "still resting there: it vouches"
-    tr.store.replace(t.model_copy(update={"status": TrackStatus.BOUND}))
+    tr.store.replace(
+        t.model_copy(
+            update={
+                "status": TrackStatus.BOUND,
+                "bound_hand": "gripper",
+                "attach_link": "jaw",
+                "pose_in_link": Pose6D(xyz=(0, 0, 0), quat_xyzw=(0, 0, 0, 1), frame_id="jaw"),
+            }
+        )
+    )
     assert tr._resting_placed() == [] and t.object_id not in tr._placed
 
 
@@ -648,5 +657,14 @@ def test_a_retired_targets_placement_is_forgotten_once_a_held_payload_is_over_it
     tr.store.drop(t.object_id)  # retired by the session
     assert len(tr._resting_placed()) == 1, "never seen leaving: it still vouches"
     again = tr.store.mint(**fields)  # the same object, re-found under a new id, then grasped
-    tr.store.replace(again.model_copy(update={"status": TrackStatus.BOUND}))
+    tr.store.replace(
+        again.model_copy(
+            update={
+                "status": TrackStatus.BOUND,
+                "bound_hand": "gripper",
+                "attach_link": "jaw",
+                "pose_in_link": Pose6D(xyz=(0, 0, 0), quat_xyzw=(0, 0, 0, 1), frame_id="jaw"),
+            }
+        )
+    )
     assert tr._resting_placed() == [] and t.object_id not in tr._placed

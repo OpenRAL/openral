@@ -91,6 +91,8 @@ class TrackStore:
         self.frame_id = frame_id
         self._rows: dict[str, TrackedObject] = {}
         self._revision = 0
+        # Tracks whose last update the schema refused (logged once until one lands).
+        self._refused: set[str] = set()
         self._next = 1
 
     @property
@@ -109,12 +111,31 @@ class TrackStore:
     def replace(self, obj: TrackedObject) -> None:
         """Swap the row ``obj.object_id`` for ``obj``; bumps ``revision``.
 
+        An update the row's schema refuses (rows are updated through ``model_copy``, which
+        skips validation: a refit past the grasp-region volume cap) is not applied: the
+        previous row stays, so every consumer, in-process and on the published set, keeps
+        acting on a valid row (a set holding the refused row killed the tracker node,
+        openral-pro#109). Logged once per track until an update lands again.
+
         Raises:
             ROSConfigError: On an unknown id, a frame mismatch or an epoch going backwards.
         """
         old = self._rows.get(obj.object_id)
         if old is None:
             raise ROSConfigError(f"TrackStore.replace: unknown track {obj.object_id!r}")
+        try:
+            # The row's own validators over its fields (nested models are not re-checked).
+            TrackedObject.model_validate(dict(obj))
+        except ValidationError as exc:
+            if obj.object_id not in self._refused:
+                self._refused.add(obj.object_id)
+                log.warning(
+                    "object_tracker.update_refused",
+                    object_id=obj.object_id,
+                    reason=exc.errors()[0]["msg"],
+                )
+            return
+        self._refused.discard(obj.object_id)
         if obj.box.frame_id != self.frame_id:
             raise ROSConfigError(
                 f"TrackStore.replace: {obj.object_id} box in {obj.box.frame_id!r}, "
@@ -167,28 +188,9 @@ class TrackStore:
             self._revision += 1
 
     def snapshot(self, stamp_ns: int) -> TrackedObjectSet:
-        """The whole table as one ``TrackedObjectSet``, less any row its schema refuses.
-
-        Rows are updated through ``model_copy`` (no validation), so a row may sit in a state
-        ``TrackedObject`` refuses (a refit past the grasp-region volume cap). Such a row is left
-        out of the published set and logged, never raised: the set's validation killed the
-        tracker node (openral-pro#109). Leaving it out fails closed: no consumer can exempt
-        anything on a track it is not shown.
-        """
-        rows: list[TrackedObject] = []
-        for row in self.all():
-            try:
-                TrackedObject.model_validate(row.model_dump())
-            except ValidationError as exc:
-                log.warning(
-                    "object_tracker.row_withheld",
-                    object_id=row.object_id,
-                    reason=exc.errors()[0]["msg"],
-                )
-                continue
-            rows.append(row)
+        """The whole table as one ``TrackedObjectSet``."""
         return TrackedObjectSet(
-            frame_id=self.frame_id, stamp_ns=stamp_ns, revision=self._revision, objects=rows
+            frame_id=self.frame_id, stamp_ns=stamp_ns, revision=self._revision, objects=self.all()
         )
 
 

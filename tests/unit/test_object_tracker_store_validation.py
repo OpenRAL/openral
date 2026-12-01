@@ -1,4 +1,4 @@
-"""``TrackStore.snapshot`` withholds a row the schema refuses (openral-pro#109)."""
+"""``TrackStore.replace`` keeps the row when its schema refuses an update (openral-pro#109)."""
 
 from __future__ import annotations
 
@@ -33,13 +33,18 @@ def _store() -> TrackStore:
     return s
 
 
-def test_a_row_past_the_volume_cap_is_withheld_and_the_snapshot_still_builds() -> None:
+def test_an_update_past_the_volume_cap_is_refused_and_the_row_kept() -> None:
     s = _store()
     old = s.get("trk:1")
     assert old is not None
+    revision = s.snapshot(stamp_ns=8).revision
     # 0.35 m cube: 0.043 m^3, past the 0.03 m^3 cap. model_copy skips the validators.
     s.replace(old.model_copy(update={"box": _box(0.175)}))
-    assert s.snapshot(stamp_ns=9).objects == []
+    kept = s.get("trk:1")
+    assert kept is not None and kept.box.half_extents == (0.05, 0.05, 0.05)
+    # The set still builds and still carries the track (a keep-out for the octomap bridge).
+    snap = s.snapshot(stamp_ns=9)
+    assert [o.object_id for o in snap.objects] == ["trk:1"] and snap.revision == revision
 
 
 def test_a_valid_update_still_lands() -> None:
