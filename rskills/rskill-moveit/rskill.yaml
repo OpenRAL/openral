@@ -126,6 +126,11 @@ goal_params_schema:
         frame_id:
           type: string
       required: ["position"]
+    arrival_tolerance_rad:
+      type: number
+      description: >
+        How far (rad) each planned joint may settle from the plan's last waypoint and still
+        count as arrived. Default 0.05.
     allow_hand_contacts:
       type: boolean
       description: >

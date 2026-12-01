@@ -238,6 +238,29 @@ def _merge_nested(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, 
     return out
 
 
+def take_arrival_tolerance(goal: dict[str, Any]) -> float:
+    """Pop the goal's ``arrival_tolerance_rad`` (a replay parameter, never a goal field).
+
+    Returns it, or ``_FINAL_WAYPOINT_TOL_RAD`` when the goal has none.
+
+    Raises:
+        ROSConfigError: Not a number in (0, 1).
+
+    Example:
+        >>> goal = {"arrival_tolerance_rad": 0.1, "request": {}}
+        >>> take_arrival_tolerance(goal), goal
+        (0.1, {'request': {}})
+        >>> take_arrival_tolerance({})
+        0.05
+    """
+    tol = goal.pop("arrival_tolerance_rad", None)
+    if tol is None:
+        return _FINAL_WAYPOINT_TOL_RAD
+    if isinstance(tol, bool) or not isinstance(tol, int | float) or not 0.0 < tol < 1.0:
+        raise ROSConfigError(f"arrival_tolerance_rad must be a number in (0, 1), got {tol!r}")
+    return float(tol)
+
+
 def clamped_start_state(
     desc: RobotDescription, measured: Mapping[str, float]
 ) -> dict[str, Any] | None:
@@ -512,6 +535,8 @@ class ROSActionRskill(rSkillBase):
         self._interface_type: type | None = None
         self._client: Any = None
         self._goal_dict: dict[str, Any] = {}
+        # Worst per-joint error that counts as arrived (goal key ``arrival_tolerance_rad``).
+        self._arrival_tol: float = _FINAL_WAYPOINT_TOL_RAD
         # Cached trajectory in robot-order. Filled on the first step in
         # trajectory mode; empty in result-only mode.
         self._waypoints: list[list[float]] = []
@@ -602,6 +627,7 @@ class ROSActionRskill(rSkillBase):
                     f"decode to a JSON object; got {type(overrides).__name__}."
                 )
             self._goal_dict = _merge_nested(self._goal_dict, overrides)
+        self._arrival_tol = take_arrival_tolerance(self._goal_dict)
 
         # On a host that clears the cuMotion GPU floor, select the
         # cuMotion MoveIt pipeline for MoveGroup goals (per-request `pipeline_id`).
@@ -747,21 +773,17 @@ class ROSActionRskill(rSkillBase):
             if self._track_reached(world_state):
                 self._restart_replay_budget()
             error = self._final_waypoint_error(world_state)
-            if (
-                self._waypoint_index == last
-                and error is not None
-                and error <= _FINAL_WAYPOINT_TOL_RAD
-            ):
+            if self._waypoint_index == last and error is not None and error <= self._arrival_tol:
                 raise ROSRskillGoalSatisfied(
                     f"{self.name}: reached the final of {len(self._waypoints)} waypoints "
-                    f"(worst joint error {error:.3f} rad <= {_FINAL_WAYPOINT_TOL_RAD})."
+                    f"(worst joint error {error:.3f} rad <= {self._arrival_tol})."
                 )
             miss = self._replay_budget.check()
             if miss is not None:
                 measured = "unmeasured" if error is None else f"{error:.3f} rad"
                 raise ROSDeadlineMissed(
                     f"{self.name}: final waypoint not reached (worst joint error "
-                    f"{measured}, tolerance {_FINAL_WAYPOINT_TOL_RAD} rad, settle bound "
+                    f"{measured}, tolerance {self._arrival_tol} rad, settle bound "
                     f"{_REPLAY_SETTLE_TIMEOUT_S:.1f}s past the next waypoint; {miss.kind}: "
                     f"{miss.detail})."
                 )
@@ -825,7 +847,7 @@ class ROSActionRskill(rSkillBase):
     def _track_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
         """Advance ``_reached_index`` to the furthest issued waypoint the arm now measures at.
 
-        Reached means every planned joint within ``_FINAL_WAYPOINT_TOL_RAD`` of it. Only a
+        Reached means every planned joint within the arrival tolerance of it. Only a
         waypoint already commanded counts: a later one the start happens to lie near (a path
         that detours and comes back) would skip the detour. Returns
         whether it advanced (the arm is following, so the settle bound restarts).
@@ -840,7 +862,7 @@ class ROSActionRskill(rSkillBase):
         for k in range(self._waypoint_index, self._reached_index, -1):
             wp = self._waypoints[k]
             if all(
-                abs(float(measured[name]) - wp[i]) <= _FINAL_WAYPOINT_TOL_RAD
+                abs(float(measured[name]) - wp[i]) <= self._arrival_tol
                 for i, name in self._planned_joints
             ):
                 self._reached_index = k

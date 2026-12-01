@@ -19,6 +19,10 @@ Goal keys (``goal_params_json``):
   tip link (``end_effector_tip_link``).
 - ``look_at``: ``{"target_xyz": [x, y, z]}`` or ``{"direction": [dx, dy, dz]}`` (from the
   camera), optional ``"frame_id"``, for ``camera``.
+- ``arrival_tolerance_rad``: how far (rad, or m) each planned joint may settle from the
+  plan's last waypoint and still count as arrived (default 0.05). A drive that holds a
+  steady-state error under load (an Isaac twin's position gains without gravity
+  feed-forward) needs more; the runner passes its own ``starting_pose_tolerance``.
 - ``allow_hand_contacts``: ``true`` waives the planning clearance between the hand links and
   what the robot carries (a scene carrier, e.g. a tote it rides) for this one plan: the hand
   is checked against the carrier's exact shapes, so a move that starts with the hand in it
@@ -277,5 +281,7 @@ def lower_moveit_goal(
             **dict(out.get("planning_options") or {}),
             "planning_scene_diff": hand_contact_scene_diff(desc),
         }
+    if "arrival_tolerance_rad" in goal:
+        out["arrival_tolerance_rad"] = goal["arrival_tolerance_rad"]
     out["request"] = {**dict(goal.get("request") or {}), "group_name": group}
     return builder, out  # type: ignore[return-value]  # reason: _LOWER's builder strings are Builder literals
