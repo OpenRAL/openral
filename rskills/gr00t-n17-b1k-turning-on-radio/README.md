@@ -49,6 +49,14 @@ weights are not copied into this repository.
 
 ## Preview
 
+behavior radio, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/behavior-radio_fail_start.jpg) | ![mid](media/behavior-radio_fail_mid.jpg) | ![end](media/behavior-radio_fail_end.jpg) |
+
+Full clip: [behavior-radio_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/behavior-radio_gr00t-n17_fail/full.mp4)
+
 The official task demonstration is available in the
 [BEHAVIOR challenge gallery](https://behavior.stanford.edu/challenge/tasks/).
 No local rollout image is shipped until the checkpoint has been reproduced on

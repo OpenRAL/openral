@@ -43,6 +43,12 @@ openral:
 > image or video frames plus a natural-language query; returns a text answer.
 > **No actuators.** Apache-2.0.
 
+## Preview
+
+![Qwen3.5-4B prompt and answer on a LIBERO sim frame](media/preview.png)
+
+Real answer of this skill's `QwenSceneVlm` (built by `build_scene_vlm` from this manifest; the NF4 `weights_uri` checkpoint, bf16 compute, CUDA sidecar with thinking on, 3.3 GB VRAM, ~22 s for this query) to the prompt shown, on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480). The text is verbatim; the basket is empty in this frame.
+
 ## Quick Start
 
 ```bash

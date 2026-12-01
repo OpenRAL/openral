@@ -2583,6 +2583,14 @@ class IsaacManifestScene(IsaacSceneBase):
         self._ArticulationAction = ArticulationAction
         self._euler_to_quat = rot_utils.euler_angles_to_quats
 
+        if self._diff_drive is not None:
+            import carb
+
+            # PhysX's exact cylinder barely contacts a box floor: the drive wheels carried no
+            # weight, the frictionless casters did, and the wheels spun in place while odometry
+            # ran on (q5090, AMR aisle). Approximated as convex hulls they grip. Global setting.
+            carb.settings.get_settings().set("/physics/collisionApproximateCylinders", True)
+
         prim_path = (
             self._reference_robot(robot_usd)
             if robot_usd is not None
