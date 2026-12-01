@@ -62,6 +62,16 @@ live on the Hub.
 > manifest → default `"libero"`, and the `"libero"` stats produce garbage
 > actions for this checkpoint. Only set `vla.extra.norm_tag` to override.
 
+## Preview
+
+SO-101 tube insertion in the MuJoCo `so101_box` scene ("insert the orange tube into the slotted block"), one episode (seed 42), NF4 on an RTX 5070 Laptop GPU (8 GB): failure, the tube is not in the block when the 500-step limit runs out (recorded OpenRAL run, `openral sim run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/so101-tube-insertion_fail_start.jpg) | ![mid](media/so101-tube-insertion_fail_mid.jpg) | ![end](media/so101-tube-insertion_fail_end.jpg) |
+
+Full clip: [so101-tube-insertion_fail.mp4](media/so101-tube-insertion_fail.mp4)
+
 ## What this skill does
 
 Performs tabletop manipulation — picking, placing, grasping, and transporting

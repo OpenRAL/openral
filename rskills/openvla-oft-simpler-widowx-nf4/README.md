@@ -40,6 +40,16 @@ openral:
 > OpenVLA-OFT bridge policy (RLinf, PPO-tuned on ManiSkill3 PutOnPlateInScene25),
 > packaged for OpenRAL and locally verified on SimplerEnv WidowX carrot-on-plate.
 
+## Preview
+
+simpler env, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/simpler-env_success_start.jpg) | ![mid](media/simpler-env_success_mid.jpg) | ![end](media/simpler-env_success_end.jpg) |
+
+Full clip: [simpler-env_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/simpler-env_openvla-widowx-nf4_success/full.mp4)
+
 ## What this skill does
 
 Wraps [`RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood`](https://huggingface.co/RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood)

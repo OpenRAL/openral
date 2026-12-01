@@ -60,6 +60,16 @@ base_model_relation: quantized
 > `OPENRAL_ALLOW_NONCOMMERCIAL=1` (or the `--non-commercial` flag
 > on `openral rskill install`) to activate this skill.
 
+## Preview
+
+LIBERO-Spatial task 0 ("pick up the black bowl between the plate and the ramekin and place it on the plate"), one episode (seed 0) in MuJoCo, int8 (LLM.int8) on an RTX 5090: success in 77 steps (recorded OpenRAL run, `openral benchmark run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_success_start.jpg) | ![mid](media/libero-spatial_success_mid.jpg) | ![end](media/libero-spatial_success_end.jpg) |
+
+Full clip: [libero-spatial_success.mp4](media/libero-spatial_success.mp4)
+
 ## Why int8 (and not NF4)
 
 π0.5's 3.4 B backbone **does not fit bf16 on an 8 GB card**: bf16 peaks at
