@@ -456,8 +456,8 @@ def test_a_base_only_skill_turns_the_perception_off_best_effort(
 @pytest.mark.parametrize(
     ("robot", "hal_mode", "backend", "tolerance"),
     [
-        ("openamrobot_v2", "sim", "isaacsim", 0.08),
-        ("openarm", "sim", "isaacsim", 0.08),
+        ("openamrobot_v2", "sim", "isaacsim", 0.10),
+        ("openarm", "sim", "isaacsim", 0.10),
         ("openamrobot_v2", "sim", "mujoco", 0.0),
         ("openamrobot_v2", "real", None, 0.0),
         ("so101_follower", "sim", "isaacsim", 0.0),
@@ -763,6 +763,7 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         return bool(outcome["run"])
 
     node = SimpleNamespace(
+        _moveit_arrival=lambda: {"arrival_tolerance_rad": 0.1},
         _description=SimpleNamespace(
             home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},
             joints=[
@@ -781,7 +782,12 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
 
     assert plan(goal, cancellable=False) is None
     # The unified MoveIt rSkill lowers this per robot (openral_rskill.moveit_goal).
-    assert _json.loads(built[-1]) == {"target": "named_pose", "named_pose": "home"}
+    # The runner's own arrival allowance rides along (a sagging Isaac twin's shoulder).
+    assert _json.loads(built[-1]) == {
+        "target": "named_pose",
+        "named_pose": "home",
+        "arrival_tolerance_rad": 0.1,
+    }
     assert shut  # the planning skill is shut down after the move
     outcome["run"] = False
     assert plan(goal, cancellable=True)[1] == "cancelled"
@@ -889,6 +895,7 @@ def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> Non
         )
     )
     node = SimpleNamespace(
+        _moveit_arrival=lambda: {},
         _description=SimpleNamespace(joints=joints, base_joints=["base_x"]),
         get_parameter=lambda _n: param,
         get_logger=lambda: SimpleNamespace(info=lambda *_a: None),

@@ -73,6 +73,11 @@ The reasoner sends one of four goals in `goal_params_json`:
   `target_xyz`): aim a camera a joint chain moves.
 - `{"target": "joints", "joints": {"<joint>": value}}`: joint targets.
 
+Any goal may add `"arrival_tolerance_rad": <rad>` (default 0.05): how far each planned joint
+may settle from the plan's last waypoint and still count as arrived. The runner's own moves
+pass the robot's starting-pose allowance, which covers an Isaac twin's arm sagging under
+gravity.
+
 ## How it works
 
 `openral_rskill.moveit_goal.lower_moveit_goal` lowers the goal onto the joint, pose or look-at
