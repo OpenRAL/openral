@@ -46,6 +46,16 @@ This package wraps
 `rskill.yaml` manifest that adds capability checking, license surfacing, latency
 budgets, and local registry integration. It does **not** copy model weights.
 
+## Preview
+
+robotwin, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robotwin_fail_start.jpg) | ![mid](media/robotwin_fail_mid.jpg) | ![end](media/robotwin_fail_end.jpg) |
+
+Full clip: [robotwin_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/robotwin_smolvla_fail/full.mp4)
+
 ## What this skill does
 
 A multi-task dual-arm policy for the RoboTwin 2.0 benchmark

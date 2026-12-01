@@ -48,6 +48,16 @@ checkpoints from the same paper. The runnable demo is
 `scenes/benchmark/aloha_insertion.yaml`, wired into the top-level
 `just sim-custom` recipe.
 
+## Preview
+
+aloha insertion, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/aloha-insertion_fail_start.jpg) | ![mid](media/aloha-insertion_fail_mid.jpg) | ![end](media/aloha-insertion_fail_end.jpg) |
+
+Full clip: [aloha-insertion_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/aloha-insertion_act_fail/full.mp4)
+
 ## Upstream model
 
 | Field | Value |

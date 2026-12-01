@@ -41,6 +41,12 @@ This package wraps `hf://facebook/sam3` with a `rskill.yaml` manifest. It does
 License on the [model page](https://huggingface.co/facebook/sam3) and export
 `HF_TOKEN` before first use.
 
+## Preview
+
+![SAM 3 locator detections and masks on a LIBERO sim frame](media/preview.png)
+
+Real output of this skill's `Sam3Detector` backend (built by `build_manifest_detector` from this manifest) for the query `"can, bottle, box, basket, milk carton"` (one SAM 3 pass per label) on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480), bf16 on CUDA, score ≥ 0.5. Tint = the mask outline each detection carries.
+
 ## What this skill does
 
 Answers on-demand open-vocabulary localization queries from the reasoner: given

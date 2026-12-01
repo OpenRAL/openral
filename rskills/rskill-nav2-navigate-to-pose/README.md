@@ -46,6 +46,16 @@ the sibling [`rskill-moveit`](../rskill-moveit/)
 skill, which sets `result_trajectory_field` and replays a joint
 trajectory one waypoint at a time.
 
+## Preview
+
+robocasa navigation, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robocasa-navigation_success_start.jpg) | ![mid](media/robocasa-navigation_success_mid.jpg) | ![end](media/robocasa-navigation_success_end.jpg) |
+
+Full clip: [robocasa-navigation_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/deployment/robocasa-navigation_ros2-nav_success/full.mp4)
+
 ## What this skill does
 
 Navigates the mobile base to a `geometry_msgs/PoseStamped` target via Nav2's
