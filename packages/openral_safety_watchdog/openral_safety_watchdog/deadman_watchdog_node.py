@@ -87,6 +87,11 @@ DEFAULT_RESULT_ONLY_MAX_S = 1800.0
 """Hard ceiling on a result-only goal's window, whatever bound the runner announces."""
 
 _RESULT_ONLY_MAX_TRACKED = 16
+#: A chunk received this soon after a "warming" reopen or a planning-step announcement was
+#: in flight before it: chunks reach the deadman one hop later (through the kernel) than the
+#: runner's own messages, so such a chunk neither ends the step window nor counts as the
+#: reopened window's first chunk. The next one does; the window's own bound still applies.
+_IN_FLIGHT_CHUNK_S = 0.5
 """Announcements kept at once; older ones (goals never seen live) are dropped first."""
 
 DEFAULT_SAFETY_STATUS_TOPIC = "/openral/safety_status"
@@ -188,6 +193,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         install_parameter_guard(self, lambda: self._params_locked)
 
         self._safe_sub: Any = None
+        self._feedback_sub: Any = None
+        # Wall time of the last warming reopen or step announcement (``_IN_FLIGHT_CHUNK_S``).
+        self._opened_by_runner_ns = 0
         self._estop_pub: Any = None
         self._failure_pub: Any = None
         self._estop_sub: Any = None
@@ -282,7 +290,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
                     ExecuteRskill.Impl.FeedbackMessage,
                     arm_status_topic.removesuffix("/status") + "/feedback",
                     self._on_arm_feedback,
-                    10,
+                    # Action feedback is BEST_EFFORT (CLAUDE.md §2); a lost "warming" only
+                    # leaves the stream deadline in force, the conservative side.
+                    QoSProfile(depth=10, reliability=QoSReliabilityPolicy.BEST_EFFORT),
                 )
             result_only_topic = (
                 self.get_parameter("result_only_topic").get_parameter_value().string_value
@@ -361,7 +371,14 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             self._timer = None
         self._result_only.clear()
         self._result_only_step.clear()
-        for attr in ("_safe_sub", "_estop_sub", "_arm_sub", "_status_sub", "_result_only_sub"):
+        for attr in (
+            "_safe_sub",
+            "_estop_sub",
+            "_arm_sub",
+            "_status_sub",
+            "_result_only_sub",
+            "_feedback_sub",
+        ):
             sub = getattr(self, attr)
             if sub is not None:
                 self.destroy_subscription(sub)
@@ -385,7 +402,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         A window announced for one planning step (``ends_at_next_chunk``) ends here: the
         goal streams again, so its stream deadline applies again.
         """
-        self._last_safe_ns = time.time_ns()
+        now = time.time_ns()
+        self._last_safe_ns = now
+        if now - self._opened_by_runner_ns < int(_IN_FLIGHT_CHUNK_S * 1e9):
+            return  # sent before the runner's reopen or announcement: it ends neither
         self._chunk_seen_in_window = True
         for goal in self._result_only_step:
             self._result_only.pop(goal, None)
@@ -409,6 +429,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             return  # still inside its first-chunk window: nothing to reopen
         self._warmed_goal_ids.add(goal)
         now = time.time_ns()
+        self._opened_by_runner_ns = now
         self._last_safe_ns = now
         self._window_opened_ns = now
         self._chunk_seen_in_window = False
@@ -481,6 +502,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         )
         if msg.ends_at_next_chunk:
             self._result_only_step.add(goal)
+            self._opened_by_runner_ns = time.time_ns()
         else:
             self._result_only_step.discard(goal)
         self.get_logger().info(

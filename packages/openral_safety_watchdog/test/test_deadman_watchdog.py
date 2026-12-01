@@ -629,6 +629,22 @@ def test_a_planning_step_is_bounded_by_its_plan_then_the_stream_deadline_applies
         harness.close()
 
 
+def test_a_chunk_already_in_flight_does_not_end_a_planning_step(ros_context: None) -> None:
+    """Review of #798: the replay's last chunk reaches the deadman through the kernel, after
+    the runner's own announcement; it must not end the step window it was sent before."""
+    node = _result_only_node("deadman_plan_inflight", grace_s=0.2)
+    harness = _ResultOnlyHarness(node, "deadman_plan_inflight")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        harness.announce(1, bound_s=1.5, step=True)
+        harness.stream(0.05)  # the chunk that was already on its way
+        harness.idle(0.6)  # planning
+        assert harness.estop == [], "an in-flight chunk ended the planning step's window"
+    finally:
+        harness.close()
+
+
 def test_a_planning_step_that_never_returns_is_still_braked(ros_context: None) -> None:
     """A plan that hangs (or a runner that dies in it) is braked at its bound plus grace."""
     node = _result_only_node("deadman_plan_hang", grace_s=0.2)
@@ -774,9 +790,12 @@ def _warming(goal: int = 1, state: str = "warming") -> Any:
 def _feedback_pub(harness: _Harness) -> Any:
     from openral_msgs.action import ExecuteRskill
 
-    return harness.helper.create_publisher(
-        ExecuteRskill.Impl.FeedbackMessage, _ARM_FEEDBACK_TOPIC, 10
+    pub = harness.helper.create_publisher(
+        ExecuteRskill.Impl.FeedbackMessage,
+        _ARM_FEEDBACK_TOPIC,
+        QoSProfile(depth=10, reliability=QoSReliabilityPolicy.BEST_EFFORT),
     )
+    return pub
 
 
 def test_a_warming_policy_after_the_home_move_gets_the_first_chunk_budget(
@@ -786,6 +805,7 @@ def test_a_warming_policy_after_the_home_move_gets_the_first_chunk_budget(
     feedback = _feedback_pub(harness)
     try:
         harness.activate()
+        assert _spin_until(harness.executor, lambda: feedback.get_subscription_count() > 0)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
         harness.stream(0.3)  # the home move's chunks
         feedback.publish(_warming())
@@ -806,6 +826,7 @@ def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
     feedback = _feedback_pub(harness)
     try:
         harness.activate()
+        assert _spin_until(harness.executor, lambda: feedback.get_subscription_count() > 0)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
         harness.stream(0.3)
         feedback.publish(_warming(goal=7))  # another goal: relaxes nothing
@@ -817,11 +838,13 @@ def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
     feedback = _feedback_pub(harness)
     try:
         harness.activate()
+        assert _spin_until(harness.executor, lambda: feedback.get_subscription_count() > 0)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
         harness.stream(0.3)
         feedback.publish(_warming())
-        harness.idle(0.05)
-        harness.stream(0.2)
+        harness.idle(0.6)  # the reopened window: no stream deadline, past the in-flight band
+        assert harness.estop == [], "the first warming did not reopen the window"
+        harness.stream(0.2)  # the policy's first chunks
         feedback.publish(_warming())  # a second warming in the same goal: not again
         harness.idle(0.05)
         assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
