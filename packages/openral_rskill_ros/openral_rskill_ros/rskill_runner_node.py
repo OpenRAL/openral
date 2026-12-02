@@ -3067,6 +3067,7 @@ if _ROS2_AVAILABLE:
                 {
                     "target": "joints",
                     "joints": {n: v for n, v in zip(names, pose, strict=True) if n in planned},
+                    **self._moveit_arrival(),
                 }
             )
 
@@ -3241,6 +3242,20 @@ if _ROS2_AVAILABLE:
                 )
                 next_deadline = _pace_tick(next_deadline, 1.0 / rate_hz)
             return None
+
+        def _moveit_arrival(self) -> dict[str, float]:
+            """``arrival_tolerance_rad`` for the runner's own MoveIt moves, or nothing.
+
+            The same allowance the starting-pose arrival check takes (``starting_pose_tolerance``,
+            set for an Isaac twin whose arms sag under gravity): a replay held to the default
+            0.05 rad never counted a sagging shoulder home (aisle v23B: 0.083 rad).
+            """
+            from openral_rskill.ros_action_rskill import MAX_ARRIVAL_TOLERANCE_RAD
+
+            tolerance = float(self.get_parameter("starting_pose_tolerance").value)
+            if not tolerance > 0.05:  # the replay's default; never tighter (NaN: none)
+                return {}
+            return {"arrival_tolerance_rad": min(tolerance, MAX_ARRIVAL_TOLERANCE_RAD)}
 
         def _starting_pose_bounds(self, *, arrival: bool = True) -> list[tuple[float, float]]:
             """Per-joint (max speed, tolerance) for the starting-pose move.
@@ -4041,7 +4056,9 @@ if _ROS2_AVAILABLE:
 
             assert self._description is not None
             skill_id = str(self.get_parameter("home_skill_id").value)
-            goal_params = json.dumps({"target": "named_pose", "named_pose": "home"})
+            goal_params = json.dumps(
+                {"target": "named_pose", "named_pose": "home", **self._moveit_arrival()}
+            )
             resolver = self._skill_resolver
             skill: rSkillBase | None = None
             try:
