@@ -30,7 +30,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-internvla_n1-mobile_base-vln-nf4
+# rskill-internvla_n1-mobile_base-vln
 
 > **Runs bf16 in open OpenRAL, NF4 with OpenRAL Pro.** Open OpenRAL loads it at `bf16` (~16.6 GB, a 24 GB card); under ADR-0123 sub-16-bit weights need the OpenRAL Pro quantization package. With Pro installed it switches to `int4 (NF4)` automatically (`quantization.extra.pro_dtype`), which fits an 8 GB card. `OPENRAL_QUANTIZATION_DTYPE` overrides either. The `-nf4` in the name predates the bf16 open default.
 

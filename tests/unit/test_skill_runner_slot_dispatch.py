@@ -278,7 +278,7 @@ def _so101_degrees_slot_manifest() -> tuple[RSkillManifest, RobotDescription]:
     """
     description = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
     raw = RSkillManifest.from_yaml(
-        "rskills/rskill-smolvla-so101-eraser_place-bf16/rskill.yaml"
+        "rskills/rskill-smolvla-so101-eraser_place/rskill.yaml"
     ).model_dump(mode="json")
     raw["action_contract"]["slots"] = [
         {
@@ -340,9 +340,7 @@ def test_joint_path_converts_and_clamps(runner_mod: ModuleType) -> None:
     from openral_rskill._policy_io import PolicyIOCodec
 
     description = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
-    manifest = RSkillManifest.from_yaml(
-        "rskills/rskill-smolvla-so101-eraser_place-bf16/rskill.yaml"
-    )
+    manifest = RSkillManifest.from_yaml("rskills/rskill-smolvla-so101-eraser_place/rskill.yaml")
     codec = PolicyIOCodec.from_manifest(manifest, description)
     action = runner_mod._policy_action_to_actions(
         np.array([10.0, 500.0, 0.0, 0.0, 0.0, 50.0], dtype=np.float32),

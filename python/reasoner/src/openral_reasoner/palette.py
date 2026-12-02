@@ -143,7 +143,7 @@ def detector_alias(rskill_name: str) -> str:
     """Short, LLM- and operator-facing id for a detector rSkill.
 
     Strips the ``OpenRAL/`` org prefix and the ``rskill-`` kind prefix, so
-    ``"OpenRAL/rskill-omdet_turbo-any-locator-fp16"`` → ``"omdet_turbo-any-locator-fp16"``.
+    ``"OpenRAL/rskill-omdet_turbo-any-locator"`` → ``"omdet_turbo-any-locator"``.
     This is the value the reasoner passes in ``LocateInViewTool.detector`` and
     the basis for the per-detector service namespace (see
     ``detector_service_segment``).

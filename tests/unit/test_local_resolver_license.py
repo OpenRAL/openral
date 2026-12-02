@@ -34,7 +34,7 @@ def test_local_resolver_refuses_non_commercial_weights_in_a_commercial_deploymen
     resolver = make_local_skill_resolver([tmp_path])
     with pytest.raises(ROSConfigError, match=r"(?i)commercial"):
         resolver(
-            rskill_id="OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+            rskill_id="OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
             revision="",
             prompt="pick",
             prompt_metadata_json="",

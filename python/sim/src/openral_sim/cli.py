@@ -98,7 +98,7 @@ def _sim_run_callback(
         help=(
             "rSkill reference — a bare name ('smolvla-libero'), a "
             "path ('rskills/smolvla-libero'), or an HF Hub repo id "
-            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'). "
+            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial'). "
             "Required. Resolves to the "
             "policy manifest; the policy adapter is selected from the "
             "manifest's model_family field. Run `openral sim list` for "
@@ -404,7 +404,7 @@ def _load_or_build_env(args: SimpleNamespace) -> SimEnvironment:
     # Now load the manifest -- robot guard above already rejected the
     # cheap-to-detect error cases, so any failure here is genuinely
     # about the manifest itself. Bare names (e.g. `smolvla-libero` or
-    # `OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16`) are accepted directly.
+    # `OpenRAL/rskill-smolvla-franka_panda-libero_spatial`) are accepted directly.
     from openral_rskill.loader import load_rskill_manifest, validate_skill_ref
 
     rskill_uri = validate_skill_ref(args.rskill)

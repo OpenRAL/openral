@@ -11,13 +11,13 @@ tags:
 - pi05
 - lerobot
 - vision-language-action
-- int8
-- 8-bit
 - franka_panda
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
 - rskill-license:permissive_research
+- int8
+- 8-bit
 - nf4
 - 4-bit
 - vla
@@ -33,16 +33,16 @@ openral:
     FP8; see the README. PI permissive-research weights: commercial use needs a vendor
     agreement.'
   model_family: pi05
-  min_vram_gb: 6.4
+  min_vram_gb: 8.1
   latency_ms: 200.0
   runtime: pytorch
-  dtype: int8
+  dtype: bf16
 base_model:
 - lerobot/pi05_libero_finetuned_v044
 base_model_relation: quantized
 ---
 
-# rskill-pi05-franka_panda-libero_spatial-int8
+# rskill-pi05-franka_panda-libero_spatial
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int8` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
@@ -146,7 +146,7 @@ pkg = rSkill.from_yaml("rskills/pi05-libero-int8/rskill.yaml")
 
 ```bash
 # CLI (will prompt to accept the non-permissive license unless --yes is passed):
-uv run openral rskill install OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8 --non-commercial --yes
+uv run openral rskill install OpenRAL/rskill-pi05-franka_panda-libero_spatial --non-commercial --yes
 
 # LIBERO closed-loop sim (int8 fits 8 GB):
 PYTORCH_ALLOC_CONF=expandable_segments:True \
@@ -185,7 +185,7 @@ PYTORCH_ALLOC_CONF=expandable_segments:True \
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8` |
+| `name` | `OpenRAL/rskill-pi05-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `permissive_research` |
 | `role` | `s1` |

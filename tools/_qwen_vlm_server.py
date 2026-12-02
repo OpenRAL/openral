@@ -81,7 +81,7 @@ def _load(model_id: str, quantization_config: str | None) -> tuple[object, objec
     transformers 5.x.
 
     Two paths, auto-selected by whether ``model_id`` is already quantized:
-    pre-quantized (e.g. ``OpenRAL/rskill-qwen35_4b-any-general-nf4``) loads
+    pre-quantized (e.g. ``OpenRAL/rskill-qwen35_4b-any-general``) loads
     4-bit weights directly (~3.3 GB), no bf16 spike; raw upstream (e.g.
     ``Qwen/Qwen3.5-4B``) quantizes NF4 at load, forcing serial materialization
     since transformers 5.x's concurrent bf16 loader OOMs a tight 8 GB card.

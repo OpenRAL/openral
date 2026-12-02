@@ -1263,7 +1263,7 @@ def test_bh_preflight_palette_deps_drops_blocked_non_tty_when_extras_missing(
 
     Real fixture: ``robots/franka_panda/robot.yaml`` matches several in-tree
     rSkills via ``build_tool_palette`` — the policy-extras-gated
-    ``rskill-pi05-franka_panda-libero_spatial-int8`` (``model_family=pi05``, imports
+    ``rskill-pi05-franka_panda-libero_spatial`` (``model_family=pi05``, imports
     ``transformers`` gated behind the default ``vla`` group)
     and the family-less ``rskill-moveit``
     (``kind: ros_action``, no policy extras, always importable). Because a
@@ -1298,7 +1298,7 @@ def test_bh_preflight_palette_deps_drops_blocked_non_tty_when_extras_missing(
     # spells "absent", and the real probe then reports the miss.
     monkeypatch.setitem(_sys.modules, "transformers", None)
 
-    # The pi05 miss blocks rskill-pi05-franka_panda-libero_spatial-int8, but the family-less
+    # The pi05 miss blocks rskill-pi05-franka_panda-libero_spatial, but the family-less
     # rskill-moveit stays dispatchable → palette is
     # non-empty → the advisory preflight drops the blocked skill and
     # proceeds (no Exit). Disable auto-install (default=1) so the test
@@ -3185,7 +3185,7 @@ def test_scene_preload_revision_is_forwarded_with_the_preload_id(tmp_path: Path)
     text = (_REPO_ROOT / "scenes" / "deploy" / "so101_bench.yaml").read_text(encoding="utf-8")
     text = text.replace(
         "\nruntime:\n",
-        "\nruntime:\n  preload_rskill_id: rskill-smolvla-so101-eraser_place-bf16\n"
+        "\nruntime:\n  preload_rskill_id: rskill-smolvla-so101-eraser_place\n"
         "  preload_rskill_revision: v1.2.0\n",
         1,
     )
@@ -3201,7 +3201,7 @@ def test_scene_preload_revision_is_forwarded_with_the_preload_id(tmp_path: Path)
     )
     assert invocation.preload_rskill_revision == "v1.2.0"
     joined = " ".join(invocation.argv_template)
-    assert "preload_rskill_id:=rskill-smolvla-so101-eraser_place-bf16" in joined
+    assert "preload_rskill_id:=rskill-smolvla-so101-eraser_place" in joined
     assert "preload_rskill_revision:=v1.2.0" in joined
     assert "preload_prompt:=" not in joined
 
@@ -3249,7 +3249,7 @@ def test_deploy_vision_attachment_block_maps_to_hal_params_and_launch_args(
             "openarm_right_link7=openarm_right_ee_base_link",
         ],
     }
-    manifest = _REPO_ROOT / "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+    manifest = _REPO_ROOT / "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
     assert manifest.is_file()
     for arg in (
         "enable_vision_attachment:=true",
@@ -3647,9 +3647,7 @@ def test_preflight_preload_rskill_resolves_an_in_tree_name_before_the_hub(
     """
     if not (_PI05_PRELOAD / "rskill.yaml").is_file():
         pytest.skip(f"missing fixture: {_PI05_PRELOAD}")
-    _preflight_preload_rskill(
-        "OpenRAL/rskill-pi05-makermods_metal-pick_place-bf16", _BOGUS_REVISION
-    )
+    _preflight_preload_rskill("OpenRAL/rskill-pi05-makermods_metal-pick_place", _BOGUS_REVISION)
     assert "does not resolve" not in capsys.readouterr().out
 
 

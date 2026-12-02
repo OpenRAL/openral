@@ -27,7 +27,7 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill._policy_io import PolicyIOCodec
 from pydantic import ValidationError
 
-_SO101_SMOLVLA = "rskills/rskill-smolvla-so101-eraser_place-bf16/rskill.yaml"
+_SO101_SMOLVLA = "rskills/rskill-smolvla-so101-eraser_place/rskill.yaml"
 _SO101_MOLMOACT2 = "rskills/molmoact2-so101-nf4/rskill.yaml"
 
 

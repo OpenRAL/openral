@@ -36,7 +36,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-pi05-makermods_metal-pick_place-bf16
+# rskill-pi05-makermods_metal-pick_place
 
 > **OpenRAL rSkill** — Physical Intelligence's [π0.5](https://arxiv.org/abs/2504.16054)
 > base with MakerMods' LoRA for the **MakerMods Metal** arm: pick up a cube and place
@@ -147,7 +147,7 @@ above 100 clamps to fully open. Normalisation is QUANTILES (state and action).
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-pi05-makermods_metal-pick_place-bf16` |
+| `name` | `OpenRAL/rskill-pi05-makermods_metal-pick_place` |
 | `version` | `0.1.0` |
 | `license` | `permissive_research` |
 | `model_family` | `pi05` |
@@ -221,4 +221,4 @@ there (on real top-camera frames too), so the suite keeps layout A only.
 
 - [`robots/makermods_metal`](../../robots/makermods_metal/) — the robot.
 - [`rskills/pi05-droid-jointpos-arena`](../pi05-droid-jointpos-arena/) — the same π0.5 graph on DROID.
-- [`rskills/rskill-smolvla-so101-eraser_place-bf16`](../rskill-smolvla-so101-eraser_place-bf16/) — another MakerMods checkpoint in degrees.
+- [`rskills/rskill-smolvla-so101-eraser_place`](../rskill-smolvla-so101-eraser_place/) — another MakerMods checkpoint in degrees.

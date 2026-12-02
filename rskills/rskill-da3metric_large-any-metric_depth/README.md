@@ -28,7 +28,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-da3metric_large-any-metric_depth-bf16
+# rskill-da3metric_large-any-metric_depth
 
 > **OpenRAL rSkill**: Depth Anything 3 metric (large) packaged as a **monocular depth
 > estimator** (`kind: depth_estimator`). One RGB frame in, one depth raster out. It is
@@ -136,7 +136,7 @@ or by hand:
 
 ```bash
 python tools/depth_estimator_sidecar.py \
-  --manifest rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml --port 5772
+  --manifest rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml --port 5772
 ```
 
 ## Known limitations
@@ -153,7 +153,7 @@ manifest, the sidecar launcher and the provider) is Apache-2.0.
 
 ## See also
 
-- [`rskill-da3_small-any-depth-bf16`](../rskill-da3_small-any-depth-bf16/) - the mono
+- [`rskill-da3_small-any-depth`](../rskill-da3_small-any-depth/) - the mono
   visual-SLAM depth source.
-- [`rskill-depth_pro2_s-any-metric_depth-bf16`](../rskill-depth_pro2_s-any-metric_depth-bf16/) -
+- [`rskill-depth_pro2_s-any-metric_depth`](../rskill-depth_pro2_s-any-metric_depth/) -
   Apple Depth Pro 2, a research-only alternative for the same slot.

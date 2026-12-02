@@ -19,7 +19,7 @@
 # verified. SAM 2.1 is plainly apache-2.0, 22x smaller, and 8x faster.
 
 schema_version: "0.1"
-name: "OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16"
+name: "OpenRAL/rskill-sam2_1-any-grasped_object_mask"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"

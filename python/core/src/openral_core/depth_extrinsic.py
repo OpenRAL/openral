@@ -49,7 +49,7 @@ MAX_YAW_DEG: Final[float] = math.degrees(math.atan(MAX_PLANAR_ERR_M / CHECKED_RA
 #: The ``kind: depth_estimator`` rSkill (a ``rskills/`` directory) an estimated-depth camera
 #: runs when ``DeployRuntime.estimated_depth_rskill`` names none: DA3METRIC-LARGE,
 #: canonical focal-300 depth, Apache-2.0.
-DEFAULT_ESTIMATED_DEPTH_RSKILL: Final[str] = "rskill-da3metric_large-any-metric_depth-bf16"
+DEFAULT_ESTIMATED_DEPTH_RSKILL: Final[str] = "rskill-da3metric_large-any-metric_depth"
 
 
 def depth_extrinsic_problems(

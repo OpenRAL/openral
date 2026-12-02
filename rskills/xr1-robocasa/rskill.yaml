@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4"
+name: "OpenRAL/rskill-xr1-panda_mobile-robocasa"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -34,7 +34,7 @@ runtime: "pytorch"
 quantization:
   dtype: "int4"
   backend: "pytorch"
-weights_uri: "hf://OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4@5e6c1eaac1e40f68cf592bd348ba07cbfc926ce6"
+weights_uri: "hf://OpenRAL/rskill-xr1-panda_mobile-robocasa@5e6c1eaac1e40f68cf592bd348ba07cbfc926ce6"
 image_preprocessing:
   flip_180: false
 state_contract:

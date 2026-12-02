@@ -1,11 +1,11 @@
 ---
-name: rskill-depth_pro2_s-any-metric_depth-bf16
+name: rskill-depth_pro2_s-any-metric_depth
 description: >-
   S1 monocular depth estimator. Capabilities: detect on scene geometry. Apple Depth Pro 2 (S, 24M parameters) packaged as a monocular metric depth estimator. Given the camera's calibrated focal length it returns metres per pixel at the input's own resolution, which the depth provider back-projects into the world-collision cloud on a robot with no depth sensor. Wraps apple/DepthPro2-S. Research-only weights (Apple ML Research Model license). An estimate, not a measurement. Emits no actions and drives no actuators. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.2
-  rskill_id: OpenRAL/rskill-depth_pro2_s-any-metric_depth-bf16
+  rskill_id: OpenRAL/rskill-depth_pro2_s-any-metric_depth
   manifest: ./rskill.yaml
   role: s1
   kind: depth_estimator
@@ -26,7 +26,7 @@ metadata:
   paper_url: https://arxiv.org/abs/2611.26603
 ---
 
-# rskill-depth_pro2_s-any-metric_depth-bf16 — rSkill discovery view
+# rskill-depth_pro2_s-any-metric_depth — rSkill discovery view
 
 > **Generated view, not a hand-written skill.** This `SKILL.md` is a discovery-only
 > mirror of [`rskill.yaml`](./rskill.yaml), produced by `tools/generate_rskill_skillmd.py`.
@@ -63,7 +63,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-depth_pro2_s-any-metric_depth-bf16")
+skill = rSkill.from_pretrained("OpenRAL/rskill-depth_pro2_s-any-metric_depth")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

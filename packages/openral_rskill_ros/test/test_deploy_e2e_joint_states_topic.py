@@ -151,8 +151,8 @@ def test_preload_revision_reaches_the_runtime_node() -> None:
     params = _runtime_params(
         "so100_follower",
         "real",
-        preload_rskill_id="rskill-smolvla-so101-eraser_place-bf16",
+        preload_rskill_id="rskill-smolvla-so101-eraser_place",
         preload_rskill_revision="v1.2.0",
     )
-    assert params["preload_rskill_id"] == "rskill-smolvla-so101-eraser_place-bf16"
+    assert params["preload_rskill_id"] == "rskill-smolvla-so101-eraser_place"
     assert params["preload_rskill_revision"] == "v1.2.0"

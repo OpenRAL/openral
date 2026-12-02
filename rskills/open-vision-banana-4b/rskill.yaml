@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-open_vision_banana_4b-any-refseg-bf16"
+name: "OpenRAL/rskill-open_vision_banana_4b-any-refseg"
 version: "0.1.0"
 # OVB weights are distributed under the FLUX Non-Commercial License (model card
 # `license_name: flux-non-commercial-license`, README "License" section), even

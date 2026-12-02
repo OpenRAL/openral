@@ -1505,7 +1505,7 @@ def _skill_id_to_tool_name(rskill_id: str) -> str:
     name gets an 8-char sha1 suffix because the readable character mapping is
     not injective (``a.b`` and ``a_b`` both slug to ``a_b``).
 
-    >>> _skill_id_to_tool_name("OpenRAL/rskill-qwen35_4b-any-general-nf4")
+    >>> _skill_id_to_tool_name("OpenRAL/rskill-qwen35_4b-any-general")
     'execute_rskill__OpenRAL__rskill-qwen35_4b-any-general-n_9bf15b4a'
     """
     slug = rskill_id.replace("/", "__").replace(".", "_")

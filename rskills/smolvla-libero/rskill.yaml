@@ -13,7 +13,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+name: "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 evaluated_tasks: ["libero_spatial", "libero_object", "libero_goal", "libero_10"]  # trained on the full LIBERO set (all 4 suites, 40 tasks)
 version: "0.1.0"
 license: "apache-2.0"
@@ -69,7 +69,7 @@ min_vram_gb:
 # progress monitor resident alongside it as the model's completion signal.
 # Robometer (NF4; robometer-4b declares min_vram_gb.int4 = 5.5 GB measured
 # sidecar footprint) is the default; 1.2 + 5.5 = 6.7 GB fits an 8 GB card.
-reward_rskill_name: "OpenRAL/rskill-robometer_4b-any-general-nf4"
+reward_rskill_name: "OpenRAL/rskill-robometer_4b-any-general"
 # Pin to the HEAD SHA at packaging time for reproducibility (principle 8).
 # Update by re-running: tools/rskill_publisher.py --bump-revision
 weights_uri: "hf://lerobot/smolvla_libero@a24f1f380461b665158d52acd140152c79e8b36d"

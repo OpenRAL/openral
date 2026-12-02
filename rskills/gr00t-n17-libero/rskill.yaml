@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16"
+name: "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial"
 evaluated_tasks: ["libero_spatial"]  # benchmark task this checkpoint is validated for (gate)
 version: "0.1.0"
 # NVIDIA Open Model License — GR00T N1.7 permits commercial use, unlike the
@@ -55,13 +55,19 @@ actuators_required:
 
 runtime: "pytorch"
 quantization:
-  # `dtype` is what RUNS: the gr00t adapter NF4-packs the Qwen3-VL backbone at
-  # load (int4 is the schema's spelling of bitsandbytes NF4). The checkpoint is
-  # STORED bf16 — that is what the repo name's `-bf16` records.
-  dtype: "int4"
+  # Default: fp32, the gr00t adapter's only unpacked load path (the checkpoint is
+  # stored bf16). Its int4 variant NF4-packs the Qwen3-VL backbone at load (int4
+  # is the schema's spelling of bitsandbytes NF4) and is what OpenRAL Pro loads
+  # (pro_default, ADR-0139); the recorded benchmark was measured at int4.
+  dtype: "fp32"
   backend: "pytorch"
   extra:
     stored_dtype: "bf16"
+  variants:
+    int4:
+      benchmarks:
+        libero_spatial: 0.9
+  pro_default: "int4"
 
 # Root-level repackage of nvidia/GR00T-N1.7-LIBERO's `libero_spatial/` per-suite
 # checkpoint (the upstream repo has NO root model.safetensors — its weights live
@@ -69,10 +75,10 @@ quantization:
 # nothing loadable). This OpenRAL repo bundles the inference checkpoint at the
 # repo root (sharded model-0000X-of-00002.safetensors + experiment_cfg +
 # statistics.json + processor_config.json) so lerobot's `GrootPolicy.from_pretrained`
-# loads it directly. The gr00t adapter then NF4-quantizes the Qwen3-VL backbone
-# in place on load (~5.2 GiB peak VRAM; nf4 by default — override for any
-# family with OPENRAL_QUANTIZATION_DTYPE).
-weights_uri: "hf://OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16@99ae8a637cb389a39117f9247423a5f723df6ff2"
+# loads it directly. Under the int4 variant the gr00t adapter NF4-quantizes the
+# Qwen3-VL backbone in place on load (~5.2 GiB peak VRAM); pick a variant with
+# OPENRAL_QUANTIZATION_DTYPE.
+weights_uri: "hf://OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial@99ae8a637cb389a39117f9247423a5f723df6ff2"
 
 # GR00T checkpoints carry their own normalization metadata (experiment_cfg +
 # processor_config.json + statistics.json in the checkpoint) which lerobot's
@@ -133,5 +139,4 @@ action_contract:
   dim: 7
   representation: "delta_ee_6d_plus_gripper"
 
-benchmarks:
-  libero_spatial: 0.9
+benchmarks: {}

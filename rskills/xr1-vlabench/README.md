@@ -99,12 +99,12 @@ Three RGB streams at 480x480 and VLABench's 7-D EE/gripper state.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xr1-franka_panda-vlabench-nf4` |
+| `name` | `OpenRAL/rskill-xr1-franka_panda-vlabench` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
 | `runtime` / dtype | PyTorch sidecar / NF4 |
-| `weights_uri` | `hf://OpenRAL/rskill-xr1-franka_panda-vlabench-nf4` |
+| `weights_uri` | `hf://OpenRAL/rskill-xr1-franka_panda-vlabench` |
 | `latency_budget.per_chunk_ms` | 2000 |
 | `is_commercial_use_allowed` | yes |
 

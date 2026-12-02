@@ -1,11 +1,11 @@
 ---
-name: rskill-sam2_1-any-grasped_object_mask-bf16
+name: rskill-sam2_1-any-grasped_object_mask
 description: >-
   S1 promptable segmenter. Capabilities: detect on grasped object. SAM 2.1 Hiera-small packaged as a promptable segmenter for grasped-object masking. Answers a geometric point prompt at the tool center point with a binary mask over the current wrist frame, which the HAL's vision attachment-evidence producer intersects with depth to bound the carried payload. One shot per attach / detach / regrasp event, not per frame. Wraps facebook/sam2.1-hiera-small. Emits no actions and drives no actuators. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16
+  rskill_id: OpenRAL/rskill-sam2_1-any-grasped_object_mask
   manifest: ./rskill.yaml
   role: s1
   kind: segmenter
@@ -26,7 +26,7 @@ metadata:
   paper_url: https://arxiv.org/abs/2408.00714
 ---
 
-# rskill-sam2_1-any-grasped_object_mask-bf16 — rSkill discovery view
+# rskill-sam2_1-any-grasped_object_mask — rSkill discovery view
 
 > **Generated view, not a hand-written skill.** This `SKILL.md` is a discovery-only
 > mirror of [`rskill.yaml`](./rskill.yaml), produced by `tools/generate_rskill_skillmd.py`.
@@ -63,7 +63,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16")
+skill = rSkill.from_pretrained("OpenRAL/rskill-sam2_1-any-grasped_object_mask")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

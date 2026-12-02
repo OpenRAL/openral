@@ -22,7 +22,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-rldx1_ft-gr1-tabletop-nf4"
+name: "OpenRAL/rskill-rldx1_ft-gr1-tabletop"
 version: "0.1.0"
 license: "rlwrld_non_commercial"
 role: "s1"
@@ -57,8 +57,11 @@ actuators_required:
 # ── Runtime / weights ──────────────────────────────────────────────────────
 runtime: "pytorch"
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
+  variants:
+    int4: {}
+  pro_default: "int4"
 min_vram_gb:
   bf16: 18.0
   int4: 7.0

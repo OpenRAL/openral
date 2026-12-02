@@ -1835,7 +1835,7 @@ def rskill_install(
     hub_id: str = typer.Argument(
         ...,
         metavar="HUB_ID",
-        help="HF Hub repository, e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+        help="HF Hub repository, e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
     ),
     revision: str = typer.Option(
         "",
@@ -1871,7 +1871,7 @@ def rskill_install(
     can be listed with ``openral rskill list``.
 
     Example:
-        >>> # openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16
+        >>> # openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial
         >>> # openral rskill install smolvla-libero --revision abc1234
     """
     from openral_rskill.loader import gated_repo_error, rSkill
@@ -2293,7 +2293,7 @@ def rskill_check(
         metavar="RSKILL_ID",
         help=(
             "rSkill to check — bare in-tree name, path (rskills/<name>), "
-            "or HF Hub repo id (e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16). "
+            "or HF Hub repo id (e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial). "
             "Omit to walk every installed / in-tree rSkill (walk-all mode)."
         ),
     ),
@@ -2870,7 +2870,7 @@ def benchmark_run(
         help=(
             "rSkill reference — a bare name ('smolvla-libero'), a "
             "path ('rskills/smolvla-libero'), or an HF Hub repo id "
-            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'). "
+            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial'). "
             "Raw hf:// is rejected (weights must come from a manifest). "
             "The policy adapter id is read from the manifest's `model_family` "
             "field."
@@ -3198,7 +3198,7 @@ def _parse_rskill_cli_arg(raw: str) -> VLASpec:
 
     Accepts a bare rSkill reference — a name (``smolvla-libero``),
     a path (``rskills/smolvla-libero``), or an HF repo id
-    (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16``). The adapter id is read from
+    (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial``). The adapter id is read from
     the loaded manifest's ``model_family`` field.
     """
     from openral_core import VLASpec
@@ -3263,7 +3263,7 @@ def benchmark_scene(  # noqa: PLR0915  # reason: linear CLI flow of guards and p
         help=(
             "rSkill reference — a bare name ('smolvla-libero'), a "
             "path ('rskills/smolvla-libero'), or an HF Hub repo id "
-            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'). "
+            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial'). "
             "Raw hf:// is rejected (weights must come from a manifest). "
             "The policy adapter id is read from the manifest's `model_family` "
             "field."

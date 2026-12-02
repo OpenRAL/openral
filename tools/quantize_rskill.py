@@ -525,7 +525,7 @@ def _verify_auto_map_complete(out_dir: Path) -> None:
     Catches at quantize time rather than deploy time: a missing module makes
     ``from_pretrained`` raise ``"<repo> does not appear to have a file named
     <module>.py"`` — the bug that shipped
-    ``rskill-molmoact2-franka_panda-libero_spatial-nf4`` without
+    ``rskill-molmoact2-franka_panda-libero_spatial`` without
     ``image_processing_molmoact2.py`` / ``video_processing_molmoact2.py``.
     """
     missing = sorted(m for m in _auto_map_modules(out_dir) if not (out_dir / m).is_file())

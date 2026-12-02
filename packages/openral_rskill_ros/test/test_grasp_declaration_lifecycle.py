@@ -641,7 +641,7 @@ def test_tracking_on_without_a_grounding_wait_refuses_to_configure() -> None:
 
 _REPO = Path(__file__).resolve().parents[3]
 _NAV2 = "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose"
-_PI05 = "OpenRAL/rskill-pi05-makermods_metal-pick_place-bf16"
+_PI05 = "OpenRAL/rskill-pi05-makermods_metal-pick_place"
 #: The Isaac shelf aisle deploy's standing queries (`deploy sim` from the graded task).
 _SHELF_AISLE_QUERIES = (
     '[{"label": "stock object", "count": "one", "role": "target"},'
@@ -865,8 +865,8 @@ def test_the_standing_query_preload_path_is_unchanged_for_a_manipulation_skill()
 
 # ── The goal's declaration completed from the scene's (AMR aisle sim, 2026-11-16) ──
 
-_SMOLVLA = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"  # max_execution_s 60
-_LINGBOT = "OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement-bf16"  # 420
+_SMOLVLA = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"  # max_execution_s 60
+_LINGBOT = "OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement"  # 420
 _LEFT, _RIGHT = ("openarm_left_ee_link1",), ("openarm_right_ee_link1",)
 
 

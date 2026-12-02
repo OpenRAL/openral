@@ -1,11 +1,11 @@
 ---
-name: rskill-internvla_n1-mobile_base-vln-nf4
+name: rskill-internvla_n1-mobile_base-vln
 description: >-
   S1 Vision-Language-Action policy. Capabilities: navigate, reach on room, hallway, door, kitchen, landmark. InternVLA-N1 / DualVLN — a dual-system Vision-Language Navigation foundation model (Qwen2.5-VL-7B waypoint planner + NextDiT diffusion controller). Takes a single forward egocentric RGB camera (no depth) plus a natural-language navigation instruction and drives a mobile base with body-twist velocity commands, emitting STOP on arrival. Zero-shot across wheeled and legged bases (paper: Unitree Go2 / H1). Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-internvla_n1-mobile_base-vln-nf4
+  rskill_id: OpenRAL/rskill-internvla_n1-mobile_base-vln
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -28,7 +28,7 @@ metadata:
   paper_url: https://arxiv.org/abs/2512.08186
 ---
 
-# rskill-internvla_n1-mobile_base-vln-nf4 — rSkill discovery view
+# rskill-internvla_n1-mobile_base-vln — rSkill discovery view
 
 > **Generated view, not a hand-written skill.** This `SKILL.md` is a discovery-only
 > mirror of [`rskill.yaml`](./rskill.yaml), produced by `tools/generate_rskill_skillmd.py`.
@@ -65,7 +65,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-internvla_n1-mobile_base-vln-nf4")
+skill = rSkill.from_pretrained("OpenRAL/rskill-internvla_n1-mobile_base-vln")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

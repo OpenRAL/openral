@@ -76,14 +76,14 @@ def test_clear_failures_drops_failure_context_and_bumps_seq() -> None:
             kind=4,
             severity=2,
             evidence_json='{"reason":"e-stop aborted the motion"}',
-            rskill_id="OpenRAL/rskill-smolvla-so101-eraser_place-bf16",
+            rskill_id="OpenRAL/rskill-smolvla-so101-eraser_place",
             trace_id="0123456789abcdef",
             stamp_ns=1,
         )
     )
     r.append_execution(
         ExecutionEventRecord(
-            rskill_id="OpenRAL/rskill-smolvla-so101-eraser_place-bf16",
+            rskill_id="OpenRAL/rskill-smolvla-so101-eraser_place",
             outcome="failed",
             summary="aborted by e-stop",
             reflection=None,
@@ -665,7 +665,7 @@ def test_mission_property_exposes_state_for_in_place_bookkeeping() -> None:
     # The node records attempts in place (non-waking bookkeeping).
     mission = r.mission
     assert mission is not None
-    mission.record_attempt(rskill_id="OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16")
+    mission.record_attempt(rskill_id="OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
     active = mission.active()
     assert active is not None and active.attempts == 1
     assert "attempts=1" in r.render(world_state=None)

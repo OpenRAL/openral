@@ -151,8 +151,7 @@ def test_build_manifest_detector_dispatches_pytorch_to_sidecar() -> None:
         # source_repo (upstream provenance): the sidecar loads the mirror directly
         # via the prequantized path (see _locateanything_server._load).
         assert weights_source_from_manifest(m) == (
-            "OpenRAL/rskill-locateanything_3b-any-general-nf4"
-            "@25a9bec53791029dfcc1badc727bbf80cecac9a1"
+            "OpenRAL/rskill-locateanything_3b-any-general@25a9bec53791029dfcc1badc727bbf80cecac9a1"
         )
         # The factory threads the manifest's max_side into the backend so the
         # sidecar boots with --max-side 512 (lower grounding VRAM peak).
@@ -301,7 +300,7 @@ def test_e2e_detect_cats_on_coco_sample() -> None:
 
     det = LocateAnythingDetector(
         labels=["cat"],
-        model_id="OpenRAL/rskill-locateanything_3b-any-general-nf4",
+        model_id="OpenRAL/rskill-locateanything_3b-any-general",
         # The sidecar runs checkpoint code, so it only accepts a pinned
         # repo@revision; the constructor default is unpinned — use the manifest's.
         weights_source=weights_source_from_manifest(RSkillManifest.from_yaml(str(_MANIFEST))),

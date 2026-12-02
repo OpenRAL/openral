@@ -5,7 +5,7 @@ RobometerRewardModel``, a vanilla ``AutoModelForImageTextToText`` (Qwen3-VL-4B,
 3 prediction heads) loaded via plain ``transformers`` — no ``robometer`` git
 package, no ``auto_map``, no pinned ``transformers==4.57.1``. To fit an 8 GB
 GPU it loads OpenRAL's NF4 checkpoint
-(``OpenRAL/rskill-robometer_4b-any-general-nf4``, ~3.3 GB resident) directly
+(``OpenRAL/rskill-robometer_4b-any-general``, ~3.3 GB resident) directly
 into the native module: meta-build the skeleton (empty architecture from
 ``lerobot/Robometer-4B``'s baked ``vlm_config``, no Qwen download), drop the
 dead-weight ``lm_head`` (Robometer reads only hidden states), install empty
@@ -123,7 +123,7 @@ class Scorer:
         if not q.is_prequantized_checkpoint(local):
             raise ROSConfigError(
                 f"{local} is not an NF4 pre-quantized checkpoint (no bnb nf4 keys). "
-                "The native scorer loads OpenRAL/rskill-robometer_4b-any-general-nf4; the bf16 "
+                "The native scorer loads OpenRAL/rskill-robometer_4b-any-general; the bf16 "
                 "lerobot/Robometer-4B is too large for an 8 GB GPU."
             )
         self.cfg, self.model = self._load_prequantized(local, meta_buffers=meta_buffers)

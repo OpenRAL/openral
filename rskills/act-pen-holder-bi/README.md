@@ -31,7 +31,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-act-makermods_metal_station-pen_holder-fp32
+# rskill-act-makermods_metal_station-pen_holder
 
 > **OpenRAL rSkill** — MakerMods' [ACT](https://arxiv.org/abs/2304.13705) policy for the
 > two-arm **MakerMods Metal Arm Station**: the left arm lifts a pen cup off a shelf, the
@@ -156,7 +156,7 @@ checkpoint's `left_wrist` / `right_wrist`.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-act-makermods_metal_station-pen_holder-fp32` |
+| `name` | `OpenRAL/rskill-act-makermods_metal_station-pen_holder` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

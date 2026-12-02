@@ -506,7 +506,7 @@ omdet = [
 ]
 sam2 = [
     # Opt-in SAM 2.1 in-process promptable segmenter
-    # (rskills/rskill-sam2_1-any-grasped_object_mask-bf16, engine: sam2_hf).
+    # (rskills/rskill-sam2_1-any-grasped_object_mask, engine: sam2_hf).
     #
     # Like OmDet-Turbo and unlike the LocateAnything sidecar, SAM 2.1 is a
     # first-class transformers architecture (Sam2Model / Sam2Processor), so it

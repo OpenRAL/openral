@@ -130,7 +130,7 @@ class HubRSkillHit(BaseModel):
 
     Attributes:
         repo_id: HF Hub repository identifier, e.g.
-            ``"OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32"``.
+            ``"OpenRAL/rskill-act-aloha-aloha_transfer_cube"``.
         manifest: The validated ``RSkillManifest`` fetched from the repo;
             ``None`` for a gated repo whose ``rskill.yaml`` is not readable here.
         card: For such a gated repo, its model-card summary — the CLI shows it
@@ -359,7 +359,7 @@ def search_hub_rskills(
     Example:
         >>> # result = search_hub_rskills("aloha", kind="vla")
         >>> # [h.repo_id for h in result.hits]
-        >>> # ['OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32']
+        >>> # ['OpenRAL/rskill-act-aloha-aloha_transfer_cube']
     """
     from huggingface_hub import HfApi  # noqa: PLC0415
 

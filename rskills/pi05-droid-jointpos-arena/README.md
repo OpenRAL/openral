@@ -32,7 +32,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-pi05-droid_franka_robotiq-droid_jointpos-bf16
+# rskill-pi05-droid_franka_robotiq-droid_jointpos
 
 > **OpenRAL rSkill** — Physical Intelligence's [π0.5](https://arxiv.org/abs/2504.16054)
 > DROID **joint-position** checkpoint (openpi `pi05_droid_jointpos`), the policy
@@ -137,7 +137,7 @@ Arena `sim.dt` 1/120 s × `decimation` 8.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-pi05-droid_franka_robotiq-droid_jointpos-bf16` |
+| `name` | `OpenRAL/rskill-pi05-droid_franka_robotiq-droid_jointpos` |
 | `version` | `0.1.0` |
 | `license` | `permissive_research` |
 | `model_family` | `pi05` |

@@ -62,7 +62,7 @@ def _build_navigate_kitchen() -> _RoboCasaSim:
         ),
         vla=VLASpec(
             id="internvla_n1",
-            weights_uri="rskills/rskill-internvla_n1-mobile_base-vln-nf4",
+            weights_uri="rskills/rskill-internvla_n1-mobile_base-vln",
         ),
     )
     return _build_robocasa_sim(env)

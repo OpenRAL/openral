@@ -48,7 +48,7 @@ from tests.unit.conftest import _CaptureProcessor
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MOVEIT = "OpenRAL/rskill-moveit-multi-motion"
-_MANISKILL = "OpenRAL/rskill-smolvla-franka_panda-maniskill3-bf16"
+_MANISKILL = "OpenRAL/rskill-smolvla-franka_panda-maniskill3"
 
 
 @pytest.fixture(scope="module")
@@ -369,7 +369,9 @@ def test_id_only_palette_is_capped_too() -> None:
 
 def test_operator_reply_mid_mission_changes_the_offer(franka_palette: ToolPalette) -> None:
     """A pending operator prompt is ranked with the active task, at any priority."""
-    core = ReasonerCore(client=FakeToolUseClient(responses=[]), max_skill_tools=4)
+    # k=3: the reply's words lift two tied LIBERO skills over the id-order winner
+    # (ADR-0139 made gr00t fp32, so at k=4 both were already offered).
+    core = ReasonerCore(client=FakeToolUseClient(responses=[]), max_skill_tools=3)
     renderer = _mission_renderer("pick up the black bowl and place it on the plate")
     before = core.offered_palette(franka_palette, renderer)
     assert before.execute_rskill_ids & {_MOVEIT} == {_MOVEIT}  # the look slot
@@ -520,11 +522,13 @@ def test_operator_ask_is_offered_on_the_tick_that_drains_it(franka_palette: Tool
 
 # ── Tie-breaks: tried-for-this-task, then precision, then id ─────────────────
 
-_ACT = "OpenRAL/rskill-act-franka_panda-libero-fp32"
-_SMOLVLA = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
-_XVLA = "OpenRAL/rskill-xvla-franka_panda-libero_spatial-bf16"
-_COSMOS3 = "OpenRAL/rskill-cosmos3-franka_panda-libero-bf16"
-_PI05 = "OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8"
+_ACT = "OpenRAL/rskill-act-franka_panda-libero"
+_SMOLVLA = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
+_XVLA = "OpenRAL/rskill-xvla-franka_panda-libero_spatial"
+_COSMOS3 = "OpenRAL/rskill-cosmos3-franka_panda-libero"
+_PI05 = "OpenRAL/rskill-pi05-franka_panda-libero_spatial"
+_GR00T = "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial"
+_MOLMOACT2 = "OpenRAL/rskill-molmoact2-franka_panda-libero_spatial"
 _BOWL_TASK = "pick up the black bowl and place it on the plate"
 
 
@@ -532,7 +536,9 @@ def test_palette_carries_the_manifest_run_dtype(franka_palette: ToolPalette) -> 
     from openral_core import QuantizationDtype
 
     dtypes = {e.rskill_id: e.quantization_dtype for e in franka_palette.skills}
-    assert dtypes[_PI05] is QuantizationDtype.INT8
+    # ADR-0139: the open default, not the Pro variant (pi05 ships int8 as a variant).
+    assert dtypes[_PI05] is QuantizationDtype.BF16
+    assert dtypes[_MOLMOACT2] is QuantizationDtype.INT4  # a pre-quantized NF4 pack
     assert dtypes[_SMOLVLA] is QuantizationDtype.BF16
     assert dtypes[_ACT] is QuantizationDtype.FP32
 
@@ -542,7 +548,7 @@ def test_equal_scores_prefer_higher_precision(franka_palette: ToolPalette) -> No
     from openral_reasoner.skill_subset import PRECISION_RANK
 
     subset = select_skill_subset(franka_palette, query=_BOWL_TASK, k=4)
-    assert set(subset.offered) == {_MOVEIT, _ACT, _COSMOS3, _SMOLVLA}  # MoveIt: the look slot
+    assert set(subset.offered) == {_MOVEIT, _ACT, _COSMOS3, _GR00T}  # MoveIt: the look slot
     by_id = {e.rskill_id: e for e in franka_palette.skills}
     tied = [i for i, s in subset.scores if s == subset.max_score]
     ranks = [PRECISION_RANK[by_id[i].quantization_dtype] for i in tied]
@@ -554,7 +560,7 @@ def test_tried_skills_are_demoted_among_ties(franka_palette: ToolPalette) -> Non
     subset = select_skill_subset(
         franka_palette, query=_BOWL_TASK, k=4, tried=(_ACT, _SMOLVLA, _XVLA)
     )
-    assert _PI05 in subset.offered  # int8: the best untried precision
+    assert _PI05 in subset.offered  # bf16: among the best untried precisions
     assert not {_ACT, _SMOLVLA, _XVLA} & set(subset.offered)
     assert subset.tried == tuple(sorted((_ACT, _SMOLVLA, _XVLA)))
 
@@ -566,7 +572,7 @@ def test_substitute_skill_rotates_beyond_the_top_k(franka_palette: ToolPalette) 
     mission = renderer.mission
     assert mission is not None
     first = core.offered_palette(franka_palette, renderer).execute_rskill_ids
-    assert first == {_MOVEIT, _ACT, _COSMOS3, _SMOLVLA}
+    assert first == {_MOVEIT, _ACT, _COSMOS3, _GR00T}
     seen: set[str] = set(first)
     # The look slot (MoveIt) and the retry slot hold 2 of the 4 slots, so each failure
     # brings in 2 untried skills: 6 attempts reach all 8 tied LIBERO skills.
@@ -576,7 +582,7 @@ def test_substitute_skill_rotates_beyond_the_top_k(franka_palette: ToolPalette) 
         _SMOLVLA,
         _XVLA,
         _PI05,
-        "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16",
+        "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial",
     )
     for attempt in attempts:
         mission.record_attempt(rskill_id=attempt)  # dispatched; the task is still active

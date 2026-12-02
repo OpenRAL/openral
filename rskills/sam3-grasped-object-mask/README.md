@@ -30,14 +30,14 @@ openral:
   dtype: bf16
 ---
 
-# rskill-sam3-any-grasped_object_mask-bf16
+# rskill-sam3-any-grasped_object_mask
 
 > **OpenRAL rSkill** — Meta SAM 3 packaged as a **promptable segmenter**
 > (`kind: segmenter`, `engine: sam3_hf`). It answers the geometric question
 > "which pixels of this frame belong to the object under this point (or in this
 > box)?" for the object tracker and the HAL's vision attachment-evidence
 > producer. The SAM 3 sibling of
-> [`rskill-sam2_1-any-grasped_object_mask-bf16`](../rskill-sam2_1-any-grasped_object_mask-bf16/).
+> [`rskill-sam2_1-any-grasped_object_mask`](../rskill-sam2_1-any-grasped_object_mask/).
 > **No actuators.**
 
 This package wraps `hf://facebook/sam3` with a `rskill.yaml` manifest. It does
@@ -49,7 +49,7 @@ License on the [model page](https://huggingface.co/facebook/sam3) and export
 
 ![SAM 3 point-prompted masks on an SO-101 wrist frame](media/preview.png)
 
-Real output of this skill's `Sam3PointSegmenter` (built by `build_manifest_segmenter` from this manifest) for one positive point at (0.52 W, 0.68 H) on the SO-101 wrist frame `rskills/rskill-smolvla-so101-eraser_place-bf16/media/wrist_mid.png` (320×240, holding an eraser), bf16 on CUDA. All three returned candidates are shown, area ascending, with their advisory scores; the same frame and point as the SAM 2.1 segmenter's preview.
+Real output of this skill's `Sam3PointSegmenter` (built by `build_manifest_segmenter` from this manifest) for one positive point at (0.52 W, 0.68 H) on the SO-101 wrist frame `rskills/rskill-smolvla-so101-eraser_place/media/wrist_mid.png` (320×240, holding an eraser), bf16 on CUDA. All three returned candidates are shown, area ascending, with their advisory scores; the same frame and point as the SAM 2.1 segmenter's preview.
 
 ## What this skill does
 
@@ -146,7 +146,7 @@ Embodiment-agnostic — the only requirement is an RGB camera stream.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-sam3-any-grasped_object_mask-bf16` |
+| `name` | `OpenRAL/rskill-sam3-any-grasped_object_mask` |
 | `version` | `0.1.0` |
 | `license` | `proprietary` (SAM License) |
 | `role` / `kind` | `s1` / `segmenter` |
@@ -211,6 +211,6 @@ the licence itself, it governs):
   `locate_in_view` locator, whose backbone this segmenter shares.
 - [`rskills/sam3-continuous/`](../sam3-continuous/) — the same model as the
   always-on detector.
-- [`rskills/rskill-sam2_1-any-grasped_object_mask-bf16/`](../rskill-sam2_1-any-grasped_object_mask-bf16/)
+- [`rskills/rskill-sam2_1-any-grasped_object_mask/`](../rskill-sam2_1-any-grasped_object_mask/)
   — the Apache-2.0 SAM 2.1 segmenter with the same contract.
 - [CLAUDE.md §3](../../CLAUDE.md) — rSkill packaging contract.

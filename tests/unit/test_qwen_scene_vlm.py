@@ -142,17 +142,17 @@ def test_build_scene_vlm_keeps_revision_pin() -> None:
 
     m = RSkillManifest.from_yaml(str(_MANIFEST))
     pinned = m.model_copy(
-        update={"weights_uri": "hf://OpenRAL/rskill-qwen35_4b-any-general-nf4@0123abcd"}
+        update={"weights_uri": "hf://OpenRAL/rskill-qwen35_4b-any-general@0123abcd"}
     )
     vlm = build_scene_vlm(pinned)
-    assert vlm._weights_source == "OpenRAL/rskill-qwen35_4b-any-general-nf4@0123abcd"
+    assert vlm._weights_source == "OpenRAL/rskill-qwen35_4b-any-general@0123abcd"
 
 
 def test_query_empty_question_raises_before_connect() -> None:
     """An empty question fails fast without touching the sidecar."""
     from openral_runner.backends.gstreamer.qwen_scene_vlm import QwenSceneVlm
 
-    vlm = QwenSceneVlm(model_id="OpenRAL/rskill-qwen35_4b-any-general-nf4", auto_spawn=False)
+    vlm = QwenSceneVlm(model_id="OpenRAL/rskill-qwen35_4b-any-general", auto_spawn=False)
     with pytest.raises(ROSConfigError, match="non-empty"):
         vlm.query(b"\x00" * 12, 2, 2, "   ")
 
@@ -182,7 +182,7 @@ def test_e2e_query_coco_sample() -> None:
     bgr = np.asarray(img)[:, :, ::-1].tobytes()  # RGB -> BGR bytes
 
     vlm = QwenSceneVlm(
-        model_id="OpenRAL/rskill-qwen35_4b-any-general-nf4",
+        model_id="OpenRAL/rskill-qwen35_4b-any-general",
         port=5760,
         boot_timeout_s=1800,
     )

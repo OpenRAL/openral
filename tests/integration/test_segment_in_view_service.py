@@ -1,7 +1,7 @@
 """Live ROS integration test for the SegmentInView perception service.
 
 Stands up the real ``openral_perception_ros.segmenter_node`` lifecycle node with the real
-``kind: segmenter`` rSkill manifest (``rskills/rskill-sam2_1-any-grasped_object_mask-bf16``),
+``kind: segmenter`` rSkill manifest (``rskills/rskill-sam2_1-any-grasped_object_mask``),
 the real SO-101 manifest for wrist intrinsics/optical frame, real static TF, and a real
 in-tree wrist frame holding an eraser. Calls the service over a real DDS graph with a real
 ``rclpy`` client, checking the whole contract the HAL's attachment bridge depends on:
@@ -51,13 +51,13 @@ _LIVE_ROS_REASON = (
 )
 
 _ROBOT_YAML = "robots/so101_follower/robot.yaml"
-_MANIFEST = "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+_MANIFEST = "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
 # A real SO-101 wrist capture of the arm holding an eraser — the same frame the
 # design work measured its point-prompt quality on.
-_WRIST_FRAME = Path("rskills/rskill-smolvla-so101-eraser_place-bf16/media/wrist_mid.png")
+_WRIST_FRAME = Path("rskills/rskill-smolvla-so101-eraser_place/media/wrist_mid.png")
 _IMAGE_TOPIC = "/openral/cameras/wrist/image"
 _SERVICE = "/openral/perception/segment_in_view_itest"
-_SEGMENTER_ID = "OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16"
+_SEGMENTER_ID = "OpenRAL/rskill-sam2_1-any-grasped_object_mask"
 
 # The attach link the SO-101's gripper joint hangs off, and the camera's own
 # optical frame — both read from the manifest, not invented here.

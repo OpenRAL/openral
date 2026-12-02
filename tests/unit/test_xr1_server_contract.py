@@ -61,13 +61,13 @@ def test_pinned_hf_ref_resolves_to_its_snapshot_offline_without_refs_main(
     from huggingface_hub import constants
 
     sha = "5e6c1eaac1e40f68cf592bd348ba07cbfc926ce6"
-    repo_dir = tmp_path / "models--OpenRAL--rskill-xr1-panda_mobile-robocasa-nf4"
+    repo_dir = tmp_path / "models--OpenRAL--rskill-xr1-panda_mobile-robocasa"
     snapshot = repo_dir / "snapshots" / sha
     snapshot.mkdir(parents=True)
     (snapshot / "processor_config.json").write_text("{}")
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
 
-    ref = f"hf://OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4@{sha}"
+    ref = f"hf://OpenRAL/rskill-xr1-panda_mobile-robocasa@{sha}"
     assert Path(_MODULE._local_snapshot(ref)) == snapshot
     assert _MODULE._local_snapshot(str(snapshot)) == str(snapshot)

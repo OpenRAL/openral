@@ -50,7 +50,7 @@ _FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 def test_manifest_is_a_sam3_segmenter_on_the_locators_weights() -> None:
     m = RSkillManifest.from_yaml(str(_MANIFEST))
     locator = RSkillManifest.from_yaml(str(_LOCATOR))
-    assert m.name == "OpenRAL/rskill-sam3-any-grasped_object_mask-bf16"
+    assert m.name == "OpenRAL/rskill-sam3-any-grasped_object_mask"
     assert m.kind == "segmenter" and m.segmenter is not None
     assert m.segmenter.engine is SegmenterEngine.SAM3_HF
     assert m.weights_uri == locator.weights_uri and m.license == locator.license

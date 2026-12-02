@@ -1,6 +1,6 @@
 # rSkill manifest — Meta SAM 3 promptable point / box segmenter (kind: segmenter).
 #
-# The SAM 3 sibling of rskills/rskill-sam2_1-any-grasped_object_mask-bf16: same
+# The SAM 3 sibling of rskills/rskill-sam2_1-any-grasped_object_mask: same
 # kind, same SegmentInView contract (positive / negative point prompts and an
 # optional detector box, multimask, area-ascending candidates, no confidence
 # gate), different engine (sam3_hf, Sam3PointSegmenter on Sam3TrackerModel).
@@ -15,7 +15,7 @@
 # for sam3-locator. Gated on the Hub: accept the licence and set HF_TOKEN.
 
 schema_version: "0.1"
-name: "OpenRAL/rskill-sam3-any-grasped_object_mask-bf16"
+name: "OpenRAL/rskill-sam3-any-grasped_object_mask"
 version: "0.1.0"
 license: "proprietary"
 role: "s1"

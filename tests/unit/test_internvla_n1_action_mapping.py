@@ -149,7 +149,7 @@ def test_adapter_sends_unit_depth_placeholder() -> None:
     assert float(depth.min()) == 1.0 and float(depth.max()) == 1.0
 
 
-_SKILL = _REPO_ROOT / "rskills" / "rskill-internvla_n1-mobile_base-vln-nf4"
+_SKILL = _REPO_ROOT / "rskills" / "rskill-internvla_n1-mobile_base-vln"
 _SHA = "0123456789abcdef0123456789abcdef01234567"
 
 

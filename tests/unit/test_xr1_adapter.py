@@ -35,7 +35,7 @@ def test_model_id_requires_a_full_commit_sha(tmp_path: Path) -> None:
     pinned = _resolve_model_id(VLASpec(id="xr1", weights_uri=str(src)))
     assert (
         pinned
-        == "hf://OpenRAL/rskill-xr1-franka_panda-vlabench-nf4@b41e564376d57b3edf4be14a5ec439b7bcfbfd28"
+        == "hf://OpenRAL/rskill-xr1-franka_panda-vlabench@b41e564376d57b3edf4be14a5ec439b7bcfbfd28"
     )
 
     skill = tmp_path / "xr1-vlabench"

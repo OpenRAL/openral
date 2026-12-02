@@ -38,7 +38,7 @@ openral:
   dtype: int4
 ---
 
-# rskill-topreward_qwen3vl_4b-any-general-nf4
+# rskill-topreward_qwen3vl_4b-any-general
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
@@ -68,7 +68,7 @@ Qwen3-VL-4B backbone (peak **3.13 GB**, RTX 4070 Laptop 8 GB):
 ## Quick Start
 
 ```bash
-openral rskill install OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4
+openral rskill install OpenRAL/rskill-topreward_qwen3vl_4b-any-general
 ```
 
 ```python
@@ -175,10 +175,10 @@ supplied by the Reasoner from the active task.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4` |
+| `name` | `OpenRAL/rskill-topreward_qwen3vl_4b-any-general` |
 | `kind` | `reward` |
 | `role` | `s2` |
-| `weights_uri` | `hf://OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4` (pre-quantized NF4) |
+| `weights_uri` | `hf://OpenRAL/rskill-topreward_qwen3vl_4b-any-general` (pre-quantized NF4) |
 | `source_repo` | `hf://Qwen/Qwen3-VL-4B-Instruct` (zero-shot backbone) |
 | `quantization` | NF4 / bitsandbytes (`int4`, bf16 compute) |
 | `min_vram_gb.int4` | 3.2 (measured 3.13 peak) |

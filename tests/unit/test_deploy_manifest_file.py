@@ -49,5 +49,5 @@ def test_launch_writes_the_manifest_without_the_reasoner(
     assert (manifest.robot_id, manifest.unit_serial) == ("so101_follower", "SN-1")
     ids = [a.id for a in manifest.actions]
     assert ids[:2] == ["estop", "estop_reset"] and "prompt" not in ids  # no reasoner
-    assert "skill:OpenRAL/rskill-smolvla-so101-eraser_place-bf16" in ids
+    assert "skill:OpenRAL/rskill-smolvla-so101-eraser_place" in ids
     assert "viz3d" in {p.id for p in manifest.panels}

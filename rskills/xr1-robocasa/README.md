@@ -97,12 +97,12 @@ Three RGB streams at 256x256 or larger and an 8-D arm/gripper state.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4` |
+| `name` | `OpenRAL/rskill-xr1-panda_mobile-robocasa` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
 | `runtime` / dtype | PyTorch sidecar / NF4 |
-| `weights_uri` | `hf://OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4` |
+| `weights_uri` | `hf://OpenRAL/rskill-xr1-panda_mobile-robocasa` |
 | `latency_budget.per_chunk_ms` | 120000 |
 | `is_commercial_use_allowed` | yes |
 

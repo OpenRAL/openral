@@ -21,7 +21,7 @@
   "eval_config": {
     "split": "r2r_val_unseen",
     "vla_id": "internvla_n1",
-    "weights_uri": "rskills/rskill-internvla_n1-mobile_base-vln-nf4",
+    "weights_uri": "rskills/rskill-internvla_n1-mobile_base-vln",
     "note": "Paper full-precision numbers; the NF4-quantized backbone shipped here is expected to trail these."
   },
   "results": {

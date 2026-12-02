@@ -34,7 +34,7 @@ base_model:
 - facebook/sam2.1-hiera-small
 ---
 
-# rskill-sam2_1-any-grasped_object_mask-bf16
+# rskill-sam2_1-any-grasped_object_mask
 
 > **OpenRAL rSkill** — SAM 2.1 (Hiera-small) packaged as an Apache-2.0
 > **promptable segmenter** (`kind: segmenter`). It answers one geometric
@@ -194,7 +194,7 @@ Mirrors `rskill.yaml::sensors_required`.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16` |
+| `name` | `OpenRAL/rskill-sam2_1-any-grasped_object_mask` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `segmenter` |
@@ -217,7 +217,7 @@ just sync --group sam2   # torch + transformers + pillow for the in-process back
 from openral_core.schemas import RSkillManifest, SegmenterEngine
 
 manifest = RSkillManifest.from_yaml(
-    "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+    "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
 )
 assert manifest.segmenter.engine is SegmenterEngine.SAM2_HF
 ```

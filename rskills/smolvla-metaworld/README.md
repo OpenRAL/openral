@@ -35,7 +35,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-sawyer-metaworld-bf16
+# rskill-smolvla-sawyer-metaworld
 
 > **OpenRAL rSkill** — SmolVLA (0.45 B) finetuned on the
 > [MetaWorld MT50](https://meta-world.github.io/) benchmark
@@ -112,7 +112,7 @@ verified against the lerobot checkpoint — see `docs/reference/vla_compatibilit
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-smolvla-sawyer-metaworld-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-sawyer-metaworld` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

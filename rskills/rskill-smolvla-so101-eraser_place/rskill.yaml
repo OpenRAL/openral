@@ -20,7 +20,7 @@
 # MEAN_STD; radians would be ±3.14). Runner converts deg<->rad at the HAL
 # boundary; declared explicitly to skip the stats-magnitude heuristic.
 #
-# PROVENANCE — weights mirrored at OpenRAL/rskill-smolvla-so101-eraser_place-bf16,
+# PROVENANCE — weights mirrored at OpenRAL/rskill-smolvla-so101-eraser_place,
 # byte-identical to upstream (model.safetensors sha256
 # 58d656e494a3143c00b19261a14f2b312656751cedd98253ab8a5f3fbcc73609, verified
 # pre-upload); catalog standard (one rSkill <-> one HF repo) — a since-removed
@@ -32,7 +32,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-smolvla-so101-eraser_place-bf16"
+name: "OpenRAL/rskill-smolvla-so101-eraser_place"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -96,13 +96,13 @@ min_vram_gb:
   bf16: 1.5
 # Pair this VLA with its task-progress reward monitor so a reward-enabled
 # deploy auto-resolves the Robometer NF4 manifest.
-reward_rskill_name: "OpenRAL/rskill-robometer_4b-any-general-nf4"
-weights_uri: "hf://OpenRAL/rskill-smolvla-so101-eraser_place-bf16@7a9a8a0684b28fb6470f25d333aa65e31c8b781b"
+reward_rskill_name: "OpenRAL/rskill-robometer_4b-any-general"
+weights_uri: "hf://OpenRAL/rskill-smolvla-so101-eraser_place@7a9a8a0684b28fb6470f25d333aa65e31c8b781b"
 
 # ── Preprocessing (all knobs needed to interpret IO) ───────────────────────
 processors:
-  preprocessor_uri: "hf://OpenRAL/rskill-smolvla-so101-eraser_place-bf16@7a9a8a0684b28fb6470f25d333aa65e31c8b781b/policy_preprocessor.json"
-  postprocessor_uri: "hf://OpenRAL/rskill-smolvla-so101-eraser_place-bf16@7a9a8a0684b28fb6470f25d333aa65e31c8b781b/policy_postprocessor.json"
+  preprocessor_uri: "hf://OpenRAL/rskill-smolvla-so101-eraser_place@7a9a8a0684b28fb6470f25d333aa65e31c8b781b/policy_preprocessor.json"
+  postprocessor_uri: "hf://OpenRAL/rskill-smolvla-so101-eraser_place@7a9a8a0684b28fb6470f25d333aa65e31c8b781b/policy_postprocessor.json"
 # Real SO-101 teleop recorded upright — no rotation. Aliases are keyed by the
 # VLA SLOT names (camera1/camera2): by the time the adapter sees the batch the
 # runner has already re-keyed the manifest sensor names via vla_feature_key

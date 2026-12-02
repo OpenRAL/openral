@@ -46,7 +46,7 @@ pytestmark = pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
 _SMOLVLA = _REPO / "rskills" / "smolvla-libero" / "rskill.yaml"
-_VLA_ID = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+_VLA_ID = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 
 
 def _spin_until(executor: Any, predicate: Any, timeout_s: float) -> bool:

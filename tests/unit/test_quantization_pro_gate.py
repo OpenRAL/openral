@@ -33,6 +33,14 @@ _QUANTIZED = sorted(
     for name, manifest in discover_intree_rskills()
     if is_sub_16_bit(getattr(manifest.quantization, "dtype", None))
 )
+# ADR-0139: a load-time-quantized rSkill defaults to an open dtype and ships its
+# sub-16-bit precision as a variant; it still counts as a quantized skill.
+_SHIPS_SUB_16_BIT = sorted(
+    name
+    for name, manifest in discover_intree_rskills()
+    if is_sub_16_bit(manifest.quantization.dtype)
+    or any(is_sub_16_bit(dtype) for dtype in manifest.quantization.variants)
+)
 
 
 def _spec(skill: str) -> VLASpec:
@@ -46,8 +54,14 @@ def _spec(skill: str) -> VLASpec:
 
 
 def test_the_nineteen_quantized_skills_are_found() -> None:
-    """The catalogue still lists the quantized skills; ADR-0123 keeps them in open."""
-    assert len(_QUANTIZED) == 19, _QUANTIZED
+    """The catalogue still lists the quantized skills; ADR-0123 keeps them in open.
+
+    19 = the 9 pre-quantized NF4 packs (sub-16-bit default) + the 10 rSkills
+    whose sub-16-bit precision is a variant over an open default (ADR-0139).
+    """
+    assert len(_SHIPS_SUB_16_BIT) == 19, _SHIPS_SUB_16_BIT
+    assert len(_QUANTIZED) == 9, _QUANTIZED
+    assert set(_QUANTIZED) <= set(_SHIPS_SUB_16_BIT)
 
 
 @pytest.mark.parametrize("skill", _QUANTIZED)

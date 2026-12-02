@@ -1068,7 +1068,7 @@ class TestValidateSkillRef:
         assert validate_skill_ref("rskills/smolvla-libero") == "rskills/smolvla-libero"
 
     def test_hf_repo_id_passes_through(self) -> None:
-        ref = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+        ref = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
         assert validate_skill_ref(ref) == ref
 
     def test_surrounding_whitespace_is_stripped(self) -> None:

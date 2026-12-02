@@ -10,7 +10,7 @@
   "robot_id": "panda_mobile",
   "robot_manifest_path": "robots/panda_mobile/robot.yaml",
   "round_id": "2026-08-23-nav143-s1",
-  "rskill_id": "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4",
+  "rskill_id": "OpenRAL/rskill-xr1-panda_mobile-robocasa365",
   "safety_overrides_absent": true,
   "scene_configs": {
     "baguette": "baguette/robocasa_baguette_seed1.yaml",

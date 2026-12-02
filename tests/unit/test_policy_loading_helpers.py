@@ -18,7 +18,9 @@ from pathlib import Path
 import pytest
 from openral_core import VLASpec
 from openral_core.exceptions import ROSConfigError
+from openral_core.schemas import QuantizationDtype
 from openral_rskill.loader import load_rskill_manifest
+from openral_rskill.quantization_gate import pro_quantization_installed
 from openral_sim._quantization import (
     default_dtype_for_device,
     normalise_manifest_dtype,
@@ -31,12 +33,13 @@ _REPO_ROOT = Path(__file__).parent.parent.parent
 _RSKILLS_DIR = _REPO_ROOT / "rskills"
 
 # Canonical fixtures: each has a `quantization.dtype` so the dtype tests
-# can assert against the real on-disk enum value. rldx uses ``int4``,
-# pi05-libero-int8 uses ``int8``, and smolvla-libero ships unquantized ``bf16``. These
-# are NOT toy manifests — they are the manifests ``openral sim run`` consumes.
-_PI05_LIBERO = _RSKILLS_DIR / "pi05-libero-int8"  # quantization.dtype: int8
+# can assert against the real on-disk enum value. rldx and pi05-libero-int8
+# default to ``bf16`` and ship ``int4`` / ``int8`` as their Pro variant
+# (ADR-0139); smolvla-libero ships unquantized ``bf16`` only. These are NOT toy
+# manifests — they are the manifests ``openral sim run`` consumes.
+_PI05_LIBERO = _RSKILLS_DIR / "pi05-libero-int8"  # dtype: bf16, variants: int8
 _BF16_MANIFEST = _RSKILLS_DIR / "smolvla-libero"  # quantization.dtype: bf16
-_RLDX_LIBERO = _RSKILLS_DIR / "rldx1-ft-libero-nf4"  # quantization.dtype: int4
+_RLDX_LIBERO = _RSKILLS_DIR / "rldx1-ft-libero-nf4"  # dtype: bf16, variants: int4
 
 
 # ── load_manifest_for_spec ────────────────────────────────────────────────────
@@ -53,7 +56,8 @@ class TestLoadManifestForSpec:
         # them to catch a silent regression in the path-handling layer.
         assert manifest.model_family == "pi05"
         assert manifest.quantization is not None
-        assert manifest.quantization.dtype.value == "int8"
+        assert manifest.quantization.dtype.value == "bf16"
+        assert [d.value for d in manifest.quantization.variants] == ["int8"]
 
     def test_hf_uri_returns_none(self) -> None:
         """Bare ``hf://`` URIs must yield ``None`` so adapters can fall through."""
@@ -90,8 +94,9 @@ class TestNormaliseManifestDtype:
 
     def test_int8_manifest(self) -> None:
         manifest = load_rskill_manifest(str(_PI05_LIBERO))
-        # ``QuantizationDtype.INT8`` enum value should land as ``"int8"``.
-        assert normalise_manifest_dtype(manifest) == "int8"
+        # The helper reads the open default, not the int8 variant (ADR-0139).
+        assert normalise_manifest_dtype(manifest) == "bf16"
+        assert set(manifest.quantization.variants) == {QuantizationDtype.INT8}
 
     def test_bf16_manifest(self) -> None:
         manifest = load_rskill_manifest(str(_BF16_MANIFEST))
@@ -122,14 +127,19 @@ class TestManifestDtype:
     def test_manifest_used_when_no_extra(self) -> None:
         manifest = load_rskill_manifest(str(_PI05_LIBERO))
         spec = VLASpec(id="pi05", weights_uri=str(_PI05_LIBERO))
-        assert plan_quantization(spec, manifest).dtype == "int8"
+        # ADR-0139: Pro loads the pro_default variant, open loads the default.
+        expected = "int8" if pro_quantization_installed() else "bf16"
+        assert plan_quantization(spec, manifest).dtype == expected
+        # The shipped int8 variant is reachable by naming it.
+        int8_spec = VLASpec(id="pi05", weights_uri=str(_PI05_LIBERO), extra={"dtype": "int8"})
+        assert plan_quantization(int8_spec, manifest).dtype == "int8"
 
     def test_none_when_neither_source_has_dtype(self) -> None:
         spec = VLASpec(id="pi05", weights_uri="")
         assert plan_quantization(spec, None).dtype is None
 
     def test_rldx_libero_int4_normalises_to_the_nf4_token(self) -> None:
-        """rldx1-ft-libero-nf4 pins the schema's `int4`; callers get `nf4`.
+        """rldx1-ft-libero-nf4 ships the schema's `int4` variant; callers get `nf4`.
 
         The resolver returns the canonical token rather than the enum value
         because the sidecar CLIs constrain it: `tools/behavior_groot_sidecar.py`
@@ -137,9 +147,14 @@ class TestManifestDtype:
         by argparse. The in-process adapters accept both spellings.
         """
         manifest = load_rskill_manifest(str(_RLDX_LIBERO))
-        spec = VLASpec(id="rldx", weights_uri=str(_RLDX_LIBERO))
-        assert manifest.quantization.dtype.value == "int4"
+        assert manifest.quantization.dtype.value == "bf16"
+        assert set(manifest.quantization.variants) == {QuantizationDtype.INT4}
+        spec = VLASpec(id="rldx", weights_uri=str(_RLDX_LIBERO), extra={"dtype": "int4"})
         assert plan_quantization(spec, manifest).dtype == "nf4"
+        # Unset, Pro's pro_default (int4) resolves to the same `nf4` token.
+        unset = VLASpec(id="rldx", weights_uri=str(_RLDX_LIBERO))
+        expected = "nf4" if pro_quantization_installed() else "bf16"
+        assert plan_quantization(unset, manifest).dtype == expected
 
 
 # ── torch dtype mapping ───────────────────────────────────────────────────────

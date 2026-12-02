@@ -49,8 +49,8 @@ _LIVE_ROS_REASON = (
 
 pytestmark = pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
 
-_MODEL_ID = "OpenRAL/rskill-omdet_turbo-any-indoor-fp16"
-_SEGMENTER_ID = "OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16"
+_MODEL_ID = "OpenRAL/rskill-omdet_turbo-any-indoor"
+_SEGMENTER_ID = "OpenRAL/rskill-sam2_1-any-grasped_object_mask"
 
 
 def _detector_qos() -> Any:

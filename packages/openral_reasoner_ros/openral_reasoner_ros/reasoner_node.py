@@ -1124,7 +1124,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
         # On-demand detectors as prompt-able reasoner tools — the default on-demand locator alias
         # used when a locate_in_view call leaves ``detector`` empty
-        # (e.g. "omdet_turbo-any-locator-fp16").
+        # (e.g. "omdet_turbo-any-locator").
         # Empty = the legacy single-detector service /openral/perception/locate_in_view. Set by the
         # deploy launch to the default locator it brings up.
         self.declare_parameter("default_on_demand_detector", "")
@@ -3169,7 +3169,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             # `_manifest_for_rskill` otherwise falls back to the install registry
             # (`~/.local/share/openral/rskills.json`), which a search-path-seeded palette
             # never populates — `_refuse_unfittable_vla` then early-returns `False` for
-            # every VLA. Observed live 2026-08-04: `molmoact2-multi-so101-nf4` (4.0 GB +
+            # every VLA. Observed live 2026-08-04: `molmoact2-multi-so101` (4.0 GB +
             # 5.5 GB reward on an 8 GB card) was flagged "will be refused" by the CLI
             # preflight, then dispatched and cancelled as KIND_TIMEOUT after burning the
             # full 20 s patience ceiling — a VRAM refusal reported as a timeout.

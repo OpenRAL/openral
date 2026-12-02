@@ -9786,7 +9786,7 @@ def contains_rskill_template_sentinel(text: str | None) -> bool:
     Example:
         >>> contains_rskill_template_sentinel("TEMPLATE_ORG/rskill-TEMPLATE_ID")
         True
-        >>> contains_rskill_template_sentinel("OpenRAL/rskill-qwen35_4b-any-general-nf4")
+        >>> contains_rskill_template_sentinel("OpenRAL/rskill-qwen35_4b-any-general")
         False
         >>> contains_rskill_template_sentinel(None)
         False
@@ -10902,7 +10902,7 @@ class RSkillManifest(BaseModel):
 
         Example:
             >>> m = RSkillManifest.from_yaml(
-            ...     "rskills/rskill-internvla_n1-mobile_base-vln-nf4/rskill.yaml"
+            ...     "rskills/rskill-internvla_n1-mobile_base-vln/rskill.yaml"
             ... )
             >>> m.active_min_vram_gb(), m.active_min_vram_gb(pro_installed=True)
             (16.6, 7.0)
@@ -11166,7 +11166,7 @@ class RSkillManifest(BaseModel):
     reward: RewardContract | None = None
 
     # The reward/progress-monitor rSkill this VLA pairs with (an rSkill
-    # ``name``, e.g. ``"OpenRAL/rskill-robometer_4b-any-general-nf4"``). A VLA emits no success
+    # ``name``, e.g. ``"OpenRAL/rskill-robometer_4b-any-general"``). A VLA emits no success
     # signal of its own, so the reasoner needs a reward model resident alongside it
     # to know whether the policy is progressing / has finished. Allowed
     # ONLY for ``kind == "vla"`` (forbidden otherwise — it is a reference FROM a VLA,
@@ -11967,7 +11967,7 @@ def _model_token_for_manifest(manifest: RSkillManifest) -> str:
 def _repo_tail_slug(name: str) -> str:
     """Return the ``rskill-``-stripped repo tail as an underscore slug.
 
-    ``"OpenRAL/rskill-omdet_turbo-any-locator-fp16"`` → ``"omdet_turbo_any_locator_fp16"``.
+    ``"OpenRAL/rskill-omdet_turbo-any-locator"`` → ``"omdet_turbo_any_locator_fp16"``.
     """
     repo = name.split("/", 1)[1] if "/" in name else name
     tail = repo.removeprefix("rskill-")
@@ -12040,9 +12040,7 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     ``<model>`` ∈ ``CANONICAL_MODEL_TOKENS`` is required.
 
     Example:
-        >>> repo_name_is_canonical(
-        ...     "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16", kind="vla"
-        ... )
+        >>> repo_name_is_canonical("OpenRAL/rskill-smolvla-franka_panda-libero_spatial", kind="vla")
         True
         >>> repo_name_is_canonical(
         ...     "OpenRAL/rskill-moveit-multi-motion", kind="ros_action"
@@ -12106,7 +12104,7 @@ def repo_name_has_dtype_segment(name: str) -> bool:
     ``quantization.variants``; the publisher warns on such a name.
 
     Example:
-        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16")
+        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
         True
         >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
         False
@@ -12140,7 +12138,7 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
 
     Example:
         >>> m = RSkillManifest(
-        ...     name="OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+        ...     name="OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
         ...     version="0.1.0",
         ...     license=RSkillLicensePosture.APACHE_2_0,
         ...     role="s1",
@@ -12167,7 +12165,7 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
         ...     ),
         ... )
         >>> expected_repo_name(m)
-        'OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'
+        'OpenRAL/rskill-smolvla-franka_panda-libero_spatial'
     """
     owner = manifest.name.split("/", 1)[0] if "/" in manifest.name else _DEFAULT_RSKILL_OWNER
     if manifest.kind == "playbook":
@@ -13141,7 +13139,7 @@ class VLASpec(BaseModel):
             ``"xvla"``, ``"random"``, ``"zero"``. Picks the loader.
         weights_uri: Where to fetch weights from. Pass a bare rSkill
             reference: a name (``smolvla-libero``), a path (``rskills/smolvla-libero``),
-            or a bare HF repo ID (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16``). The
+            or a bare HF repo ID (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial``). The
             ``openral_sim.SimRunner`` requires a locally-resolvable
             reference — raw ``"hf://"`` URIs are rejected. Other URI shapes
             (e.g. ``"mock://"``) are still parsed by the schema so unit tests
@@ -13409,7 +13407,7 @@ class VisionAttachmentRuntime(BaseModel):
     rgb_camera_info_topic: str | None = None
     depth_topic: str | None = None
     depth_camera_info_topic: str | None = None
-    segmenter_manifest: str = "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+    segmenter_manifest: str = "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
     device: str = "auto"
     deadline_s: float = Field(default=0.25, gt=0)
     evidence_timeout_s: float = Field(default=0.5, gt=0)
@@ -14086,7 +14084,7 @@ class DeployRuntime(BaseModel):
     estimated_depth_rskill: str | None = None
     """The ``kind: depth_estimator`` rSkill that estimates ``estimated_depth_camera``'s
     depth: a directory under ``rskills/`` or a path to its ``rskill.yaml``. ``None`` =
-    ``rskill-da3metric_large-any-metric_depth-bf16`` (Depth Anything 3 metric, Apache-2.0).
+    ``rskill-da3metric_large-any-metric_depth`` (Depth Anything 3 metric, Apache-2.0).
     Its contract's ``output`` must be ``metric`` or ``canonical_focal``; a ``relative``
     model is refused by the depth provider. A non-commercial skill (Depth Pro 2,
     ``apple-amlr``) needs ``OPENRAL_ALLOW_NONCOMMERCIAL=1``. Only valid with
@@ -17702,8 +17700,8 @@ class LocateInViewTool(_ReasonerToolBase):
         detector: Optional on-demand locator selector. Empty (default)
             uses the deployment's default locator; otherwise an rSkill id / short
             alias of one of the on-demand locators in the graph (e.g.
-            ``"omdet_turbo-any-locator-fp16"`` for fast simple "find X",
-            ``"locateanything_3b-any-general-nf4"`` for complex referring
+            ``"omdet_turbo-any-locator"`` for fast simple "find X",
+            ``"locateanything_3b-any-general"`` for complex referring
             expressions). The
             reasoner routes to ``/openral/perception/<detector>/locate_in_view``.
             Still **read-only** — choosing a model does not grant actuation.

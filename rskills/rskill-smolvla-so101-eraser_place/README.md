@@ -35,7 +35,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-so101-eraser_place-bf16
+# rskill-smolvla-so101-eraser_place
 
 > **OpenRAL rSkill** — [SmolVLA](https://arxiv.org/abs/2506.01844) finetuned to
 > **place an eraser on a blue square** with a **real SO-101 follower arm**,
@@ -86,13 +86,13 @@ on exactly one instruction and has no other behaviour.
 ```python
 from openral_rskill.loader import rSkill
 
-pkg = rSkill.from_yaml("rskills/rskill-smolvla-so101-eraser_place-bf16/rskill.yaml")
+pkg = rSkill.from_yaml("rskills/rskill-smolvla-so101-eraser_place/rskill.yaml")
 print(pkg.manifest.name, pkg.manifest.version)
 ```
 
 ```bash
 # Does this skill fit your arm?
-uv run openral rskill check rskills/rskill-smolvla-so101-eraser_place-bf16 \
+uv run openral rskill check rskills/rskill-smolvla-so101-eraser_place \
     --robot robots/so101_follower/robot.yaml
 
 # Real SO-101 deploy (weights are public Apache-2.0). The skill is discovered
@@ -261,7 +261,7 @@ with a hazard-log entry (CLAUDE.md §3 "Safety"), not a packaging change.
 
 | Field | Value |
 | --- | --- |
-| Weights repo | [`OpenRAL/rskill-smolvla-so101-eraser_place-bf16`](https://huggingface.co/OpenRAL/rskill-smolvla-so101-eraser_place-bf16) (mirror, pinned `@7a9a8a0`) |
+| Weights repo | [`OpenRAL/rskill-smolvla-so101-eraser_place`](https://huggingface.co/OpenRAL/rskill-smolvla-so101-eraser_place) (mirror, pinned `@7a9a8a0`) |
 | Source repo | [`makermods/smolvla_makermods_eraser_place_unblurry_real_2026-07-31_17-35-54`](https://huggingface.co/makermods/smolvla_makermods_eraser_place_unblurry_real_2026-07-31_17-35-54) |
 | Base model | [`lerobot/smolvla_base`](https://huggingface.co/lerobot/smolvla_base) |
 | Paper | [arXiv:2506.01844](https://arxiv.org/abs/2506.01844) — *SmolVLA* |
@@ -308,20 +308,20 @@ a `snapshot_download`.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-smolvla-so101-eraser_place-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-so101-eraser_place` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `vla` |
 | `model_family` | `smolvla` |
 | `embodiment_tags` | `so101_follower` |
 | `runtime` / `quantization.dtype` | `pytorch` / `bf16` |
-| `weights_uri` | `hf://OpenRAL/rskill-smolvla-so101-eraser_place-bf16@7a9a8a0` (pinned mirror) |
+| `weights_uri` | `hf://OpenRAL/rskill-smolvla-so101-eraser_place@7a9a8a0` (pinned mirror) |
 | `chunk_size` / `n_action_steps` | 50 / 50 |
 | `policy_extras.rtc` | enabled; `execution_horizon` 10, `max_guidance_weight` 10.0, schedule `ones` |
 | `action_contract` | 6-D `joint_positions`, `joint_units: degrees` |
 | `latency_budget.per_chunk_ms` | 400 (**191 ms measured**, RTX 4070 Laptop) |
 | `min_vram_gb.bf16` | 1.5 (**1.19 GiB peak measured**) |
-| `reward_rskill_name` | `OpenRAL/rskill-robometer_4b-any-general-nf4` |
+| `reward_rskill_name` | `OpenRAL/rskill-robometer_4b-any-general` |
 | `is_commercial_use_allowed` | `true` (Apache-2.0) |
 
 Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openral_core/schemas.py).

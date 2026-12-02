@@ -55,10 +55,10 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
         >>> from openral_core import RSkillManifest
         >>> from pathlib import Path
         >>> import yaml
-        >>> path = Path("rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml")
+        >>> path = Path("rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml")
         >>> m = RSkillManifest.model_validate(yaml.safe_load(path.read_text()))
         >>> build_manifest_segmenter(m).model_id
-        'OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16'
+        'OpenRAL/rskill-sam2_1-any-grasped_object_mask'
     """
     if manifest.kind != "segmenter" or manifest.segmenter is None:
         raise ROSConfigError(

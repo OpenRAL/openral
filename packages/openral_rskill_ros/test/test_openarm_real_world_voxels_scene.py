@@ -308,7 +308,7 @@ def test_deploy_refuses_a_scene_that_names_the_zed(tmp_path: Path, hal_mode: str
 
 # ── Vision attachment leg (DeployRuntime.vision_attachment) ──────────────────
 
-_SEGMENTER_MANIFEST = _REPO_ROOT / "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+_SEGMENTER_MANIFEST = _REPO_ROOT / "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
 
 
 def _scene_with_vision_leg(tmp_path: Path, *, enabled: bool | None) -> Path:

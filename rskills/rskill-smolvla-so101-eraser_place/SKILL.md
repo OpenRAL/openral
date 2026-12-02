@@ -1,11 +1,11 @@
 ---
-name: rskill-smolvla-so101-eraser_place-bf16
+name: rskill-smolvla-so101-eraser_place
 description: >-
   S1 Vision-Language-Action policy. Capabilities: pick, place, pick_and_place on eraser. SmolVLA finetuned to place an eraser on a blue square with a real SO-101 follower arm (Apache-2.0). Emits 6-DoF absolute joint-position chunks (size 50, in joint degrees) from two RGB views (fixed front overview + arm-mounted wrist). 20k steps on 25 teleop episodes (10 534 frames @ 30 FPS) from makermods/eraser_place_unblurry_real. ONE training task string — "place the erase on the blue square" (upstream typo included); deploy it verbatim. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-smolvla-so101-eraser_place-bf16
+  rskill_id: OpenRAL/rskill-smolvla-so101-eraser_place
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -26,12 +26,12 @@ metadata:
   latency_budget: {per_chunk_ms: 400.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-smolvla-so101-eraser_place-bf16@7a9a8a0684b28fb6470f25d333aa65e31c8b781b
+  weights_uri: hf://OpenRAL/rskill-smolvla-so101-eraser_place@7a9a8a0684b28fb6470f25d333aa65e31c8b781b
   source_repo: hf://makermods/smolvla_makermods_eraser_place_unblurry_real_2026-07-31_17-35-54
   paper_url: https://arxiv.org/abs/2506.01844
 ---
 
-# rskill-smolvla-so101-eraser_place-bf16 — rSkill discovery view
+# rskill-smolvla-so101-eraser_place — rSkill discovery view
 
 > **Generated view, not a hand-written skill.** This `SKILL.md` is a discovery-only
 > mirror of [`rskill.yaml`](./rskill.yaml), produced by `tools/generate_rskill_skillmd.py`.
@@ -68,7 +68,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-smolvla-so101-eraser_place-bf16")
+skill = rSkill.from_pretrained("OpenRAL/rskill-smolvla-so101-eraser_place")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

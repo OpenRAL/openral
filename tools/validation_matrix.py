@@ -117,7 +117,7 @@ MATRIX: Final[tuple[SceneSpec, ...]] = (
     ),
 )
 
-DEFAULT_RSKILL_ID: Final[str] = "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"
+DEFAULT_RSKILL_ID: Final[str] = "OpenRAL/rskill-xr1-panda_mobile-robocasa365"
 
 # `--group robocasa` alone strips pyzmq, which the XR-1 adapter's sidecar wire
 # needs; a round was lost to exactly that. Both groups, always.

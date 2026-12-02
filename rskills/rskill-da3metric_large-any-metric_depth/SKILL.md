@@ -1,32 +1,32 @@
 ---
-name: rskill-da3_small-any-depth-bf16
+name: rskill-da3metric_large-any-metric_depth
 description: >-
-  S1 monocular depth estimator. Capabilities: detect on scene geometry. Depth Anything 3 small packaged as a monocular depth estimator for mono visual SLAM. Estimates depth and its own camera intrinsics from one RGB frame, which cuVSLAM and nvblox fuse into pose and an occupancy grid on a lidar-less robot. Wraps depth-anything/DA3-SMALL. Not documented as metric, so it never feeds collision checking. Emits no actions and drives no actuators. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 monocular depth estimator. Capabilities: detect on scene geometry. Depth Anything 3 metric (large) packaged as a monocular depth estimator. Estimates canonical depth from one RGB frame; the depth provider turns it into metres with the camera's own calibrated focal and back-projects it into the world-collision cloud on a robot with no depth sensor. Wraps depth-anything/DA3METRIC-LARGE. An estimate, not a measurement. Emits no actions and drives no actuators. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.2
-  rskill_id: OpenRAL/rskill-da3_small-any-depth-bf16
+  rskill_id: OpenRAL/rskill-da3metric_large-any-metric_depth
   manifest: ./rskill.yaml
   role: s1
   kind: depth_estimator
   embodiment_tags: [any]
   actions: [detect]
   objects: [scene geometry]
-  scenes: [indoor, warehouse, kitchen]
+  scenes: [tabletop, kitchen, indoor, warehouse]
   sensors_required: [rgb]
   runtime: pytorch
   quantization: bf16/pytorch
-  min_vram_gb: {bf16: 0.6}
+  min_vram_gb: {bf16: 2.0}
   chunk_size: 1
-  latency_budget: {per_chunk_ms: 200.0}
+  latency_budget: {per_chunk_ms: 150.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://depth-anything/DA3-SMALL@e08cab65ca0ec38e7826075418411ab90cab4da3
-  source_repo: hf://depth-anything/DA3-SMALL
+  weights_uri: hf://depth-anything/DA3METRIC-LARGE@4010e39f3634a45bc60553321fb49fb760bd594e
+  source_repo: hf://depth-anything/DA3METRIC-LARGE
   paper_url: https://arxiv.org/abs/2511.10647
 ---
 
-# rskill-da3_small-any-depth-bf16 — rSkill discovery view
+# rskill-da3metric_large-any-metric_depth — rSkill discovery view
 
 > **Generated view, not a hand-written skill.** This `SKILL.md` is a discovery-only
 > mirror of [`rskill.yaml`](./rskill.yaml), produced by `tools/generate_rskill_skillmd.py`.
@@ -36,13 +36,13 @@ metadata:
 
 ## What it is
 
-An OpenRAL **monocular depth estimator** (`role: s1`, `kind: depth_estimator`). Depth Anything 3 small packaged as a monocular depth estimator for mono visual SLAM. Estimates depth and its own camera intrinsics from one RGB frame, which cuVSLAM and nvblox fuse into pose and an occupancy grid on a lidar-less robot. Wraps depth-anything/DA3-SMALL. Not documented as metric, so it never feeds collision checking. Emits no actions and drives no actuators.
+An OpenRAL **monocular depth estimator** (`role: s1`, `kind: depth_estimator`). Depth Anything 3 metric (large) packaged as a monocular depth estimator. Estimates canonical depth from one RGB frame; the depth provider turns it into metres with the camera's own calibrated focal and back-projects it into the world-collision cloud on a robot with no depth sensor. Wraps depth-anything/DA3METRIC-LARGE. An estimate, not a measurement. Emits no actions and drives no actuators.
 
 ## Capabilities
 
 - **Verbs:** detect
 - **Objects:** scene geometry
-- **Scenes:** indoor · warehouse · kitchen
+- **Scenes:** tabletop · kitchen · indoor · warehouse
 - **Embodiments:** any
 
 ## Why this is discovery-only
@@ -63,7 +63,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-da3_small-any-depth-bf16")
+skill = rSkill.from_pretrained("OpenRAL/rskill-da3metric_large-any-metric_depth")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

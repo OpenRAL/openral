@@ -5,7 +5,7 @@ description: >-
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-xr1-franka_panda-vlabench-nf4
+  rskill_id: OpenRAL/rskill-xr1-franka_panda-vlabench
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -26,7 +26,7 @@ metadata:
   latency_budget: {per_chunk_ms: 2000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-xr1-franka_panda-vlabench-nf4@b41e564376d57b3edf4be14a5ec439b7bcfbfd28
+  weights_uri: hf://OpenRAL/rskill-xr1-franka_panda-vlabench@b41e564376d57b3edf4be14a5ec439b7bcfbfd28
   source_repo: hf://XiaomiRobotics/Xiaomi-Robotics-1-VLABench@2dfc33b390478f71737eacb4748333e6d8638a06
   paper_url: https://arxiv.org/abs/2607.15330
 ---
@@ -68,7 +68,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-xr1-franka_panda-vlabench-nf4")
+skill = rSkill.from_pretrained("OpenRAL/rskill-xr1-franka_panda-vlabench")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

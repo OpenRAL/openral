@@ -9,13 +9,13 @@ tags:
 - rskill
 - rldx
 - vision-language-action
-- nf4
-- 4-bit
 - panda_mobile
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:panda_mobile
 - rskill-license:rlwrld_non_commercial
+- nf4
+- 4-bit
 - openral
 - vla
 - robocasa
@@ -31,14 +31,14 @@ openral:
     + gripper + base + control_mode); the rldx adapter trims to 11-D for the openral
     RoboCasa env. Non-commercial license.'
   model_family: rldx
-  min_vram_gb: 7.0
+  min_vram_gb: 18.0
   latency_ms: 1500.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
 license_link: https://huggingface.co/RLWRLD/RLDX-1-PT
 ---
 
-# rskill-rldx1_ft-panda_mobile-robocasa-nf4
+# rskill-rldx1_ft-panda_mobile-robocasa
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
@@ -50,7 +50,7 @@ license_link: https://huggingface.co/RLWRLD/RLDX-1-PT
 
 <!-- openral:rskill-readme-delegates-to: ../rldx1-ft-libero-nf4 -->
 
-Sibling of [`rldx1-ft-libero-nf4`](https://huggingface.co/OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4),
+Sibling of [`rldx1-ft-libero-nf4`](https://huggingface.co/OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial),
 whose README is canonical for the RLDX-1 family's architecture, license,
 auto-managed sidecar lifecycle, and NF4 quantization. Read it first. Below: only this checkpoint's
 RC365-specific contract.

@@ -25,7 +25,7 @@ from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import pro_quantization_installed
 from openral_sim._quantization import QUANTIZATION_DTYPE_ENV, plan_quantization
 
-_INTERNVLA = "rskills/rskill-internvla_n1-mobile_base-vln-nf4"
+_INTERNVLA = "rskills/rskill-internvla_n1-mobile_base-vln"
 
 
 def _spec(manifest_dir: str) -> VLASpec:
@@ -164,7 +164,9 @@ def test_ids_without_a_dtype_segment_are_canonical() -> None:
 def test_expected_name_drops_the_dtype_once_a_manifest_declares_variants() -> None:
     manifest = load_rskill_manifest(_INTERNVLA)
     assert expected_repo_name(manifest) == "OpenRAL/rskill-internvla_n1-mobile_base-vln"
-    legacy = load_rskill_manifest("rskills/smolvla-libero")
+    smolvla = load_rskill_manifest("rskills/smolvla-libero")
+    assert expected_repo_name(smolvla) == smolvla.name  # migrated: no dtype segment
+    legacy = smolvla.model_copy(update={"name": f"{smolvla.name}-bf16"})
     assert expected_repo_name(legacy).endswith("-bf16")
 
 
