@@ -1232,6 +1232,17 @@ class ROSActionRskill(rSkillBase):
             ) from exc
 
     @property
+    def dispatch_wall_bound_s(self) -> float:
+        """How long the first ``step()`` may block before its first waypoint.
+
+        The wrapped server's accept wait plus the result deadline: a MoveIt plan publishes
+        nothing until it returns. Trajectory (replay) mode, whose result wait runs on the wall
+        clock; a result-only skill's wait runs on the graph clock and is announced by its
+        own execution budget instead.
+        """
+        return _WAIT_FOR_SERVER_TIMEOUT_S + self._result_deadline_s
+
+    @property
     def result_only(self) -> bool:
         """``True`` when the wrapped server moves the robot itself and no chunks are published.
 
