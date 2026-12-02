@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 from openral_core import TrackedObject, TrackedObjectSet, TrackStatus
 from openral_core.exceptions import ROSConfigError
 from openral_core.object_primitives import point_box_gap_m
+from pydantic import ValidationError
 
 __all__ = ["LIVE", "TrackStore", "age_tracks", "associate"]
 
@@ -90,6 +91,8 @@ class TrackStore:
         self.frame_id = frame_id
         self._rows: dict[str, TrackedObject] = {}
         self._revision = 0
+        # Tracks whose last update the schema refused (logged once until one lands).
+        self._refused: set[str] = set()
         self._next = 1
 
     @property
@@ -108,12 +111,31 @@ class TrackStore:
     def replace(self, obj: TrackedObject) -> None:
         """Swap the row ``obj.object_id`` for ``obj``; bumps ``revision``.
 
+        An update the row's schema refuses (rows are updated through ``model_copy``, which
+        skips validation: a refit past the grasp-region volume cap) is not applied: the
+        previous row stays, so every consumer, in-process and on the published set, keeps
+        acting on a valid row (a set holding the refused row killed the tracker node,
+        openral-pro#109). Logged once per track until an update lands again.
+
         Raises:
             ROSConfigError: On an unknown id, a frame mismatch or an epoch going backwards.
         """
         old = self._rows.get(obj.object_id)
         if old is None:
             raise ROSConfigError(f"TrackStore.replace: unknown track {obj.object_id!r}")
+        try:
+            # The row's own validators over its fields (nested models are not re-checked).
+            TrackedObject.model_validate(dict(obj))
+        except ValidationError as exc:
+            if obj.object_id not in self._refused:
+                self._refused.add(obj.object_id)
+                log.warning(
+                    "object_tracker.update_refused",
+                    object_id=obj.object_id,
+                    reason=exc.errors()[0]["msg"],
+                )
+            return
+        self._refused.discard(obj.object_id)
         if obj.box.frame_id != self.frame_id:
             raise ROSConfigError(
                 f"TrackStore.replace: {obj.object_id} box in {obj.box.frame_id!r}, "
