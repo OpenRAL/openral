@@ -734,7 +734,10 @@ def test_the_grasp_region_fails_closed_on_doubt() -> None:
     s.grasp_declaration = decl.model_copy(update={"search_box": big_box})
     big = track.box.model_copy(update={"half_extents": (0.18, 0.18, 0.18)})
     store.replace(track.model_copy(update={"box": big}))
-    assert s.grasp_region() is None, "past the volume cap"
+    # The store refuses a row past the caps and keeps the last valid one: an over-cap box
+    # never reaches the region (nor the published set the kernel reads).
+    kept = store.get(track.object_id)
+    assert kept is not None and kept.box.half_extents != (0.18, 0.18, 0.18), "past the volume cap"
 
 
 def test_the_grasp_region_rides_through_the_hold_for_the_kernels_latch() -> None:
@@ -884,7 +887,16 @@ def test_a_held_neighbour_outside_the_memory_node_scope_gets_no_grasp_region() -
     store = s.tracker.store
     held = store.get(other)
     assert held is not None
-    store.replace(held.model_copy(update={"status": TrackStatus.BOUND}))
+    store.replace(
+        held.model_copy(
+            update={
+                "status": TrackStatus.BOUND,
+                "bound_hand": "gripper",
+                "attach_link": "jaw",
+                "pose_in_link": Pose6D(xyz=(0, 0, 0), quat_xyzw=(0, 0, 0, 1), frame_id="jaw"),
+            }
+        )
+    )
     s.on_grasp_declaration(s.grasp_declaration)  # type: ignore[arg-type]  # rekeys
     assert store.get(other).declaration_key == "orange@1"  # type: ignore[union-attr]
     assert s.grasp_region() is None, "the scoped orange and a held neighbour: ambiguous"

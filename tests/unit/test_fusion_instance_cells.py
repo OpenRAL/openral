@@ -203,6 +203,7 @@ def test_a_slipped_target_is_found_on_the_table_though_its_released_box_is_in_th
     up = 0.06
     in_hand = t.model_copy(update={
         "support_z": t.support_z + up,
+        "floor_z": t.floor_z + up,  # the floor never lies below the support (schema)
         "box": t.box.model_copy(update={"pose": t.box.pose.model_copy(
             update={"xyz": (t.box.pose.xyz[0], t.box.pose.xyz[1], t.box.pose.xyz[2] + up)})}),
     })  # fmt: skip
