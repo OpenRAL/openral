@@ -777,9 +777,13 @@ _STATION_PERCEPTION_SERVICE = "/openral/object_tracker/station_perception"
 #: Runner ``starting_pose_tolerance`` (rad) per robot in an Isaac Sim twin, where the arms run
 #: position gains without gravity feed-forward (the stocking policies were trained on that
 #: sag): a ramp to the stocking starting pose settles both elbows (joint4) 0.064-0.065 rad
-#: short of it (q5090, 2026-11-16), past the manifests' 0.05. Sim only: real hardware and
-#: MuJoCo keep the manifest's ``safety.starting_pose_tolerance_rad``.
-_ISAAC_STARTING_POSE_TOLERANCE_RAD = {"openamrobot_v2": 0.08, "openarm_v2": 0.08}
+#: short of it (q5090, 2026-11-16), past the manifests' 0.05, and the shoulders (joint2)
+#: 0.083 rad short of the home pose (aisle, 2026-11-29). The runner's MoveIt moves arrive
+#: within it too (``arrival_tolerance_rad``). Stiffening the twin's drives instead changes
+#: the dynamics the policies were trained on: the restock policy then placed its carton one
+#: slot over (aisle v13B-v22B). Sim only: real hardware and MuJoCo keep the manifest's
+#: ``safety.starting_pose_tolerance_rad``.
+_ISAAC_STARTING_POSE_TOLERANCE_RAD = {"openamrobot_v2": 0.10, "openarm_v2": 0.10}
 
 
 def _runner_starting_pose_tolerance(robot: str, hal_mode: str, scene_backend: str | None) -> float:
@@ -787,7 +791,7 @@ def _runner_starting_pose_tolerance(robot: str, hal_mode: str, scene_backend: st
 
     Example:
         >>> _runner_starting_pose_tolerance("openamrobot_v2", "sim", "isaacsim")
-        0.08
+        0.1
         >>> _runner_starting_pose_tolerance("openamrobot_v2", "real", "isaacsim")
         0.0
         >>> _runner_starting_pose_tolerance("openamrobot_v2", "sim", "mujoco")

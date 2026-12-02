@@ -53,6 +53,7 @@ from openral_core.schemas import (
     Action,
     ComputeSpec,
     ControlMode,
+    JointType,
     RobotDescription,
     RosIntegration,
     RSkillManifest,
@@ -122,8 +123,13 @@ _CANCEL_ERROR_REJECTED = 1
 # 600 N.m/rad joints), which then surfaces as the typed ROSDeadlineMissed below rather
 # than a false success.
 _FINAL_WAYPOINT_TOL_RAD = 0.05
+#: The widest arrival tolerance a goal may ask for (``arrival_tolerance_rad``): an Isaac
+#: twin's gravity sag (0.083 rad at the AMR's home pose) with margin, far below a plan still
+#: in motion. The runner sends it for its own moves; it is not a reasoner-facing setting.
+MAX_ARRIVAL_TOLERANCE_RAD = 0.15
 # How long past the plan's last ``time_from_start`` (same clock) the drives get to come
-# within ``_FINAL_WAYPOINT_TOL_RAD``. Generous against MoveIt's own execution monitor
+# within the arrival tolerance (``_FINAL_WAYPOINT_TOL_RAD`` unless the goal widens it).
+# Generous against MoveIt's own execution monitor
 # (planned duration x 1.2 + 0.5 s) so a slow-settling arm is not cut off, bounded so an
 # arm that never arrives fails the goal instead of hanging it.
 _REPLAY_SETTLE_TIMEOUT_S = 10.0
@@ -236,6 +242,37 @@ def _merge_nested(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, 
         else:
             out[key] = override_val
     return out
+
+
+def take_arrival_tolerance(goal: dict[str, Any]) -> float:
+    """Pop the goal's ``arrival_tolerance_rad`` (a replay parameter, never a goal field).
+
+    Returns it, or ``_FINAL_WAYPOINT_TOL_RAD`` when the goal has none. It widens the check on
+    revolute joints only: a prismatic joint keeps ``_FINAL_WAYPOINT_TOL_RAD`` (metres).
+
+    Raises:
+        ROSConfigError: Not a number in (0, ``MAX_ARRIVAL_TOLERANCE_RAD``].
+
+    Example:
+        >>> goal = {"arrival_tolerance_rad": 0.1, "request": {}}
+        >>> take_arrival_tolerance(goal), goal
+        (0.1, {'request': {}})
+        >>> take_arrival_tolerance({})
+        0.05
+    """
+    tol = goal.pop("arrival_tolerance_rad", None)
+    if tol is None:
+        return _FINAL_WAYPOINT_TOL_RAD
+    if (
+        isinstance(tol, bool)
+        or not isinstance(tol, int | float)
+        or not 0.0 < tol <= MAX_ARRIVAL_TOLERANCE_RAD
+    ):
+        raise ROSConfigError(
+            f"arrival_tolerance_rad must be a number in (0, {MAX_ARRIVAL_TOLERANCE_RAD}], "
+            f"got {tol!r}"
+        )
+    return float(tol)
 
 
 def clamped_start_state(
@@ -512,6 +549,14 @@ class ROSActionRskill(rSkillBase):
         self._interface_type: type | None = None
         self._client: Any = None
         self._goal_dict: dict[str, Any] = {}
+        # Worst per-joint error that counts as arrived (goal key ``arrival_tolerance_rad``).
+        self._arrival_tol: float = _FINAL_WAYPOINT_TOL_RAD
+        # Prismatic joints keep ``_FINAL_WAYPOINT_TOL_RAD`` (metres): the allowance is radians.
+        self._prismatic: frozenset[str] = frozenset(
+            j.name
+            for j in (robot_description.joints if robot_description is not None else ())
+            if j.joint_type is JointType.PRISMATIC
+        )
         # Cached trajectory in robot-order. Filled on the first step in
         # trajectory mode; empty in result-only mode.
         self._waypoints: list[list[float]] = []
@@ -602,6 +647,10 @@ class ROSActionRskill(rSkillBase):
                     f"decode to a JSON object; got {type(overrides).__name__}."
                 )
             self._goal_dict = _merge_nested(self._goal_dict, overrides)
+        if self._integration.result_trajectory_field is not None:
+            # A replay parameter; a result-only goal has no replay, so the key stays and
+            # fails as an unknown goal field.
+            self._arrival_tol = take_arrival_tolerance(self._goal_dict)
 
         # On a host that clears the cuMotion GPU floor, select the
         # cuMotion MoveIt pipeline for MoveGroup goals (per-request `pipeline_id`).
@@ -709,7 +758,7 @@ class ROSActionRskill(rSkillBase):
         Trajectory mode emits the cached waypoint that is due by the plan's
         ``time_from_start`` (one per call for an untimed plan) and raises
         ``ROSRskillGoalSatisfied`` only once the measured joints in
-        ``world_state`` are within ``_FINAL_WAYPOINT_TOL_RAD`` of the last
+        ``world_state`` are within the arrival tolerance of the last
         waypoint; ``ROSDeadlineMissed`` when that does not happen within
         ``_REPLAY_SETTLE_TIMEOUT_S`` of the plan's end. Result-only
         mode raises ``ROSRskillGoalSatisfied`` on the first call (after
@@ -746,21 +795,17 @@ class ROSActionRskill(rSkillBase):
             if self._track_reached(world_state):
                 self._restart_replay_budget()
             error = self._final_waypoint_error(world_state)
-            if (
-                self._waypoint_index == last
-                and error is not None
-                and error <= _FINAL_WAYPOINT_TOL_RAD
-            ):
+            if self._waypoint_index == last and self._final_reached(world_state):
                 raise ROSRskillGoalSatisfied(
                     f"{self.name}: reached the final of {len(self._waypoints)} waypoints "
-                    f"(worst joint error {error:.3f} rad <= {_FINAL_WAYPOINT_TOL_RAD})."
+                    f"(worst joint error {error:.3f}, tolerance {self._arrival_tol} rad)."
                 )
             miss = self._replay_budget.check()
             if miss is not None:
                 measured = "unmeasured" if error is None else f"{error:.3f} rad"
                 raise ROSDeadlineMissed(
                     f"{self.name}: final waypoint not reached (worst joint error "
-                    f"{measured}, tolerance {_FINAL_WAYPOINT_TOL_RAD} rad, settle bound "
+                    f"{measured}, tolerance {self._arrival_tol} rad, settle bound "
                     f"{_REPLAY_SETTLE_TIMEOUT_S:.1f}s past the plan; {miss.kind}: {miss.detail})."
                 )
             # Never more than one waypoint past the last one the arm reached: a replay
@@ -798,7 +843,7 @@ class ROSActionRskill(rSkillBase):
     def _track_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
         """Advance ``_reached_index`` to the furthest issued waypoint the arm now measures at.
 
-        Reached means every planned joint within ``_FINAL_WAYPOINT_TOL_RAD`` of it. Only a
+        Reached means every planned joint within the arrival tolerance of it. Only a
         waypoint already commanded counts: a later one the start happens to lie near (a path
         that detours and comes back) would skip the detour. Returns
         whether it advanced (the arm is following, so the settle bound restarts).
@@ -813,12 +858,28 @@ class ROSActionRskill(rSkillBase):
         for k in range(self._waypoint_index, self._reached_index, -1):
             wp = self._waypoints[k]
             if all(
-                abs(float(measured[name]) - wp[i]) <= _FINAL_WAYPOINT_TOL_RAD
+                abs(float(measured[name]) - wp[i]) <= self._joint_tol(name)
                 for i, name in self._planned_joints
             ):
                 self._reached_index = k
                 break
         return self._reached_index > before
+
+    def _joint_tol(self, name: str) -> float:
+        """The arrival tolerance for one planned joint: the goal's on a revolute joint."""
+        return _FINAL_WAYPOINT_TOL_RAD if name in self._prismatic else self._arrival_tol
+
+    def _final_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
+        """Every planned joint within its arrival tolerance of the final waypoint."""
+        joint_state = getattr(world_state, "joint_state", None)
+        if joint_state is None or not self._planned_joints:
+            return False
+        measured = dict(zip(joint_state.name, joint_state.position, strict=False))
+        final = self._waypoints[-1]
+        return all(
+            name in measured and abs(float(measured[name]) - final[i]) <= self._joint_tol(name)
+            for i, name in self._planned_joints
+        )
 
     def _final_waypoint_error(self, world_state: Any) -> float | None:  # noqa: ANN401  # reason: WorldState or None on test paths
         """Worst ``|measured - final|`` over the planned joints; ``None`` when unmeasurable.
@@ -1169,6 +1230,17 @@ class ROSActionRskill(rSkillBase):
                 f"ROSActionRskill({self.name!r}): wrapped goal not confirmed terminated "
                 f"after cancel ({exc}); it may still be running."
             ) from exc
+
+    @property
+    def dispatch_wall_bound_s(self) -> float:
+        """How long the first ``step()`` may block before its first waypoint.
+
+        The wrapped server's accept wait plus the result deadline: a MoveIt plan publishes
+        nothing until it returns. Trajectory (replay) mode, whose result wait runs on the wall
+        clock; a result-only skill's wait runs on the graph clock and is announced by its
+        own execution budget instead.
+        """
+        return _WAIT_FOR_SERVER_TIMEOUT_S + self._result_deadline_s
 
     @property
     def result_only(self) -> bool:
