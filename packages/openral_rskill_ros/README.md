@@ -190,9 +190,10 @@ station perception on, declarations armed, grounding wait, skill load, starting 
 - Either move holds every joint the home pose does not name, the `role: gripper` joints, and
   any joint already at its home value or measured outside its range (`home_held_joints`).
 - **Isaac twin starting pose.** For the OpenAMRobot 2.0 and OpenArm Isaac scenes the launch
-  sets `starting_pose_tolerance` to 0.08 rad (`_runner_starting_pose_tolerance`) because the
+  sets `starting_pose_tolerance` to 0.10 rad (`_runner_starting_pose_tolerance`) because the
   arm settles short of the pose without gravity feed-forward; real hardware and MuJoCo keep
-  the manifest value.
+  the manifest value. The runner's own MoveIt moves (home, the approach to a starting pose) arrive within it too
+  (`arrival_tolerance_rad`, revolute joints only).
 
 ## Results
 
