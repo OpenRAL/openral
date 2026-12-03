@@ -41,6 +41,12 @@ openral:
 > to `/openral/perception/objects`. **No actuators.** `kind: detector`: it
 > emits no `Action` chunks and drives no `ros2_control` joints.
 
+## Preview
+
+![RT-DETR r18vd detections on the COCO fixture](media/preview.png)
+
+Real output of this skill's ONNX `model.onnx` (the Hub copy) through `build_manifest_detector`'s `ObjectsDetector` CPU tier (onnxruntime, fp32) on the COCO val2017 test fixture `tests/unit/fixtures/coco_sample.jpg` (640×480), score ≥ 0.7.
+
 ## What it does
 
 RT-DETR r18vd detects 80 COCO-category objects in each camera frame and

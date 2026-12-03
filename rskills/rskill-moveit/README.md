@@ -62,6 +62,12 @@ openral:
 One MoveIt rSkill for every robot OpenRAL ships: plan an arm or a camera, collision-free,
 from a goal in the robot's own terms.
 
+## Preview
+
+![MuJoCo render of a real MoveIt plan: Franka Panda moving its hand to a pose goal](media/preview.png)
+
+A render, not a diagram: a real `move_group` (OMPL, plan-only) plan for the goal `{"target": "pose", "arm": "panda_hand", "pose": {"position": [0.35, 0.45, 0.25], "orientation_rpy": [3.14159, 0, 0]}}`, lowered by this skill on the Franka's generated MoveIt model and replayed on the MuJoCo Menagerie Panda: the start and a midway waypoint are ghosted, the blue line is the `panda_link8` path to the goal.
+
 ## What this skill does
 
 The reasoner sends one of four goals in `goal_params_json`:

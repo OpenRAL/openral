@@ -41,6 +41,24 @@ with a `rskill.yaml` manifest that adds capability checking, license
 surfacing, latency budgets, and local registry integration. It does
 **not** copy model weights.
 
+## Preview
+
+aloha cube, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/aloha-cube_success_start.jpg) | ![mid](media/aloha-cube_success_mid.jpg) | ![end](media/aloha-cube_success_end.jpg) |
+
+Full clip: [aloha-cube_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/aloha-cube_act_success/full.mp4)
+
+aloha cube, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/aloha-cube_fail_start.jpg) | ![mid](media/aloha-cube_fail_mid.jpg) | ![end](media/aloha-cube_fail_end.jpg) |
+
+Full clip: [aloha-cube_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/aloha-cube_act_fail/full.mp4)
+
 ## Upstream model
 
 | Field | Value |

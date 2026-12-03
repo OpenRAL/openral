@@ -7084,6 +7084,35 @@ TEST_F(LifecycleKernelTest, TheTickPartnerCheckSeedsFromThePreviousCommandToo) {
   EXPECT_EQ(logs.count("hand_speed_mps=0.048"), 1U) << logs.joined();
 }
 
+// An UNGROUPED slot row (tick_group_size 1) is also checked as published, zero padding
+// included (AnUngroupedSlotRowIsAlsoCheckedAsPublished). That check read the hand's speed and
+// lead as unknown, so the workspace rule never applied to it: a slow hand touching inside the
+// workspace was refused on every chunk, braked, and latched at the hold cap (openral-pro#109,
+// openamrobot_v2 aisle: both robots, the finger on a carton in the tote). The as-published row
+// is now measured as the composed one is, from the same previous row, on a copy.
+TEST_F(LifecycleKernelTest, AnUngroupedSlotRowAsPublishedKeepsTheHandMeasurement) {
+  LogCapture logs;
+  GraspRig rig("kernel_ws_ungrouped_slot", lag_params_two_arm());
+  rig.js_names = {"j0", "j1"};
+  rig.js_tail = {0.0};
+  rig.start();
+  GraspBeat b = workspace_beat(rig.now_ns());
+  rig.warm(&b, kLagMeasuredQ, 300);
+  std::uint32_t tick = 1;
+  for (double q = kLagMeasuredQ; q >= -1e-9; q -= 0.1, ++tick) {
+    auto c = two_arm_chunk(std::max(q, 0.0), 0.0, {"j0"}, tick);  // j1's padding = its measure
+    c.tick_group_size = 1;
+    ASSERT_TRUE(rig.send_once(&b, kLagMeasuredQ, c)) << "tick " << tick << logs.joined();
+  }
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_GE(logs.count("safety.workspace_contact link=link0"), 1U);
+  // A fast commanded step (0 -> 0.4, 0.048 m/s, still in the cell) still trips, as published.
+  auto fast = two_arm_chunk(0.4, 0.0, {"j0"}, tick);
+  fast.tick_group_size = 1;
+  EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, fast));
+  EXPECT_TRUE(rig.node->fault_latched());
+}
+
 // #349 follow-up (Isaac deploy sim, 4/4 runs): the chunk executor jumps
 // 0.5-1 rad at chunk boundaries, so the COMMANDED speed read 0.91-1.10 m/s
 // while PhysX measured the hand at <= 0.66 m/s. The speed bound now uses the

@@ -542,7 +542,9 @@ class _ResultOnlyHarness(_Harness):
         )
         assert _spin_until(self.executor, lambda: self.result_only_pub.get_subscription_count() > 0)
 
-    def announce(self, goal: int, bound_s: float, *, started_s_ago: float = 0.0) -> None:
+    def announce(
+        self, goal: int, bound_s: float, *, started_s_ago: float = 0.0, step: bool = False
+    ) -> None:
         """Publish the runner's ``ResultOnlyGoal`` for goal id ``goal`` (as ``_status`` ids)."""
         from openral_msgs.msg import ResultOnlyGoal
 
@@ -552,6 +554,7 @@ class _ResultOnlyHarness(_Harness):
         msg.wall_start.sec, msg.wall_start.nanosec = divmod(start_ns, 1_000_000_000)
         msg.rskill_id = _NAV2
         msg.wall_bound_s = bound_s
+        msg.ends_at_next_chunk = step
         self.result_only_pub.publish(msg)
         # Delivered before the goal goes live, so no test races discovery.
         self.idle(0.1)
@@ -599,6 +602,61 @@ def test_a_chunk_before_the_drive_does_not_shrink_a_result_only_window(
         harness.stream(0.2)  # the starting-pose move
         harness.idle(0.6)  # six safe_action deadlines of driving, no chunks
         assert harness.estop == [], "a stray chunk put a result-only goal on the chunk deadline"
+    finally:
+        harness.close()
+
+
+def test_a_planning_step_is_bounded_by_its_plan_then_the_stream_deadline_applies_again(
+    ros_context: None,
+) -> None:
+    """openral-pro#109: the runner's MoveIt plan publishes nothing until it returns; past the
+    8 s stream deadline on a loaded host the deadman e-stopped a healthy runner. Announced
+    with ``ends_at_next_chunk``, the plan is bounded by its own deadline, and the goal's
+    next chunk puts it back on the stream deadline."""
+    node = _result_only_node("deadman_plan_step", grace_s=0.2)
+    harness = _ResultOnlyHarness(node, "deadman_plan_step")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)  # the policy's chunks
+        harness.announce(1, bound_s=1.5, step=True)  # the goal-end move home plans
+        harness.idle(0.6)  # six stream deadlines of planning
+        assert harness.estop == [], "braked a runner waiting on its MoveIt plan"
+        harness.stream(0.2)  # the replay streams: the plan's window is over
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1, timeout_s=1.0), (
+            "a stream that stopped after the plan was not braked at the stream deadline"
+        )
+    finally:
+        harness.close()
+
+
+def test_a_chunk_already_in_flight_does_not_end_a_planning_step(ros_context: None) -> None:
+    """Review of #798: the replay's last chunk reaches the deadman through the kernel, after
+    the runner's own announcement; it must not end the step window it was sent before."""
+    node = _result_only_node("deadman_plan_inflight", grace_s=0.2)
+    harness = _ResultOnlyHarness(node, "deadman_plan_inflight")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        harness.announce(1, bound_s=1.5, step=True)
+        harness.stream(0.05)  # the chunk that was already on its way
+        harness.idle(0.6)  # planning
+        assert harness.estop == [], "an in-flight chunk ended the planning step's window"
+    finally:
+        harness.close()
+
+
+def test_a_planning_step_that_never_returns_is_still_braked(ros_context: None) -> None:
+    """A plan that hangs (or a runner that dies in it) is braked at its bound plus grace."""
+    node = _result_only_node("deadman_plan_hang", grace_s=0.2)
+    harness = _ResultOnlyHarness(node, "deadman_plan_hang")
+    try:
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        harness.announce(1, bound_s=0.5, step=True)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1, timeout_s=3.0)
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        trigger = _timeout_failures(harness.failures)[0]
+        assert json.loads(trigger.evidence_json)["operation"] == "result_only_goal"
     finally:
         harness.close()
 
@@ -707,3 +765,88 @@ def test_a_bad_result_only_parameter_fails_configure(
         assert node.trigger_configure() == TransitionCallbackReturn.FAILURE
     finally:
         node.destroy_node()
+
+
+# ── The policy's own first chunk after the runner's in-goal home move (openral-pro#109) ──
+#
+# The runner moves the arms home with MoveIt inside the goal, before the policy starts: those
+# chunks were the goal's first, so the policy's own load and first inference was judged by the
+# 0.2 s / 8 s stream deadline, not the first-chunk budget (v5B: e-stop at 8.1 s, nothing
+# touching). The runner now says so with feedback state "warming"; the watchdog reopens the
+# first-chunk window once per goal on it.
+
+_ARM_FEEDBACK_TOPIC = "/openral/execute_rskill/_action/feedback"
+
+
+def _warming(goal: int = 1, state: str = "warming") -> Any:
+    from openral_msgs.action import ExecuteRskill
+
+    msg = ExecuteRskill.Impl.FeedbackMessage()
+    msg.goal_id.uuid = list(goal.to_bytes(16, "big"))
+    msg.feedback.state = state
+    return msg
+
+
+def _feedback_pub(harness: _Harness) -> Any:
+    from openral_msgs.action import ExecuteRskill
+
+    pub = harness.helper.create_publisher(
+        ExecuteRskill.Impl.FeedbackMessage,
+        _ARM_FEEDBACK_TOPIC,
+        QoSProfile(depth=10, reliability=QoSReliabilityPolicy.BEST_EFFORT),
+    )
+    return pub
+
+
+def test_a_warming_policy_after_the_home_move_gets_the_first_chunk_budget(
+    ros_context: None,
+) -> None:
+    harness = _Harness(_gated_node("deadman_warming", first_chunk_deadline_s=5.0), "dm_warm")
+    feedback = _feedback_pub(harness)
+    try:
+        harness.activate()
+        assert _spin_until(harness.executor, lambda: feedback.get_subscription_count() > 0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)  # the home move's chunks
+        feedback.publish(_warming())
+        harness.idle(0.6)  # six stream deadlines of policy warm-up
+        assert harness.estop == [], "braked a policy warming up after the home move"
+        harness.stream(0.2)  # the policy's first chunks
+        assert _timeout_failures(harness.failures) == []
+        # Its stream deadline applies again once it streams.
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
+    ros_context: None,
+) -> None:
+    harness = _Harness(_gated_node("deadman_warm_once", first_chunk_deadline_s=5.0), "dm_once")
+    feedback = _feedback_pub(harness)
+    try:
+        harness.activate()
+        assert _spin_until(harness.executor, lambda: feedback.get_subscription_count() > 0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        feedback.publish(_warming(goal=7))  # another goal: relaxes nothing
+        harness.idle(0.05)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+    harness = _Harness(_gated_node("deadman_warm_twice", first_chunk_deadline_s=5.0), "dm_twice")
+    feedback = _feedback_pub(harness)
+    try:
+        harness.activate()
+        assert _spin_until(harness.executor, lambda: feedback.get_subscription_count() > 0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        harness.stream(0.3)
+        feedback.publish(_warming())
+        harness.idle(0.6)  # the reopened window: no stream deadline, past the in-flight band
+        assert harness.estop == [], "the first warming did not reopen the window"
+        harness.stream(0.2)  # the policy's first chunks
+        feedback.publish(_warming())  # a second warming in the same goal: not again
+        harness.idle(0.05)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()

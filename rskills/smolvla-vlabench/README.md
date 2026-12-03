@@ -41,6 +41,16 @@ openral:
 > (`lerobot/vlabench_unified`), lerobot-native, runs in-process on lerobot 0.6.0
 > (bf16, fits 8 GB). Wraps [`lerobot/smolvla_vlabench`](https://huggingface.co/lerobot/smolvla_vlabench).
 
+## Preview
+
+VLABench `select_fruit` ("select the fruit"), one episode (seed 0) in MuJoCo, bf16 on an RTX 5090: failure, the 500-step budget ran out without a fruit selected, in line with the 0% baseline below (recorded OpenRAL run, `openral benchmark scene`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/vlabench-select-fruit_fail_start.jpg) | ![mid](media/vlabench-select-fruit_fail_mid.jpg) | ![end](media/vlabench-select-fruit_fail_end.jpg) |
+
+Full clip: [vlabench-select-fruit_fail.mp4](media/vlabench-select-fruit_fail.mp4)
+
 ## ⚠ Status: baseline, scores 0%
 
 This rSkill exists to **exercise and validate the OpenRAL VLABench backend**, not

@@ -30,6 +30,12 @@ A `kind: playbook` rSkill: a symbolic S2 decision procedure the Reasoner
 reads, not a neural policy. It has no weights; the authored
 [`PLAYBOOK.md`](./PLAYBOOK.md) is its runtime.
 
+## Preview
+
+![Flow diagram of the preflight-reach playbook](media/preview.png)
+
+A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.md`: read the self-model, locate the target, check reach and payload, and stage a mobile base or hand off before any manipulation dispatches.
+
 ## What this skill does
 
 Before dispatching a manipulation skill, it checks the target is within the

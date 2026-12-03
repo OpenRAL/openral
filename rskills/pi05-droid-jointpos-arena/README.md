@@ -46,6 +46,16 @@ This package points at
 capability checking, camera-slot aliasing, DROID's gripper sense, the 15 Hz time base
 and the delta / absolute action split the lerobot port leaves to the caller.
 
+## Preview
+
+RoboLab BananaInBowl ("pick up the banana and place it in the bowl") on the Isaac Lab-Arena DROID tabletop, one episode (seed 0) in Isaac Sim 6.1, bf16 on an RTX 5090: success in 788 steps (53 s at 15 Hz) (recorded OpenRAL run, `openral sim run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/arena-droid-banana-in-bowl_success_start.jpg) | ![mid](media/arena-droid-banana-in-bowl_success_mid.jpg) | ![end](media/arena-droid-banana-in-bowl_success_end.jpg) |
+
+Full clip: [arena-droid-banana-in-bowl_success.mp4](media/arena-droid-banana-in-bowl_success.mp4)
+
 ## What this skill does
 
 Picks a tabletop object and places it in a container, prompted in language. The

@@ -2622,16 +2622,35 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             for (std::size_t d = 0; d < robot_ndof; ++d) {
               q_check_[d] = slot_commanded_[d] != 0 ? row[d] : q_meas_[d];
             }
+            // Measured only outside the brake's relaxed pass (which reads speed and lead as
+            // 0): there, a contact refused only because the padding moves a hand must stay
+            // refused, as the brake publishes the padding unchanged.
+            const bool as_published =
+                msg->tick_group_size <= 1 && ws_plain != nullptr && !ws_speed_override_;
+            if (as_published && s == 0) {
+              // Seeded once, from row 0's previous row (before the composed check advances
+              // `ws_plain`), then advanced only by the published rows: each published row is
+              // read against the previous PUBLISHED row, the motion the HAL actually makes.
+              for (const int l : workspace_link_index_) {
+                const auto i = static_cast<std::size_t>(l);
+                workspace_prev_published_[i] = (*ws_plain)[i];
+              }
+            }
             if (check_config(q_check_.data(), static_cast<int>(s), 0.0, ws_plain)) {
               return true;
             }
             // ... and, ungrouped, also as published: only a HAL staging a slot group
             // (tick_group_size > 1) composes by name; RosControlHAL and an ungrouped
             // OpenArmRealHAL action execute the full row, zero padding included. Only
-            // ever an extra check: it can refuse, never accept. Speed and lead unknown
-            // (nullptr): `ws_plain` belongs to the composed rows, and advancing it to this
-            // zero-padded pose would make the next row's speed read from the padding.
-            if (msg->tick_group_size <= 1 && check_config(row, static_cast<int>(s), 0.0, nullptr)) {
+            // ever an extra check: it can refuse, never accept. Measured on its own chain
+            // (published row to published row, seeded from row 0's previous row): the
+            // padding never feeds the composed rows' speed, and a padding jump reads as the
+            // speed it is. With unknown speed (nullptr) the workspace rule could never apply
+            // here, so a slow hand touching inside the workspace was refused every chunk
+            // (openral-pro#109).
+            if (msg->tick_group_size <= 1 &&
+                check_config(row, static_cast<int>(s), 0.0,
+                             as_published ? &workspace_prev_published_ : nullptr)) {
               return true;
             }
             // ... and, additionally, at this tick's other committed targets.
@@ -4107,6 +4126,7 @@ SafetyKernelLifecycleNode::configure_workspace_measurement(const std::vector<std
   }
   workspace_prev_plain_.assign(n_links, Transform{});
   workspace_prev_partner_.assign(n_links, Transform{});
+  workspace_prev_published_.assign(n_links, Transform{});
   workspace_creep_prev_.assign(n_links, Transform{});
   workspace_meas_pose_.assign(n_links, Transform{});
   workspace_last_warn_.assign(n_links, std::chrono::steady_clock::time_point{});

@@ -241,7 +241,11 @@ naming its joints in `ActionChunk.joint_names`. A row that leaves FK dofs uncomm
 joint* within `collision_state_deadline_ms` (else dropped `state_unavailable`, not latched; an
 unplaceable name drops `slot_joints_unmapped`); (2) again with earlier accepted slots of the same
 `(runner_session_id, tick_index)` at their targets; (3) for an ungrouped slot
-(`tick_group_size <= 1`), also as published. Checks 2 and 3 only add refusals.
+(`tick_group_size <= 1`), also as published. Checks 2 and 3 only add refusals. Check 3 reads
+the hand's speed and lead (#349) from a copy of check 1's previous row, so the zero padding
+never feeds the next row's speed, yet a slow hand touching inside the workspace is judged as in
+check 1 rather than as unknown (unknown refused every such contact, braked, then latched at the
+hold cap: openral-pro#109, openamrobot_v2).
 
 **Mimic joints and gripper curves.** A `<mimic>` follower finger is its own link
 (`collision_joint_kind` 3/4 on the leader's dof column, `collision_mimic_multiplier/offset`), and a

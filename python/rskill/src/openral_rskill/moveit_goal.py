@@ -19,8 +19,9 @@ Goal keys (``goal_params_json``):
   tip link (``end_effector_tip_link``).
 - ``look_at``: ``{"target_xyz": [x, y, z]}`` or ``{"direction": [dx, dy, dz]}`` (from the
   camera), optional ``"frame_id"``, for ``camera``.
-- ``arrival_tolerance_rad``: how far (rad, or m) each planned joint may settle from the
-  plan's last waypoint and still count as arrived (default 0.05). A drive that holds a
+- ``arrival_tolerance_rad`` (the runner's own moves, not a reasoner-facing setting): how far
+  each planned revolute joint may settle from the plan's last waypoint and still count as
+  arrived (default 0.05, at most ``MAX_ARRIVAL_TOLERANCE_RAD``). A drive that holds a
   steady-state error under load (an Isaac twin's position gains without gravity
   feed-forward) needs more; the runner passes its own ``starting_pose_tolerance``.
 - ``allow_hand_contacts``: ``true`` waives the planning clearance between the hand links and
@@ -240,8 +241,9 @@ def lower_moveit_goal(
         ``(builder, goal)``: ``builder`` picks the adapter (``joint`` / ``pose`` /
         ``look_at``); ``goal`` carries its block and ``request.group_name``, merged over
         the manifest's request defaults by the adapter. Keys other than the goal keys
-        (``request``, ``planning_options``) pass through; ``allow_hand_contacts``
-        adds ``planning_options.planning_scene_diff`` (``hand_contact_scene_diff``).
+        (``request``, ``planning_options``, ``arrival_tolerance_rad``) pass through;
+        ``allow_hand_contacts`` adds ``planning_options.planning_scene_diff``
+        (``hand_contact_scene_diff``).
 
     Raises:
         ROSConfigError: A goal that is not an object, an unknown target, a missing or
