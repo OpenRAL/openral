@@ -44,7 +44,7 @@ def _spec(manifest_dir: str) -> VLASpec:
 def test_default_runs_open_and_pro_default_runs_under_pro() -> None:
     cfg = QuantizationConfig(
         dtype="bf16",
-        variants={"int4": {"weights_uri": "hf://OpenRAL/rskill-x@0123abc"}},
+        variants={"int4": {"weights_uri": "hf://OpenRAL/rskill-x@" + "0" * 40}},
         pro_default="int4",
     )
     assert cfg.runtime_dtype(pro_installed=False) is QuantizationDtype.BF16
@@ -61,6 +61,8 @@ def test_default_runs_open_and_pro_default_runs_under_pro() -> None:
         ({"dtype": "bf16", "pro_default": "int4"}, "not a declared variant"),
         ({"dtype": "bf16", "variants": {"int4": {"backend": "tensorrt"}}}, "TensorRT engine"),
         ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "hf://Org/pack"}}}, "pin"),
+        ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "hf://Org/pack@main"}}}, "sha"),
+        ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "hf://Org/pack@0123abc"}}}, "sha"),
         ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "variants/nf4/"}}}, "pattern"),
         ({"dtype": "bf16", "variants": {"int4": {"path": "variants/nf4/"}}}, "Extra inputs"),
         (

@@ -219,7 +219,9 @@ def require_pro_for_manifest(manifest: RSkillManifest) -> QuantizationDtype:
     log.info(
         "quantization.resolved",
         dtype=dtype.value,
-        source="manifest_pro" if dtype is not manifest.quantization.dtype else "manifest",
+        source="manifest_pro"
+        if dtype != QuantizationDtype(manifest.quantization.dtype)
+        else "manifest",
         skill=manifest.name,
     )
     require_pro_for_dtype(dtype, what=what)

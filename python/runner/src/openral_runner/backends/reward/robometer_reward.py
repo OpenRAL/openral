@@ -159,7 +159,7 @@ class RobometerInProcessReward:
         self,
         *,
         model_id: str,
-        weights_source: str = "OpenRAL/rskill-robometer_4b-any-general",
+        weights_source: str | None = None,
         num_bins: int = 100,
         success_threshold: float = 0.5,
         max_frames: int = 8,
@@ -183,6 +183,13 @@ class RobometerInProcessReward:
     def _ensure_ready(self) -> None:
         if self._scorer is not None:
             return
+        if self._weights_source is None:
+            # No unpinned default: the rSkill repo's head holds only the package, its
+            # weights are the pinned checkpoints the manifest names (ADR-0139).
+            raise ROSConfigError(
+                "RobometerInProcessReward needs weights_source; build it with "
+                "build_reward_monitor(manifest), which resolves the pinned checkpoint"
+            )
         scorer_cls = _load_inprocess_scorer_class()
         self._scorer = scorer_cls(
             self._weights_source, device=self._device, quantization=self._quantization

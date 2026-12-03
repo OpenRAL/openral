@@ -7622,9 +7622,9 @@ class QuantizationVariant(BaseModel):
             ``benchmarks`` describe the default variant only (CLAUDE.md §1.4).
 
     Example:
-        >>> v = QuantizationVariant(weights_uri="hf://OpenRAL/rskill-x@0123abc")
-        >>> v.backend.value, v.weights_uri
-        ('pytorch', 'hf://OpenRAL/rskill-x@0123abc')
+        >>> v = QuantizationVariant(weights_uri="hf://OpenRAL/rskill-x@" + "0" * 40)
+        >>> v.backend.value, v.weights_uri.endswith("@" + "0" * 40)
+        ('pytorch', True)
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -7636,11 +7636,17 @@ class QuantizationVariant(BaseModel):
     @field_validator("weights_uri")
     @classmethod
     def _hub_pack_is_pinned(cls, v: str | None) -> str | None:
-        """A Hub pack names an immutable revision (CLAUDE.md §1.8): the variant is that commit."""
-        if v is not None and v.startswith("hf://") and "@" not in v:
-            raise ValueError(
-                f"quantization variant weights_uri {v!r} must pin a revision (hf://org/repo@<sha>)"
-            )
+        """A Hub pack names an immutable commit (CLAUDE.md §1.8): the variant is that commit.
+
+        A branch or tag (``@main``) is refused: it can move without a manifest change.
+        """
+        if v is not None and v.startswith("hf://"):
+            _, _, rev = v.partition("@")
+            if not re.fullmatch(r"[0-9a-f]{40}", rev):
+                raise ValueError(
+                    f"quantization variant weights_uri {v!r} must pin a full commit sha "
+                    "(hf://org/repo@<40-hex sha>)"
+                )
         return v
 
     @field_validator("backend")

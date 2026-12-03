@@ -123,6 +123,9 @@ class QwenSceneVlm(ZmqSidecarMixin):
                     "and auto_spawn=False"
                 )
             self._spawn_and_wait(self._boot_timeout_s)
+        self._require_sidecar_identity(
+            "Qwen scene-VLM", model=self._weights_source, quantization=self._quantization
+        )
 
     def _spawn_and_wait(self, boot_timeout_s: float) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path

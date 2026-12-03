@@ -9,7 +9,8 @@ whitespace, keeping the protocol unit-testable without a GPU.
 
 Wire protocol (msgpack dict in/out, ZMQ REQ/REP):
 
-    {"op": "ping"}                                  -> {"ok": True, "model": <id>}
+    {"op": "ping"}                                  -> {"ok": True, "model": <id>,
+                                                        "quantization": "none"|"nf4"}
     {"op": "query", "image": <png/jpeg bytes>,
      "question": "Has the robot grasped the mug?",
      "max_side": 1024, "max_new_tokens": 256}       -> {"ok": True, "answer": <str>}
@@ -238,7 +239,13 @@ def main() -> int:
         op = req.get("op")
         try:
             if op == "ping":
-                sock.send(msgpack.packb({"ok": True, "model": args.model}, use_bin_type=True))
+                quant = "nf4" if args.quantization_config else "none"
+                sock.send(
+                    msgpack.packb(
+                        {"ok": True, "model": args.model, "quantization": quant},
+                        use_bin_type=True,
+                    )
+                )
             elif op == "shutdown":
                 sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
                 break

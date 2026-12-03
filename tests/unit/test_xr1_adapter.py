@@ -69,6 +69,21 @@ def test_the_int4_variant_loads_its_own_pinned_pack(monkeypatch: pytest.MonkeyPa
     assert _quantization_mode(plan) == "none"
 
 
+def test_the_int4_variant_keeps_the_signed_skills_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``OPENRAL_REQUIRE_SIGNED_SKILLS=1`` fails closed on the variant's pack too."""
+    from openral_core import RSkillManifest, VLASpec
+    from openral_sim._quantization import QUANTIZATION_DTYPE_ENV, plan_quantization
+
+    root = Path(__file__).parents[2]
+    manifest = RSkillManifest.from_yaml(str(root / "rskills" / "xr1-vlabench" / "rskill.yaml"))
+    spec = VLASpec(id="xr1", weights_uri="rskills/xr1-vlabench")
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int4")
+    plan = plan_quantization(spec, manifest)
+    monkeypatch.setenv("OPENRAL_REQUIRE_SIGNED_SKILLS", "1")
+    with pytest.raises(ROSConfigError):
+        _resolve_model_id(spec, plan)
+
+
 @pytest.mark.skipif(
     not pro_quantization_installed(), reason="needs OpenRAL Pro quantization (ADR-0123)"
 )

@@ -13,7 +13,8 @@ without a GPU or this venv.
 
 Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
 
-    {"op": "ping"}                              -> {"ok": True, "model": <id>}
+    {"op": "ping"}                              -> {"ok": True, "model": <id>,
+                                                    "quantization": "none"|"nf4"}
     {"op": "detect", "image": <png/jpeg bytes>,
      "query": "person", "max_side": 1024,
      "mode": "hybrid", "max_new_tokens": 1024}  -> {"ok": True, "answer": <str>,
@@ -202,7 +203,13 @@ def main() -> int:
         op = req.get("op")
         try:
             if op == "ping":
-                sock.send(msgpack.packb({"ok": True, "model": args.model}, use_bin_type=True))
+                quant = "nf4" if args.quantization_config else "none"
+                sock.send(
+                    msgpack.packb(
+                        {"ok": True, "model": args.model, "quantization": quant},
+                        use_bin_type=True,
+                    )
+                )
             elif op == "shutdown":
                 sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
                 break

@@ -169,9 +169,12 @@ def _resolve_model_id(spec: VLASpec, plan: QuantPlan) -> str:
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
         raise ROSConfigError("XR-1 requires a locally resolvable rSkill manifest.")
-    from openral_rskill.loader import resolve_rskill_to_hf_with_revision
+    from openral_rskill.loader import resolve_rskill_to_hf_with_revision, rSkill
 
     if plan.variant_weights_uri is not None:
+        # The same provenance guard ``resolve_rskill_to_hf_with_revision`` runs
+        # (OPENRAL_REQUIRE_SIGNED_SKILLS=1 fails closed), then the variant's own pin.
+        rSkill._check_provenance(manifest, source=str(spec.weights_uri))
         target, _, pin = plan.variant_weights_uri.removeprefix("hf://").partition("@")
         revision: str | None = pin or None
     else:

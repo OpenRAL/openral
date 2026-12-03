@@ -133,13 +133,13 @@ class TOPRewardMonitor:
         if rev is not None:
             vlm_name = _pinned_snapshot_dir(vlm_name, rev)
         cfg = TOPRewardConfig(vlm_name=vlm_name, device=self._device, fps=self._fps)
-        self._model = TOPRewardModel(cfg).eval()
+        model = TOPRewardModel(cfg).eval()
         # Constructed directly (not ``from_pretrained``), lerobot leaves the VLM where
         # ``from_pretrained`` put it: a bitsandbytes pack is already on the GPU, a bf16
         # checkpoint on the CPU. Move the latter, or it would score on the CPU.
-        if not getattr(self._model.model, "is_quantized", False):
-            self._model.to(self._device)
-        self._encoder = TOPRewardEncoderProcessorStep(
+        if not getattr(model.model, "is_quantized", False):
+            model.to(self._device)
+        encoder = TOPRewardEncoderProcessorStep(
             vlm_name=cfg.vlm_name,
             image_key=cfg.image_key,
             task_key=cfg.task_key,
@@ -151,6 +151,10 @@ class TOPRewardMonitor:
             add_chat_template=cfg.add_chat_template,
             max_length=cfg.max_input_length,
         )
+        # Assigned only once both are ready: a failed load (an OOM on the device move)
+        # leaves the monitor unloaded, so a later warm_up() retries instead of
+        # returning early with no encoder.
+        self._model, self._encoder = model, encoder
 
     def _score_clip(self, video: object, task: str) -> float:
         """One raw ``log P("True")`` for a clip tensor ``(1, T, H, W, 3)`` uint8."""

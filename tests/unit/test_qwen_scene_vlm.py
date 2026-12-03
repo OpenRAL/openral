@@ -174,20 +174,21 @@ def _gpu_present() -> bool:
     "(set OPENRAL_QWEN_VLM_SIDECAR_VENV).",
 )
 def test_e2e_query_coco_sample() -> None:
-    """Real NF4 Qwen3.5-4B answers a scene question about the COCO fixture over ZMQ."""
+    """Real Qwen3.5-4B answers a scene question about the COCO fixture over ZMQ.
+
+    Built from the manifest, as the scene-VLM node does (ADR-0139): the bf16 upstream on
+    open (~9 GB), the int4 variant's NF4 pack with OpenRAL Pro installed.
+    """
     import numpy as np
-    from openral_runner.backends.gstreamer.qwen_scene_vlm import QwenSceneVlm
+    from openral_core import RSkillManifest
+    from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
     from PIL import Image
 
     img = Image.open(_FIXTURES / "coco_sample.jpg").convert("RGB")
     w, h = img.size
     bgr = np.asarray(img)[:, :, ::-1].tobytes()  # RGB -> BGR bytes
 
-    vlm = QwenSceneVlm(
-        model_id="OpenRAL/rskill-qwen35_4b-any-general",
-        port=5760,
-        boot_timeout_s=1800,
-    )
+    vlm = build_scene_vlm(RSkillManifest.from_yaml(str(_MANIFEST)), port=5760)
     try:
         answer = vlm.query(bgr, w, h, "How many cats are in this image? Answer with a number.")
         assert isinstance(answer, str) and answer.strip()
@@ -219,7 +220,11 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
         while len(seen) < 4:  # a ping + a query per client
             req = msgpack.unpackb(rep.recv(), raw=False)
             seen.append(req)
-            reply = {"ok": True} if req.get("op") == "ping" else {"ok": True, "answer": "yes"}
+            reply = (
+                {"ok": True, "model": "m", "quantization": "none"}
+                if req.get("op") == "ping"
+                else {"ok": True, "answer": "yes"}
+            )
             rep.send(msgpack.packb(reply, use_bin_type=True))
 
     worker = threading.Thread(target=serve, daemon=True)
@@ -237,6 +242,37 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
     queries = [r for r in seen if r.get("op") == "query"]
     assert "max_new_tokens" not in queries[0], "the sidecar's own budget applies"
     assert queries[1]["max_new_tokens"] == 64
+
+
+def test_a_running_sidecar_with_another_precision_is_refused() -> None:
+    """A sidecar already on the port that loaded the NF4 pack is not reused for a bf16
+    load (ADR-0139): the ping reply names its model and quantization."""
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    import threading
+
+    from openral_core.exceptions import ROSConfigError
+    from openral_runner.backends.gstreamer.qwen_scene_vlm import QwenSceneVlm
+
+    ctx = zmq.Context.instance()
+    rep = ctx.socket(zmq.REP)
+    port = rep.bind_to_random_port("tcp://127.0.0.1")
+
+    def serve() -> None:
+        msgpack.unpackb(rep.recv(), raw=False)
+        reply = {"ok": True, "model": "m", "quantization": "nf4"}
+        rep.send(msgpack.packb(reply, use_bin_type=True))
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    try:
+        vlm = QwenSceneVlm(model_id="m", port=port, auto_spawn=False)
+        with pytest.raises(ROSConfigError, match="quantization"):
+            vlm.query(b"\x00" * 12, 2, 2, "done?")
+        vlm.close()
+    finally:
+        worker.join(timeout=5)
+        rep.close(linger=0)
 
 
 def test_a_sidecar_that_never_boots_is_ended_with_the_failed_warm_up(

@@ -616,7 +616,10 @@ def plan_quantization(
     Precedence, first hit wins:
 
     1. ``$OPENRAL_QUANTIZATION_DTYPE`` — the per-run override, honoured
-       identically by every family.
+       identically by every policy family. The runner backends that load an
+       rSkill without this resolver (scene VLM, manifest detector, reward
+       monitors) do not read it: they load ``quantization.runtime_dtype``
+       through ``require_pro_for_manifest``, as the reward VRAM preflight budgets.
     2. ``spec.quantization.dtype`` — the typed ``VLASpec`` override.
     3. ``spec.extra["dtype"]`` — the untyped override (a programmatic
        ``VLASpec``, or a scene that pins the dtype for one pairing).
