@@ -498,17 +498,29 @@ private:
       }
     }
     if (why == nullptr) {
+      // The body's pose: the model's root is `base_frame` (the self-filter's convention, base
+      // dofs at zero), the grid's own frame, so no transform between them. Computed first:
+      // a held payload is posed from the same joint sample as the body (CodeRabbit on #796).
+      const std::vector<double>& q = self_joints_->q();
+      self_forward_kinematics(self_model_, q.data(), q.size(), self_link_world_);
+      const rclcpp::Time sample(self_joints_->newest_ns(self_required_),
+                                this->get_clock()->get_clock_type());
       self_keep_.clear();
       for (const auto& object : state->attached_objects) {
-        const std::string& link_frame = tf_frame_for(attach_link_tf_frames_, object.attach_link);
         tf2::Transform base_from_link;
-        try {
-          tf2::fromMsg(
-              tf_buffer_->lookupTransform(base_frame_, link_frame, tf2::TimePointZero).transform,
-              base_from_link);
-        } catch (const tf2::TransformException&) {
-          why = "a held payload's attach link has no TF";
-          break;
+        const int link = self_model_.link_index(object.attach_link);
+        if (link >= 0) {
+          base_from_link = self_link_world_[static_cast<std::size_t>(link)];
+        } else {
+          // Not a model link: its TF at the same joint sample, never a later one.
+          const std::string& link_frame = tf_frame_for(attach_link_tf_frames_, object.attach_link);
+          try {
+            tf2::fromMsg(tf_buffer_->lookupTransform(base_frame_, link_frame, sample).transform,
+                         base_from_link);
+          } catch (const tf2::TransformException&) {
+            why = "a held payload's attach link has no TF at the joint sample";
+            break;
+          }
         }
         if (!place_identity_pieces(object, base_from_link, self_pieces_)) {
           why = "a held payload's geometry cannot be placed";
@@ -524,10 +536,6 @@ private:
                            why, static_cast<unsigned long>(self_clear_refused_));
       return;
     }
-    // The model's root is `base_frame` (the self-filter's convention, base dofs at zero),
-    // the grid's own frame: no transform between them.
-    const std::vector<double>& q = self_joints_->q();
-    self_forward_kinematics(self_model_, q.data(), q.size(), self_link_world_);
     self_body_.clear();
     self_hulls_.clear();
     place_self_primitives(self_model_, self_link_world_, tf2::Transform::getIdentity(), self_body_,
