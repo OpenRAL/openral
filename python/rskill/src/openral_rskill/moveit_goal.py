@@ -204,7 +204,7 @@ def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
     # ponytail: manifest link names; a robot whose manifest aliases a URDF link
     # (model_link) gets that pair checked, i.e. stricter, until the runner passes the URDF.
     contact = moveit_hand_contact_pairs(desc)
-    allowed = {frozenset(p) for p in desc.allowed_collision_pairs}
+    rigid = {frozenset(p) for p in desc.allowed_collision_pairs}
     pairs = [*desc.allowed_collision_pairs, *contact]
     carriers = {
         f.child_link
@@ -218,7 +218,7 @@ def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
     for a, b in pairs:
         matrix[index[a]][index[b]] = matrix[index[b]][index[a]] = a != b
     # A hand the scene mounts the carrier on (an allowed pair) stays allowed on the twin.
-    checked = {(c + MOVEIT_EXACT_SUFFIX, h) for c, h in contact if frozenset((c, h)) not in allowed}
+    checked = {(c + MOVEIT_EXACT_SUFFIX, h) for c, h in contact if frozenset((c, h)) not in rigid}
     for twin in twins:  # allowed against everything but the hand links
         for other in names:
             allowed = other != twin and (twin, other) not in checked
