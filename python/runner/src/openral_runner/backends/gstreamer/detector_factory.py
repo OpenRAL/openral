@@ -35,8 +35,18 @@ from pathlib import Path
 from typing import Any
 
 from openral_core.exceptions import ROSConfigError
-from openral_core.schemas import DetectorEngine, DetectorMode, RSkillManifest, RSkillRuntime
-from openral_rskill.quantization_gate import require_pro_for_manifest
+from openral_core.schemas import (
+    DetectorEngine,
+    DetectorMode,
+    QuantizationDtype,
+    RSkillManifest,
+    RSkillRuntime,
+)
+from openral_rskill.quantization_gate import (
+    pro_quantization_installed,
+    require_pro_for_manifest,
+    sidecar_token_for_dtype,
+)
 
 from openral_runner.backends.gstreamer.objects_detector import (
     DetectorTier,
@@ -113,19 +123,26 @@ def detector_node_wiring(mode: DetectorMode, *, continuous_leg: str = "auto") ->
     return DetectorNodeWiring(run_continuous_leg=True, serve_on_demand=False)
 
 
-def weights_source_from_manifest(manifest: RSkillManifest) -> str:
+def weights_source_from_manifest(
+    manifest: RSkillManifest, dtype: QuantizationDtype | None = None
+) -> str:
     """Resolve the HF repo the model backend should load.
 
     Used by the VLM-sidecar (``LocateAnythingDetector``) and the in-process
-    (``OmDetTurboDetector``, ``Sam3Detector``) backends. Prefers ``weights_uri`` — the
-    weights the rSkill actually ships: for an NF4 rSkill that is the
-    self-describing prequantized mirror (loaded directly, ~2.3 GB, no on-the-fly
-    quantize), for a thin wrapper it is the same upstream repo. Falls back to
-    ``source_repo`` (upstream provenance) when ``weights_uri`` is absent or not an
-    ``hf://`` URI (e.g. a ``local://`` ONNX path). Strips only the ``hf://``
-    scheme; immutable ``@revision`` suffixes are preserved for the sidecar.
+    (``OmDetTurboDetector``, ``Sam3Detector``) backends. Prefers
+    ``manifest.weights_uri_for(dtype)`` — the weights the rSkill ships for the dtype
+    being loaded: the upstream checkpoint at the default dtype, and for an int4
+    variant with its own pack, that self-describing prequantized pack (loaded
+    directly, ~2.3 GB, no on-the-fly quantize). ``dtype=None`` means the manifest's
+    runtime dtype (``pro_default`` under OpenRAL Pro, ADR-0139), the one
+    ``require_pro_for_manifest`` returns. Falls back to ``source_repo`` (upstream
+    provenance) when that URI is absent or not an ``hf://`` URI (e.g. a ``local://``
+    ONNX path). Strips only the ``hf://`` scheme; immutable ``@revision`` suffixes
+    are preserved for the sidecar.
     """
-    weights_uri = manifest.weights_uri
+    if dtype is None:
+        dtype = manifest.quantization.runtime_dtype(pro_installed=pro_quantization_installed())
+    weights_uri = manifest.weights_uri_for(dtype)
     hf_weights = weights_uri if weights_uri and weights_uri.startswith("hf://") else None
     raw = hf_weights or manifest.source_repo or "nvidia/LocateAnything-3B"
     source = raw.removeprefix("hf://")
@@ -170,7 +187,8 @@ def build_manifest_detector(
             f"kind:detector with a detector block (kind={manifest.kind!r})."
         )
     contract = manifest.detector
-    require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
+    # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro.
+    dtype = require_pro_for_manifest(manifest)
 
     # Explicit engine selector wins (disambiguates backends that share a
     # runtime: an in-process zero-shot detector is `runtime: pytorch` too).
@@ -183,7 +201,7 @@ def build_manifest_detector(
         zs = OmDetTurboDetector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest),
+            weights_source=weights_source_from_manifest(manifest, dtype),
             score_threshold=contract.score_threshold,
         )
         return zs, DetectorTier.ZEROSHOT_HF
@@ -197,7 +215,7 @@ def build_manifest_detector(
         sam3 = Sam3Detector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest),
+            weights_source=weights_source_from_manifest(manifest, dtype),
             score_threshold=contract.score_threshold,
         )
         return sam3, DetectorTier.SAM3_HF
@@ -216,7 +234,7 @@ def build_manifest_detector(
         ovb_detector = OpenVisionBananaDetector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest),
+            weights_source=weights_source_from_manifest(manifest, dtype),
             base_pipeline=ovb.base_pipeline_uri.removeprefix("hf://"),
             transformer_subfolder=ovb.transformer_subfolder,
             num_inference_steps=ovb.num_inference_steps,
@@ -235,7 +253,8 @@ def build_manifest_detector(
         vlm_kwargs: dict[str, Any] = {
             "labels": contract.labels,
             "model_id": manifest.name,
-            "weights_source": weights_source_from_manifest(manifest),
+            "weights_source": weights_source_from_manifest(manifest, dtype),
+            "quantization": sidecar_token_for_dtype(dtype, what=f"rSkill {manifest.name!r}"),
         }
         if contract.max_side is not None:
             vlm_kwargs["max_side"] = contract.max_side

@@ -7599,6 +7599,14 @@ _SUB_16_BIT_DTYPES = frozenset(
 )
 
 
+# ``hf://org/repo[@rev]`` or ``local://path``: an rSkill's checkpoint reference. Defined here
+# because ``QuantizationVariant`` uses it; ``RSkillManifest`` below shares it.
+_WEIGHTS_URI_PATTERN = (
+    r"^(?:hf:\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?"
+    r"|local:\/\/[A-Za-z0-9._\/-]+)$"
+)
+
+
 class QuantizationVariant(BaseModel):
     """One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).
 
@@ -7607,28 +7615,38 @@ class QuantizationVariant(BaseModel):
             bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).
             ``tensorrt`` is refused: an engine is compiled for one device, so it is
             built on the target, never published.
-        path: Folder inside the rSkill repo holding a pre-quantized pack
-            (e.g. ``variants/nf4/``). ``None`` = quantize the default weights at load.
+        weights_uri: The variant's own pre-quantized checkpoint, a pinned
+            ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).
+            ``None`` = quantize the rSkill's default weights at load.
         benchmarks: Results measured at this variant's dtype. The rSkill's own
             ``benchmarks`` describe the default variant only (CLAUDE.md §1.4).
 
     Example:
-        >>> QuantizationVariant(path="variants/nf4/").backend.value
-        'pytorch'
+        >>> v = QuantizationVariant(weights_uri="hf://OpenRAL/rskill-x@" + "0" * 40)
+        >>> v.backend.value, v.weights_uri.endswith("@" + "0" * 40)
+        ('pytorch', True)
     """
 
     model_config = ConfigDict(extra="forbid")
 
     backend: QuantizationBackend = QuantizationBackend.PYTORCH
-    path: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+    weights_uri: str | None = Field(default=None, pattern=_WEIGHTS_URI_PATTERN)
     benchmarks: dict[str, float] = Field(default_factory=dict)
 
-    @field_validator("path")
+    @field_validator("weights_uri")
     @classmethod
-    def _path_stays_in_repo(cls, v: str | None) -> str | None:
-        """A relative folder inside the rSkill repo: no ``..`` segment."""
-        if v is not None and ".." in v.split("/"):
-            raise ValueError(f"quantization variant path {v!r} must stay inside the rSkill repo")
+    def _hub_pack_is_pinned(cls, v: str | None) -> str | None:
+        """A Hub pack names an immutable commit (CLAUDE.md §1.8): the variant is that commit.
+
+        A branch or tag (``@main``) is refused: it can move without a manifest change.
+        """
+        if v is not None and v.startswith("hf://"):
+            _, _, rev = v.partition("@")
+            if not re.fullmatch(r"[0-9a-f]{40}", rev):
+                raise ValueError(
+                    f"quantization variant weights_uri {v!r} must pin a full commit sha "
+                    "(hf://org/repo@<40-hex sha>)"
+                )
         return v
 
     @field_validator("backend")
@@ -9760,10 +9778,6 @@ and emits a 6-D ``BODY_TWIST`` velocity command for a mobile base.
 # the patterns stay greppable.
 _HF_HUB_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$"
 _SEMVER_PATTERN = r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
-_WEIGHTS_URI_PATTERN = (
-    r"^(?:hf:\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?"
-    r"|local:\/\/[A-Za-z0-9._\/-]+)$"
-)
 _HF_DATASET_URI_PATTERN = (
     r"^hf:\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$"
 )
@@ -10914,6 +10928,26 @@ class RSkillManifest(BaseModel):
         if dtype is None:
             dtype = self.quantization.runtime_dtype(pro_installed=pro_installed)
         return self.min_vram_gb.get(dtype)
+
+    def weights_uri_for(self, dtype: QuantizationDtype) -> str | None:
+        """The checkpoint a load at ``dtype`` reads (ADR-0139).
+
+        A variant that ships its own pre-quantized pack names it in
+        ``quantization.variants[dtype].weights_uri``; every other dtype (the
+        default, or a variant quantized from the default weights at load) reads
+        ``weights_uri``.
+
+        Example:
+            >>> m = RSkillManifest.from_yaml("rskills/qwen35-4b-nf4/rskill.yaml")
+            >>> m.weights_uri_for(QuantizationDtype.BF16) == m.weights_uri
+            True
+            >>> m.weights_uri_for(QuantizationDtype.INT4).startswith("hf://OpenRAL/")
+            True
+        """
+        variant = self.quantization.variants.get(dtype)
+        if variant is not None and variant.weights_uri is not None:
+            return variant.weights_uri
+        return self.weights_uri
 
     @model_validator(mode="before")
     @classmethod

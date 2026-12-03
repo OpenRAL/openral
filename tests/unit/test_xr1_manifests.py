@@ -25,4 +25,6 @@ def test_xr1_checkpoint_contracts() -> None:
         assert manifest.action_contract.dim == action_dim
         assert manifest.chunk_size == chunk_size
         assert manifest.n_action_steps == replay_steps
-        assert manifest.quantization.dtype.value == "int4"
+        assert manifest.quantization.dtype.value == "bf16"
+        assert manifest.quantization.pro_default is not None
+        assert manifest.quantization.pro_default.value == "int4"

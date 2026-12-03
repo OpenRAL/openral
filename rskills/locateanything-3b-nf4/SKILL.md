@@ -1,7 +1,7 @@
 ---
 name: locateanything-3b-nf4
 description: >-
-  S1 object detector. Capabilities: detect on open-vocabulary object, text, gui element, point target. NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged as an NF4 bitsandbytes PyTorch rSkill. It localizes queried objects, text, GUI elements, and points from RGB images without commanding actuators. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 object detector. Capabilities: detect on open-vocabulary object, text, gui element, point target. NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged as a PyTorch rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL Pro). It localizes queried objects, text, GUI elements, and points from RGB images without commanding actuators. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -15,13 +15,13 @@ metadata:
   scenes: [tabletop, kitchen, indoor, document, gui, driving]
   sensors_required: [rgb]
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 17.0, bf16: 8.5, int4: 5.0}
   chunk_size: 1
   latency_budget: {per_chunk_ms: 1000.0}
   license_code: Apache-2.0
   license_weights: nvidia_non_commercial   # NOT permissive — see License section
-  weights_uri: hf://OpenRAL/rskill-locateanything_3b-any-general@25a9bec53791029dfcc1badc727bbf80cecac9a1
+  weights_uri: hf://nvidia/LocateAnything-3B@7a81d810571dc5f244b2f0b6868128f24b1cbd85
   source_repo: hf://nvidia/LocateAnything-3B@7a81d810571dc5f244b2f0b6868128f24b1cbd85
   paper_url: https://arxiv.org/abs/2605.27365
 ---
@@ -36,7 +36,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **object detector** (`role: s1`, `kind: detector`). NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged as an NF4 bitsandbytes PyTorch rSkill. It localizes queried objects, text, GUI elements, and points from RGB images without commanding actuators.
+An OpenRAL **object detector** (`role: s1`, `kind: detector`). NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged as a PyTorch rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL Pro). It localizes queried objects, text, GUI elements, and points from RGB images without commanding actuators.
 
 ## Capabilities
 

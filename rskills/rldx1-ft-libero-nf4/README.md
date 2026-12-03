@@ -40,7 +40,7 @@ license_link: https://huggingface.co/RLWRLD/RLDX-1-PT
 
 # rskill-rldx1_ft-franka_panda-libero_spatial
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the checkpoint at bf16. With the OpenRAL Pro quantization package installed, the `int4` (NF4) variant (`pro_default`, ADR-0139) quantizes those weights at load. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
 > **openral rSkill** — RLWRLD's [RLDX-1-FT-LIBERO](https://huggingface.co/RLWRLD/RLDX-1-FT-LIBERO) (Qwen3-VL-8B backbone + Multi-Stream Action Transformer, ~6.9 B params), packaged for the [openral](https://github.com/OpenRAL/openral) robot agent framework.
 

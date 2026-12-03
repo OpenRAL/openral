@@ -42,15 +42,15 @@ def _spec(skill: str) -> VLASpec:
 # loaded at before the migration.
 _SHIPPED: list[tuple[str, str | None, str, str]] = [
     ("pi05-libero-int8", None, "bf16", "int8"),
-    # Pre-quantized packs keep their NF4 default until the packs move under variants/.
-    ("molmoact2-libero-nf4", None, "nf4", "nf4"),
+    # Pre-quantized packs: the upstream bf16 open, their NF4 pack variant under Pro.
+    ("molmoact2-libero-nf4", None, "bf16", "nf4"),
     ("openvla-oft-simpler-widowx-nf4", None, "bf16", "nf4"),
     # GR00T's only unpacked load path is fp32 (the checkpoint is stored bf16).
     ("gr00t-n17-libero", "nf4", "fp32", "nf4"),
     ("gr00t-n17-b1k-turning-on-radio", "nf4", "bf16", "nf4"),
     ("rldx1-ft-libero-nf4", "nf4", "bf16", "nf4"),
     ("rldx1-ft-gr1-nf4", "nf4", "bf16", "nf4"),
-    ("xr1-vlabench", None, "nf4", "nf4"),
+    ("xr1-vlabench", None, "bf16", "nf4"),
     ("smolvla-libero", None, "bf16", "bf16"),
     ("act-aloha", None, "fp32", "fp32"),
     ("diffusion-pusht", None, "fp32", "fp32"),
@@ -279,11 +279,17 @@ def test_typed_spec_quantization_beats_untyped_extra() -> None:
 def test_unsupported_dtype_raises_naming_family_and_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """MolmoAct2 has no int8 path: the request fails instead of loading bf16."""
+    """MolmoAct2 has no int8 path: the request fails instead of loading bf16.
+
+    The shipped manifest declares variants, so the resolver already refuses int8; a
+    manifest without variants (free overrides) reaches the adapter's own check.
+    """
+    from openral_core import QuantizationConfig
+
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int8")
-    plan = plan_quantization(
-        _spec("molmoact2-libero-nf4"), load_rskill_manifest("rskills/molmoact2-libero-nf4")
-    )
+    manifest = load_rskill_manifest("rskills/molmoact2-libero-nf4")
+    legacy = manifest.model_copy(update={"quantization": QuantizationConfig(dtype="bf16")})
+    plan = plan_quantization(_spec("molmoact2-libero-nf4"), legacy)
     with pytest.raises(ROSConfigError, match=r"molmoact2 cannot load dtype 'int8' \(from env\)"):
         require_supported_dtype(
             plan, frozenset({"nf4", "bf16", "fp16", "fp32", "none"}), "molmoact2"

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
-from openral_rskill.quantization_gate import require_pro_for_manifest
+from openral_rskill.quantization_gate import require_pro_for_manifest, sidecar_token_for_dtype
 
 if TYPE_CHECKING:
     from openral_runner.backends.reward.frame_source import Frame
@@ -32,7 +32,9 @@ class _RobometerScorer(Protocol):
 
 
 class _RobometerScorerClass(Protocol):
-    def __call__(self, weights: str, device: str = "cuda") -> _RobometerScorer: ...
+    def __call__(
+        self, weights: str, device: str = "cuda", *, quantization: str = "nf4"
+    ) -> _RobometerScorer: ...
 
 
 def critic_score_from_assessment(
@@ -149,22 +151,29 @@ class RobometerInProcessReward:
     """In-process Robometer scorer for ``reward_monitor_node``.
 
     Reuses ``tools/_robometer_scorer.py::Scorer`` so deploy-sim/run get the
-    native lerobot 0.6.0 + NF4 loader without an extra process boundary.
+    native lerobot 0.6.0 loader (bf16 upstream, or the NF4 pack under OpenRAL Pro)
+    without an extra process boundary.
     """
 
     def __init__(
         self,
         *,
         model_id: str,
-        weights_source: str = "OpenRAL/rskill-robometer_4b-any-general",
+        weights_source: str | None = None,
         num_bins: int = 100,
         success_threshold: float = 0.5,
         max_frames: int = 8,
         device: str = "cuda",
+        quantization: str = "nf4",
     ) -> None:
-        """Store config; the VLM is loaded lazily on first score."""
+        """Store config; the VLM is loaded lazily on first score.
+
+        ``quantization`` is the scorer's load: ``nf4`` (an NF4 pack, OpenRAL Pro)
+        or ``none`` (the full-precision checkpoint at bf16).
+        """
         self._model_id = model_id
         self._weights_source = weights_source
+        self._quantization = quantization
         self._num_bins = num_bins
         self._success_threshold = success_threshold
         self._max_frames = max(1, max_frames)
@@ -174,8 +183,17 @@ class RobometerInProcessReward:
     def _ensure_ready(self) -> None:
         if self._scorer is not None:
             return
+        if self._weights_source is None:
+            # No unpinned default: the rSkill repo's head holds only the package, its
+            # weights are the pinned checkpoints the manifest names (ADR-0139).
+            raise ROSConfigError(
+                "RobometerInProcessReward needs weights_source; build it with "
+                "build_reward_monitor(manifest), which resolves the pinned checkpoint"
+            )
         scorer_cls = _load_inprocess_scorer_class()
-        self._scorer = scorer_cls(self._weights_source, device=self._device)
+        self._scorer = scorer_cls(
+            self._weights_source, device=self._device, quantization=self._quantization
+        )
 
     def warm_up(self) -> None:
         """Load the VLM now rather than on the first score.
@@ -245,11 +263,16 @@ def build_reward_monitor(
         )
 
         return build_topreward_monitor(manifest)
-    require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
-    raw = manifest.weights_uri or manifest.source_repo or "OpenRAL/rskill-robometer_4b-any-general"
+    # ADR-0123/0139: bf16 upstream open, the int4 variant's NF4 pack under Pro.
+    dtype = require_pro_for_manifest(manifest)
+    raw = (
+        manifest.weights_uri_for(dtype)
+        or manifest.source_repo
+        or "OpenRAL/rskill-robometer_4b-any-general"
+    )
     # hf://org/repo[@rev] -> "org/repo[@rev]" (the scorer splits the pin off for
     # snapshot_download; dropping it would load the repo's moving default branch);
-    # local:///path -> "/path" (a pre-quantized checkpoint dir loaded directly as 4-bit).
+    # local:///path -> "/path" (a checkpoint dir loaded directly).
     if raw.startswith("local://"):
         weights_source = raw.removeprefix("local://")
     else:
@@ -259,4 +282,5 @@ def build_reward_monitor(
         weights_source=weights_source,
         num_bins=manifest.reward.num_bins,
         success_threshold=manifest.reward.success_threshold,
+        quantization=sidecar_token_for_dtype(dtype, what=f"rSkill {manifest.name!r}"),
     )

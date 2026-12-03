@@ -1,7 +1,7 @@
 """Boot the Qwen3.5-4B scene-VLM inference server in an isolated sidecar venv.
 
-The ``query_scene`` reasoner tool asks ``Qwen/Qwen3.5-4B`` (NF4 via
-bitsandbytes) open-ended questions about the camera view. Runs
+The ``query_scene`` reasoner tool asks ``Qwen/Qwen3.5-4B`` (bf16, or NF4 via
+bitsandbytes under OpenRAL Pro) open-ended questions about the camera view. Runs
 out-of-process: the runtime venv hard-pins ``transformers==5.3.0`` for
 lerobot, and resolving ``bitsandbytes``/``qwen-vl-utils``/optional
 Gated-DeltaNet kernels (``fla``/``causal-conv1d``) into that env risks
@@ -127,10 +127,16 @@ def main() -> int:
         help=f"Sidecar work directory (default {_DEFAULT_HOME}).",
     )
     p.add_argument("--venv", default=None, help=f"Reuse this venv (or set {_VENV_ENV}).")
+    p.add_argument(
+        "--quantization",
+        choices=("none", "nf4"),
+        default="none",
+        help="none = bf16; nf4 = 4-bit, needs OpenRAL Pro (ADR-0123).",
+    )
     args = p.parse_args()
 
-    # Every load here is NF4; ask OpenRAL Pro before the venv build (ADR-0123).
-    quant_args = sidecar_quantization_args("nf4", what="the Qwen VLM sidecar")
+    # An NF4 load asks OpenRAL Pro for its config before the venv build (ADR-0123).
+    quant_args = sidecar_quantization_args(args.quantization, what="the Qwen VLM sidecar")
     py = ensure_venv(args.home, override=args.venv)
     server = Path(__file__).resolve().parent / "_qwen_vlm_server.py"
 
@@ -155,7 +161,11 @@ def main() -> int:
         str(args.max_side),
         *quant_args,
     ]
-    print(f"[qwen-sidecar] launching server: model={args.model} port={args.port}", flush=True)
+    print(
+        f"[qwen-sidecar] launching server: model={args.model} "
+        f"quantization={args.quantization} port={args.port}",
+        flush=True,
+    )
     os.execvpe(str(py), cmd, env)
 
 

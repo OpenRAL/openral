@@ -19,11 +19,14 @@ actuators_required: []
 
 runtime: "pytorch"
 
-# NF4 bitsandbytes quantization (empirically validated):
-# 236 Linear modules -> Linear4bit, 8.91 GB bf16 -> 3.33 GB resident,
-# 3.56 GB peak incl. an 8-frame forward (4.44 GB headroom on an 8 GB GPU).
+# Default bf16: the SHA-pinned upstream robometer/Robometer-4B at `weights_uri`
+# (open; ~8.9 GB of weights, a >= 12 GB GPU). Variant int4 (OpenRAL Pro's
+# pro_default, ADR-0123/0139): the NF4 bitsandbytes pack at its own pinned
+# weights_uri (empirically validated: 236 Linear modules -> Linear4bit, 8.91 GB
+# bf16 -> 3.33 GB resident, 3.56 GB peak incl. an 8-frame forward, 4.44 GB headroom
+# on an 8 GB GPU). `extra` records that variant's scheme.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
   extra:
     scheme: "nf4"
@@ -34,9 +37,13 @@ quantization:
     # (a vanilla AutoModelForImageTextToText / Qwen3-VL-4B) with plain
     # transformers >= 5 — NO robometer git package, NO auto_map, NO
     # transformers==4.57.1 pin. The runtime builds the native module on the meta
-    # device and drops these packed NF4 weights straight in. See
-    # openral_runner.backends.reward.robometer_reward.
+    # device and drops the weights straight in (the upstream bf16 shards, or the
+    # int4 variant's packed NF4 weights). See tools/_robometer_scorer.py.
     loader: "lerobot.rewards.robometer.RobometerRewardModel"
+  variants:
+    int4:
+      weights_uri: "hf://OpenRAL/rskill-robometer_4b-any-general@554736f3b2110fb8337680df6e6f4bc7d7de1fd4"
+  pro_default: "int4"
 
 # MEASURED runtime footprint of the loaded sidecar (nvidia-smi on the resident
 # robometer-sidecar process), NOT weights-only. The NF4 packed weights are
@@ -51,12 +58,13 @@ min_vram_gb:
   bf16: 9.0
   int4: 5.5
 
-# Pre-quantized NF4 checkpoint: the runtime loads the packed weights
-# DIRECTLY on the meta device via Params4bit.from_prequantized — no bf16
-# materialization, no requantize (~25 s to ready vs ~110 s + a 19 GB CPU spike).
-# Bit-identical to the bf16+quantize path. Built by
-# tools/build_robometer_nf4_checkpoint.py from the SHA-pinned upstream below.
-weights_uri: "hf://OpenRAL/rskill-robometer_4b-any-general@554736f3b2110fb8337680df6e6f4bc7d7de1fd4"
+# The bf16 default: the upstream checkpoint itself (it ships no tokenizer, so the
+# scorer builds the processor from the pinned Qwen3-VL-4B-Instruct base). The int4
+# variant's pack loads DIRECTLY on the meta device via Params4bit.from_prequantized
+# — no bf16 materialization, no requantize (~25 s to ready vs ~110 s + a 19 GB CPU
+# spike), bit-identical to the bf16+quantize path; built by
+# tools/build_robometer_nf4_checkpoint.py from this same upstream revision.
+weights_uri: "hf://robometer/Robometer-4B@beef63bc914c5c189329d49c6d712d96d632aa34"
 
 chunk_size: 1
 latency_budget:
@@ -94,7 +102,8 @@ reward:
 
 description: >
   Robometer-4B (Qwen3-VL-4B robotic reward foundation model, arXiv 2603.02115)
-  as an NF4 reward rSkill. Runs parallel to a VLA: given rollout frames + the
+  as a reward rSkill (bf16 by default, plus an NF4 int4 variant under OpenRAL
+  Pro). Runs parallel to a VLA: given rollout frames + the
   task instruction it emits per-frame normalized progress (0-1) and success
   probability, queried on demand by the Reasoner. Advisory-only — never gates
   motors. Embodiment-agnostic. Apache-2.0.

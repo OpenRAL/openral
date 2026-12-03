@@ -10,10 +10,13 @@ upstream validated against — 2.8.0 publishes no linux-aarch64 ``cu128`` wheel
 
 Quantization follows the same two-stage pattern as π0.5 and MolmoAct2:
 
-1. The manifest selects ``quantization.dtype: int4`` and the policy loader
-   defines the exact bitsandbytes NF4 rule (double quantization, BF16 compute).
-2. For repeated use, export the loaded NF4 model once and point a local rSkill
-   at it; reload then consumes packed 4-bit weights instead of quantizing the
+1. The manifest's default is ``bf16`` (the sidecar's ``none`` load of the
+   upstream checkpoint); its ``int4`` variant (OpenRAL Pro) uses the exact
+   bitsandbytes NF4 rule the policy loader defines (double quantization, BF16
+   compute).
+2. For repeated use, export the loaded NF4 model once and publish it as the
+   ``int4`` variant's own ``weights_uri`` (ADR-0139); the sidecar then loads it as
+   ``prequantized_nf4``, consuming packed 4-bit weights instead of quantizing the
    upstream BF16 shards at every startup::
 
        OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/xr1_sidecar.py \
@@ -44,13 +47,13 @@ from openral_rskill._vla_core import (
     resolve_n_action_steps,
 )
 
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import QuantPlan, resolve_quant_plan, sidecar_quant_token
 from openral_sim.policies._policy_loading import is_commit_sha, load_manifest_for_spec
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
 
 if TYPE_CHECKING:
-    from openral_core import RSkillManifest, SimEnvironment, VLASpec
+    from openral_core import SimEnvironment, VLASpec
 
     from openral_sim.rollout import Observation
 
@@ -161,13 +164,21 @@ def _preprocess_image(
     return np.ascontiguousarray(arr, dtype=np.uint8)
 
 
-def _resolve_model_id(spec: VLASpec) -> str:
+def _resolve_model_id(spec: VLASpec, plan: QuantPlan) -> str:
+    """The pinned checkpoint for the resolved dtype: the variant's pack, else ``weights_uri``."""
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
         raise ROSConfigError("XR-1 requires a locally resolvable rSkill manifest.")
-    from openral_rskill.loader import resolve_rskill_to_hf_with_revision
+    from openral_rskill.loader import resolve_rskill_to_hf_with_revision, rSkill
 
-    target, revision = resolve_rskill_to_hf_with_revision(spec.weights_uri)
+    if plan.variant_weights_uri is not None:
+        # The same provenance guard ``resolve_rskill_to_hf_with_revision`` runs
+        # (OPENRAL_REQUIRE_SIGNED_SKILLS=1 fails closed), then the variant's own pin.
+        rSkill._check_provenance(manifest, source=str(spec.weights_uri))
+        target, _, pin = plan.variant_weights_uri.removeprefix("hf://").partition("@")
+        revision: str | None = pin or None
+    else:
+        target, revision = resolve_rskill_to_hf_with_revision(spec.weights_uri)
     if not is_commit_sha(revision):
         raise ROSConfigError(
             "XR-1 executes checkpoint-supplied Python under trust_remote_code; "
@@ -177,17 +188,15 @@ def _resolve_model_id(spec: VLASpec) -> str:
     return f"hf://{target}@{revision}"
 
 
-def _quantization_mode(spec: VLASpec, manifest: RSkillManifest) -> str:
-    """Resolve the sidecar's ``--quantization`` via the shared resolver.
+def _quantization_mode(plan: QuantPlan) -> str:
+    """Map the resolved plan onto the sidecar's ``--quantization``.
 
-    ``nf4`` becomes ``prequantized_nf4`` when the manifest ships a packed
-    checkpoint (``policy_extras.prequantized_nf4``); ``bf16`` maps to ``none``;
-    anything else raises.
+    ``nf4`` becomes ``prequantized_nf4`` when the int4 variant ships its own
+    packed checkpoint (``quantization.variants.int4.weights_uri``, ADR-0139);
+    ``bf16`` maps to ``none``; anything else raises.
     """
-    token = sidecar_quant_token(
-        resolve_quant_plan(spec, manifest), frozenset({"none", "nf4"}), "xr1"
-    )
-    if token == "nf4" and manifest.policy_extras.get("prequantized_nf4") is True:
+    token = sidecar_quant_token(plan, frozenset({"none", "nf4"}), "xr1")
+    if token == "nf4" and plan.variant_weights_uri is not None:
         return "prequantized_nf4"
     return token
 
@@ -406,8 +415,9 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
         raise ROSConfigError("XR-1 requires a locally resolvable rSkill manifest.")
-    model_id = _resolve_model_id(spec)
-    quantization = _quantization_mode(spec, manifest)
+    plan = resolve_quant_plan(spec, manifest)
+    model_id = _resolve_model_id(spec, plan)
+    quantization = _quantization_mode(plan)
     scene_cameras = getattr(env_cfg.scene, "cameras", None)
     camera_keys = resolve_camera_keys(
         load_manifest_for_spec(spec),

@@ -19,8 +19,12 @@ sensors_required:
 actuators_required: []
 
 runtime: "pytorch"
+# Default bf16: the upstream Qwen/Qwen3.5-4B at `weights_uri` (open; ~9.3 GB of
+# weights, a >= 12 GB GPU). Variant int4 (OpenRAL Pro's pro_default, ADR-0123/0139):
+# the pre-quantized NF4 checkpoint at its own pinned weights_uri; `extra` records
+# its scheme.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
   extra:
     scheme: "nf4"
@@ -28,28 +32,32 @@ quantization:
     compute_dtype: "bfloat16"
     min_params_to_quantize: 4000000
     loader: "transformers.AutoModelForImageTextToText"
+  variants:
+    int4:
+      weights_uri: "hf://OpenRAL/rskill-qwen35_4b-any-general@86d341c080cf7db480a1c688bb249288bd184f8c"
+  pro_default: "int4"
 
 min_vram_gb:
   fp32: 16.0
   bf16: 8.0
   int4: 2.5
 
-# Deployable checkpoint: the pre-quantized NF4 weights (model.safetensors with
-# an embedded bitsandbytes quantization_config). Loads directly as 4-bit
-# (~3.3 GB) with no bf16 load spike — see tools/build_qwen_vlm_nf4_checkpoint.py.
-weights_uri: "hf://OpenRAL/rskill-qwen35_4b-any-general@86d341c080cf7db480a1c688bb249288bd184f8c"
+# The int4 variant's pack is model.safetensors with an embedded bitsandbytes
+# quantization_config: it loads directly as 4-bit (~3.3 GB) with no bf16 load
+# spike — see tools/build_qwen_vlm_nf4_checkpoint.py.
+weights_uri: "hf://Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
 
 chunk_size: 1
 latency_budget:
   per_chunk_ms: 3000.0
 
-# Provenance: the upstream Apache-2.0 model the NF4 checkpoint was quantized
-# from, SHA-pinned for reproducibility (§8).
+# Provenance: the upstream Apache-2.0 model (the bf16 default, and what the NF4
+# variant was quantized from), SHA-pinned for reproducibility (§8).
 source_repo: "hf://Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
 
 description: >
-  Qwen3.5-4B natively-multimodal video-language model packaged as an NF4
-  bitsandbytes vlm rSkill. Accepts RGB image or video frames plus a
+  Qwen3.5-4B natively-multimodal video-language model packaged as a vlm
+  rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL Pro). Accepts RGB image or video frames plus a
   natural-language query; returns a text answer. Embodiment-agnostic. No
   actuators. Apache-2.0.
 

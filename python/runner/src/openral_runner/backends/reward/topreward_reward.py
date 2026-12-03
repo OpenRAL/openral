@@ -3,9 +3,10 @@
 TOPReward (arXiv 2602.19313) is a **zero-shot** reward: it asks an off-the-shelf
 Qwen3-VL VLM ``P("True" | video, instruction)`` and reads the token log-prob as
 the signal. Unlike Robometer this needs **no fine-tuned checkpoint and no ZMQ
-sidecar** — lerobot's stock ``TOPRewardModel``
-loads the pre-quantized NF4 weights (``weights_uri``) 4-bit directly and runs in
-the node's own process (transformers 5.x, bitsandbytes).
+sidecar** — lerobot's stock ``TOPRewardModel`` loads the checkpoint the rSkill
+names for its resolved dtype (ADR-0139): the upstream Qwen3-VL-4B-Instruct at
+bf16 on open, or the int4 variant's pre-quantized NF4 pack 4-bit directly under
+OpenRAL Pro, and runs in the node's own process (transformers 5.x).
 
 ``TOPRewardMonitor`` mirrors
 ``RobometerInProcessReward``'s
@@ -70,8 +71,9 @@ class TOPRewardMonitor:
 
         Args:
             model_id: Manifest name (for logs).
-            weights_source: HF repo id / local dir of the pre-quantized NF4
-                checkpoint (``weights_uri`` with the ``hf://`` prefix stripped).
+            weights_source: HF repo id (``repo@sha``) / local dir of the checkpoint
+                (``weights_uri_for(dtype)`` with the ``hf://`` prefix stripped): bf16
+                upstream weights, or an NF4 pack that loads 4-bit from its config.
             success_threshold: Manifest ``reward.success_threshold`` — the
                 advisory bar stamped on ``succeeded`` in ``assess``.
             max_frames: Frames per forward (each prefix is tail-cropped to this),
@@ -96,7 +98,7 @@ class TOPRewardMonitor:
         self._ensure_ready()
 
     def _ensure_ready(self) -> None:
-        """Load lerobot's stock TOPRewardModel (4-bit) + encoder once."""
+        """Load lerobot's stock TOPRewardModel (bf16, or 4-bit from a pack) + encoder once."""
         if self._model is not None:
             return
         # expandable_segments must precede the first CUDA alloc (8 GB NF4 fit);
@@ -131,8 +133,13 @@ class TOPRewardMonitor:
         if rev is not None:
             vlm_name = _pinned_snapshot_dir(vlm_name, rev)
         cfg = TOPRewardConfig(vlm_name=vlm_name, device=self._device, fps=self._fps)
-        self._model = TOPRewardModel(cfg).eval()
-        self._encoder = TOPRewardEncoderProcessorStep(
+        model = TOPRewardModel(cfg).eval()
+        # Constructed directly (not ``from_pretrained``), lerobot leaves the VLM where
+        # ``from_pretrained`` put it: a bitsandbytes pack is already on the GPU, a bf16
+        # checkpoint on the CPU. Move the latter, or it would score on the CPU.
+        if not getattr(model.model, "is_quantized", False):
+            model.to(self._device)
+        encoder = TOPRewardEncoderProcessorStep(
             vlm_name=cfg.vlm_name,
             image_key=cfg.image_key,
             task_key=cfg.task_key,
@@ -144,6 +151,10 @@ class TOPRewardMonitor:
             add_chat_template=cfg.add_chat_template,
             max_length=cfg.max_input_length,
         )
+        # Assigned only once both are ready: a failed load (an OOM on the device move)
+        # leaves the monitor unloaded, so a later warm_up() retries instead of
+        # returning early with no encoder.
+        self._model, self._encoder = model, encoder
 
     def _score_clip(self, video: object, task: str) -> float:
         """One raw ``log P("True")`` for a clip tensor ``(1, T, H, W, 3)`` uint8."""
@@ -245,9 +256,10 @@ def build_topreward_monitor(manifest: RSkillManifest, *, device: str = "cuda") -
         raise ROSConfigError(
             f"build_topreward_monitor requires a reward manifest, got {manifest.name!r}"
         )
-    require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
+    # ADR-0123/0139: bf16 upstream open, the int4 variant's NF4 pack under Pro.
+    dtype = require_pro_for_manifest(manifest)
     raw = (
-        manifest.weights_uri
+        manifest.weights_uri_for(dtype)
         or manifest.source_repo
         or "OpenRAL/rskill-topreward_qwen3vl_4b-any-general"
     )

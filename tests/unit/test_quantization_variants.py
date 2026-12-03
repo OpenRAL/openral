@@ -43,7 +43,9 @@ def _spec(manifest_dir: str) -> VLASpec:
 
 def test_default_runs_open_and_pro_default_runs_under_pro() -> None:
     cfg = QuantizationConfig(
-        dtype="bf16", variants={"int4": {"path": "variants/nf4/"}}, pro_default="int4"
+        dtype="bf16",
+        variants={"int4": {"weights_uri": "hf://OpenRAL/rskill-x@" + "0" * 40}},
+        pro_default="int4",
     )
     assert cfg.runtime_dtype(pro_installed=False) is QuantizationDtype.BF16
     assert cfg.runtime_dtype(pro_installed=True) is QuantizationDtype.INT4
@@ -58,8 +60,11 @@ def test_default_runs_open_and_pro_default_runs_under_pro() -> None:
         ({"dtype": "bf16", "variants": {"bf16": {}}}, "the default dtype"),
         ({"dtype": "bf16", "pro_default": "int4"}, "not a declared variant"),
         ({"dtype": "bf16", "variants": {"int4": {"backend": "tensorrt"}}}, "TensorRT engine"),
-        ({"dtype": "bf16", "variants": {"int4": {"path": "variants/../../etc"}}}, "inside"),
-        ({"dtype": "bf16", "variants": {"int4": {"path": "/abs/pack"}}}, "pattern"),
+        ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "hf://Org/pack"}}}, "pin"),
+        ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "hf://Org/pack@main"}}}, "sha"),
+        ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "hf://Org/pack@0123abc"}}}, "sha"),
+        ({"dtype": "bf16", "variants": {"int4": {"weights_uri": "variants/nf4/"}}}, "pattern"),
+        ({"dtype": "bf16", "variants": {"int4": {"path": "variants/nf4/"}}}, "Extra inputs"),
         (
             {"dtype": "bf16", "variants": {"int4": {}}, "extra": {"pro_dtype": "int4"}},
             "not both",
@@ -110,7 +115,7 @@ def test_a_declared_variant_can_be_requested(monkeypatch: pytest.MonkeyPatch) ->
     assert plan_quantization(_spec(_INTERNVLA), manifest).dtype == "bf16"
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int4")
     plan = plan_quantization(_spec(_INTERNVLA), manifest)
-    assert (plan.dtype, plan.quantize, plan.variant_path) == ("nf4", True, None)
+    assert (plan.dtype, plan.quantize, plan.variant_weights_uri) == ("nf4", True, None)
 
 
 def test_an_undeclared_variant_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,17 +134,42 @@ def test_no_request_loads_the_default_or_the_pro_default(monkeypatch: pytest.Mon
     assert (plan.dtype, plan.source) == expected
 
 
-def test_a_pre_quantized_variant_carries_its_pack_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    manifest = load_rskill_manifest(_INTERNVLA)
-    packed = manifest.model_copy(
-        update={
-            "quantization": QuantizationConfig(
-                dtype="bf16", variants={"int4": {"path": "variants/nf4/"}}, pro_default="int4"
-            )
-        }
-    )
+@pytest.mark.parametrize(
+    "rskill",
+    [
+        "locateanything-3b-nf4",
+        "molmoact2-libero-nf4",
+        "molmoact2-so101-nf4",
+        "qwen35-4b-nf4",
+        "robometer-4b",
+        "topreward-qwen3vl-4b-nf4",
+        "xr1-robocasa",
+        "xr1-robocasa365",
+        "xr1-vlabench",
+    ],
+)
+def test_a_pack_rskill_loads_upstream_by_default_and_its_pack_at_int4(
+    rskill: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nine pre-quantized packs: pinned upstream bf16 default, NF4 pack as the int4 variant."""
+    skill = f"rskills/{rskill}"
+    manifest = load_rskill_manifest(skill)
+    assert manifest.quantization.dtype is QuantizationDtype.BF16
+    assert manifest.quantization.pro_default is QuantizationDtype.INT4
+    pack = manifest.weights_uri_for(QuantizationDtype.INT4)
+    assert pack is not None and pack.startswith(f"hf://{manifest.name}@")
+    assert manifest.weights_uri_for(QuantizationDtype.BF16) == manifest.weights_uri
+    assert manifest.weights_uri == manifest.source_repo  # the upstream, pinned
+    assert manifest.weights_uri is not None and "@" in manifest.weights_uri
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int4")
-    assert plan_quantization(_spec(_INTERNVLA), packed).variant_path == "variants/nf4/"
+    assert plan_quantization(_spec(skill), manifest).variant_weights_uri == pack
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")
+    assert plan_quantization(_spec(skill), manifest).variant_weights_uri is None
+
+
+def test_a_load_time_variant_reads_the_default_weights() -> None:
+    manifest = load_rskill_manifest(_INTERNVLA)
+    assert manifest.weights_uri_for(QuantizationDtype.INT4) == manifest.weights_uri
 
 
 def test_a_manifest_without_variants_keeps_free_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

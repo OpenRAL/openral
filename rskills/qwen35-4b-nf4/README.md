@@ -6,37 +6,38 @@ pipeline_tag: robotics
 tags:
 - OpenRAL
 - rskill
-- nf4
-- 4-bit
 - any
 - rskill-kind:vlm
 - rskill-role:s2
 - embodiment:any
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 - vlm
 - video-language-model
 - scene-understanding
 - spatial-reasoning
 - qwen
 - bitsandbytes
+inference: false
+openral:
+  description: 'Qwen3.5-4B natively-multimodal video-language model packaged as a
+    vlm rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL Pro).
+    Accepts RGB image or video frames plus a natural-language query; returns a text
+    answer. Embodiment-agnostic. No actuators. Apache-2.0.'
+  model_family: null
+  min_vram_gb: 8.0
+  latency_ms: 3000.0
+  runtime: pytorch
+  dtype: bf16
 base_model:
 - Qwen/Qwen3.5-4B
 base_model_relation: quantized
-inference: false
-openral:
-  description: Qwen3.5-4B natively-multimodal video-language model packaged as an
-    NF4 bitsandbytes vlm rSkill. Accepts RGB image or video frames plus a natural-language
-    query; returns a text answer. Embodiment-agnostic. No actuators. Apache-2.0.
-  model_family: null
-  min_vram_gb: 2.5
-  latency_ms: 3000.0
-  runtime: pytorch
-  dtype: int4
 ---
 
 # rskill-qwen35_4b-any-general
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — Qwen3.5-4B natively-multimodal video-language model
 > packaged as an NF4 bitsandbytes `vlm` rSkill. Accepts RGB
@@ -47,7 +48,7 @@ openral:
 
 ![Qwen3.5-4B prompt and answer on a LIBERO sim frame](media/preview.png)
 
-Real answer of this skill's `QwenSceneVlm` (built by `build_scene_vlm` from this manifest; the NF4 `weights_uri` checkpoint, bf16 compute, CUDA sidecar with thinking on, 3.3 GB VRAM, ~22 s for this query) to the prompt shown, on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480). The text is verbatim; the basket is empty in this frame.
+Real answer of this skill's `QwenSceneVlm` (built by `build_scene_vlm` from this manifest; the NF4 `int4` variant's checkpoint, bf16 compute, CUDA sidecar with thinking on, 3.3 GB VRAM, ~22 s for this query) to the prompt shown, on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480). The text is verbatim; the basket is empty in this frame.
 
 ## Quick Start
 
@@ -113,12 +114,14 @@ sequences. The vision encoder is shared with Qwen3-VL. Key features:
 
 ## Runtime
 
-This rSkill ships a **pre-quantized NF4 checkpoint** as `weights_uri`
-(`hf://OpenRAL/rskill-qwen35_4b-any-general`): `model.safetensors` with an embedded
-bitsandbytes `quantization_config` (nf4, double-quant, bf16 compute). The
+The default (`quantization.dtype: bf16`) loads the SHA-pinned upstream
+`Qwen/Qwen3.5-4B` (`weights_uri`, also `source_repo`) at bf16: ~9.3 GB of weights,
+so a GPU with at least 12 GB. Its `int4` variant (OpenRAL Pro's `pro_default`,
+ADR-0139) is a **pre-quantized NF4 checkpoint** at its own pinned `weights_uri`
+(`hf://OpenRAL/rskill-qwen35_4b-any-general@86d341c`): `model.safetensors` with an
+embedded bitsandbytes `quantization_config` (nf4, double-quant, bf16 compute). The
 sidecar loads it **directly as 4-bit** (~3.3 GB resident, no bf16 load spike),
-so it fits an 8 GB GPU with no loader workaround. `source_repo` records the
-SHA-pinned upstream Apache-2.0 model it was quantized from (provenance, CLAUDE.md §1.8).
+so it fits an 8 GB GPU with no loader workaround (provenance, CLAUDE.md §1.8).
 
 Reproduce the checkpoint with `tools/build_qwen_vlm_nf4_checkpoint.py`. NF4
 needs OpenRAL Pro (ADR-0123): take the quantization config from Pro in the
@@ -164,7 +167,7 @@ gripper grasped any object?" → "No", grounded in the frame). Covered by the
 GPU-gated `tests/unit/test_qwen_scene_vlm.py::test_e2e_query_coco_sample` (set
 `OPENRAL_QWEN_VLM_SIDECAR_VENV`).
 
-**8 GB load note.** The **pre-quantized** `weights_uri` loads 4-bit weights
+**8 GB load note.** The **pre-quantized** `int4` variant loads 4-bit weights
 directly (~3.3 GB, ~6 s) with no workaround. The workaround only matters when
 *quantizing at load* from the raw upstream (the build step, or
 `--model Qwen/Qwen3.5-4B`): transformers 5.x's parallel loader materializes
@@ -223,9 +226,9 @@ The model emits no action chunks and has no proprioception contract.
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s2` / `vlm` |
 | `runtime` | `pytorch` |
-| `quantization.dtype` | `int4` |
+| `quantization.dtype` | `bf16` (variant `int4`, `pro_default`) |
 | `quantization.extra.scheme` | `nf4` |
-| `weights_uri` | `hf://OpenRAL/rskill-qwen35_4b-any-general` (pre-quantized NF4) |
+| `weights_uri` | `hf://Qwen/Qwen3.5-4B@851bf6e` (upstream, bf16); `int4` variant: `hf://OpenRAL/rskill-qwen35_4b-any-general@86d341c` (pre-quantized NF4) |
 | `min_vram_gb.bf16` | 8.0 GB |
 | `min_vram_gb.int4` | 2.5 GB |
 | `latency_budget.per_chunk_ms` | 3000 ms |

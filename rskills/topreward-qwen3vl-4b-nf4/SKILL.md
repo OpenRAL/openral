@@ -1,7 +1,7 @@
 ---
 name: topreward-qwen3vl-4b-nf4
 description: >-
-  S2 task-progress / reward monitor. Capabilities: monitor on task progress, task success. TOPReward (arXiv 2602.19313) as an NF4 reward rSkill on lerobot 0.6.0. A ZERO-SHOT reward: asks an off-the-shelf Qwen3-VL-4B VLM how likely the task instruction is given the rollout video, reading log P("True") as the signal. Per-frame progress (0-1) comes from lerobot's prefix sweep. Runs parallel to a VLA, queried on demand by the Reasoner. Advisory-only — never gates motors. Embodiment-agnostic. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S2 task-progress / reward monitor. Capabilities: monitor on task progress, task success. TOPReward (arXiv 2602.19313) as a reward rSkill on lerobot 0.6.0 (bf16 by default, plus an NF4 int4 variant under OpenRAL Pro). A ZERO-SHOT reward: asks an off-the-shelf Qwen3-VL-4B VLM how likely the task instruction is given the rollout video, reading log P("True") as the signal. Per-frame progress (0-1) comes from lerobot's prefix sweep. Runs parallel to a VLA, queried on demand by the Reasoner. Advisory-only — never gates motors. Embodiment-agnostic. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -15,14 +15,14 @@ metadata:
   scenes: [tabletop, kitchen, indoor, manipulation]
   sensors_required: [rgb]
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 18.0, bf16: 9.0, int4: 3.2}
   chunk_size: 1
   latency_budget: {per_chunk_ms: 3000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-topreward_qwen3vl_4b-any-general@53746590ae04b6a3e4e9b1ef0247b6041f240873
-  source_repo: hf://Qwen/Qwen3-VL-4B-Instruct
+  weights_uri: hf://Qwen/Qwen3-VL-4B-Instruct@ebb281ec70b05090aa6165b016eac8ec08e71b17
+  source_repo: hf://Qwen/Qwen3-VL-4B-Instruct@ebb281ec70b05090aa6165b016eac8ec08e71b17
   paper_url: https://arxiv.org/abs/2602.19313
 ---
 
@@ -36,7 +36,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **task-progress / reward monitor** (`role: s2`, `kind: reward`). TOPReward (arXiv 2602.19313) as an NF4 reward rSkill on lerobot 0.6.0. A ZERO-SHOT reward: asks an off-the-shelf Qwen3-VL-4B VLM how likely the task instruction is given the rollout video, reading log P("True") as the signal. Per-frame progress (0-1) comes from lerobot's prefix sweep. Runs parallel to a VLA, queried on demand by the Reasoner. Advisory-only — never gates motors. Embodiment-agnostic.
+An OpenRAL **task-progress / reward monitor** (`role: s2`, `kind: reward`). TOPReward (arXiv 2602.19313) as a reward rSkill on lerobot 0.6.0 (bf16 by default, plus an NF4 int4 variant under OpenRAL Pro). A ZERO-SHOT reward: asks an off-the-shelf Qwen3-VL-4B VLM how likely the task instruction is given the rollout video, reading log P("True") as the signal. Per-frame progress (0-1) comes from lerobot's prefix sweep. Runs parallel to a VLA, queried on demand by the Reasoner. Advisory-only — never gates motors. Embodiment-agnostic.
 
 ## Capabilities
 

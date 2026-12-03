@@ -574,17 +574,18 @@ class QuantPlan(NamedTuple):
             ``default`` / ``unset``. Carried so the adapter can log it.
         extra: The manifest's ``quantization.extra`` knobs (``quantize_scope``,
             ``nf4_min_params``, …), empty when the manifest declares none.
-        variant_path: Folder inside the rSkill repo holding the selected
-            variant's pre-quantized pack (``quantization.variants[...].path``,
-            ADR-0139); ``None`` = load the default weights (quantizing them at
-            load when ``quantize``).
+        variant_weights_uri: The selected variant's own pre-quantized
+            checkpoint (``quantization.variants[...].weights_uri``, ADR-0139),
+            what ``RSkillManifest.weights_uri_for`` returns for it; ``None`` =
+            load the manifest's ``weights_uri`` (quantizing it at load when
+            ``quantize``).
     """
 
     dtype: str | None
     quantize: bool
     source: str
     extra: Mapping[str, Any]
-    variant_path: str | None = None
+    variant_weights_uri: str | None = None
 
 
 def quantization_extra(manifest: Any | None) -> Mapping[str, Any]:
@@ -615,7 +616,10 @@ def plan_quantization(
     Precedence, first hit wins:
 
     1. ``$OPENRAL_QUANTIZATION_DTYPE`` — the per-run override, honoured
-       identically by every family.
+       identically by every policy family. The runner backends that load an
+       rSkill without this resolver (scene VLM, manifest detector, reward
+       monitors) do not read it: they load ``quantization.runtime_dtype``
+       through ``require_pro_for_manifest``, as the reward VRAM preflight budgets.
     2. ``spec.quantization.dtype`` — the typed ``VLASpec`` override.
     3. ``spec.extra["dtype"]`` — the untyped override (a programmatic
        ``VLASpec``, or a scene that pins the dtype for one pairing).
@@ -685,7 +689,7 @@ def plan_quantization(
             f"{source}): it declares {manifest_token!r} and the variants "
             f"{sorted(t for t in by_token if t)} (ADR-0139)"
         )
-    variant_path = getattr(by_token.get(token), "path", None)
+    variant_weights_uri = getattr(by_token.get(token), "weights_uri", None)
 
     quantize = token in _PACKING_TOKENS
     if token in by_token and token != manifest_token:
@@ -693,7 +697,7 @@ def plan_quantization(
             "quantization.variant",
             dtype=token,
             source=source,
-            path=variant_path,
+            weights_uri=variant_weights_uri,
             skill=getattr(manifest, "name", None),
         )
     elif token is not None and manifest_token is not None and token != manifest_token:
@@ -716,7 +720,7 @@ def plan_quantization(
         quantize=quantize,
         source=source,
         extra=quantization_extra(manifest),
-        variant_path=variant_path,
+        variant_weights_uri=variant_weights_uri,
     )
 
 
@@ -791,10 +795,13 @@ def resolve_quant_plan(
     )
     require_pro_for_dtype(plan.dtype, what=what)
     # ``spec.weights_uri`` is often only the rSkill package; the checkpoint the
-    # adapter actually loads is the manifest's ``weights_uri`` / ``source_repo``.
+    # adapter actually loads is the selected variant's pack, else the manifest's
+    # ``weights_uri`` / ``source_repo``.
     for source in (
         getattr(spec, "weights_uri", None),
-        getattr(manifest, "weights_uri", None) or getattr(manifest, "source_repo", None),
+        plan.variant_weights_uri
+        or getattr(manifest, "weights_uri", None)
+        or getattr(manifest, "source_repo", None),
     ):
         if isinstance(source, str) and source:
             require_pro_for_checkpoint(source, what=what)

@@ -1,7 +1,7 @@
 ---
 name: molmoact2-so101-nf4
 description: >-
-  S1 Vision-Language-Action policy. Capabilities: pick, place, pick_and_place, grasp. MolmoAct2 (Ai2) finetuned on the SO-100/SO-101 teleop mixture, NF4-quantized for 8 GB GPUs. Emits 6-DoF absolute joint-position chunks (size 10) for the SO-100/SO-101 follower arm. Flow-matching action expert on Molmo2-ER VLM. Apache-2.0. norm_tag="so100_so101_molmoact2" travels in the manifest's image_preprocessing block (overridable via vla.extra.norm_tag). Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 Vision-Language-Action policy. Capabilities: pick, place, pick_and_place, grasp. MolmoAct2 (Ai2) finetuned on the SO-100/SO-101 teleop mixture: bf16 by default, plus an NF4 int4 variant for 8 GB GPUs (OpenRAL Pro). Emits 6-DoF absolute joint-position chunks (size 10) for the SO-100/SO-101 follower arm. Flow-matching action expert on Molmo2-ER VLM. Apache-2.0. norm_tag="so100_so101_molmoact2" travels in the manifest's image_preprocessing block (overridable via vla.extra.norm_tag). Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -18,13 +18,13 @@ metadata:
   action_dim: 6
   action_representation: joint_positions
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 22.0, bf16: 11.0, int4: 4.0}
   chunk_size: 10
   latency_budget: {per_chunk_ms: 1000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-molmoact2-multi-so101@85bfeb1e97f198d2906e3585528bdfd8ca58cfb2
+  weights_uri: hf://allenai/MolmoAct2-SO100_101@152569fe57914d97be91055800035f54e250d009
   source_repo: hf://allenai/MolmoAct2-SO100_101@152569fe57914d97be91055800035f54e250d009
   paper_url: https://arxiv.org/abs/2605.02881
 ---
@@ -39,7 +39,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). MolmoAct2 (Ai2) finetuned on the SO-100/SO-101 teleop mixture, NF4-quantized for 8 GB GPUs. Emits 6-DoF absolute joint-position chunks (size 10) for the SO-100/SO-101 follower arm. Flow-matching action expert on Molmo2-ER VLM. Apache-2.0. norm_tag="so100_so101_molmoact2" travels in the manifest's image_preprocessing block (overridable via vla.extra.norm_tag).
+An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). MolmoAct2 (Ai2) finetuned on the SO-100/SO-101 teleop mixture: bf16 by default, plus an NF4 int4 variant for 8 GB GPUs (OpenRAL Pro). Emits 6-DoF absolute joint-position chunks (size 10) for the SO-100/SO-101 follower arm. Flow-matching action expert on Molmo2-ER VLM. Apache-2.0. norm_tag="so100_so101_molmoact2" travels in the manifest's image_preprocessing block (overridable via vla.extra.norm_tag).
 
 ## Capabilities
 

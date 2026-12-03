@@ -56,22 +56,42 @@ def _spec(skill: str) -> VLASpec:
 def test_the_nineteen_quantized_skills_are_found() -> None:
     """The catalogue still lists the quantized skills; ADR-0123 keeps them in open.
 
-    19 = the 9 pre-quantized NF4 packs (sub-16-bit default) + the 10 rSkills
-    whose sub-16-bit precision is a variant over an open default (ADR-0139).
+    19 = the 9 pre-quantized NF4 packs + the 10 load-time quantized rSkills. Since
+    ADR-0139 every one ships its sub-16-bit precision as a variant over an open
+    default, so no in-tree rSkill defaults to a sub-16-bit dtype.
     """
     assert len(_SHIPS_SUB_16_BIT) == 19, _SHIPS_SUB_16_BIT
-    assert len(_QUANTIZED) == 9, _QUANTIZED
-    assert set(_QUANTIZED) <= set(_SHIPS_SUB_16_BIT)
+    assert _QUANTIZED == [], _QUANTIZED
 
 
-@pytest.mark.parametrize("skill", _QUANTIZED)
-def test_a_quantized_skill_refuses_to_load_without_pro(skill: str) -> None:
-    """Each sub-16-bit skill raises a typed error naming OpenRAL Pro, never runs wider."""
+@pytest.mark.parametrize("skill", _SHIPS_SUB_16_BIT)
+def test_a_quantized_variant_refuses_to_load_without_pro(
+    skill: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asking for a sub-16-bit variant raises a typed error naming OpenRAL Pro, never runs wider."""
     manifest = load_rskill_manifest(f"rskills/{skill}")
+    variant = next(d for d in manifest.quantization.variants if is_sub_16_bit(d))
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, variant.value)
     with pytest.raises(ROSConfigError, match="OpenRAL Pro"):
-        require_pro_for_manifest(manifest)
+        resolve_quant_plan(_spec(skill), manifest)
+
+
+@pytest.mark.parametrize("skill", _SHIPS_SUB_16_BIT)
+def test_a_quantized_skill_runs_its_open_default_without_pro(skill: str) -> None:
+    """Without Pro the manifest-built backends resolve the open default, never the variant."""
+    manifest = load_rskill_manifest(f"rskills/{skill}")
+    assert not is_sub_16_bit(manifest.quantization.runtime_dtype(pro_installed=False))
+    assert manifest.weights_uri_for(manifest.quantization.dtype) == manifest.weights_uri
+
+
+def test_a_manifest_backend_refuses_a_sub_16_bit_default_without_pro() -> None:
+    """A legacy manifest whose default is int4 is refused by ``require_pro_for_manifest``."""
+    from openral_core import QuantizationConfig
+
+    manifest = load_rskill_manifest("rskills/qwen35-4b-nf4")
+    legacy = manifest.model_copy(update={"quantization": QuantizationConfig(dtype="int4")})
     with pytest.raises(ROSConfigError, match="OpenRAL Pro"):
-        resolve_quant_plan(_spec(skill), manifest, default="nf4")
+        require_pro_for_manifest(legacy)
 
 
 @pytest.mark.parametrize("skill", ["smolvla-libero", "act-aloha", "xvla-libero"])
