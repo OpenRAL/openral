@@ -538,7 +538,7 @@ def test_palette_carries_the_manifest_run_dtype(franka_palette: ToolPalette) -> 
     dtypes = {e.rskill_id: e.quantization_dtype for e in franka_palette.skills}
     # ADR-0139: the open default, not the Pro variant (pi05 ships int8 as a variant).
     assert dtypes[_PI05] is QuantizationDtype.BF16
-    assert dtypes[_MOLMOACT2] is QuantizationDtype.INT4  # a pre-quantized NF4 pack
+    assert dtypes[_MOLMOACT2] is QuantizationDtype.BF16  # its NF4 pack is the int4 variant
     assert dtypes[_SMOLVLA] is QuantizationDtype.BF16
     assert dtypes[_ACT] is QuantizationDtype.FP32
 
@@ -560,7 +560,7 @@ def test_tried_skills_are_demoted_among_ties(franka_palette: ToolPalette) -> Non
     subset = select_skill_subset(
         franka_palette, query=_BOWL_TASK, k=4, tried=(_ACT, _SMOLVLA, _XVLA)
     )
-    assert _PI05 in subset.offered  # bf16: among the best untried precisions
+    assert _MOLMOACT2 in subset.offered  # bf16 (ADR-0139): among the best untried, by id
     assert not {_ACT, _SMOLVLA, _XVLA} & set(subset.offered)
     assert subset.tried == tuple(sorted((_ACT, _SMOLVLA, _XVLA)))
 

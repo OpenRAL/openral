@@ -1,7 +1,7 @@
 ---
 name: molmoact2-libero-nf4
 description: >-
-  S1 Vision-Language-Action policy. Capabilities: pick, place, open, close on bowl, cup, drawer, object. MolmoAct2 (Ai2) finetuned on the full LIBERO training mixture, NF4-quantized via tools/quantize_rskill.py and re-hosted so 8 GB GPUs can run the rollout without OOM. MolmoAct2 grafts a flow-matching continuous-action expert onto the Molmo2-ER embodied-reasoning VLM via per-layer KV-cache conditioning. Reported LIBERO success: 97.2% (98.1% for the -Think depth-reasoning variant). Weights are Apache-2.0 — commercial use permitted. See eval/libero.json. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 Vision-Language-Action policy. Capabilities: pick, place, open, close on bowl, cup, drawer, object. MolmoAct2 (Ai2) finetuned on the full LIBERO training mixture: bf16 by default, plus an NF4 int4 variant so 8 GB GPUs run it (OpenRAL Pro). MolmoAct2 grafts a flow-matching continuous-action expert onto the Molmo2-ER embodied-reasoning VLM via per-layer KV-cache conditioning. Reported LIBERO success: 97.2% (98.1% for the -Think depth-reasoning variant). Weights are Apache-2.0 — commercial use permitted. See eval/libero.json. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -19,14 +19,14 @@ metadata:
   action_dim: 7
   action_representation: delta_ee_6d_plus_gripper
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 22.0, bf16: 11.0, int4: 4.0}
   chunk_size: 10
   n_action_steps: 10
   latency_budget: {per_chunk_ms: 1000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial@7cd8070161663a2dfe11c00cd1e1a7b59e4787fd
+  weights_uri: hf://allenai/MolmoAct2-LIBERO@0d24a92bd1faf321ef497c3bbd5681af97c65aa2
   source_repo: hf://allenai/MolmoAct2-LIBERO@0d24a92bd1faf321ef497c3bbd5681af97c65aa2
   paper_url: https://arxiv.org/abs/2605.02881
 ---
@@ -41,7 +41,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). MolmoAct2 (Ai2) finetuned on the full LIBERO training mixture, NF4-quantized via tools/quantize_rskill.py and re-hosted so 8 GB GPUs can run the rollout without OOM. MolmoAct2 grafts a flow-matching continuous-action expert onto the Molmo2-ER embodied-reasoning VLM via per-layer KV-cache conditioning. Reported LIBERO success: 97.2% (98.1% for the -Think depth-reasoning variant). Weights are Apache-2.0 — commercial use permitted. See eval/libero.json.
+An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). MolmoAct2 (Ai2) finetuned on the full LIBERO training mixture: bf16 by default, plus an NF4 int4 variant so 8 GB GPUs run it (OpenRAL Pro). MolmoAct2 grafts a flow-matching continuous-action expert onto the Molmo2-ER embodied-reasoning VLM via per-layer KV-cache conditioning. Reported LIBERO success: 97.2% (98.1% for the -Think depth-reasoning variant). Weights are Apache-2.0 — commercial use permitted. See eval/libero.json.
 
 ## Capabilities
 

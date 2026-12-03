@@ -101,18 +101,25 @@ cannot be named `pi05`). Examples: `OpenRAL/rskill-smolvla-franka_panda-libero_s
 
 The precision is not part of the id (ADR-0139). `quantization.dtype` is the
 default variant and must be `fp32`, `fp16` or `bf16`, so the open runtime can load
-it. Quantized versions are variants of the same rSkill, published in the same
-repo:
+it; `weights_uri` is its checkpoint. Quantized versions are variants of the same
+rSkill:
 
 ```yaml
 quantization:
   dtype: bf16
   variants:
     int4:
-      path: variants/nf4/   # a pre-quantized pack in this repo; omit to quantize at load
+      # a pre-quantized pack, pinned to its Hub commit (often this rSkill's own repo);
+      # omit to quantize the default weights at load
+      weights_uri: hf://OpenRAL/rskill-<id>@<40-hex sha>
       benchmarks: {libero_spatial: 0.93}   # measured at int4; omit when not measured
   pro_default: int4         # what loads when OpenRAL Pro is installed and the run names no dtype
+weights_uri: hf://<upstream org>/<repo>@<40-hex sha>   # the bf16 default
 ```
+
+Loaders read the checkpoint for the dtype they load through
+`RSkillManifest.weights_uri_for(dtype)`: the variant's own `weights_uri` when it
+has one, else `weights_uri`.
 
 A run picks a variant with `OPENRAL_QUANTIZATION_DTYPE` or the scene's `dtype`;
 asking for a dtype the rSkill does not declare is an error. Variants of 8 bits or

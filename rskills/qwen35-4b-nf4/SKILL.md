@@ -1,7 +1,7 @@
 ---
 name: qwen35-4b-nf4
 description: >-
-  S2 vision-language model. Capabilities: query on open-vocabulary object, text, scene region, spatial relation. Qwen3.5-4B natively-multimodal video-language model packaged as an NF4 bitsandbytes vlm rSkill. Accepts RGB image or video frames plus a natural-language query; returns a text answer. Embodiment-agnostic. No actuators. Apache-2.0. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S2 vision-language model. Capabilities: query on open-vocabulary object, text, scene region, spatial relation. Qwen3.5-4B natively-multimodal video-language model packaged as a vlm rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL Pro). Accepts RGB image or video frames plus a natural-language query; returns a text answer. Embodiment-agnostic. No actuators. Apache-2.0. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -15,13 +15,13 @@ metadata:
   scenes: [tabletop, kitchen, indoor, outdoor, warehouse, driving]
   sensors_required: [rgb]
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 16.0, bf16: 8.0, int4: 2.5}
   chunk_size: 1
   latency_budget: {per_chunk_ms: 3000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-qwen35_4b-any-general@86d341c080cf7db480a1c688bb249288bd184f8c
+  weights_uri: hf://Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
   source_repo: hf://Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
 ---
 
@@ -35,7 +35,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **vision-language model** (`role: s2`, `kind: vlm`). Qwen3.5-4B natively-multimodal video-language model packaged as an NF4 bitsandbytes vlm rSkill. Accepts RGB image or video frames plus a natural-language query; returns a text answer. Embodiment-agnostic. No actuators. Apache-2.0.
+An OpenRAL **vision-language model** (`role: s2`, `kind: vlm`). Qwen3.5-4B natively-multimodal video-language model packaged as a vlm rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL Pro). Accepts RGB image or video frames plus a natural-language query; returns a text answer. Embodiment-agnostic. No actuators. Apache-2.0.
 
 ## Capabilities
 

@@ -9,36 +9,37 @@ tags:
 - rskill
 - detector
 - object-detection
-- nf4
-- 4-bit
 - any
 - rskill-kind:detector
 - rskill-role:s1
 - embodiment:any
 - rskill-license:nvidia_non_commercial
+- nf4
+- 4-bit
 - visual-grounding
 - locateanything
 - nvidia
 - bitsandbytes
+inference: false
+openral:
+  description: 'NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged
+    as a PyTorch rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant (OpenRAL
+    Pro). It localizes queried objects, text, GUI elements, and points from RGB images
+    without commanding actuators.'
+  model_family: null
+  min_vram_gb: 8.5
+  latency_ms: 1000.0
+  runtime: pytorch
+  dtype: bf16
 base_model:
 - nvidia/LocateAnything-3B
 base_model_relation: quantized
-inference: false
-openral:
-  description: NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged
-    as an NF4 bitsandbytes PyTorch rSkill. It localizes queried objects, text, GUI
-    elements, and points from RGB images without commanding actuators.
-  model_family: null
-  min_vram_gb: 5.0
-  latency_ms: 1000.0
-  runtime: pytorch
-  dtype: int4
 license_link: https://huggingface.co/nvidia/LocateAnything-3B/blob/main/LICENSE
 ---
 
 # rskill-locateanything_3b-any-general
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** - NVIDIA LocateAnything-3B packaged as an NF4
 > bitsandbytes PyTorch detector rSkill. It localizes queried objects, text,
@@ -50,7 +51,7 @@ license_link: https://huggingface.co/nvidia/LocateAnything-3B/blob/main/LICENSE
 
 ![LocateAnything-3B boxes on a LIBERO sim frame](media/preview.png)
 
-Real output of this skill's `LocateAnythingDetector` (built by `build_manifest_detector` from this manifest; NF4 weights from `weights_uri`, bf16 compute, CUDA sidecar, 2.9 GB VRAM, `max_side` 512) for the query `can</c>bottle</c>box</c>basket</c>milk carton` on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480). The model gives no per-box score, so every box reads 1.00; the milk carton came back as two boxes, `milk` and `carton`.
+Real output of this skill's `LocateAnythingDetector` (built by `build_manifest_detector` from this manifest; NF4 weights from the `int4` variant's pack, bf16 compute, CUDA sidecar, 2.9 GB VRAM, `max_side` 512) for the query `can</c>bottle</c>box</c>basket</c>milk carton` on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480). The model gives no per-box score, so every box reads 1.00; the milk carton came back as two boxes, `milk` and `carton`.
 
 ## Quick Start
 
@@ -157,9 +158,10 @@ The model emits no action chunks and has no proprioception contract.
 | `license` | `nvidia_non_commercial` |
 | `role` / `kind` | `s1` / `detector` |
 | `runtime` | `pytorch` |
-| `quantization.dtype` | `int4` |
+| `quantization.dtype` | `bf16` (variant `int4`, `pro_default`) |
 | `quantization.extra.scheme` | `nf4` |
-| `weights_uri` | `hf://OpenRAL/rskill-locateanything_3b-any-general@25a9bec53791029dfcc1badc727bbf80cecac9a1` |
+| `weights_uri` | `hf://nvidia/LocateAnything-3B@7a81d810571dc5f244b2f0b6868128f24b1cbd85` (upstream, bf16) |
+| `quantization.variants.int4.weights_uri` | `hf://OpenRAL/rskill-locateanything_3b-any-general@25a9bec53791029dfcc1badc727bbf80cecac9a1` (pre-quantized NF4) |
 | `source_repo` | `hf://nvidia/LocateAnything-3B@7a81d810571dc5f244b2f0b6868128f24b1cbd85` |
 | `latency_budget.per_chunk_ms` | 1000 ms |
 | `actions` | `detect` |

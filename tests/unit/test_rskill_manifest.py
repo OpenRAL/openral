@@ -946,10 +946,12 @@ class TestVlmKind:
         m = RSkillManifest.from_yaml(str(p))
         assert m.kind == "vlm"
         assert m.role == "s2"
-        # weights_uri is the deployable pre-quantized NF4 checkpoint; source_repo
-        # is the SHA-pinned upstream it was quantized from (provenance).
-        assert str(m.weights_uri).startswith("hf://OpenRAL/rskill-qwen35_4b-any-general@")
-        assert m.source_repo is not None and m.source_repo.startswith("hf://Qwen/Qwen3.5-4B@")
+        # ADR-0139: weights_uri is the SHA-pinned upstream (bf16 default, also
+        # source_repo); the int4 variant's weights_uri is the pre-quantized NF4 pack.
+        assert str(m.weights_uri).startswith("hf://Qwen/Qwen3.5-4B@")
+        assert m.source_repo == m.weights_uri
+        pack = m.quantization.variants[QuantizationDtype.INT4].weights_uri
+        assert str(pack).startswith("hf://OpenRAL/rskill-qwen35_4b-any-general@")
 
     def test_vlm_missing_weights_uri_raises(self) -> None:
         d = _vlm_manifest_dict()

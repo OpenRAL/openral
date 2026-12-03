@@ -2,7 +2,7 @@
 
 Exec'd by ``tools.locateanything_sidecar`` inside a ``transformers==4.57.1``
 virtualenv (see that file for why it can't share the runtime's
-``transformers>=5`` env). Loads the NF4 bitsandbytes-quantized model once and
+``transformers>=5`` env). Loads the model once (bf16, or NF4 with OpenRAL Pro's config) and
 answers detection requests over ZMQ REP + msgpack.
 
 Deliberately thin: returns the model's raw generated text. ``<ref>``/``<box>``
@@ -73,13 +73,16 @@ def _pro_bnb_kwargs(config_json: str | None) -> dict[str, object]:
 
 
 def _load(model_ref: str, quantization_config: str | None) -> tuple[object, object, object]:
-    """Load tokenizer, processor, and the NF4-quantized model on the GPU.
+    """Load tokenizer, processor, and the model on the GPU.
 
-    The OpenRAL mirror ships prequantized bnb-NF4: config.json's
-    ``quantization_config`` makes ``from_pretrained`` load packed weights
-    directly. A fresh ``BitsAndBytesConfig`` there would re-quantize over
-    already-packed weights ("Error(s) in loading state_dict for Linear"), so
-    only supply one when the source isn't self-describing (e.g. upstream bf16).
+    Without ``quantization_config`` (the open default) the upstream checkpoint
+    loads at bf16; a pre-quantized checkpoint is refused. With it (OpenRAL Pro)
+    the load is NF4: the rSkill's int4 variant pack ships prequantized bnb-NF4,
+    whose config.json ``quantization_config`` makes ``from_pretrained`` load
+    packed weights directly. A fresh ``BitsAndBytesConfig`` there would
+    re-quantize over already-packed weights ("Error(s) in loading state_dict for
+    Linear"), so only supply one when the source isn't self-describing (e.g.
+    upstream bf16).
     """
     model_id, revision = _split_model_ref(model_ref)
     config = AutoConfig.from_pretrained(
@@ -88,16 +91,17 @@ def _load(model_ref: str, quantization_config: str | None) -> tuple[object, obje
         trust_remote_code=True,
     )
     prequantized = getattr(config, "quantization_config", None) is not None
-    # Both paths are NF4, so both need Pro's config; a packed checkpoint keeps
-    # its own embedded quantization settings.
-    pro_kwargs = _pro_bnb_kwargs(quantization_config)
+    # Both NF4 paths need Pro's config (a packed checkpoint keeps its own embedded
+    # quantization settings); without one only an unquantized checkpoint loads, at bf16.
+    bf16 = quantization_config is None and not prequantized
+    pro_kwargs = {} if bf16 else _pro_bnb_kwargs(quantization_config)
     load_kwargs: dict[str, object] = {
         "dtype": torch.bfloat16,
         "revision": revision,
         "trust_remote_code": True,
         "device_map": {"": 0},
     }
-    if not prequantized:
+    if not prequantized and not bf16:
         load_kwargs["quantization_config"] = BitsAndBytesConfig(**pro_kwargs)
     tokenizer = AutoTokenizer.from_pretrained(
         model_id,
@@ -176,7 +180,10 @@ def main() -> int:
     ap.add_argument("--mode", default="hybrid", choices=["fast", "slow", "hybrid"])
     args = ap.parse_args()
 
-    print(f"[la-server] loading {args.model} (NF4)...", flush=True)
+    print(
+        f"[la-server] loading {args.model} ({'NF4' if args.quantization_config else 'bf16'})...",
+        flush=True,
+    )
     t0 = time.perf_counter()
     tokenizer, processor, model = _load(args.model, args.quantization_config)
     print(

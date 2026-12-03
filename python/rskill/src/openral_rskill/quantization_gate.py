@@ -13,10 +13,10 @@ benchmarks describe its declared dtype (CLAUDE.md §1.4).
 
 - :func:`require_pro_for_dtype`: a resolved dtype token (the policy adapters,
   through ``openral_sim._quantization.resolve_quant_plan``).
-- :func:`require_pro_for_manifest`: an rSkill manifest's declared dtype and the
-  ``config.json`` of the checkpoint it selects (the reward monitors, the scene VLM
-  and the manifest detector, which load their checkpoint without the policy
-  resolver).
+- :func:`require_pro_for_manifest`: an rSkill manifest's runtime dtype (its
+  ``pro_default`` variant under Pro) and the ``config.json`` of the checkpoint that
+  dtype selects (the reward monitors, the scene VLM and the manifest detector, which
+  load their checkpoint without the policy resolver).
 - :func:`require_pro_for_checkpoint`: a checkpoint's own ``config.json``.
 """
 
@@ -28,6 +28,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from openral_core import QuantizationDtype
 from openral_core.exceptions import ROSConfigError
 
 from openral_rskill.backend_registry import resolve_pro_module
@@ -161,27 +162,71 @@ def sidecar_quantization_args(dtype: str | None, *, what: str, rewrites: bool = 
     return args
 
 
-def require_pro_for_manifest(manifest: RSkillManifest) -> None:
-    """Refuse a sub-16-bit rSkill, declared or actual, unless Pro is installed.
+#: ``--quantization`` token of the bf16 / NF4 transformers loaders (the Qwen VLM and
+#: LocateAnything sidecars, the in-process Robometer scorer), per dtype they load.
+_HF_SIDECAR_TOKENS = {"bf16": "none", "int4": "nf4"}
 
-    The declared dtype alone cannot vouch for the checkpoint: a manifest may say
-    ``bf16`` while its ``weights_uri`` (or ``source_repo``) is quantized upstream,
-    so the selected checkpoint's ``config.json`` is checked too.
+
+def sidecar_token_for_dtype(dtype: QuantizationDtype, *, what: str) -> str:
+    """The ``--quantization`` token a bf16 / NF4 sidecar takes for ``dtype``.
+
+    ``bf16`` -> ``none`` (load the checkpoint at bf16), ``int4`` -> ``nf4`` (4-bit,
+    OpenRAL Pro). Any other dtype raises rather than loading something else
+    (CLAUDE.md §1.4).
+
+    Example:
+        >>> from openral_core import QuantizationDtype
+        >>> sidecar_token_for_dtype(QuantizationDtype.BF16, what="qwen")
+        'none'
+    """
+    token = _HF_SIDECAR_TOKENS.get(dtype.value)
+    if token is None:
+        raise ROSConfigError(
+            f"{what}: its sidecar loads bf16 or int4 (NF4), not {dtype.value!r}; declare one "
+            "of those in quantization.dtype / quantization.variants"
+        )
+    return token
+
+
+def require_pro_for_manifest(manifest: RSkillManifest) -> QuantizationDtype:
+    """Resolve the dtype a manifest-built backend loads, refusing sub-16-bit without Pro.
+
+    For the backends that load an rSkill's checkpoint without the policy resolver
+    (the reward monitors, the scene VLM, the manifest detector). The dtype is
+    ``quantization.runtime_dtype``: ``pro_default`` when OpenRAL Pro's quantization
+    module is installed, else ``quantization.dtype`` (ADR-0139). The per-run
+    ``$OPENRAL_QUANTIZATION_DTYPE`` override is a policy-family knob and is not
+    read here, matching the reward VRAM preflight (``assert_vla_reward_fits``).
+
+    The dtype alone cannot vouch for the checkpoint: a manifest may say ``bf16``
+    while the checkpoint it selects is quantized upstream, so that checkpoint's
+    ``config.json`` (``weights_uri_for(dtype)``, else ``source_repo``) is checked too.
 
     Args:
-        manifest: The rSkill manifest. One without a quantization block or a
-            checkpoint reference passes.
+        manifest: The rSkill manifest.
+
+    Returns:
+        The resolved dtype; load ``manifest.weights_uri_for(dtype)``.
 
     Raises:
         ROSConfigError: As :func:`require_pro_for_dtype` and
             :func:`require_pro_for_checkpoint`.
     """
-    quant = getattr(manifest, "quantization", None)
-    what = f"rSkill {getattr(manifest, 'name', '?')!r}"
-    require_pro_for_dtype(getattr(quant, "dtype", None), what=what)
-    source = getattr(manifest, "weights_uri", None) or getattr(manifest, "source_repo", None)
+    pro = pro_quantization_installed()
+    # ``QuantizationDtype(...)``: a ``model_copy`` may carry the plain string.
+    dtype = QuantizationDtype(manifest.quantization.runtime_dtype(pro_installed=pro))
+    what = f"rSkill {manifest.name!r}"
+    log.info(
+        "quantization.resolved",
+        dtype=dtype.value,
+        source="manifest_pro" if dtype is not manifest.quantization.dtype else "manifest",
+        skill=manifest.name,
+    )
+    require_pro_for_dtype(dtype, what=what)
+    source = manifest.weights_uri_for(dtype) or manifest.source_repo
     if source:
         require_pro_for_checkpoint(source, what=what)
+    return dtype
 
 
 def _checkpoint_config(source: str) -> dict[str, Any] | None:

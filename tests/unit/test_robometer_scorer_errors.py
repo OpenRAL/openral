@@ -40,7 +40,7 @@ def test_non_prequantized_checkpoint_raises_ros_config_error(tmp_path: Path) -> 
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True
     )
     assert "ROSConfigError:" in out.stdout
-    assert "not an NF4 pre-quantized checkpoint" in out.stdout
+    assert "is not an NF4 pack" in out.stdout
 
 
 def test_warm_up_loads_the_model_at_configure_not_at_the_first_score(tmp_path: Path) -> None:

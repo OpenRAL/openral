@@ -12,8 +12,9 @@ mechanical part, in three stages:
     uv run python tools/migrate_rskill_variants.py plan
 
     # 2. Rewrite the tree from the plan: rename ids everywhere, rename folders
-    #    named after an id, restructure the load-time quantized manifests, and
-    #    remove retired rSkills. Review with `git diff`.
+    #    named after an id, restructure the quantized manifests (load-time and
+    #    pre-quantized packs), and remove retired rSkills. Idempotent: a manifest
+    #    that already declares variants is left alone. Review with `git diff`.
     uv run python tools/migrate_rskill_variants.py rewrite-tree
 
     # 3. Hub: rename every repo with HfApi.move_repo (history kept, the old id
@@ -23,9 +24,12 @@ mechanical part, in three stages:
     uv run python tools/migrate_rskill_variants.py hub            # print only
     uv run python tools/migrate_rskill_variants.py hub --apply    # needs HF_TOKEN
 
-Pre-quantized packs (``weights_uri`` pointing at the rSkill's own repo) are only
-renamed here; moving their files under ``variants/nf4/`` needs the pack loaders
-to read ``QuantPlan.variant_path`` first, which is a separate change.
+Pre-quantized packs (``weights_uri`` pointing at the rSkill's own repo, shape
+``pack`` in the plan) become a full-precision default plus an ``int4`` variant whose
+weights are the pack's pinned Hub revision: ``weights_uri`` moves to the pinned
+upstream checkpoint (``source_repo``; an unpinned one is pinned to its current
+commit, read-only), and the old pin becomes ``variants.int4.weights_uri``. The pack
+files stay where they are on the Hub; the variant names that commit.
 """
 
 from __future__ import annotations
@@ -119,7 +123,7 @@ def _load_plan() -> dict[str, Any]:
     return plan
 
 
-def _restructure_load_time(path: Path, entry: dict[str, Any]) -> None:
+def _restructure_load_time(path: Path, entry: dict[str, Any]) -> bool:
     """Rewrite one load-time quantized manifest: bf16 default + its variant.
 
     ``quantization.dtype`` becomes the stored precision (open-loadable), the old
@@ -127,6 +131,8 @@ def _restructure_load_time(path: Path, entry: dict[str, Any]) -> None:
     onto the variant they were measured at (CLAUDE.md §1.4).
     """
     text = path.read_text()
+    if re.search(r"(?m)^  variants:", text):
+        return False
     variant, default = entry["variant"], entry["default"]
     text, n = re.subn(
         r'(?m)^(  dtype: *)"?' + variant + r'"?(.*)$',
@@ -141,7 +147,17 @@ def _restructure_load_time(path: Path, entry: dict[str, Any]) -> None:
     if bench:
         block += ["      benchmarks:", *(f"        {k}: {v}" for k, v in bench.items())]
     block.append(f'  pro_default: "{variant}"')
-    # Insert after the last indented, non-comment line of the quantization block.
+    text = _insert_in_quantization_block(text, block)
+    if bench:
+        text, n = re.subn(r"(?m)^benchmarks:\n(?:  [^\n]*\n)+", "benchmarks: {}\n", text, count=1)
+        if n != 1:
+            raise SystemExit(f"{path}: benchmarks block not found")
+    path.write_text(text)
+    return True
+
+
+def _insert_in_quantization_block(text: str, block: list[str]) -> str:
+    """Insert ``block`` after the last indented, non-comment line of ``quantization:``."""
     lines = text.split("\n")
     start = lines.index("quantization:")
     last = start
@@ -152,12 +168,58 @@ def _restructure_load_time(path: Path, entry: dict[str, Any]) -> None:
         if line.startswith("  ") and not line.lstrip().startswith("#"):
             last = i
     lines[last + 1 : last + 1] = block
-    text = "\n".join(lines)
+    return "\n".join(lines)
+
+
+def _pinned(uri: str) -> str:
+    """``hf://org/repo[@rev]`` pinned to a commit sha (resolves an unpinned one, read-only)."""
+    repo, _, rev = uri.removeprefix("hf://").partition("@")
+    if re.fullmatch(r"[0-9a-f]{40}", rev):
+        return uri
+    from huggingface_hub import HfApi
+
+    sha = HfApi().model_info(repo, revision=rev or None).sha
+    return f"hf://{repo}@{sha}"
+
+
+def _restructure_pack(path: Path, entry: dict[str, Any]) -> bool:
+    """Rewrite one pre-quantized pack manifest: upstream default + its pack as a variant.
+
+    ``quantization.dtype`` becomes the upstream precision, ``weights_uri`` the pinned
+    upstream checkpoint, and the old self-hosted pin ``variants.<dtype>.weights_uri``
+    with ``pro_default``. Recorded ``benchmarks`` move onto the variant (CLAUDE.md
+    §1.4); ``policy_extras.prequantized_nf4`` goes (the variant's own weights_uri says
+    the same). A manifest that already declares variants is left alone.
+    """
+    text = path.read_text()
+    if re.search(r"(?m)^  variants:", text):
+        return False
+    variant, default = entry["variant"], entry["default"]
+    pack = re.search(r'(?m)^weights_uri: *"(hf://[^"]+)"', text)
+    source = re.search(r'(?m)^source_repo: *"(hf://[^"]+)"', text)
+    if pack is None or source is None:
+        raise SystemExit(f"{path}: needs a quoted hf:// weights_uri and source_repo")
+    upstream = _pinned(source.group(1))
+    text = text.replace(source.group(0), f'source_repo: "{upstream}"', 1)
+    text = text.replace(pack.group(0), f'weights_uri: "{upstream}"', 1)
+    text, n = re.subn(
+        r'(?m)^(  dtype: *)"?' + variant + r'"?(.*)$', rf'\1"{default}"\2', text, count=1
+    )
+    if n != 1:
+        raise SystemExit(f"{path}: no `quantization.dtype: {variant}` line")
+    bench = entry["benchmarks"]
+    block = ["  variants:", f"    {variant}:", f'      weights_uri: "{pack.group(1)}"']
+    if bench:
+        block += ["      benchmarks:", *(f"        {k}: {v}" for k, v in bench.items())]
+    block.append(f'  pro_default: "{variant}"')
+    text = _insert_in_quantization_block(text, block)
     if bench:
         text, n = re.subn(r"(?m)^benchmarks:\n(?:  [^\n]*\n)+", "benchmarks: {}\n", text, count=1)
         if n != 1:
             raise SystemExit(f"{path}: benchmarks block not found")
+    text = re.sub(r"(?m)^  prequantized_nf4: *true *\n", "", text)
     path.write_text(text)
+    return True
 
 
 def _text_files() -> list[Path]:
@@ -187,10 +249,10 @@ def cmd_rewrite_tree() -> None:
                 subprocess.run(["git", "rm", "-rq", str(d)], cwd=REPO_ROOT, check=True)
                 print(f"removed {d.relative_to(REPO_ROOT)}")
 
-    # 2. Load-time quantized manifests get a full-precision default + variant.
+    # 2. Quantized manifests get a full-precision default + variant.
     for entry in plan["quantized"].values():
-        if entry["shape"] == "load_time":
-            _restructure_load_time(REPO_ROOT / "rskills" / entry["dir"] / "rskill.yaml", entry)
+        restructure = _restructure_load_time if entry["shape"] == "load_time" else _restructure_pack
+        if restructure(REPO_ROOT / "rskills" / entry["dir"] / "rskill.yaml", entry):
             print(f"restructured {entry['dir']}: {entry['default']} + variant {entry['variant']}")
 
     # 3. Folders named after an id follow it.

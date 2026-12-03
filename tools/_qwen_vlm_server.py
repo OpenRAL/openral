@@ -1,7 +1,7 @@
 """Qwen3.5-4B scene-VLM inference server — runs INSIDE the isolated sidecar venv.
 
 Exec'd by ``tools.qwen_vlm_sidecar`` (see that file for why out-of-process).
-Loads the NF4 bitsandbytes-quantized model once and answers scene questions
+Loads the model once (bf16, or NF4 with OpenRAL Pro's config) and answers scene questions
 over ZMQ REP + msgpack. Deliberately thin: returns the model's answer text
 verbatim; the main-env backend
 (``openral_runner.backends.gstreamer.qwen_scene_vlm``) only strips
@@ -74,17 +74,19 @@ def _pro_bnb_kwargs(config_json: str | None) -> dict[str, object]:
 
 
 def _load(model_id: str, quantization_config: str | None) -> tuple[object, object]:
-    """Load the processor and the NF4 model on the GPU.
+    """Load the processor and the model on the GPU.
 
     ``Qwen/Qwen3.5-4B`` registers as ``Qwen3_5ForConditionalGeneration``
     (model_type ``qwen3_5``) — ``AutoModelForImageTextToText`` in
     transformers 5.x.
 
-    Two paths, auto-selected by whether ``model_id`` is already quantized:
-    pre-quantized (e.g. ``OpenRAL/rskill-qwen35_4b-any-general``) loads
-    4-bit weights directly (~3.3 GB), no bf16 spike; raw upstream (e.g.
-    ``Qwen/Qwen3.5-4B``) quantizes NF4 at load, forcing serial materialization
-    since transformers 5.x's concurrent bf16 loader OOMs a tight 8 GB card.
+    Without ``quantization_config`` (the open default) the full-precision
+    checkpoint loads at bf16 (~9 GB); a pre-quantized checkpoint is refused.
+    With it (OpenRAL Pro), two NF4 paths, auto-selected by whether ``model_id``
+    is already quantized: the rSkill's int4 variant pack loads 4-bit weights
+    directly (~3.3 GB), no bf16 spike; raw upstream (e.g. ``Qwen/Qwen3.5-4B``)
+    quantizes NF4 at load, forcing serial materialization since transformers
+    5.x's concurrent bf16 loader OOMs a tight 8 GB card.
     """
     # ``org/repo@rev`` pins every artifact to one commit (the manifest's weights_uri pin);
     # a local directory or a bare repo id loads as is.
@@ -94,10 +96,20 @@ def _load(model_id: str, quantization_config: str | None) -> tuple[object, objec
     cfg = AutoConfig.from_pretrained(model_id, revision=revision)
     processor = AutoProcessor.from_pretrained(model_id, revision=revision)
 
-    # Both paths are NF4, so both need Pro's config; a packed checkpoint keeps
-    # its own embedded quantization settings.
+    prequantized = getattr(cfg, "quantization_config", None) is not None
+    if quantization_config is None and not prequantized:
+        model = AutoModelForImageTextToText.from_pretrained(
+            model_id,
+            revision=revision,
+            dtype=torch.bfloat16,
+            device_map={"": 0},
+        ).eval()
+        return processor, model
+
+    # Both NF4 paths need Pro's config; a packed checkpoint keeps its own
+    # embedded quantization settings.
     bnb_kwargs = _pro_bnb_kwargs(quantization_config)
-    if getattr(cfg, "quantization_config", None) is not None:
+    if prequantized:
         model = AutoModelForImageTextToText.from_pretrained(
             model_id,
             revision=revision,
@@ -206,7 +218,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    print(f"[qwen-server] loading {args.model} (NF4)...", flush=True)
+    mode = "NF4" if args.quantization_config else "bf16"
+    print(f"[qwen-server] loading {args.model} ({mode})...", flush=True)
     t0 = time.perf_counter()
     processor, model = _load(args.model, args.quantization_config)
     print(

@@ -118,9 +118,6 @@ def test_build_scene_vlm_rejects_non_vlm_manifest() -> None:
         build_scene_vlm(m)
 
 
-@pytest.mark.skipif(
-    not pro_quantization_installed(), reason="needs OpenRAL Pro quantization (ADR-0123)"
-)
 def test_build_scene_vlm_from_qwen_manifest() -> None:
     """build_scene_vlm wires model_id + weights_source from the rSkill manifest."""
     from openral_runner.backends.gstreamer.qwen_scene_vlm import QwenSceneVlm, build_scene_vlm
@@ -133,19 +130,24 @@ def test_build_scene_vlm_from_qwen_manifest() -> None:
     assert vlm._child is None
 
 
-@pytest.mark.skipif(
-    not pro_quantization_installed(), reason="needs OpenRAL Pro quantization (ADR-0123)"
-)
-def test_build_scene_vlm_keeps_revision_pin() -> None:
-    """An ``@rev`` pin on ``weights_uri`` reaches the sidecar ``--model`` argument."""
+def test_build_scene_vlm_loads_the_runtime_dtypes_pinned_checkpoint() -> None:
+    """ADR-0139: bf16 loads the pinned upstream, the int4 variant (Pro) its pinned NF4 pack.
+
+    The ``@rev`` pin reaches the sidecar ``--model`` argument, and ``--quantization``
+    matches the dtype (``none`` = bf16 open, ``nf4`` under OpenRAL Pro).
+    """
+    from openral_core import QuantizationDtype
     from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
 
     m = RSkillManifest.from_yaml(str(_MANIFEST))
-    pinned = m.model_copy(
-        update={"weights_uri": "hf://OpenRAL/rskill-qwen35_4b-any-general@0123abcd"}
-    )
-    vlm = build_scene_vlm(pinned)
-    assert vlm._weights_source == "OpenRAL/rskill-qwen35_4b-any-general@0123abcd"
+    vlm = build_scene_vlm(m)
+    pro = pro_quantization_installed()
+    dtype = QuantizationDtype.INT4 if pro else QuantizationDtype.BF16
+    expected = m.weights_uri_for(dtype)
+    assert expected is not None
+    assert vlm._weights_source == expected.removeprefix("hf://")
+    assert "@" in vlm._weights_source
+    assert vlm._quantization == ("nf4" if pro else "none")
 
 
 def test_query_empty_question_raises_before_connect() -> None:

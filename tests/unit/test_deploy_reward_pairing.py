@@ -92,9 +92,22 @@ def test_preflight_skipped_when_no_reward_active() -> None:
 
 
 def test_preflight_passes_on_8gb_card() -> None:
-    """On an 8 GB card at least one VLA (smolvla 1.2 + robometer 5.5 = 6.7) fits, so the
-    preflight proceeds; the larger and undeclared VLAs come back as refused, the fitting
-    one does not."""
+    """Under OpenRAL Pro, on an 8 GB card at least one VLA (smolvla 1.2 + robometer int4
+    5.5 = 6.7) fits, so the preflight proceeds; the larger and undeclared VLAs come back as
+    refused, the fitting one does not. Open, robometer loads its bf16 default (9.0 GB,
+    ADR-0139), so no VLA fits beside it: every policy is refused and the deploy goes on
+    with the wrapped-ROS skills only."""
+    from openral_rskill.quantization_gate import pro_quantization_installed
+
+    if not pro_quantization_installed():
+        refused = _preflight_reward_vram_fit(
+            repo_root=_REPO_ROOT,
+            description=_franka(),
+            reward_manifest_path=str(_ROBOMETER),
+            gpu_budget_gb=8.0,
+        )
+        assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" in refused
+        return
     refused = _preflight_reward_vram_fit(
         repo_root=_REPO_ROOT,
         description=_franka(),

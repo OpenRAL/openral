@@ -129,10 +129,16 @@ def main() -> int:
         help=f"Sidecar work directory (default {_DEFAULT_HOME}).",
     )
     p.add_argument("--venv", default=None, help=f"Reuse this venv (or set {_VENV_ENV}).")
+    p.add_argument(
+        "--quantization",
+        choices=("none", "nf4"),
+        default="none",
+        help="none = bf16; nf4 = 4-bit, needs OpenRAL Pro (ADR-0123).",
+    )
     args = p.parse_args()
 
-    # Every load here is NF4; ask OpenRAL Pro before the venv build (ADR-0123).
-    quant_args = sidecar_quantization_args("nf4", what="the LocateAnything sidecar")
+    # An NF4 load asks OpenRAL Pro for its config before the venv build (ADR-0123).
+    quant_args = sidecar_quantization_args(args.quantization, what="the LocateAnything sidecar")
     py = ensure_venv(args.home, override=args.venv)
     server = Path(__file__).resolve().parent / "_locateanything_server.py"
 
@@ -160,7 +166,11 @@ def main() -> int:
         str(args.max_side),
         *quant_args,
     ]
-    print(f"[la-sidecar] launching server: model={args.model} port={args.port}", flush=True)
+    print(
+        f"[la-sidecar] launching server: model={args.model} "
+        f"quantization={args.quantization} port={args.port}",
+        flush=True,
+    )
     os.execvpe(str(py), cmd, env)
 
 

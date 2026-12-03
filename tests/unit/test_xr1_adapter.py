@@ -30,42 +30,67 @@ def test_remote_code_requires_explicit_ack(monkeypatch: pytest.MonkeyPatch) -> N
 def test_model_id_requires_a_full_commit_sha(tmp_path: Path) -> None:
     """XR-1 runs checkpoint Python, so a movable branch/tag revision is refused."""
     from openral_core import VLASpec
+    from openral_sim._quantization import QuantPlan
 
+    bf16 = QuantPlan("bf16", False, "manifest", {})
     src = Path(__file__).parents[2] / "rskills" / "xr1-vlabench"
-    pinned = _resolve_model_id(VLASpec(id="xr1", weights_uri=str(src)))
-    assert (
-        pinned
-        == "hf://OpenRAL/rskill-xr1-franka_panda-vlabench@b41e564376d57b3edf4be14a5ec439b7bcfbfd28"
+    pinned = _resolve_model_id(VLASpec(id="xr1", weights_uri=str(src)), bf16)
+    upstream = (
+        "hf://XiaomiRobotics/Xiaomi-Robotics-1-VLABench@2dfc33b390478f71737eacb4748333e6d8638a06"
     )
+    assert pinned == upstream
 
     skill = tmp_path / "xr1-vlabench"
     shutil.copytree(src, skill)
     manifest = skill / "rskill.yaml"
     manifest.write_text(
-        manifest.read_text().replace("@b41e564376d57b3edf4be14a5ec439b7bcfbfd28", "@main")
+        manifest.read_text().replace("@2dfc33b390478f71737eacb4748333e6d8638a06", "@main")
     )
     with pytest.raises(ROSConfigError, match="40-hex commit sha"):
-        _resolve_model_id(VLASpec(id="xr1", weights_uri=str(skill)))
+        _resolve_model_id(VLASpec(id="xr1", weights_uri=str(skill)), bf16)
+
+
+def test_the_int4_variant_loads_its_own_pinned_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-0139: int4 reads ``variants.int4.weights_uri`` (the NF4 pack), bf16 the upstream."""
+    from openral_core import RSkillManifest, VLASpec
+    from openral_sim._quantization import QUANTIZATION_DTYPE_ENV, plan_quantization
+
+    root = Path(__file__).parents[2]
+    manifest = RSkillManifest.from_yaml(str(root / "rskills" / "xr1-vlabench" / "rskill.yaml"))
+    spec = VLASpec(id="xr1", weights_uri="rskills/xr1-vlabench")
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int4")
+    plan = plan_quantization(spec, manifest)
+    assert _resolve_model_id(spec, plan) == (
+        "hf://OpenRAL/rskill-xr1-franka_panda-vlabench@b41e564376d57b3edf4be14a5ec439b7bcfbfd28"
+    )
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")
+    plan = plan_quantization(spec, manifest)
+    assert _resolve_model_id(spec, plan) == manifest.weights_uri
+    assert _quantization_mode(plan) == "none"
 
 
 @pytest.mark.skipif(
     not pro_quantization_installed(), reason="needs OpenRAL Pro quantization (ADR-0123)"
 )
-def test_int4_manifest_selects_nf4_sidecar() -> None:
-    from pathlib import Path
-
-    from openral_core import RSkillManifest
+def test_int4_manifest_selects_nf4_sidecar(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openral_core import QuantizationConfig, RSkillManifest, VLASpec
+    from openral_sim._quantization import QUANTIZATION_DTYPE_ENV, resolve_quant_plan
 
     root = Path(__file__).parents[2]
-    from openral_core import VLASpec
-
     manifest = RSkillManifest.from_yaml(str(root / "rskills" / "xr1-vlabench" / "rskill.yaml"))
     spec = VLASpec(id="xr1", weights_uri="rskills/xr1-vlabench")
-    assert _quantization_mode(spec, manifest) == "prequantized_nf4"
+    monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
+    # Under Pro the manifest's pro_default (int4) runs; its variant ships a pack.
+    assert _quantization_mode(resolve_quant_plan(spec, manifest)) == "prequantized_nf4"
+    # An int4 variant without its own pack quantizes the default weights at load.
     local = manifest.model_copy(
-        update={"policy_extras": {**manifest.policy_extras, "prequantized_nf4": False}}
+        update={
+            "quantization": QuantizationConfig(
+                dtype="bf16", variants={"int4": {}}, pro_default="int4"
+            )
+        }
     )
-    assert _quantization_mode(spec, local) == "nf4"
+    assert _quantization_mode(resolve_quant_plan(spec, local)) == "nf4"
 
 
 @pytest.mark.skipif(
@@ -78,16 +103,16 @@ def test_xr1_honours_the_shared_override_and_rejects_int8(
     from pathlib import Path
 
     from openral_core import RSkillManifest, VLASpec
-    from openral_sim._quantization import QUANTIZATION_DTYPE_ENV
+    from openral_sim._quantization import QUANTIZATION_DTYPE_ENV, resolve_quant_plan
 
     root = Path(__file__).parents[2]
     manifest = RSkillManifest.from_yaml(str(root / "rskills" / "xr1-vlabench" / "rskill.yaml"))
     spec = VLASpec(id="xr1", weights_uri="rskills/xr1-vlabench")
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")
-    assert _quantization_mode(spec, manifest) == "none"
+    assert _quantization_mode(resolve_quant_plan(spec, manifest)) == "none"
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int8")
-    with pytest.raises(ROSConfigError, match="xr1 cannot load dtype 'int8'"):
-        _quantization_mode(spec, manifest)
+    with pytest.raises(ROSConfigError, match="does not ship dtype 'int8'"):
+        _quantization_mode(resolve_quant_plan(spec, manifest))
 
 
 def test_rc365_state_reorders_and_converts_quaternions() -> None:

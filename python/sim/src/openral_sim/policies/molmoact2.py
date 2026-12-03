@@ -34,9 +34,10 @@ NF4 quantization reuses the adapter-agnostic helpers in
 ``load_prequantized_state_for_rskill``), the same ones π0.5 uses; they operate
 on any ``torch.nn.Module`` tree and make no π0.5-specific assumption. The
 bf16 MolmoAct2 backbone is ~11 GiB and OOMs an 8 GiB consumer GPU; NF4 brings
-the working set to ~4 GiB so the rollout fits. ``tools/quantize_rskill.py
---loader transformers`` produces the matching prequant pack at the rSkill's
-``weights_uri`` so the on-line bf16→nf4 conversion is skipped at load time.
+the working set to ~4 GiB so the rollout fits (the int4 variant, OpenRAL Pro).
+``tools/quantize_rskill.py --loader transformers`` produces the matching prequant
+pack, published as the int4 variant's own ``weights_uri`` (ADR-0139), so the on-line
+bf16→nf4 conversion is skipped at load time.
 
 This module imports torch / transformers lazily so installing ``openral-sim``
 never pulls them transitively.
@@ -759,10 +760,11 @@ def _build_molmoact2(env_cfg: Any) -> _MolmoAct2Adapter:
 
         model_cls, config_cls, processor_cls = _import_molmoact2()
 
-    # The rSkill manifest is the source of truth. ``weights_uri`` points at the
-    # NF4 prequant repo (used for the fast prequant overlay); ``source_repo``
-    # points at the upstream bf16 checkpoint that carries the config, processor
-    # and norm_stats (the model graph itself is lerobot's in-tree class).
+    # The rSkill manifest is the source of truth. ``source_repo`` points at the
+    # upstream bf16 checkpoint that carries the config, processor and norm_stats
+    # (the model graph itself is lerobot's in-tree class) and is also the bf16
+    # default's ``weights_uri``; the int4 variant's ``weights_uri`` is the NF4
+    # prequant pack (the fast prequant overlay, ADR-0139).
     resolve_rskill_repo_id(spec.weights_uri, adapter_name="MolmoAct2")  # validates rSkill reference
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
@@ -788,10 +790,11 @@ def _build_molmoact2(env_cfg: Any) -> _MolmoAct2Adapter:
         source_repo=source_repo,
         revision=source_revision,
         norm_stats_dir=os.path.dirname(norm_stats),
-        # The NF4 pack's own pin (weights_uri); Pro's prequant probe returns the bare repo.
-        weights_revision=split_repo_revision(str(manifest.weights_uri or "").removeprefix("hf://"))[
-            1
-        ],
+        # The loaded checkpoint's own pin (the int4 variant's pack under NF4); Pro's
+        # prequant probe returns the bare repo.
+        weights_revision=split_repo_revision(
+            str(plan.variant_weights_uri or manifest.weights_uri or "").removeprefix("hf://")
+        )[1],
         spec=spec,
         device=device,
         dtype_str=dtype_str,

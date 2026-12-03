@@ -7242,16 +7242,16 @@
         },
         "QuantizationVariant": {
           "additionalProperties": false,
-          "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    path: Folder inside the rSkill repo holding a pre-quantized pack\n        (e.g. ``variants/nf4/``). ``None`` = quantize the default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> QuantizationVariant(path=\"variants/nf4/\").backend.value\n    'pytorch'",
+          "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    weights_uri: The variant's own pre-quantized checkpoint, a pinned\n        ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).\n        ``None`` = quantize the rSkill's default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> v = QuantizationVariant(weights_uri=\"hf://OpenRAL/rskill-x@0123abc\")\n    >>> v.backend.value, v.weights_uri\n    ('pytorch', 'hf://OpenRAL/rskill-x@0123abc')",
           "properties": {
             "backend": {
               "$ref": "#/$defs/QuantizationBackend",
               "default": "pytorch"
             },
-            "path": {
+            "weights_uri": {
               "anyOf": [
                 {
-                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$",
+                  "pattern": "^(?:hf:\\/\\/[A-Za-z0-9][A-Za-z0-9._-]*\\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?|local:\\/\\/[A-Za-z0-9._\\/-]+)$",
                   "type": "string"
                 },
                 {
@@ -7259,7 +7259,7 @@
                 }
               ],
               "default": null,
-              "title": "Path"
+              "title": "Weights Uri"
             },
             "benchmarks": {
               "additionalProperties": {
@@ -16506,16 +16506,16 @@
         },
         "QuantizationVariant": {
           "additionalProperties": false,
-          "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    path: Folder inside the rSkill repo holding a pre-quantized pack\n        (e.g. ``variants/nf4/``). ``None`` = quantize the default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> QuantizationVariant(path=\"variants/nf4/\").backend.value\n    'pytorch'",
+          "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    weights_uri: The variant's own pre-quantized checkpoint, a pinned\n        ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).\n        ``None`` = quantize the rSkill's default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> v = QuantizationVariant(weights_uri=\"hf://OpenRAL/rskill-x@0123abc\")\n    >>> v.backend.value, v.weights_uri\n    ('pytorch', 'hf://OpenRAL/rskill-x@0123abc')",
           "properties": {
             "backend": {
               "$ref": "#/$defs/QuantizationBackend",
               "default": "pytorch"
             },
-            "path": {
+            "weights_uri": {
               "anyOf": [
                 {
-                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$",
+                  "pattern": "^(?:hf:\\/\\/[A-Za-z0-9][A-Za-z0-9._-]*\\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?|local:\\/\\/[A-Za-z0-9._\\/-]+)$",
                   "type": "string"
                 },
                 {
@@ -16523,7 +16523,7 @@
                 }
               ],
               "default": null,
-              "title": "Path"
+              "title": "Weights Uri"
             },
             "benchmarks": {
               "additionalProperties": {
@@ -16739,16 +16739,16 @@
         },
         "QuantizationVariant": {
           "additionalProperties": false,
-          "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    path: Folder inside the rSkill repo holding a pre-quantized pack\n        (e.g. ``variants/nf4/``). ``None`` = quantize the default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> QuantizationVariant(path=\"variants/nf4/\").backend.value\n    'pytorch'",
+          "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    weights_uri: The variant's own pre-quantized checkpoint, a pinned\n        ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).\n        ``None`` = quantize the rSkill's default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> v = QuantizationVariant(weights_uri=\"hf://OpenRAL/rskill-x@0123abc\")\n    >>> v.backend.value, v.weights_uri\n    ('pytorch', 'hf://OpenRAL/rskill-x@0123abc')",
           "properties": {
             "backend": {
               "$ref": "#/$defs/QuantizationBackend",
               "default": "pytorch"
             },
-            "path": {
+            "weights_uri": {
               "anyOf": [
                 {
-                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$",
+                  "pattern": "^(?:hf:\\/\\/[A-Za-z0-9][A-Za-z0-9._-]*\\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?|local:\\/\\/[A-Za-z0-9._\\/-]+)$",
                   "type": "string"
                 },
                 {
@@ -16756,7 +16756,7 @@
                 }
               ],
               "default": null,
-              "title": "Path"
+              "title": "Weights Uri"
             },
             "benchmarks": {
               "additionalProperties": {
