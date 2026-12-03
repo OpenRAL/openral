@@ -802,10 +802,17 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     built.clear()
     with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
         plan(goal, cancellable=False)
+    # Review of #792: no server, a timeout or a goal in collision is not a start in
+    # collision; the hand's clearance is not waived for it.
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    outcome["run"] = ROSRuntimeError("status=STATUS_ABORTED result{error_code.val=-10}")
+    built.clear()
+    with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
+        plan(goal, cancellable=False)
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
     assert any("allow_hand_contacts=true" in w for w in warnings)
     # The retry plans out of the carrier: the move home succeeds.
-    calls = iter([ROSRuntimeError("STATUS_ABORTED: start state in collision"), True])
+    calls = iter([ROSRuntimeError("wrapped trajectory is empty (error_code=-10, ...)"), True])
 
     def refused_then_runs(_skill: Any, _gh: Any, *, cancellable: bool) -> bool:
         step = next(calls)

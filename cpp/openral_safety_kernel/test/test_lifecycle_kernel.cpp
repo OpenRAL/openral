@@ -4826,6 +4826,7 @@ openral_msgs::msg::ActionChunk grasp_chunk(double q) {
 // IDL, one in-process executor (discovery off, see the fixture).
 class GraspRig {
 public:
+  rclcpp::Node& helper() { return *helper_; }  // for a StatusSpy on the rig's executor
   explicit GraspRig(const std::string& name, std::vector<rclcpp::Parameter> params = grasp_params())
       : helper_(make_helper(name, params)) {
     rclcpp::NodeOptions opts;
@@ -7948,6 +7949,7 @@ TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   rig.js_tail = {0.0};
   rig.js_velocity = {0.0, 0.0};
   rig.start();
+  StatusSpy spy(rig.helper());
   GraspBeat b = workspace_beat(rig.now_ns());
   b.workspace_x = 0.5;
   rig.warm(&b, kLagMeasuredQ, 300);
@@ -7964,6 +7966,21 @@ TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   EXPECT_FALSE(rig.node->fault_latched());
   EXPECT_EQ(logs.count("safety.workspace_hold_exhausted"), 1U)
       << "past j0's cap despite j1 passing every tick" << logs.joined();
+  // Review of #792: j1's accepted slots do not publish DROP_NONE over j0's standing hold
+  // (the status alternated every tick): one HOLD_WORKSPACE, then the exhausted drop.
+  using Status = openral_msgs::msg::SafetyStatus;
+  std::vector<std::uint8_t> after_hold;
+  for (const auto& m : spy.all()) {
+    if (!after_hold.empty() || m.drop_reason == Status::HOLD_WORKSPACE) {
+      if (after_hold.empty() || after_hold.back() != m.drop_reason) {  // 1 Hz repeats
+        after_hold.push_back(m.drop_reason);
+      }
+    }
+  }
+  // (The exhausted drop may not have reached the spy yet: only the absence is asserted.)
+  ASSERT_FALSE(after_hold.empty()) << "HOLD_WORKSPACE from half the cap";
+  EXPECT_EQ(std::count(after_hold.begin(), after_hold.end(), Status::DROP_NONE), 0);
+  EXPECT_EQ(std::count(after_hold.begin(), after_hold.end(), Status::HOLD_WORKSPACE), 1);
 }
 
 // ── Issue #418 K1/K3/K6: tracked objects, binding check, (id, epoch) retirement ──

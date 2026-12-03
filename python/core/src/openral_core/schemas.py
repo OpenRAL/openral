@@ -811,8 +811,9 @@ def sim_scene_description(
       prim. The kernel then checks it against the world and the arms, and the octomap
       self-filter drops its returns as it drops the robot's own, so a carrier that
       rides the robot leaves no trail in the world map. Pairs with every link rigidly
-      fixed to the carrying link (their distance never changes) and with the hand links
-      (``hand_links``: the hand reaches into it for its contents) are allowed. In a scene
+      fixed to the carrying link (their distance never changes) are allowed; the hand
+      links' pairs are not (openral-pro#109): the kernel checks them and offers them to an
+      exemption provider, which tolerates the hand reaching in by phase. In a scene
       of several robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
 
     Pure (``openral_core`` has no logging dependency): each caller reports the result

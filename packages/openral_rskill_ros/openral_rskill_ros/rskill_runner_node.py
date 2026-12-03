@@ -552,6 +552,11 @@ def workspace_with_place_zone(
     )
 
 
+# MoveItErrorCodes.START_STATE_IN_COLLISION (-10) in a wrapped MoveGroup failure
+# (`ROSActionRskill`: `error_code.val=-10` in an aborted result, `error_code=-10` in an empty
+# trajectory): the one planning failure `_plan_arms_home` answers by waiving hand clearance.
+_START_IN_COLLISION = re.compile(r"error_code(?:\.val)?=-10\b")
+
 # The tick rate of a robot whose manifest declares no action_spec.control_freq_hz
 # (sim-only manifests today). Logged and recorded on the goal span as
 # control.rate_source=fallback wherever it is used; a real HAL refuses such a
@@ -2093,6 +2098,15 @@ if _ROS2_AVAILABLE:
                         # first (minutes for a VLA) delayed it, and a cancel could then
                         # mask the object-not-found cause (#421 review).
                         return result
+                    # `allow_hand_contacts` waives the planner's hand clearance: the runner
+                    # sets it for its own move home (`_plan_arms_home`), never a caller.
+                    if '"allow_hand_contacts"' in str(getattr(req, "goal_params_json", "")):
+                        from openral_core.exceptions import ROSReasonerInvalidPlan
+
+                        raise ROSReasonerInvalidPlan(
+                            "goal_params.allow_hand_contacts is the runner's own setting for "
+                            "its move home; send the goal without it."
+                        )
                     # Single GPU-resident skill: evict-on-switch,
                     # reuse-on-match, else resolve + cache (see _acquire_skill).
                     skill = self._acquire_skill(
@@ -3298,8 +3312,10 @@ if _ROS2_AVAILABLE:
                     self._current_tick_index = self._next_tick_index
                     self._next_tick_index += 1
                     for action in actions:
-                        self._hal.send_action(action)
+                        # Counted before it is sent: a kernel drop of the first waypoint is
+                        # a refused motion, not a refused plan (`_plan_arms_home`).
                         self._approach_actions_sent += 1
+                        self._hal.send_action(action)
             except ROSRskillGoalSatisfied:
                 return True
             raise ROSRuntimeError(
@@ -3919,6 +3935,8 @@ if _ROS2_AVAILABLE:
                 outcome is not None
                 and outcome.verdict is TaskVerdict.PARTIAL
                 and self._goal_completed_by != "scene"
+                # Some of several objects placed is partial credit whatever the hand holds.
+                and (self._goal_scene_grade or {}).get("in_progress") is not True
             ):
                 # Ended on its budget, a stop or a cancel: a partial placement still in the
                 # hand is not done (review of #792); only one let go reads partial.
@@ -3931,9 +3949,14 @@ if _ROS2_AVAILABLE:
                     outcome = TaskOutcome(
                         verdict=TaskVerdict.FAILED,
                         source="scene",
-                        reason=f"{outcome.reason}; the object was not let go"[
-                            : TaskOutcome.MAX_REASON_CHARS
-                        ],
+                        reason=(
+                            f"{outcome.reason}; "
+                            + (
+                                "nothing showed the object was let go"
+                                if tracked is None
+                                else "the object was not let go"
+                            )
+                        )[: TaskOutcome.MAX_REASON_CHARS],
                     )
             judge = self._goal_success_judge
             if outcome is None and judge is not None and self._aggregator is not None:
@@ -4214,8 +4237,16 @@ if _ROS2_AVAILABLE:
                     goal_handle, skill_id, cancellable=cancellable, hand_contacts=False
                 )
             except ROSPlanningError as exc:
-                if not isinstance(exc.__cause__, ROSRuntimeError) or self._approach_actions_sent:
-                    raise  # it planned and moved: a stall or lapse is not a refused start
+                cause = exc.__cause__
+                if (
+                    not isinstance(cause, ROSRuntimeError)
+                    or self._approach_actions_sent
+                    or not _START_IN_COLLISION.search(str(cause))
+                ):
+                    # It planned and moved (a stall or lapse), or MoveIt failed for another
+                    # reason (a timeout, no server, a goal in collision): the hand's clearance
+                    # is waived only for a start MoveIt itself calls in collision.
+                    raise
                 # MoveIt refused to plan (a skill stopped mid-pick leaves the hand in what the
                 # robot carries, a start MoveIt calls in collision). Once more, the hand
                 # allowed the contacts the kernel tolerates by phase, for this plan only.
@@ -4876,6 +4907,15 @@ if _ROS2_AVAILABLE:
             zones = TypeAdapter(list[PlaceZone]).validate_json(raw)
             matches = place_zones_for_prompt(prompt, zones, base_frame=self._description.base_frame)
             if len(matches) != 1:
+                if matches:
+                    # One slot at several stations (fixed-frame zones): which one is the
+                    # tracker's choice at the base's pose; the runner has no tf2.
+                    # ponytail: no growth on a mobile base; rebase the docked station's
+                    # zone through tf2 here if the hand is refused at a slot's edge there.
+                    self.get_logger().info(
+                        "rskill_runner.workspace_over_slot_skipped why=station_candidates "
+                        f"zones={sorted(z.name for z in matches)}"
+                    )
                 return declaration
             try:
                 grown = workspace_with_place_zone(
@@ -4887,7 +4927,13 @@ if _ROS2_AVAILABLE:
                 )
                 return declaration
             box = grown.workspace_box
-            if grown is not declaration and box is not None:
+            if grown is declaration:
+                self.get_logger().info(
+                    f"rskill_runner.workspace_over_slot_skipped why=frame_or_rotation "
+                    f"zone={matches[0].name} zone_frame={matches[0].region.frame_id} "
+                    f"box_frame={declaration.workspace_box.frame_id}"
+                )
+            elif box is not None:
                 self.get_logger().info(
                     f"rskill_runner.workspace_over_slot zone={matches[0].name} "
                     f"xyz={tuple(round(v, 3) for v in box.pose.xyz)} "
@@ -6451,7 +6497,9 @@ def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
     """Whether a scene grade ends the goal: a placement (success or partial), let go.
 
     A ``partial`` placement is an outcome too: the goal ends and reports it
-    (``TaskVerdict.PARTIAL``) instead of running the policy on to its budget.
+    (``TaskVerdict.PARTIAL``) instead of running the policy on to its budget. Not a grade
+    the scene marks ``in_progress`` (a rubric's ``some_placed``: one of three oranges on the
+    plate): the goal runs on, and that grade is its outcome only if it ends there.
 
     A rubric with ``require_released`` already grades a held object not placed. Without it
     a gripper holding the object still in the target passes, so the goal ends only once
@@ -6470,9 +6518,13 @@ def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
         False
         >>> scene_grade_ends_goal({**ok, "score": 0.0}, None)
         False
+        >>> scene_grade_ends_goal({**ok, "score": 0.5, "in_progress": True}, None)
+        False
     """
     outcome = scene_grade_outcome(grade)
     if grade is None or outcome is None or outcome.verdict is TaskVerdict.FAILED:
+        return False
+    if grade.get("in_progress") is True:
         return False
     if grade.get("require_released") is True:
         return True

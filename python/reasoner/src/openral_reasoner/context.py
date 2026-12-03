@@ -337,7 +337,9 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "the safety kernel held the arm still because the skill kept commanding the hand into "
         "something outside the task's work area (see detail: which link, against what), and "
         "ended the goal without a stop — nothing is latched. Do not re-dispatch the same "
-        "skill from this pose: home the arms first, then retry or choose another target."
+        "skill unchanged from this pose. If the failure says the hand is holding an object, "
+        "release it or place it somewhere else; otherwise home the arms first, then retry or "
+        "choose another target."
     ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "

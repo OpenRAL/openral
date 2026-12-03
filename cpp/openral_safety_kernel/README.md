@@ -523,8 +523,9 @@ open.
   mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (6); a
   throwing or false `initialize`; or an unsound `workspace_contact_config()`.
 - **Fail closed.** Providers are consulted only after every open check and open exemption, only for
-  a pair that would otherwise trip, only with **every robot link of the pair** in the mask, and for
-  a payload only while carried (never a frozen one). A tolerated pair does not trip, reaches
+  a pair that would otherwise trip, only with **every robot link of the pair** in the mask (API v6:
+  or one link in the mask and the other a carrier link, `SelfPairQuery::carrier_link`, the hand
+  reaching into what the robot carries), and for a payload only while carried (never a frozen one). A tolerated pair does not trip, reaches
   `sweep_min_distance` at its own depth, is counted in `CollisionHit::provider_pairs` and logged
   (`safety.exemption_provider_contact`, ≤ 1 Hz). The limits, the envelope, the lead bound and the
   watchdog are never offered. Hooks are `noexcept` and must not allocate.

@@ -1077,7 +1077,8 @@ class TrackerSession:
                     self._squeeze_hold[joint] = (hold, False)
             let_go = detector.let_go_ns
             armed = self._squeeze_hold.get(joint)
-            if let_go is not None and armed is not None and not armed[1]:
+            # Only a let-go after the hold began: an idle jaw reads let go from stamp 0.
+            if let_go is not None and armed is not None and not armed[1] and let_go > armed[0]:
                 self._squeeze_hold[joint] = (armed[0], True)  # logged once per hold
                 log.info(
                     "object_tracker.squeeze_release",

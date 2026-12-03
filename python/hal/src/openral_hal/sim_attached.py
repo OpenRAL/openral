@@ -538,6 +538,7 @@ class SimAttachedHAL:
     #: Whether the graded goal's rubric already grades a held object not placed (its
     #: ``set_task`` reply); sent with each grade (``_notify_placement_grade``).
     _placement_require_released: bool = False
+    _placement_progress_grade: str = ""
 
     def __init__(
         self,
@@ -1750,7 +1751,7 @@ class SimAttachedHAL:
     def add_placement_grade_listener(self, listener: Callable[[dict[str, object]], None]) -> None:
         """Call ``listener`` with each grade of the graded goal.
 
-        The grade is ``{prompt, grade, score, require_released}``.
+        The grade is ``{prompt, grade, score, require_released, in_progress}``.
 
         The scene's success condition for the goal's prompt (its ``placement_success``
         rubric): the HAL node publishes it so the rSkill runner reports it as the goal's
@@ -1772,6 +1773,9 @@ class SimAttachedHAL:
             "score": scores.get(self._placement_grade, 0.0),
             # A grade without it may count a still-held object as placed.
             "require_released": self._placement_require_released,
+            # The rubric's `some_placed` grade: some of several objects placed, not an outcome.
+            "in_progress": bool(self._placement_progress_grade)
+            and self._placement_grade == self._placement_progress_grade,
         }
         for listener in self._placement_grade_listeners:
             try:
@@ -3041,6 +3045,7 @@ class SimAttachedHAL:
             {str(k): float(v) for k, v in scores.items()} if reply.get("graded") else None
         )
         self._placement_require_released = bool(reply.get("require_released", False))
+        self._placement_progress_grade = str(reply.get("progress_grade", "") or "")
         if self._placement_scores is not None:
             # The starting grade, so a goal that never improves reads `fail`.
             self._notify_placement_grade()

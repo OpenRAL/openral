@@ -2956,7 +2956,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
               set_safety_status(false, openral_msgs::msg::SafetyStatus::HOLD_WORKSPACE,
                                 "command refused, arm held; the goal fails if it continues",
                                 msg->rskill_id, msg->trace_id);
-            } else {
+            } else if (!workspace_hold_standing(msg->trace_id)) {
               set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
                                 "workspace brake", msg->rskill_id, msg->trace_id);
             }
@@ -3161,8 +3161,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // forever. Cost on the pass-through hot path when nothing changed (the
     // overwhelmingly common case) is two integer comparisons inside
     // set_safety_status, no string touched, no publish, no allocation.
-    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "chunk accepted",
-                      msg->rskill_id, msg->trace_id);
+    // (A hold standing on other joints keeps its HOLD_WORKSPACE: this chunk is another arm's.)
+    if (!workspace_hold_standing(msg->trace_id)) {
+      set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "chunk accepted",
+                        msg->rskill_id, msg->trace_id);
+    }
 
     // Distance-graded slowdown (#188). Chunk is ALREADY accepted — this
     // never turns an accept into a drop or vice versa; it only decides how
