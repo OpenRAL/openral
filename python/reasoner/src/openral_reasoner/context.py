@@ -526,8 +526,8 @@ def task_outcome_judged_success(task_outcome_json: str) -> bool:
         >>> ok = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="scene", reason="graded")
         >>> task_outcome_judged_success(ok.model_dump_json())
         True
-        >>> semi = TaskOutcome(verdict=TaskVerdict.PARTIAL, source="scene", reason="'semi'")
-        >>> task_outcome_judged_success(semi.model_dump_json())
+        >>> part = TaskOutcome(verdict=TaskVerdict.PARTIAL, source="scene", reason="'partial'")
+        >>> task_outcome_judged_success(part.model_dump_json())
         True
         >>> said = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="skill", reason="done")
         >>> task_outcome_judged_success(said.model_dump_json()), task_outcome_judged_success("{")

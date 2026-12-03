@@ -47,6 +47,7 @@ from openral_core.moveit_config import (
     home_group_joints,
     moveit_hand_contact_pairs,
 )
+from openral_core.schemas import CARRIER_JOINT_SUFFIX
 
 if TYPE_CHECKING:
     from openral_core.schemas import RobotDescription
@@ -183,7 +184,9 @@ def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
     ``MOVEIT_EXACT_SUFFIX`` twin) instead of its grown ones: the plan may start inside the
     clearance (a skill stopped mid-pick, the hand in the tote) but never goes through the
     carrier, which the kernel would refuse. MoveIt replaces the scene's whole matrix with a
-    diff's, so this carries the model's own pairs (``allowed_collision_pairs``) too.
+    diff's, so this carries the model's own pairs (``allowed_collision_pairs``) too, and
+    every carrier's twin keeps its SRDF default (allowed against all but the hand links,
+    a hand the carrier is declared rigid with included).
 
     Example:
         >>> from types import SimpleNamespace as NS
@@ -201,14 +204,21 @@ def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
     # ponytail: manifest link names; a robot whose manifest aliases a URDF link
     # (model_link) gets that pair checked, i.e. stricter, until the runner passes the URDF.
     contact = moveit_hand_contact_pairs(desc)
+    allowed = {frozenset(p) for p in desc.allowed_collision_pairs}
     pairs = [*desc.allowed_collision_pairs, *contact]
-    twins = sorted({c + MOVEIT_EXACT_SUFFIX for c, _ in contact})
+    carriers = {
+        f.child_link
+        for f in getattr(desc, "fixed_attachments", ())
+        if f.name.endswith(CARRIER_JOINT_SUFFIX)
+    }
+    twins = sorted(c + MOVEIT_EXACT_SUFFIX for c in carriers)
     names = sorted({link for pair in pairs for link in pair} | set(twins))
     index = {n: i for i, n in enumerate(names)}
     matrix = [[False] * len(names) for _ in names]
     for a, b in pairs:
         matrix[index[a]][index[b]] = matrix[index[b]][index[a]] = a != b
-    checked = {(c + MOVEIT_EXACT_SUFFIX, h) for c, h in contact}
+    # A hand the scene mounts the carrier on (an allowed pair) stays allowed on the twin.
+    checked = {(c + MOVEIT_EXACT_SUFFIX, h) for c, h in contact if frozenset((c, h)) not in allowed}
     for twin in twins:  # allowed against everything but the hand links
         for other in names:
             allowed = other != twin and (twin, other) not in checked
@@ -279,10 +289,16 @@ def lower_moveit_goal(
     if "planning_options" in goal:
         out["planning_options"] = goal["planning_options"]
     if goal.get("allow_hand_contacts") is True:
-        out["planning_options"] = {
-            **dict(out.get("planning_options") or {}),
-            "planning_scene_diff": hand_contact_scene_diff(desc),
-        }
+        options = dict(out.get("planning_options") or {})
+        caller = dict(options.get("planning_scene_diff") or {})
+        if "allowed_collision_matrix" in caller:
+            raise ROSConfigError(
+                "MoveIt goal: allow_hand_contacts sets the planning scene's allowed collision "
+                "matrix; it cannot combine with a caller's planning_scene_diff matrix"
+            )
+        # The caller's diff (its world objects) is kept; the matrix is added to it.
+        options["planning_scene_diff"] = {**caller, **hand_contact_scene_diff(desc)}
+        out["planning_options"] = options
     if "arrival_tolerance_rad" in goal:
         out["arrival_tolerance_rad"] = goal["arrival_tolerance_rad"]
     out["request"] = {**dict(goal.get("request") or {}), "group_name": group}

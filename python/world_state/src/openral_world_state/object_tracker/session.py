@@ -534,7 +534,8 @@ class TrackerSession:
         self._zone_choice_log: tuple[str, ...] = ()
         self.attachment_changes = 0  # bumped whenever the held set changes
         self._monitors: dict[str, JawReleaseMonitor] = {}
-        self._squeeze_armed: set[str] = set()
+        # Squeeze shadow, per hand: the newest hold (its attach stamp) and whether it was logged.
+        self._squeeze_hold: dict[str, tuple[int, bool]] = {}
         self._attach_ns: dict[str, int] = {}
         # Per gripper: the tracker's own stalled-jaw read, and the joints whose CURRENT hold it
         # bound (a real ATTACH for that close is then a duplicate, not a second bind).
@@ -1071,10 +1072,13 @@ class TrackerSession:
             # Shadow of the squeeze release (openral-pro#109, question 6): logged, not acted on.
             # Once per hold, even when another rule released first, so the two can be compared.
             if holder is not None and holder.held is not None:
-                self._squeeze_armed.add(joint)
+                hold = self._attach_ns.get(joint, 0)
+                if self._squeeze_hold.get(joint, (None, True))[0] != hold:  # a new hold
+                    self._squeeze_hold[joint] = (hold, False)
             let_go = detector.let_go_ns
-            if let_go is not None and joint in self._squeeze_armed:
-                self._squeeze_armed.discard(joint)
+            armed = self._squeeze_hold.get(joint)
+            if let_go is not None and armed is not None and not armed[1]:
+                self._squeeze_hold[joint] = (armed[0], True)  # logged once per hold
                 log.info(
                     "object_tracker.squeeze_release",
                     hand=joint,

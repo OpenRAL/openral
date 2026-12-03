@@ -779,6 +779,7 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         get_parameter=lambda _n: SimpleNamespace(value="OpenRAL/rskill-moveit-multi-motion"),
         _build_and_check=build,
         _run_approach_skill=run,
+        _approach_actions_sent=0,
         get_logger=lambda: SimpleNamespace(warning=warnings.append),
     )
     warnings: list[str] = []
@@ -821,6 +822,15 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     with pytest.raises(ROSPlanningError):
         plan(goal, cancellable=False)
     assert len(built) == 1
+    # Review of #792: a replay that moved, then stopped on a lapsing grasp declaration
+    # (a ROSRuntimeError too), is not a refused plan: no second move with contacts relaxed.
+    outcome["run"] = ROSRuntimeError("the goal's grasp declaration is about to lapse")
+    node._approach_actions_sent = 12
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert len(built) == 1
+    node._approach_actions_sent = 0
     outcome["run"] = ROSEStopRequested("safety stop latched")
     with pytest.raises(ROSEStopRequested):
         plan(goal, cancellable=False)

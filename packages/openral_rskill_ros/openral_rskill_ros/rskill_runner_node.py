@@ -964,6 +964,9 @@ if _ROS2_AVAILABLE:
             # What the hands hold, per the newest /openral/attachment_state (object ids): a
             # goal that fails still holding leaves the arms where they are.
             self._held_object_ids: list[str] = []
+            self._attachment_sub: Any = None
+            # Actions the newest MoveIt approach replay sent (0: it never moved).
+            self._approach_actions_sent = 0
             # Issue #635, per goal: the judge of its declared SuccessCondition (None:
             # none declared) and what else completed the goal ("skill" | "checker").
             self._goal_success_judge: SuccessJudge | None = None
@@ -1609,6 +1612,10 @@ if _ROS2_AVAILABLE:
             if self._scene_grade_sub is not None:
                 self.destroy_subscription(self._scene_grade_sub)
                 self._scene_grade_sub = None
+            if self._attachment_sub is not None:
+                self.destroy_subscription(self._attachment_sub)
+                self._attachment_sub = None
+                self._held_object_ids = []
             if self._safety_failure_sub is not None:
                 self.destroy_subscription(self._safety_failure_sub)
                 self._safety_failure_sub = None
@@ -3178,6 +3185,7 @@ if _ROS2_AVAILABLE:
             # the control rate like the main loop, not spun.
             period_s = 1.0 / max(self._control_rate_hz(), 1.0)
             next_tick_deadline = time.perf_counter()
+            self._approach_actions_sent = 0
             try:
                 for _ in range(_MAX_APPROACH_WAYPOINTS):
                     next_tick_deadline = _pace_tick(next_tick_deadline, period_s)
@@ -3197,6 +3205,7 @@ if _ROS2_AVAILABLE:
                     self._next_tick_index += 1
                     for action in actions:
                         self._hal.send_action(action)
+                        self._approach_actions_sent += 1
             except ROSRskillGoalSatisfied:
                 return True
             raise ROSRuntimeError(
@@ -3675,7 +3684,9 @@ if _ROS2_AVAILABLE:
 
         def _on_attachment_state(self, msg: Any) -> None:
             """Keep what the hands hold (the set the kernel checks as payload)."""
-            self._held_object_ids = [str(o.object_id) for o in msg.objects if o.attach_link]
+            self._held_object_ids = [
+                str(o.object_id) for o in msg.objects if o.attach_link and not o.released_by_link
+            ]
 
         def _on_tracked_objects(self, msg: Any) -> None:
             """Keep the tracker's newest set (issue #418 grounding wait)."""
@@ -3810,6 +3821,26 @@ if _ROS2_AVAILABLE:
 
             # A scene that grades the goal's prompt decides; the tracker only without one.
             outcome = scene_grade_outcome(self._goal_scene_grade) or self._goal_task_outcome
+            if (
+                outcome is not None
+                and outcome.verdict is TaskVerdict.PARTIAL
+                and self._goal_completed_by != "scene"
+            ):
+                # Ended on its budget, a stop or a cancel: a partial placement still in the
+                # hand is not done (review of #792); only one let go reads partial.
+                tracked = (
+                    self._aggregator.snapshot().tracked_objects
+                    if self._aggregator is not None
+                    else None
+                )
+                if not scene_grade_ends_goal(self._goal_scene_grade, tracked):
+                    outcome = TaskOutcome(
+                        verdict=TaskVerdict.FAILED,
+                        source="scene",
+                        reason=f"{outcome.reason}; the object was not let go"[
+                            : TaskOutcome.MAX_REASON_CHARS
+                        ],
+                    )
             judge = self._goal_success_judge
             if outcome is None and judge is not None and self._aggregator is not None:
                 # A run that ended on its budget, a stop or a cancel is judged on what the
@@ -4089,8 +4120,8 @@ if _ROS2_AVAILABLE:
                     goal_handle, skill_id, cancellable=cancellable, hand_contacts=False
                 )
             except ROSPlanningError as exc:
-                if not isinstance(exc.__cause__, ROSRuntimeError):
-                    raise  # it planned and moved: a stall is not a refused start
+                if not isinstance(exc.__cause__, ROSRuntimeError) or self._approach_actions_sent:
+                    raise  # it planned and moved: a stall or lapse is not a refused start
                 # MoveIt refused to plan (a skill stopped mid-pick leaves the hand in what the
                 # robot carries, a start MoveIt calls in collision). Once more, the hand
                 # allowed the contacts the kernel tolerates by phase, for this plan only.
@@ -6278,10 +6309,16 @@ def goal_scene_grade(grade: dict[str, Any] | None, prompt: str) -> dict[str, Any
     return grade
 
 
-def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
-    """Whether a scene grade ends the goal: any grade above zero, with the object let go.
+PARTIAL_PLACEMENT_MIN_SCORE = 0.5
+"""The lowest scene score that is a placement (``partial``: at the target, short of its
+success grade). Below it (``semi`` 0.25: lifted, resting off the target) the object was
+not placed, so the goal is ``failed``, never a partial the reasoner counts as done."""
 
-    A ``partial`` or ``semi`` placement is an outcome too: the goal ends and reports it
+
+def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
+    """Whether a scene grade ends the goal: a placement (success or partial), let go.
+
+    A ``partial`` placement is an outcome too: the goal ends and reports it
     (``TaskVerdict.PARTIAL``) instead of running the policy on to its budget.
 
     A rubric with ``require_released`` already grades a held object not placed. Without it
@@ -6295,8 +6332,10 @@ def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
         True
         >>> scene_grade_ends_goal({**ok, "require_released": False}, None)
         False
-        >>> scene_grade_ends_goal({**ok, "score": 0.25}, None)
+        >>> scene_grade_ends_goal({**ok, "score": 0.5}, None)
         True
+        >>> scene_grade_ends_goal({**ok, "score": 0.25}, None)
+        False
         >>> scene_grade_ends_goal({**ok, "score": 0.0}, None)
         False
     """
@@ -6316,7 +6355,8 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
 
     ``grade`` is the HAL's ``/openral/sim/placement_grade`` for the goal's prompt. The
     rubric's success grade (its first, the only one scoring 1.0, whatever the scene names
-    it) succeeds; a lower grade above zero (``partial``, ``semi``) is ``partial``; zero fails.
+    it) succeeds; a placement short of it (``partial``, score >= ``PARTIAL_PLACEMENT_MIN_SCORE``)
+    is ``partial``; anything lower (``semi``: lifted, never at the target) or zero fails.
     A scene that grades the prompt decides the goal;
     the tracker's judgement is only for scenes without one.
 
@@ -6327,6 +6367,8 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
         'succeeded'
         >>> scene_grade_outcome({"prompt": "p", "grade": "partial", "score": 0.5}).verdict.value
         'partial'
+        >>> scene_grade_outcome({"prompt": "p", "grade": "semi", "score": 0.25}).verdict.value
+        'failed'
         >>> scene_grade_outcome({"prompt": "p", "grade": "fail", "score": 0.0}).verdict.value
         'failed'
         >>> scene_grade_outcome(None) is None
@@ -6345,7 +6387,7 @@ def scene_grade_outcome(grade: dict[str, Any] | None) -> TaskOutcome | None:
         TaskVerdict.SUCCEEDED
         if score >= 1.0
         else TaskVerdict.PARTIAL
-        if score > 0.0
+        if score >= PARTIAL_PLACEMENT_MIN_SCORE
         else TaskVerdict.FAILED
     )
     return TaskOutcome(

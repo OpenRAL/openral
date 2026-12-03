@@ -6696,8 +6696,9 @@ class TaskVerdict(StrEnum):
 
     UNKNOWN = "unknown"
     SUCCEEDED = "succeeded"
-    #: Done, short of full credit: a scene graded the placement above zero but below its
-    #: success grade (e.g. ``partial``, ``semi``). The task ends; the reasoner moves on.
+    #: Done, short of full credit: a scene graded the object placed (``partial``, score
+    #: >= 0.5) but below its success grade, and the object was let go. The task ends; the
+    #: reasoner moves on. A lower grade (``semi``: lifted, not at the target) fails.
     PARTIAL = "partial"
     FAILED = "failed"
 

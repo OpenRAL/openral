@@ -1970,8 +1970,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             static_cast<int>(std::strcmp(ws_gate, "none") != 0),
             voxel_grid_.workspace_region.hand_speed_mps, voxel_grid_.workspace_region.hand_lead_m,
             ws_speed_measured_row_ ? "measured" : "commanded", hit.workspace_denied, ws_gate,
-            // The declared box a provider is handed, whether or not #349 gates on it.
-            static_cast<int>(workspace_live()));
+            // The declared box the provider was handed for this candidate (it may have expired
+            // since), whether or not #349 gates on it.
+            static_cast<int>(provider_ != nullptr ? provider_task_box_live_ : workspace_live()));
         if (std::strcmp(ws_gate, "none") != 0) {
           span->SetAttribute("safety.workspace_hand_speed_mps",
                              voxel_grid_.workspace_region.hand_speed_mps);
@@ -2170,7 +2171,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         dv.stamp_ns = grasp_declaration_stamp_ns_;
         dv.timeout_s = grasp_declaration_timeout_s_;
         dv.grasp_region = region_live && grasp_region_.valid ? &grasp_region_ : nullptr;
-        dv.workspace = workspace_live() ? &workspace_region_ : nullptr;
+        provider_task_box_live_ = workspace_live();
+        dv.workspace = provider_task_box_live_ ? &workspace_region_ : nullptr;
         dv.hands = provider_hands_valid_ ? &provider_hands_ : nullptr;
         provider_->begin_candidate(pview);
       }

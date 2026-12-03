@@ -277,6 +277,21 @@ def test_a_chattering_command_does_not_rebind_the_held_payload(cap: Any) -> None
     assert not cap.named("object_tracker.released")
 
 
+def test_the_squeeze_shadow_logs_once_per_hold(cap: Any) -> None:
+    """Review of #792: a jaw that closes onto its command (the object slipped) leaves the
+    binding held with the let-go read standing; the shadow logs that hold once, not per
+    sample, or the A/B counts every frame as a release."""
+    s, binder, _, q_up = _run("so101_follower", lift_m=0.05, follows=True)
+    joint, _, jaw = ROBOTS["so101_follower"]
+    assert binder.held is not None
+    t = 12 * _S
+    s.on_jaw_command(joint, jaw, t)  # the command meets the jaw: the pads no longer squeeze
+    for i in range(40):
+        s.on_joint_state({**q_up, joint: jaw}, t + int(i * _S / _HZ))
+    assert s._stall[joint].let_go_ns is not None and binder.held is not None
+    assert len(cap.named("object_tracker.squeeze_release")) == 1
+
+
 def test_the_place_region_is_the_one_grounded_destination_while_a_payload_is_held() -> None:
     """2026-10-22, Spark R148-R156: the HAL's flat-support producer never armed over a bowl;
     in tracking the tracker publishes the declaration, so its region is the DESTINATION

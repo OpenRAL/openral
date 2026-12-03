@@ -129,8 +129,9 @@ goal_params_schema:
     arrival_tolerance_rad:
       type: number
       description: >
-        How far (rad) each planned joint may settle from the plan's last waypoint and still
-        count as arrived. Default 0.05.
+        How far (rad) each planned revolute joint may settle from the plan's last waypoint
+        and still count as arrived, at most 0.15. Default 0.05. A prismatic joint (metres)
+        always keeps the 0.05 m default.
     allow_hand_contacts:
       type: boolean
       description: >

@@ -530,7 +530,9 @@ private:
   /// The workspace region is ingested for the in-tree #349 rule OR for a loaded provider; the
   /// in-tree rule still needs `workspace_contact_enabled_`.
   bool workspace_ingest_enabled_{false};
-  bool ws_provider_measure_{false};  ///< this candidate: measure the hand for the provider only
+  bool ws_provider_measure_{false};
+  bool provider_task_box_live_{false};  ///< this candidate: the provider was handed a live box ///<
+                                        ///< this candidate: measure the hand for the provider only
   /// API v5: the provider enabled the #349 rule (`workspace_contact_config`) with the in-tree one
   /// off, and the region its per-pair verdict is computed on (`ProviderGate::workspace`).
   bool provider_workspace_on_{false};
