@@ -228,7 +228,9 @@ def cmd_hub(apply: bool) -> None:
     plan = _load_plan()
     api = HfApi()
     for old, new in plan["renames"].items():
-        old_ok, new_ok = api.repo_exists(old), api.repo_exists(new)
+        new_ok = api.repo_exists(new)
+        # A moved repo leaves a redirect: the old id still "exists" but resolves to the new one.
+        old_ok = api.repo_exists(old) and api.model_info(old).id == old
         if new_ok and not old_ok:
             print(f"done     {old} -> {new}")
         elif not old_ok:
@@ -245,6 +247,13 @@ def cmd_hub(apply: bool) -> None:
             f"# Retired\n\nThis rSkill is retired (ADR-0139). Use "
             f"[`{target}`](https://huggingface.co/{target}) instead.\n"
         )
+        try:
+            current = Path(api.hf_hub_download(old, "README.md")).read_text()
+        except Exception:
+            current = ""
+        if current.startswith("# Retired"):
+            print(f"done     {old} retired -> {target}")
+            continue
         print(f"{'retire' if apply else 'would retire'} {old} -> README points to {target}")
         if apply and api.repo_exists(old):
             api.upload_file(
