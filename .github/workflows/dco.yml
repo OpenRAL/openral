@@ -3,19 +3,30 @@ name: DCO
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # `Verify Signed-off-by` is a required check, so it must report on
+  # merge-queue entries too. There it only passes: a PR enters the queue only
+  # with this check green on its head, and the queue's own commits are
+  # GitHub's squashes of those already-verified commits.
+  merge_group:
 
 jobs:
   dco-check:
     name: Verify Signed-off-by
     runs-on: ubuntu-latest
     steps:
+      - name: Merge-queue entry — commits were verified on the PR
+        if: github.event_name == 'merge_group'
+        run: echo "::notice::Every queued PR passed this check on its head commit."
+
       - name: Check out PR commits
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Verify every commit is signed off
+        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
