@@ -67,7 +67,7 @@ def test_sam3_continuous_manifest_is_an_always_on_box_detector() -> None:
 
     m = RSkillManifest.from_yaml(str(_CONTINUOUS))
     locator = RSkillManifest.from_yaml(str(_MANIFEST))
-    assert m.name == "OpenRAL/rskill-sam3-any-continuous-bf16"
+    assert m.name == "OpenRAL/rskill-sam3-any-continuous"
     assert m.detector is not None and locator.detector is not None
     assert m.detector.engine is DetectorEngine.SAM3_HF
     assert m.detector.mode is DetectorMode.CONTINUOUS
@@ -217,7 +217,7 @@ def _frame(w: int, h: int) -> bytes:
 
 def test_detect_with_query_runs_one_pass_per_label_and_merges() -> None:
     det = Sam3Detector(
-        labels=["cup"], model_id="OpenRAL/rskill-sam3-any-locator-bf16", weights_source="x"
+        labels=["cup"], model_id="OpenRAL/rskill-sam3-any-locator", weights_source="x"
     )
     model = _scripted(
         det,
@@ -241,7 +241,7 @@ def test_detect_with_query_runs_one_pass_per_label_and_merges() -> None:
 
     assert isinstance(md, ObjectsMetadata)
     assert md.sensor_id == "head_zed"
-    assert md.model_id == "OpenRAL/rskill-sam3-any-locator-bf16"
+    assert md.model_id == "OpenRAL/rskill-sam3-any-locator"
     assert (md.frame_width, md.frame_height) == (640, 480)
     assert [d.label for d in md.detections] == ["box", "bottle", "box"]
     assert [d.confidence for d in md.detections] == pytest.approx([0.96, 0.8, 0.61])

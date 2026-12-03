@@ -169,8 +169,13 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         max_side: int = 1024,
         max_new_tokens: int = 1024,
         mode: str = "hybrid",
+        quantization: str = "none",
     ) -> None:
-        """Store config; connection to the sidecar is deferred to first detect()."""
+        """Store config; connection to the sidecar is deferred to first detect().
+
+        ``quantization`` is the sidecar's ``--quantization`` token: ``none`` loads
+        ``weights_source`` at bf16, ``nf4`` loads it 4-bit (OpenRAL Pro, ADR-0123).
+        """
         if not labels:
             raise ROSConfigError("LocateAnythingDetector requires at least one label")
 
@@ -187,6 +192,7 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         self._max_side = max_side
         self._max_new_tokens = max_new_tokens
         self._mode = mode
+        self._quantization = quantization
         self._request_timeout_ms = int(request_timeout_s * 1000)
         # Connection is established lazily on first detect() so construction is
         # cheap and side-effect-free — the dispatch path (build_manifest_detector)
@@ -226,6 +232,9 @@ class LocateAnythingDetector(ZmqSidecarMixin):
                     "and auto_spawn=False"
                 )
             self._spawn_and_wait(self._boot_timeout_s)
+        self._require_sidecar_identity(
+            "LocateAnything", model=self._weights_source, quantization=self._quantization
+        )
 
     def _spawn_and_wait(self, boot_timeout_s: float) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path
@@ -242,6 +251,8 @@ class LocateAnythingDetector(ZmqSidecarMixin):
             self._weights_source,
             "--max-side",
             str(self._max_side),
+            "--quantization",
+            self._quantization,
         ]
         print(f"[la-detector] spawning sidecar: {' '.join(cmd)}", flush=True)
         self._child = subprocess.Popen(cmd)

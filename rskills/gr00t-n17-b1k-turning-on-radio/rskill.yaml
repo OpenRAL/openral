@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16"
+name: "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio"
 version: "0.1.0"
 # The organizers' pinned runtime (wensi-ai/Isaac-GR00T@ace36d9, README
 # "License") releases model weights under the NVIDIA Open Model License; the
@@ -65,10 +65,11 @@ actuators_required:
 
 runtime: "pytorch"
 quantization:
-  # `dtype` is what RUNS: the sidecar NF4-packs the checkpoint on load (int4 is
-  # the schema's spelling of bitsandbytes NF4). The checkpoint is STORED bf16 —
-  # that is what this rSkill's name records.
-  dtype: "int4"
+  # Default: the checkpoint unpacked (the sidecar's `none` mode). Its int4
+  # variant NF4-packs the checkpoint on load (int4 is the schema's spelling of
+  # bitsandbytes NF4) and is what OpenRAL Pro loads (pro_default, ADR-0139); the
+  # recorded benchmark was measured at int4. The checkpoint is stored bf16.
+  dtype: "bf16"
   backend: "pytorch"
   extra:
     stored_dtype: "bf16"
@@ -77,6 +78,11 @@ quantization:
     # Lower than the 4M default: this checkpoint's head needs the smaller
     # Linears packed too.
     nf4_min_params: 1000000
+  variants:
+    int4:
+      benchmarks:
+        behavior: 0.0
+  pro_default: "int4"
 weights_uri: "local://checkpoints/behavior-groot-turning-on-radio"
 
 policy_extras:
@@ -156,5 +162,4 @@ scenes:
   - "household"
   - "living_room"
 
-benchmarks:
-  behavior: 0.0
+benchmarks: {}

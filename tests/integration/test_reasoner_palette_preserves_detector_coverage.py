@@ -77,7 +77,7 @@ def test_seeded_palette_keeps_the_on_demand_locator_selectable() -> None:
         reasoner.trigger_configure()
 
         aliases = {d.alias for d in reasoner._palette.on_demand_detectors}
-        assert "omdet_turbo-any-locator-fp16" in aliases, (
+        assert "omdet_turbo-any-locator" in aliases, (
             "the seeded palette's on_demand_detectors is missing the in-tree "
             "omdet-turbo-locator — a real, capability-matched locator, silently dropped "
             "by the execute_rskill-only narrowing between the early capability_palette "

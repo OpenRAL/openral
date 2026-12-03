@@ -5,7 +5,7 @@ description: >-
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4
+  rskill_id: OpenRAL/rskill-xr1-panda_mobile-robocasa
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -19,13 +19,13 @@ metadata:
   action_dim: 7
   action_representation: delta_ee_6d_plus_gripper
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   chunk_size: 10
   n_action_steps: 10
   latency_budget: {per_chunk_ms: 120000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4@5e6c1eaac1e40f68cf592bd348ba07cbfc926ce6
+  weights_uri: hf://XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa@8550c4915b83bd10ec838214dcfc2d9dc0e3e7ff
   source_repo: hf://XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa@8550c4915b83bd10ec838214dcfc2d9dc0e3e7ff
   paper_url: https://arxiv.org/abs/2607.15330
 ---
@@ -67,7 +67,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4")
+skill = rSkill.from_pretrained("OpenRAL/rskill-xr1-panda_mobile-robocasa")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

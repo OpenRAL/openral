@@ -39,7 +39,7 @@
 A VLA alone is not an agent; OpenRAL wraps it in the loop it needs. It is a typed, layered runtime between a robot's motor API and a task planner:
 
 - **Typed runtime**: seven layers (HAL, Sensors, World State, rSkill, Reasoning, Safety, Observability) with Pydantic v2 contracts at every boundary.
-- **rSkills**: every capability is a Hugging Face Hub package with weights, a `rskill.yaml` manifest, latency budgets and reproducible eval. VLAs, detectors, scene VLMs, reward monitors, MoveIt 2 / Nav2 actions and reasoner playbooks install the same way: `openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16`.
+- **rSkills**: every capability is a Hugging Face Hub package with weights, a `rskill.yaml` manifest, latency budgets and reproducible eval. VLAs, detectors, scene VLMs, reward monitors, MoveIt 2 / Nav2 actions and reasoner playbooks install the same way: `openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial`.
 - **Dual system**: a slow, provider-agnostic LLM reasoner (S2) emits typed tool calls; a fast visuomotor policy (S1, 30-200 Hz) executes dispatched skills. Replanning is bounded and logged.
 - **Safety kernel**: a separate, deny-by-default C++ process with an independent deadman watchdog. Python proposes; C++ disposes.
 

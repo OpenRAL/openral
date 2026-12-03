@@ -66,4 +66,23 @@ class ZmqSidecarMixin:
             reply = self._rpc({"op": "ping"}, recv_timeout_ms=recv_timeout_ms)
         except self._zmq.error.Again:
             return False
+        self._ping_reply = reply
         return bool(reply.get("ok"))
+
+    def _require_sidecar_identity(self, what: str, **expected: str) -> None:
+        """Refuse a sidecar on the port that loaded another checkpoint or precision.
+
+        A sidecar already listening (started by another run) answers the ping
+        whatever it loaded; reusing it would run, say, an NF4 pack for a bf16 load
+        (ADR-0139). Every ``expected`` key must equal the last ping reply's.
+        """
+        from openral_core.exceptions import ROSConfigError  # noqa: PLC0415
+
+        reply = getattr(self, "_ping_reply", {}) or {}
+        wrong = {k: reply.get(k) for k, v in expected.items() if reply.get(k) != v}
+        if wrong:
+            raise ROSConfigError(
+                f"the {what} sidecar at tcp://{self._host}:{self._port} serves {wrong}, not "
+                f"{ {k: expected[k] for k in wrong} }; stop it (or pick another port) so this "
+                "run starts its own"
+            )

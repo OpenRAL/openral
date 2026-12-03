@@ -34,7 +34,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-franka_panda-vlabench-bf16
+# rskill-smolvla-franka_panda-vlabench
 
 > **OpenRAL rSkill — VLABench integration baseline (NOT a passing policy).**
 > SmolVLA (~0.5 B) finetuned on [VLABench](https://github.com/OpenMOSS/VLABench)

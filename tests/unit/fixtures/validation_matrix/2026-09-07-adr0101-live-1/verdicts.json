@@ -39,7 +39,7 @@
     "scene_pins": {
       "enable_reasoner": false
     },
-    "rskill_id": "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4",
+    "rskill_id": "OpenRAL/rskill-xr1-panda_mobile-robocasa365",
     "scene_configs": {
       "utensil": "outputs/validation-matrix/2026-09-07-adr0101-live-1/utensil/robocasa_drawer_utensil_seed1.yaml"
     }
@@ -51,7 +51,7 @@
       "config_sha256": "bdb94c1bcb3af2e7cdb7ef72309cc6266db34054aaf5840a273523279d80146f",
       "seed": 1,
       "prompt": "Pick the utensil from the counter and place it in the drawer.",
-      "rskill_id": "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4",
+      "rskill_id": "OpenRAL/rskill-xr1-panda_mobile-robocasa365",
       "outcome": "estop-collision-real",
       "task_success_final": false,
       "task_success_ever": false,

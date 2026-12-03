@@ -31,8 +31,8 @@ def test_palette_carries_per_skill_metadata_for_aloha() -> None:
     palette = build_tool_palette(installed_skills=_load_intree(), robot_capabilities=caps)
     assert palette.skills, "expected ALOHA palette to be non-empty"
     skill_ids = {entry.rskill_id for entry in palette.skills}
-    assert "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32" in skill_ids
-    assert "OpenRAL/rskill-act-aloha-aloha_insertion-fp32" in skill_ids
+    assert "OpenRAL/rskill-act-aloha-aloha_transfer_cube" in skill_ids
+    assert "OpenRAL/rskill-act-aloha-aloha_insertion" in skill_ids
     for entry in palette.skills:
         assert isinstance(entry, RSkillToolEntry)
         assert entry.description, f"{entry.rskill_id} missing description"
@@ -77,7 +77,7 @@ def test_palette_filters_skills_not_matching_embodiment() -> None:
     caps = RobotCapabilities(embodiment_tags=["pusht"])
     palette = build_tool_palette(installed_skills=_load_intree(), robot_capabilities=caps)
     ids = {s.rskill_id for s in palette.skills}
-    assert ids == {"OpenRAL/rskill-diffusion-pusht-pusht-fp32"}
+    assert ids == {"OpenRAL/rskill-diffusion-pusht-pusht"}
     (entry,) = palette.skills
     assert entry.actions == (RSkillAction.PUSH,)
     assert entry.objects == ("t_shape",)
@@ -128,20 +128,22 @@ def test_palette_order_is_stable_across_calls() -> None:
     assert [s.rskill_id for s in p1.skills] == [s.rskill_id for s in p2.skills]
 
 
-def test_lingbot_vla2_robotwin_manifest_and_palette() -> None:
+def test_lingbot_vla_v2_robotwin_manifest_and_palette() -> None:
     """The LingBot-VLA 2.0 rSkill loads and reaches an aloha_agilex palette.
 
     Exercises the real ``RSkillManifest`` loader against the in-tree
-    ``rskills/lingbot-vla2-robotwin/rskill.yaml`` (no synthetic manifest) and
+    ``rskills/lingbot-vla-v2-robotwin-bf16/rskill.yaml`` (no synthetic manifest) and
     the real ``build_tool_palette`` filter, asserting the palette-relevant
     surface: ``role: s1``, the 14-D action contract, a non-empty embodiment tag
     set, a real (non-scaffold) description, and that the skill actually lands in
     the aloha_agilex robot's ExecuteSkill palette with its verb set.
     """
-    manifest = RSkillManifest.from_yaml(str(_RSKILLS_DIR / "lingbot-vla2-robotwin" / "rskill.yaml"))
-    assert manifest.name == "OpenRAL/rskill-lingbot_vla2-aloha_agilex-robotwin-nf4"
+    manifest = RSkillManifest.from_yaml(
+        str(_RSKILLS_DIR / "lingbot-vla-v2-robotwin-bf16" / "rskill.yaml")
+    )
+    assert manifest.name == "OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin"
     assert manifest.role == "s1"
-    assert manifest.model_family == "lingbot_vla2"
+    assert manifest.model_family == "lingbot_vla_v2"
     assert manifest.kind == "vla"
     assert manifest.action_contract is not None and manifest.action_contract.dim == 14
     assert manifest.state_contract is not None and manifest.state_contract.dim == 14
@@ -153,7 +155,7 @@ def test_lingbot_vla2_robotwin_manifest_and_palette() -> None:
     caps = RobotCapabilities(embodiment_tags=["aloha_agilex"])
     palette = build_tool_palette(installed_skills=_load_intree(), robot_capabilities=caps)
     entry = next((e for e in palette.skills if e.rskill_id == manifest.name), None)
-    assert entry is not None, "lingbot_vla2 rSkill must reach the aloha_agilex palette"
+    assert entry is not None, "lingbot_vla_v2 rSkill must reach the aloha_agilex palette"
     assert isinstance(entry, RSkillToolEntry)
     assert entry.description and not entry.description.startswith("Scaffold template")
     assert RSkillAction.GENERALIST in entry.actions

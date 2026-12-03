@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from openral_core import RSkillEvalResult, RSkillManifest
 from openral_core.exceptions import ROSCapabilityMismatch
-from openral_core.schemas import ActionRepresentation
+from openral_core.schemas import ActionRepresentation, QuantizationDtype
 from openral_sim.benchmark import check_benchmark_task_compatibility
 from openral_sim.cli import _load_or_build_env
 
@@ -63,7 +63,9 @@ def test_manifest_declares_widowx_bridge_tasks() -> None:
 
 def test_manifest_records_openvla_policy_extras() -> None:
     m = _load()
-    assert m.benchmarks["simpler_env_widowx"] == 0.4
+    # ADR-0139: the score was measured at int4, so it lives on that variant.
+    assert m.benchmarks == {}
+    assert m.quantization.variants[QuantizationDtype.INT4].benchmarks["simpler_env_widowx"] == 0.4
     assert m.policy_extras == {
         "openvla_generation_method": "generate_action_verl",
         "openvla_do_sample": True,

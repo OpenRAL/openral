@@ -10,6 +10,7 @@ import pytest
 from openral_core import VLASpec
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_rskill.loader import load_rskill_manifest
+from openral_rskill.quantization_gate import pro_quantization_installed
 from openral_sim import _behavior_wire
 from openral_sim._quantization import QUANTIZATION_DTYPE_ENV
 from openral_sim.policies import behavior_groot
@@ -89,11 +90,21 @@ def test_inprocess_routing_refuses_before_loading(
         _build({"runtime": "inprocess"})
 
     monkeypatch.setenv(behavior_groot._CHECKPOINT_ENV, str(tmp_path))
-    # The manifest's NF4 plan asks for nf4_min_params=1M; Pro's GR00T quantizer
-    # packs only >=4M, so the in-process path refuses rather than diverge
-    # (without Pro installed, the NF4 plan is refused one gate earlier).
-    monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
+    # The manifest's int4 variant asks for nf4_min_params=1M; Pro's GR00T
+    # quantizer packs only >=4M, so the in-process path refuses rather than
+    # diverge (without Pro installed, the NF4 plan is refused one gate earlier).
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int4")
     with pytest.raises(ROSConfigError, match=r"nf4_min_params=1000000|OpenRAL Pro"):
+        _build({"runtime": "inprocess"})
+    # Unset, the manifest decides (ADR-0139): Pro loads the int4 variant (same
+    # refusal as above); open loads the bf16 default, which has no in-process path.
+    monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
+    expected = (
+        r"nf4_min_params=1000000"
+        if pro_quantization_installed()
+        else r"cannot load dtype 'bf16' \(from manifest\)"
+    )
+    with pytest.raises(ROSConfigError, match=expected):
         _build({"runtime": "inprocess"})
     # bf16 has no in-process load path (unquantized GrootPolicy runs fp32).
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "bf16")

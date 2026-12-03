@@ -34,12 +34,23 @@ def test_vla_frontmatter_derives_model_card_fields() -> None:
 
 
 def test_nf4_derives_base_model_tree_and_quant_tags() -> None:
-    fm = build_rskill_frontmatter(_manifest("molmoact2-so101-nf4"))
-    # base_model comes from source_repo (weights_uri self-hosts the NF4 pack)
+    m = _manifest("molmoact2-so101-nf4")
+    # A quantized default self-hosting its pack: base_model from source_repo.
+    legacy = m.model_copy(
+        update={
+            "weights_uri": "hf://OpenRAL/rskill-molmoact2-multi-so101",
+            "quantization": m.quantization.model_copy(
+                update={"dtype": "int4", "variants": {}, "pro_default": None}
+            ),
+        }
+    )
+    fm = build_rskill_frontmatter(legacy)
     assert fm["base_model"] == ["allenai/MolmoAct2-SO100_101"]
     assert fm["base_model_relation"] == "quantized"
     assert {"nf4", "4-bit"} <= set(fm["tags"])
     assert fm["license"] == "apache-2.0"
+    # ADR-0139: the default loads the upstream itself, so the card derives no base_model.
+    assert "base_model" not in build_rskill_frontmatter(m)
 
 
 def test_lora_frontmatter_names_the_pinned_base_as_adapter() -> None:
@@ -131,12 +142,14 @@ def test_catalog_tags_and_openral_block_contract() -> None:
 
 def test_openral_min_vram_gb_per_dtype_map() -> None:
     """Per-dtype ``min_vram_gb`` → the active dtype's entry, else the smallest; unset → null."""
-    m = _manifest("pi05-libero-int8")  # {fp32: 16.1, bf16: 8.1, int8: 6.4}, dtype int8
-    assert build_rskill_frontmatter(m)["openral"]["min_vram_gb"] == 6.4
+    # {fp32: 16.1, bf16: 8.1, int8: 6.4}; open default bf16, int8 is the Pro variant.
+    # The card describes the open default, whatever the publisher has installed.
+    m = _manifest("pi05-libero-int8")
+    assert build_rskill_frontmatter(m)["openral"]["min_vram_gb"] == 8.1
     assert m.min_vram_gb is not None
     no_active = m.model_copy(
-        update={"min_vram_gb": {k: v for k, v in m.min_vram_gb.items() if k.value != "int8"}}
+        update={"min_vram_gb": {k: v for k, v in m.min_vram_gb.items() if k.value != "bf16"}}
     )
-    assert build_rskill_frontmatter(no_active)["openral"]["min_vram_gb"] == 8.1
+    assert build_rskill_frontmatter(no_active)["openral"]["min_vram_gb"] == 6.4
     unset = m.model_copy(update={"min_vram_gb": None})
     assert build_rskill_frontmatter(unset)["openral"]["min_vram_gb"] is None

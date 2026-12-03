@@ -9,8 +9,8 @@ Mirrors LIBERO's 8-D task-space proprio state verbatim — verified against
     gripper_qpos   (2) = 8
 
 Consumed by the LIBERO-finetuned checkpoints ``hf://lerobot/smolvla_libero``,
-``hf://OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8``, and
-``hf://OpenRAL/rskill-xvla-franka_panda-libero_spatial-bf16``.
+``hf://OpenRAL/rskill-pi05-franka_panda-libero_spatial``, and
+``hf://OpenRAL/rskill-xvla-franka_panda-libero_spatial``.
 
 The benchmark path (``openral sim run``) reads this state from the LIBERO
 env directly; the deploy path (``openral deploy sim``) assembles it here

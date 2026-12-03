@@ -27,7 +27,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-open_vision_banana_4b-any-refseg-bf16
+# rskill-open_vision_banana_4b-any-refseg
 
 > **OpenRAL rSkill** — [Open Vision Banana](https://openvisionbanana.github.io/)
 > 4B zero-shot (FLUX.2 [klein] fine-tuned to paint perception answers),

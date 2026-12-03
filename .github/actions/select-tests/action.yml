@@ -46,12 +46,18 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        MG_BASE: ${{ github.event.merge_group.base_sha }}
+        MG_HEAD: ${{ github.event.merge_group.head_sha }}
         INPUT_BASE: ${{ github.event.inputs.base }}
         INPUT_HEAD: ${{ github.event.inputs.head }}
       run: |
         if [ "$EVENT_NAME" = "pull_request" ]; then
           echo "base=$PR_BASE" >> "$GITHUB_OUTPUT"
           echo "head=$PR_HEAD" >> "$GITHUB_OUTPUT"
+        elif [ "$EVENT_NAME" = "merge_group" ]; then
+          # A queue entry: master + the PRs queued ahead + this one.
+          echo "base=$MG_BASE" >> "$GITHUB_OUTPUT"
+          echo "head=$MG_HEAD" >> "$GITHUB_OUTPUT"
         else
           echo "base=${INPUT_BASE:-origin/master}" >> "$GITHUB_OUTPUT"
           echo "head=${INPUT_HEAD:-HEAD}" >> "$GITHUB_OUTPUT"
@@ -103,7 +109,13 @@ runs:
         # `openral-*==` pins (tools/check_release_diff.py parses both sides, so
         # a dependency edit in pyproject.toml / uv.lock is caught). Anything
         # else selects tests normally.
-        case "${HEAD_REF:-}" in
+        #
+        # A merge-queue entry's ref is gh-readonly-queue/master/pr-<n>-<sha>,
+        # not the PR branch, so there the diff check alone decides. That is
+        # enough: it passes only a pure version-churn diff, whoever wrote it.
+        candidate="${HEAD_REF:-}"
+        if [ "$EVENT_NAME" = merge_group ]; then candidate=release-please--merge-queue; fi
+        case "$candidate" in
           release-please--*)
             if { [ "$EVENT_NAME" = pull_request ] && [ "${HEAD_REPO:-}" != "$REPO" ]; } \
                 || { [ -n "${HEAD_REPO:-}" ] && [ "$HEAD_REPO" != "$REPO" ]; }; then

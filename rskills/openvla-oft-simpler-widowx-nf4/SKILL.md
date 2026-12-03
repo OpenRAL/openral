@@ -5,7 +5,7 @@ description: >-
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-openvla_oft-widowx-simpler_env-nf4
+  rskill_id: OpenRAL/rskill-openvla_oft-widowx-simpler_env
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -19,7 +19,7 @@ metadata:
   action_dim: 7
   action_representation: delta_ee_6d_plus_gripper
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {bf16: 16.8, int4: 7.0}
   chunk_size: 8
   n_action_steps: 8
@@ -68,7 +68,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-openvla_oft-widowx-simpler_env-nf4")
+skill = rSkill.from_pretrained("OpenRAL/rskill-openvla_oft-widowx-simpler_env")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

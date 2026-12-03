@@ -32,7 +32,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-so101-leisaac_pick_orange-bf16
+# rskill-smolvla-so101-leisaac_pick_orange
 
 > **OpenRAL rSkill** — [SmolVLA](https://arxiv.org/abs/2506.01844) finetuned in
 > [LeIsaac](https://github.com/LightwheelAI/leisaac) (Isaac Sim) to **pick three
@@ -171,7 +171,7 @@ the HAL steps and the kernel measures at 60 Hz.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-so101-leisaac_pick_orange` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `vla` |
@@ -204,5 +204,5 @@ model card declares (`apache-2.0`).
 ## See also
 
 - [`scenes/sim/isaac_leisaac_pick_orange.yaml`](../../scenes/sim/isaac_leisaac_pick_orange.yaml) — the paired Isaac scene.
-- [`rskills/rskill-smolvla-so101-eraser_place-bf16`](../rskill-smolvla-so101-eraser_place-bf16/) — sibling SO-101 SmolVLA skill (real teleop, degrees).
+- [`rskills/rskill-smolvla-so101-eraser_place`](../rskill-smolvla-so101-eraser_place/) — sibling SO-101 SmolVLA skill (real teleop, degrees).
 - [`robots/so101_follower/robot.yaml`](../../robots/so101_follower/) — RobotDescription manifest.

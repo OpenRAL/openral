@@ -6,7 +6,8 @@ powers the reasoner's read-only ``query_scene`` tool — open-ended scene-state
 verification ("has the robot grasped the mug?", "is the task complete?",
 "did we drop the object?").
 
-The model runs NF4 in an isolated sidecar process
+The model runs in an isolated sidecar process (bf16 open; the NF4 variant under
+OpenRAL Pro, ADR-0139)
 (``tools.qwen_vlm_sidecar``) for dependency / VRAM isolation; this backend is
 the ZMQ client. It mirrors the lifecycle of
 ``LocateAnythingDetector``
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
-from openral_rskill.quantization_gate import require_pro_for_manifest
+from openral_rskill.quantization_gate import require_pro_for_manifest, sidecar_token_for_dtype
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -64,10 +65,16 @@ class QwenSceneVlm(ZmqSidecarMixin):
         request_timeout_s: float = 180.0,
         max_side: int = 1024,
         max_new_tokens: int | None = None,
+        quantization: str = "none",
     ) -> None:
-        """Store config; connection to the sidecar is deferred to first query()."""
+        """Store config; connection to the sidecar is deferred to first query().
+
+        ``quantization`` is the sidecar's ``--quantization`` token: ``none`` loads
+        ``weights_source`` at bf16, ``nf4`` loads it 4-bit (OpenRAL Pro, ADR-0123).
+        """
         self._model_id = model_id
         self._weights_source = weights_source or model_id
+        self._quantization = quantization
         self._host = host
         self._port = port
         self._auto_spawn = auto_spawn
@@ -116,6 +123,9 @@ class QwenSceneVlm(ZmqSidecarMixin):
                     "and auto_spawn=False"
                 )
             self._spawn_and_wait(self._boot_timeout_s)
+        self._require_sidecar_identity(
+            "Qwen scene-VLM", model=self._weights_source, quantization=self._quantization
+        )
 
     def _spawn_and_wait(self, boot_timeout_s: float) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path
@@ -132,6 +142,8 @@ class QwenSceneVlm(ZmqSidecarMixin):
             self._weights_source,
             "--max-side",
             str(self._max_side),
+            "--quantization",
+            self._quantization,
         ]
         print(f"[qwen-vlm] spawning sidecar: {' '.join(cmd)}", flush=True)
         self._child = subprocess.Popen(cmd)
@@ -234,12 +246,11 @@ def build_scene_vlm(
         raise ROSConfigError(
             f"build_scene_vlm requires kind='vlm', got {manifest.kind!r} for {manifest.name!r}"
         )
-    require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
-    # Load ``weights_uri`` — the deployable checkpoint (the pre-quantized NF4
-    # repo, e.g. OpenRAL/rskill-qwen35_4b-any-general-nf4) — NOT ``source_repo``, which is
-    # provenance (the raw upstream model it was quantized from). The sidecar
-    # server auto-detects a pre-quantized config and loads it directly.
-    raw = manifest.weights_uri or manifest.source_repo or "Qwen/Qwen3.5-4B"
+    # ADR-0123/0139: bf16 open, the int4 variant (its own NF4 pack) under Pro.
+    dtype = require_pro_for_manifest(manifest)
+    # The checkpoint for that dtype: the upstream weights at bf16, the variant's
+    # pinned pack at int4 (the sidecar server loads a pre-quantized config directly).
+    raw = manifest.weights_uri_for(dtype) or manifest.source_repo or "Qwen/Qwen3.5-4B"
     # Keep any ``@rev`` pin: the sidecar server passes it as ``revision=`` to every loader.
     weights_source = raw.removeprefix("hf://")
     return QwenSceneVlm(
@@ -247,4 +258,5 @@ def build_scene_vlm(
         weights_source=weights_source,
         host=host,
         port=port,
+        quantization=sidecar_token_for_dtype(dtype, what=f"rSkill {manifest.name!r}"),
     )

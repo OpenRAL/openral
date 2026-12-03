@@ -23,8 +23,8 @@ from openral_rskill.loader import rSkill
 from pydantic import ValidationError
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_ACT_ALOHA_ID = "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32"
-_OMDET_ID = "OpenRAL/rskill-omdet_turbo-any-locator-fp16"
+_ACT_ALOHA_ID = "OpenRAL/rskill-act-aloha-aloha_transfer_cube"
+_OMDET_ID = "OpenRAL/rskill-omdet_turbo-any-locator"
 _NOT_IN_TREE_ID = "OpenRAL/rskill-act-aloha-not-in-tree"
 _BROKEN_ID = "OpenRAL/rskill-broken-no-manifest"
 

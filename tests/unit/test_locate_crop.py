@@ -48,7 +48,7 @@ def test_uncrop_shifts_a_contour_with_its_box() -> None:
             ),
             ObjectDetection2D(label="box", confidence=0.6, bbox_xyxy=(1, 2, 3, 4)),
         ],
-        model_id="OpenRAL/rskill-sam3-any-continuous-bf16",
+        model_id="OpenRAL/rskill-sam3-any-continuous",
         frame_width=192,
         frame_height=216,
     )

@@ -1149,7 +1149,7 @@ def _preflight_reward_vram_fit(  # noqa: PLR0912, PLR0915  # reason: linear per-
     from openral_rskill.quantization_gate import pro_quantization_installed
     from openral_sim._quantization import resolved_runtime_dtype
 
-    # Under Pro, a manifest's quantization.extra.pro_dtype is what loads.
+    # Under Pro, a manifest's quantization.pro_default is what loads.
     pro_installed = pro_quantization_installed()
 
     try:

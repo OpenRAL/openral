@@ -3,7 +3,7 @@
 ``scenes/deploy/robocasa_navigate.yaml`` is documented in
 ``docs/contributing/toolchain.md``, ``docs/reference/sim-environments.md``,
 ``docs/tutorials/deploy/deploy-run-and-dashboard.md``, and
-``rskills/rskill-internvla_n1-mobile_base-vln-nf4/README.md`` as the VLN
+``rskills/rskill-internvla_n1-mobile_base-vln/README.md`` as the VLN
 (InternVLA-N1 navigation) deploy example, yet nothing loaded it through the
 real CLI resolution path. Exercised via ``resolve_launch_invocation`` +
 ``--dry-run`` (CLAUDE.md §1.11: no mocks; ``--dry-run`` never shells out to
@@ -34,8 +34,8 @@ from typer.testing import CliRunner
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG = _REPO_ROOT / "scenes" / "deploy" / "robocasa_navigate.yaml"
 _PANDA_MOBILE_YAML = _REPO_ROOT / "robots" / "panda_mobile" / "robot.yaml"
-_INTERNVLA_N1_DIR = _REPO_ROOT / "rskills" / "rskill-internvla_n1-mobile_base-vln-nf4"
-_INTERNVLA_N1_NAME = "OpenRAL/rskill-internvla_n1-mobile_base-vln-nf4"
+_INTERNVLA_N1_DIR = _REPO_ROOT / "rskills" / "rskill-internvla_n1-mobile_base-vln"
+_INTERNVLA_N1_NAME = "OpenRAL/rskill-internvla_n1-mobile_base-vln"
 _NAV2_NAME = "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose"
 
 
@@ -135,7 +135,7 @@ def test_capability_matched_palette_includes_documented_internvla_n1() -> None:
     # declares no task/success criterion that would exclude it. Nothing in
     # the scene or the resolver pins InternVLA-N1 as THE skill the reasoner
     # dispatches on this scene; that choice is made at runtime.
-    assert "OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa-nf4" in matched_names
+    assert "OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa" in matched_names
     assert len(matched) > 1, (
         "fixture drift: expected more than just InternVLA-N1 in the "
         "panda_mobile palette — re-check the doc-promise gap this test guards"

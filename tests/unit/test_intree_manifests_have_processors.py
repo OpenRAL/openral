@@ -41,11 +41,6 @@ _LEGACY_NO_PROCESSORS_ALLOWLIST: frozenset[str] = frozenset(
         # lerobot PolicyProcessorPipeline, so `processors is None` is correct.
         "3d-diffuser-actor-rlbench",
         "openvla-oft-simpler-widowx-nf4",
-        # LingBot-VLA 2.0: normalization ships in the upstream repo at
-        # `assets/norm_stats/robotwin.json` and is applied server-side by the
-        # model's own FeatureTransform inside the torch-2.9 sidecar — not a
-        # lerobot PolicyProcessorPipeline — so `processors is None` is correct.
-        "lingbot-vla2-robotwin",
         # LingBot-VLA 1.0 (4B) — same rationale: normalization ships in the
         # upstream repo (assets/norm_stats/robotwin_50.json, bounds_99) and is
         # applied server-side by the model's FeatureTransform, not a lerobot
@@ -64,7 +59,7 @@ _LEGACY_NO_PROCESSORS_ALLOWLIST: frozenset[str] = frozenset(
         # InternVLA-N1: runs its own AutoProcessor + NavDP pipeline inside the
         # py3.11 sidecar; no lerobot PolicyProcessorPipeline. `internvla_n1` is
         # excluded from `_MODERN_PROCESSOR_FAMILIES` for the same reason.
-        "rskill-internvla_n1-mobile_base-vln-nf4",
+        "rskill-internvla_n1-mobile_base-vln",
         # Xiaomi XR-1: the checkpoint's MiBotProcessor owns chat templating,
         # action masks, and action de-normalization inside the pinned custom-code
         # sidecar. There is no lerobot PolicyProcessorPipeline pair to materialize.

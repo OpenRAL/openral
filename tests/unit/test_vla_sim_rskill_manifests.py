@@ -21,19 +21,19 @@ _RSKILLS = Path(__file__).resolve().parents[2] / "rskills"
     [
         (
             "act-aloha",
-            "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32",
+            "OpenRAL/rskill-act-aloha-aloha_transfer_cube",
             "aloha",
             ["observation.images.top"],
         ),
         (
             "diffusion-pusht",
-            "OpenRAL/rskill-diffusion-pusht-pusht-fp32",
+            "OpenRAL/rskill-diffusion-pusht-pusht",
             "pusht",
             ["observation.images.camera1"],
         ),
         (
             "smolvla-libero",
-            "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+            "OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
             "franka_panda",
             ["observation.images.camera1", "observation.images.camera2"],
         ),

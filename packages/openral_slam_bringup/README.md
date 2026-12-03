@@ -146,7 +146,7 @@ For **mono-only** robots, also start the metric-depth sidecar that feeds nvblox:
 
 ```bash
 uv run python tools/depth_estimator_sidecar.py --port 5771 \
-  --manifest rskills/rskill-da3_small-any-depth-bf16/rskill.yaml   # DA3-Small
+  --manifest rskills/rskill-da3_small-any-depth/rskill.yaml   # DA3-Small
 ```
 
 > **cuVSLAM is the camera-based backend for lidar-less robots.** It produces

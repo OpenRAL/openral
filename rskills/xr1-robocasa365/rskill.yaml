@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"
+name: "OpenRAL/rskill-xr1-panda_mobile-robocasa365"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -31,10 +31,18 @@ actuators_required:
       gripper_convention: "normalized_close_symmetric"
 
 runtime: "pytorch"
+# Default bf16: the sidecar's `--quantization none` load of the pinned upstream
+# checkpoint at `weights_uri` (open). Variant int4 (OpenRAL Pro's pro_default,
+# ADR-0123/0139): the sidecar's `prequantized_nf4` load of the NF4 pack at the
+# variant's own pinned weights_uri, exported by `tools/xr1_sidecar.py --export-dir`.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
-weights_uri: "hf://OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4@045c87106a8a6a98fcdb431a976f18f45215cae2"
+  variants:
+    int4:
+      weights_uri: "hf://OpenRAL/rskill-xr1-panda_mobile-robocasa365@045c87106a8a6a98fcdb431a976f18f45215cae2"
+  pro_default: "int4"
+weights_uri: "hf://XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa365@0d1aa76d0d82debc9b611e4d1e231096434d5be4"
 image_preprocessing:
   flip_180: false
   resize_width: 256
@@ -56,7 +64,6 @@ latency_budget:
 policy_extras:
   xr1_profile: "robocasa365"
   crop_ratio: 0.95
-  prequantized_nf4: true
 
 paper_url: "https://arxiv.org/abs/2607.15330"
 source_repo: "hf://XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa365@0d1aa76d0d82debc9b611e4d1e231096434d5be4"

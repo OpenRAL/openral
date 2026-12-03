@@ -65,7 +65,7 @@ def test_a_direct_dispatch_deploy_names_the_queries_from_its_preload_prompt() ->
             "object_tracking": "tracking",
             "grounding_wait_s": 8,
             "enable_reasoner": False,
-            "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16",
+            "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange",
             "preload_prompt": "Grab orange and place into plate",
         },
         # The orange has no seed: without a locator deploy sim refuses to configure.
@@ -131,7 +131,7 @@ def test_tracking_without_a_locator_or_seed_refuses_to_configure() -> None:
         "object_tracking": "tracking",
         "grounding_wait_s": 8,
         "enable_reasoner": False,
-        "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16",
+        "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange",
         "preload_prompt": "Grab orange and place into plate",
     }
     with pytest.raises(ROSConfigError, match="could never ground"):

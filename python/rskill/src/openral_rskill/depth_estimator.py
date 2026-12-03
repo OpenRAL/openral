@@ -29,11 +29,11 @@ def depth_rskill_manifest(ref: str, rskills_dir: str | Path) -> Path:
         ROSConfigError: no manifest at the resolved path.
 
     Example:
-        >>> path = depth_rskill_manifest("rskill-da3_small-any-depth-bf16", "rskills")
+        >>> path = depth_rskill_manifest("rskill-da3_small-any-depth", "rskills")
         >>> path.is_absolute(), path.parts[-2:]
-        (True, ('rskill-da3_small-any-depth-bf16', 'rskill.yaml'))
+        (True, ('rskill-da3_small-any-depth', 'rskill.yaml'))
         >>> depth_rskill_manifest(
-        ...     "rskills/rskill-da3_small-any-depth-bf16/rskill.yaml", "rskills"
+        ...     "rskills/rskill-da3_small-any-depth/rskill.yaml", "rskills"
         ... ) == path
         True
     """
@@ -61,7 +61,7 @@ def depth_skill(manifest_path: str | Path, *, metric: bool) -> tuple[DepthEstima
             the mode.
 
     Example:
-        >>> root = "rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml"
+        >>> root = "rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml"
         >>> import contextlib, io
         >>> with contextlib.redirect_stdout(io.StringIO()):  # the provenance warning
         ...     contract, repo = depth_skill(root, metric=True)

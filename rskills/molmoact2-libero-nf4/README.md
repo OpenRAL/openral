@@ -8,38 +8,38 @@ tags:
 - rskill
 - molmoact2
 - vision-language-action
-- nf4
-- 4-bit
 - franka_panda
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 - transformers
 - vla
 - libero
 - manipulation
+inference: false
+openral:
+  description: 'MolmoAct2 (Ai2) finetuned on the full LIBERO training mixture: bf16
+    by default, plus an NF4 int4 variant so 8 GB GPUs run it (OpenRAL Pro). MolmoAct2
+    grafts a flow-matching continuous-action expert onto the Molmo2-ER embodied-reasoning
+    VLM via per-layer KV-cache conditioning. Reported LIBERO success: 97.2% (98.1%
+    for the -Think depth-reasoning variant). Weights are Apache-2.0 — commercial use
+    permitted. See eval/libero.json.'
+  model_family: molmoact2
+  min_vram_gb: 11.0
+  latency_ms: 1000.0
+  runtime: pytorch
+  dtype: bf16
 base_model:
 - allenai/MolmoAct2-LIBERO
 base_model_relation: quantized
-inference: false
-openral:
-  description: 'MolmoAct2 (Ai2) finetuned on the full LIBERO training mixture, NF4-quantized
-    via tools/quantize_rskill.py and re-hosted so 8 GB GPUs can run the rollout without
-    OOM. MolmoAct2 grafts a flow-matching continuous-action expert onto the Molmo2-ER
-    embodied-reasoning VLM via per-layer KV-cache conditioning. Reported LIBERO success:
-    97.2% (98.1% for the -Think depth-reasoning variant). Weights are Apache-2.0 —
-    commercial use permitted. See eval/libero.json.'
-  model_family: molmoact2
-  min_vram_gb: 4.0
-  latency_ms: 1000.0
-  runtime: pytorch
-  dtype: int4
 ---
 
-# rskill-molmoact2-franka_panda-libero_spatial-nf4
+# rskill-molmoact2-franka_panda-libero_spatial
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — MolmoAct2 (Ai2's open action reasoning model: a
 > Molmo2-ER embodied-reasoning VLM backbone with a flow-matching
@@ -48,7 +48,7 @@ openral:
 > the ~5.5 B-param model fits an 8 GB GPU. Robot: Franka Panda in simulation.
 > **Apache-2.0 weights** — commercial use permitted.
 
-This package wraps `hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4` (an
+This package wraps `hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial` (an
 NF4-quantized mirror of `allenai/MolmoAct2-LIBERO`) with a `rskill.yaml`
 manifest that adds capability checking, license surfacing, latency budgets,
 and local registry integration. It does **not** copy model weights; they
@@ -89,8 +89,9 @@ onto the Molmo2-ER discrete-token VLM via per-layer KV-cache conditioning
 lerobot 0.6.0's vendored in-tree `MolmoAct2ForConditionalGeneration` and
 `MolmoAct2Processor` (config, processor and `norm_stats.json` from the
 manifest's `source_repo`), so no remote code executes and
-`OPENRAL_ALLOW_REMOTE_CODE` is not needed. It NF4-quantizes the model via
-bitsandbytes, overlays the prequantized pack from `weights_uri`, then drives it
+`OPENRAL_ALLOW_REMOTE_CODE` is not needed. Open, it loads the bf16 upstream; under
+OpenRAL Pro (the `int4` variant) it NF4-quantizes the model via bitsandbytes and
+overlays the prequantized pack from the variant's `weights_uri`. It then drives it
 through the checkpoint's own `predict_action(...)` continuous-action API. Two
 RGB camera streams (ordered `[agentview, wrist]`) plus an 8-D proprio state go
 in; an `(n_action_steps, 7)` end-effector action chunk comes out — sliced from
@@ -147,13 +148,13 @@ weights.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4` |
+| `name` | `OpenRAL/rskill-molmoact2-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
 | `embodiment_tags` | `["franka_panda"]` |
-| `runtime` / `quantization.dtype` | `pytorch` / `int4` (NF4) |
-| `weights_uri` | `hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4` |
+| `runtime` / `quantization.dtype` | `pytorch` / `bf16` (variant `int4` = NF4, `pro_default`) |
+| `weights_uri` | `hf://allenai/MolmoAct2-LIBERO@0d24a92` (upstream, bf16); `int4` variant: `hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial@7cd8070` (NF4 pack) |
 | `chunk_size` / `n_action_steps` | 10 / 10 (= checkpoint `action_horizon`) |
 | `latency_budget.per_chunk_ms` | 1000 ms (flow-matching sampling; measured ~80–90 ms/step NF4) |
 | `is_commercial_use_allowed` (derived from `license`) | `true` (Apache-2.0) |
@@ -171,7 +172,7 @@ print(pkg.manifest.name, pkg.manifest.version)
 
 ```bash
 # CLI:
-uv run openral rskill install OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4
+uv run openral rskill install OpenRAL/rskill-molmoact2-franka_panda-libero_spatial
 uv run openral rskill check                # does this host meet the requirements?
 ```
 
@@ -191,7 +192,7 @@ host):
 # allenai is not a trusted remote-code org, so --trust-remote-code needs the ack:
 HF_TOKEN=<write-token> OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/quantize_rskill.py \
     --source allenai/MolmoAct2-LIBERO \
-    --target OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4 \
+    --target OpenRAL/rskill-molmoact2-franka_panda-libero_spatial \
     --loader transformers --trust-remote-code
 ```
 
@@ -210,7 +211,7 @@ full local rerun needs a GPU and has not been run yet.
 
 This rSkill package (`rskill.yaml`, `README.md`, `eval/libero.json`) is
 **Apache-2.0**. The wrapped weights at
-`hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4` (NF4 mirror of
+`hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial` (NF4 mirror of
 `allenai/MolmoAct2-LIBERO`) are also **Apache-2.0** (Ai2); commercial use
 is permitted. Review the upstream LICENSE before deployment.
 

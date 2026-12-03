@@ -47,7 +47,7 @@ from pydantic import ValidationError
 
 _REPO = Path(__file__).resolve().parents[2]
 _DA3 = RSkillManifest.from_yaml(
-    str(_REPO / "rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml")
+    str(_REPO / "rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml")
 ).depth_estimator
 assert _DA3 is not None and _DA3.canonical_focal_px is not None
 _DA3_FOCAL = _DA3.canonical_focal_px
@@ -77,7 +77,7 @@ class TestRuntimeField:
             DeployRuntime(**fields)
 
     def test_a_depth_rskill_needs_a_camera_or_octomap_to_pick_one(self) -> None:
-        skill = "rskill-depth_pro2_s-any-metric_depth-bf16"
+        skill = "rskill-depth_pro2_s-any-metric_depth"
         with pytest.raises(ValidationError, match="needs estimated_depth_camera"):
             DeployRuntime(estimated_depth_rskill=skill)
         assert DeployRuntime(estimated_depth_rskill=skill, enable_octomap=True).enable_octomap
@@ -282,7 +282,7 @@ class TestMetricDepth:
     def test_depth_pro2_metres_pass_through_and_sky_is_dropped(self) -> None:
         """A ``metric`` skill (Depth Pro 2) is already metres; infinite sky is no return."""
         pro = RSkillManifest.from_yaml(
-            str(_REPO / "rskills/rskill-depth_pro2_s-any-metric_depth-bf16/rskill.yaml")
+            str(_REPO / "rskills/rskill-depth_pro2_s-any-metric_depth/rskill.yaml")
         ).depth_estimator
         assert pro is not None
         raw = np.array([[1.25, np.inf, -0.1]], dtype=np.float32)
@@ -291,7 +291,7 @@ class TestMetricDepth:
     def test_a_relative_skill_has_no_metric_reading(self) -> None:
         """DA3-SMALL (``relative``) never becomes metres for the collision map."""
         small = RSkillManifest.from_yaml(
-            str(_REPO / "rskills/rskill-da3_small-any-depth-bf16/rskill.yaml")
+            str(_REPO / "rskills/rskill-da3_small-any-depth/rskill.yaml")
         ).depth_estimator
         assert small is not None
         with pytest.raises(ROSConfigError, match="no metric reading"):
@@ -300,12 +300,12 @@ class TestMetricDepth:
     @pytest.mark.parametrize(
         ("skill", "metric", "refusal"),
         [
-            ("rskill-da3metric_large-any-metric_depth-bf16", True, None),
-            ("rskill-depth_pro2_s-any-metric_depth-bf16", True, None),
-            ("rskill-da3_small-any-depth-bf16", False, None),
-            ("rskill-da3_small-any-depth-bf16", True, "relative depth"),
-            ("rskill-depth_pro2_s-any-metric_depth-bf16", False, "predicts no camera"),
-            ("rskill-sam2_1-any-grasped_object_mask-bf16", True, "not a depth_estimator"),
+            ("rskill-da3metric_large-any-metric_depth", True, None),
+            ("rskill-depth_pro2_s-any-metric_depth", True, None),
+            ("rskill-da3_small-any-depth", False, None),
+            ("rskill-da3_small-any-depth", True, "relative depth"),
+            ("rskill-depth_pro2_s-any-metric_depth", False, "predicts no camera"),
+            ("rskill-sam2_1-any-grasped_object_mask", True, "not a depth_estimator"),
         ],
     )
     def test_the_provider_accepts_only_a_skill_that_fits_its_mode(
@@ -330,7 +330,7 @@ class TestMetricDepth:
         from openral_rskill.depth_estimator import depth_skill
 
         monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
-        manifest = _REPO / "rskills/rskill-depth_pro2_s-any-metric_depth-bf16/rskill.yaml"
+        manifest = _REPO / "rskills/rskill-depth_pro2_s-any-metric_depth/rskill.yaml"
         with pytest.raises(ROSConfigError, match="OPENRAL_ALLOW_NONCOMMERCIAL"):
             depth_skill(manifest, metric=True)
 
@@ -481,14 +481,14 @@ class TestDeployAutoPick:
         argv = inv.argv_template  # type: ignore[attr-defined]
         assert "estimated_depth_camera:=top" in argv and "enable_octomap:=true" in argv
         # The default skill, checked before launch and forwarded as an absolute manifest.
-        da3m = _REPO / "rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml"
+        da3m = _REPO / "rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml"
         assert f"estimated_depth_rskill:={da3m}" in argv
 
     def test_the_scenes_depth_rskill_comes_with_the_pick(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")  # Depth Pro 2 is research-only
-        dp2 = "rskills/rskill-depth_pro2_s-any-metric_depth-bf16/rskill.yaml"  # repo-relative
+        dp2 = "rskills/rskill-depth_pro2_s-any-metric_depth/rskill.yaml"  # repo-relative
         inv = self._resolve(
             tmp_path, f"\n  enable_octomap: true\n  estimated_depth_rskill: {dp2}\n"
         )
@@ -497,9 +497,9 @@ class TestDeployAutoPick:
     @pytest.mark.parametrize(
         ("skill", "refusal"),
         [
-            ("rskill-da3_small-any-depth-bf16", "predicts relative depth"),
-            ("rskill-sam2_1-any-grasped_object_mask-bf16", "not a depth_estimator"),
-            ("rskill-depth_pro2_s-any-metric_depth-bf16", "OPENRAL_ALLOW_NONCOMMERCIAL"),
+            ("rskill-da3_small-any-depth", "predicts relative depth"),
+            ("rskill-sam2_1-any-grasped_object_mask", "not a depth_estimator"),
+            ("rskill-depth_pro2_s-any-metric_depth", "OPENRAL_ALLOW_NONCOMMERCIAL"),
             ("rskill-no-such-depth", "no manifest at"),
         ],
     )

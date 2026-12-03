@@ -190,7 +190,7 @@ class TestDecodeImageFrames:
             str(_REPO_ROOT / "robots" / "so101_follower" / "robot.yaml")
         )
         skill = RSkillManifest.from_yaml(
-            str(_REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place-bf16" / "rskill.yaml")
+            str(_REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place" / "rskill.yaml")
         )
         slot_map = sensor_name_to_slot(so101)
         required = required_vla_camera_slots(skill, so101)
@@ -407,9 +407,7 @@ class TestBuildRuntimeSkillSceneCameras:
         """Deploy opts SmolVLA into overlap; benchmark construction remains synchronous."""
         import openral_sim.factory as _sim_factory
 
-        yaml_path = (
-            _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place-bf16" / "rskill.yaml"
-        )
+        yaml_path = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place" / "rskill.yaml"
         description = RobotDescription.from_yaml(
             str(_REPO_ROOT / "robots" / "so101_follower" / "robot.yaml")
         )

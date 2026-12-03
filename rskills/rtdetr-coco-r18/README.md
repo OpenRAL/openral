@@ -33,7 +33,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-rtdetr_coco_r18-any-coco-fp32
+# rskill-rtdetr_coco_r18-any-coco
 
 > **OpenRAL rSkill** — RT-DETR (Real-Time DEtection TRansformer) with a
 > ResNet-18vd backbone (r18vd), trained on COCO and exported to ONNX. Runs
@@ -154,7 +154,7 @@ The detector emits **no** `Action` chunks and has no proprioception
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-rtdetr_coco_r18-any-coco-fp32` |
+| `name` | `OpenRAL/rskill-rtdetr_coco_r18-any-coco` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

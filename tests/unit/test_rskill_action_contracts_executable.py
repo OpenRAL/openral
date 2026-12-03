@@ -98,12 +98,12 @@ def _resolve_tag_to_fixture(tag: str, fixtures: set[str]) -> str | None:
 # SKIPS validation for these names but ALSO asserts each is *still* failing
 # (below) so the exception self-removes the moment the skill is fixed.
 _KNOWN_DEFERRED: dict[str, str] = {
-    "OpenRAL/rskill-3d_diffuser_actor-franka_panda-rlbench-fp32": (
+    "OpenRAL/rskill-3d_diffuser_actor-franka_panda-rlbench": (
         "3D Diffuser Actor emits end-effector cartesian_pose trajectories; the "
         "deploy-sim OSC path executes delta/joint modes only. RLBench "
         "runs it via its own Mover, not the deploy-sim OSC path; tracked separately"
     ),
-    "OpenRAL/rskill-xr1-franka_panda-vlabench-nf4": (
+    "OpenRAL/rskill-xr1-franka_panda-vlabench": (
         "XR-1 emits absolute VLABench end-effector targets after adapter-side "
         "delta integration. The direct VLABench backend consumes them, but the "
         "generic deploy-sim OSC path executes cartesian_delta rather than cartesian_pose."

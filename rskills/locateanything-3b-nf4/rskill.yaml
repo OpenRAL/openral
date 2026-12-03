@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-locateanything_3b-any-general-nf4"
+name: "OpenRAL/rskill-locateanything_3b-any-general"
 version: "0.1.0"
 license: "nvidia_non_commercial"
 role: "s1"
@@ -19,8 +19,11 @@ sensors_required:
 actuators_required: []
 
 runtime: "pytorch"
+# Default bf16: the upstream nvidia/LocateAnything-3B at `weights_uri` (open;
+# ~7.7 GB of weights). Variant int4 (OpenRAL Pro's pro_default, ADR-0123/0139): the
+# pre-quantized NF4 mirror at its own pinned weights_uri; `extra` records its scheme.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
   extra:
     scheme: "nf4"
@@ -29,12 +32,16 @@ quantization:
     min_params_to_quantize: 4000000
     loader: "transformers.AutoModel"
     trust_remote_code: true
+  variants:
+    int4:
+      weights_uri: "hf://OpenRAL/rskill-locateanything_3b-any-general@25a9bec53791029dfcc1badc727bbf80cecac9a1"
+  pro_default: "int4"
 min_vram_gb:
   fp32: 17.0
   bf16: 8.5
   int4: 5.0
 
-weights_uri: "hf://OpenRAL/rskill-locateanything_3b-any-general-nf4@25a9bec53791029dfcc1badc727bbf80cecac9a1"
+weights_uri: "hf://nvidia/LocateAnything-3B@7a81d810571dc5f244b2f0b6868128f24b1cbd85"
 
 chunk_size: 1
 latency_budget:
@@ -76,8 +83,9 @@ paper_url: "https://arxiv.org/abs/2605.27365"
 source_repo: "hf://nvidia/LocateAnything-3B@7a81d810571dc5f244b2f0b6868128f24b1cbd85"
 
 description: >
-  NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged as an
-  NF4 bitsandbytes PyTorch rSkill. It localizes queried objects, text, GUI
+  NVIDIA LocateAnything-3B open-vocabulary grounding detector packaged as a
+  PyTorch rSkill: bf16 by default, plus an NF4 bitsandbytes int4 variant
+  (OpenRAL Pro). It localizes queried objects, text, GUI
   elements, and points from RGB images without commanding actuators.
 
 actions:

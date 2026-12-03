@@ -32,7 +32,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-xvla-franka_panda-libero_spatial-bf16
+# rskill-xvla-franka_panda-libero_spatial
 
 > **OpenRAL rSkill** — xVLA (lerobot ecosystem VLA) finetuned on the
 > [LIBERO](https://libero-project.github.io/) benchmark. Apache-2.0
@@ -97,7 +97,7 @@ TBD (`eval/libero.json::status: pending`; see
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xvla-franka_panda-libero_spatial-bf16` |
+| `name` | `OpenRAL/rskill-xvla-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

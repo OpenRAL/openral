@@ -503,7 +503,7 @@ class TestG1VlnContract:
 
     def test_embodiment_tags_include_mobile_base(self) -> None:
         # `mobile_base` is the canonical class tag any BODY_TWIST nav
-        # skill matches on (rskill-internvla_n1-mobile_base-vln-nf4,
+        # skill matches on (rskill-internvla_n1-mobile_base-vln,
         # rskill-nav2-navigate-to-pose).
         assert "mobile_base" in G1_DESCRIPTION.capabilities.embodiment_tags
 

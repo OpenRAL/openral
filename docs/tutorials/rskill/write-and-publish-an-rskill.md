@@ -59,7 +59,7 @@ for a bf16 example):
 
 | Field | What it does |
 | --- | --- |
-| `name` | `<owner>/rskill-<model>-<robot>-<task>-<quant>`, the Hub repo id (enforced; see [Naming convention](#naming-convention)). |
+| `name` | `<owner>/rskill-<model>-<robot>-<task>`, the Hub repo id (enforced; see [Naming convention](#naming-convention)). |
 | `license` | License **posture**; drives `is_commercial_use_allowed`. |
 | `kind` | One of `vla`, `wam`, `ros_action`, `ros_service`, `detector`, `segmenter`, `depth_estimator`, `vlm`, `reward`, `playbook`. |
 | `role` | Optional. The slot the `kind` runs in (`RSKILL_ROLE_BY_KIND`), filled in when omitted: `s1` for `vla` / `wam` / `ros_action` / `ros_service` / `detector` / `segmenter` / `depth_estimator`, `s2` for `vlm` / `reward` / `playbook`. A declared value that disagrees fails validation under `schema_version: "0.2"` (a `0.1` file is migrated with a warning); `s0` is never an rSkill. |
@@ -85,9 +85,8 @@ separators; every token uses underscores internally, so a name parses by a plain
 `split("-")`:
 
 ```text
-<owner>/rskill-<model>-<robot>-<task>-<quantization>   # weight-bearing kinds
-<owner>/rskill-<model>-<robot>-<task>                  # ros_action / ros_service
-<owner>/rskill-playbook-<name>                         # kind: playbook
+<owner>/rskill-<model>-<robot>-<task>   # every kind with weights, and ros_action / ros_service
+<owner>/rskill-playbook-<name>          # kind: playbook
 ```
 
 | Axis | Vocabulary | Example |
@@ -95,12 +94,42 @@ separators; every token uses underscores internally, so a name parses by a plain
 | `<model>` | `CANONICAL_MODEL_TOKENS`, a versioned checkpoint token | `smolvla`, `gr00t_n17`, `lingbot_vla2`, `omdet_turbo` |
 | `<robot>` | a robot-declared embodiment tag, or `any` / `multi` (more than one concrete robot) | `franka_panda`, `aloha_agilex`, `any`, `multi` |
 | `<task>` | author-chosen, shape `^[a-z0-9][a-z0-9_]*$` only | `libero_spatial`, `pen`, `pick_place_pen`, `locator` |
-| `<quantization>` | `{fp32, fp16, bf16, int8, nf4}` (schema `int4` becomes `nf4`); omitted for weightless ROS wrappers | `bf16`, `nf4` |
 
 For a VLA the `<model>` token must match `model_family` (a `smolvla` checkpoint
-cannot be named `pi05`). A ROS-wrapper skill has no weights and drops the quant
-segment, for example `OpenRAL/rskill-moveit-multi-motion`. A full example:
-`OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16`.
+cannot be named `pi05`). Examples: `OpenRAL/rskill-smolvla-franka_panda-libero_spatial`,
+`OpenRAL/rskill-moveit-multi-motion`.
+
+The precision is not part of the id (ADR-0139). `quantization.dtype` is the
+default variant and must be `fp32`, `fp16` or `bf16`, so the open runtime can load
+it; `weights_uri` is its checkpoint. Quantized versions are variants of the same
+rSkill:
+
+```yaml
+quantization:
+  dtype: bf16
+  variants:
+    int4:
+      # a pre-quantized pack, pinned to its Hub commit (often this rSkill's own repo);
+      # omit to quantize the default weights at load
+      weights_uri: hf://OpenRAL/rskill-<id>@<40-hex sha>
+      benchmarks: {libero_spatial: 0.93}   # measured at int4; omit when not measured
+  pro_default: int4         # what loads when OpenRAL Pro is installed and the run names no dtype
+weights_uri: hf://<upstream org>/<repo>@<40-hex sha>   # the bf16 default
+```
+
+Loaders read the checkpoint for the dtype they load through
+`RSkillManifest.weights_uri_for(dtype)`: the variant's own `weights_uri` when it
+has one, else `weights_uri`.
+
+A run picks a variant with `OPENRAL_QUANTIZATION_DTYPE` or the scene's `dtype`;
+asking for a dtype the rSkill does not declare is an error. Variants of 8 bits or
+fewer need OpenRAL Pro to load (ADR-0123). Publish safetensors (including
+bitsandbytes packs), ONNX or GGUF: the publisher refuses TensorRT engines
+(`*.engine`, `*.plan`, `*.trt`), which are compiled for one GPU and are built on
+the target instead.
+
+Older ids still end in a dtype segment (`...-libero_spatial-bf16`). They stay
+valid, with a publisher warning, until the Hub migration renames them.
 
 On a mismatch the publisher prints a suggested name (`expected_repo_name`). To
 rewrite an existing manifest in one step, then refine the `<task>` slug:

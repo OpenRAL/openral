@@ -119,8 +119,9 @@ _MIN_ED_LEN = 5
 def _forms(word: str) -> frozenset[str]:
     """``word`` and the base forms its English inflection may stand for.
 
-    Over-generates on purpose (``boxes`` → ``boxe``, ``box``): a match needs only one
-    shared form, so a spurious form costs nothing and a missing one loses a match.
+    Over-generates on purpose (``boxes`` also yields the non-word "box" + "e"): a
+    match needs only one shared form, so a spurious form costs nothing and a missing
+    one loses a match.
 
     Example:
         >>> sorted(_forms("boxes"))
@@ -241,7 +242,7 @@ def score_skill(entry: RSkillToolEntry, keywords: frozenset[str]) -> float:
     Example:
         >>> from openral_core import RSkillAction
         >>> entry = RSkillToolEntry(
-        ...     rskill_id="OpenRAL/rskill-act-franka_panda-libero-fp32",
+        ...     rskill_id="OpenRAL/rskill-act-franka_panda-libero",
         ...     description="ACT on LIBERO tabletop tasks.",
         ...     actions=(RSkillAction.PICK, RSkillAction.PLACE),
         ...     objects=("bowl",),

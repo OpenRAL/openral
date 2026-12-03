@@ -30,7 +30,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-diffusion-pusht-pusht-fp32
+# rskill-diffusion-pusht-pusht
 
 > **OpenRAL rSkill** — Diffusion Policy (Chi et al., 2023) trained on
 > the PushT 2-D pushing benchmark, packaged for `OpenRAL`.
@@ -85,7 +85,7 @@ checkpoint's own key is `observation.image`. The manifest's
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-diffusion-pusht-pusht-fp32` |
+| `name` | `OpenRAL/rskill-diffusion-pusht-pusht` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

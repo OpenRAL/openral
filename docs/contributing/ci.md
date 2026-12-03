@@ -6,18 +6,18 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 
 | Workflow | Runs on | What it does |
 | --- | --- | --- |
-| `quality` | every PR | `uv lock --check`, ruff, mypy `--strict`, schema drift, `mkdocs build --strict`. Under 3 min. |
-| `test-selective` | every push | Selects the pytest targets your diff touches and runs them (`select-and-test`). |
-| `DCO` | every PR | `Verify Signed-off-by`: every commit must carry a `Signed-off-by` line. |
+| `quality` | every PR, merge-queue entries | `uv lock --check`, ruff, mypy `--strict`, schema drift, `mkdocs build --strict`. Under 3 min. |
+| `test-selective` | every push, merge-queue entries | Selects the pytest targets your diff touches and runs them (`select-and-test`). |
+| `DCO` | every PR (passes through on merge-queue entries) | `Verify Signed-off-by`: every commit must carry a `Signed-off-by` line. |
 | `test-ros2` | every PR | `colcon build` + ctest for the C++ / ROS 2 subset (the safety kernel and its dependencies) that the Python selector skips. |
-| `heavy-lanes` | dispatched by `heavy-lanes-trigger` | One job per opt-in dependency group (LIBERO, RoboCasa, GR00T, ...). |
+| `heavy-lanes` | merge-queue entries (deferred on the PR head), manual | One job per opt-in dependency group (LIBERO, RoboCasa, GR00T, ...). |
 | `docker-build` | push to `master` (path-filtered), manual | Builds `openral:x86`, runs the live-ROS suite in it, pushes to GHCR. |
 | `pages` | push to `master` | Deploys MkDocs to docs.openral.com. |
 | `cache-warm` | `master` when `uv.lock`, `robots/**` or the test setup changes | Refills the uv and robot-asset caches that PR runs restore. |
 | `reasoner-models` | `master` when `REASONER_MODELS` changes | Exports the curated model list for the website. |
 | `release-please`, `release-pypi` | `master` / tags | See [Releasing](releasing.md). |
 
-Merging needs `quality`, `select-and-test`, `heavy-lanes` and `Verify Signed-off-by` green and every review thread resolved. Stale runs on the same branch are cancelled when you push again.
+Queueing needs `quality`, `select-and-test`, `heavy-lanes` and `Verify Signed-off-by` green on the PR head and every review thread resolved; merging needs the same four green on the PR's merge-queue entry (see [Merge flow](#merge-flow)). Stale runs on the same branch are cancelled when you push again.
 
 ## Review policy
 
@@ -31,13 +31,11 @@ Fork PRs run CI like any other PR, except a brand-new GitHub account's first PR,
 
 ```
 test-selective.yml (every push):
-select ──┬── core_full     (4 file-shards + isolated)   ──┐
+select ──┬── core_full     (6 file-shards + isolated)   ──┐
          └── core_selected (6 target-shards + isolated) ──┴── select-and-test (required)
 
-heavy-lanes-trigger.yml (after PR workflows finish, and every 10 min):
-tools/heavy_lanes_trigger.py ── workflow_dispatch, once the PR is ready ──┐
-                                                                          ▼
-heavy-lanes.yml: lanes-select ── lane (one job per dependency group) ── heavy-lanes (required)
+heavy-lanes.yml (merge-queue entry; on the PR head only the gate runs):
+lanes-select ── lane (one job per dependency group) ── heavy-lanes (required)
 ```
 
 Design points:
@@ -48,20 +46,25 @@ Design points:
 - Lanes run in parallel, so wall time is the slowest lane, not the sum. The pure-CPU `lowering` lane runs round-robin over 4 processes.
 - Only `master` saves the uv and asset caches (`cache-warm.yml`); PR runs restore them.
 
-### When heavy lanes start
+## Merge flow
 
-`heavy-lanes` starts by itself, with no label or approval, once the PR head is:
+`master` uses GitHub's merge queue (issue #807). When a PR is ready, click **Merge when ready** (or `gh pr merge <n> --squash`); do not merge `master` into it first. The queue builds each entry as `master` + the PRs queued ahead + this PR and runs every required check on that commit (`merge_group` event). Entries that pass are squash-merged in order. One that fails is removed from the queue and the entries behind it are rebuilt without it, so a batch of ready PRs lands in one CI cycle instead of one cycle per PR.
 
-- 0 commits behind `master` (rebase or merge `master` in);
-- green on every other check (`select-and-test`, `quality` and `Verify Signed-off-by` have reported);
-- free of unresolved review threads;
-- not a draft.
+To enter the queue a PR needs the four required checks green on its head and every review thread resolved (the ruleset's conversation-resolution rule). Drafts cannot be queued. A push to a queued PR takes it out of the queue.
 
-[`tools/heavy_lanes_trigger.py`](https://github.com/OpenRAL/openral/blob/master/tools/heavy_lanes_trigger.py) re-checks each open PR whenever a PR workflow finishes and every 10 minutes (GitHub has no event for "thread resolved" or "`master` moved", so those can take up to 10 minutes to be noticed). It dispatches once per head commit; a new push waits for the conditions again.
+### Heavy lanes run in the queue
 
-Progress shows as the `heavy-lanes` commit status: pending with what it waits for ("Waiting: 2 commit(s) behind master"), pending "Running", then passed or failed with a link to the run. It is a commit status because a `workflow_dispatch` run's check runs are not linked to a PR. Re-run a failed lane from its Actions run page.
+`heavy-lanes` runs its lanes only on the queue entry, which is exactly what will land. On the PR head its `pull_request` run executes the gate job alone and passes with "Heavy lanes run when this PR is added to the merge queue": GitHub requires every required check green on the head before queueing, and nothing reaches `master` without the entry's real run. A lane failure therefore shows up as the PR dropping out of the queue; open the entry's `heavy-lanes` run from the PR timeline, fix, push and queue again.
 
-**Fork PRs** get the lanes too. `workflow_dispatch` cannot target a fork branch and a fork's copy of the workflow is untrusted, so the trigger points a `heavy-lanes/fork-<pr>` branch at a copy of `master`'s tree and dispatches there with the fork head as the commit to test. The workflow file is always `master`'s, the lane jobs run with a read-only token and no secrets, the branch has its own cache scope, and the job that writes statuses never checks out fork code. The branch is deleted when the PR closes.
+To see the lanes before queueing, dispatch them on your branch: Actions → heavy-lanes → "Run workflow". The result lands on that commit as a `heavy-lanes` commit status (a dispatched run's check runs are not linked to a PR), so a failed early run blocks queueing until the next push.
+
+**Fork PRs** need nothing special: a queue entry runs in this repository on the merged commit, with the workflow's read-only `contents: read` token, and the lane jobs reference no secrets. The workflow file that runs is the one in the entry, so review a fork's `.github/` changes before queueing it, as before merging.
+
+**The release PR** short-circuits in the queue too: a queue entry's ref is `gh-readonly-queue/master/pr-<n>-<sha>`, not the branch, so `tools/check_release_diff.py` alone decides that the diff is version churn. Queued behind other PRs, the entry's diff can include theirs and then selects tests normally; queue the release PR on its own.
+
+### Queue settings
+
+The `protect_default_branch` ruleset carries a `merge_queue` rule: squash merge, build up to 5 entries at once, merge 1–5 per group without waiting for a minimum, all entries green (`ALLGREEN`), and a 60-minute check timeout (heavy lanes take about 20 minutes plus runner queueing). Changing them is an `OrganizationAdmin` edit to the ruleset.
 
 ## `docker-build` and the live-ROS suite
 
@@ -110,7 +113,7 @@ Run it before merging anything that touches the kernel, the `panda_mobile` manif
 
 No self-hosted runner is registered for this repository, and none should be until the blocker below clears. The `[self-hosted, lab-<robot>]` labels in `tests/hil/` docstrings say where a gate would run, not a lane that exists. HIL runs by hand on the cell; every HIL file gates on an env var plus a live hardware probe and skips (never fails) off-rig.
 
-**Why not.** A runner label is a routing request made by a workflow, not an access control. For `pull_request`, GitHub runs the workflow definition from the fork's ref, and this public repo has fork-reachable `pull_request` workflows (`dco`, `quality`, `test-ros2`, `test-selective`). A fork PR could add `runs-on: [self-hosted, lab-openarm]` with arbitrary steps and get code execution on the lab host: its SSH keys, `gh` credentials, LAN access to the robots and, for `lab-openarm`, the CAN buses of a powered arm. Safe triggers on the protected workflow do not help; the exposed asset is the runner.
+**Why not.** A runner label is a routing request made by a workflow, not an access control. For `pull_request`, GitHub runs the workflow definition from the fork's ref, and this public repo has fork-reachable `pull_request` workflows (`dco`, `heavy-lanes`, `quality`, `test-ros2`, `test-selective`). A fork PR could add `runs-on: [self-hosted, lab-openarm]` with arbitrary steps and get code execution on the lab host: its SSH keys, `gh` credentials, LAN access to the robots and, for `lab-openarm`, the CAN buses of a powered arm. Safe triggers on the protected workflow do not help; the exposed asset is the runner.
 
 Registering one needs **either** an organisation runner group restricted to selected repositories *and* selected workflows (an Enterprise feature; this org is on GitHub Free), **or** HIL moved to a private mirror repo with no fork-reachable triggers, dispatched only by `workflow_dispatch` / `repository_dispatch`. Neither exists.
 

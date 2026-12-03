@@ -2520,7 +2520,7 @@
           "title": "Depth Camera Info Topic"
         },
         "segmenter_manifest": {
-          "default": "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml",
+          "default": "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml",
           "title": "Segmenter Manifest",
           "type": "string"
         },

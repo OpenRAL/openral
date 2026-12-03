@@ -28,7 +28,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-act-franka_panda-libero-fp32
+# rskill-act-franka_panda-libero
 
 > **OpenRAL rSkill** — Action Chunking Transformer
 > ([Zhao et al., 2023](https://arxiv.org/abs/2304.13705)) fine-tuned on
@@ -82,7 +82,7 @@ Full clip: [isaac-pick_fail.mp4](https://huggingface.co/datasets/OpenRAL/website
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-act-franka_panda-libero-fp32` |
+| `name` | `OpenRAL/rskill-act-franka_panda-libero` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

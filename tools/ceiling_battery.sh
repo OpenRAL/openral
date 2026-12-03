@@ -51,7 +51,7 @@ mkdir -p "$OUT"
 # abandoned: `rSkill.from_pretrained`'s repo root differs from the launching
 # shell's, so path/hub copy ids 404'd against the real Hub, producing
 # policy-free runs in ~35 s.
-RSKILL="OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"
+RSKILL="OpenRAL/rskill-xr1-panda_mobile-robocasa365"
 
 # WORKERS caps how many of the 8 run at once. It exists because running all 8
 # was what made the 2026-09-06 battery unreadable (issue #256): with the stack

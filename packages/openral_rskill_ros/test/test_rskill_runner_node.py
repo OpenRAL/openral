@@ -1171,7 +1171,7 @@ def test_safety_loss_aborts_ungrouped_dispatch_instead_of_the_deadline() -> None
 def _make_starting_pose_skill() -> Any:
     """The constant skill carrying a REAL rSkill manifest with a ``starting_pose``.
 
-    ``rskills/rskill-smolvla-so101-eraser_place-bf16`` is an in-tree manifest
+    ``rskills/rskill-smolvla-so101-eraser_place`` is an in-tree manifest
     whose 6-D ``starting_pose`` matches the harness's so100 6-DoF description,
     which is what makes the runner run its starting-pose preamble at all. Real fixture, real
     ``RSkillManifest`` — no hand-built placeholder (CLAUDE.md §1.11). Its embodiment tag is
@@ -1182,7 +1182,7 @@ def _make_starting_pose_skill() -> Any:
 
     skill = _make_constant_skill()
     skill.manifest = load_rskill_manifest(
-        str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place-bf16")
+        str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place")
     ).model_copy(update={"embodiment_tags": ["so100_follower"]})
     return skill
 

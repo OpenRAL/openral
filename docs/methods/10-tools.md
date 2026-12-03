@@ -149,7 +149,7 @@ _The four-scene collision-stack validation matrix as one versioned command, emit
 
 - `REPO_ROOT: Final[Path]` (L61) — `Path(__file__).resolve().parents[1]`.
 - `OUTPUT_ROOT: Final[Path]` (L62) — `REPO_ROOT/"outputs"/"validation-matrix"`.
-- `DEFAULT_RSKILL_ID: Final[str]` (L120) — `"OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"`.
+- `DEFAULT_RSKILL_ID: Final[str]` (L120) — `"OpenRAL/rskill-xr1-panda_mobile-robocasa365"`.
 - `LAUNCH_FAILED_MARKER: Final[str] = "launch_failed.txt"` (L1104) — Suffix of the runner's own launch-failure marker file, the first thing `detect_launch_failure` checks for.
 - `DISPATCH_READY_TIMEOUT_S: Final[float] = 180.0` (L2201) — Timeout bound for the goal re-dispatch loop when the graph answers but is not assembled yet (paired with `DISPATCH_RETRY_INTERVAL_S`).
 - `@dataclass(frozen=True) class SceneSpec(key, config, prompt, deadline_s)` — One matrix row; `config` is the tracked DeployScene YAML, and the round launches a resolved copy carrying the seed and CLI-less pins. (L80)
@@ -466,40 +466,6 @@ _Opt-in lane accounting — decides, records and attests what each dependency la
 - `build_record(lane, *, passed, failed, skip_reasons, config, exit_code=None, from_exit_code=False) -> LaneRecord` (L140) — Apply the lane policy: declared capability gaps are allowed and attributed, every other skip fails, an all-gated lane is `declared-not-run` and an empty one fails.
 - `main(argv=None) -> int` (L355) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
 
-### `tools/heavy_lanes_trigger.py`
-_Starts the required `heavy-lanes` check on a PR (fork PRs included) automatically once the PR is ready — no approval, no label — and keeps the `heavy-lanes` commit status on the PR head saying what it waits for. Run by `.github/workflows/heavy-lanes-trigger.yml`. See [`docs/contributing/development.md`](../contributing/development.md#review-policy)._
-
-- `API` (L75) — `"https://api.github.com"`.
-- `LANES_WORKFLOW` (L76) — `"heavy-lanes.yml"`, the workflow it dispatches.
-- `OWN_CHECK_NAMES` (L80) — Check runs `heavy-lanes.yml` posts itself (`lanes-select`, `lane`, `heavy-lanes`) plus the trigger workflow's own job (`heavy-lanes-trigger`, posted on the PR head by a `workflow_run` sweep); never a precondition. Kept equal to both workflows' job names by `tests/unit/test_heavy_lanes_trigger.py`.
-- `OWN_CHECK_PREFIXES` (L81) — `("lane (",)`: matrix legs of the `lane` job.
-- `GREEN_CONCLUSIONS` (L82) — `success`, `skipped`, `neutral`.
-- `STATUS_CONTEXT` (L85) — `"heavy-lanes"`: the commit status that carries the result onto the PR (named after the required check).
-- `RUNNING` (L86) — `"Running"`: description prefix of the status once dispatched.
-- `WAITING` (L87) — `"Waiting: "`: description prefix while the PR is not ready (followed by the reasons).
-- `STATUS_DESCRIPTION_MAX` (L88) — `140`, GitHub's status-description limit.
-- `FORK_BRANCH_PREFIX` (L89) — `"heavy-lanes/fork-"`: branch a fork PR's lanes run from (a copy of the base tree).
-- `DEFAULT_REQUIRED_CHECKS` (L90) — Checks that must have reported green before dispatch: `select-and-test`, `quality`, `Verify Signed-off-by`.
-- `class GitHubAPIError(RuntimeError)` (L93) — A 200 response that is unusable: GraphQL `errors` payload or null `data` (rate limit, missing scope, vanished PR).
-- `class CheckRunState(BaseModel)` (L97) — One check run on the PR head: `name` / `status` / `conclusion`.
-- `class StatusState(BaseModel)` (L105) — One commit status on the PR head: `context` / `state` / `description`.
-- `class LaneRunState(BaseModel)` (L113) — One `heavy-lanes.yml` run for the PR head: `status` / `conclusion`.
-- `class PullRequestState(BaseModel)` (L120) — Everything the verdict reads: draft, same-repo, `behind_by`, checks, commit statuses, unresolved threads, existing lane runs.
-- `class Verdict(BaseModel)` (L136) — `ready` + the `reasons` it is not.
-- `own_status(pr) -> StatusState | None` (L147) — The `heavy-lanes` status on the PR head.
-- `lanes_started(pr) -> bool` (L152) — A non-cancelled lane run, or a running / passed / failed `heavy-lanes` status, exists for this head.
-- `readiness(pr, required_checks) -> Verdict` (L166) — Pure verdict: not draft, 0 behind base, every other check green and the required ones present, other statuses `success`, threads resolved, lanes not started for this head yet.
-- `class GitHub` (L196) — Minimal REST + GraphQL client over `urllib` (the network boundary).
-  - `GitHub.get(path)` (L213) — GET `/repos/<repo>/<path>`, decoded JSON.
-  - `GitHub.paginate(path, key=None) -> list` (L217) — Every page of a list endpoint.
-  - `GitHub.unresolved_threads(number) -> int` (L230) — Unresolved review threads, via GraphQL.
-  - `GitHub.fetch(pr) -> PullRequestState` (L259) — Gather one PR's state.
-  - `GitHub.dispatch(pr) -> None` (L287) — `workflow_dispatch` `heavy-lanes.yml` with `sha` = the PR head: on the PR branch, or on `fork_branch(pr)` for a fork PR.
-  - `GitHub.fork_branch(pr) -> str` (L304) — Point `heavy-lanes/fork-<pr>` at a new commit with the base branch's tree; returns the branch name.
-  - `GitHub.delete_stale_fork_branches(open_prs) -> None` (L339) — Delete `heavy-lanes/fork-<n>` branches whose PR closed.
-  - `GitHub.set_status(sha, state, description) -> None` (L346) — Post the `heavy-lanes` commit status.
-- `main(argv=None) -> int` (L395) — CLI; `--repo`, `--pr` (repeatable), `--require-check`, `--dry-run`. Posts the waiting status (only when its text changed; backfills a status from a pre-status run), re-reads the head SHA right before dispatch and defers if it moved, and prunes fork branches on a full sweep. One PR's API trouble is a `::warning::`, never a failed sweep.
-
 ### `tools/audit_tests.py`
 _Test-suite auditor — flags dead / shadowed / duplicate / no-assertion tests; writes `docs/contributing/test-audit.md`. Read-only; never deletes. Backs `just test-audit`._
 
@@ -534,18 +500,18 @@ _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `
 _Package and publish a local rSkill directory to the HF Hub._
 
 - `_REPO_ROOT: Path` (L70) — Repo root, derived from `__file__`.
-- `_REQUIRED_FILES: list[str]` (L93) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
-- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L116)
-- `_validate_manifest(skill_dir) -> RSkillManifest` (L135)
+- `_REQUIRED_FILES: list[str]` (L94) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
+- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L117)
+- `_validate_manifest(skill_dir) -> RSkillManifest` (L136)
 - `_validate_docs(skill_dir, manifest) -> DocValidationReport` — Print + return the README / manifest documentation report via `_rskill_doc_validator.validate_rskill_docs`. Runs in both dry-run and `--publish` paths; the caller decides whether to exit on errors.
 - `_rewrite_manifest_name(manifest_path, old_name, new_name) -> None` — Rewrite the top-level `name:` value of `rskill.yaml` in place (column-0 line only, so nested `name:` keys are untouched; preserves quotes + trailing comment). Exits 1 if the line isn't found exactly once. Backs `--fix-name`.
-- `_enforce_repo_name(skill_dir, manifest, *, fix_name) -> RSkillManifest` — Enforces the ratified rSkill naming grammar; no kind is exempt. `fix_name=True` rewrites to the expected name and reloads, `fix_name=False` hard-fails printing the suggested name.
-- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L323)
-- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L374)
+- `_enforce_repo_name(skill_dir, manifest, *, fix_name) -> RSkillManifest` — Enforces the ratified rSkill naming grammar; no kind is exempt. `fix_name=True` rewrites to the expected name and reloads, `fix_name=False` hard-fails printing the suggested name. A canonical id that still ends in a dtype segment passes with a `rskill_publisher.name_has_dtype` warning (ADR-0139). `main` then refuses a skill folder holding a TensorRT engine (`refuse_device_bound_artifacts`).
+- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L337)
+- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L388)
 - `_ensure_public(api, repo_id) -> None` — The `--public` counterpart: abort if the (reused) repo is private, so a `--public` publish never lands in a private repo.
 - `_ensure_gated(api, repo_id) -> None` — The `--gated` gate: sets `gated="manual"` via `update_repo_settings` before any upload and re-verifies via `model_info` (manual + not private); refuses a reused repo that is private or ungated with files in it.
 - `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`.
-- `main() -> None` (L564) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
+- `main() -> None` (L578) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
 
 ### `tools/cloud_transport_probe.py`
 
@@ -685,7 +651,7 @@ _Boot helper + inference server for Xiaomi Robotics XR-1. The launcher provision
 - `_pad_state(state) -> NDArray[np.float32]` — pad one frame or a four-frame history to XR-1's 60-D internal state.
 - `_local_snapshot(model) -> str` — resolve a local path or `hf://repo@sha` ref to a local snapshot dir (`snapshot_download`, works offline). transformers 4.57.1's `AutoProcessor` drops `revision` from its config probes, so a repo id + `revision=` reads `main` (offline without a cached `refs/main`: falls back to the bare Qwen2 tokenizer).
 - `_require_mibot_processor(processor, model) -> Any` — raise `TypeError` at load when `AutoProcessor` returned anything without `decode_action` (i.e. not the checkpoint's MiBotProcessor), instead of failing the first forward on missing `state`/`action_mask`.
-- `class _XR1Policy` — Pinned `AutoModel`/`AutoProcessor` custom-code loader; NF4 builds `BitsAndBytesConfig` from the launcher's `--quantization-config` (OpenRAL Pro, ADR-0123) and exits without it, and `prequantized_nf4` reloads a saved packed checkpoint without re-quantizing. `export_pretrained` writes sharded packed safetensors plus quantization metadata.
+- `class _XR1Policy` — Pinned `AutoModel`/`AutoProcessor` custom-code loader; `none` loads bf16; NF4 builds `BitsAndBytesConfig` from the launcher's `--quantization-config` (OpenRAL Pro, ADR-0123) and exits without it, and `prequantized_nf4` reloads a saved packed checkpoint (the rSkill's int4 variant `weights_uri`) without re-quantizing. `export_pretrained` writes sharded packed safetensors plus quantization metadata.
 
 ### `tools/qwen_vlm_sidecar.py` + `tools/_qwen_vlm_server.py`
 _Boot helper + server for the Qwen3.5-4B scene-VLM sidecar, companion to `QwenSceneVlm`. Provisions an isolated venv and execs into a ZMQ REQ/REP + msgpack server answering scene questions, run out-of-process for dependency/VRAM isolation. Apache-2.0 model._
@@ -696,10 +662,10 @@ _Boot helper + server for the Qwen3.5-4B scene-VLM sidecar, companion to `QwenSc
 - `_LOCK: Path` (L54) — Hash-locked pinned deps file the venv is provisioned from.
 - `_NVRTC_OVERRIDE: Path` (L63) — aarch64 nvrtc override passed at install time alongside `_LOCK`.
 - `ensure_venv(home, *, override=None) -> Path` (L68) — return the sidecar venv python, provisioning + installing pinned deps if absent (sentinel-guarded); honours `$OPENRAL_QWEN_VLM_SIDECAR_VENV`.
-- `main() -> int` (L112) — argparse (`--model`, `--host`, `--port`, `--max-side`, `--home`, `--venv`); strips `PYTHONPATH`/`PYTHONHOME` and `os.execvpe`s into `_qwen_vlm_server.py`.
-- `_load(model_id) -> (processor, model)` (_qwen_vlm_server.py L76) — splits an `org/repo@rev` pin (not for a local dir) and passes `revision=` to config, processor and model loads; dual-path NF4 load: auto-detects a pre-quantized checkpoint via its embedded config and loads 4-bit directly, else quantizes at load — with the `--quantization-config` its launcher took from OpenRAL Pro, refusing without it — with serial materialization for 8 GB.
-- `_query(processor, model, *, image, question, max_side, max_new_tokens) -> str` (_qwen_vlm_server.py L123) — one scene-question→answer generate via the canonical Qwen-VL recipe (strips the `<think>` trace).
-- `main() -> int` (_qwen_vlm_server.py L192) — ZMQ REP loop (`ping`/`query`/`shutdown`) that replies with an error object rather than dying on exception. Validated live against real hardware.
+- `main() -> int` (L112) — argparse (`--model`, `--host`, `--port`, `--max-side`, `--home`, `--venv`, `--quantization none|nf4`, default `none` = bf16; `nf4` asks OpenRAL Pro for its `--quantization-config`); strips `PYTHONPATH`/`PYTHONHOME` and `os.execvpe`s into `_qwen_vlm_server.py`.
+- `_load(model_id) -> (processor, model)` (_qwen_vlm_server.py L77) — splits an `org/repo@rev` pin (not for a local dir) and passes `revision=` to config, processor and model loads; without `--quantization-config` loads an unquantized checkpoint at bf16 (a pre-quantized one exits, needing Pro); with it, dual-path NF4 load: auto-detects a pre-quantized checkpoint (the int4 variant's pack) via its embedded config and loads 4-bit directly, else quantizes at load with serial materialization for 8 GB.
+- `_query(processor, model, *, image, question, max_side, max_new_tokens) -> str` (_qwen_vlm_server.py L136) — one scene-question→answer generate via the canonical Qwen-VL recipe (strips the `<think>` trace).
+- `main() -> int` (_qwen_vlm_server.py L205) — ZMQ REP loop (`ping`/`query`/`shutdown`) that replies with an error object rather than dying on exception. Validated live against real hardware.
 
 ### `tools/ovb_sidecar.py` + `tools/_ovb_server.py`
 _Boot helper + server for the Open Vision Banana sidecar, companion to `OpenVisionBananaDetector`. Upstream pins `diffusers==0.39.0` + `transformers==4.57.6`, which the workspace's `transformers>=5` cannot host, so it runs out-of-process over ZMQ. bf16 only (open path, ADR-0123); no checkpoint code executes._
@@ -721,11 +687,11 @@ _Boot helper + server for the `nvidia/LocateAnything-3B` open-vocabulary detecto
 - `_LOCK: Path` (L51) — Hash-locked pinned deps (`transformers==4.57.1` load-bearing); regenerated via `uv pip compile tools/sidecar_requirements/locateanything.in`.
 - `_NVRTC_OVERRIDE: Path` (L60) — aarch64 nvrtc override passed at install time alongside `_LOCK`.
 - `ensure_venv(home, *, override=None) -> Path` (L65) — return the sidecar venv python, provisioning + installing pinned deps if absent (sentinel-guarded, keyed on `_LOCK` + `_NVRTC_OVERRIDE`); honours `$OPENRAL_LOCATEANYTHING_SIDECAR_VENV`.
-- `main() -> int` (L110) — argparse (`--model` required, `--host`, `--port`, `--max-side`, `--home`, `--venv`); sets `OPENRAL_ALLOW_REMOTE_CODE=1` (the operator opted in by launching this sidecar) and execs into `_locateanything_server.py`.
-- `_split_model_ref(model_ref) -> tuple[str, str]` (_locateanything_server.py L46) — Split a `repo@revision` reference into `(repo, revision)`; the revision must be a full 40-hex commit sha (same rule as `openral_sim.policies._policy_loading.is_commit_sha`, which the sidecar venv cannot import).
-- `_load(model_ref) -> (processor, model)` (_locateanything_server.py L75) — NF4 bitsandbytes load of the pinned custom-code checkpoint; a non-prequantized source takes its `BitsAndBytesConfig` from the launcher's `--quantization-config` (OpenRAL Pro, ADR-0123).
-- `_detect(processor, model, image, query, *, max_side, mode, max_new_tokens) -> str` (_locateanything_server.py L117) — One detection request → the model's raw generated text; `<ref>`/`<box>` parsing stays in the main-env backend.
-- `main() -> int` (_locateanything_server.py L164) — ZMQ REP loop (`ping`/`detect`/`shutdown`); `{"ok": False, "error": ...}` on exception rather than dying.
+- `main() -> int` (L110) — argparse (`--model` required, `--host`, `--port`, `--max-side`, `--home`, `--venv`, `--quantization none|nf4`, default `none` = bf16); sets `OPENRAL_ALLOW_REMOTE_CODE=1` (the operator opted in by launching this sidecar) and execs into `_locateanything_server.py`.
+- `_split_model_ref(model_ref) -> tuple[str, str]` (_locateanything_server.py L47) — Split a `repo@revision` reference into `(repo, revision)`; the revision must be a full 40-hex commit sha (same rule as `openral_sim.policies._policy_loading.is_commit_sha`, which the sidecar venv cannot import).
+- `_load(model_ref) -> (processor, model)` (_locateanything_server.py L76) — load of the pinned custom-code checkpoint: bf16 without `--quantization-config` (a pre-quantized checkpoint exits, needing Pro); with it (OpenRAL Pro, ADR-0123) NF4 bitsandbytes, a non-prequantized source taking its `BitsAndBytesConfig` from that config.
+- `_detect(processor, model, image, query, *, max_side, mode, max_new_tokens) -> str` (_locateanything_server.py L122) — One detection request → the model's raw generated text; `<ref>`/`<box>` parsing stays in the main-env backend.
+- `main() -> int` (_locateanything_server.py L169) — ZMQ REP loop (`ping`/`detect`/`shutdown`); `{"ok": False, "error": ...}` on exception rather than dying.
 
 ### `tools/da3_depth_sidecar.py` + `tools/_da3_depth_server.py`
 _Boot helper + server for the Depth Anything 3 monocular metric-depth sidecar, companion to `openral_perception_ros`'s depth-provider node. Runs in its own Python 3.12 venv behind a ZMQ REQ/REP + msgpack wire, since the model ships outside transformers; the provider republishes the reply as a depth image for nvblox. Loaded by file path so the deploy launch can autostart it under a plain interpreter._
@@ -852,15 +818,15 @@ _Determinism and meta-load helpers for the Robometer reward scorer. The NF4 shel
 - `is_prequantized_checkpoint(path) -> bool` (L63) — True if `path` holds a `model.safetensors` with bnb NF4 packed keys.
 
 ### `tools/_robometer_scorer.py`
-_In-process stateless scorer for the Robometer-4B reward monitor, companion to `RobometerInProcessReward`. Loaded directly by `reward_monitor_node` — no separate process or dedicated venv. Meta-builds lerobot's native reward-model skeleton and drops in OpenRAL's NF4 pre-quantized weights directly, with no bf16 spike and no extra download._
+_In-process stateless scorer for the Robometer-4B reward monitor, companion to `RobometerInProcessReward`. Loaded directly by `reward_monitor_node` — no separate process or dedicated venv. Meta-builds lerobot's native reward-model skeleton and drops in either the upstream bf16 shards (open default; processor from the pinned Qwen3-VL-4B-Instruct base) or OpenRAL's NF4 pre-quantized pack (the int4 variant, OpenRAL Pro) with no bf16 spike._
 
-- `_NATIVE_CONFIG_REPO: str` (L52) — `"lerobot/Robometer-4B"`, the HF repo `_native_config` downloads `config.json` from to meta-build the native module skeleton.
-- `class Scorer` (L107) — Meta-builds the native `RobometerRewardModel` and remaps + loads the NF4 prequant pack.
-  - `__init__(weights, device="cuda", *, meta_buffers=True)` (L110) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). Seeding `original_inv_freq` from `inv_freq` raises unless the rotary module's `rope_type` is `"default"`.
-  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L222) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
+- `_NATIVE_CONFIG_REPO: str` (L59) — `"lerobot/Robometer-4B"`, the HF repo `_native_config` downloads `config.json` from to meta-build the native module skeleton.
+- `class Scorer` (L127) — `Scorer(weights, device="cuda", *, quantization="nf4", meta_buffers=True)`: meta-builds the native `RobometerRewardModel` and remaps + loads the NF4 prequant pack (`nf4`) or the upstream bf16 checkpoint (`none`, `_load_full_precision`); a checkpoint of the other kind raises `ROSConfigError`.
+  - `__init__(weights, device="cuda", *, meta_buffers=True)` (L130) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). Seeding `original_inv_freq` from `inv_freq` raises unless the rotary module's `rope_type` is `"default"`.
+  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L318) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
 
 ### `tools/build_qwen_vlm_nf4_checkpoint.py`
-_Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general-nf4` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
+_Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
 
 - `main() -> int` (L56) — argparse (`--source`, `--out`, required `--quantization-config`: OpenRAL Pro's `BitsAndBytesConfig` kwargs from `sidecar_quantization_args`, ADR-0123); loads the upstream model once, quantizes to NF4, saves the weights + processor, then verifies the checkpoint reloads directly as 4-bit and answers a smoke query.
 
@@ -916,7 +882,7 @@ _Refreshes the `(LNN)` line citations in the `docs/methods/` inventory; `--check
 - `main(argv: list[str] | None = None) -> int` (L383) — CLI entry; `--check` / `--coverage` flags.
 
 ### `tools/build_robometer_nf4_checkpoint.py`
-_Builds the publishable pre-quantized Robometer-4B NF4 checkpoint: loads the upstream bf16 model, quantizes in place, and saves a self-contained directory the scorer can meta-load directly as 4-bit. Uploads to `OpenRAL/rskill-robometer_4b-any-general-nf4`._
+_Builds the publishable pre-quantized Robometer-4B NF4 checkpoint: loads the upstream bf16 model, quantizes in place, and saves a self-contained directory the scorer can meta-load directly as 4-bit. Uploads to `OpenRAL/rskill-robometer_4b-any-general`._
 
 - `main() -> int` — CLI entry; `--out <dir>` writes the quantized checkpoint directory. (L46)
 
@@ -956,7 +922,7 @@ _Pre-quantizes LingBot-VLA 2.0's Qwen3-VL backbone to an NF4 pack ahead of time 
 ### `tools/quantize_rskill.py`
 _Quantize a lerobot policy and upload the result to the HuggingFace Hub. Policy-agnostic counterpart to the in-process fast-path in `openral_sim._quantization`. Loads any lerobot policy via `from_pretrained`, quantizes in place, saves `model.safetensors` + `quantization_metadata.json`, and uploads to a target rSkill repo — the adapter's `load_prequantized_state_for_rskill` detects the metadata sentinel and skips the on-line nf4 conversion on every subsequent launch. Not part of CI — a one-shot Hub-mutating tool gated on `HF_TOKEN`._
 
-- `main() -> int` (L557) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
+- `main() -> int` (L559) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
 
 ### `tools/verify_test_envs.py`
 _Verifies selected optional test environments locally: syncs the matching dependency group declared in `tools/test_selection.toml`, runs its selected targets, and fails if any test skips. Hardware and externally-provisioned sidecars are opt-in since this script cannot create physical devices or proprietary simulator installs._

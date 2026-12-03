@@ -31,7 +31,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-pi05-makermods_metal-pick_place-bf16"
+name: "OpenRAL/rskill-pi05-makermods_metal-pick_place"
 version: "0.1.0"
 license: "permissive_research"
 role: "s1"

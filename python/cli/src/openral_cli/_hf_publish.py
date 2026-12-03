@@ -12,11 +12,15 @@ ignore-pattern filtering (CLAUDE.md §1.13).
   an existing public repo).
 * ``IGNORE_PATTERNS`` — same secrets / build-artifact glob as
   ``rskill_publisher``.
+* ``refuse_device_bound_artifacts`` — refuses a folder holding a TensorRT engine
+  (ADR-0139: an engine is compiled for one GPU and TensorRT version, so it is
+  built on the target from ONNX, never published).
 """
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from openral_core.exceptions import ROSConfigError
@@ -25,10 +29,15 @@ if TYPE_CHECKING:
     from huggingface_hub import HfApi
 
 __all__ = [
+    "DEVICE_BOUND_SUFFIXES",
     "IGNORE_PATTERNS",
     "ensure_private",
+    "refuse_device_bound_artifacts",
     "resolve_token",
 ]
+
+# Artifacts compiled for one device: never uploaded to the Hub (ADR-0139).
+DEVICE_BOUND_SUFFIXES: Final[frozenset[str]] = frozenset({".engine", ".plan", ".trt"})
 
 # Files / directories excluded from every HF Hub upload. Same set the
 # rSkill publisher uses — keeps secrets out of public-by-accident repos.
@@ -42,6 +51,37 @@ IGNORE_PATTERNS: Final[list[str]] = [
     ".DS_Store",
     "Thumbs.db",
 ]
+
+
+def refuse_device_bound_artifacts(folder: Path) -> None:
+    """Refuse to publish ``folder`` when it holds a device-compiled artifact.
+
+    A TensorRT engine (``*.engine`` / ``*.plan`` / ``*.trt``) runs only on the GPU
+    architecture and TensorRT version it was built with, so a downloaded one is
+    useless on most targets. Publish the ONNX graph instead; the target builds
+    its own engine (ADR-0139).
+
+    Args:
+        folder: The folder about to be uploaded.
+
+    Raises:
+        ROSConfigError: One or more device-compiled files are present.
+
+    Example:
+        >>> import tempfile
+        >>> refuse_device_bound_artifacts(Path(tempfile.mkdtemp()))  # nothing to refuse
+    """
+    found = sorted(
+        str(p.relative_to(folder))
+        for p in folder.rglob("*")
+        if p.is_file() and p.suffix.lower() in DEVICE_BOUND_SUFFIXES
+    )
+    if found:
+        raise ROSConfigError(
+            f"{folder}: refusing to publish device-compiled artifacts {found}. A TensorRT engine "
+            "is compiled for one GPU and TensorRT version; publish the ONNX graph and build the "
+            "engine on the target (ADR-0139)."
+        )
 
 
 def resolve_token(token_arg: str | None = None) -> str:

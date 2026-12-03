@@ -761,7 +761,7 @@
       "type": "string"
     },
     "QuantizationConfig": {
-      "description": "Full specification of how to quantize a skill's model weights.\n\nAttributes:\n    dtype: Target numeric format.\n    backend: Inference backend that will execute the model.\n    per_channel: Use per-channel (vs per-tensor) quantization.\n    calibration_dataset: HuggingFace dataset ID or local path used for\n        post-training calibration (INT8 / TensorRT only).\n    extra: Backend-specific overrides (e.g. ``{\"calibration_steps\": 128}``).\n        ``extra[\"pro_dtype\"]`` names the dtype to run at when OpenRAL Pro's\n        quantization module is installed (e.g. ``\"int4\"`` over an open\n        ``bf16``); it must be a ``QuantizationDtype`` value.\n\nExample:\n    >>> cfg = QuantizationConfig(dtype=QuantizationDtype.INT8)\n    >>> cfg.backend\n    <QuantizationBackend.PYTORCH: 'pytorch'>",
+      "description": "Full specification of how to quantize a skill's model weights.\n\nAttributes:\n    dtype: Target numeric format.\n    backend: Inference backend that will execute the model.\n    per_channel: Use per-channel (vs per-tensor) quantization.\n    calibration_dataset: HuggingFace dataset ID or local path used for\n        post-training calibration (INT8 / TensorRT only).\n    extra: Backend-specific overrides (e.g. ``{\"calibration_steps\": 128}``).\n        ``extra[\"pro_dtype\"]`` is deprecated (ADR-0139): it is read as\n        ``variants={pro_dtype: QuantizationVariant()}`` plus\n        ``pro_default=pro_dtype``.\n    variants: Quantized variants published with this rSkill, keyed by dtype\n        (ADR-0139). ``dtype`` is then the default variant and must be\n        fp32, fp16 or bf16, so open can load it. A variant of 8 bits or\n        fewer still needs OpenRAL Pro to load (ADR-0123).\n    pro_default: The variant to load when OpenRAL Pro's quantization module\n        is installed and the run names no dtype. Must be a key of ``variants``.\n\nExample:\n    >>> cfg = QuantizationConfig(dtype=QuantizationDtype.INT8)\n    >>> cfg.backend\n    <QuantizationBackend.PYTORCH: 'pytorch'>",
       "properties": {
         "dtype": {
           "$ref": "#/$defs/QuantizationDtype",
@@ -792,6 +792,27 @@
           "additionalProperties": true,
           "title": "Extra",
           "type": "object"
+        },
+        "variants": {
+          "additionalProperties": {
+            "$ref": "#/$defs/QuantizationVariant"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/QuantizationDtype"
+          },
+          "title": "Variants",
+          "type": "object"
+        },
+        "pro_default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuantizationDtype"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "QuantizationConfig",
@@ -810,6 +831,38 @@
       ],
       "title": "QuantizationDtype",
       "type": "string"
+    },
+    "QuantizationVariant": {
+      "additionalProperties": false,
+      "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    weights_uri: The variant's own pre-quantized checkpoint, a pinned\n        ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).\n        ``None`` = quantize the rSkill's default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> v = QuantizationVariant(weights_uri=\"hf://OpenRAL/rskill-x@\" + \"0\" * 40)\n    >>> v.backend.value, v.weights_uri.endswith(\"@\" + \"0\" * 40)\n    ('pytorch', True)",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/QuantizationBackend",
+          "default": "pytorch"
+        },
+        "weights_uri": {
+          "anyOf": [
+            {
+              "pattern": "^(?:hf:\\/\\/[A-Za-z0-9][A-Za-z0-9._-]*\\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?|local:\\/\\/[A-Za-z0-9._\\/-]+)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weights Uri"
+        },
+        "benchmarks": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Benchmarks",
+          "type": "object"
+        }
+      },
+      "title": "QuantizationVariant",
+      "type": "object"
     },
     "RSkillAction": {
       "description": "Closed vocabulary of high-level action verbs an rSkill can perform.\n\nDeclared on ``RSkillManifest.actions`` so the reasoner's LLM tool\npalette can present each skill with a structured \"what does it do\"\nlabel, in addition to the free-form ``description`` and the slug.\nThe LLM scores tools primarily on natural-language description, but\na closed verb vocabulary lets the palette pre-filter and lets the\nschema be unit-testable. New entries are additive.\n\nCategories (descriptive only \u2014 not part of the wire format):\n\n- Manipulation primitives: ``PICK``, ``PLACE``, ``PICK_AND_PLACE``,\n  ``TRANSFER``, ``GRASP``, ``RELEASE``.\n- Articulated / contact-rich: ``OPEN``, ``CLOSE``, ``PUSH``, ``PULL``,\n  ``SLIDE``, ``INSERT``, ``POUR``, ``WIPE``, ``ROTATE``.\n- Motion: ``REACH``; ``LOOK`` (aim a camera at a point).\n- Mobile (for mobile-manipulator embodiments): ``NAVIGATE``.\n- Social / expressive: ``WAVE``, ``SHAKE``.\n- Generalist marker: ``GENERALIST`` for foundation / multi-task\n  checkpoints (e.g. RoboCasa-365, DROID, MetaWorld-MT50). The palette\n  surfaces a generalist skill for goals that don't match a specific\n  verb.\n- Perception / reasoning (non-actuating S2 kinds): ``DETECT`` (detector),\n  ``QUERY`` (scene VLM), ``MONITOR`` (reward monitor),\n  ``PLAN`` (playbook decision procedure). These verbs are\n  registry/discovery metadata only \u2014 their skills are reached via\n  read-only reasoner tools or system-prompt injection, never an\n  ``ExecuteRskill`` dispatch.",

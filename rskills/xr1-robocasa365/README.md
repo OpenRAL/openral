@@ -8,17 +8,14 @@ tags:
 - rskill
 - xr1
 - vision-language-action
-- nf4
-- 4-bit
 - panda_mobile
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:panda_mobile
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 - robocasa365
-base_model:
-- XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa365
-base_model_relation: quantized
 inference: false
 openral:
   description: Apache-2.0 XR-1 RoboCasa365 checkpoint. The adapter keeps seven frames,
@@ -28,16 +25,19 @@ openral:
   min_vram_gb: null
   latency_ms: 120000.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
+base_model:
+- XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa365
+base_model_relation: quantized
 ---
 
 # XR-1 RoboCasa365
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > OpenRAL wrapper for Xiaomi Robotics' XR-1 RoboCasa365 checkpoint. `weights_uri`
-> is a SHA-pinned, pre-quantized NF4 pack (`policy_extras.prequantized_nf4: true`)
-> built from the SHA-pinned upstream `source_repo`; the adapter preserves the
+> is the SHA-pinned upstream checkpoint (bf16); the `int4` variant's `weights_uri`
+> is a SHA-pinned, pre-quantized NF4 pack built from it (OpenRAL Pro); the adapter preserves the
 > checkpoint's temporal three-camera contract.
 
 ## Preview
@@ -99,12 +99,12 @@ the manifest's `rc365` bindings.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4` |
+| `name` | `OpenRAL/rskill-xr1-panda_mobile-robocasa365` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
-| `runtime` / dtype | PyTorch sidecar / NF4 |
-| `weights_uri` | `hf://OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4` |
+| `runtime` / dtype | PyTorch sidecar / bf16 (variant `int4` = NF4) |
+| `weights_uri` | `hf://XiaomiRobotics/Xiaomi-Robotics-1-RoboCasa365@0d1aa76`; `int4` variant: `hf://OpenRAL/rskill-xr1-panda_mobile-robocasa365@045c871` |
 | `latency_budget.per_chunk_ms` | 120000 |
 | `is_commercial_use_allowed` | yes |
 

@@ -276,6 +276,10 @@ def test_selective_tests_short_circuit_the_release_pr() -> None:
     assert "release-please--*)" in select["run"], (
         "the select step must short-circuit release-please's branch"
     )
+    # A merge-queue ref is gh-readonly-queue/..., never the PR branch: there the
+    # version-churn diff check must decide alone, or the release PR's queue
+    # entry would select every lane (some unprovisionable on hosted runners).
+    assert 'if [ "$EVENT_NAME" = merge_group ]; then candidate=release-please--' in select["run"]
     for output in ("any=false", "full_run=false", "lanes=[]"):
         assert output in select["run"], (
             f"the guard must emit {output!r} — core_full is gated on full_run "
@@ -283,45 +287,48 @@ def test_selective_tests_short_circuit_the_release_pr() -> None:
         )
 
 
-def test_heavy_lanes_run_only_when_dispatched() -> None:
-    """The heavy lanes start only via workflow_dispatch, sent by heavy-lanes-trigger.
+def test_heavy_lanes_run_on_merge_queue_entries() -> None:
+    """The heavy lanes run on merge-queue entries; a PR run only defers to the queue.
 
-    They used to sit behind the ``heavy-lanes`` GitHub Environment's manual
-    approval. Now ``tools/heavy_lanes_trigger.py`` dispatches them once a PR is
-    ready, so: no environment gate may creep back, and no ``pull_request``
-    trigger either — a pull_request run would post ``heavy-lanes`` as skipped
-    (⇒ success) before the lanes ever ran, and the required check would stop
-    blocking anything.
+    Issue #807: a sweep used to dispatch the lanes once a PR was 0 commits behind
+    master, so N ready PRs merged one CI cycle at a time. A ``merge_group`` entry
+    is master + the PRs queued ahead + this one, so the lanes run there. GitHub
+    needs every required check green on the PR head before it can be queued, so
+    the ``pull_request`` run reports ``heavy-lanes`` WITHOUT running any lane —
+    which is only safe because no lane job runs on ``pull_request`` and every
+    required check also reports on ``merge_group``. No environment gate either.
     """
-    heavy = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/heavy-lanes.yml").read_text(encoding="utf-8")
-    )
+    workflows = REPO_ROOT / ".github/workflows"
+    heavy = yaml.safe_load((workflows / "heavy-lanes.yml").read_text(encoding="utf-8"))
     # PyYAML parses the bare `on:` key as boolean True.
-    assert set(heavy[True]) == {"workflow_dispatch"}
-
-    for workflow in ("heavy-lanes.yml", "heavy-lanes-trigger.yml", "test-selective.yml"):
-        jobs = yaml.safe_load(
-            (REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
-        )["jobs"]
-        assert all("environment" not in job for job in jobs.values()), (
-            f"{workflow}: lanes start automatically when ready, not behind an environment gate"
-        )
-    selective = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/test-selective.yml").read_text(encoding="utf-8")
+    assert set(heavy[True]) == {"merge_group", "pull_request", "workflow_dispatch"}
+    assert heavy["jobs"]["lanes-select"]["if"] == "github.event_name != 'pull_request'", (
+        "lanes are deferred to the merge queue on a PR"
     )
+    assert not (workflows / "heavy-lanes-trigger.yml").exists()
+
+    # Every workflow posting a required check (`quality`, `select-and-test`,
+    # `heavy-lanes`, `Verify Signed-off-by`) must report on queue entries, or
+    # the queue waits for a check that never comes.
+    for workflow in ("quality.yml", "test-selective.yml", "heavy-lanes.yml", "dco.yml"):
+        on = yaml.safe_load((workflows / workflow).read_text(encoding="utf-8"))[True]
+        assert "merge_group" in on, f"{workflow}: a required check must run on merge_group"
+
+    for workflow in ("heavy-lanes.yml", "test-selective.yml"):
+        jobs = yaml.safe_load((workflows / workflow).read_text(encoding="utf-8"))["jobs"]
+        assert all("environment" not in job for job in jobs.values()), (
+            f"{workflow}: lanes start automatically, not behind an environment gate"
+        )
+    selective = yaml.safe_load((workflows / "test-selective.yml").read_text(encoding="utf-8"))
     assert "lane" not in selective["jobs"] and "heavy-lanes" not in selective["jobs"]
 
-    trigger = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/heavy-lanes-trigger.yml").read_text(encoding="utf-8")
+    # The queue entry's diff range comes from the merge_group payload.
+    action = yaml.safe_load(
+        (REPO_ROOT / ".github/actions/select-tests/action.yml").read_text(encoding="utf-8")
     )
-    assert "pull_request" not in trigger[True] and "pull_request_target" not in trigger[True], (
-        "the trigger must run the default branch's code, never a PR's"
-    )
-    assert trigger["permissions"]["actions"] == "write"
-    # contents: write only to point heavy-lanes/fork-* at base-tree copies;
-    # statuses: write for the `heavy-lanes` waiting/running status.
-    assert trigger["permissions"]["contents"] == "write"
-    assert trigger["permissions"]["statuses"] == "write"
+    rng = next(s for s in action["runs"]["steps"] if s.get("id") == "range")
+    assert rng["env"]["MG_BASE"] == "${{ github.event.merge_group.base_sha }}"
+    assert rng["env"]["MG_HEAD"] == "${{ github.event.merge_group.head_sha }}"
 
 
 def test_release_please_reports_a_stalled_release() -> None:

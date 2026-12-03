@@ -42,7 +42,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-pi05-droid_franka_robotiq-droid_jointpos-bf16"
+name: "OpenRAL/rskill-pi05-droid_franka_robotiq-droid_jointpos"
 version: "0.1.0"
 license: "permissive_research"
 role: "s1"

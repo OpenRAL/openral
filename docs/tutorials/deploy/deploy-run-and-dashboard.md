@@ -230,7 +230,7 @@ tracker too, so it is sim-only for the same reason.
 For the public SO-101 SmolVLA skill:
 
 ```bash
-uv run openral rskill install OpenRAL/rskill-smolvla-so101-eraser_place-bf16
+uv run openral rskill install OpenRAL/rskill-smolvla-so101-eraser_place
 uv run openral deploy run --config scenes/deploy/so101_bench.yaml
 ```
 

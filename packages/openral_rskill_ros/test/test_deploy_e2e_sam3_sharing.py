@@ -165,7 +165,7 @@ def test_all_sam3_runs_in_the_locator_process() -> None:
 
 
 def test_a_sam2_segmenter_keeps_its_own_process() -> None:
-    entities = _compose("rskill-sam2_1-any-grasped_object_mask-bf16")
+    entities = _compose("rskill-sam2_1-any-grasped_object_mask")
     names = _node_names(entities)
     assert "openral_ros_image_detector" not in names  # the detector still folds in
     assert _LOCATOR_NODE in names and "openral_segmenter" in names
@@ -177,7 +177,7 @@ def test_a_graph_without_a_sam3_locator_composes_as_before() -> None:
     from launch_ros.actions import LifecycleNode
 
     entities = _compose(
-        "rskill-sam2_1-any-grasped_object_mask-bf16",
+        "rskill-sam2_1-any-grasped_object_mask",
         detector="omdet-turbo-indoor",
         locator="omdet-turbo-locator",
     )

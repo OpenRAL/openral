@@ -8,8 +8,6 @@ tags:
 - rskill
 - molmoact2
 - vision-language-action
-- nf4
-- 4-bit
 - so100_follower
 - so101_follower
 - rskill-kind:vla
@@ -17,30 +15,33 @@ tags:
 - embodiment:so100_follower
 - embodiment:so101_follower
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 - transformers
 - vla
 - so101
 - so100
 - manipulation
+inference: false
+openral:
+  description: 'MolmoAct2 (Ai2) finetuned on the SO-100/SO-101 teleop mixture: bf16
+    by default, plus an NF4 int4 variant for 8 GB GPUs (OpenRAL Pro). Emits 6-DoF
+    absolute joint-position chunks (size 10) for the SO-100/SO-101 follower arm. Flow-matching
+    action expert on Molmo2-ER VLM. Apache-2.0. norm_tag="so100_so101_molmoact2" travels
+    in the manifest''s image_preprocessing block (overridable via vla.extra.norm_tag).'
+  model_family: molmoact2
+  min_vram_gb: 11.0
+  latency_ms: 1000.0
+  runtime: pytorch
+  dtype: bf16
 base_model:
 - allenai/MolmoAct2-SO100_101
 base_model_relation: quantized
-inference: false
-openral:
-  description: MolmoAct2 (Ai2) finetuned on the SO-100/SO-101 teleop mixture, NF4-quantized
-    for 8 GB GPUs. Emits 6-DoF absolute joint-position chunks (size 10) for the SO-100/SO-101
-    follower arm. Flow-matching action expert on Molmo2-ER VLM. Apache-2.0. norm_tag="so100_so101_molmoact2"
-    travels in the manifest's image_preprocessing block (overridable via vla.extra.norm_tag).
-  model_family: molmoact2
-  min_vram_gb: 4.0
-  latency_ms: 1000.0
-  runtime: pytorch
-  dtype: int4
 ---
 
-# rskill-molmoact2-multi-so101-nf4
+# rskill-molmoact2-multi-so101
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — MolmoAct2 (Ai2's open action reasoning model: a
 > Molmo2-ER embodied-reasoning VLM backbone with a flow-matching
@@ -50,7 +51,7 @@ openral:
 > Robots: SO-100 and SO-101 follower arms. **Apache-2.0 weights** — commercial
 > use permitted.
 
-This package wraps `hf://OpenRAL/rskill-molmoact2-multi-so101-nf4` (an
+This package wraps `hf://OpenRAL/rskill-molmoact2-multi-so101` (an
 NF4-quantized mirror of `allenai/MolmoAct2-SO100_101`) with a `rskill.yaml`
 manifest that adds capability checking, license surfacing, latency budgets,
 and local registry integration. It does **not** copy model weights; they
@@ -97,8 +98,9 @@ onto the Molmo2-ER discrete-token VLM via per-layer KV-cache conditioning
 lerobot 0.6.0's vendored in-tree `MolmoAct2ForConditionalGeneration` and
 `MolmoAct2Processor` (config, processor and `norm_stats.json` from the
 manifest's `source_repo`), so no remote code executes and
-`OPENRAL_ALLOW_REMOTE_CODE` is not needed. It NF4-quantizes the model via
-bitsandbytes, overlays the prequantized pack from `weights_uri`, then drives it
+`OPENRAL_ALLOW_REMOTE_CODE` is not needed. Open, it loads the bf16 upstream; under
+OpenRAL Pro (the `int4` variant) it NF4-quantizes the model via bitsandbytes and
+overlays the prequantized pack from the variant's `weights_uri`. It then drives it
 through the checkpoint's own `predict_action(...)` continuous-action API. Two
 RGB camera streams plus a 6-D proprio state go in; a `(chunk_size, 6)` absolute
 joint-position chunk comes out, replayed one step at a time and re-inferred
@@ -153,13 +155,13 @@ the full-precision weights.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-molmoact2-multi-so101-nf4` |
+| `name` | `OpenRAL/rskill-molmoact2-multi-so101` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
 | `embodiment_tags` | `["so100_follower", "so101_follower"]` |
-| `runtime` / `quantization.dtype` | `pytorch` / `int4` (NF4) |
-| `weights_uri` | `hf://OpenRAL/rskill-molmoact2-multi-so101-nf4` |
+| `runtime` / `quantization.dtype` | `pytorch` / `bf16` (variant `int4` = NF4, `pro_default`) |
+| `weights_uri` | `hf://allenai/MolmoAct2-SO100_101@152569f` (upstream, bf16); `int4` variant: `hf://OpenRAL/rskill-molmoact2-multi-so101@85bfeb1` (NF4 pack) |
 | `chunk_size` / `n_action_steps` | 10 / unset (the adapter replays the full predicted chunk) |
 | `latency_budget.per_chunk_ms` | 1000 ms |
 | `is_commercial_use_allowed` (derived from `license`) | `true` (Apache-2.0) |
@@ -179,7 +181,7 @@ print(pkg.manifest.name, pkg.manifest.version)
 
 ```bash
 # CLI:
-uv run openral rskill install OpenRAL/rskill-molmoact2-multi-so101-nf4
+uv run openral rskill install OpenRAL/rskill-molmoact2-multi-so101
 uv run openral rskill check                # does this host meet the requirements?
 ```
 
@@ -228,7 +230,7 @@ host):
 # allenai is not a trusted remote-code org, so --trust-remote-code needs the ack:
 HF_TOKEN=<write-token> OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/quantize_rskill.py \
     --source allenai/MolmoAct2-SO100_101 \
-    --target OpenRAL/rskill-molmoact2-multi-so101-nf4 \
+    --target OpenRAL/rskill-molmoact2-multi-so101 \
     --loader transformers --trust-remote-code
 ```
 
@@ -242,7 +244,7 @@ recorded `reproduction_cli` (`--suite so101_tabletop`) cannot run yet.
 
 This rSkill package (`rskill.yaml`, `README.md`, `eval/so101.json`) is
 **Apache-2.0**. The wrapped weights at
-`hf://OpenRAL/rskill-molmoact2-multi-so101-nf4` (NF4 mirror of
+`hf://OpenRAL/rskill-molmoact2-multi-so101` (NF4 mirror of
 `allenai/MolmoAct2-SO100_101`) are also **Apache-2.0** (Ai2); commercial use
 is permitted. Review the upstream LICENSE before deployment.
 

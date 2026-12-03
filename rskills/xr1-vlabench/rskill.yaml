@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-xr1-franka_panda-vlabench-nf4"
+name: "OpenRAL/rskill-xr1-franka_panda-vlabench"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -31,10 +31,18 @@ actuators_required:
       gripper_convention: "normalized_open_unit"
 
 runtime: "pytorch"
+# Default bf16: the sidecar's `--quantization none` load of the pinned upstream
+# checkpoint at `weights_uri` (open). Variant int4 (OpenRAL Pro's pro_default,
+# ADR-0123/0139): the sidecar's `prequantized_nf4` load of the NF4 pack at the
+# variant's own pinned weights_uri, exported by `tools/xr1_sidecar.py --export-dir`.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
-weights_uri: "hf://OpenRAL/rskill-xr1-franka_panda-vlabench-nf4@b41e564376d57b3edf4be14a5ec439b7bcfbfd28"
+  variants:
+    int4:
+      weights_uri: "hf://OpenRAL/rskill-xr1-franka_panda-vlabench@b41e564376d57b3edf4be14a5ec439b7bcfbfd28"
+  pro_default: "int4"
+weights_uri: "hf://XiaomiRobotics/Xiaomi-Robotics-1-VLABench@2dfc33b390478f71737eacb4748333e6d8638a06"
 min_vram_gb:
   int4: 4.0  # measured 3.66 GiB process VRAM on RTX 4070 Laptop
 image_preprocessing:
@@ -49,7 +57,6 @@ latency_budget:
 policy_extras:
   xr1_profile: "vlabench_choice"
   crop_ratio: 1.0
-  prequantized_nf4: true
 
 paper_url: "https://arxiv.org/abs/2607.15330"
 source_repo: "hf://XiaomiRobotics/Xiaomi-Robotics-1-VLABench@2dfc33b390478f71737eacb4748333e6d8638a06"

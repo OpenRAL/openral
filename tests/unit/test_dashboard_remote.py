@@ -44,7 +44,7 @@ from starlette.websockets import WebSocketDisconnect
 from tests.unit.fakes.fake_openral_issuer import AUD, ISSUER, ORG, ROBOT, FakeBridge, FakeIssuer
 
 _REPO = Path(__file__).resolve().parents[2]
-_SKILL = "OpenRAL/rskill-smolvla-so101-eraser_place-bf16"
+_SKILL = "OpenRAL/rskill-smolvla-so101-eraser_place"
 _SITE = "https://www.openral.com"
 
 
@@ -89,7 +89,7 @@ def _store_with_manifest() -> TelemetryStore:
     """A store holding a real so101_follower manifest, ingested as the runtime sends it."""
     robot = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml"))
     skill = RSkillManifest.from_yaml(
-        str(_REPO / "rskills/rskill-smolvla-so101-eraser_place-bf16/rskill.yaml")
+        str(_REPO / "rskills/rskill-smolvla-so101-eraser_place/rskill.yaml")
     )
     manifest = build_robot_manifest(
         robot,

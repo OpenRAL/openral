@@ -9,7 +9,7 @@ model's own highest-scoring candidate of the three multimask hypotheses, and
 saving it as a 1-bit PNG:
 
   sam2_wrist_eraser_mask.png     240x320
-    source frame: rskills/rskill-smolvla-so101-eraser_place-bf16/media/wrist_mid.png
+    source frame: rskills/rskill-smolvla-so101-eraser_place/media/wrist_mid.png
     SO-101 wrist view holding an eraser
     model iou_score 0.8416, mask covers 5.45% of the frame
     GOOD CASE — cleanly isolates the eraser and excludes the jaws.

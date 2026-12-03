@@ -1472,7 +1472,7 @@ _ESTIMATED_DEPTH_PORT = 5772
 #: The estimated-depth provider's lifecycle node: a reasoner lifecycle peer.
 _ESTIMATED_DEPTH_PROVIDER = "openral_estimated_depth_provider"
 #: The mono SLAM path's depth skill: DA3-SMALL, which predicts its own camera.
-_SLAM_DEPTH_RSKILL = "rskill-da3_small-any-depth-bf16"
+_SLAM_DEPTH_RSKILL = "rskill-da3_small-any-depth"
 _SLAM_DEPTH_PORT = 5771
 
 
@@ -1484,7 +1484,7 @@ def _depth_rskill_manifest(ref: str) -> str:
 
     Example:
         >>> _depth_rskill_manifest(_SLAM_DEPTH_RSKILL).endswith(
-        ...     "rskills/rskill-da3_small-any-depth-bf16/rskill.yaml"
+        ...     "rskills/rskill-da3_small-any-depth/rskill.yaml"
         ... )
         True
     """

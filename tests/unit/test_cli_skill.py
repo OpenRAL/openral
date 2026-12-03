@@ -164,8 +164,8 @@ class TestSkillInstall:
     exercised against real in-tree ``rskills/`` fixtures.
     """
 
-    APACHE_REPO = "OpenRAL/rskill-act-franka_panda-libero-fp32"
-    NONCOMMERCIAL_REPO = "OpenRAL/rskill-locateanything_3b-any-general-nf4"
+    APACHE_REPO = "OpenRAL/rskill-act-franka_panda-libero"
+    NONCOMMERCIAL_REPO = "OpenRAL/rskill-locateanything_3b-any-general"
 
     def _invoke(
         self,
@@ -249,17 +249,17 @@ class TestSkillInstall:
     def test_bare_name_suggests_org_without_network(self, tmp_path: Path) -> None:
         """An org-less id must fail fast with an OpenRAL/ suggestion and never hit HF."""
         hub = _FakeHub({}, error=AssertionError("must not download"))
-        result = self._invoke(hub, tmp_path, "rskill-qwen35_4b-any-general-nf4")
+        result = self._invoke(hub, tmp_path, "rskill-qwen35_4b-any-general")
         assert result.exit_code != 0
         # Suggests the canonical org-qualified id …
-        assert "OpenRAL/rskill-qwen35_4b-any-general-nf4" in result.output
+        assert "OpenRAL/rskill-qwen35_4b-any-general" in result.output
         # … and points at the discovery command.
         assert "rskill search" in result.output
         # The org-less guard short-circuits before any network call.
         assert hub.download_calls == []
         assert hub.snapshot_calls == []
 
-    GATED_REPO = "OpenRAL/rskill-act-franka_panda-libero-fp32"
+    GATED_REPO = "OpenRAL/rskill-act-franka_panda-libero"
 
     @staticmethod
     def _http_error(error_cls: type[HfHubHTTPError], status: int) -> HfHubHTTPError:
@@ -344,14 +344,14 @@ class TestSkillSearch:
 
     # Recorded OpenRAL org listing — mirrors real in-tree skills.
     _RECORDED_IDS: ClassVar[list[str]] = [
-        "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32",
-        "OpenRAL/rskill-omdet_turbo-any-locator-fp16",
+        "OpenRAL/rskill-act-aloha-aloha_transfer_cube",
+        "OpenRAL/rskill-omdet_turbo-any-locator",
         _NOT_IN_TREE_ID,
         _BROKEN_ID,
     ]
     _MANIFEST_FIXTURES: ClassVar[dict[str, str]] = {
-        "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32": "rskills/act-aloha/rskill.yaml",
-        "OpenRAL/rskill-omdet_turbo-any-locator-fp16": "rskills/omdet-turbo-locator/rskill.yaml",
+        "OpenRAL/rskill-act-aloha-aloha_transfer_cube": "rskills/act-aloha/rskill.yaml",
+        "OpenRAL/rskill-omdet_turbo-any-locator": "rskills/omdet-turbo-locator/rskill.yaml",
     }
 
     def _run_search(
@@ -369,7 +369,7 @@ class TestSkillSearch:
         src = (self.REPO_ROOT / "rskills/act-aloha/rskill.yaml").read_text(encoding="utf-8")
         (not_in_tree_dir / "rskill.yaml").write_text(
             src.replace(
-                'name: "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32"',
+                'name: "OpenRAL/rskill-act-aloha-aloha_transfer_cube"',
                 f'name: "{self._NOT_IN_TREE_ID}"',
             ),
             encoding="utf-8",
@@ -481,10 +481,10 @@ class TestSkillSearch:
 
     def test_lists_valid_skills_with_install_hint(self, tmp_path: Path) -> None:
         """A query token present in both repo ids must surface both, plus the hint."""
-        result = self._run_search("fp", tmp_path=tmp_path)
+        result = self._run_search("rskill", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" in result.output
         assert "rskill install" in result.output
 
     def test_searches_openral_org_by_tag_no_hub_search(self, tmp_path: Path) -> None:
@@ -505,16 +505,16 @@ class TestSkillSearch:
         """
         result = self._run_search("bimanual chunks", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" not in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" not in result.output
 
     def test_unquoted_multi_word_query_matches_like_quoted(self, tmp_path: Path) -> None:
         """``search pick place`` (two argv tokens, no quotes) must behave the same
         as ``search "pick place"`` — QUERY is variadic and re-joined with spaces."""
         result = self._run_search("bimanual", "chunks", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" not in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" not in result.output
 
     def test_manifestless_repo_excluded_and_skip_surfaced(self, tmp_path: Path) -> None:
         """The broken repo must not appear as a hit, but its id IS named in the
@@ -527,42 +527,42 @@ class TestSkillSearch:
     def test_kind_filter_narrows_results(self, tmp_path: Path) -> None:
         result = self._run_search("--kind", "detector", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-omdet_turbo-any-locator-fp16" in result.output
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" not in result.output
+        assert "rskill-omdet_turbo-any-locator" in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" not in result.output
 
     def test_license_filter_narrows_results(self, tmp_path: Path) -> None:
         result = self._run_search("--license", "mit", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" not in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" not in result.output
 
     def test_family_filter_narrows_results(self, tmp_path: Path) -> None:
         """``--family act`` must keep the ACT policy and drop the (family-less) detector."""
         result = self._run_search("--family", "act", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" not in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" not in result.output
 
     def test_limit_caps_rows_after_sorting(self, tmp_path: Path) -> None:
         """``--limit 1`` must keep only the first hit in repo_id sort order."""
         result = self._run_search("--limit", "1", tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" not in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" not in result.output
 
     def test_default_limit_is_unlimited(self, tmp_path: Path) -> None:
         """The default (no ``--limit``) must show every match, not just the first 50."""
         result = self._run_search(tmp_path=tmp_path)
         assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube-fp32" in result.output
-        assert "rskill-omdet_turbo-any-locator-fp16" in result.output
+        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
+        assert "rskill-omdet_turbo-any-locator" in result.output
 
     def test_results_sorted_by_repo_id(self, tmp_path: Path) -> None:
         """Rows must appear in ascending ``repo_id`` order regardless of Hub listing order."""
         result = self._run_search(tmp_path=tmp_path)
         assert result.exit_code == 0
-        act_pos = result.output.index("rskill-act-aloha-aloha_transfer_cube-fp32")
-        omdet_pos = result.output.index("rskill-omdet_turbo-any-locator-fp16")
+        act_pos = result.output.index("rskill-act-aloha-aloha_transfer_cube")
+        omdet_pos = result.output.index("rskill-omdet_turbo-any-locator")
         assert act_pos < omdet_pos
 
     def test_local_column_shows_in_tree_and_missing(self, tmp_path: Path) -> None:
@@ -586,13 +586,13 @@ class TestSkillSearch:
         payload = json.loads(result.output)
         ids = {row["repo_id"] for row in payload}
         assert ids == {
-            "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32",
-            "OpenRAL/rskill-omdet_turbo-any-locator-fp16",
+            "OpenRAL/rskill-act-aloha-aloha_transfer_cube",
+            "OpenRAL/rskill-omdet_turbo-any-locator",
         }
         for row in payload:
             assert {"repo_id", "kind", "role", "license", "local", "model_family"} <= row.keys()
         by_id = {row["repo_id"]: row for row in payload}
-        act = by_id["OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32"]
+        act = by_id["OpenRAL/rskill-act-aloha-aloha_transfer_cube"]
         assert act["local"] == "in-tree"
         assert act["model_family"] == "act"
 
@@ -608,8 +608,8 @@ class TestSkillSearch:
         payload = json.loads(result.output)  # raises if anything but the array hit stdout
         ids = {row["repo_id"] for row in payload}
         assert ids == {
-            "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32",
-            "OpenRAL/rskill-omdet_turbo-any-locator-fp16",
+            "OpenRAL/rskill-act-aloha-aloha_transfer_cube",
+            "OpenRAL/rskill-omdet_turbo-any-locator",
         }
         assert self._BROKEN_ID not in ids
 

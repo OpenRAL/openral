@@ -120,11 +120,7 @@ def _starting_pose_skill() -> Any:
 
     skill = _make_constant_skill()
     skill.manifest = load_rskill_manifest(
-        str(
-            Path(__file__).resolve().parents[2]
-            / "rskills"
-            / "rskill-smolvla-so101-eraser_place-bf16"
-        )
+        str(Path(__file__).resolve().parents[2] / "rskills" / "rskill-smolvla-so101-eraser_place")
     ).model_copy(update={"embodiment_tags": ["so100_follower"]})
     return skill
 

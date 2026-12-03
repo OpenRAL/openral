@@ -48,7 +48,7 @@ def test_build_reward_monitor_propagates_contract() -> None:
     # published pre-quantized NF4 repo (the sidecar meta-loads it directly as 4-bit).
     assert manifest.weights_uri is not None
     assert mon._weights_source == manifest.weights_uri.removeprefix("hf://")
-    assert mon._weights_source.startswith("OpenRAL/rskill-robometer_4b-any-general-nf4@")
+    assert mon._weights_source.startswith("OpenRAL/rskill-robometer_4b-any-general@")
 
 
 @pytest.mark.skipif(
@@ -70,10 +70,10 @@ def test_build_reward_monitor_keeps_revision_pin() -> None:
     """An ``@rev`` pin on ``weights_uri`` reaches the scorer, which splits it off."""
     manifest = _load_manifest()
     pinned = manifest.model_copy(
-        update={"weights_uri": "hf://OpenRAL/rskill-robometer_4b-any-general-nf4@0123abcd"}
+        update={"weights_uri": "hf://OpenRAL/rskill-robometer_4b-any-general@0123abcd"}
     )
     mon = build_reward_monitor(pinned)
-    assert mon._weights_source == "OpenRAL/rskill-robometer_4b-any-general-nf4@0123abcd"
+    assert mon._weights_source == "OpenRAL/rskill-robometer_4b-any-general@0123abcd"
 
 
 def test_evenly_spaced_indices_bounds_frames() -> None:

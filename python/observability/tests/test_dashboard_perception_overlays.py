@@ -58,8 +58,8 @@ _MASK_UI_KEYS = {"masks", "rskill_id", "stamp_unix", "flip_180", "ts_unix"}
 
 # A real detector payload: the omdet-turbo indoor rSkill's manifest name is what
 # `build_manifest_detector` puts on the wire as `model_id`.
-_MODEL_ID = "OpenRAL/rskill-omdet_turbo-any-indoor-fp16"
-_SEGMENTER_ID = "OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16"
+_MODEL_ID = "OpenRAL/rskill-omdet_turbo-any-indoor"
+_SEGMENTER_ID = "OpenRAL/rskill-sam2_1-any-grasped_object_mask"
 
 
 def _objects_metadata() -> ObjectsMetadata:

@@ -6,11 +6,11 @@ name: test-selective
 # ~2.9k-test suite. Full `tests/sim/` and `tests/integration/` remain manual.
 # Selected opt-in sim targets (the "heavy lanes": LIBERO, RoboCasa, GR00T, …)
 # do NOT run here — they live in .github/workflows/heavy-lanes.yml, started
-# by heavy-lanes-trigger.yml once the PR is otherwise ready to merge.
+# on merge-queue entries.
 # See tools/select_tests.py and tools/test_selection.toml for selection logic.
 #
 # Job graph:
-#   select ──┬── core_full     (matrix: 4 file-shards + isolated) ──┐
+#   select ──┬── core_full     (matrix: 6 file-shards + isolated) ──┐
 #            └── core_selected (matrix: 6 target-shards + isolated) ┴── select-and-test
 #                                                                  (required check,
 #                                                                   every push)
@@ -59,6 +59,9 @@ on:
   pull_request:
     branches: [master]
     # See the NB above — no paths-ignore, on purpose.
+  # Required check: it must also report on merge-queue entries, where it runs
+  # on master + the PRs queued ahead + this one (docs/contributing/ci.md).
+  merge_group:
 
 permissions:
   contents: read
@@ -118,11 +121,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # File-based sharding (NR % 4 by sorted path) is unbalanced by
+        # File-based sharding (NR % 6 by sorted path) is unbalanced by
         # design — no per-test timing data is collected anywhere in this
-        # repo to split on. ponytail: a timing-based split is the upgrade
-        # if one shard measurably dominates.
-        shard: ["0", "1", "2", "3", "isolated"]
+        # repo to split on. Was 4: shard 0 ran 14-15 min against the 15 min
+        # timeout (merge queue, 2026-12-03) and one run was cancelled at 96%;
+        # 6 matches core_selected. Keep the count in step with `NR % 6` below.
+        # ponytail: a timing-based split is the upgrade if one shard still dominates.
+        shard: ["0", "1", "2", "3", "4", "5", "isolated"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/setup-test-env
@@ -158,7 +163,7 @@ jobs:
           for t in $ISOLATED_TARGETS; do
             ignore="$ignore --ignore=$t"
           done
-          files=$(find tests/unit -name 'test_*.py' | sort | awk -v k="${{ matrix.shard }}" 'NR % 4 == k')
+          files=$(find tests/unit -name 'test_*.py' | sort | awk -v k="${{ matrix.shard }}" 'NR % 6 == k')
           if [ -z "$files" ]; then
             echo "::notice::shard ${{ matrix.shard }} has no files."
             exit 0

@@ -22,7 +22,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-nat_vla-so101-pretrained-bf16"
+name: "OpenRAL/rskill-nat_vla-so101-pretrained"
 version: "0.1.0"
 license: "lfm1.0"
 role: "s1"

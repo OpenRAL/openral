@@ -9,13 +9,13 @@ tags:
 - rskill
 - rldx
 - vision-language-action
-- nf4
-- 4-bit
 - franka_panda
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
 - rskill-license:rlwrld_non_commercial
+- nf4
+- 4-bit
 - openral
 - vla
 - franka
@@ -31,16 +31,16 @@ openral:
     the `rldx` sidecar adapter; NF4 quantization (Qwen3-VL backbone and MSAT head)
     is required to fit on 8 GiB GPUs.
   model_family: rldx
-  min_vram_gb: 7.0
+  min_vram_gb: 18.0
   latency_ms: 1500.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
 license_link: https://huggingface.co/RLWRLD/RLDX-1-PT
 ---
 
-# rskill-rldx1_ft-franka_panda-libero_spatial-nf4
+# rskill-rldx1_ft-franka_panda-libero_spatial
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the checkpoint at bf16. With the OpenRAL Pro quantization package installed, the `int4` (NF4) variant (`pro_default`, ADR-0139) quantizes those weights at load. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
 > **openral rSkill** — RLWRLD's [RLDX-1-FT-LIBERO](https://huggingface.co/RLWRLD/RLDX-1-FT-LIBERO) (Qwen3-VL-8B backbone + Multi-Stream Action Transformer, ~6.9 B params), packaged for the [openral](https://github.com/OpenRAL/openral) robot agent framework.
 
@@ -83,7 +83,7 @@ Two RGB streams + an 8-D proprio state. The sidecar's `observation` adapter (`op
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4` |
+| `name` | `OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `rlwrld_non_commercial` (non-commercial, attribution-required; see [License](#license--read-this-first) above) |
 | `role` | `s1` |
@@ -177,7 +177,7 @@ import os
 os.environ["OPENRAL_ALLOW_NONCOMMERCIAL"] = "1"
 
 from openral_rskill.loader import rSkill
-pkg = rSkill.from_pretrained("OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4")
+pkg = rSkill.from_pretrained("OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial")
 
 # Or offline:
 pkg = rSkill.from_yaml("rskills/rldx1-ft-libero-nf4/rskill.yaml")
