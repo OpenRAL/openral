@@ -18,7 +18,7 @@ metadata:
   state_dim: 61
   action_dim: 23
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   chunk_size: 16
   n_action_steps: 1
   latency_budget: {per_chunk_ms: 1500.0}

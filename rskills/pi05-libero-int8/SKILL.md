@@ -19,7 +19,7 @@ metadata:
   action_dim: 7
   action_representation: delta_ee_6d_plus_gripper
   runtime: pytorch
-  quantization: int8/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 16.1, bf16: 8.1, int8: 6.4}
   chunk_size: 50
   n_action_steps: 25

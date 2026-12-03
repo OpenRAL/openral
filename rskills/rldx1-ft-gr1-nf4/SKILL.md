@@ -18,7 +18,7 @@ metadata:
   action_dim: 29
   action_representation: joint_positions
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {bf16: 18.0, int4: 7.0}
   chunk_size: 16
   latency_budget: {per_chunk_ms: 1500.0}
