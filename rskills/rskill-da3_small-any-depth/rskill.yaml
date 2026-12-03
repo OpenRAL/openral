@@ -8,7 +8,7 @@
 # safety kernel's world-collision map.
 
 schema_version: "0.2"
-name: "OpenRAL/rskill-da3_small-any-depth-bf16"
+name: "OpenRAL/rskill-da3_small-any-depth"
 version: "0.1.0"
 license: "apache-2.0"
 kind: "depth_estimator"

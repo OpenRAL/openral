@@ -35,7 +35,7 @@ openral deploy sim --config scenes/deploy/robocasa_baguette.yaml --no-enable-oct
 # Do NOT type in the dashboard prompt box (that hands control to the autonomous reasoner).
 tools/record_demo.sh clip1_robocasa_rldx 300
 ros2 action send_goal /openral/execute_rskill openral_msgs/action/ExecuteRskill \
-  "{rskill_id: 'OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa-nf4', \
+  "{rskill_id: 'OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa', \
     prompt: 'Pick the baguette from the counter and place it in the cabinet.', \
     deadline_s: 180.0}"
 ```

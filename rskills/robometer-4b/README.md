@@ -37,7 +37,7 @@ openral:
   dtype: int4
 ---
 
-# rskill-robometer_4b-any-general-nf4
+# rskill-robometer_4b-any-general
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
@@ -74,7 +74,7 @@ bowl is grasped and placed:
 ## Quick Start
 
 ```bash
-openral rskill install OpenRAL/rskill-robometer_4b-any-general-nf4
+openral rskill install OpenRAL/rskill-robometer_4b-any-general
 ```
 
 ```python
@@ -197,13 +197,13 @@ The model emits no action chunks and has no proprioception contract.
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-robometer_4b-any-general-nf4` |
+| `name` | `OpenRAL/rskill-robometer_4b-any-general` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s2` / `reward` |
 | `runtime` | `pytorch` |
 | `quantization.dtype` / `scheme` | `int4` / `nf4` |
-| `weights_uri` | `hf://OpenRAL/rskill-robometer_4b-any-general-nf4` (pre-quantized NF4, meta-loadable; built from the SHA-pinned upstream `source_repo`) |
+| `weights_uri` | `hf://OpenRAL/rskill-robometer_4b-any-general` (pre-quantized NF4, meta-loadable; built from the SHA-pinned upstream `source_repo`) |
 | `min_vram_gb.bf16` | 9.0 GB |
 | `min_vram_gb.int4` | 5.5 GB |
 | `reward.frame_window_s` / `target_fps` | 40.0 s / 3.0 fps (the Reasoner's verify scores the whole attempt start→now, not a trailing slice) |

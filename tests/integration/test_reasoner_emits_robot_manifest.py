@@ -28,8 +28,8 @@ from openral_core import RSkillManifest
 _LIVE_ROS = bool(os.getenv("OPENRAL_TEST_ROS_LIVE"))
 _REPO_ROOT = pathlib.Path(__file__).parent.parent.parent
 _ROBOT_YAML = _REPO_ROOT / "robots" / "so101_follower" / "robot.yaml"
-_SKILL_YAML = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place-bf16" / "rskill.yaml"
-_SKILL = "skill:OpenRAL/rskill-smolvla-so101-eraser_place-bf16"
+_SKILL_YAML = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place" / "rskill.yaml"
+_SKILL = "skill:OpenRAL/rskill-smolvla-so101-eraser_place"
 
 
 @pytest.mark.skipif(

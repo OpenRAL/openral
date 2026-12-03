@@ -51,8 +51,8 @@ pytest.importorskip("zmq")
 _REPO = Path(__file__).resolve().parents[2]
 _NODE = _REPO / "packages/openral_perception_ros/openral_perception_ros/depth_provider_node.py"
 _W, _H, _F = 640, 480, 500.0
-_DA3M = "rskill-da3metric_large-any-metric_depth-bf16"
-_DP2 = "rskill-depth_pro2_s-any-metric_depth-bf16"
+_DA3M = "rskill-da3metric_large-any-metric_depth"
+_DP2 = "rskill-depth_pro2_s-any-metric_depth"
 _RASTER = (120, 160)  # DA3's (h, w): a quarter of the camera image
 _PLANE_Z_M = 1.5
 _FRAME = "test_camera_optical_frame"
@@ -286,7 +286,7 @@ def test_research_only_depth_pro2_is_refused_without_the_opt_in(tmp_path: Path) 
 def test_a_relative_skill_is_refused_in_metric_mode(tmp_path: Path) -> None:
     """DA3-SMALL is not metric: the provider refuses to configure rather than map its depth."""
     got, sidecar, log = _run(
-        "depth-anything/DA3-SMALL", tmp_path, wait_s=8.0, skill="rskill-da3_small-any-depth-bf16"
+        "depth-anything/DA3-SMALL", tmp_path, wait_s=8.0, skill="rskill-da3_small-any-depth"
     )
     assert got["active"] is False
     assert sidecar.requests == 0 and "cloud" not in got

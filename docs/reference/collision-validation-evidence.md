@@ -1567,7 +1567,7 @@ shifted is *who trips*, not how the adjudicator scores it.
 The 2026-08-26 entry does not record which rSkill it ran, and its artifacts are
 gone (`outputs/` is gitignored), so its stop counts here are read off the table
 in this ledger rather than recomputed. The post-#200 rounds record
-`OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4` in every `verdicts.json`.
+`OpenRAL/rskill-xr1-panda_mobile-robocasa365` in every `verdicts.json`.
 **Policy invariance across this comparison therefore cannot be verified from the
 record** — a policy change between the batteries would move both success and
 stop class, and nothing checked in rules that out. Future entries should name

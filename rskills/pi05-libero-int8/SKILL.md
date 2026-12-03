@@ -5,7 +5,7 @@ description: >-
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8
+  rskill_id: OpenRAL/rskill-pi05-franka_panda-libero_spatial
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -19,7 +19,7 @@ metadata:
   action_dim: 7
   action_representation: delta_ee_6d_plus_gripper
   runtime: pytorch
-  quantization: int8/pytorch
+  quantization: bf16/pytorch
   min_vram_gb: {fp32: 16.1, bf16: 8.1, int8: 6.4}
   chunk_size: 50
   n_action_steps: 25
@@ -68,7 +68,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8")
+skill = rSkill.from_pretrained("OpenRAL/rskill-pi05-franka_panda-libero_spatial")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

@@ -156,7 +156,7 @@ class RobometerInProcessReward:
         self,
         *,
         model_id: str,
-        weights_source: str = "OpenRAL/rskill-robometer_4b-any-general-nf4",
+        weights_source: str = "OpenRAL/rskill-robometer_4b-any-general",
         num_bins: int = 100,
         success_threshold: float = 0.5,
         max_frames: int = 8,
@@ -246,11 +246,7 @@ def build_reward_monitor(
 
         return build_topreward_monitor(manifest)
     require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
-    raw = (
-        manifest.weights_uri
-        or manifest.source_repo
-        or "OpenRAL/rskill-robometer_4b-any-general-nf4"
-    )
+    raw = manifest.weights_uri or manifest.source_repo or "OpenRAL/rskill-robometer_4b-any-general"
     # hf://org/repo[@rev] -> "org/repo[@rev]" (the scorer splits the pin off for
     # snapshot_download; dropping it would load the repo's moving default branch);
     # local:///path -> "/path" (a pre-quantized checkpoint dir loaded directly as 4-bit).

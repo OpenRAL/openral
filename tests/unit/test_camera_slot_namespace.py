@@ -130,7 +130,7 @@ def test_in_process_adapter_checkpoint_keys(
     assert _ckpt_keys(skill, robot) == expected
 
 
-@pytest.mark.parametrize("skill", ["lingbot-vla2-robotwin", "lingbot-vla-4b-robotwin"])
+@pytest.mark.parametrize("skill", ["lingbot-vla-4b-robotwin"])
 def test_lingbot_slots_map_onto_the_sidecar_views(skill: str) -> None:
     from openral_sim.policies.lingbot_vla2 import _resolve_camera_io
 
@@ -144,7 +144,7 @@ def test_lingbot_slots_map_onto_the_sidecar_views(skill: str) -> None:
 def test_lingbot_without_aliases_fails_loud() -> None:
     from openral_sim.policies.lingbot_vla2 import _resolve_camera_io
 
-    skill = _skill("lingbot-vla2-robotwin")
+    skill = _skill("lingbot-vla-4b-robotwin")
     bare = skill.model_copy(update={"image_preprocessing": None})
     with pytest.raises(ROSConfigError, match="cam_high"):
         _resolve_camera_io(bare, {}, ["camera1", "camera2", "camera3"])

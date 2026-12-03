@@ -34,35 +34,39 @@ def _spec(skill: str) -> VLASpec:
     )
 
 
-# (skill, adapter default, dtype that must load)
+# (skill, adapter default, dtype that loads on open, dtype that loads under Pro)
 #
-# The expected column is what each family loaded BEFORE the unification, so a
-# regression here means a shipped checkpoint silently changed precision.
-_SHIPPED: list[tuple[str, str | None, str]] = [
-    ("pi05-libero-int8", None, "int8"),
-    ("molmoact2-libero-nf4", None, "nf4"),
-    ("openvla-oft-simpler-widowx-nf4", None, "nf4"),
-    # GR00T stores bf16 and NF4-packs at load; the manifest's `dtype` now
-    # declares what runs (int4 → nf4) and `extra.stored_dtype` what is stored.
-    ("gr00t-n17-libero", "nf4", "nf4"),
-    ("gr00t-n17-b1k-turning-on-radio", "nf4", "nf4"),
-    # RLDX declares int4, which normalises onto the sidecar's `nf4` token.
-    ("rldx1-ft-libero-nf4", "nf4", "nf4"),
-    ("rldx1-ft-gr1-nf4", "nf4", "nf4"),
-    ("xr1-vlabench", None, "nf4"),
-    ("lingbot-vla2-robotwin", "nf4", "nf4"),
-    ("smolvla-libero", None, "bf16"),
-    ("act-aloha", None, "fp32"),
-    ("diffusion-pusht", None, "fp32"),
+# A regression here means a shipped checkpoint silently changed precision. Since
+# ADR-0139 the quantized rSkills load a full-precision default on open and their
+# declared variant (``pro_default``) under Pro; the Pro column is the dtype each
+# loaded at before the migration.
+_SHIPPED: list[tuple[str, str | None, str, str]] = [
+    ("pi05-libero-int8", None, "bf16", "int8"),
+    # Pre-quantized packs keep their NF4 default until the packs move under variants/.
+    ("molmoact2-libero-nf4", None, "nf4", "nf4"),
+    ("openvla-oft-simpler-widowx-nf4", None, "bf16", "nf4"),
+    # GR00T's only unpacked load path is fp32 (the checkpoint is stored bf16).
+    ("gr00t-n17-libero", "nf4", "fp32", "nf4"),
+    ("gr00t-n17-b1k-turning-on-radio", "nf4", "bf16", "nf4"),
+    ("rldx1-ft-libero-nf4", "nf4", "bf16", "nf4"),
+    ("rldx1-ft-gr1-nf4", "nf4", "bf16", "nf4"),
+    ("xr1-vlabench", None, "nf4", "nf4"),
+    ("smolvla-libero", None, "bf16", "bf16"),
+    ("act-aloha", None, "fp32", "fp32"),
+    ("diffusion-pusht", None, "fp32", "fp32"),
     # xvla-libero stores F32 and its config.dtype is float32; the manifest used
     # to claim bf16 while fp32 ran.
-    ("xvla-libero", None, "fp32"),
+    ("xvla-libero", None, "fp32", "fp32"),
 ]
 
 
-@pytest.mark.parametrize(("skill", "default", "expected"), _SHIPPED)
-def test_shipped_skill_dtype_is_unchanged(skill: str, default: str | None, expected: str) -> None:
-    """Each in-tree skill still resolves to the dtype it loaded at before."""
+@pytest.mark.parametrize(("skill", "default", "on_open", "under_pro"), _SHIPPED)
+def test_shipped_skill_dtype_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch, skill: str, default: str | None, on_open: str, under_pro: str
+) -> None:
+    """Each in-tree skill resolves to its declared default, or its variant under Pro."""
+    monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
+    expected = under_pro if pro_quantization_installed() else on_open
     manifest = load_rskill_manifest(f"rskills/{skill}")
     plan = plan_quantization(_spec(skill), manifest, default=default)
     assert plan.dtype == expected
@@ -75,7 +79,7 @@ def test_internvla_runs_bf16_on_open_and_nf4_under_pro(monkeypatch: pytest.Monke
     Runs either way: the expectation follows whether Pro is installed on this host.
     """
     monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
-    skill = "rskill-internvla_n1-mobile_base-vln-nf4"
+    skill = "rskill-internvla_n1-mobile_base-vln"
     manifest = load_rskill_manifest(f"rskills/{skill}")
     pro = pro_quantization_installed()
     plan = plan_quantization(_spec(skill), manifest, default="bf16")
@@ -94,7 +98,7 @@ def test_vram_checks_budget_the_resolved_dtype(monkeypatch: pytest.MonkeyPatch) 
     A Pro host running InternVLA-N1 with ``OPENRAL_QUANTIZATION_DTYPE=bf16`` loads
     16.6 GB; budgeting the manifest's Pro dtype (7.0 GB) accepted a pair that OOMs.
     """
-    vla = load_rskill_manifest("rskills/rskill-internvla_n1-mobile_base-vln-nf4")
+    vla = load_rskill_manifest("rskills/rskill-internvla_n1-mobile_base-vln")
     reward = load_rskill_manifest("rskills/robometer-4b")  # int4, 5.5 GB
 
     monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
@@ -138,10 +142,10 @@ def test_resolved_dtype_reads_policy_extras_like_the_runner(
 ) -> None:
     """``spec=None`` is the deploy runner's spec: ``policy_extras["dtype"]`` overrides."""
     monkeypatch.delenv(QUANTIZATION_DTYPE_ENV, raising=False)
-    vla = load_rskill_manifest("rskills/rskill-internvla_n1-mobile_base-vln-nf4")
+    vla = load_rskill_manifest("rskills/rskill-internvla_n1-mobile_base-vln")
     pinned = vla.model_copy(update={"policy_extras": {**vla.policy_extras, "dtype": "bf16"}})
     assert resolved_runtime_dtype(pinned) == QuantizationDtype.BF16
-    assert resolved_runtime_dtype(vla, _spec("rskill-internvla_n1-mobile_base-vln-nf4")) == (
+    assert resolved_runtime_dtype(vla, _spec("rskill-internvla_n1-mobile_base-vln")) == (
         resolved_runtime_dtype(vla)
     )
 
@@ -155,10 +159,15 @@ def test_pro_dtype_must_be_a_quantization_dtype() -> None:
 
 
 def test_gr00t_manifests_declare_the_runtime_dtype() -> None:
-    """VRAM preflight and dtype checks key `quantization.dtype`: it must be what runs."""
-    for skill in ("gr00t-n17-libero", "gr00t-n17-b1k-turning-on-radio"):
+    """`quantization.dtype` is what runs unpacked; the NF4 pack is the int4 variant."""
+    for skill, default in (
+        ("gr00t-n17-libero", QuantizationDtype.FP32),
+        ("gr00t-n17-b1k-turning-on-radio", QuantizationDtype.BF16),
+    ):
         quant = load_rskill_manifest(f"rskills/{skill}").quantization
-        assert quant.dtype is QuantizationDtype.INT4
+        assert quant.dtype is default
+        assert set(quant.variants) == {QuantizationDtype.INT4}
+        assert quant.pro_default is QuantizationDtype.INT4
         assert quant.extra["stored_dtype"] == "bf16"
 
 
@@ -172,8 +181,8 @@ def test_env_override_reaches_every_family() -> None:
             _spec("pi05-libero-int8"), load_rskill_manifest("rskills/pi05-libero-int8")
         )
         sidecar = plan_quantization(
-            _spec("gr00t-n17-libero"),
-            load_rskill_manifest("rskills/gr00t-n17-libero"),
+            _spec("rldx1-ft-libero-nf4"),
+            load_rskill_manifest("rskills/rldx1-ft-libero-nf4"),
             default="nf4",
         )
     finally:
@@ -195,14 +204,15 @@ def test_env_beats_spec_extra_beats_manifest() -> None:
     )
     assert plan_quantization(spec_bf16, manifest).source == "spec_extra"
 
-    os.environ[QUANTIZATION_DTYPE_ENV] = "fp32"
+    os.environ[QUANTIZATION_DTYPE_ENV] = "int8"
     try:
         plan = plan_quantization(spec_bf16, manifest)
     finally:
         del os.environ[QUANTIZATION_DTYPE_ENV]
-    assert (plan.dtype, plan.source) == ("fp32", "env")
+    assert (plan.dtype, plan.source) == ("int8", "env")
 
-    assert plan_quantization(_spec("pi05-libero-int8"), manifest).source == "manifest"
+    expected_source = "manifest_pro" if pro_quantization_installed() else "manifest"
+    assert plan_quantization(_spec("pi05-libero-int8"), manifest).source == expected_source
     bare = VLASpec(id="x", weights_uri="r", device="auto", extra={})
     assert plan_quantization(bare, None, default="nf4").source == "default"
 
@@ -210,10 +220,11 @@ def test_env_beats_spec_extra_beats_manifest() -> None:
     assert (unset.dtype, unset.quantize, unset.source) == (None, False, "unset")
 
 
-def test_int4_normalises_to_the_token_sidecars_accept() -> None:
+def test_int4_normalises_to_the_token_sidecars_accept(monkeypatch: pytest.MonkeyPatch) -> None:
     """`tools/behavior_groot_sidecar.py` argparse only accepts none/nf4/int8."""
     manifest = load_rskill_manifest("rskills/rldx1-ft-libero-nf4")
-    assert manifest.quantization.dtype.value == "int4"
+    assert QuantizationDtype.INT4 in manifest.quantization.variants
+    monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int4")
     assert plan_quantization(_spec("rldx1-ft-libero-nf4"), manifest).dtype == "nf4"
 
 
@@ -258,11 +269,11 @@ def test_typed_spec_quantization_beats_untyped_extra() -> None:
     spec = VLASpec(
         id="pi05",
         weights_uri="rskills/pi05-libero-int8",
-        quantization=QuantizationConfig(dtype=QuantizationDtype.INT4),
+        quantization=QuantizationConfig(dtype=QuantizationDtype.INT8),
         extra={"dtype": "bf16"},
     )
     plan = plan_quantization(spec, manifest)
-    assert (plan.dtype, plan.source) == ("nf4", "spec_quantization")
+    assert (plan.dtype, plan.source) == ("int8", "spec_quantization")
 
 
 def test_unsupported_dtype_raises_naming_family_and_set(
@@ -291,7 +302,7 @@ def test_sidecar_token_maps_bf16_onto_unquantized_mode(
     monkeypatch: pytest.MonkeyPatch, raw: str, expected: str
 ) -> None:
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, raw)
-    plan = plan_quantization(_spec("lingbot-vla2-robotwin"), None)
+    plan = plan_quantization(_spec("lingbot-vla-4b-robotwin"), None)
     assert sidecar_quant_token(plan, frozenset({"none", "nf4"}), "lingbot_vla2") == expected
 
 
@@ -300,6 +311,6 @@ def test_sidecar_token_rejects_what_the_sidecar_cannot_parse(
 ) -> None:
     """LingBot's argparse has no int8 choice; it used to crash the sidecar boot."""
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "int8")
-    plan = plan_quantization(_spec("lingbot-vla2-robotwin"), None)
+    plan = plan_quantization(_spec("lingbot-vla-4b-robotwin"), None)
     with pytest.raises(ROSConfigError, match="lingbot_vla2 cannot load dtype 'int8'"):
         sidecar_quant_token(plan, frozenset({"none", "nf4"}), "lingbot_vla2")

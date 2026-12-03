@@ -133,7 +133,7 @@ question, where `ros_image_detector_node` answers a semantic one: *"which pixels
 of camera Y's current view belong to the thing under **this 3-D point**?"* It
 serves `/openral/perception/segment_in_view` (`openral_msgs/srv/SegmentInView`)
 from an in-process SAM 2.1 hiera-small — the
-`rskills/rskill-sam2_1-any-grasped_object_mask-bf16` rSkill — and its one caller
+`rskills/rskill-sam2_1-any-grasped_object_mask` rSkill — and its one caller
 is the HAL's vision attachment-evidence bridge
 (`openral_hal.vision_attachment_bridge`), at attach / detach / regrasp events.
 One shot per event, never per frame.

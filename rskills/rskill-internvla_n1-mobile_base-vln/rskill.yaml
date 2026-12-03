@@ -21,7 +21,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-internvla_n1-mobile_base-vln-nf4"
+name: "OpenRAL/rskill-internvla_n1-mobile_base-vln"
 version: "0.1.0"
 license: "cc-by-nc-sa-4.0"   # InternVLA-N1 weights are non-commercial (guard: OPENRAL_ALLOW_NONCOMMERCIAL=1)
 # `role: s1` = an ExecuteSkill-dispatchable closed-loop policy (like smolvla /

@@ -31,7 +31,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-lingbot_va_a1-galaxea_a1-fruit_placement-bf16
+# rskill-lingbot_va_a1-galaxea_a1-fruit_placement
 
 > **OpenRAL rSkill** — a LingBot-VA fruit-placement policy for the Galaxea A1,
 > deployed through OpenRAL's observation, typed-action, safety-kernel, and HAL
@@ -114,7 +114,7 @@ enable the vendor AnyGrasp/AnyEffector path.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement-bf16` |
+| `name` | `OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `model_family` | `lingbot_va_a1` |

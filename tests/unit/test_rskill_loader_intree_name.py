@@ -18,7 +18,7 @@ import pytest
 from openral_rskill import loader
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_SMOLVLA_ID = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+_SMOLVLA_ID = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 
 
 @pytest.fixture

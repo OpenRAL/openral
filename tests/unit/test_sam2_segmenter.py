@@ -28,9 +28,9 @@ from openral_runner.backends.gstreamer.sam2_segmenter import (
 )
 from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
 
-_RSKILL = Path("rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml")
-_WRIST_FRAME = Path("rskills/rskill-smolvla-so101-eraser_place-bf16/media/wrist_mid.png")
-_FRONT_FRAME = Path("rskills/rskill-smolvla-so101-eraser_place-bf16/media/front_mid.png")
+_RSKILL = Path("rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml")
+_WRIST_FRAME = Path("rskills/rskill-smolvla-so101-eraser_place/media/wrist_mid.png")
+_FRONT_FRAME = Path("rskills/rskill-smolvla-so101-eraser_place/media/front_mid.png")
 
 # The prompt convention the design used: a point at (0.52*W, 0.68*H), standing in
 # for the TF-projected tool center point on a wrist view.
@@ -106,7 +106,7 @@ def test_real_manifest_builds_the_sam2_backend() -> None:
     backend = build_manifest_segmenter(manifest)
     assert isinstance(backend, Sam2Segmenter)
     assert backend.kind == "segmenter"
-    assert backend.model_id == "OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16"
+    assert backend.model_id == "OpenRAL/rskill-sam2_1-any-grasped_object_mask"
 
 
 def test_build_manifest_segmenter_rejects_a_detector_manifest() -> None:

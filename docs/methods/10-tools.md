@@ -149,7 +149,7 @@ _The four-scene collision-stack validation matrix as one versioned command, emit
 
 - `REPO_ROOT: Final[Path]` (L61) — `Path(__file__).resolve().parents[1]`.
 - `OUTPUT_ROOT: Final[Path]` (L62) — `REPO_ROOT/"outputs"/"validation-matrix"`.
-- `DEFAULT_RSKILL_ID: Final[str]` (L120) — `"OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"`.
+- `DEFAULT_RSKILL_ID: Final[str]` (L120) — `"OpenRAL/rskill-xr1-panda_mobile-robocasa365"`.
 - `LAUNCH_FAILED_MARKER: Final[str] = "launch_failed.txt"` (L1104) — Suffix of the runner's own launch-failure marker file, the first thing `detect_launch_failure` checks for.
 - `DISPATCH_READY_TIMEOUT_S: Final[float] = 180.0` (L2201) — Timeout bound for the goal re-dispatch loop when the graph answers but is not assembled yet (paired with `DISPATCH_RETRY_INTERVAL_S`).
 - `@dataclass(frozen=True) class SceneSpec(key, config, prompt, deadline_s)` — One matrix row; `config` is the tracked DeployScene YAML, and the round launches a resolved copy carrying the seed and CLI-less pins. (L80)
@@ -826,7 +826,7 @@ _In-process stateless scorer for the Robometer-4B reward monitor, companion to `
   - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L222) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
 
 ### `tools/build_qwen_vlm_nf4_checkpoint.py`
-_Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general-nf4` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
+_Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
 
 - `main() -> int` (L56) — argparse (`--source`, `--out`, required `--quantization-config`: OpenRAL Pro's `BitsAndBytesConfig` kwargs from `sidecar_quantization_args`, ADR-0123); loads the upstream model once, quantizes to NF4, saves the weights + processor, then verifies the checkpoint reloads directly as 4-bit and answers a smoke query.
 
@@ -882,7 +882,7 @@ _Refreshes the `(LNN)` line citations in the `docs/methods/` inventory; `--check
 - `main(argv: list[str] | None = None) -> int` (L383) — CLI entry; `--check` / `--coverage` flags.
 
 ### `tools/build_robometer_nf4_checkpoint.py`
-_Builds the publishable pre-quantized Robometer-4B NF4 checkpoint: loads the upstream bf16 model, quantizes in place, and saves a self-contained directory the scorer can meta-load directly as 4-bit. Uploads to `OpenRAL/rskill-robometer_4b-any-general-nf4`._
+_Builds the publishable pre-quantized Robometer-4B NF4 checkpoint: loads the upstream bf16 model, quantizes in place, and saves a self-contained directory the scorer can meta-load directly as 4-bit. Uploads to `OpenRAL/rskill-robometer_4b-any-general`._
 
 - `main() -> int` — CLI entry; `--out <dir>` writes the quantized checkpoint directory. (L46)
 

@@ -15,7 +15,7 @@
 # sam3-locator (README "License"). Gated: accept the licence and set HF_TOKEN.
 
 schema_version: "0.1"
-name: "OpenRAL/rskill-sam3-any-continuous-bf16"
+name: "OpenRAL/rskill-sam3-any-continuous"
 version: "0.1.0"
 license: "proprietary"
 role: "s1"

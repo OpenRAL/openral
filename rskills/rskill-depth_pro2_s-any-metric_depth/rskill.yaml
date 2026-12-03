@@ -11,7 +11,7 @@
 # re-hosted. Code (ml-depth-pro-2) is installed into the sidecar venv at a pinned commit.
 
 schema_version: "0.2"
-name: "OpenRAL/rskill-depth_pro2_s-any-metric_depth-bf16"
+name: "OpenRAL/rskill-depth_pro2_s-any-metric_depth"
 version: "0.1.0"
 license: "apple-amlr"
 kind: "depth_estimator"

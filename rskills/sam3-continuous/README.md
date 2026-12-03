@@ -27,7 +27,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-sam3-any-continuous-bf16
+# rskill-sam3-any-continuous
 
 > **OpenRAL rSkill** — Meta SAM 3 packaged as the **always-on** (continuous)
 > open-vocabulary detector (`mode: continuous`). It runs unprompted on every
@@ -123,7 +123,7 @@ Embodiment-agnostic — the only requirement is an RGB camera stream.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-sam3-any-continuous-bf16` |
+| `name` | `OpenRAL/rskill-sam3-any-continuous` |
 | `version` | `0.1.0` |
 | `license` | `proprietary` (SAM License) |
 | `role` / `kind` | `s1` / `detector` |

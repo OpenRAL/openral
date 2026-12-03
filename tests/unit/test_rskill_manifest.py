@@ -910,7 +910,7 @@ def _vlm_manifest_dict() -> dict[str, object]:
     """Minimal valid manifest dict for kind='vlm'."""
     return {
         "schema_version": "0.1",
-        "name": "OpenRAL/rskill-qwen35_4b-any-general-nf4",
+        "name": "OpenRAL/rskill-qwen35_4b-any-general",
         "version": "0.1.0",
         "license": "apache-2.0",
         "role": "s2",
@@ -948,7 +948,7 @@ class TestVlmKind:
         assert m.role == "s2"
         # weights_uri is the deployable pre-quantized NF4 checkpoint; source_repo
         # is the SHA-pinned upstream it was quantized from (provenance).
-        assert str(m.weights_uri).startswith("hf://OpenRAL/rskill-qwen35_4b-any-general-nf4@")
+        assert str(m.weights_uri).startswith("hf://OpenRAL/rskill-qwen35_4b-any-general@")
         assert m.source_repo is not None and m.source_repo.startswith("hf://Qwen/Qwen3.5-4B@")
 
     def test_vlm_missing_weights_uri_raises(self) -> None:
@@ -1020,7 +1020,7 @@ class TestRepoNameIsCanonical:
         from openral_core import repo_name_is_canonical
 
         assert repo_name_is_canonical(
-            "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16", kind="vla"
+            "OpenRAL/rskill-smolvla-franka_panda-libero_spatial", kind="vla"
         )
 
     def test_valid_playbook_name(self) -> None:
@@ -1100,7 +1100,7 @@ class TestRepoNameIsCanonical:
     def test_owner_prefix_optional(self) -> None:
         from openral_core import repo_name_is_canonical
 
-        assert repo_name_is_canonical("rskill-smolvla-franka_panda-libero_spatial-bf16", kind="vla")
+        assert repo_name_is_canonical("rskill-smolvla-franka_panda-libero_spatial", kind="vla")
 
 
 class TestCanonicalTokenSets:

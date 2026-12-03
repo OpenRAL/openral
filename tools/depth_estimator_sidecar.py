@@ -14,7 +14,7 @@ license guard, then hands over to the backend for the manifest's ``runtime``:
 Usage::
 
     python tools/depth_estimator_sidecar.py \\
-        --manifest rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml --port 5772
+        --manifest rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml --port 5772
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def family_command(manifest_path: str, host: str, port: int) -> list[str]:
 
     Example:
         >>> cmd = family_command(
-        ...     "rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml",
+        ...     "rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml",
         ...     "127.0.0.1",
         ...     5772,
         ... )

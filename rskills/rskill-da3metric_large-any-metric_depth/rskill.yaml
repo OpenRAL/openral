@@ -7,7 +7,7 @@
 # robot with no depth sensor. An ESTIMATE, not a measurement.
 
 schema_version: "0.2"
-name: "OpenRAL/rskill-da3metric_large-any-metric_depth-bf16"
+name: "OpenRAL/rskill-da3metric_large-any-metric_depth"
 version: "0.1.0"
 license: "apache-2.0"
 kind: "depth_estimator"  # perception producer; emits a depth raster, no Action

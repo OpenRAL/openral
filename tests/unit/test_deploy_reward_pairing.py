@@ -44,9 +44,9 @@ def test_palette_contains_smolvla_which_names_its_reward_model() -> None:
     declares `reward_rskill_name` (the pairing the deploy must honour)."""
     vlas = [m for m in _capability_matched_manifests(_REPO_ROOT, _franka()) if m.kind == "vla"]
     by_name = {m.name: m for m in vlas}
-    skill_name = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+    skill_name = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
     assert skill_name in by_name
-    assert by_name[skill_name].reward_rskill_name == "OpenRAL/rskill-robometer_4b-any-general-nf4"
+    assert by_name[skill_name].reward_rskill_name == "OpenRAL/rskill-robometer_4b-any-general"
 
 
 def test_explicit_reward_manifest_wins() -> None:
@@ -101,9 +101,9 @@ def test_preflight_passes_on_8gb_card() -> None:
         reward_manifest_path=str(_ROBOMETER),
         gpu_budget_gb=8.0,
     )
-    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16" not in refused
-    assert "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4" in refused  # 7.0 GB
-    assert "OpenRAL/rskill-act-franka_panda-libero-fp32" in refused  # undeclared
+    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" not in refused
+    assert "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial" in refused  # 7.0 GB
+    assert "OpenRAL/rskill-act-franka_panda-libero" in refused  # undeclared
 
 
 def test_preflight_budgets_the_dtype_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,7 +117,7 @@ def test_preflight_budgets_the_dtype_override(monkeypatch: pytest.MonkeyPatch) -
         reward_manifest_path=str(_ROBOMETER),
         gpu_budget_gb=80.0,  # only fp32-declared policies (pi05 / 3dda …) remain
     )
-    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16" in refused
+    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" in refused
 
 
 def test_preflight_hard_exits_when_no_vla_fits(tmp_path: pathlib.Path) -> None:

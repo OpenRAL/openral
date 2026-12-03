@@ -36,7 +36,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-cosmos3-franka_panda-libero-bf16
+# rskill-cosmos3-franka_panda-libero
 
 > **OpenRAL rSkill** — NVIDIA Cosmos 3 Edge fine-tuned on LIBERO, run **in-process**
 > through lerobot's `Cosmos3Policy` as an action policy for the Franka Panda
@@ -121,7 +121,7 @@ reproduced here.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-cosmos3-franka_panda-libero-bf16` |
+| `name` | `OpenRAL/rskill-cosmos3-franka_panda-libero` |
 | `model_family` | `cosmos3` |
 | `license` | `openmdw-1.1` (weights); OpenRAL code Apache-2.0 |
 | `quantization.dtype` | `bf16` |

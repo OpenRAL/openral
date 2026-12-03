@@ -304,7 +304,7 @@ Everything above drove the base with a direct `NavigateToPose` and the reasoner
 off, so `attached_objects` stayed 0 throughout. This is the first run with a
 **policy** actually executing the scene: `openral deploy sim` on the full stack,
 then one `ExecuteRskill` goal at
-`OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4` with the scene's own
+`OpenRAL/rskill-xr1-panda_mobile-robocasa365` with the scene's own
 instruction, 600 s deadline.
 
 ```json

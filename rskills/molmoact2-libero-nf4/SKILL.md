@@ -5,7 +5,7 @@ description: >-
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4
+  rskill_id: OpenRAL/rskill-molmoact2-franka_panda-libero_spatial
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -26,7 +26,7 @@ metadata:
   latency_budget: {per_chunk_ms: 1000.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
-  weights_uri: hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4@7cd8070161663a2dfe11c00cd1e1a7b59e4787fd
+  weights_uri: hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial@7cd8070161663a2dfe11c00cd1e1a7b59e4787fd
   source_repo: hf://allenai/MolmoAct2-LIBERO@0d24a92bd1faf321ef497c3bbd5681af97c65aa2
   paper_url: https://arxiv.org/abs/2605.02881
 ---
@@ -68,7 +68,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4")
+skill = rSkill.from_pretrained("OpenRAL/rskill-molmoact2-franka_panda-libero_spatial")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

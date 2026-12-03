@@ -16,7 +16,7 @@ Run (a sourced ROS 2 overlay and the scene's rSkill/prompt)::
 
     python tools/deploy_sim_batch.py --scene scenes/deploy/isaac_leisaac_pick_orange.yaml \\
         --out /tmp/batch --mode persistent --seeds 1,2,3,4 --sidecar-port 41300 \\
-        --rskill-id OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16 \\
+        --rskill-id OpenRAL/rskill-smolvla-so101-leisaac_pick_orange \\
         --prompt "Grab orange and place into plate" --deadline-s 90
 
 ``--record`` also bags each episode's kernel inputs and verdicts (``kernel_replay_diff``'s

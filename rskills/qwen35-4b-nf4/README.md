@@ -34,7 +34,7 @@ openral:
   dtype: int4
 ---
 
-# rskill-qwen35_4b-any-general-nf4
+# rskill-qwen35_4b-any-general
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
@@ -52,7 +52,7 @@ Real answer of this skill's `QwenSceneVlm` (built by `build_scene_vlm` from this
 ## Quick Start
 
 ```bash
-openral rskill install OpenRAL/rskill-qwen35_4b-any-general-nf4
+openral rskill install OpenRAL/rskill-qwen35_4b-any-general
 ```
 
 ```python
@@ -114,7 +114,7 @@ sequences. The vision encoder is shared with Qwen3-VL. Key features:
 ## Runtime
 
 This rSkill ships a **pre-quantized NF4 checkpoint** as `weights_uri`
-(`hf://OpenRAL/rskill-qwen35_4b-any-general-nf4`): `model.safetensors` with an embedded
+(`hf://OpenRAL/rskill-qwen35_4b-any-general`): `model.safetensors` with an embedded
 bitsandbytes `quantization_config` (nf4, double-quant, bf16 compute). The
 sidecar loads it **directly as 4-bit** (~3.3 GB resident, no bf16 load spike),
 so it fits an 8 GB GPU with no loader workaround. `source_repo` records the
@@ -218,14 +218,14 @@ The model emits no action chunks and has no proprioception contract.
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-qwen35_4b-any-general-nf4` |
+| `name` | `OpenRAL/rskill-qwen35_4b-any-general` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s2` / `vlm` |
 | `runtime` | `pytorch` |
 | `quantization.dtype` | `int4` |
 | `quantization.extra.scheme` | `nf4` |
-| `weights_uri` | `hf://OpenRAL/rskill-qwen35_4b-any-general-nf4` (pre-quantized NF4) |
+| `weights_uri` | `hf://OpenRAL/rskill-qwen35_4b-any-general` (pre-quantized NF4) |
 | `min_vram_gb.bf16` | 8.0 GB |
 | `min_vram_gb.int4` | 2.5 GB |
 | `latency_budget.per_chunk_ms` | 3000 ms |

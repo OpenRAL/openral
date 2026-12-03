@@ -17,7 +17,7 @@
 # locate_in_view / the detector_query topic.
 
 schema_version: "0.1"
-name: "OpenRAL/rskill-sam3-any-locator-bf16"
+name: "OpenRAL/rskill-sam3-any-locator"
 version: "0.1.0"
 license: "proprietary"
 role: "s1"

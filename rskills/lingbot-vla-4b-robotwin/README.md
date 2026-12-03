@@ -8,13 +8,13 @@ tags:
 - rskill
 - lingbot_vla
 - vision-language-action
-- nf4
-- 4-bit
 - aloha_agilex
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:aloha_agilex
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 inference: false
 openral:
   description: 'LingBot-VLA 1.0 (4 B, Qwen2.5-VL-3B + dense Qwen2 flow-matching expert)
@@ -24,17 +24,17 @@ openral:
     4 B model in 3.65 GB, co-resident with SAPIEN on an 8 GB GPU. Verified: open-loop
     MAE 0.023 vs GT lift_pot (not mean-collapsed).'
   model_family: lingbot_vla
-  min_vram_gb: 4.5
+  min_vram_gb: 8.4
   latency_ms: 1000.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
 ---
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
 <!-- OpenRAL rSkill README — LingBot-VLA 1.0 (4B) RoboTwin post-train -->
 
-# rskill-lingbot_vla-aloha_agilex-robotwin-nf4
+# rskill-lingbot_vla-aloha_agilex-robotwin
 
 **LingBot-VLA 1.0 (4 B)** — a Qwen2.5-VL-3B backbone with a *dense* Qwen2
 flow-matching action expert (10 denoising steps), **post-trained on RoboTwin** for
@@ -43,8 +43,8 @@ Model"* ([arXiv 2601.18692](https://arxiv.org/abs/2601.18692)); code + weights
 Apache-2.0 ([github.com/robbyant/lingbot-vla](https://github.com/robbyant/lingbot-vla),
 [robbyant/lingbot-vla-4b-posttrain-robotwin](https://huggingface.co/robbyant/lingbot-vla-4b-posttrain-robotwin)).
 
-Unlike the v2 **6 B foundation** checkpoint (`rskill-lingbot_vla2-aloha_agilex-robotwin-nf4`), which
-mean-collapses zero-shot, this is a **task post-train**: it reproduces ground-truth
+Unlike the v2 **6 B foundation** checkpoint (the retired `lingbot_vla2` sidecar
+rSkill), which mean-collapses zero-shot, this is a **task post-train**: it reproduces ground-truth
 RoboTwin actions and drives the arms to the object. See *Verified performance*.
 
 ## Preview
@@ -175,6 +175,6 @@ Apache-2.0 — no weight-license guard applies (CLAUDE.md §1.9).
 
 ## See also
 
-- `rskills/lingbot-vla2-robotwin` — the v2 6 B foundation checkpoint (same adapter).
+- `rskills/lingbot-vla-v2-robotwin-bf16` — LingBot-VLA 2.0's RoboTwin post-train, in-process.
 - `python/sim/src/openral_sim/policies/lingbot_vla2.py` — the shared adapter (`lingbot_vla` id).
 - `tools/_lingbot_vla2_server.py` (`_LingBotV1Policy`) — the V1 loading path.

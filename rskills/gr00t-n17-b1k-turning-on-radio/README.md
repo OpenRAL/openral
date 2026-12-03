@@ -9,13 +9,13 @@ tags:
 - rskill
 - gr00t_b1k
 - vision-language-action
-- nf4
-- 4-bit
 - r1pro
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:r1pro
 - rskill-license:nvidia_open_model
+- nf4
+- 4-bit
 - gr00t
 - behavior-1k
 datasets:
@@ -29,13 +29,13 @@ openral:
   min_vram_gb: null
   latency_ms: 1500.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
 base_model:
 - nvidia/GR00T-N1.7-3B
 base_model_relation: finetune
 ---
 
-# rskill-gr00t_n17-r1pro-turning_on_radio-bf16
+# rskill-gr00t_n17-r1pro-turning_on_radio
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package. On open OpenRAL, run it with `OPENRAL_QUANTIZATION_DTYPE=fp32` (~12 GB VRAM). The name's `-bf16` suffix is the precision the weights are stored at (`quantization.extra.stored_dtype`), not the NF4 they run at by default.
 
@@ -151,7 +151,7 @@ OmniGibson step.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16` |
+| `name` | `OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio` |
 | `version` | `0.1.0` |
 | `license` | `nvidia_open_model` |
 | `role` | `s1` |

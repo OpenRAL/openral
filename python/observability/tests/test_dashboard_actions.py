@@ -34,7 +34,7 @@ from opentelemetry.proto.common.v1.common_pb2 import AnyValue
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord, ResourceLogs, ScopeLogs
 
 _REPO = Path(__file__).resolve().parents[3]
-_SKILL = "OpenRAL/rskill-smolvla-so101-eraser_place-bf16"
+_SKILL = "OpenRAL/rskill-smolvla-so101-eraser_place"
 
 
 def _manifest() -> RobotManifest:

@@ -99,12 +99,12 @@ the manifest's `rc365` bindings.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4` |
+| `name` | `OpenRAL/rskill-xr1-panda_mobile-robocasa365` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
 | `runtime` / dtype | PyTorch sidecar / NF4 |
-| `weights_uri` | `hf://OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4` |
+| `weights_uri` | `hf://OpenRAL/rskill-xr1-panda_mobile-robocasa365` |
 | `latency_budget.per_chunk_ms` | 120000 |
 | `is_commercial_use_allowed` | yes |
 

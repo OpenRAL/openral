@@ -249,7 +249,7 @@ def build_topreward_monitor(manifest: RSkillManifest, *, device: str = "cuda") -
     raw = (
         manifest.weights_uri
         or manifest.source_repo
-        or "OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4"
+        or "OpenRAL/rskill-topreward_qwen3vl_4b-any-general"
     )
     weights_source = (
         raw.removeprefix("local://")

@@ -30,7 +30,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-act-aloha-aloha_transfer_cube-fp32
+# rskill-act-aloha-aloha_transfer_cube
 
 > **OpenRAL rSkill** — ACT (Action Chunking Transformer) finetuned on
 > the ALOHA bimanual cube-transfer task, packaged for `OpenRAL`.
@@ -94,7 +94,7 @@ wrist or third-person view.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32` |
+| `name` | `OpenRAL/rskill-act-aloha-aloha_transfer_cube` |
 | `version` | `0.1.0` |
 | `license` | `mit` |
 | `role` | `s1` |

@@ -30,7 +30,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-depth_pro2_s-any-metric_depth-bf16
+# rskill-depth_pro2_s-any-metric_depth
 
 > **OpenRAL rSkill**: Apple Depth Pro 2 (S, 24M parameters) packaged as a **monocular
 > metric depth estimator** (`kind: depth_estimator`). Given the camera's focal length in
@@ -50,7 +50,7 @@ A drop-in alternative to DA3METRIC for `DeployRuntime.estimated_depth_camera`:
 ```yaml
 runtime:
   estimated_depth_camera: top_camera
-  estimated_depth_rskill: rskill-depth_pro2_s-any-metric_depth-bf16
+  estimated_depth_rskill: rskill-depth_pro2_s-any-metric_depth
 ```
 
 The depth provider rectifies each frame to a pinhole with the camera's `CameraInfo` and
@@ -124,7 +124,7 @@ One RGB stream (at least 320x240) and its `CameraInfo`; the focal comes from it.
 ```bash
 export OPENRAL_ALLOW_NONCOMMERCIAL=1   # research use only
 python tools/depth_estimator_sidecar.py \
-  --manifest rskills/rskill-depth_pro2_s-any-metric_depth-bf16/rskill.yaml --port 5772
+  --manifest rskills/rskill-depth_pro2_s-any-metric_depth/rskill.yaml --port 5772
 ```
 
 ## Known limitations
@@ -144,5 +144,5 @@ python tools/depth_estimator_sidecar.py \
 
 ## See also
 
-- [`rskill-da3metric_large-any-metric_depth-bf16`](../rskill-da3metric_large-any-metric_depth-bf16/) -
+- [`rskill-da3metric_large-any-metric_depth`](../rskill-da3metric_large-any-metric_depth/) -
   the default, commercially usable model for the same slot.

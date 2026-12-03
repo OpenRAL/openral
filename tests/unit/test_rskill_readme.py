@@ -131,12 +131,14 @@ def test_catalog_tags_and_openral_block_contract() -> None:
 
 def test_openral_min_vram_gb_per_dtype_map() -> None:
     """Per-dtype ``min_vram_gb`` → the active dtype's entry, else the smallest; unset → null."""
-    m = _manifest("pi05-libero-int8")  # {fp32: 16.1, bf16: 8.1, int8: 6.4}, dtype int8
-    assert build_rskill_frontmatter(m)["openral"]["min_vram_gb"] == 6.4
+    # {fp32: 16.1, bf16: 8.1, int8: 6.4}; open default bf16, int8 is the Pro variant.
+    # The card describes the open default, whatever the publisher has installed.
+    m = _manifest("pi05-libero-int8")
+    assert build_rskill_frontmatter(m)["openral"]["min_vram_gb"] == 8.1
     assert m.min_vram_gb is not None
     no_active = m.model_copy(
-        update={"min_vram_gb": {k: v for k, v in m.min_vram_gb.items() if k.value != "int8"}}
+        update={"min_vram_gb": {k: v for k, v in m.min_vram_gb.items() if k.value != "bf16"}}
     )
-    assert build_rskill_frontmatter(no_active)["openral"]["min_vram_gb"] == 8.1
+    assert build_rskill_frontmatter(no_active)["openral"]["min_vram_gb"] == 6.4
     unset = m.model_copy(update={"min_vram_gb": None})
     assert build_rskill_frontmatter(unset)["openral"]["min_vram_gb"] is None

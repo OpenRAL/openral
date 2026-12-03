@@ -71,7 +71,7 @@ def test_objects_round_trip_keeps_a_contour() -> None:
     outline = [(120.0, 40.5), (190.0, 44.0), (186.0, 130.0), (118.0, 126.0)]
     src = ObjectsMetadata(
         sensor_id="top",
-        model_id="OpenRAL/rskill-sam3-any-continuous-bf16",
+        model_id="OpenRAL/rskill-sam3-any-continuous",
         detections=[
             ObjectDetection2D(
                 label="box", confidence=0.96, bbox_xyxy=(118, 40, 191, 131), contour=outline

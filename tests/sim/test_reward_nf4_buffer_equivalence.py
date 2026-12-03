@@ -46,8 +46,8 @@ pytest.importorskip("qwen_vl_utils")
 pytest.importorskip("datasets", reason="lerobot dataset deps: just sync --group libero (or gr00t)")
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
-_ROBOMETER = "OpenRAL/rskill-robometer_4b-any-general-nf4"
-_TOPREWARD = "OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4"
+_ROBOMETER = "OpenRAL/rskill-robometer_4b-any-general"
+_TOPREWARD = "OpenRAL/rskill-topreward_qwen3vl_4b-any-general"
 
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a local GPU"),

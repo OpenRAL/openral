@@ -133,7 +133,7 @@ def test_node_configure_wires_camera_infos_and_rejects_unknown_ids() -> None:
                 Parameter(
                     "manifest_path",
                     Parameter.Type.STRING,
-                    "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml",
+                    "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml",
                 ),
                 Parameter(
                     "cameras",

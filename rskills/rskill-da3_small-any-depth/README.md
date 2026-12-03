@@ -28,7 +28,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-da3_small-any-depth-bf16
+# rskill-da3_small-any-depth
 
 > **OpenRAL rSkill**: Depth Anything 3 small packaged as a **monocular depth
 > estimator** (`kind: depth_estimator`) for mono visual SLAM. One RGB frame in, a depth
@@ -105,7 +105,7 @@ One RGB stream, at least 320x240. No `CameraInfo` is needed: the model estimates
 
 ```bash
 python tools/depth_estimator_sidecar.py \
-  --manifest rskills/rskill-da3_small-any-depth-bf16/rskill.yaml --port 5771
+  --manifest rskills/rskill-da3_small-any-depth/rskill.yaml --port 5771
 ```
 
 ## Known limitations
@@ -121,5 +121,5 @@ Weights and `depth-anything-3` code: Apache-2.0. OpenRAL packaging: Apache-2.0.
 
 ## See also
 
-- [`rskill-da3metric_large-any-metric_depth-bf16`](../rskill-da3metric_large-any-metric_depth-bf16/) -
+- [`rskill-da3metric_large-any-metric_depth`](../rskill-da3metric_large-any-metric_depth/) -
   the metric model for the world-collision map.

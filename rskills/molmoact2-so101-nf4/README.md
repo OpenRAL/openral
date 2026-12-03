@@ -38,7 +38,7 @@ openral:
   dtype: int4
 ---
 
-# rskill-molmoact2-multi-so101-nf4
+# rskill-molmoact2-multi-so101
 
 > **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
@@ -50,7 +50,7 @@ openral:
 > Robots: SO-100 and SO-101 follower arms. **Apache-2.0 weights** — commercial
 > use permitted.
 
-This package wraps `hf://OpenRAL/rskill-molmoact2-multi-so101-nf4` (an
+This package wraps `hf://OpenRAL/rskill-molmoact2-multi-so101` (an
 NF4-quantized mirror of `allenai/MolmoAct2-SO100_101`) with a `rskill.yaml`
 manifest that adds capability checking, license surfacing, latency budgets,
 and local registry integration. It does **not** copy model weights; they
@@ -153,13 +153,13 @@ the full-precision weights.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-molmoact2-multi-so101-nf4` |
+| `name` | `OpenRAL/rskill-molmoact2-multi-so101` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
 | `embodiment_tags` | `["so100_follower", "so101_follower"]` |
 | `runtime` / `quantization.dtype` | `pytorch` / `int4` (NF4) |
-| `weights_uri` | `hf://OpenRAL/rskill-molmoact2-multi-so101-nf4` |
+| `weights_uri` | `hf://OpenRAL/rskill-molmoact2-multi-so101` |
 | `chunk_size` / `n_action_steps` | 10 / unset (the adapter replays the full predicted chunk) |
 | `latency_budget.per_chunk_ms` | 1000 ms |
 | `is_commercial_use_allowed` (derived from `license`) | `true` (Apache-2.0) |
@@ -179,7 +179,7 @@ print(pkg.manifest.name, pkg.manifest.version)
 
 ```bash
 # CLI:
-uv run openral rskill install OpenRAL/rskill-molmoact2-multi-so101-nf4
+uv run openral rskill install OpenRAL/rskill-molmoact2-multi-so101
 uv run openral rskill check                # does this host meet the requirements?
 ```
 
@@ -228,7 +228,7 @@ host):
 # allenai is not a trusted remote-code org, so --trust-remote-code needs the ack:
 HF_TOKEN=<write-token> OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/quantize_rskill.py \
     --source allenai/MolmoAct2-SO100_101 \
-    --target OpenRAL/rskill-molmoact2-multi-so101-nf4 \
+    --target OpenRAL/rskill-molmoact2-multi-so101 \
     --loader transformers --trust-remote-code
 ```
 
@@ -242,7 +242,7 @@ recorded `reproduction_cli` (`--suite so101_tabletop`) cannot run yet.
 
 This rSkill package (`rskill.yaml`, `README.md`, `eval/so101.json`) is
 **Apache-2.0**. The wrapped weights at
-`hf://OpenRAL/rskill-molmoact2-multi-so101-nf4` (NF4 mirror of
+`hf://OpenRAL/rskill-molmoact2-multi-so101` (NF4 mirror of
 `allenai/MolmoAct2-SO100_101`) are also **Apache-2.0** (Ai2); commercial use
 is permitted. Review the upstream LICENSE before deployment.
 

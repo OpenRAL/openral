@@ -236,7 +236,7 @@ def build_scene_vlm(
         )
     require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
     # Load ``weights_uri`` — the deployable checkpoint (the pre-quantized NF4
-    # repo, e.g. OpenRAL/rskill-qwen35_4b-any-general-nf4) — NOT ``source_repo``, which is
+    # repo, e.g. OpenRAL/rskill-qwen35_4b-any-general) — NOT ``source_repo``, which is
     # provenance (the raw upstream model it was quantized from). The sidecar
     # server auto-detects a pre-quantized config and loads it directly.
     raw = manifest.weights_uri or manifest.source_repo or "Qwen/Qwen3.5-4B"

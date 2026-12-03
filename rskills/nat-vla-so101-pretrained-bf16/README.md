@@ -30,7 +30,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-nat_vla-so101-pretrained-bf16
+# rskill-nat_vla-so101-pretrained
 
 > **OpenRAL rSkill** — NaT VLA's multi-robot **pretrained** checkpoint, run zero-shot
 > on the SO-101 follower arm. Not fine-tuned on an OpenRAL task.
@@ -122,7 +122,7 @@ stop.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-nat_vla-so101-pretrained-bf16` |
+| `name` | `OpenRAL/rskill-nat_vla-so101-pretrained` |
 | `model_family` | `nat_vla` |
 | `license` | `lfm1.0` (weights) |
 | `quantization.dtype` | `bf16` |
@@ -149,7 +149,7 @@ Real SO-101 (the committed bench scene; pin the reasoner's palette to this skill
 the reward monitor off on an 8 GB card):
 
 ```bash
-OPENRAL_RSKILLS=OpenRAL/rskill-nat_vla-so101-pretrained-bf16 \
+OPENRAL_RSKILLS=OpenRAL/rskill-nat_vla-so101-pretrained \
   openral deploy run -c scenes/deploy/so101_bench.yaml --no-enable-reward-monitor
 openral prompt --new-goal "pick up the yellow lego block and place it on top of the red lego block"
 ```
@@ -196,4 +196,4 @@ the posture (`lfm1.0`) as not commercial-allowed, so a commercial deploy needs
 ## See also
 
 - [`docs/reference/vla_compatibility.md`](../../docs/reference/vla_compatibility.md)
-- [`rskill-smolvla-so101-eraser_place-bf16`](../rskill-smolvla-so101-eraser_place-bf16/) — an SO-101 policy fine-tuned on `makermods/eraser_place_unblurry_real`.
+- [`rskill-smolvla-so101-eraser_place`](../rskill-smolvla-so101-eraser_place/) — an SO-101 policy fine-tuned on `makermods/eraser_place_unblurry_real`.

@@ -39,7 +39,7 @@ _LIVE_ROS_REASON = (
 _REPO_ROOT = pathlib.Path(__file__).parent.parent.parent
 _RADIO = _REPO_ROOT / "rskills" / "gr00t-n17-b1k-turning-on-radio"
 _ROBOT_YAML = _REPO_ROOT / "robots" / "r1pro" / "robot.yaml"
-_SKILL_ID = "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16"
+_SKILL_ID = "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio"
 
 
 def _skill_dir(tmp_path: pathlib.Path, kind: str) -> pathlib.Path:

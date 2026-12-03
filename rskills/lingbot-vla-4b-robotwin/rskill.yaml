@@ -33,7 +33,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-lingbot_vla-aloha_agilex-robotwin-nf4"
+name: "OpenRAL/rskill-lingbot_vla-aloha_agilex-robotwin"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -74,7 +74,9 @@ actuators_required:
 
 # ── Runtime / weights ──────────────────────────────────────────────────────
 quantization:
-  # `int4` is the OpenRAL QuantizationDtype enum value that matches the sidecar's
+  # Default: bf16, the sidecar's `--quantization none` load of the fp32 upstream.
+  # Variant `int4` (what OpenRAL Pro loads, pro_default, ADR-0139) is the
+  # OpenRAL QuantizationDtype enum value that matches the sidecar's
   # bitsandbytes NF4 scheme (nf4 + compute_dtype bf16), applied to the Qwen2.5-VL
   # backbone (o_proj kept bf16 — see below); the dense Qwen2 action expert stays
   # bf16. The pack is applied AT LOAD: `weights_uri` points at the fp32 upstream
@@ -83,8 +85,11 @@ quantization:
   # carries no `quantization_metadata.json` sentinel). NF4 is CUDA-only; a
   # CPU/bf16 or ≥12 GB-card bf16 load is the `--quantization none` path over the
   # same upstream weights.
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
+  variants:
+    int4: {}
+  pro_default: "int4"
 runtime: "pytorch"
 # Informational VRAM ceilings, used by `openral rskill check` / `openral doctor`.
 # fp32 is the on-disk footprint (16.8 GB single safetensors); bf16 is the cast

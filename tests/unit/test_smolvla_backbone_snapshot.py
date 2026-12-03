@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-_REPO = "OpenRAL/rskill-smolvla-so101-eraser_place-bf16"
+_REPO = "OpenRAL/rskill-smolvla-so101-eraser_place"
 _REV = "7a9a8a0684b28fb6470f25d333aa65e31c8b781b"
 
 

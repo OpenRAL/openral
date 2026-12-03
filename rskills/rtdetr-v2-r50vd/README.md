@@ -34,7 +34,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-rtdetr_v2_r50vd-any-coco-fp32
+# rskill-rtdetr_v2_r50vd-any-coco
 
 > **OpenRAL rSkill** — RT-DETRv2 (Real-Time DEtection TRansformer v2) with a
 > ResNet-50vd backbone, trained on COCO 2017. Runs as a perception producer on
@@ -187,7 +187,7 @@ checkpoint (see the **Weights** section above).
 ### Activate the skill
 
 ```bash
-openral rskill install OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32
+openral rskill install OpenRAL/rskill-rtdetr_v2_r50vd-any-coco
 ```
 
 ### Use in a deploy graph
@@ -207,10 +207,10 @@ from PIL import Image
 from transformers import RTDetrV2ForObjectDetection, RTDetrImageProcessor
 
 image_processor = RTDetrImageProcessor.from_pretrained(
-    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32", subfolder="weights"
+    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco", subfolder="weights"
 )
 model = RTDetrV2ForObjectDetection.from_pretrained(
-    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32", subfolder="weights"
+    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco", subfolder="weights"
 ).cuda()
 
 image = Image.open("kitchen.jpg")
@@ -253,7 +253,7 @@ ball, kite, baseball bat, baseball glove, skateboard, surfboard, tennis racket
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32` |
+| `name` | `OpenRAL/rskill-rtdetr_v2_r50vd-any-coco` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

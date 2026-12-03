@@ -41,8 +41,12 @@ def test_behavior_groot_rskill_manifest_loads() -> None:
     # home shared with the GR00T and RLDX families.
     assert manifest.quantization.extra["quantize_scope"] == "model"
     assert manifest.quantization.extra["nf4_min_params"] == 1_000_000
-    # `dtype` is what runs (NF4 at load); the stored precision is recorded.
-    assert manifest.quantization.dtype.value == "int4"
+    # ADR-0139: the open default runs the checkpoint as stored (bf16); NF4 at
+    # load is the int4 variant, which is what Pro loads.
+    assert manifest.quantization.dtype.value == "bf16"
+    assert set(manifest.quantization.variants) == {"int4"}
+    assert manifest.quantization.pro_default is not None
+    assert manifest.quantization.pro_default.value == "int4"
     assert manifest.quantization.extra["stored_dtype"] == "bf16"
 
 
@@ -204,13 +208,13 @@ def test_required_signatures_refuse_before_the_sidecar_loads(
 
 
 def test_precision_the_sidecar_cannot_load_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """fp32 has no sidecar mode; it must fail loudly, not collapse to "none"."""
+    """fp32 is not shipped (bf16 + int4 variant); it must fail loudly, not collapse to "none"."""
     from openral_sim._quantization import QUANTIZATION_DTYPE_ENV
 
     monkeypatch.setenv(QUANTIZATION_DTYPE_ENV, "fp32")
     manifest = load_rskill_manifest(str(_RSKILL))
     env_cfg = SimpleNamespace(vla=VLASpec(id="gr00t_b1k", weights_uri=str(_RSKILL)))
-    with pytest.raises(ROSConfigError, match="gr00t_b1k cannot load dtype 'fp32'"):
+    with pytest.raises(ROSConfigError, match="does not ship dtype 'fp32'"):
         behavior_groot.build_behavior_groot_policy(env_cfg, manifest, {})
 
 

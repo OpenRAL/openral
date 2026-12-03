@@ -117,7 +117,7 @@ class TestSingleSkillResolution:
         payload = json.loads(result.output)
         assert len(payload["rows"]) == 1
         row = payload["rows"][0]
-        assert row["repo_id"] == "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+        assert row["repo_id"] == "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
         section_labels = [s["label"] for s in row["sections"]]
         assert section_labels == [
             "embodiment",
@@ -138,7 +138,7 @@ class TestSingleSkillResolution:
             [
                 "rskill",
                 "check",
-                "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+                "OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
                 "--robot",
                 str(so100_robot_yaml),
                 "--json",
@@ -148,7 +148,7 @@ class TestSingleSkillResolution:
         assert result.exit_code == 1  # franka_panda manifest vs so100 host
         payload = json.loads(result.output)
         row = payload["rows"][0]
-        assert row["repo_id"] == "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+        assert row["repo_id"] == "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
         # Loaded from rskills/smolvla-libero (no Hub call): the check reached the
         # embodiment verdict instead of failing at manifest load.
         assert row["failure_kind"] == "embodiment_tag"
@@ -169,10 +169,7 @@ class TestSingleSkillResolution:
         )
         assert result.exit_code == 1
         payload = json.loads(result.output)
-        assert (
-            payload["rows"][0]["repo_id"]
-            == "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
-        )
+        assert payload["rows"][0]["repo_id"] == "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 
 
 class TestCompatibleHost:

@@ -28,7 +28,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-sam3-any-locator-bf16
+# rskill-sam3-any-locator
 
 > **OpenRAL rSkill** — Meta SAM 3 packaged as an **on-demand** open-vocabulary
 > locator (`mode: on_demand`). The reasoner invokes it via the read-only
@@ -135,7 +135,7 @@ Embodiment-agnostic — the only requirement is an RGB camera stream.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-sam3-any-locator-bf16` |
+| `name` | `OpenRAL/rskill-sam3-any-locator` |
 | `version` | `0.1.0` |
 | `license` | `proprietary` (SAM License) |
 | `role` / `kind` | `s1` / `detector` |
@@ -197,6 +197,6 @@ the licence itself, it governs):
 
 - [`rskills/omdet-turbo-locator/`](../omdet-turbo-locator/) — the Apache-2.0
   OmDet-Turbo locator this replaces (`zeroshot_hf`).
-- [`rskills/rskill-sam2_1-any-grasped_object_mask-bf16/`](../rskill-sam2_1-any-grasped_object_mask-bf16/)
+- [`rskills/rskill-sam2_1-any-grasped_object_mask/`](../rskill-sam2_1-any-grasped_object_mask/)
   — SAM 2.1 box-prompted segmenter (geometry, not concepts).
 - [CLAUDE.md §3](../../CLAUDE.md) — rSkill packaging contract.

@@ -34,7 +34,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16"
+name: "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -76,7 +76,7 @@ runtime: "pytorch"
 quantization:
   dtype: "bf16"
   backend: "pytorch"
-# Same 450 M SmolVLA graph as rskills/rskill-smolvla-so101-eraser_place-bf16
+# Same 450 M SmolVLA graph as rskills/rskill-smolvla-so101-eraser_place
 # (1.19 GiB peak measured there); not re-measured for this checkpoint.
 min_vram_gb:
   bf16: 1.5

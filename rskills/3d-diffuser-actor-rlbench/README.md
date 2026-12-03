@@ -39,7 +39,7 @@ openral:
   Discovery + provenance card; mirrors rskill.yaml.
 -->
 
-# rskill-3d_diffuser_actor-franka_panda-rlbench-fp32
+# rskill-3d_diffuser_actor-franka_panda-rlbench
 
 3D Diffuser Actor — a diffusion policy over end-effector **keyposes** for RLBench,
 running on the CoppeliaSim/PyRep RLBench benchmark backend.
@@ -131,7 +131,7 @@ supervision).
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-3d_diffuser_actor-franka_panda-rlbench-fp32` |
+| `name` | `OpenRAL/rskill-3d_diffuser_actor-franka_panda-rlbench` |
 | `version` | `0.1.0` |
 | `license` | `mit` |
 | `role` | `s1` |
