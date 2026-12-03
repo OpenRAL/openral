@@ -161,12 +161,20 @@ fi
 UV_VERSION="${OPENRAL_UV_VERSION:-0.12.5}"
 JUST_VERSION="${OPENRAL_JUST_VERSION:-1.58.0}"
 arch="$(uname -m)"
-# Login shells (incl. `ssh host bash -lc ...`) read ~/.profile; ~/.bashrc is skipped
-# by non-interactive ssh commands. Optional 2nd arg: target file. Idempotent via the marker line.
+# Add `export PATH="<dir>:$PATH"` to file $2, by default the one a bash login shell (incl.
+# `ssh host bash -lc ...`) reads: ~/.bash_profile, else ~/.bash_login, else ~/.profile. Once per
+# dir and file. Prints the file when it wrote to it.
 add_to_profile() {
-    local dir="$1" f="${2:-${HOME}/.profile}"
-    grep -qs '^# openral: PATH$' "$f" && return 0
-    printf '\n# openral: PATH\nexport PATH="%s:$PATH"\n' "$dir" >> "$f"
+    local dir="$1" f="${2:-}" line
+    if [ -z "$f" ]; then
+        for f in "${HOME}/.bash_profile" "${HOME}/.bash_login" "${HOME}/.profile"; do
+            [ -e "$f" ] && break
+        done
+    fi
+    line="export PATH=\"${dir}:\$PATH\""
+    grep -qsxF "$line" "$f" && return 0
+    printf '\n# openral: PATH\n%s\n' "$line" >> "$f"
+    echo "$f"
 }
 
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL -o "$1" "$2"; }
@@ -182,8 +190,8 @@ if ! command -v uv >/dev/null 2>&1; then
   install -m 0755 "${tmp}/${uv}/uv" "${tmp}/${uv}/uvx" "${HOME}/.local/bin/"
   rm -rf "${tmp}"
 fi
-add_to_profile "${HOME}/.local/bin"
-add_to_profile "${HOME}/.local/bin" "${HOME}/.bashrc"  # new terminal tabs are non-login
+add_to_profile "${HOME}/.local/bin" >/dev/null
+add_to_profile "${HOME}/.local/bin" "${HOME}/.bashrc" >/dev/null  # new terminal tabs are non-login
 
 if ! command -v just >/dev/null 2>&1; then
   tmp="$(mktemp -d)"
