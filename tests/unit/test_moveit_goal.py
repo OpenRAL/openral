@@ -179,12 +179,12 @@ def test_hand_contact_diff_keeps_twin_defaults_and_rigid_hand_mounts() -> None:
     from openral_rskill.moveit_goal import hand_contact_scene_diff
 
     carrier = [SimpleNamespace(name="Tote_carrier_joint", child_link="Tote")]
-    bare = SimpleNamespace(
+    bare: Any = SimpleNamespace(
         fixed_attachments=carrier, allowed_collision_pairs=[], hand_links=lambda: ()
     )
     acm = hand_contact_scene_diff(bare)["allowed_collision_matrix"]
     assert acm["default_entry_names"] == ["Tote_exact"] and acm["default_entry_values"] == [True]
-    mounted = SimpleNamespace(
+    mounted: Any = SimpleNamespace(
         fixed_attachments=carrier,
         allowed_collision_pairs=[("Tote", "finger")],
         hand_links=lambda: ("finger", "wrist"),
