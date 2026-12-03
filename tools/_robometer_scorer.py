@@ -290,21 +290,25 @@ class Scorer:
         )
         leftover = {k: v for k, v in state.items() if k not in consumed}
         model.load_state_dict(leftover, strict=False, assign=True)
-        # ``original_inv_freq`` is a non-persistent rope buffer equal to
-        # ``inv_freq`` at init (default rope scaling), so it's absent from the
-        # checkpoint — seed it so ``assign_meta_buffers`` can fill it. Any other
-        # rope type rescales ``inv_freq`` at init, so the copy would be wrong.
-        for bname, _buf in list(model.named_buffers()):
-            if bname.endswith("original_inv_freq") and bname not in state:
-                rope_type = getattr(model.get_submodule(bname.rsplit(".", 1)[0]), "rope_type", None)
-                if rope_type != "default":
-                    raise ROSConfigError(
-                        f"{bname}: rope_type {rope_type!r} is not 'default'; "
-                        "original_inv_freq cannot be seeded from inv_freq"
-                    )
-                src = bname.replace("original_inv_freq", "inv_freq")
-                if src in state:
-                    state[bname] = state[src]
+        # ``original_inv_freq`` is a non-persistent rope buffer that transformers
+        # builds as ``inv_freq.clone()``, so the pack does not carry it. A meta one
+        # is seeded with a clone of the pack's ``inv_freq`` for
+        # ``assign_meta_buffers`` to fill. A real one (the ``meta_buffers=False``
+        # reference) must equal its module's ``inv_freq``: that is what makes the
+        # seed right, whatever the rope type.
+        buffers = dict(model.named_buffers(remove_duplicate=False))
+        for bname, buf in buffers.items():
+            if not bname.endswith("original_inv_freq"):
+                continue
+            src = bname.removesuffix("original_inv_freq") + "inv_freq"
+            if buf.is_meta:
+                if bname not in state and src in state:
+                    state[bname] = state[src].clone()
+            elif src in buffers and not torch.equal(buf, buffers[src]):
+                raise ROSConfigError(
+                    f"{bname} differs from {src} at init, so the pack load cannot "
+                    "seed it from the pack's inv_freq"
+                )
         n_buf = q.assign_meta_buffers(model, state, self.device)
         if not meta_buffers:
             model.to(self.device)  # the real buffers were built on CPU

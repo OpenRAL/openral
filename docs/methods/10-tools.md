@@ -814,16 +814,16 @@ _Determinism and meta-load helpers for the Robometer reward scorer. The NF4 shel
 
 - `set_cublas_workspace_env() -> None` (L21) — Pins the cuBLAS workspace BEFORE CUDA initialises (required for determinism).
 - `apply_determinism() -> None` (L26) — Forces byte-stable numerics: disables cudnn TF32, forces math SDP (flash/mem-efficient SDP are process-state dependent, math SDP is not).
-- `assign_meta_buffers(model, state, device) -> int` (L38) — Assigns any still-meta buffer by hand, since `load_state_dict` skips non-persistent buffers; raises if a meta buffer is missing from the checkpoint.
-- `is_prequantized_checkpoint(path) -> bool` (L63) — True if `path` holds a `model.safetensors` with bnb NF4 packed keys.
+- `assign_meta_buffers(model, state, device) -> int` (L38) — Assigns any still-meta buffer by hand, since `load_state_dict` skips non-persistent buffers; raises `ROSConfigError` if a meta buffer is missing from the checkpoint.
+- `is_prequantized_checkpoint(path) -> bool` (L73) — True if `path` holds a `model.safetensors` with bnb NF4 packed keys.
 
 ### `tools/_robometer_scorer.py`
 _In-process stateless scorer for the Robometer-4B reward monitor, companion to `RobometerInProcessReward`. Loaded directly by `reward_monitor_node` — no separate process or dedicated venv. Meta-builds lerobot's native reward-model skeleton and drops in either the upstream bf16 shards (open default; processor from the pinned Qwen3-VL-4B-Instruct base) or OpenRAL's NF4 pre-quantized pack (the int4 variant, OpenRAL Pro) with no bf16 spike._
 
 - `_NATIVE_CONFIG_REPO: str` (L59) — `"lerobot/Robometer-4B"`, the HF repo `_native_config` downloads `config.json` from to meta-build the native module skeleton.
 - `class Scorer` (L127) — `Scorer(weights, device="cuda", *, quantization="nf4", meta_buffers=True)`: meta-builds the native `RobometerRewardModel` and remaps + loads the NF4 prequant pack (`nf4`) or the upstream bf16 checkpoint (`none`, `_load_full_precision`); a checkpoint of the other kind raises `ROSConfigError`.
-  - `__init__(weights, device="cuda", *, meta_buffers=True)` (L130) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). Seeding `original_inv_freq` from `inv_freq` raises unless the rotary module's `rope_type` is `"default"`.
-  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L318) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
+  - `__init__(weights, device="cuda", *, quantization="nf4", meta_buffers=True)` (L130) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). A meta `original_inv_freq` is seeded with a clone of the pack's `inv_freq`; the reference build raises `ROSConfigError` if a module's own `original_inv_freq` differs from its `inv_freq`.
+  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L322) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
 
 ### `tools/build_qwen_vlm_nf4_checkpoint.py`
 _Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
