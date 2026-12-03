@@ -961,6 +961,54 @@ def _self_filter_params(
     return params
 
 
+def _bridge_self_clear_params(
+    collision_params: Mapping[str, object],
+    description: object,
+    joint_states_topic: str,
+    padding_m: float,
+    *,
+    base_dofs: list[int] | None = None,
+    sim_self_filtered: bool = True,
+) -> dict[str, object]:
+    """``octomap_voxel_bridge``'s self-body clear: the robot's own body is never world.
+
+    MoveIt's occupancy-map convention. The self-filter removes the robot's own returns (a
+    sim depth render shows none), so octomap never ray-clears the robot's own volume, and a
+    cell marked there before the arm arrived stays and latches the kernel's world check
+    against the arm itself (q5090 two-robot aisle: ~15 stale cells at the parked left hand).
+    The bridge drops every occupied cell whose centre lies inside the robot's collision
+    primitives ⊕ ``padding_m`` (the self-filter's, ``robot_self_filter_padding_m``), posed
+    from ``joint_states_topic`` with the model the self-filter poses
+    (``_posed_model_params``). It fails closed (a missing or stale joint state clears
+    nothing) and never clears a held payload's cells. Empty (off) for a robot with no
+    collision model. Only in sim, and only where the self-filter runs
+    (``sim_self_filtered``): elsewhere octomap already ray-clears the robot's volume, so the
+    clear could only erase real world cells, and the real-hardware path waits on Safety-WG
+    review and its hazard-log row.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/openarm/robot.yaml")
+        >>> _bridge_self_clear_params({}, d, "/joint_states", 0.02)
+        {}
+        >>> p = _bridge_self_clear_params({"collision_n_links": 1}, d, "/joint_states", 0.02)
+        >>> p["self_clear_enabled"], p["self_clear_padding_m"], p["base_frame"]
+        (True, 0.02, 'openarm_base')
+        >>> _bridge_self_clear_params(
+        ...     {"collision_n_links": 1}, d, "/joint_states", 0.02, sim_self_filtered=False
+        ... )
+        {}
+    """
+    if not sim_self_filtered or int(cast("int", collision_params.get("collision_n_links", 0))) <= 0:
+        return {}
+    return {
+        **_posed_model_params(description, collision_params, base_dofs),
+        "self_clear_enabled": True,
+        "self_clear_padding_m": padding_m,
+        "joint_states_topic": joint_states_topic,
+    }
+
+
 # The octomap bridge's allocation guard (``octree_to_grid.cpp``, ``kMaxCells``): a ball
 # needing more cells is REFUSED by the bridge, i.e. published as an empty grid -- every
 # obstacle dropped. ``_coverage_ball`` refuses such a ball at launch instead.
@@ -5970,6 +6018,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             prefix=perception_prefix,
             parameters=[
                 {
+                    # The robot's own body is never world (_bridge_self_clear_params).
+                    **_bridge_self_clear_params(
+                        collision_params,
+                        description,
+                        runtime_joint_states_topic or "/joint_states",
+                        rig.robot_self_filter_padding_m,
+                        base_dofs=base_dofs,
+                        sim_self_filtered=hal_mode == "sim" and bool(self_filter_nodes),
+                    ),
                     "base_frame": octomap_base_frame,
                     "octomap_topic": "/octomap_binary",
                     "output_topic": "/openral/world_voxels",

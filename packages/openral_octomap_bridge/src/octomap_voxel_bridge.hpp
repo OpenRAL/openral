@@ -28,6 +28,18 @@
 // `world_voxel_deadline_ms` fire. Past the bound this node publishes nothing —
 // not even a payload-cleared grid — and the kernel fails closed with
 // `DROP_VOXEL_UNAVAILABLE` (hazard log Entry 033).
+//
+// With `self_clear_enabled`, the robot's own body is never world (MoveIt's
+// occupancy-map convention): every published grid drops the occupied cells whose
+// centre lies inside the robot's collision primitives ⊕ the self-filter's padding,
+// posed from the latest measured joint state. The self-filter removes the robot's own
+// returns, so octomap never ray-clears the robot's own volume: a cell marked there
+// before the arm arrived (a base turning in place, a return the hand occludes) would
+// otherwise stay forever and latch the kernel's world check against the arm itself.
+// Fail closed: a missing or stale joint state, an unusable model, no fresh world
+// state, or a held payload that cannot be placed clears nothing. A held payload's own
+// cells are never cleared here (identity clearing owns them). Safety-relevant (it
+// removes occupancy): Safety-WG review and a hazard-log row are owed.
 
 #pragma once
 
@@ -39,6 +51,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -48,6 +61,7 @@
 #include <octomap_msgs/conversions.h>
 #include <octomap_msgs/msg/octomap.hpp>
 #include <octomap_msgs/srv/bounding_box_query.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <tf2/LinearMath/Transform.h>
 #include <tf2/time.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
@@ -61,8 +75,14 @@
 #include "openral_octomap_bridge/octree_freshness.hpp"
 #include "openral_octomap_bridge/octree_to_grid.hpp"
 #include "openral_octomap_bridge/payload_clearing.hpp"
+#include "openral_octomap_bridge/peer_grid.hpp"
+#include "openral_octomap_bridge/self_filter.hpp"
+#include "self_model_params.hpp"
 
 namespace openral_octomap_bridge {
+
+/// Joint samples further apart than this do not pose one configuration (self-body clear).
+inline constexpr double kSelfClearMaxSkewS = 0.05;
 
 class OctomapVoxelBridge : public rclcpp::Node {
 public:
@@ -169,13 +189,18 @@ public:
 
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+    // The robot's own body cleared from every grid (see the file comment). Read once.
+    self_clear_enabled_ = this->declare_parameter<bool>("self_clear_enabled", false, startup_only);
+    if (self_clear_enabled_) {
+      setup_self_clear();
+    }
 
     octomap_sub_ = this->create_subscription<octomap_msgs::msg::Octomap>(
         octomap_topic, rclcpp::QoS(1).reliable(),
         std::bind(&OctomapVoxelBridge::on_octomap, this, std::placeholders::_1));
     voxel_pub_ = this->create_publisher<openral_msgs::msg::OccupancyVoxels>(
         output_topic, rclcpp::QoS(1).reliable());
-    if (attached_clear_enabled_) {
+    if (attached_clear_enabled_ || self_clear_enabled_) {
       // Matches the kernel's own subscription to this topic (RELIABLE,
       // VOLATILE, KEEP_LAST=1 at 30 Hz), so bridge and kernel act on the same
       // attachment set.
@@ -310,6 +335,7 @@ private:
     }
     clearing_complete_ = true;
     clear_by_identity(grid, base_to_octomap);
+    clear_self_body(grid);
     const rclcpp::Time produced = this->now();
     grid.header.stamp = produced;
     grid.source_stamp = octree_stamp_;
@@ -321,6 +347,211 @@ private:
     RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
                          "world_voxels data age %.0f ms at publish (octree received %.0f ms ago)",
                          (produced - octree_stamp_).seconds() * 1e3, octree_age_s * 1e3);
+  }
+
+  /// Declare and build the self model (the self-filter's `collision_*` parameters,
+  /// `self_model_params.hpp`) and subscribe the joint states that pose it. Any
+  /// problem leaves `self_clear_ok_` false: every grid is then published uncleared.
+  void setup_self_clear() {
+    const DeclaredSelfModel declared = declare_self_model(*this);
+    std::vector<std::size_t> base_dofs;
+    for (const auto d : this->declare_parameter<std::vector<std::int64_t>>(
+             "collision_base_dofs", std::vector<std::int64_t>{})) {
+      base_dofs.push_back(static_cast<std::size_t>(d));
+    }
+    // Read once here: a later `ros2 param set` would report a value the node ignores.
+    rcl_interfaces::msg::ParameterDescriptor startup_only;
+    startup_only.read_only = true;
+    // The self-filter's `padding_m` (DeployRuntime.robot_self_filter_padding_m): the
+    // same blind shell, no wider.
+    self_clear_padding_m_ =
+        this->declare_parameter<double>("self_clear_padding_m", 0.02, startup_only);
+    // How old the newest AND the oldest required joint sample may be (either way: a
+    // future stamp is a disagreeing clock). The body is posed where it was measured,
+    // never extrapolated.
+    self_clear_max_age_s_ =
+        this->declare_parameter<double>("self_clear_max_joint_state_age_s", 0.1, startup_only);
+    const auto joint_states_topic =
+        this->declare_parameter<std::string>("joint_states_topic", "/joint_states");
+    const auto& names = declared.joint_names;
+    std::string error;
+    if (!build_self_model(declared.params, self_model_, error)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "self-body clear: no usable collision model (%s): clearing NOTHING",
+                   error.c_str());
+      return;
+    }
+    const bool base_dof_out_of_range = std::any_of(
+        base_dofs.begin(), base_dofs.end(), [&](std::size_t d) { return d >= names.size(); });
+    if (names.size() < self_model_.required_dof || base_dof_out_of_range ||
+        !valid_self_filter_padding(self_clear_padding_m_) ||
+        !(self_clear_max_age_s_ > 0.0 && self_clear_max_age_s_ <= 1.0)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "self-body clear: %zu collision_joint_names for %zu dofs, a base dof out of "
+                   "range, self_clear_padding_m=%g outside [0, %g] or "
+                   "self_clear_max_joint_state_age_s=%g outside (0, 1]: clearing NOTHING",
+                   names.size(), self_model_.required_dof, self_clear_padding_m_,
+                   kMaxSelfFilterPaddingM, self_clear_max_age_s_);
+      return;
+    }
+    const auto is_base = [&](std::size_t d) {
+      return std::find(base_dofs.begin(), base_dofs.end(), d) != base_dofs.end();
+    };
+    // As the self-filter: base dofs held at zero (never read), aliases never override.
+    for (std::size_t d = 0; d < names.size(); ++d) {
+      if (!is_base(d)) {
+        self_dof_of_.emplace(names[d], static_cast<int>(d));
+      }
+    }
+    for (std::size_t d = 0; d < declared.joint_aliases.size() && d < names.size(); ++d) {
+      if (!is_base(d) && !declared.joint_aliases[d].empty()) {
+        self_dof_of_.emplace(declared.joint_aliases[d], static_cast<int>(d));
+      }
+    }
+    for (const int d : self_model_.dof_index) {
+      const auto dof = static_cast<std::size_t>(d);
+      if (d >= 0 && !is_base(dof) &&
+          std::find(self_required_.begin(), self_required_.end(), dof) == self_required_.end()) {
+        self_required_.push_back(dof);
+      }
+    }
+    self_joints_ = std::make_unique<PeerJoints>(names.size());
+    self_joint_sub_ = this->create_subscription<sensor_msgs::msg::JointState>(
+        joint_states_topic, rclcpp::SensorDataQoS().keep_last(10),
+        [this](sensor_msgs::msg::JointState::SharedPtr msg) { on_self_joint_state(*msg); });
+    self_clear_ok_ = true;
+    RCLCPP_WARN(this->get_logger(),
+                "self-body clear ON: %zu primitives padded %.3f m, posed from %s (age <= %.3f "
+                "s); Safety-WG review + hazard-log row owed",
+                self_model_.primitives.size(), self_clear_padding_m_, joint_states_topic.c_str(),
+                self_clear_max_age_s_);
+  }
+
+  void on_self_joint_state(const sensor_msgs::msg::JointState& msg) {
+    if (msg.header.stamp.sec < 0) {
+      return;  // not a time
+    }
+    // A zero stamp reads as never measured (PeerJoints): it poses nothing.
+    const std::int64_t stamp_ns =
+        rclcpp::Time(msg.header.stamp, this->get_clock()->get_clock_type()).nanoseconds();
+    self_msg_dof_.assign(msg.name.size(), -1);
+    for (std::size_t i = 0; i < msg.name.size(); ++i) {
+      const auto it = self_dof_of_.find(msg.name[i]);
+      if (it != self_dof_of_.end()) {
+        self_msg_dof_[i] = it->second;
+      }
+    }
+    self_joints_->update(self_msg_dof_, msg.position, {}, stamp_ns);
+  }
+
+  /// Clear the robot's own padded body from `grid` (file comment). Every failure clears
+  /// nothing and says why, throttled; a clear logs its count and the running total.
+  void clear_self_body(openral_msgs::msg::OccupancyVoxels& grid) {
+    if (!self_clear_enabled_) {
+      return;
+    }
+    const rclcpp::Time now = this->now();
+    const auto state = world_state_;
+    const auto age_s = [&](std::int64_t stamp_ns) {
+      return static_cast<double>(now.nanoseconds() - stamp_ns) * 1e-9;
+    };
+    const char* why = nullptr;
+    if (!self_clear_ok_) {
+      why = "no usable self model";
+    } else if (!self_joints_->complete(self_required_)) {
+      why = "not every joint measured yet";
+    } else if (!self_required_.empty() &&
+               (!within_age(age_s(self_joints_->oldest_ns(self_required_)),
+                            self_clear_max_age_s_) ||
+                !within_age(age_s(self_joints_->newest_ns(self_required_)),
+                            self_clear_max_age_s_))) {
+      why = "joint state stale or from the future";
+    } else if (!self_required_.empty() &&
+               static_cast<double>(self_joints_->newest_ns(self_required_) -
+                                   self_joints_->oldest_ns(self_required_)) *
+                       1e-9 >
+                   kSelfClearMaxSkewS) {
+      // Joints sampled far apart pose distal links where the arm never was.
+      why = "joint samples too far apart to pose one configuration";
+    } else if (state == nullptr || !within_age((now - rclcpp::Time(state->header.stamp)).seconds(),
+                                               attached_state_timeout_s_)) {
+      why = "no fresh world state, so a held payload is unknown";
+    }
+    if (why == nullptr && state->tracked_objects_valid &&
+        !tracked_set_usable(*state, base_frame_)) {
+      why = "the tracked set is not in the grid's frame";
+    }
+    if (why == nullptr) {
+      // Every tracked object's box is kept, as every other clear keeps them: a real object
+      // resting against a link is never erased by it.
+      self_keep_out_ = IdentityKeepOut{};
+      self_keep_out_.floor_point = tf2::Vector3(0.0, 0.0, -1e9);  // no floor plane here
+      if (state->tracked_objects_valid) {
+        for (const auto& track : state->tracked_objects.objects) {
+          PayloadPrimitive box;
+          if (!track_box(track, box)) {
+            why = "a tracked object's box cannot be placed";
+            break;
+          }
+          self_keep_out_.boxes.push_back(box);
+        }
+      }
+    }
+    if (why == nullptr) {
+      // The body's pose: the model's root is `base_frame` (the self-filter's convention, base
+      // dofs at zero), the grid's own frame, so no transform between them. Computed first:
+      // a held payload is posed from the same joint sample as the body (CodeRabbit on #796).
+      const std::vector<double>& q = self_joints_->q();
+      self_forward_kinematics(self_model_, q.data(), q.size(), self_link_world_);
+      const rclcpp::Time sample(self_joints_->newest_ns(self_required_),
+                                this->get_clock()->get_clock_type());
+      self_keep_.clear();
+      for (const auto& object : state->attached_objects) {
+        tf2::Transform base_from_link;
+        const int link = self_model_.link_index(object.attach_link);
+        if (link >= 0) {
+          base_from_link = self_link_world_[static_cast<std::size_t>(link)];
+        } else {
+          // Not a model link: its TF at the same joint sample, never a later one.
+          const std::string& link_frame = tf_frame_for(attach_link_tf_frames_, object.attach_link);
+          try {
+            tf2::fromMsg(tf_buffer_->lookupTransform(base_frame_, link_frame, sample).transform,
+                         base_from_link);
+          } catch (const tf2::TransformException&) {
+            why = "a held payload's attach link has no TF at the joint sample";
+            break;
+          }
+        }
+        if (!place_identity_pieces(object, base_from_link, self_pieces_)) {
+          why = "a held payload's geometry cannot be placed";
+          break;
+        }
+        self_keep_.insert(self_keep_.end(), self_pieces_.begin(), self_pieces_.end());
+      }
+    }
+    if (why != nullptr) {
+      ++self_clear_refused_;
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                           "self-body clear: %s: clearing nothing (self_body_refused_ticks=%lu)",
+                           why, static_cast<unsigned long>(self_clear_refused_));
+      return;
+    }
+    self_body_.clear();
+    self_hulls_.clear();
+    place_self_primitives(self_model_, self_link_world_, tf2::Transform::getIdentity(), self_body_,
+                          &self_hulls_);
+    self_mask_.set(self_body_, self_clear_padding_m_, self_hulls_);
+    const std::size_t cleared =
+        clear_self_body_cells(grid, self_body_, self_mask_, self_keep_, self_keep_out_);
+    if (cleared > 0) {
+      // Declared static geometry is never cleared.
+      mark_base_points(grid, static_points_);
+      self_cleared_total_ += cleared;
+      RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                           "self-body clear: self_body_cells_cleared=%zu "
+                           "self_body_cells_cleared_total=%lu",
+                           cleared, static_cast<unsigned long>(self_cleared_total_));
+    }
   }
 
   /// The attachment revision this grid certifies (`OccupancyVoxels.attachment_revision`):
@@ -746,6 +977,27 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Subscription<octomap_msgs::msg::Octomap>::SharedPtr octomap_sub_;
   rclcpp::Subscription<openral_msgs::msg::WorldStateStamped>::SharedPtr world_state_sub_;
+  // Self-body clearing (setup_self_clear / clear_self_body). Scratch reused every tick.
+  bool self_clear_enabled_{false};
+  bool self_clear_ok_{false};
+  double self_clear_padding_m_{0.02};
+  double self_clear_max_age_s_{0.1};
+  SelfModel self_model_;
+  std::unordered_map<std::string, int> self_dof_of_;
+  std::vector<std::size_t> self_required_;
+  std::unique_ptr<PeerJoints> self_joints_;
+  std::vector<int> self_msg_dof_;
+  std::vector<tf2::Transform> self_link_world_;
+  std::vector<PayloadPrimitive> self_body_;
+  std::vector<const SelfHull*> self_hulls_;
+  SelfMask self_mask_;
+  std::vector<IdentityPiece> self_pieces_;
+  std::vector<IdentityPiece> self_keep_;
+  IdentityKeepOut self_keep_out_;  ///< every tracked object's box (self-body clear)
+  std::uint64_t self_cleared_total_{0};
+  std::uint64_t self_clear_refused_{0};
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr self_joint_sub_;
+
   /// False once any clearing step of the grid being built withheld what it owed.
   bool clearing_complete_{true};
   rclcpp::Publisher<openral_msgs::msg::OccupancyVoxels>::SharedPtr voxel_pub_;

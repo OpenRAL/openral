@@ -455,6 +455,7 @@ _C++ (Layer 2). Octomap clearing by identity (issue #418): an unambiguous tracke
 - `identity_keep_out(set, self, frame_from_grid, keep_own_box, out) -> bool` — `self.floor_z` plane and every other track's box (own box too when `keep_own_box`), in the clearing frame.
 - `identity_keeps(keep, c, resolution) -> bool` — Below the floor or within the circumradius of a keep-out box.
 - `clear_identity_cells(grid, pieces, keep) -> size_t` — Grid current-pose clear; never marks.
+- `clear_self_body_cells(grid, body, mask, keep) -> size_t` — The robot's own body is never world (MoveIt's occupancy-map convention): clears every occupied cell whose centre `mask` (a `SelfMask` built from `body`, the robot's posed collision primitives ⊕ the self-filter's padding, hull-refined) contains, unless a held-payload `keep` piece covers it ⊕ half a cell; a mask not built from `body` clears nothing; never marks. Used by `octomap_voxel_bridge`'s `self_clear_enabled` (Safety-WG review + hazard row owed).
 - `append_swept_poses(out, a, b, reach_m, step_m) -> void` — Interpolated poses (lerp + slerp) so no point within `reach_m` moves more than `step_m`.
 - `octree_clear_boxes(tree, window, clear, max_boxes, truncated) -> vector<SweptBox>` — Accepted occupied finest leaves as cell-exact `clear_bbox` boxes (x-runs merged along y), capped.
 
