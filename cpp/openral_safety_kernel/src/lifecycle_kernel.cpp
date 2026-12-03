@@ -2712,6 +2712,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           bool hold_trips = true;
           bool slowed = true;
           bool hold_clear = false;
+          bool exhausted = false;
+          WsTrip refused_trip{};
           double creep = 0.0;
           if (as_is) {
             if (const auto probe = workspace_brake_probe.load(std::memory_order_relaxed)) {
@@ -2769,7 +2771,16 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             // Speed/lead only (rows pass relaxed): always a hold. A command the relaxed
             // check still refuses: a hold up to the consecutive cap, then a stop.
             const bool command_hold = rows_refused && holds < workspace_hold_max_consecutive_;
-            slowed = hold_trips || (rows_refused && !command_hold);
+            // Past the cap with the hold pose itself clear, the command is refused and the
+            // goal ends, without a latch (openral-pro#109): the arm stays at its last hold,
+            // nothing the kernel measured is in violation, and an operator reset would
+            // answer nothing. A hold pose that trips, or a cap of 0, stops as before.
+            exhausted = rows_refused && !command_hold && workspace_hold_max_consecutive_ > 0;
+            refused_trip = ws_refused_trip_;  // the jaw-hold pass below reuses the slot
+            slowed = hold_trips;
+            if (rows_refused && !command_hold && !exhausted) {
+              slowed = true;
+            }
             ws_creep_lead_m_ = 0.0;
             ws_creep_row_ = -1;
             if (!slowed && !rows_refused && view.horizon > 0) {
@@ -2882,6 +2893,38 @@ void SafetyKernelLifecycleNode::on_candidate_action(
               probe(false);
             }
           }
+          if (as_is && !slowed && hold_clear && exhausted) {
+            // Refused, not held again and not latched: the chunk is dropped (the arm keeps
+            // its last hold), the as-is trip is reported as evidence, and the typed drop
+            // ends the runner's goal so the reasoner can choose what to do next. The run
+            // of holds starts again: the next goal gets its own.
+            for (std::size_t d = 0; d < robot_ndof; ++d) {
+              if (commanded_dof(d)) {
+                workspace_command_holds_[d] = 0;
+              }
+            }
+            ++chunks_dropped_;
+            last_drop_reason_ = "workspace_hold_exhausted";
+            const WsTrip t = ws_first_trip_;
+            voxel_grid_.workspace_region.hand_speed_mps = t.hand_speed_mps;
+            voxel_grid_.workspace_region.hand_lead_m = t.hand_lead_m;
+            ws_speed_measured_row_ = t.speed_measured;
+            publish_collision_failure(*msg, t.kind, name_str(t.a), name_str(t.b), t.step, t.hit,
+                                      ws_trip_q_);
+            set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_WORKSPACE_HOLD_EXHAUSTED,
+                              "workspace_hold_exhausted", msg->rskill_id, msg->trace_id);
+            RCLCPP_WARN(this->get_logger(),
+                        "safety.workspace_hold_exhausted refused=%s as_is=%s holds=%llu "
+                        "target=%s rskill_id=%s (command refused, arm held, no latch)",
+                        trip_str(refused_trip).c_str(), trip_str(t).c_str(),
+                        static_cast<unsigned long long>(workspace_hold_max_consecutive_),
+                        workspace_target_.c_str(), msg->rskill_id.c_str());
+            span->SetAttribute("safety.severity", "advisory");
+            span->SetAttribute("safety.drop_reason", "workspace_hold_exhausted");
+            span->SetAttribute("safety.violation_value", t.hit.min_distance);
+            span->End();
+            return;
+          }
           if (as_is && !slowed && hold_clear) {
             if (rows_refused) {
               for (std::size_t d = 0; d < robot_ndof; ++d) {
@@ -2906,8 +2949,17 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             // A brake is an accept of the scaled chunk: the status says so, and the
             // tick's later slots are checked against what this slot now commits
             // (#349 review: they were checked against its measured pose).
-            set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "workspace brake",
-                              msg->rskill_id, msg->trace_id);
+            // ... unless the command has been refused for half the cap: the reasoner is
+            // told the arm is being held before the goal is failed (HOLD_WORKSPACE drops
+            // nothing; a transition, so once per run of holds).
+            if (rows_refused && 2 * (holds + 1) >= workspace_hold_max_consecutive_) {
+              set_safety_status(false, openral_msgs::msg::SafetyStatus::HOLD_WORKSPACE,
+                                "command refused, arm held; the goal fails if it continues",
+                                msg->rskill_id, msg->trace_id);
+            } else {
+              set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
+                                "workspace brake", msg->rskill_id, msg->trace_id);
+            }
             if (slot_row && msg->tick_index != 0 && view.horizon > 0) {
               const std::size_t last = static_cast<std::size_t>(view.horizon - 1) * robot_ndof;
               for (std::size_t d = 0; d < robot_ndof; ++d) {
@@ -2930,7 +2982,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                           workspace_measured_speed_mps_, workspace_max_speed_mps_,
                           workspace_max_lead_m_, static_cast<unsigned long long>(workspace_brakes_),
                           rows_refused ? "command_refused" : "speed_lead",
-                          rows_refused ? trip_str(ws_refused_trip_).c_str() : "", creep,
+                          rows_refused ? trip_str(refused_trip).c_str() : "", creep,
                           ws_creep_lead_m_, ws_creep_row_,
                           ws_hold_anchored_ ? "command" : "measured",
                           ws_hold_anchored_ ? "-" : ws_anchor_why_, workspace_target_.c_str(),

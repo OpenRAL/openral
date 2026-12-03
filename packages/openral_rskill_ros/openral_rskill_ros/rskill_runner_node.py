@@ -77,6 +77,7 @@ if TYPE_CHECKING:
         Action,
         ActionSlot,
         GraspDeclaration,
+        PlaceRegion,
         PlaceZone,
         RobotDescription,
         RSkillManifest,
@@ -88,10 +89,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "RskillRunnerNode",
+    "hand_half_width_m",
     "main",
     "merge_grasp_declarations",
     "place_zones_for_prompt",
     "station_perception_wanted",
+    "workspace_with_place_zone",
 ]
 
 log = structlog.get_logger(__name__)
@@ -456,6 +459,97 @@ def place_zones_for_prompt(
     ):
         return []
     return matches
+
+
+def hand_half_width_m(description: RobotDescription) -> float:
+    """The widest hand link's half-width, in metres (``0.0`` with no hand geometry).
+
+    Per ``hand_links`` collision volume: a box's middle half-extent (its longest is the
+    hand's length along the approach), a capsule's or sphere's radius.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> 0.02 < hand_half_width_m(RobotDescription.from_yaml("robots/openarm/robot.yaml")) < 0.08
+        True
+    """
+    from openral_core.schemas import BoxShape
+
+    hand = set(description.hand_links())
+    widths = [0.0]
+    for geo in description.collision_geometry:
+        if geo.link_name in hand:
+            shape = geo.shape
+            widths.append(
+                sorted(shape.half_extents_m)[1] if isinstance(shape, BoxShape) else shape.radius_m
+            )
+    return max(widths)
+
+
+def workspace_with_place_zone(
+    declaration: GraspDeclaration, zone: PlaceRegion, *, pad_m: float
+) -> GraspDeclaration:
+    """``declaration`` with its ``workspace_box`` grown over the slot the prompt names.
+
+    The scene declares the workspace once; the goal's destination changes with the prompt.
+    The box becomes the hull of itself and ``zone`` padded sideways (x, y) by ``pad_m``, the
+    hand's half-width: a hand whose jaws are in the slot overlaps the slot's edges by that
+    much (openral-pro#109: a 10 cm wrist in a 12 cm slot, refused 1-16 mm outside the box).
+    Unchanged when there is no ``workspace_box``, the frames differ or either box is rotated.
+
+    Raises:
+        ValueError: The grown box exceeds the workspace caps (``GraspDeclaration``).
+
+    Example:
+        >>> from openral_core import GraspDeclaration, PlaceRegion, Pose6D
+        >>> def box(y, half):
+        ...     pose = Pose6D(xyz=(0.0, y, 0.0), quat_xyzw=(0, 0, 0, 1), frame_id="base")
+        ...     return PlaceRegion(frame_id="base", pose=pose, half_extents=(0.1, half, 0.1))
+        >>> d = GraspDeclaration(
+        ...     target_id="box",
+        ...     contact_links=("jaw",),
+        ...     timeout_s=10.0,
+        ...     stamp_ns=0,
+        ...     workspace_box=box(0, 0.1),
+        ... )
+        >>> grown = workspace_with_place_zone(d, box(0.3, 0.05), pad_m=0.05).workspace_box
+        >>> [round(v, 3) for v in (grown.pose.xyz[1], grown.half_extents[1])]
+        [0.15, 0.25]
+    """
+    box = declaration.workspace_box
+    identity = (0.0, 0.0, 0.0, 1.0)
+    if (
+        box is None
+        or box.frame_id != zone.frame_id
+        or tuple(box.pose.quat_xyzw) != identity
+        or tuple(zone.pose.quat_xyzw) != identity
+    ):
+        return declaration
+    pad = (pad_m, pad_m, 0.0)
+    lo = [
+        min(c - h, zc - zh - p)
+        for c, h, zc, zh, p in zip(
+            box.pose.xyz, box.half_extents, zone.pose.xyz, zone.half_extents, pad, strict=True
+        )
+    ]
+    hi = [
+        max(c + h, zc + zh + p)
+        for c, h, zc, zh, p in zip(
+            box.pose.xyz, box.half_extents, zone.pose.xyz, zone.half_extents, pad, strict=True
+        )
+    ]
+    grown = box.model_copy(
+        update={
+            "pose": box.pose.model_copy(
+                update={"xyz": tuple((a + b) / 2 for a, b in zip(lo, hi, strict=True))}
+            ),
+            "half_extents": tuple((b - a) / 2 for a, b in zip(lo, hi, strict=True)),
+            "evidence_ref": f"{box.evidence_ref} + {zone.evidence_ref}",
+        }
+    )
+    # Re-validated: model_copy alone would skip the workspace caps.
+    return type(declaration).model_validate(
+        declaration.model_copy(update={"workspace_box": grown}).model_dump()
+    )
 
 
 # The tick rate of a robot whose manifest declares no action_spec.control_freq_hz
@@ -4749,6 +4843,8 @@ if _ROS2_AVAILABLE:
                 )
             except (ValueError, TypeError, ROSConfigError) as exc:
                 self.get_logger().error(f"rskill_runner.grasp_declaration_rejected: {exc!s}")
+            if declaration is not None:
+                declaration = self._workspace_over_slot(declaration, str(request.prompt))
             # A TARGET query: the deploy's CONTEXT ones only describe the neighbours.
             if require_queries and (
                 declaration is None
@@ -4764,6 +4860,40 @@ if _ROS2_AVAILABLE:
                     "goal was refused before any motion."
                 )
             return declaration
+
+        def _workspace_over_slot(self, declaration: Any, prompt: str) -> Any:
+            """``declaration`` with its workspace grown over the one slot ``prompt`` names.
+
+            ``workspace_with_place_zone`` with the hand's half-width; unchanged (and logged
+            when refused) with no zones, no single named zone, or a box over the caps.
+            """
+            from openral_core import PlaceZone
+            from pydantic import TypeAdapter
+
+            raw = self.get_parameter("place_zones_json").get_parameter_value().string_value
+            if not raw or declaration.workspace_box is None or self._description is None:
+                return declaration
+            zones = TypeAdapter(list[PlaceZone]).validate_json(raw)
+            matches = place_zones_for_prompt(prompt, zones, base_frame=self._description.base_frame)
+            if len(matches) != 1:
+                return declaration
+            try:
+                grown = workspace_with_place_zone(
+                    declaration, matches[0].region, pad_m=hand_half_width_m(self._description)
+                )
+            except ValueError as exc:
+                self.get_logger().warning(
+                    f"rskill_runner.workspace_over_slot_refused zone={matches[0].name}: {exc!s}"
+                )
+                return declaration
+            box = grown.workspace_box
+            if grown is not declaration and box is not None:
+                self.get_logger().info(
+                    f"rskill_runner.workspace_over_slot zone={matches[0].name} "
+                    f"xyz={tuple(round(v, 3) for v in box.pose.xyz)} "
+                    f"half_extents={tuple(round(v, 3) for v in box.half_extents)}"
+                )
+            return grown
 
         def _publish_armed_grasp(
             self, declaration: Any, *, rskill_id: str, trace_id: str, invocation_id: str
@@ -4984,6 +5114,8 @@ if _ROS2_AVAILABLE:
                 not repeat
                 and code >= 100
                 and code != int(getattr(type(msg), "DROP_NONE", 255))
+                # A hold is an accepted (held) chunk, not a drop.
+                and code != int(getattr(type(msg), "HOLD_WORKSPACE", -1))
                 and not bool(getattr(msg, "latched", False))
             ):  # SafetyStatus DROP_*
                 detail = str(getattr(msg, "detail", "") or "")

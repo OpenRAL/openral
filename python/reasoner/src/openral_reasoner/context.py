@@ -333,6 +333,12 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "without a stop — retry the place once from a slightly higher approach; after three "
         "refusals in a row the next one is a latched stop."
     ),
+    "drop_workspace_hold_exhausted": (
+        "the safety kernel held the arm still because the skill kept commanding the hand into "
+        "something outside the task's work area (see detail: which link, against what), and "
+        "ended the goal without a stop — nothing is latched. Do not re-dispatch the same "
+        "skill from this pose: home the arms first, then retry or choose another target."
+    ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "
         "capacity), so it refuses every motion — report it to the operator; retrying will "
@@ -1491,6 +1497,12 @@ class ContextRenderer:
                 f"LATCHED reason={st.reason or '?'}{self._age(st.stamp_ns)} — every motion is "
                 "refused until the operator resets the e-stop. Do not dispatch skills; tell "
                 "the operator what stopped and wait(until='operator')."
+            )
+        if st.reason.startswith("hold_"):
+            return (
+                f"holding the arm reason={st.reason} (not latched) — the running skill keeps "
+                "commanding the hand into something outside its work area; the kernel is "
+                "holding the arm clear and will end the goal if it continues."
             )
         if st.reason:
             return (

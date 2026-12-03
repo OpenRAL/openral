@@ -75,6 +75,8 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | voxel / state unavailable or overflow | `false` | `DROP_VOXEL_UNAVAILABLE`, `DROP_STATE_UNAVAILABLE`, `DROP_VOXEL_OVERFLOW` |
 | attached payload unverifiable | `false` | `DROP_ATTACHED_UNAVAILABLE`, `DROP_ATTACHED_OVERFLOW` |
 | arrived place refused in the advisory band | `false` | `DROP_PLACE_ADVISORY` |
+| workspace brake: refused command held for half the cap | `false` | `HOLD_WORKSPACE` |
+| workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
 
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in
@@ -448,8 +450,12 @@ period, a lead not in (0, 0.10], an empty link list or an unknown link.
 **Workspace brake** (`workspace_contact_brake_enabled`): when a `JOINT_POSITION` chunk's *only*
 reasons to stop are the measured hand speed and/or lead, the kernel publishes a hold (non-jaw
 joints at a hold anchor, falling back to measured) or a creep toward the command instead of an
-E-stop; `workspace_contact_hold_max_consecutive` > 0 bounds consecutive holds, then the latched
-stop. Every hold is re-checked by every open check.
+E-stop; `workspace_contact_hold_max_consecutive` > 0 bounds consecutive holds of a command the
+relaxed check still refuses. From half the cap the status reads `HOLD_WORKSPACE` (nothing
+dropped). Past the cap the chunk is dropped with `DROP_WORKSPACE_HOLD_EXHAUSTED` and collision
+evidence, without a latch: the arm stays at its last hold, the goal ends, and the run of holds
+starts again. A hold pose that itself trips is the latched stop, as is a cap of 0. Every hold is
+re-checked by every open check.
 
 Disclosure is never silent: `safety.workspace_contact` WARN (≤ 1 Hz per link), armed/dropped/
 rejected logs, span attributes `safety.workspace_*`, and workspace fields on the stop line. Design

@@ -246,3 +246,33 @@ def test_a_repeated_alias_round_trips_in_one_frame_and_is_refused_across_frames(
     else:
         with pytest.raises(ValidationError, match="one frame"):
             DeployScene.model_validate({**data, "place_zones": mixed})
+
+
+def test_the_workspace_grows_over_the_named_slot_by_the_hand_width_or_is_refused() -> None:
+    """openral-pro#109: the scene's workspace box covered one slot; a goal into another had
+    its hand refused at the slot's edge. The hull with the named zone, padded sideways only."""
+    from openral_core import GraspDeclaration, PlaceRegion, Pose6D, RobotDescription
+    from openral_rskill_ros.rskill_runner_node import hand_half_width_m, workspace_with_place_zone
+
+    pose = Pose6D(xyz=(0.38, 0.036, -0.408), quat_xyzw=(0, 0, 0, 1), frame_id="openarm_base")
+    box = PlaceRegion(frame_id="openarm_base", pose=pose, half_extents=(0.354, 0.265, 0.204))
+    decl = GraspDeclaration(
+        target_id="box", contact_links=("jaw",), timeout_s=10.0, stamp_ns=0, workspace_box=box
+    )
+    pad = hand_half_width_m(RobotDescription.from_yaml(str(_ROOT / "robots/openarm/robot.yaml")))
+    assert pad == pytest.approx(0.0484)
+    zones = {z.name: z.region for z in _zones()}
+    slot = zones["lower_slot_6"]
+    grown = workspace_with_place_zone(decl, slot, pad_m=pad).workspace_box
+    assert grown is not None
+    lo_y = grown.pose.xyz[1] - grown.half_extents[1]
+    assert lo_y == pytest.approx(slot.pose.xyz[1] - slot.half_extents[1] - pad)
+    assert grown.half_extents[2] == pytest.approx(box.half_extents[2])  # never padded in z
+    # A far slot would exceed the workspace caps: refused, the caller keeps the scene's box.
+    with pytest.raises(ValidationError, match="exceeds"):
+        workspace_with_place_zone(decl, zones["upper_slot_0"], pad_m=pad)
+    # Another frame: unchanged.
+    other = slot.model_copy(
+        update={"frame_id": "map", "pose": slot.pose.model_copy(update={"frame_id": "map"})}
+    )
+    assert workspace_with_place_zone(decl, other, pad_m=pad) is decl
