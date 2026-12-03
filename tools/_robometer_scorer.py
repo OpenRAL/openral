@@ -290,18 +290,13 @@ class Scorer:
         )
         leftover = {k: v for k, v in state.items() if k not in consumed}
         model.load_state_dict(leftover, strict=False, assign=True)
-        # ``original_inv_freq`` is a non-persistent rope buffer equal to
-        # ``inv_freq`` at init (default rope scaling), so it's absent from the
-        # checkpoint — seed it so ``assign_meta_buffers`` can fill it. Any other
-        # rope type rescales ``inv_freq`` at init, so the copy would be wrong.
+        # ``original_inv_freq`` is a non-persistent rope buffer that transformers
+        # builds as ``inv_freq.clone()`` for every rope type (text ``default``,
+        # vision ``axial``), so it's absent from the checkpoint — seed it so
+        # ``assign_meta_buffers`` can fill it. The real-buffer reference in
+        # ``tests/sim/test_reward_nf4_buffer_equivalence.py`` checks the copy.
         for bname, _buf in list(model.named_buffers()):
             if bname.endswith("original_inv_freq") and bname not in state:
-                rope_type = getattr(model.get_submodule(bname.rsplit(".", 1)[0]), "rope_type", None)
-                if rope_type != "default":
-                    raise ROSConfigError(
-                        f"{bname}: rope_type {rope_type!r} is not 'default'; "
-                        "original_inv_freq cannot be seeded from inv_freq"
-                    )
                 src = bname.replace("original_inv_freq", "inv_freq")
                 if src in state:
                     state[bname] = state[src]
