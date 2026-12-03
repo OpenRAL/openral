@@ -2,30 +2,25 @@ name: heavy-lanes
 # Opt-in dependency lanes ("heavy lanes": sim, libero, robocasa, gr00t,
 # maniskill3, …) for the tests tools/select_tests.py selects for a diff.
 #
-# Runs ONLY via workflow_dispatch, and nobody has to click it: the
-# heavy-lanes-trigger workflow (tools/heavy_lanes_trigger.py) dispatches it on
-# a PR's branch once that PR's head commit is ready — up to date with master,
-# every other check green, every review thread resolved, not a draft. Until
-# then the required `heavy-lanes` check shows "Expected — waiting", exactly
-# like the old environment-approval gate, minus the approval. It is never
-# posted by a pull_request run, so it can't read as skipped ⇒ success before
-# the lanes have actually run. A maintainer can still dispatch it by hand
-# (Actions → heavy-lanes → "Run workflow"), e.g. to re-run a PR early.
+# Runs on MERGE-QUEUE ENTRIES (`merge_group`). A queue entry is master + the
+# PRs queued ahead + this PR, i.e. exactly what will land, so the lanes test
+# that and no PR has to be brought up to date by hand after each merge
+# (issue #807). The gate job's own `heavy-lanes` check run on the entry is the
+# required check the queue waits for.
 #
-# The result reaches the PR as a COMMIT STATUS named `heavy-lanes` on the
-# tested commit (`sha` input, else the dispatched commit), posted by the gate
-# job. A workflow_dispatch run's own check runs are not linked to any PR, so
-# without the status the PR would show "Expected — waiting" forever, pass or
-# fail.
+# On `pull_request` only the gate job runs, and it passes with a notice:
+# GitHub requires every required check green on the PR head before the PR can
+# be queued, and the lanes are deferred to the queue. Nothing reaches master
+# without the queue entry's real run.
 #
-# Fork PRs: workflow_dispatch cannot target a fork branch, so the trigger
-# dispatches on `heavy-lanes/fork-<pr>`, a branch it points at a copy of the
-# base branch's tree, with `sha` = the fork head. This file therefore comes
-# from the base branch (reviewed), never from the fork; the branch is its own
-# cache scope, so fork code cannot plant a cache entry that base-branch runs
-# restore. The lane jobs check out `sha` with the workflow's read-only token
-# and no secrets — what a fork pull_request run gets. The gate job, the only
-# job that can write statuses, checks out the workflow's own ref, never `sha`.
+# `workflow_dispatch` runs the lanes early on a same-repo branch (Actions →
+# heavy-lanes → "Run workflow"); its result reaches the PR as a `heavy-lanes`
+# COMMIT STATUS on the dispatched commit, because a dispatched run's own check
+# runs are not linked to any PR. A failed early run therefore blocks queueing
+# until a new push.
+#
+# Fork PRs: a queue entry runs in the base repository on the merged commit,
+# with this file's `contents: read` token. Lane jobs reference no secrets.
 #
 # Job graph:
 #   lanes-select ── lane (matrix, one job per opt-in dependency group) ── heavy-lanes
@@ -37,14 +32,16 @@ name: heavy-lanes
 # SLOWEST lane instead of the SUM of all of them, and lanes cannot
 # contaminate each other's venv. Selection is shared with test-selective.yml
 # via .github/actions/select-tests. The `select` job is named `lanes-select`
-# here so its check run is distinguishable from test-selective's `select`
-# (heavy_lanes_trigger.py excludes this workflow's own checks by name).
+# here so its check run is distinguishable from test-selective's `select`.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
+  merge_group:
+  pull_request:
+    branches: [master]
   workflow_dispatch:
     inputs:
       base:
@@ -55,16 +52,14 @@ on:
         description: "diff head ref"
         required: false
         default: "HEAD"
-      sha:
-        description: "commit to test and report `heavy-lanes` on (default: the dispatched ref)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
 
 jobs:
   lanes-select:
+    # Deferred to the merge queue on a PR (see the header).
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -76,7 +71,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ inputs.sha || github.sha }}
           # Full history so `git diff <base>...<head>` (merge-base) resolves.
           fetch-depth: 0
 
@@ -109,8 +103,6 @@ jobs:
         include: ${{ fromJSON(needs.lanes-select.outputs.lanes) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ inputs.sha || github.sha }}
       - uses: ./.github/actions/setup-test-env
 
       - name: Run opt-in dependency lane ${{ matrix.lane }}
@@ -313,15 +305,23 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The only job allowed to write statuses; it checks out the workflow's own
-    # ref (never a fork `sha`), so no PR-supplied code runs with this token.
+    # statuses: write for the workflow_dispatch report below. A fork PR's
+    # pull_request run is capped to read-only whatever this asks for.
     permissions:
       contents: read
       statuses: write
     steps:
+      - name: Deferred to the merge queue
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "::notice::heavy-lanes runs on this PR's merge-queue entry, not on the PR head."
+          echo "Heavy lanes run when this PR is added to the merge queue." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: github.event_name != 'pull_request'
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        if: github.event_name != 'pull_request'
         with:
           enable-cache: false
 
@@ -372,21 +372,21 @@ jobs:
           echo "::error::lanes-select or a lane failed or was cancelled — see above."
           exit 1
 
+      # A dispatched run's check runs are not linked to a PR, so it reports as
+      # a commit status. pull_request and merge_group runs need none: this
+      # job's own check run is `heavy-lanes`.
       - name: Report heavy-lanes on the tested commit
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ inputs.sha || github.sha }}
+          SHA: ${{ github.sha }}
           JOB_STATUS: ${{ job.status }}
           SELECT_RESULT: ${{ needs.lanes-select.result }}
           LANE_RESULT: ${{ needs.lane.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          # `error` on cancel: heavy_lanes_trigger.py re-dispatches a
-          # cancelled run, but never a failed one (re-run failed lanes from
-          # the run page; the re-run reaches this step again).
           if [ "$SELECT_RESULT" = cancelled ] || [ "$LANE_RESULT" = cancelled ]; then
-            state=error; desc="Cancelled — heavy-lanes-trigger starts it again"
+            state=error; desc="Cancelled — dispatch it again"
           elif [ "$JOB_STATUS" = success ]; then
             state=success; desc="Passed"
           else

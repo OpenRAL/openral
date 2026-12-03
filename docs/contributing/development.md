@@ -120,11 +120,11 @@ The SO-101 bench arm gate is non-motion serial. On the host the arm is plugged i
 2. Run `just lint && just test` before pushing, plus the relevant `just sim-*` recipe.
 3. Changed a Pydantic schema? Run `just schema-export` and commit the JSON. Added or moved a public symbol? Update the matching file in `docs/methods/` ([CLAUDE.md §4.4](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md)).
 4. Open the PR with a [Conventional Commits](https://www.conventionalcommits.org/) title, e.g. `feat(core): add FooSchema`, using the PR template.
-5. Every push runs `quality` and `select-and-test`; `heavy-lanes` starts by itself once the PR is ready. Merging needs all required checks green and every thread resolved.
+5. Every push runs `quality` and `select-and-test`. When the PR is green and every thread resolved, add it to the merge queue (**Merge when ready**); the heavy lanes run there, on `master` + the PRs ahead + yours. No need to merge `master` in first.
 
 ### Review policy
 
-The maintainer reviews and merges every PR; the ruleset requires four green checks and resolved threads. Full policy, check triggers and the heavy-lanes start conditions: [CI overview](ci.md#review-policy).
+The maintainer reviews and merges every PR; the ruleset requires four green checks and resolved threads. Full policy and check triggers: [CI overview](ci.md#review-policy); the queue: [Merge flow](ci.md#merge-flow).
 
 ## Troubleshooting
 

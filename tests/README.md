@@ -29,11 +29,10 @@ change), §1.11 (real components, no mocks) and §2 ("Tests").
 
 | Workflow | Triggers | What it runs | Check |
 | --- | --- | --- | --- |
-| `test-selective.yml` | PR to `master`, `workflow_dispatch` | The pytest targets `tools/select_tests.py` selects; a blast-radius diff runs all of `tests/unit/` as 4 shards + an isolated shard. | `select-and-test` (required) |
-| `heavy-lanes.yml` | `workflow_dispatch` only, sent by `heavy-lanes-trigger.yml` | The opt-in dependency lanes (`sim`, `libero`, `robocasa`, …), one matrix job per selected lane, plus the ledger attest. | `heavy-lanes` commit status (required) |
-| `heavy-lanes-trigger.yml` | `workflow_run` of `test-selective` / `quality` / `DCO` / `test-ros2`, every 10 min, `workflow_dispatch` | `tools/heavy_lanes_trigger.py`: dispatches the lanes once a PR is up to date, otherwise green, threads resolved and not a draft. | none |
-| `quality.yml` | PR to `master`, `workflow_dispatch` | `uv lock --check`, ruff, `tools/run_mypy.sh`, schema / ROS-topic-graph / rSkill `SKILL.md` drift, `openral check`, `mkdocs build --strict`. No tests. | `quality` (required) |
-| `dco.yml` | PR (`opened` / `synchronize` / `reopened`) | `Signed-off-by:` on every commit. | `Verify Signed-off-by` (required) |
+| `test-selective.yml` | PR to `master`, `merge_group`, `workflow_dispatch` | The pytest targets `tools/select_tests.py` selects; a blast-radius diff runs all of `tests/unit/` as 4 shards + an isolated shard. | `select-and-test` (required) |
+| `heavy-lanes.yml` | `merge_group`; PR to `master` (gate only, defers to the queue); `workflow_dispatch` | The opt-in dependency lanes (`sim`, `libero`, `robocasa`, …), one matrix job per selected lane, plus the ledger attest. | `heavy-lanes` (required; a commit status on a dispatched run) |
+| `quality.yml` | PR to `master`, `merge_group`, `workflow_dispatch` | `uv lock --check`, ruff, `tools/run_mypy.sh`, schema / ROS-topic-graph / rSkill `SKILL.md` drift, `openral check`, `mkdocs build --strict`. No tests. | `quality` (required) |
+| `dco.yml` | PR (`opened` / `synchronize` / `reopened`), `merge_group` (passes through) | `Signed-off-by:` on every commit. | `Verify Signed-off-by` (required) |
 | `test-ros2.yml` | PR to `master`, `workflow_dispatch` | `colcon build` + `colcon test` in `ros:jazzy-ros-base`; `packages` defaults to `openral_safety_kernel openral_octomap_bridge`. | `colcon build + ctest — Jazzy` |
 | `docker-build.yml` | push to `master` (path-filtered), `workflow_dispatch` | Builds `openral:x86`, its smoke tests and the live-ROS suite (the only CI surface with ROS 2 and the colcon overlay for pytest). | none |
 
