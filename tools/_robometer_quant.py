@@ -40,22 +40,32 @@ def assign_meta_buffers(model: object, state: dict, device: str) -> int:
 
     ``load_state_dict`` SKIPS non-persistent buffers (reports them ``unexpected``
     and never assigns), so they must be set by hand. The checkpoint folds them in;
-    we copy by dotted name. Rebinds the dangling ``original_inv_freq`` attribute too.
-    Returns the number of buffers assigned. Raises if a meta buffer is absent from
-    the checkpoint (would otherwise leave a meta tensor in the forward path).
+    we copy by dotted name. Where ``original_inv_freq`` is a plain attribute
+    aliasing ``inv_freq`` (older transformers) and not a buffer of its own, it is
+    rebound to the new ``inv_freq``. Returns the number of buffers assigned.
+
+    Raises:
+        ROSConfigError: A meta buffer is absent from the checkpoint (it would
+            otherwise leave a meta tensor in the forward path).
     """
+    from openral_core.exceptions import ROSConfigError
+
     assigned = 0
     for bname, buf in list(model.named_buffers()):
         if not buf.is_meta:
             continue
         if bname not in state:
-            raise RuntimeError(f"meta buffer {bname!r} missing from checkpoint")
+            raise ROSConfigError(f"meta buffer {bname!r} missing from checkpoint")
         parent = model.get_submodule(bname.rsplit(".", 1)[0]) if "." in bname else model
         parent.register_buffer(bname.rsplit(".", 1)[-1], state[bname].to(device), persistent=False)
         assigned += 1
     for _nm, mod in model.named_modules():
         ifb = getattr(mod, "inv_freq", None)
-        if ifb is not None and hasattr(mod, "original_inv_freq"):
+        if (
+            ifb is not None
+            and hasattr(mod, "original_inv_freq")
+            and "original_inv_freq" not in mod._buffers
+        ):
             mod.original_inv_freq = ifb
     return assigned
 

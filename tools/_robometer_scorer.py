@@ -291,15 +291,24 @@ class Scorer:
         leftover = {k: v for k, v in state.items() if k not in consumed}
         model.load_state_dict(leftover, strict=False, assign=True)
         # ``original_inv_freq`` is a non-persistent rope buffer that transformers
-        # builds as ``inv_freq.clone()`` for every rope type (text ``default``,
-        # vision ``axial``), so it's absent from the checkpoint — seed it so
-        # ``assign_meta_buffers`` can fill it. The real-buffer reference in
-        # ``tests/sim/test_reward_nf4_buffer_equivalence.py`` checks the copy.
-        for bname, _buf in list(model.named_buffers()):
-            if bname.endswith("original_inv_freq") and bname not in state:
-                src = bname.replace("original_inv_freq", "inv_freq")
-                if src in state:
-                    state[bname] = state[src]
+        # builds as ``inv_freq.clone()``, so the pack does not carry it. A meta one
+        # is seeded with a clone of the pack's ``inv_freq`` for
+        # ``assign_meta_buffers`` to fill. A real one (the ``meta_buffers=False``
+        # reference) must equal its module's ``inv_freq``: that is what makes the
+        # seed right, whatever the rope type.
+        buffers = dict(model.named_buffers(remove_duplicate=False))
+        for bname, buf in buffers.items():
+            if not bname.endswith("original_inv_freq"):
+                continue
+            src = bname.removesuffix("original_inv_freq") + "inv_freq"
+            if buf.is_meta:
+                if bname not in state and src in state:
+                    state[bname] = state[src].clone()
+            elif src in buffers and not torch.equal(buf, buffers[src]):
+                raise ROSConfigError(
+                    f"{bname} differs from {src} at init, so the pack load cannot "
+                    "seed it from the pack's inv_freq"
+                )
         n_buf = q.assign_meta_buffers(model, state, self.device)
         if not meta_buffers:
             model.to(self.device)  # the real buffers were built on CPU
