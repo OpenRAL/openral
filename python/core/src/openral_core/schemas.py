@@ -12104,7 +12104,7 @@ def repo_name_has_dtype_segment(name: str) -> bool:
     ``quantization.variants``; the publisher warns on such a name.
 
     Example:
-        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
+        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16")
         True
         >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
         False
