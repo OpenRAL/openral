@@ -7589,6 +7589,61 @@ class QuantizationBackend(str, Enum):
     MLX = "mlx"
 
 
+_SUB_16_BIT_DTYPES = frozenset(
+    {
+        QuantizationDtype.INT8,
+        QuantizationDtype.FP8,
+        QuantizationDtype.INT4,
+        QuantizationDtype.FP4_NVFP4,
+    }
+)
+
+
+class QuantizationVariant(BaseModel):
+    """One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).
+
+    Attributes:
+        backend: Inference backend that runs this variant (``pytorch`` =
+            bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).
+            ``tensorrt`` is refused: an engine is compiled for one device, so it is
+            built on the target, never published.
+        path: Folder inside the rSkill repo holding a pre-quantized pack
+            (e.g. ``variants/nf4/``). ``None`` = quantize the default weights at load.
+        benchmarks: Results measured at this variant's dtype. The rSkill's own
+            ``benchmarks`` describe the default variant only (CLAUDE.md §1.4).
+
+    Example:
+        >>> QuantizationVariant(path="variants/nf4/").backend.value
+        'pytorch'
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: QuantizationBackend = QuantizationBackend.PYTORCH
+    path: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+    benchmarks: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("path")
+    @classmethod
+    def _path_stays_in_repo(cls, v: str | None) -> str | None:
+        """A relative folder inside the rSkill repo: no ``..`` segment."""
+        if v is not None and ".." in v.split("/"):
+            raise ValueError(f"quantization variant path {v!r} must stay inside the rSkill repo")
+        return v
+
+    @field_validator("backend")
+    @classmethod
+    def _no_device_bound_backend(cls, v: QuantizationBackend) -> QuantizationBackend:
+        """A TensorRT engine is built per device from ONNX, never published (ADR-0139)."""
+        if v is QuantizationBackend.TENSORRT:
+            raise ValueError(
+                "a quantization variant cannot be a TensorRT engine: engines are compiled for one "
+                "GPU and TensorRT version, so they are built on the target from an ONNX variant "
+                "(ADR-0139)"
+            )
+        return v
+
+
 class QuantizationConfig(BaseModel):
     """Full specification of how to quantize a skill's model weights.
 
@@ -7599,9 +7654,15 @@ class QuantizationConfig(BaseModel):
         calibration_dataset: HuggingFace dataset ID or local path used for
             post-training calibration (INT8 / TensorRT only).
         extra: Backend-specific overrides (e.g. ``{"calibration_steps": 128}``).
-            ``extra["pro_dtype"]`` names the dtype to run at when OpenRAL Pro's
-            quantization module is installed (e.g. ``"int4"`` over an open
-            ``bf16``); it must be a ``QuantizationDtype`` value.
+            ``extra["pro_dtype"]`` is deprecated (ADR-0139): it is read as
+            ``variants={pro_dtype: QuantizationVariant()}`` plus
+            ``pro_default=pro_dtype``.
+        variants: Quantized variants published with this rSkill, keyed by dtype
+            (ADR-0139). ``dtype`` is then the default variant and must be
+            fp32, fp16 or bf16, so open can load it. A variant of 8 bits or
+            fewer still needs OpenRAL Pro to load (ADR-0123).
+        pro_default: The variant to load when OpenRAL Pro's quantization module
+            is installed and the run names no dtype. Must be a key of ``variants``.
 
     Example:
         >>> cfg = QuantizationConfig(dtype=QuantizationDtype.INT8)
@@ -7614,6 +7675,8 @@ class QuantizationConfig(BaseModel):
     per_channel: bool = False
     calibration_dataset: str | None = None
     extra: dict[str, object] = Field(default_factory=dict)
+    variants: dict[QuantizationDtype, QuantizationVariant] = Field(default_factory=dict)
+    pro_default: QuantizationDtype | None = None
 
     @field_validator("extra")
     @classmethod
@@ -7629,18 +7692,70 @@ class QuantizationConfig(BaseModel):
             )
         return v
 
+    @model_validator(mode="after")
+    def _check_variants(self) -> QuantizationConfig:
+        """Read the deprecated ``extra.pro_dtype``, then check the variants and ``pro_default``."""
+        pro = self.extra.get("pro_dtype")
+        if pro is not None:
+            if self.variants or self.pro_default is not None:
+                raise ValueError(
+                    "quantization.extra.pro_dtype is replaced by variants + pro_default "
+                    "(ADR-0139); "
+                    "declare one or the other, not both"
+                )
+            warnings.warn(
+                "quantization.extra.pro_dtype is deprecated (ADR-0139): declare "
+                f"variants: {{{pro}: {{}}}} and pro_default: {pro}",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            dtype = QuantizationDtype(str(pro))
+            self.variants = {dtype: QuantizationVariant()}
+            self.pro_default = dtype
+        if self.variants and self.dtype in _SUB_16_BIT_DTYPES:
+            raise ValueError(
+                f"quantization.dtype={self.dtype.value!r} with variants: the default variant "
+                "must be "
+                "fp32, fp16 or bf16 so open can load it; declare the quantized one under variants "
+                "(ADR-0139)"
+            )
+        if self.dtype in self.variants:
+            raise ValueError(
+                f"quantization.variants lists {self.dtype.value!r}, the default dtype; a variant "
+                "is a precision other than the default"
+            )
+        if self.pro_default is not None and self.pro_default not in self.variants:
+            raise ValueError(
+                f"quantization.pro_default={self.pro_default.value!r} is not a declared variant "
+                f"({sorted(d.value for d in self.variants)})"
+            )
+        return self
+
     def runtime_dtype(self, *, pro_installed: bool = False) -> QuantizationDtype:
-        """The dtype the skill loads at: ``extra["pro_dtype"]`` under Pro, else ``dtype``.
+        """The dtype loaded when the run names none: ``pro_default`` under Pro, else ``dtype``.
 
         Example:
-            >>> cfg = QuantizationConfig(dtype="bf16", extra={"pro_dtype": "int4"})
+            >>> cfg = QuantizationConfig(dtype="bf16", variants={"int4": {}}, pro_default="int4")
             >>> cfg.runtime_dtype().value, cfg.runtime_dtype(pro_installed=True).value
             ('bf16', 'int4')
         """
-        pro = self.extra.get("pro_dtype")
-        if pro_installed and pro is not None:
-            return QuantizationDtype(str(pro))
+        if pro_installed and self.pro_default is not None:
+            return self.pro_default
         return self.dtype
+
+    def declares(self, dtype: QuantizationDtype) -> bool:
+        """Whether this rSkill ships ``dtype``: the default or a declared variant.
+
+        A config with no ``variants`` declares only its ``dtype``; callers that
+        allow free per-run overrides for such legacy manifests check
+        ``variants`` themselves.
+
+        Example:
+            >>> cfg = QuantizationConfig(dtype="bf16", variants={"int4": {}})
+            >>> cfg.declares(QuantizationDtype.INT4), cfg.declares(QuantizationDtype.INT8)
+            (True, False)
+        """
+        return dtype == self.dtype or dtype in self.variants
 
 
 class DeviceInfo(BaseModel):
@@ -10770,7 +10885,7 @@ class RSkillManifest(BaseModel):
         ``VLASpec`` override the manifest — ``openral_sim._quantization.
         resolved_runtime_dtype`` computes it; core cannot read those). Otherwise
         ``min_vram_gb[quantization.runtime_dtype(pro_installed=...)]``:
-        ``quantization.dtype``, or ``quantization.extra["pro_dtype"]`` when the
+        ``quantization.dtype``, or ``quantization.pro_default`` when the
         caller reports OpenRAL Pro's quantization module installed. Returns
         ``None`` when ``min_vram_gb`` is unset or has no entry for that dtype
         (the size is simply not declared — the caller decides whether that is an
@@ -11898,8 +12013,11 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     * ``ros_action`` / ``ros_service`` (``_WEIGHTLESS_KINDS``) →
       ``rskill-<model>-<robot>-<task>`` (4 parts) — no ``<quant>`` segment, since
       a ROS wrapper carries no weights.
-    * every other kind → ``rskill-<model>-<robot>-<task>-<quant>`` (5 parts) with
-      ``<quant>`` ∈ ``CANONICAL_QUANT_TOKENS``.
+    * every other kind → ``rskill-<model>-<robot>-<task>`` (4 parts, ADR-0139: the
+      precision is a manifest variant, not part of the id), or the legacy
+      ``rskill-<model>-<robot>-<task>-<quant>`` (5 parts) with ``<quant>`` ∈
+      ``CANONICAL_QUANT_TOKENS``, accepted until the Hub migration renames it
+      (see :func:`repo_name_has_dtype_segment`).
 
     In all cases ``<robot>`` and ``<task>`` match the segment shape (robot ids
     are an open registry, vocabulary-checked in CI). The owner prefix
@@ -11929,6 +12047,10 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
         False
         >>> repo_name_is_canonical("OpenRAL/rskill-playbook-find_object", kind="playbook")
         True
+        >>> repo_name_is_canonical(
+        ...     "OpenRAL/rskill-smolvla-franka_panda-libero_spatial", kind="vla"
+        ... )  # ADR-0139: no dtype segment
+        True
         >>> repo_name_is_canonical("OpenRAL/rskill-smolvla-libero", kind="vla")  # old 3-part name
         False
     """
@@ -11945,6 +12067,9 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     if kind in _WEIGHTLESS_KINDS:
         if len(parts) != _RSKILL_ROS_NAME_PARTS:
             return False
+        _, model, robot, task = parts
+        quant_ok = True
+    elif len(parts) == _RSKILL_ROS_NAME_PARTS:
         _, model, robot, task = parts
         quant_ok = True
     else:
@@ -11965,6 +12090,23 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     )
 
 
+def repo_name_has_dtype_segment(name: str) -> bool:
+    """Whether a weight-bearing rSkill id still ends in the legacy ``-<quant>`` segment.
+
+    ADR-0139 moves the precision out of the id and into
+    ``quantization.variants``; the publisher warns on such a name.
+
+    Example:
+        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16")
+        True
+        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
+        False
+    """
+    repo = name.split("/", 1)[1] if "/" in name else name
+    parts = repo.split("-")
+    return len(parts) == _RSKILL_NAME_PARTS and parts[-1] in CANONICAL_QUANT_TOKENS
+
+
 def expected_repo_name(manifest: RSkillManifest) -> str:
     """Suggest the canonical HF-repo name for an rSkill manifest.
 
@@ -11978,7 +12120,10 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
     Playbooks map to ``<owner>/rskill-playbook-<name>``; ROS wrappers
     (``ros_action`` / ``ros_service``) to ``<owner>/rskill-<model>-<robot>-<task>``
     (no ``<quant>``); every other kind to
-    ``<owner>/rskill-<model>-<robot>-<task>-<quant>``.
+    ``<owner>/rskill-<model>-<robot>-<task>`` when the manifest already uses the
+    ADR-0139 shape (it declares ``quantization.variants``, or its name has no
+    dtype segment), else the legacy ``<owner>/rskill-<model>-<robot>-<task>-<quant>``
+    until the Hub migration renames it.
 
     Raises:
         ValueError: If no canonical ``<model>`` token can be determined (see
@@ -12026,6 +12171,8 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
     # Weightless wrappers (ros_action / ros_service) omit the <quant> segment.
     if manifest.kind in _WEIGHTLESS_KINDS:
         return f"{owner}/rskill-{model}-{robot}-{task}"
+    if manifest.quantization.variants or not repo_name_has_dtype_segment(manifest.name):
+        return f"{owner}/rskill-{model}-{robot}-{task}"
     quant = _quant_token_for_dtype(manifest.quantization.dtype)
     return f"{owner}/rskill-{model}-{robot}-{task}-{quant}"
 
@@ -12054,7 +12201,7 @@ def assert_vla_reward_fits(
         gpu_total_gb: The GPU's total VRAM in GB.
         margin_gb: Headroom reserved for fragmentation / framework overhead.
         pro_installed: OpenRAL Pro's quantization module is installed, so each
-            manifest's ``quantization.extra["pro_dtype"]`` is what loads.
+            manifest's ``quantization.pro_default`` is what loads.
         vla_dtype: The dtype the VLA's loader resolved to, when the caller knows it
             (``openral_sim._quantization.resolved_runtime_dtype``:
             ``$OPENRAL_QUANTIZATION_DTYPE`` and the ``VLASpec`` override the

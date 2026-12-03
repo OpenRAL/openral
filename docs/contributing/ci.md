@@ -31,7 +31,7 @@ Fork PRs run CI like any other PR, except a brand-new GitHub account's first PR,
 
 ```
 test-selective.yml (every push):
-select ──┬── core_full     (4 file-shards + isolated)   ──┐
+select ──┬── core_full     (6 file-shards + isolated)   ──┐
          └── core_selected (6 target-shards + isolated) ──┴── select-and-test (required)
 
 heavy-lanes.yml (merge-queue entry; on the PR head only the gate runs):

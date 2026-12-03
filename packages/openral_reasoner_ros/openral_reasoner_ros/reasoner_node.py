@@ -1200,7 +1200,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                         f"default_patience_s={self._reward_contract.default_patience_s:.0f}",
                     )
 
-        # With OpenRAL Pro installed a manifest's quantization.extra.pro_dtype is what
+        # With OpenRAL Pro installed a manifest's quantization.pro_default is what
         # loads, so the VRAM checks budget that footprint (logged below, §1.4).
         from openral_rskill.quantization_gate import pro_quantization_installed
 
@@ -5804,7 +5804,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         from openral_sim._quantization import resolved_runtime_dtype
 
         # The dtype the runner will load at: $OPENRAL_QUANTIZATION_DTYPE and the
-        # manifest's policy_extras override quantization.dtype / pro_dtype.
+        # manifest's policy_extras override quantization.dtype / pro_default.
         try:
             vla_dtype = resolved_runtime_dtype(vla)
         except ROSConfigError as exc:

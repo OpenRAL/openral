@@ -574,12 +574,17 @@ class QuantPlan(NamedTuple):
             ``default`` / ``unset``. Carried so the adapter can log it.
         extra: The manifest's ``quantization.extra`` knobs (``quantize_scope``,
             ``nf4_min_params``, …), empty when the manifest declares none.
+        variant_path: Folder inside the rSkill repo holding the selected
+            variant's pre-quantized pack (``quantization.variants[...].path``,
+            ADR-0139); ``None`` = load the default weights (quantizing them at
+            load when ``quantize``).
     """
 
     dtype: str | None
     quantize: bool
     source: str
     extra: Mapping[str, Any]
+    variant_path: str | None = None
 
 
 def quantization_extra(manifest: Any | None) -> Mapping[str, Any]:
@@ -616,13 +621,18 @@ def plan_quantization(
        ``VLASpec``, or a scene that pins the dtype for one pairing).
     4. ``manifest.quantization.dtype`` — the rSkill's declared *runtime*
        dtype, the normal case. When OpenRAL Pro's quantization module is
-       installed and the manifest names ``quantization.extra.pro_dtype``, that
-       token is used instead (source ``manifest_pro``), so one manifest runs
-       bf16 on open and NF4 on Pro. A checkpoint stored at a different precision
-       than it runs records that in ``quantization.extra.stored_dtype``; the
-       resolver never reads it.
+       installed and the manifest names ``quantization.pro_default`` (one of its
+       ``variants``, ADR-0139), that variant is used instead (source
+       ``manifest_pro``), so one manifest runs bf16 on open and NF4 on Pro. A
+       checkpoint stored at a different precision than it runs records that in
+       ``quantization.extra.stored_dtype``; the resolver never reads it.
     5. ``default`` — the adapter's own fallback, for families that quantize
        unless told otherwise.
+
+    A manifest that declares ``quantization.variants`` ships only its default
+    and those variants: any other dtype, from any source, raises
+    ``ROSConfigError`` (ADR-0139). A manifest without ``variants`` keeps the
+    old behaviour, where an override may name any dtype.
 
     The resolver does not know which tokens a family can load; every adapter
     passes the plan through :func:`require_supported_dtype`, so an
@@ -656,7 +666,8 @@ def plan_quantization(
     elif spec_raw:
         token, source = canonical_quant_token(spec_raw), "spec_extra"
     elif manifest_token:
-        pro_token = canonical_quant_token(quantization_extra(manifest).get("pro_dtype"))
+        pro_default = getattr(getattr(manifest, "quantization", None), "pro_default", None)
+        pro_token = canonical_quant_token(getattr(pro_default, "value", pro_default))
         if pro_token is not None and pro_quantization_installed():
             token, source = pro_token, "manifest_pro"
         else:
@@ -666,8 +677,26 @@ def plan_quantization(
     else:
         token, source = None, "unset"
 
+    variants = getattr(getattr(manifest, "quantization", None), "variants", None) or {}
+    by_token = {canonical_quant_token(getattr(d, "value", d)): v for d, v in variants.items()}
+    if variants and token not in {None, "none", manifest_token, *by_token}:
+        raise ROSConfigError(
+            f"rSkill {getattr(manifest, 'name', '?')!r} does not ship dtype {token!r} (from "
+            f"{source}): it declares {manifest_token!r} and the variants "
+            f"{sorted(t for t in by_token if t)} (ADR-0139)"
+        )
+    variant_path = getattr(by_token.get(token), "path", None)
+
     quantize = token in _PACKING_TOKENS
-    if token is not None and manifest_token is not None and token != manifest_token:
+    if token in by_token and token != manifest_token:
+        log.info(
+            "quantization.variant",
+            dtype=token,
+            source=source,
+            path=variant_path,
+            skill=getattr(manifest, "name", None),
+        )
+    elif token is not None and manifest_token is not None and token != manifest_token:
         log.warning(
             "quantization.override",
             resolved=token,
@@ -683,7 +712,11 @@ def plan_quantization(
         log.info("quantization.resolved", dtype=token, source=source, quantize=quantize)
 
     return QuantPlan(
-        dtype=token, quantize=quantize, source=source, extra=quantization_extra(manifest)
+        dtype=token,
+        quantize=quantize,
+        source=source,
+        extra=quantization_extra(manifest),
+        variant_path=variant_path,
     )
 
 
@@ -691,7 +724,7 @@ def resolved_runtime_dtype(manifest: Any, spec: Any | None = None) -> Quantizati
     """The ``QuantizationDtype`` a policy will load at, for VRAM budgeting before the load.
 
     :func:`plan_quantization`'s precedence (``$OPENRAL_QUANTIZATION_DTYPE`` >
-    ``spec.quantization`` > ``spec.extra["dtype"]`` > the manifest, ``pro_dtype``
+    ``spec.quantization`` > ``spec.extra["dtype"]`` > the manifest, ``pro_default``
     under Pro), mapped back onto the schema enum so it can key
     ``RSkillManifest.min_vram_gb``. ``spec=None`` stands for the deploy runner's
     spec (``rskill_runner_node._build_runtime_skill_from_manifest``): no typed
