@@ -7694,9 +7694,16 @@ class QuantizationConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_variants(self) -> QuantizationConfig:
-        """Read the deprecated ``extra.pro_dtype``, then check the variants and ``pro_default``."""
+        """Read the deprecated ``extra.pro_dtype``, then check the variants and ``pro_default``.
+
+        The legacy key is moved, not copied: it leaves a copy of ``extra`` so the
+        config round-trips through ``model_dump``. A legacy config keeps loading as
+        before, including one whose default is already sub-16-bit; the
+        open-loadable-default rule applies to ``variants`` declared directly.
+        """
         pro = self.extra.get("pro_dtype")
-        if pro is not None:
+        legacy = pro is not None
+        if legacy:
             if self.variants or self.pro_default is not None:
                 raise ValueError(
                     "quantization.extra.pro_dtype is replaced by variants + pro_default "
@@ -7710,9 +7717,11 @@ class QuantizationConfig(BaseModel):
                 stacklevel=2,
             )
             dtype = QuantizationDtype(str(pro))
-            self.variants = {dtype: QuantizationVariant()}
-            self.pro_default = dtype
-        if self.variants and self.dtype in _SUB_16_BIT_DTYPES:
+            self.extra = {k: v for k, v in self.extra.items() if k != "pro_dtype"}
+            if dtype != self.dtype:
+                self.variants = {dtype: QuantizationVariant()}
+                self.pro_default = dtype
+        if self.variants and not legacy and self.dtype in _SUB_16_BIT_DTYPES:
             raise ValueError(
                 f"quantization.dtype={self.dtype.value!r} with variants: the default variant "
                 "must be "

@@ -72,10 +72,26 @@ def test_invalid_variant_declarations_are_refused(kwargs: dict[str, object], mat
 
 
 def test_legacy_pro_dtype_reads_as_a_variant_with_a_warning() -> None:
+    extra = {"pro_dtype": "int4", "quantize_scope": "model"}
     with pytest.warns(DeprecationWarning, match="ADR-0139"):
-        cfg = QuantizationConfig(dtype="bf16", extra={"pro_dtype": "int4"})
+        cfg = QuantizationConfig(dtype="bf16", extra=extra)
     assert cfg.variants == {QuantizationDtype.INT4: QuantizationVariant()}
     assert cfg.pro_default is QuantizationDtype.INT4
+    # the key moves out of a copy of extra; other knobs and the caller's dict stay
+    assert cfg.extra == {"quantize_scope": "model"}
+    assert extra["pro_dtype"] == "int4"
+    # and the migrated config round-trips
+    assert QuantizationConfig.model_validate(cfg.model_dump()) == cfg
+
+
+def test_legacy_pro_dtype_with_a_sub_16_bit_default_still_loads() -> None:
+    """Before ADR-0139 such a config loaded; the shim keeps it loading."""
+    with pytest.warns(DeprecationWarning):
+        cfg = QuantizationConfig(dtype="int8", extra={"pro_dtype": "int4"})
+    assert (cfg.dtype, cfg.pro_default) == (QuantizationDtype.INT8, QuantizationDtype.INT4)
+    with pytest.warns(DeprecationWarning):
+        same = QuantizationConfig(dtype="int4", extra={"pro_dtype": "int4"})
+    assert (same.variants, same.pro_default) == ({}, None)
 
 
 # ── Resolver ───────────────────────────────────────────────────────────────────
