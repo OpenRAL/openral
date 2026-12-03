@@ -159,12 +159,20 @@ if ! command -v just >/dev/null 2>&1; then
     uv tool install rust-just || warn "could not install just — \`openral\` itself is unaffected."
 fi
 
-# Login shells (incl. `ssh host bash -lc ...`) read ~/.profile; ~/.bashrc is skipped
-# by non-interactive ssh commands. Optional 2nd arg: target file. Idempotent via the marker line.
+# Add `export PATH="<dir>:$PATH"` to file $2, by default the one a bash login shell (incl.
+# `ssh host bash -lc ...`) reads: ~/.bash_profile, else ~/.bash_login, else ~/.profile. Once per
+# dir and file. Prints the file when it wrote to it.
 add_to_profile() {
-    local dir="$1" f="${2:-${HOME}/.profile}"
-    grep -qs '^# openral: PATH$' "$f" && return 0
-    printf '\n# openral: PATH\nexport PATH="%s:$PATH"\n' "$dir" >> "$f"
+    local dir="$1" f="${2:-}" line
+    if [ -z "$f" ]; then
+        for f in "${HOME}/.bash_profile" "${HOME}/.bash_login" "${HOME}/.profile"; do
+            [ -e "$f" ] && break
+        done
+    fi
+    line="export PATH=\"${dir}:\$PATH\""
+    grep -qsxF "$line" "$f" && return 0
+    printf '\n# openral: PATH\n%s\n' "$line" >> "$f"
+    echo "$f"
 }
 
 # ── 4. PATH guidance ───────────────────────────────────────────────────────────
@@ -172,14 +180,20 @@ add_to_profile() {
 # `uv tool install` prints its own PATH instructions; we re-emit a compact
 # version here so the user sees them even when uv decided everything was fine.
 TOOL_BIN="$(uv tool dir --bin 2>/dev/null || echo "${HOME}/.local/bin")"
-add_to_profile "${TOOL_BIN}"
-PROFILES="~/.profile"
-# macOS login zsh reads ~/.zprofile, never ~/.profile.
-if [ "$(uname -s)" = Darwin ]; then
-    add_to_profile "${TOOL_BIN}" "${HOME}/.zprofile"
-    PROFILES="~/.profile and ~/.zprofile"
-fi
-info "added ${TOOL_BIN} to ${PROFILES} (new login shells and \`ssh host bash -lc\` see it; open a new shell now)"
+# Login shells and `ssh host bash -lc` (the Pro fleet launcher), then new terminal tabs:
+# non-login bash reads ~/.bashrc, zsh (macOS's default) ~/.zshrc.
+added="$(add_to_profile "${TOOL_BIN}")"
+case "${SHELL:-}" in
+    *zsh) rc="${HOME}/.zshrc" ;;
+    *) rc="${HOME}/.bashrc" ;;
+esac
+wrote="$(add_to_profile "${TOOL_BIN}" "${rc}")"
+added="${added}${added:+${wrote:+ and }}${wrote}"
+[ -n "${added}" ] && info "added ${TOOL_BIN} to \$PATH in ${added}"
+case ":${PATH}:" in
+    *":${TOOL_BIN}:"*) ;;
+    *) warn "${TOOL_BIN} is not on this shell's \$PATH yet: open a new terminal, or run  export PATH=\"${TOOL_BIN}:\$PATH\"" ;;
+esac
 
 # ── 5. Verify ──────────────────────────────────────────────────────────────────
 
