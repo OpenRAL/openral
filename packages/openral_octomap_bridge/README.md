@@ -74,6 +74,7 @@ ros2 run octomap_server octomap_server_node \
 | Sub | `octomap_topic` (`/octomap_binary`) | `octomap_msgs/Octomap` |
 | Sub | `world_state_topic` (`/openral/world_state_fast`) | `WorldStateStamped` (attachment set and tracked objects: the kernel's own source) |
 | Pub | `output_topic` (`/openral/world_voxels`) | `OccupancyVoxels` (RELIABLE; the kernel subscribes RELIABLE) |
+| Sub | `joint_states_topic` (`/joint_states`) | `sensor_msgs/JointState` (only with `self_clear_enabled`) |
 | Client | `payload_sweep_clear_service` | octomap_server `~/clear_bbox` (`BoundingBoxQuery`) |
 
 | Param | Default | Meaning |
@@ -92,6 +93,10 @@ ros2 run octomap_server octomap_server_node \
 | `payload_sweep_clear_service` | `""` (off) | octomap_server `~/clear_bbox`, used for identity-validated sweeps, vacated boxes and the release window only. |
 | `payload_sweep_clear_period_s` | `0.2` | Period of those clear requests. |
 | `released_clear_timeout_s` | `3.0` | Release window; must equal the tracker's and the kernel's `tracked_release_timeout_s` (the launch passes one value). |
+| `self_clear_enabled` | `false` | Drop the robot's own padded body from every grid (see "The robot's own body is never world"). Read once. The deploy launch sets it whenever the robot has a collision model. |
+| `self_clear_padding_m` | `0.02` | The body's padding; the launch passes the self-filter's `padding_m`. In [0, 0.10]; otherwise nothing is cleared. |
+| `self_clear_max_joint_state_age_s` | `0.1` | The oldest and newest required joint sample must both be within this of now (either way); otherwise nothing is cleared. In (0, 1]. |
+| `collision_*`, `collision_base_dofs`, `joint_states_topic` | — | The self-filter's own model and joint-state parameters (`self_model_params.hpp`, `_bridge_self_clear_params`). |
 | `attach_link_tf_frames` | `[]` | `"link=frame"` renames for the TF lookup of a payload's attach link, when the real TF tree names the body differently from the manifest (OpenArm: `openarm_left_link7` is `openarm_left_ee_base_link`). The launch passes the scene's `vision_attachment.tf_frames`. A malformed or conflicting entry refuses the whole mapping (ERROR) and the payload stays in the map. |
 
 `size_x = size_y = size_z <= floor(2*coverage_radius_m / resolution + 1/2) + 1`. Keep the
@@ -197,6 +202,32 @@ Identity binding is not per-cell ownership: an untracked obstacle touching a tra
 still be removed. The bridge limits clearing to a tight track shape and excludes the floor,
 declared static points and other tracked objects. See `identity_clearing.hpp`,
 `test_identity_clearing` and `BridgeIdentitySweep.*`.
+
+## The robot's own body is never world
+
+MoveIt's occupancy-map convention. The self-filter drops the robot's own returns (a sim depth
+render shows none), so no ray ever ends at, or passes through, the robot's own volume, and
+octomap never clears it. A cell marked there before the arm arrived stays: on the q5090
+two-robot aisle ~15 cells beside the parked left hand, marked while the base turned in place at
+spawn, outside the head camera's view or occluded by the hand, latched a false world collision
+for the whole skill.
+
+With `self_clear_enabled` the bridge poses the robot's collision model (the self-filter's
+`collision_*` parameters, `SelfModel`, base dofs held at zero, posed in `base_frame`) at the
+latest measured joint state, never extrapolated, and `clear_self_body_cells` drops every
+occupied cell whose centre lies within `self_clear_padding_m` of a primitive (a box refined by
+its tight hull: the self-filter's `SelfMask`). No dilation beyond that padding, and no velocity
+padding. Never cleared: a cell a held payload's geometry covers ⊕ half a cell (every
+attachment in the world state, whatever its evidence; identity clearing owns those), and
+declared static geometry (re-marked after the clear).
+
+It fails closed: no usable model or padding, a required joint never measured, a joint sample
+older (or further in the future) than `self_clear_max_joint_state_age_s`, no fresh world state
+(`attached_state_timeout_s`: a held payload would be unknown), or a held payload whose attach
+link has no TF or whose geometry cannot be placed: the grid is published uncleared, with a
+throttled WARN carrying `self_body_refused_ticks`. A clear logs `self_body_cells_cleared` and
+`self_body_cells_cleared_total` (INFO, throttled). This removes occupancy feeding the kernel:
+**Safety-WG review and a hazard-log row are owed.** `BridgeSelfBodyClearing.*` pins it.
 
 ## `robot_self_filter`
 
@@ -324,7 +355,7 @@ half-applied change leaves the kernel a full pedestal away from the obstacles it
 C++ gtests under `test/`: `test_octree_to_grid`, `test_bridge_staleness`,
 `test_bridge_rate_budget`, `test_occupancy_persistence`, `test_identity_clearing`,
 `test_payload_clearing`, `test_bridge_payload_sweep`, `test_bridge_lifted_payload`,
-`test_bridge_attach_link_tf`, `test_self_filter`, `test_robot_self_filter_node`,
+`test_bridge_attach_link_tf`, `test_bridge_self_body_clearing`, `test_self_filter`, `test_robot_self_filter_node`,
 `test_peer_grid`.
 
 - `test_occupancy_persistence` pins the occupancy semantics the deploy launch tunes for
