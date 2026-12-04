@@ -138,9 +138,12 @@ def test_a_twin_heartbeats_an_empty_fresh_set(
     rclpy.init()
     try:
         node = Node(f"test_attachment_heartbeat_{hal.description.name}")
+        # A peer node listens: the bridge publishes its first snapshot in ``setup()``, so
+        # receipt never waits behind the bridge node's camera renders.
+        listener = Node(f"test_attachment_heartbeat_listener_{hal.description.name}")
         try:
             received: list[AttachmentState] = []
-            node.create_subscription(
+            listener.create_subscription(
                 AttachmentState,
                 "/openral/attachment_state",
                 received.append,
@@ -165,13 +168,10 @@ def test_a_twin_heartbeats_an_empty_fresh_set(
                 assert bridge._place_declaration_sub is not None
                 assert bridge._grasp_declaration_sub is not None
 
-                # The heartbeat shares this one spin with the twin's cameras: openarm_v2's
-                # first renders (3 cameras + depth) delay it ~1 s on a GPU host and past 2 s
-                # on CI's runners. The window covers that one-time setup, not the 0.2 s period.
-                deadline = time.monotonic() + 10.0
+                deadline = time.monotonic() + 2.0
                 while not received and time.monotonic() < deadline:
-                    rclpy.spin_once(node, timeout_sec=0.05)
-                assert received, "no /openral/attachment_state heartbeat within 10 s"
+                    rclpy.spin_once(listener, timeout_sec=0.05)
+                assert received, "no /openral/attachment_state snapshot within 2 s of setup"
                 msg = received[-1]
                 assert list(msg.objects) == []
                 assert msg.header.stamp.sec > 0 or msg.header.stamp.nanosec > 0, (
@@ -184,6 +184,7 @@ def test_a_twin_heartbeats_an_empty_fresh_set(
                 hal.disconnect()
         finally:
             node.destroy_node()
+            listener.destroy_node()
     finally:
         rclpy.shutdown()
 
@@ -357,9 +358,10 @@ def test_reset_episode_publishes_an_empty_attachment_revision() -> None:
     rclpy.init()
     try:
         node = Node("test_attachment_reset_episode")
+        listener = Node("test_attachment_reset_episode_listener")  # never behind the renders
         try:
             received: list[AttachmentState] = []
-            node.create_subscription(
+            listener.create_subscription(
                 AttachmentState,
                 "/openral/attachment_state",
                 received.append,
@@ -385,7 +387,7 @@ def test_reset_episode_publishes_an_empty_attachment_revision() -> None:
                 assert bridge.attachment_action_ack_ready()
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline and not (received and received[-1].revision == 2):
-                    rclpy.spin_once(node, timeout_sec=0.05)
+                    rclpy.spin_once(listener, timeout_sec=0.05)
                 assert received and received[-1].revision == 2
                 assert list(received[-1].objects) == []
             finally:
@@ -393,6 +395,7 @@ def test_reset_episode_publishes_an_empty_attachment_revision() -> None:
                 hal.disconnect()
         finally:
             node.destroy_node()
+            listener.destroy_node()
     finally:
         rclpy.try_shutdown()
 

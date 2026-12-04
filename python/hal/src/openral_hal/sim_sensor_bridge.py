@@ -3121,6 +3121,10 @@ class SimSensorBridge:
         self._setup_attachment_state()
         self._setup_estop_ground_truth()
         self._setup_depth()
+        # The first snapshot now, not after the 0.2 s timer: on a single-threaded executor the
+        # timer queues behind the cameras' first renders, and the kernel's attached check fails
+        # closed until a snapshot arrives. A no-op when the stream was withdrawn above.
+        self._publish_attachment_state()
 
     def teardown(self) -> None:  # noqa: PLR0912, PLR0915  # reason: one symmetric resource cleanup
         """Cancel timers, destroy publishers, and close the viewer (idempotent)."""
