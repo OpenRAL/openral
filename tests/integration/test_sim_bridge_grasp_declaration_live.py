@@ -24,6 +24,7 @@ Gated on ``OPENRAL_TEST_ROS_LIVE=1``, listed in ``scripts/ros_live_tests.sh``. L
 
 from __future__ import annotations
 
+import itertools
 import os
 import time
 from typing import Any
@@ -155,11 +156,13 @@ def test_the_bridge_measures_a_grasp_declaration_onto_every_envelope() -> None:
                     "no measured grasp declaration rode /openral/attachment_state"
                 )
                 envelopes = measured()
-                # Compared among the declared envelopes: the bridge's setup snapshot (#815)
-                # precedes the rig's cup attaching, so the first message has an older revision.
-                assert len({m.revision for m in declared()}) == 1, (
-                    "the envelope field must not churn the attachment revision"
-                )
+                # Across every envelope, declared or not (the bridge's setup snapshot precedes
+                # the rig's cup attaching, #815): the revision moves only with the payload set.
+                for before, after in itertools.pairwise(received):
+                    if after.revision != before.revision:
+                        assert [o.object_id for o in after.objects] != [
+                            o.object_id for o in before.objects
+                        ], "the envelope field must not churn the attachment revision"
                 for envelope in envelopes:
                     wire = envelope.grasp_declaration
                     assert wire.target_id == "sim:cup"
