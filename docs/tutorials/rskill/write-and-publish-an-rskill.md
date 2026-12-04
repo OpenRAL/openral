@@ -129,7 +129,7 @@ bitsandbytes packs), ONNX or GGUF: the publisher refuses TensorRT engines
 the target instead.
 
 Older ids still end in a dtype segment (`...-libero_spatial-bf16`). They stay
-valid, with a publisher warning, until the Hub migration renames them.
+valid, with a publisher warning that names the dtype-free id to move to.
 
 On a mismatch the publisher prints a suggested name (`expected_repo_name`). To
 rewrite an existing manifest in one step, then refine the `<task>` slug:
