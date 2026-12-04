@@ -29,6 +29,8 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill.quantization_gate import require_pro_for_manifest
 
 if TYPE_CHECKING:
+    from torch import Tensor
+
     from openral_runner.backends.reward.frame_source import Frame
 
 log = structlog.get_logger(__name__)
@@ -92,6 +94,7 @@ class TOPRewardMonitor:
         self._device = device
         self._model: Any = None
         self._encoder: Any = None
+        self._min_clip_frames = 1
 
     def warm_up(self) -> None:
         """Load the VLM now rather than on the first score."""
@@ -151,16 +154,25 @@ class TOPRewardMonitor:
             add_chat_template=cfg.add_chat_template,
             max_length=cfg.max_input_length,
         )
+        # The loaded video processor's temporal patch: the shortest clip it takes.
+        video_processor = getattr(encoder._processor, "video_processor", None)
+        self._min_clip_frames = int(getattr(video_processor, "temporal_patch_size", 1))
         # Assigned only once both are ready: a failed load (an OOM on the device move)
         # leaves the monitor unloaded, so a later warm_up() retries instead of
         # returning early with no encoder.
         self._model, self._encoder = model, encoder
 
-    def _score_clip(self, video: object, task: str) -> float:
+    def _score_clip(self, video: Tensor, task: str) -> float:
         """One raw ``log P("True")`` for a clip tensor ``(1, T, H, W, 3)`` uint8."""
         import torch  # noqa: PLC0415
         from lerobot.lerobot_types import TransitionKey  # noqa: PLC0415
 
+        # The Qwen video processor pads a clip to a whole temporal patch by repeating
+        # its last frame, but transformers 5.22 refuses one shorter than a patch
+        # before it gets there. Pad a short prefix the same way first.
+        short = self._min_clip_frames - int(video.shape[1])
+        if short > 0:
+            video = torch.cat((video, video[:, -1:].expand(-1, short, -1, -1, -1)), dim=1)
         transition = {
             TransitionKey.OBSERVATION: {self._encoder.image_key: video},
             TransitionKey.COMPLEMENTARY_DATA: {"task": task},
