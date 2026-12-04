@@ -139,6 +139,7 @@ class _NoGoalDeclaration:
     """The shape of "this goal carries no grasp declaration of its own"."""
 
     grasp_declaration_valid = False
+    prompt = ""  # an ExecuteRskill goal always has one; the runner reads it for the slot (#792)
 
 
 def test_no_declaration_configured_puts_nothing_on_the_wire() -> None:
