@@ -4432,6 +4432,11 @@ class IsaacManifestScene(IsaacSceneBase):
                 self._placement_success is not None
                 and self._placement_success.get("require_released")
             ),
+            # The grade of a task placing several objects while only some are placed
+            # (`some_placed`): progress, not an outcome that ends the goal.
+            "progress_grade": str(
+                ((self._placement_success or {}).get("some_placed") or {}).get("name", "")
+            ),
         }
         return {**reply, "ungraded": ungraded} if ungraded else reply
 

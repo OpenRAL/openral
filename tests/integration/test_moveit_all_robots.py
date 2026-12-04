@@ -110,8 +110,8 @@ def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
     """The generated model of robot ``name`` and ``move_group``'s parameters for it."""
     from openral_core.moveit_config import (
         MOVEIT_HOME_GROUP,
-        moveit_joint_limits,
         moveit_kinematics,
+        moveit_planning_params,
     )
     from openral_core.urdf_joints import parse_urdf_joints
 
@@ -161,7 +161,7 @@ def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
         "robot_description": urdf,
         "robot_description_semantic": srdf,
         "robot_description_kinematics": kin,
-        "robot_description_planning": {"joint_limits": moveit_joint_limits(desc)},
+        "robot_description_planning": moveit_planning_params(desc),
         "planning_pipelines": ["ompl"],
         "default_planning_pipeline": "ompl",
         "ompl": {

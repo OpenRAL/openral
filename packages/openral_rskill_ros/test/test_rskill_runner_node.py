@@ -2675,10 +2675,11 @@ def test_a_scene_success_grade_of_any_name_succeeds() -> None:
     assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
 
 
-def test_a_scene_grade_wins_over_the_tracker_condition() -> None:
-    """The tracker sees the cube on the marker, the scene grades the placement ``partial``:
-    the scene decides, so the goal neither ends on the tracker nor reports its success."""
+def test_a_partial_scene_grade_ends_the_goal_and_says_so() -> None:
+    """The scene grades the placement ``partial``: the scene decides, and a grade above zero
+    ends the goal as ``partial`` (the reasoner moves on) instead of running to its budget."""
     from openral_core import TaskOutcome, TaskVerdict
+    from openral_msgs.action import ExecuteRskill
 
     marker = _scene_success_conditions()[_CUBE_PROMPT].region.pose.xyz
     result, ran_s = _judged_run(
@@ -2688,9 +2689,10 @@ def test_a_scene_grade_wins_over_the_tracker_condition() -> None:
         scene_grades=((0.1, _grade("partial", 0.5)),),
     )
 
-    assert ran_s >= 3.0, "the tracker's condition ended a goal the scene grades"
+    assert ran_s < 3.0, "a partial grade must end the goal"
     outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
-    assert (outcome.verdict, outcome.source) == (TaskVerdict.FAILED, "scene")
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.PARTIAL, "scene")
+    assert result.task_outcome == ExecuteRskill.Result.TASK_PARTIAL
 
 
 def test_another_prompts_scene_grade_never_decides_the_goal() -> None:

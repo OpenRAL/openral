@@ -4826,6 +4826,7 @@ openral_msgs::msg::ActionChunk grasp_chunk(double q) {
 // IDL, one in-process executor (discovery off, see the fixture).
 class GraspRig {
 public:
+  rclcpp::Node& helper() { return *helper_; }  // for a StatusSpy on the rig's executor
   explicit GraspRig(const std::string& name, std::vector<rclcpp::Parameter> params = grasp_params())
       : helper_(make_helper(name, params)) {
     rclcpp::NodeOptions opts;
@@ -7350,7 +7351,9 @@ TEST_F(LifecycleKernelTest, AHandAlreadyTouchingGetsNoLaterRowAllowance) {
 
 // #349 r20: a command the relaxed check still refuses (here: into a cell outside
 // the workspace box) while the measured pose is clear is held — never executed — up
-// to `workspace_contact_hold_max_consecutive` chunks in a row, then latches.
+// to `workspace_contact_hold_max_consecutive` chunks in a row; the next one is refused
+// without a latch (openral-pro#109: the arm is held and clear, the goal ends, no operator
+// reset), and the run of holds starts again.
 TEST_F(LifecycleKernelTest, ARefusedCommandWithAClearMeasuredPoseHoldsUpToTheCap) {
   LogCapture logs;
   auto params =
@@ -7369,9 +7372,12 @@ TEST_F(LifecycleKernelTest, ARefusedCommandWithAClearMeasuredPoseHoldsUpToTheCap
     ASSERT_EQ(rig.last_flat.size(), 1U);
     EXPECT_DOUBLE_EQ(rig.last_flat[0], kLagMeasuredQ) << "held, the command never executed";
   }
-  EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.0)));
-  EXPECT_TRUE(rig.node->fault_latched()) << "past the cap: today's latched stop";
+  EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.0))) << "past the cap: refused";
+  EXPECT_FALSE(rig.node->fault_latched()) << "the held arm is clear: no latch";
+  EXPECT_EQ(logs.count("safety.workspace_hold_exhausted"), 1U) << logs.joined();
   EXPECT_GE(logs.count("reason=command_refused"), 1U) << logs.joined();
+  ASSERT_TRUE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.0))) << "a new run of holds";
+  EXPECT_DOUBLE_EQ(rig.last_flat[0], kLagMeasuredQ);
 }
 
 namespace {
@@ -7693,7 +7699,7 @@ TEST_F(LifecycleKernelTest, ARefusedBrakeReportsTheDryRunsFirstTripOnce) {
 // #349 review F: the brake's whole decision on a refused chunk — the relaxed pass, the
 // hold check, the creep scan and its scaled-row checks, the jaw hold — allocates
 // nothing; the kernel's probe brackets it, before any report, log or publish. Three
-// outcomes: a creep (speed only), a held refused command, a stop past the hold cap.
+// outcomes: a creep (speed only), a held refused command, a refusal past the hold cap.
 TEST_F(LifecycleKernelTest, TheWorkspaceBrakeDecisionDoesNotAllocate) {
   LogCapture logs;
   auto params = with_param(lag_params(0.005), "workspace_contact_brake_enabled",
@@ -7723,7 +7729,7 @@ TEST_F(LifecycleKernelTest, TheWorkspaceBrakeDecisionDoesNotAllocate) {
   EXPECT_TRUE(stopped) << logs.joined();
   EXPECT_GE(logs.count("reason=speed_lead"), 1U) << logs.joined();
   EXPECT_EQ(held_flat, std::vector<double>{kLagMeasuredQ}) << "held, never executed";
-  EXPECT_TRUE(rig.node->fault_latched()) << "past the hold cap";
+  EXPECT_FALSE(rig.node->fault_latched()) << "past the hold cap: refused, no latch";
   EXPECT_EQ(g_brake_decisions.load(), 3U) << "every refused chunk ran the decision";
   EXPECT_EQ(g_brake_allocs.load(), 0U)
       << "the workspace brake decision allocated; CLAUDE.md §2 forbids this.";
@@ -7931,7 +7937,7 @@ TEST_F(LifecycleKernelTest, AJawHoldIsCheckedAgainstTheOtherArmsTickTarget) {
 
 // #349 review: holds are counted per commanded joint. Two arms slot-dispatched per
 // tick: j1's slot passes every tick, j0's command is refused every tick (into a cell
-// outside the box) — j1 passing must not reset j0's run, so j0 latches at the cap.
+// outside the box) — j1 passing must not reset j0's run, so j0 is refused at the cap.
 TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   LogCapture logs;
   auto params = with_param(lag_params_two_arm(), "workspace_contact_brake_enabled",
@@ -7943,6 +7949,7 @@ TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   rig.js_tail = {0.0};
   rig.js_velocity = {0.0, 0.0};
   rig.start();
+  StatusSpy spy(rig.helper());
   GraspBeat b = workspace_beat(rig.now_ns());
   b.workspace_x = 0.5;
   rig.warm(&b, kLagMeasuredQ, 300);
@@ -7956,7 +7963,24 @@ TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   }
   ASSERT_TRUE(rig.send_once(&b, kLagMeasuredQ, two_arm_chunk(0.0, 0.0, {"j1"}, tick)));
   EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, two_arm_chunk(0.0, 0.0, {"j0"}, tick)));
-  EXPECT_TRUE(rig.node->fault_latched()) << "past j0's cap despite j1 passing every tick";
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.workspace_hold_exhausted"), 1U)
+      << "past j0's cap despite j1 passing every tick" << logs.joined();
+  // Review of #792: j1's accepted slots do not publish DROP_NONE over j0's standing hold
+  // (the status alternated every tick): one HOLD_WORKSPACE, then the exhausted drop.
+  using Status = openral_msgs::msg::SafetyStatus;
+  std::vector<std::uint8_t> after_hold;
+  for (const auto& m : spy.all()) {
+    if (!after_hold.empty() || m.drop_reason == Status::HOLD_WORKSPACE) {
+      if (after_hold.empty() || after_hold.back() != m.drop_reason) {  // 1 Hz repeats
+        after_hold.push_back(m.drop_reason);
+      }
+    }
+  }
+  // (The exhausted drop may not have reached the spy yet: only the absence is asserted.)
+  ASSERT_FALSE(after_hold.empty()) << "HOLD_WORKSPACE from half the cap";
+  EXPECT_EQ(std::count(after_hold.begin(), after_hold.end(), Status::DROP_NONE), 0);
+  EXPECT_EQ(std::count(after_hold.begin(), after_hold.end(), Status::HOLD_WORKSPACE), 1);
 }
 
 // ── Issue #418 K1/K3/K6: tracked objects, binding check, (id, epoch) retirement ──

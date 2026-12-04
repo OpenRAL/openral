@@ -108,3 +108,92 @@ def test_the_runners_moveit_skill_ids_resolve_by_name_in_tree() -> None:
     index = manifest_paths_by_name([_ROBOTS.parent / "rskills"])
     assert match.group(1) in index, f"{match.group(1)!r} is not an in-tree manifest name"
     assert index[match.group(1)].parent.name == "rskill-moveit"
+
+
+def test_allow_hand_contacts_lets_only_the_hand_touch_the_carrier() -> None:
+    from openral_core import sim_scene_description
+
+    tote = {
+        "prim": "Tote",
+        "link": "lift_carriage_link",
+        "collision": [
+            {
+                "shape": {"shape": "box", "half_extents_m": [0.12, 0.18, 0.005]},
+                "origin_xyz_rpy": [0.37, 0.0, -0.42, 0.0, 0.0, 0.0],
+            }
+        ],
+    }
+    amr = sim_scene_description(_robot("openamrobot_v2"), {"link_attachments": [tote]})
+    home = {"target": "named_pose", "named_pose": "home"}
+    _, plain = lower_moveit_goal(home, amr)
+    assert "planning_scene_diff" not in plain.get("planning_options", {})
+    _, goal = lower_moveit_goal({**home, "allow_hand_contacts": True}, amr)
+    acm = goal["planning_options"]["planning_scene_diff"]["allowed_collision_matrix"]
+    names = acm["entry_names"]
+
+    def allowed(a: str, b: str) -> bool:
+        return bool(acm["entry_values"][names.index(a)]["enabled"][names.index(b)])
+
+    # The hand links (the kernel's relaxable mask) may touch the carrier; no arm link may.
+    assert allowed("Tote", "openarm_left_ee_link1") and allowed("openarm_left_ee_link1", "Tote")
+    assert allowed("Tote", "openarm_left_ee_base_link")
+    assert "openarm_left_link5" not in names or not allowed("Tote", "openarm_left_link5")
+    assert allowed("Tote", "lift_carriage_link")  # rigid
+    # The clearance is waived, never the collision: the hand is checked against the tote's
+    # exact shapes (v21B: with the pair simply allowed, the plan went through the tote wall
+    # and the kernel's brake held the arm).
+    assert not allowed("Tote_exact", "openarm_left_ee_link1")
+    assert allowed("Tote_exact", "lift_carriage_link") and allowed("Tote_exact", "Tote")
+    assert acm["default_entry_names"] == ["Tote_exact"] and acm["default_entry_values"] == [True]
+    # The rest of the model's matrix is kept: MoveIt replaces the whole matrix with a diff's.
+    for a, b in amr.allowed_collision_pairs:
+        assert a == b or allowed(a, b)
+    # Review of #792: the caller's own scene diff (its world objects) is kept; a caller's
+    # matrix cannot be merged with this one and is refused, never dropped.
+    world = {"collision_objects": [{"id": "bin"}]}
+    _, kept = lower_moveit_goal(
+        {
+            **home,
+            "allow_hand_contacts": True,
+            "planning_options": {"planning_scene_diff": {"is_diff": True, "world": world}},
+        },
+        amr,
+    )
+    assert kept["planning_options"]["planning_scene_diff"]["world"] == world
+    with pytest.raises(ROSConfigError, match="allowed collision"):
+        lower_moveit_goal(
+            {
+                **home,
+                "allow_hand_contacts": True,
+                "planning_options": {"planning_scene_diff": {"allowed_collision_matrix": {}}},
+            },
+            amr,
+        )
+
+
+def test_hand_contact_diff_keeps_twin_defaults_and_rigid_hand_mounts() -> None:
+    """Review of #792: every carrier's twin keeps its SRDF default with no hand links, and a
+    carrier the scene mounts on a hand (an allowed pair) is never checked on the twin."""
+    from types import SimpleNamespace
+
+    from openral_rskill.moveit_goal import hand_contact_scene_diff
+
+    carrier = [SimpleNamespace(name="Tote_carrier_joint", child_link="Tote")]
+    bare: Any = SimpleNamespace(
+        fixed_attachments=carrier, allowed_collision_pairs=[], hand_links=lambda: ()
+    )
+    acm = hand_contact_scene_diff(bare)["allowed_collision_matrix"]
+    assert acm["default_entry_names"] == ["Tote_exact"] and acm["default_entry_values"] == [True]
+    mounted: Any = SimpleNamespace(
+        fixed_attachments=carrier,
+        allowed_collision_pairs=[("Tote", "finger")],
+        hand_links=lambda: ("finger", "wrist"),
+    )
+    acm = hand_contact_scene_diff(mounted)["allowed_collision_matrix"]
+    names = acm["entry_names"]
+
+    def allowed(a: str, b: str) -> bool:
+        return bool(acm["entry_values"][names.index(a)]["enabled"][names.index(b)])
+
+    assert allowed("Tote_exact", "finger")  # rigid mount: stays exempt
+    assert not allowed("Tote_exact", "wrist")  # a free hand link: checked on the exact shapes

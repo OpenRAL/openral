@@ -186,3 +186,29 @@ def test_jaw_samples_read_late_are_judged_against_the_command_they_were_under() 
             _, late = _replay_restock(key, jaw_lag_s=lag_s)
             assert late == on_time, (key, lag_s, late, on_time)
             assert late[0] > int(_R[f"{key}_exec_close"])
+
+
+def test_a_jaw_that_stops_squeezing_reads_let_go_after_the_dwell() -> None:
+    """openral-pro#109 question 6 (a shadow, logged by the session, never acted on): the held jaw
+    closing onto its command (the object slipped out) reads as let go once that has lasted the
+    dwell, dated from where it started, a stamp of 0 included."""
+    det = _detector("droid_franka_robotiq", "finger_joint")
+    det.command(0.19, 0)
+    for n in range(20):  # the jaw at its command from the first sample: nothing between the pads
+        det.update(0.19, int(n * 0.1 * _NS))
+        if n * 0.1 * _NS < det.dwell_ns:
+            assert det.let_go_ns is None, n
+    assert det.let_go_ns == 0
+    held = _detector("droid_franka_robotiq", "finger_joint")
+    held.command(0.19, 0)
+    held.update(0.9, 0)
+    for n in range(1, 20):  # squeezing an object: never let go
+        held.update(0.45, int(n * 0.1 * _NS))
+    assert held.let_go_ns is None
+    held.command(0.9, int(20 * 0.1 * _NS))  # opening: the command leads the jaw
+    for n in range(20, 40):
+        held.update(0.45, int(n * 0.1 * _NS))
+    assert held.let_go_ns is None, "a jaw still on the object has not let go"
+    for n in range(40, 60):
+        held.update(0.9, int(n * 0.1 * _NS))
+    assert held.let_go_ns is not None, "it opened with its command"

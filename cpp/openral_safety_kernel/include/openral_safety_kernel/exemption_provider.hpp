@@ -11,7 +11,9 @@
 //    trip;
 //  * only on a link in the kernel's relaxable-link mask (the manifest's hand
 //    links, `exemption_provider_links`), ANDed with every answer;
-//  * self and payload pairs only when every robot link of the pair is in the mask;
+//  * self and payload pairs only when every robot link of the pair is in the mask, or (API v6,
+//    self pairs) one is in the mask and the other is a carrier link (`collision_carrier_links`):
+//    the hand reaching into what the robot carries is the provider's to tolerate, by phase;
 //  * never for a joint/speed/torque limit, the
 //    workspace envelope, a lead bound or a watchdog;
 //  * the #349 workspace-contact rule's verdict is the kernel's own (API v5): with the in-tree
@@ -43,7 +45,7 @@ namespace openral_safety_kernel {
 
 /// Bumped on any change to this header's layout or hook semantics. A provider
 /// built against another version is refused at load (fail closed).
-inline constexpr std::uint32_t kExemptionProviderApiVersion = 5;
+inline constexpr std::uint32_t kExemptionProviderApiVersion = 6;
 
 /// A provider's answer for one pair. Anything but `kTolerate` keeps the open
 /// kernel's verdict.
@@ -196,10 +198,14 @@ struct VoxelPairQuery {
   bool workspace_exempt{false};
 };
 
-/// Two robot links of one self-collision pair about to trip (both in the mask).
+/// Two robot links of one self-collision pair about to trip: both in the mask, or (API v6) one in
+/// the mask and the other a carrier link.
 struct SelfPairQuery {
   int link_a{-1};
   int link_b{-1};
+  /// API v6: the pair's carrier link (`collision_carrier_links`; the other link is in the mask),
+  /// or -1 when both links are in the mask.
+  int carrier_link{-1};
   double distance{0.0};
   int row{0};
   const CollisionScratch* row_fk{nullptr};

@@ -110,7 +110,8 @@ def test_a_raising_listener_never_breaks_the_step() -> None:
     [
         ("complete", 1.0, TaskVerdict.SUCCEEDED),
         ("placed", 1.0, TaskVerdict.SUCCEEDED),  # a scene names its success grade freely
-        ("partial", 0.5, TaskVerdict.FAILED),
+        ("partial", 0.5, TaskVerdict.PARTIAL),
+        ("semi", 0.25, TaskVerdict.FAILED),  # lifted, never at the target: not placed
         ("fail", 0.0, TaskVerdict.FAILED),
     ],
 )

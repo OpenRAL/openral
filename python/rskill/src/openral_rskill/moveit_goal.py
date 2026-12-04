@@ -24,6 +24,11 @@ Goal keys (``goal_params_json``):
   arrived (default 0.05, at most ``MAX_ARRIVAL_TOLERANCE_RAD``). A drive that holds a
   steady-state error under load (an Isaac twin's position gains without gravity
   feed-forward) needs more; the runner passes its own ``starting_pose_tolerance``.
+- ``allow_hand_contacts``: ``true`` waives the planning clearance between the hand links and
+  what the robot carries (a scene carrier, e.g. a tote it rides) for this one plan: the hand
+  is checked against the carrier's exact shapes, so a move that starts with the hand in it
+  (a skill stopped mid-pick) can plan out, and never through it. Every other pair keeps the
+  model's checks.
 """
 
 from __future__ import annotations
@@ -35,11 +40,14 @@ from typing import TYPE_CHECKING, Any, Literal
 from openral_core.exceptions import ROSConfigError
 from openral_core.moveit_config import (
     MOVEIT_ALL_GROUP,
+    MOVEIT_EXACT_SUFFIX,
     MOVEIT_HOME_GROUP,
     all_group_joints,
     end_effector_tip_link,
     home_group_joints,
+    moveit_hand_contact_pairs,
 )
+from openral_core.schemas import CARRIER_JOINT_SUFFIX
 
 if TYPE_CHECKING:
     from openral_core.schemas import RobotDescription
@@ -169,6 +177,63 @@ def _look_at(goal: Mapping[str, Any], desc: RobotDescription) -> tuple[str, dict
     return str(camera), {"look_at": block}
 
 
+def hand_contact_scene_diff(desc: RobotDescription) -> dict[str, Any]:
+    """A ``PlanningScene`` diff that waives the planning clearance between hand and carrier.
+
+    The hand links are checked against each scene carrier's exact shapes (its
+    ``MOVEIT_EXACT_SUFFIX`` twin) instead of its grown ones: the plan may start inside the
+    clearance (a skill stopped mid-pick, the hand in the tote) but never goes through the
+    carrier, which the kernel would refuse. MoveIt replaces the scene's whole matrix with a
+    diff's, so this carries the model's own pairs (``allowed_collision_pairs``) too, and
+    every carrier's twin keeps its SRDF default (allowed against all but the hand links,
+    a hand the carrier is declared rigid with included).
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(
+        ...     fixed_attachments=[NS(name="Tote_carrier_joint", child_link="Tote")],
+        ...     allowed_collision_pairs=[("Tote", "lift")],
+        ...     hand_links=lambda: ("finger",),
+        ... )
+        >>> acm = hand_contact_scene_diff(desc)["allowed_collision_matrix"]
+        >>> acm["entry_names"], acm["default_entry_names"]
+        (['Tote', 'Tote_exact', 'finger', 'lift'], ['Tote_exact'])
+        >>> [e["enabled"] for e in acm["entry_values"]][:2]
+        [[False, True, True, True], [True, False, False, True]]
+    """
+    # ponytail: manifest link names; a robot whose manifest aliases a URDF link
+    # (model_link) gets that pair checked, i.e. stricter, until the runner passes the URDF.
+    contact = moveit_hand_contact_pairs(desc)
+    rigid = {frozenset(p) for p in desc.allowed_collision_pairs}
+    pairs = [*desc.allowed_collision_pairs, *contact]
+    carriers = {
+        f.child_link
+        for f in getattr(desc, "fixed_attachments", ())
+        if f.name.endswith(CARRIER_JOINT_SUFFIX)
+    }
+    twins = sorted(c + MOVEIT_EXACT_SUFFIX for c in carriers)
+    names = sorted({link for pair in pairs for link in pair} | set(twins))
+    index = {n: i for i, n in enumerate(names)}
+    matrix = [[False] * len(names) for _ in names]
+    for a, b in pairs:
+        matrix[index[a]][index[b]] = matrix[index[b]][index[a]] = a != b
+    # A hand the scene mounts the carrier on (an allowed pair) stays allowed on the twin.
+    checked = {(c + MOVEIT_EXACT_SUFFIX, h) for c, h in contact if frozenset((c, h)) not in rigid}
+    for twin in twins:  # allowed against everything but the hand links
+        for other in names:
+            allowed = other != twin and (twin, other) not in checked
+            matrix[index[twin]][index[other]] = matrix[index[other]][index[twin]] = allowed
+    return {
+        "is_diff": True,
+        "allowed_collision_matrix": {
+            "entry_names": names,
+            "entry_values": [{"enabled": row} for row in matrix],
+            "default_entry_names": twins,
+            "default_entry_values": [True] * len(twins),
+        },
+    }
+
+
 _LOWER = {
     "named_pose": ("joint", _named_pose),
     "joints": ("joint", _joints),
@@ -186,7 +251,9 @@ def lower_moveit_goal(
         ``(builder, goal)``: ``builder`` picks the adapter (``joint`` / ``pose`` /
         ``look_at``); ``goal`` carries its block and ``request.group_name``, merged over
         the manifest's request defaults by the adapter. Keys other than the goal keys
-        (``request``, ``planning_options``, ``arrival_tolerance_rad``) pass through.
+        (``request``, ``planning_options``, ``arrival_tolerance_rad``) pass through;
+        ``allow_hand_contacts`` adds ``planning_options.planning_scene_diff``
+        (``hand_contact_scene_diff``).
 
     Raises:
         ROSConfigError: A goal that is not an object, an unknown target, a missing or
@@ -221,6 +288,17 @@ def lower_moveit_goal(
     group, out = lower(goal, desc)
     if "planning_options" in goal:
         out["planning_options"] = goal["planning_options"]
+    if goal.get("allow_hand_contacts") is True:
+        options = dict(out.get("planning_options") or {})
+        caller = dict(options.get("planning_scene_diff") or {})
+        if "allowed_collision_matrix" in caller:
+            raise ROSConfigError(
+                "MoveIt goal: allow_hand_contacts sets the planning scene's allowed collision "
+                "matrix; it cannot combine with a caller's planning_scene_diff matrix"
+            )
+        # The caller's diff (its world objects) is kept; the matrix is added to it.
+        options["planning_scene_diff"] = {**caller, **hand_contact_scene_diff(desc)}
+        out["planning_options"] = options
     if "arrival_tolerance_rad" in goal:
         out["arrival_tolerance_rad"] = goal["arrival_tolerance_rad"]
     out["request"] = {**dict(goal.get("request") or {}), "group_name": group}

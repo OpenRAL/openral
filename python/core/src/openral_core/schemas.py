@@ -811,8 +811,9 @@ def sim_scene_description(
       prim. The kernel then checks it against the world and the arms, and the octomap
       self-filter drops its returns as it drops the robot's own, so a carrier that
       rides the robot leaves no trail in the world map. Pairs with every link rigidly
-      fixed to the carrying link (their distance never changes) and with the hand links
-      (``hand_links``: the hand reaches into it for its contents) are allowed. In a scene
+      fixed to the carrying link (their distance never changes) are allowed; the hand
+      links' pairs are not (openral-pro#109): the kernel checks them and offers them to an
+      exemption provider, which tolerates the hand reaching in by phase. In a scene
       of several robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
 
     Pure (``openral_core`` has no logging dependency): each caller reports the result
@@ -881,6 +882,11 @@ def sim_scene_description(
         raise ROSConfigError(
             f"robot {description.name!r} with this scene's backend_options is invalid: {exc}"
         ) from exc
+
+
+#: Suffix of the fixed joint ``sim_scene_description`` adds for a scene carrier: its child
+#: link is the carrier (``moveit_config.moveit_hand_contact_pairs`` reads it).
+CARRIER_JOINT_SUFFIX = "_carrier_joint"
 
 
 def _link_attachment_carriers(
@@ -956,7 +962,7 @@ def _link_attachment_carriers(
                         grown = True
         fixed.append(
             FixedAttachment(
-                name=f"{name}_carrier_joint",
+                name=f"{name}{CARRIER_JOINT_SUFFIX}",
                 parent_link=link,
                 child_link=name,
                 origin_xyz=(0.0, 0.0, 0.0),
@@ -964,11 +970,10 @@ def _link_attachment_carriers(
             )
         )
         geometry.extend(prims)
-        # The hand reaches into the carrier for what it carries: its links (the #349 hand,
-        # `hand_links`: fingers, gripper, wrist) may touch it. The rest of each arm and the
-        # base are checked against it.
-        hand = set(description.hand_links()) if description.grasp_contact_links() else set()
-        pairs.extend((name, other) for other in sorted(rigid | hand))
+        # Only geometric facts are allowed pairs. The hand reaching into the carrier is a
+        # contact phase: the kernel offers a hand-against-carrier pair to its exemption
+        # provider (API v6), and a planned motion keeps clear of it.
+        pairs.extend((name, other) for other in sorted(rigid))
         links.add(name)
     return {
         "fixed_attachments": fixed,
@@ -6692,6 +6697,10 @@ class TaskVerdict(StrEnum):
 
     UNKNOWN = "unknown"
     SUCCEEDED = "succeeded"
+    #: Done, short of full credit: a scene graded the object placed (``partial``, score
+    #: >= 0.5) but below its success grade, and the object was let go. The task ends; the
+    #: reasoner moves on. A lower grade (``semi``: lifted, not at the target) fails.
+    PARTIAL = "partial"
     FAILED = "failed"
 
 

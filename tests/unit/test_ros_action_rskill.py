@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
+from itertools import pairwise as pairs
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -824,8 +825,27 @@ def test_replay_never_reports_goal_satisfied_while_the_arm_has_not_moved(
                     f"(final waypoint up to 2.356 rad away): {exc}"
                 )
             time.sleep(_TICK_S)
-    # Not before the plan's 0.4 s plus the 0.3 s settle bound.
-    assert time.monotonic() - t0 >= 0.7
+    # Not before the 0.2 s step to the next waypoint plus the 0.3 s settle bound.
+    assert time.monotonic() - t0 >= 0.5
+
+
+def test_a_blocked_replay_fails_after_one_step_not_after_the_whole_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Aisle v14B: a finger hooked on a tote rim held a 35 s plan's goal for 45 s. The
+    replay commands at most the next waypoint, so the arm not reaching it within that step
+    plus the settle bound is the failure; the rest of the plan is never waited out."""
+    from openral_rskill import ros_action_rskill
+
+    monkeypatch.setattr(ros_action_rskill, "_REPLAY_SETTLE_TIMEOUT_S", 0.3, raising=False)
+    skill, robot = _moveit_replay_skill([0.0, 0.1, 30.0])
+    stuck = _panda_world_state(robot, [0.0] * len(robot.joints))
+    t0 = time.monotonic()
+    with pytest.raises(ROSDeadlineMissed, match="past the next waypoint"):
+        for _ in range(1000):
+            skill.step(stuck)
+            time.sleep(_TICK_S)
+    assert time.monotonic() - t0 < 5.0
 
 
 def test_a_goal_s_arrival_tolerance_counts_a_sagging_arm_as_arrived() -> None:
@@ -891,11 +911,18 @@ def test_replay_paces_by_time_from_start_and_completes_once_reached() -> None:
             measured = _panda_world_state(robot, action.joint_targets[0])  # drives follow
             time.sleep(_TICK_S)
     waypoints = skill._waypoints
-    order = [waypoints.index(target) for _, target in emitted]
-    assert order == sorted(order), "replay went backwards"
-    assert sorted(set(order)) == [0, 1, 2], "every waypoint must reach the drives"
+    moving = next(i for i, v in enumerate(waypoints[-1]) if v != waypoints[0][i])
+    path = [target[moving] for _, target in emitted]
+    span = waypoints[-1][moving] - waypoints[0][moving]
+    steps = [(b - a) / span for a, b in pairs(path)]
+    assert all(step >= 0.0 for step in steps), "replay went backwards"
+    # Small steps along the plan, never a whole waypoint at once (aisle v20B: a waypoint
+    # jump led the hand by 10.1 cm and the kernel's brake held the arm).
+    assert max(steps) < 0.25
+    assert emitted[-1][1] == waypoints[-1], "the final waypoint must reach the drives"
     for elapsed, target in emitted:
-        assert elapsed >= times_s[waypoints.index(target)], "waypoint sent before it was due"
+        due = times_s[0] + (target[moving] - waypoints[0][moving]) / span * times_s[-1]
+        assert elapsed >= due - 0.05, "commanded ahead of the plan's clock"
     # Held, not streamed: ~0.6 s of plan at 30 Hz is far more than 3 ticks.
     assert len(emitted) >= 10
 
@@ -1248,7 +1275,8 @@ def test_a_replay_never_runs_ahead_of_an_arm_the_kernel_holds() -> None:
         action = _one(skill.step(held))
         assert action.joint_targets is not None
         targets = action.joint_targets[0]
-        assert targets in skill._waypoints[:2]  # never past waypoint 1
+        lo, hi = skill._waypoints[0], skill._waypoints[1]
+        assert all(min(a, b) <= t <= max(a, b) for t, a, b in zip(targets, lo, hi, strict=True))
         time.sleep(_TICK_S)
     assert targets == skill._waypoints[1]  # and it is due by now
     # The hold lifts: the arm follows every command, and the plan completes.

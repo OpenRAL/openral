@@ -333,6 +333,14 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "without a stop — retry the place once from a slightly higher approach; after three "
         "refusals in a row the next one is a latched stop."
     ),
+    "drop_workspace_hold_exhausted": (
+        "the safety kernel held the arm still because the skill kept commanding the hand into "
+        "something outside the task's work area (see detail: which link, against what), and "
+        "ended the goal without a stop — nothing is latched. Do not re-dispatch the same "
+        "skill unchanged from this pose. If the failure says the hand is holding an object, "
+        "release it or place it somewhere else; otherwise home the arms first, then retry or "
+        "choose another target."
+    ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "
         "capacity), so it refuses every motion — report it to the operator; retrying will "
@@ -512,9 +520,11 @@ def reflect_on_failure(
 
 
 def task_outcome_judged_success(task_outcome_json: str) -> bool:
-    """True when the run's ``TaskOutcome`` is a *judged* success.
+    """True when the run's ``TaskOutcome`` is a *judged* success, full or partial.
 
-    Judged by the scene's own success condition (``scene``) or a declared
+    A ``partial`` verdict (a scene graded the placement above zero, short of its success
+    grade) completes the task too: the mission moves on, and the grade is in the outcome
+    text. Judged by the scene's own success condition (``scene``) or a declared
     ``SuccessCondition`` (``success_condition``). A skill's or a completion check's
     own "done" is not a judgement of the task, and an unreadable payload never reads
     as a success.
@@ -524,6 +534,9 @@ def task_outcome_judged_success(task_outcome_json: str) -> bool:
         >>> ok = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="scene", reason="graded")
         >>> task_outcome_judged_success(ok.model_dump_json())
         True
+        >>> part = TaskOutcome(verdict=TaskVerdict.PARTIAL, source="scene", reason="'partial'")
+        >>> task_outcome_judged_success(part.model_dump_json())
+        True
         >>> said = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="skill", reason="done")
         >>> task_outcome_judged_success(said.model_dump_json()), task_outcome_judged_success("{")
         (False, False)
@@ -532,7 +545,7 @@ def task_outcome_judged_success(task_outcome_json: str) -> bool:
         outcome = TaskOutcome.model_validate_json(task_outcome_json or "")
     except ValidationError:
         return False
-    return outcome.verdict is TaskVerdict.SUCCEEDED and outcome.source in {
+    return outcome.verdict in {TaskVerdict.SUCCEEDED, TaskVerdict.PARTIAL} and outcome.source in {
         "scene",
         "success_condition",
     }
@@ -1486,6 +1499,12 @@ class ContextRenderer:
                 f"LATCHED reason={st.reason or '?'}{self._age(st.stamp_ns)} — every motion is "
                 "refused until the operator resets the e-stop. Do not dispatch skills; tell "
                 "the operator what stopped and wait(until='operator')."
+            )
+        if st.reason.startswith("hold_"):
+            return (
+                f"holding the arm reason={st.reason} (not latched) — the running skill keeps "
+                "commanding the hand into something outside its work area; the kernel is "
+                "holding the arm clear and will end the goal if it continues."
             )
         if st.reason:
             return (

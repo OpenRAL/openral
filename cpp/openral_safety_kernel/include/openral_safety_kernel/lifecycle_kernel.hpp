@@ -530,7 +530,8 @@ private:
   /// The workspace region is ingested for the in-tree #349 rule OR for a loaded provider; the
   /// in-tree rule still needs `workspace_contact_enabled_`.
   bool workspace_ingest_enabled_{false};
-  bool ws_provider_measure_{false};  ///< this candidate: measure the hand for the provider only
+  bool ws_provider_measure_{false};     ///< this candidate: measure the hand for the provider only
+  bool provider_task_box_live_{false};  ///< this candidate: the provider was handed a live box
   /// API v5: the provider enabled the #349 rule (`workspace_contact_config`) with the in-tree one
   /// off, and the region its per-pair verdict is computed on (`ProviderGate::workspace`).
   bool provider_workspace_on_{false};
@@ -923,6 +924,22 @@ private:
   /// sized at configure): a chunk passing as-is resets only the joints it commands,
   /// so another arm's slot passing never resets this arm's run (#349 review).
   std::vector<std::uint64_t> workspace_command_holds_;
+  /// Whether `HOLD_WORKSPACE` is published and some joint's run of holds still stands at
+  /// half the cap: a chunk accepted for OTHER joints (another arm's slot) must not publish
+  /// `DROP_NONE` over it, or the status alternates every tick. Only within the goal
+  /// (`trace_id`) the hold was published for: the next goal's first accept clears it.
+  bool workspace_hold_standing(const std::string& trace_id) const noexcept {
+    if (status_msg_.drop_reason != openral_msgs::msg::SafetyStatus::HOLD_WORKSPACE ||
+        status_msg_.trace_id != trace_id) {
+      return false;
+    }
+    for (const std::uint64_t holds : workspace_command_holds_) {
+      if (2 * holds >= workspace_hold_max_consecutive_) {
+        return true;
+      }
+    }
+    return false;
+  }
   std::uint64_t workspace_hold_max_consecutive_{0};
   /// A named geometry of a trip, formatted only when reported or logged: `tag` 'l'
   /// robot link, 'a' attached payload, 'v' voxel cell, 'r' peer-grid cell, 'p' place-target

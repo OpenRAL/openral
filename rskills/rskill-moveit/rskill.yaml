@@ -126,6 +126,17 @@ goal_params_schema:
         frame_id:
           type: string
       required: ["position"]
+    arrival_tolerance_rad:
+      type: number
+      description: >
+        How far (rad) each planned revolute joint may settle from the plan's last waypoint
+        and still count as arrived, at most 0.15. Default 0.05. A prismatic joint (metres)
+        always keeps the 0.05 m default.
+    allow_hand_contacts:
+      type: boolean
+      description: >
+        Let the hand touch what the robot carries (e.g. a tote), for this plan only: a move
+        that starts with the hand in it (a skill stopped mid-pick) can then plan out.
     camera:
       type: string
       description: "The camera to aim, for look_at."

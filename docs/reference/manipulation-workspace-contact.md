@@ -425,7 +425,11 @@ like-for-like baseline (world-voxel check off, payload checks with it) placed 5/
 **Hold a refused command (sim):** `workspace_contact_hold_max_consecutive` (launch: 2 s of chunks at
 the control rate). When the relaxed pass still refuses the COMMANDED rows but the hold passes,
 the command is never executed and the kernel holds the anchor instead (MoveIt Servo's
-halt on an imminent collision), up to that many consecutive chunks; then today's latched stop. r20:
+halt on an imminent collision), up to that many consecutive chunks. From half the cap the status
+reads `HOLD_WORKSPACE` (the reasoner is shown the hold). Past the cap the chunk is dropped with
+`DROP_WORKSPACE_HOLD_EXHAUSTED` and collision evidence, without a latch (openral-pro#109): the arm
+is at its last hold and clear, so the goal ends and the reasoner decides, with no operator reset;
+the run of holds starts again. A hold pose that itself trips is still the latched stop. r20:
 the policy commanded the carried box from the shelf back toward the tote floor (lead 0.2–0.28 m) —
 refusing those rows was right, latching on them was not needed while the arm stood clear. WARN
 `safety.workspace_brake ... reason=command_refused refused=<pair>`.

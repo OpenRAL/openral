@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.schemas import CARRIER_JOINT_SUFFIX
 from openral_core.urdf_joints import UrdfJoint, match_urdf_joint, parse_urdf_joints
 
 if TYPE_CHECKING:
@@ -468,13 +469,26 @@ def moveit_urdf(desc: RobotDescription, urdf_text: str, mesh_dir: Path | None = 
         for el in list(link):
             if el.tag in ("collision", "visual"):
                 link.remove(el)
-    for index, g in enumerate(desc.collision_geometry):
+    for index, g in enumerate(moveit_collision_geometry(desc)):
         target = links.get(model_link(desc, urdf_text, g.link_name))
         if target is None:
             raise ROSConfigError(
                 f"collision_geometry link {g.link_name!r} of {desc.name!r} is not a URDF link"
             )
         _add_primitive(target, g, mesh_dir, index)
+    # A carrier's exact (kernel) shapes too, on a twin link nothing is checked against
+    # (``moveit_srdf``) until a goal asks for ``allow_hand_contacts``.
+    for carrier in sorted(_carrier_links(desc)):
+        twin = ET.SubElement(root, "link", name=carrier + MOVEIT_EXACT_SUFFIX)
+        joint = ET.SubElement(
+            root, "joint", name=f"{carrier}{MOVEIT_EXACT_SUFFIX}_joint", type="fixed"
+        )
+        ET.SubElement(joint, "parent", link=model_link(desc, urdf_text, carrier))
+        ET.SubElement(joint, "child", link=carrier + MOVEIT_EXACT_SUFFIX)
+        for index, g in enumerate(g for g in desc.collision_geometry if g.link_name == carrier):
+            _add_primitive(
+                twin, g.model_copy(update={"link_name": twin.attrib["name"]}), mesh_dir, index
+            )
     return ET.tostring(root, encoding="unicode")
 
 
@@ -872,6 +886,95 @@ def moveit_kinematics(
     return out
 
 
+#: Clearance every MoveIt plan keeps from an obstacle: MoveIt's own padding against the
+#: world's voxels (``moveit_planning_params``), and the shapes of what the robot carries
+#: (a scene carrier: world that rides the robot, which that padding does not reach) grown
+#: by it. The kernel checks the exact shapes. It covers the arm's tracking error: a plan
+#: skimmed a tote rim by ~1 mm and the arm, ~1 cm behind its command, hooked a finger on it
+#: (aisle v14B).
+MOVEIT_CLEARANCE_M = 0.025
+
+#: Suffix of a scene carrier's twin link in MoveIt's model: the carrier's exact (kernel)
+#: shapes. Checked against nothing by default; a goal's ``allow_hand_contacts`` checks the
+#: hand against it instead of the grown carrier, so that plan may start inside the clearance
+#: but never goes through the carrier.
+MOVEIT_EXACT_SUFFIX = "_exact"
+
+
+def _carrier_links(desc: RobotDescription) -> set[str]:
+    """The scene carriers ``sim_scene_description`` made links of ``desc``."""
+    return {
+        f.child_link
+        for f in getattr(desc, "fixed_attachments", ())
+        if f.name.endswith(CARRIER_JOINT_SUFFIX)
+    }
+
+
+def _inflated(g: LinkCollisionGeometry, by: float) -> LinkCollisionGeometry:
+    """``g`` grown by ``by`` on every side (a box's hull is dropped for its grown box)."""
+    shape = g.shape
+    update: dict[str, object] = (
+        {"half_extents_m": tuple(h + by for h in shape.half_extents_m)}
+        if shape.shape == "box"
+        else {"radius_m": shape.radius_m + by}
+    )
+    return g.model_copy(update={"shape": shape.model_copy(update=update), "tight_geometry": None})
+
+
+def moveit_collision_geometry(desc: RobotDescription) -> list[LinkCollisionGeometry]:
+    """MoveIt's collision shapes: the kernel's, a scene carrier's grown by the clearance.
+
+    ``moveit_urdf`` builds the model from them and ``moveit_scene_node`` drops the voxels
+    inside them, so a grown carrier never starts a plan in collision with its own map cells.
+    """
+    carriers = _carrier_links(desc)
+    return [
+        _inflated(g, MOVEIT_CLEARANCE_M) if g.link_name in carriers else g
+        for g in desc.collision_geometry
+    ]
+
+
+def moveit_planning_params(desc: RobotDescription) -> dict[str, object]:
+    """``robot_description_planning``: the joint limits and the clearance from the world.
+
+    ``default_robot_padding`` is MoveIt's padding of every robot link against world objects
+    (the kernel's voxels), ``MOVEIT_CLEARANCE_M``.
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(joints=[], base_joints=None, mimic_joints=[])
+        >>> moveit_planning_params(desc)["default_robot_padding"]
+        0.025
+    """
+    return {
+        "joint_limits": moveit_joint_limits(desc),
+        "default_robot_padding": MOVEIT_CLEARANCE_M,
+    }
+
+
+def moveit_hand_contact_pairs(desc: RobotDescription) -> list[tuple[str, str]]:
+    """The link pairs only a contact phase tolerates: each scene carrier with each hand link.
+
+    Never in ``allowed_collision_pairs`` (``sim_scene_description`` allows a carrier only
+    against the links rigid with it), so a plan keeps the hand clear of what the robot
+    carries. The kernel's exemption provider may tolerate them while a task is live and the
+    hand is slow; a plan that starts inside the clearance of such a pair (a skill stopped
+    mid-pick) has the hand checked against the carrier's exact shapes for these pairs (the
+    MoveIt goal's ``allow_hand_contacts``).
+
+    Example:
+        >>> from types import SimpleNamespace as NS
+        >>> desc = NS(
+        ...     fixed_attachments=[NS(name="Tote_carrier_joint", child_link="Tote")],
+        ...     hand_links=lambda: ("finger", "wrist"),
+        ... )
+        >>> moveit_hand_contact_pairs(desc)
+        [('Tote', 'finger'), ('Tote', 'wrist')]
+    """
+    carriers = sorted(_carrier_links(desc))
+    return [(c, h) for c in carriers for h in desc.hand_links()] if carriers else []
+
+
 def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
     """MoveIt's ``robot_description_semantic``: the planning groups and the kernel's exemptions.
 
@@ -929,6 +1032,8 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         ET.SubElement(
             ET.SubElement(robot, "group", name=name), "chain", base_link=base, tip_link=tip
         )
+    for carrier in sorted(_carrier_links(desc)):
+        ET.SubElement(robot, "disable_default_collisions", link=carrier + MOVEIT_EXACT_SUFFIX)
     for pair in desc.allowed_collision_pairs:
         a, b = (model_link(desc, urdf_text, link) for link in pair)
         if a != b:

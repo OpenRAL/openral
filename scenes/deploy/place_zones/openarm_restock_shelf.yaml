@@ -8,6 +8,10 @@
 # alias (Isaac stage frame), moved into ``openarm_base`` by the station's stage->base offset
 # (+0.217, 0, -0.7417) m, with its lower face lowered 0.02 m so the slot floor's top voxel
 # layer (15 mm cells) lies inside it, as the measured producers' regions hold their support.
+# The lower slots' upper face is raised to the top of the deck above them (TopDeck, z -0.293
+# to -0.242 m in ``openarm_base``): a carton or hand entering a lower slot passes under that
+# deck's front lip, which is part of the slot's mouth (openral-pro#109). The upper slots are
+# open above. They therefore overlap the upper zones' lowered floor by 0.02 m.
 # That 0.02 m is a calibration point (CLAUDE.md §1.2). A declared region on fixed furniture
 # is an ADR-0097 exception: Safety-WG review, a hazard-log row and an ADR amendment are owed.
 place_zones:
@@ -71,55 +75,55 @@ place_zones:
     aliases: [lower_0]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, 0.4671, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0619, 0.07]
+      pose: {xyz: [0.527, 0.4671, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0619, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_0"
   - name: lower_slot_1
     aliases: [lower_1]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, 0.3433, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0619, 0.07]
+      pose: {xyz: [0.527, 0.3433, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0619, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_1"
   - name: lower_slot_2
     aliases: [lower_2]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, 0.2197, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0618, 0.07]
+      pose: {xyz: [0.527, 0.2197, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0618, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_2"
   - name: lower_slot_3
     aliases: [lower_3]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, 0.0961, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0619, 0.07]
+      pose: {xyz: [0.527, 0.0961, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0619, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_3"
   - name: lower_slot_4
     aliases: [lower_4]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, -0.0276, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0619, 0.07]
+      pose: {xyz: [0.527, -0.0276, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0619, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_4"
   - name: lower_slot_5
     aliases: [lower_5]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, -0.1513, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0619, 0.07]
+      pose: {xyz: [0.527, -0.1513, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0619, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_5"
   - name: lower_slot_6
     aliases: [lower_6]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, -0.2751, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0618, 0.07]
+      pose: {xyz: [0.527, -0.2751, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0618, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_6"
   - name: lower_slot_7
     aliases: [lower_7]
     region:
       frame_id: openarm_base
-      pose: {xyz: [0.527, -0.3987, -0.394], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
-      half_extents: [0.188, 0.0619, 0.07]
+      pose: {xyz: [0.527, -0.3987, -0.353], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: openarm_base}
+      half_extents: [0.188, 0.0619, 0.111]
       evidence_ref: "declared:openarm_restock shelf lower_7"

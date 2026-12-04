@@ -240,7 +240,7 @@ if none arrives. The robot is already stopped; only the Result is delayed.
 ### `task_outcome`
 
 `success` says the goal ended without a fault. `task_outcome` (`TASK_UNKNOWN` 0,
-`TASK_SUCCEEDED`, `TASK_FAILED`) says whether the task was done; `task_outcome_json` is one
+`TASK_SUCCEEDED`, `TASK_PARTIAL`, `TASK_FAILED`) says whether the task was done; `task_outcome_json` is one
 `openral_core.TaskOutcome` (verdict, source, reason, the tracked objects read).
 
 | Source | When | Verdict |

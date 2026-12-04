@@ -1470,13 +1470,20 @@ void fold_self_pair(CollisionHit& result, double& sweep_min, double d, double ma
   if (exempt) {
     note_workspace_pair(result, d, a, b);
   }
-  // ADR-0121: last, and only when BOTH links are in the kernel's mask.
+  // ADR-0121: last, and only when BOTH links are in the kernel's mask, or one is and the other is
+  // a carrier link (API v6).
   bool provider_exempt = false;
-  if (!exempt && d <= margin && gate != nullptr && provider_relaxable(*gate, a) &&
-      provider_relaxable(*gate, b)) {
+  const auto carrier = [gate](int l) {
+    return gate->carriers != nullptr && l >= 0 && static_cast<std::size_t>(l) < gate->links_n &&
+           gate->carriers[static_cast<std::size_t>(l)] != 0;
+  };
+  if (!exempt && d <= margin && gate != nullptr &&
+      ((provider_relaxable(*gate, a) && (provider_relaxable(*gate, b) || carrier(b))) ||
+       (carrier(a) && provider_relaxable(*gate, b)))) {
     SelfPairQuery q;
     q.link_a = a;
     q.link_b = b;
+    q.carrier_link = provider_relaxable(*gate, a) ? (provider_relaxable(*gate, b) ? -1 : b) : a;
     q.distance = d;
     q.row = gate->row;
     q.row_fk = &scratch;

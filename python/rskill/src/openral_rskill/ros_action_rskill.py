@@ -15,8 +15,8 @@ modes selected by ``RosIntegration.result_trajectory_field``:
   ``time_from_start`` is due on the host node's clock as an ``Action``
   chunk. Raises ``ROSRskillGoalSatisfied`` once the measured joints
   have reached the last waypoint (not once it has been sent), or
-  ``ROSDeadlineMissed`` if they do not settle within
-  ``_REPLAY_SETTLE_TIMEOUT_S`` of the plan's end.
+  ``ROSDeadlineMissed`` if they do not reach the next waypoint within
+  its step plus ``_REPLAY_SETTLE_TIMEOUT_S``.
 * **Result-only mode** (``result_trajectory_field is None``, e.g. Nav2):
   the wrapped action server drives actuators itself (Nav2 publishes
   ``/cmd_vel`` via its behaviour tree). The adapter just awaits the
@@ -127,9 +127,8 @@ _FINAL_WAYPOINT_TOL_RAD = 0.05
 #: twin's gravity sag (0.083 rad at the AMR's home pose) with margin, far below a plan still
 #: in motion. The runner sends it for its own moves; it is not a reasoner-facing setting.
 MAX_ARRIVAL_TOLERANCE_RAD = 0.15
-# How long past the plan's last ``time_from_start`` (same clock) the drives get to come
-# within the arrival tolerance (``_FINAL_WAYPOINT_TOL_RAD`` unless the goal widens it).
-# Generous against MoveIt's own execution monitor
+# How long past the step to the next waypoint (same clock) the drives get to come within
+# ``_FINAL_WAYPOINT_TOL_RAD`` of it. Generous against MoveIt's own execution monitor
 # (planned duration x 1.2 + 0.5 s) so a slow-settling arm is not cut off, bounded so an
 # arm that never arrives fails the goal instead of hanging it.
 _REPLAY_SETTLE_TIMEOUT_S = 10.0
@@ -759,8 +758,8 @@ class ROSActionRskill(rSkillBase):
         ``time_from_start`` (one per call for an untimed plan) and raises
         ``ROSRskillGoalSatisfied`` only once the measured joints in
         ``world_state`` are within the arrival tolerance of the last
-        waypoint; ``ROSDeadlineMissed`` when that does not happen within
-        ``_REPLAY_SETTLE_TIMEOUT_S`` of the plan's end. Result-only
+        waypoint; ``ROSDeadlineMissed`` when the arm does not reach the next
+        waypoint within its step plus ``_REPLAY_SETTLE_TIMEOUT_S``. Result-only
         mode raises ``ROSRskillGoalSatisfied`` on the first call (after
         awaiting the wrapped action's result), since no joint targets
         flow through OpenRAL's actuation path in that case.
@@ -788,6 +787,7 @@ class ROSActionRskill(rSkillBase):
                 )
 
         last = len(self._waypoints) - 1
+        command: list[float] | None = None
         if self._replay_budget is None:
             # First replay tick: waypoint 0 goes out and the plan's clock starts.
             self._restart_replay_budget()
@@ -806,7 +806,8 @@ class ROSActionRskill(rSkillBase):
                 raise ROSDeadlineMissed(
                     f"{self.name}: final waypoint not reached (worst joint error "
                     f"{measured}, tolerance {self._arrival_tol} rad, settle bound "
-                    f"{_REPLAY_SETTLE_TIMEOUT_S:.1f}s past the plan; {miss.kind}: {miss.detail})."
+                    f"{_REPLAY_SETTLE_TIMEOUT_S:.1f}s past the next waypoint; {miss.kind}: "
+                    f"{miss.detail})."
                 )
             # Never more than one waypoint past the last one the arm reached: a replay
             # running ahead of an arm the kernel holds (its workspace brake holds the hand
@@ -814,9 +815,10 @@ class ROSActionRskill(rSkillBase):
             # only leads further, and every later chunk is held too (q5090 aisle h17).
             ahead = min(self._reached_index + 1, last)
             if self._waypoint_times:
-                since = self._waypoint_times[self._reached_index]
-                due = bisect_right(self._waypoint_times, since + self._replay_budget.elapsed_s())
+                now_s = self._waypoint_times[self._reached_index] + self._replay_budget.elapsed_s()
+                due = bisect_right(self._waypoint_times, now_s)
                 self._waypoint_index = max(self._waypoint_index, min(due - 1, ahead))
+                command = self._command_between_waypoints(now_s)
             else:  # untimed plan: one waypoint per call
                 self._waypoint_index = min(self._waypoint_index + 1, ahead)
 
@@ -828,17 +830,41 @@ class ROSActionRskill(rSkillBase):
         return Action(
             control_mode=ControlMode.JOINT_POSITION,
             horizon=1,
-            joint_targets=[self._waypoints[self._waypoint_index]],
+            joint_targets=[command or self._waypoints[self._waypoint_index]],
             joint_names=owned if owned and len(owned) < n_dof else None,
         )
 
+    def _command_between_waypoints(self, now_s: float) -> list[float] | None:
+        """The plan at ``now_s``, between the issued waypoint and the next; ``None`` at one.
+
+        A waypoint a whole planner step ahead is a jump the kernel reads as a command
+        leading the hand (aisle v20B: 10.1 cm on a 10 cm bound, the brake held the arm and
+        the replay resent the same waypoint until it timed out). The command instead moves
+        along the segment at the control rate, never past the waypoint after the one the
+        arm reached.
+        """
+        i = self._waypoint_index
+        times = self._waypoint_times
+        if i + 1 >= len(self._waypoints) or i > self._reached_index:
+            return None  # the last waypoint, or already one ahead of the arm
+        span = times[i + 1] - times[i]
+        frac = min(max((now_s - times[i]) / span, 0.0), 1.0) if span > 0.0 else 1.0
+        a, b = self._waypoints[i], self._waypoints[i + 1]
+        return [x + frac * (y - x) for x, y in zip(a, b, strict=True)]
+
     def _restart_replay_budget(self) -> None:
-        """Time the rest of the plan from the reached waypoint, plus the settle bound."""
-        planned_s = self._waypoint_times[-1] if self._waypoint_times else 0.0
-        since = self._waypoint_times[self._reached_index] if self._waypoint_times else 0.0
-        self._replay_budget = node_execution_budget(
-            self._node, planned_s - since + _REPLAY_SETTLE_TIMEOUT_S
-        )
+        """Time the step to the next waypoint from the reached one, plus the settle bound.
+
+        Never the rest of the plan: the replay commands at most one waypoint past the reached
+        one, so an arm that does not reach it in that step plus the bound is blocked, and
+        waiting out a long plan only holds the goal (aisle v14B: 45 s on a hooked finger).
+        """
+        times = self._waypoint_times
+        step_s = 0.0
+        if times:
+            nxt = min(self._reached_index + 1, len(times) - 1)
+            step_s = times[nxt] - times[self._reached_index]
+        self._replay_budget = node_execution_budget(self._node, step_s + _REPLAY_SETTLE_TIMEOUT_S)
 
     def _track_reached(self, world_state: Any) -> bool:  # noqa: ANN401  # reason: WorldState or None on test paths
         """Advance ``_reached_index`` to the furthest issued waypoint the arm now measures at.

@@ -79,6 +79,19 @@ The reasoner sends one of four goals in `goal_params_json`:
   `target_xyz`): aim a camera a joint chain moves.
 - `{"target": "joints", "joints": {"<joint>": value}}`: joint targets.
 
+Any goal may add `"arrival_tolerance_rad": <rad>` (default 0.05): how far each planned joint
+may settle from the plan's last waypoint and still count as arrived. The runner's own moves
+pass the robot's starting-pose allowance, which covers an Isaac twin's arm sagging under
+gravity.
+
+Any goal may add `"allow_hand_contacts": true`: for that one plan the planning clearance
+between the hand links and what the robot carries (a scene carrier, e.g. a tote) is waived,
+so a move that starts with the hand in it (a skill stopped mid-pick) can plan out. The hand
+is still checked against the carrier's exact shapes, and the kernel checks every waypoint. Otherwise
+a plan keeps every link `MOVEIT_CLEARANCE_M` (2.5 cm) from the world's voxels and from what
+the robot carries. The runner's move home asks for it only when MoveIt refuses the plain
+plan.
+
 ## How it works
 
 `openral_rskill.moveit_goal.lower_moveit_goal` lowers the goal onto the joint, pose or look-at
