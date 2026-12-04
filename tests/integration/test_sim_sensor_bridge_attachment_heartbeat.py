@@ -165,10 +165,13 @@ def test_a_twin_heartbeats_an_empty_fresh_set(
                 assert bridge._place_declaration_sub is not None
                 assert bridge._grasp_declaration_sub is not None
 
-                deadline = time.monotonic() + 2.0
+                # The heartbeat shares this one spin with the twin's cameras: openarm_v2's
+                # first renders (3 cameras + depth) delay it ~1 s on a GPU host and past 2 s
+                # on CI's runners. The window covers that one-time setup, not the 0.2 s period.
+                deadline = time.monotonic() + 10.0
                 while not received and time.monotonic() < deadline:
                     rclpy.spin_once(node, timeout_sec=0.05)
-                assert received, "no /openral/attachment_state heartbeat within 2 s"
+                assert received, "no /openral/attachment_state heartbeat within 10 s"
                 msg = received[-1]
                 assert list(msg.objects) == []
                 assert msg.header.stamp.sec > 0 or msg.header.stamp.nanosec > 0, (
