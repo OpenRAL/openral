@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -540,7 +541,7 @@ class SimAttachedHAL:
     _placement_require_released: bool = False
     _placement_progress_grade: str = ""
 
-    def __init__(
+    def __init__(  # noqa: PLR0915  # reason: one flat per-instance state setup
         self,
         env: SimEnv,
         description: RobotDescription,
@@ -651,6 +652,10 @@ class SimAttachedHAL:
         # and ``last_applied_action`` is the command each commit applied. Backends
         # that expose ``step_action_group(actions)`` receive the whole group.
         self._stager = SlotGroupStager()
+        # One simulator transition at a time: the idle stepper (a ROS timer) and the
+        # action path can run on different executor threads, and two overlapping
+        # steps render the same MuJoCo scene at once, which segfaults the renderer.
+        self._env_lock = threading.RLock()
         # Wall-clock stamp of the newest staged slot so a skill that dies
         # mid-tick cannot block ``idle_step`` forever.
         self._pending_since_ns: int = 0
@@ -831,7 +836,8 @@ class SimAttachedHAL:
         # refused reset leaves the clock where it was (and a retry counts nothing twice).
         elapsed = self._rollout_sim_time_ns()
         try:
-            obs = self._env.reset(seed=seed)
+            with self._env_lock:
+                obs = self._env.reset(seed=seed)
         except ROSError:
             raise  # a typed refusal (a twin's MJCF that does not load) keeps its type
         except Exception as exc:
@@ -1337,18 +1343,19 @@ class SimAttachedHAL:
         Returns:
             What ``step`` returned.
         """
-        rendered = self._request_frames()
-        try:
-            result = step()
-        except ROSError:
-            raise
-        except Exception as exc:
-            raise ROSRuntimeError(
-                f"{type(self).__name__}.{source}: env.step failed: {exc}"
-            ) from exc
-        if result is not False:
-            self._finish_step(result, rendered)
-        return result
+        with self._env_lock:
+            rendered = self._request_frames()
+            try:
+                result = step()
+            except ROSError:
+                raise
+            except Exception as exc:
+                raise ROSRuntimeError(
+                    f"{type(self).__name__}.{source}: env.step failed: {exc}"
+                ) from exc
+            if result is not False:
+                self._finish_step(result, rendered)
+            return result
 
     def _step_env_group(
         self, actions: list[Action], group_step: Callable[[list[Action]], Any]
@@ -2241,7 +2248,8 @@ class SimAttachedHAL:
         # starving Nav2's ``SimpleProgressChecker`` ("Failed to make progress").
         refresh = getattr(self._env, "refresh_obs", None)
         if refresh is not None:
-            refreshed = refresh()
+            with self._env_lock:  # it renders the scene the idle stepper renders
+                refreshed = refresh()
             if refreshed is not None:
                 self._merge_refreshed_obs(refreshed)
         # This path deliberately runs no ``env.step``, but it is still a
@@ -2580,7 +2588,8 @@ class SimAttachedHAL:
         """
         render = getattr(self._env, "read_images", None)
         if callable(render):
-            return dict(render())
+            with self._env_lock:  # the renderer is the one the steps use
+                return dict(render())
         if self._last_obs is None:
             return {}
         images = self._last_obs.get("images")
