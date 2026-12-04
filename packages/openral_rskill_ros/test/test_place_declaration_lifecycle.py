@@ -248,7 +248,7 @@ def test_approach_mode_goal_scope_declaration_dies_on_cancel_and_estop() -> None
         assert [m.active for m in seen] == [True, False], "cancel retracts"
         seen.clear()
         runtime.skill_runner_node._arm_place_declaration(
-            _GoalRequestStub(),
+            _no_goal_declaration(),
             rskill_id="openral/x",
             trace_id="t",
             invocation_id="11111111111111111111111111111111",
@@ -313,7 +313,7 @@ def test_an_estop_retracts_the_declaration_immediately() -> None:
         seen.clear()
         # Re-arm, then stop.
         runtime.skill_runner_node._arm_place_declaration(
-            _GoalRequestStub(),
+            _no_goal_declaration(),
             rskill_id="openral/x",
             trace_id="t",
             invocation_id="11111111111111111111111111111111",
@@ -326,15 +326,11 @@ def test_an_estop_retracts_the_declaration_immediately() -> None:
     assert not seen[-1].active, "the E-stop left the declaration live"
 
 
-class _GoalRequestStub:
-    """The two goal fields `_arm_place_declaration` reads, with neither set.
+def _no_goal_declaration() -> Any:
+    """A real goal carrying no place declaration of its own (the scene's is used)."""
+    from openral_msgs.action import ExecuteRskill
 
-    Not a double for the action server — it is the exact shape of "this goal
-    carries no declaration of its own", which routes resolution to the node's
-    scene parameter. The action server itself is real in every test above.
-    """
-
-    place_declaration_valid = False
+    return ExecuteRskill.Goal()
 
 
 def test_the_goals_own_declaration_wins_over_the_scenes() -> None:

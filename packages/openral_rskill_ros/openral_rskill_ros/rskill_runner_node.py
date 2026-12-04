@@ -4904,7 +4904,13 @@ if _ROS2_AVAILABLE:
             raw = self.get_parameter("place_zones_json").get_parameter_value().string_value
             if not raw or declaration.workspace_box is None or self._description is None:
                 return declaration
-            zones = TypeAdapter(list[PlaceZone]).validate_json(raw)
+            try:
+                zones = TypeAdapter(list[PlaceZone]).validate_json(raw)
+            except ValueError as exc:  # pydantic's ValidationError is a ValueError
+                self.get_logger().warning(
+                    f"rskill_runner.workspace_over_slot_skipped why=bad_place_zones_json: {exc!s}"
+                )
+                return declaration
             matches = place_zones_for_prompt(prompt, zones, base_frame=self._description.base_frame)
             if len(matches) != 1:
                 if matches:
