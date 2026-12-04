@@ -24,6 +24,7 @@ Gated on ``OPENRAL_TEST_ROS_LIVE=1``, listed in ``scripts/ros_live_tests.sh``. L
 
 from __future__ import annotations
 
+import itertools
 import os
 import time
 from typing import Any
@@ -155,9 +156,13 @@ def test_the_bridge_measures_a_grasp_declaration_onto_every_envelope() -> None:
                     "no measured grasp declaration rode /openral/attachment_state"
                 )
                 envelopes = measured()
-                assert {m.revision for m in declared()} == {received[0].revision}, (
-                    "the envelope field must not churn the attachment revision"
-                )
+                # Across every envelope, declared or not (the bridge's setup snapshot precedes
+                # the rig's cup attaching, #815): the revision moves only with the payload set.
+                for before, after in itertools.pairwise(received):
+                    if after.revision != before.revision:
+                        assert [o.object_id for o in after.objects] != [
+                            o.object_id for o in before.objects
+                        ], "the envelope field must not churn the attachment revision"
                 for envelope in envelopes:
                     wire = envelope.grasp_declaration
                     assert wire.target_id == "sim:cup"
@@ -185,6 +190,15 @@ def test_the_bridge_measures_a_grasp_declaration_onto_every_envelope() -> None:
                     node,
                     lambda: any(not m.grasp_declaration_valid for m in received[count:]),
                 ), "a retracted grasp declaration must leave the envelope"
+                # The same payload with and without the declaration: one revision, so the
+                # field itself never bumped it (the payload is unchanged by the retraction).
+                last_declared = declared()[-1]
+                retracted = next(m for m in received[count:] if not m.grasp_declaration_valid)
+                ids = [o.object_id for o in last_declared.objects]
+                assert [o.object_id for o in retracted.objects] == ids
+                assert retracted.revision == last_declared.revision, (
+                    "the envelope field must not churn the attachment revision"
+                )
             finally:
                 bridge.teardown()
                 hal.disconnect()
