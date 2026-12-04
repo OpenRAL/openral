@@ -155,7 +155,9 @@ def test_the_bridge_measures_a_grasp_declaration_onto_every_envelope() -> None:
                     "no measured grasp declaration rode /openral/attachment_state"
                 )
                 envelopes = measured()
-                assert {m.revision for m in declared()} == {received[0].revision}, (
+                # Compared among the declared envelopes: the bridge's setup snapshot (#815)
+                # precedes the rig's cup attaching, so the first message has an older revision.
+                assert len({m.revision for m in declared()}) == 1, (
                     "the envelope field must not churn the attachment revision"
                 )
                 for envelope in envelopes:
