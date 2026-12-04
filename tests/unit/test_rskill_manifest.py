@@ -1187,8 +1187,8 @@ class TestExpectedRepoName:
         )
         assert expected_repo_name(m) == "openral/rskill-lingbot_vla2-franka_panda-robotwin"
 
-    def test_int4_maps_to_nf4_token(self) -> None:
-        """A legacy id (it still ends in a dtype) keeps its dtype segment until migrated."""
+    def test_a_legacy_id_gets_a_dtype_free_suggestion(self) -> None:
+        """A legacy id (it still ends in a dtype) is told to drop it (ADR-0139)."""
         from openral_core import expected_repo_name
 
         m = self._vla(
@@ -1197,7 +1197,7 @@ class TestExpectedRepoName:
             evaluated_tasks=["libero_object"],
             quantization={"dtype": "int4", "backend": "pytorch"},
         )
-        assert expected_repo_name(m) == "openral/rskill-smolvla-so100-libero_object-nf4"
+        assert expected_repo_name(m) == "openral/rskill-smolvla-so100-libero_object"
 
     def test_multi_robot_token(self) -> None:
         from openral_core import expected_repo_name
@@ -1227,8 +1227,8 @@ class TestExpectedRepoName:
             embodiment_tags=["so101_follower"],
             quantization={"dtype": "bf16", "backend": "pytorch"},
         )
-        assert expected_repo_name(pen).endswith("-pen-bf16")
-        assert expected_repo_name(pick).endswith("-pick_place_pen-bf16")
+        assert expected_repo_name(pen).endswith("-so101-pen")
+        assert expected_repo_name(pick).endswith("-so101-pick_place_pen")
 
     def test_ros_action_suggestion_has_no_quant_segment(self) -> None:
         from openral_core import expected_repo_name, repo_name_is_canonical

@@ -191,13 +191,13 @@ def test_ids_without_a_dtype_segment_are_canonical() -> None:
     assert repo_name_has_dtype_segment(legacy)
 
 
-def test_expected_name_drops_the_dtype_once_a_manifest_declares_variants() -> None:
+def test_expected_name_never_carries_a_dtype() -> None:
     manifest = load_rskill_manifest(_INTERNVLA)
     assert expected_repo_name(manifest) == "OpenRAL/rskill-internvla_n1-mobile_base-vln"
     smolvla = load_rskill_manifest("rskills/smolvla-libero")
     assert expected_repo_name(smolvla) == smolvla.name  # migrated: no dtype segment
     legacy = smolvla.model_copy(update={"name": f"{smolvla.name}-bf16"})
-    assert expected_repo_name(legacy).endswith("-bf16")
+    assert expected_repo_name(legacy) == smolvla.name  # the id it should move to
 
 
 # ── Publishing ─────────────────────────────────────────────────────────────────
