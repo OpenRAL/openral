@@ -19030,6 +19030,19 @@
               "default": null,
               "title": "Workspace Contact Max Lead M"
             },
+            "workspace_explained_cells": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "deprecated": true,
+              "title": "Workspace Explained Cells"
+            },
             "workspace_contact_wrist_links": {
               "default": 1,
               "maximum": 2,
@@ -21863,6 +21876,19 @@
               ],
               "default": null,
               "title": "Workspace Contact Max Lead M"
+            },
+            "workspace_explained_cells": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "deprecated": true,
+              "title": "Workspace Explained Cells"
             },
             "workspace_contact_wrist_links": {
               "default": 1,
@@ -24836,6 +24862,19 @@
               ],
               "default": null,
               "title": "Workspace Contact Max Lead M"
+            },
+            "workspace_explained_cells": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "deprecated": true,
+              "title": "Workspace Explained Cells"
             },
             "workspace_contact_wrist_links": {
               "default": 1,

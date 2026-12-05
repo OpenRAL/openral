@@ -14185,6 +14185,10 @@ class DeployRuntime(BaseModel):
     ``docs/reference/manipulation-workspace-contact.md`` §8 (the real-hardware value is a
     Safety-WG decision). Capped at 0.10 m (``le=0.10``), mirrored by the kernel's
     ``kMaxWorkspaceContactLeadM``. Backward-compatible addition."""
+    workspace_explained_cells: bool | None = Field(default=None, deprecated=True, exclude=True)
+    """Retired (issue #418 K7 left with the deleted ``ContactExemptions`` provider,
+    openral-pro#115). Kept in the schema so an older scene still validates; any value is
+    ignored with a ``FutureWarning``."""
     workspace_contact_wrist_links: int = Field(default=1, ge=1, le=2)
     """How many actuated links behind the gripper's carrier the workspace contact rule
     takes as the wrist (``RobotDescription.hand_links(wrist_links=...)``). ``1`` is the
@@ -14262,16 +14266,12 @@ class DeployRuntime(BaseModel):
     """Optional resource-bounded object-local registration settings. This config
     controls observation/model work only; it grants no contact or safety allowance."""
 
-    @model_validator(mode="before")
+    @field_validator("workspace_explained_cells", mode="before")
     @classmethod
-    def _drop_retired_explained_cells(cls, data: object) -> object:
-        """Drop the retired ``workspace_explained_cells`` with a ``FutureWarning``.
-
-        Issue #418 K7 was a rule of the deleted ``ContactExemptions`` provider (openral-pro#115);
-        no provider reads it, so a scene that still sets it loads and the key is ignored.
-        """
-        if not isinstance(data, Mapping) or "workspace_explained_cells" not in data:
-            return data
+    def _ignore_retired_explained_cells(cls, value: object) -> None:
+        """Ignore the retired ``workspace_explained_cells`` with a ``FutureWarning``."""
+        if value is None:
+            return None
         import warnings  # noqa: PLC0415  # reason: only paid when the retired key is present
 
         warnings.warn(
@@ -14280,7 +14280,7 @@ class DeployRuntime(BaseModel):
             FutureWarning,
             stacklevel=2,
         )
-        return {k: v for k, v in data.items() if k != "workspace_explained_cells"}
+        return None
 
     @field_validator("object_tracking", mode="before")
     @classmethod
