@@ -2158,79 +2158,12 @@ def _locator_cameras(
     return cameras, infos or [""]
 
 
-def _tracked_release_params(description: object, object_tracking: str) -> dict[str, object]:
-    """The K5 jaw-open release (issue #418) for ``tracking`` / ``on``; ``{}`` otherwise.
-
-    An exemption-provider rule since ADR-0121 step 3: ``_hand_rules_to_provider`` hands these
-    to the provider as ``contact_exemptions.*`` and drops them without one.
-
-    Every calibrated gripper joint (``role: gripper`` with a ``closure_calibration``), its
-    open direction (away from ``closed_position``, which is an end of its
-    ``position_limits``), the release gap the tracker's own monitor uses (half the
-    ``stall_gap``; the largest when hands differ, so the kernel never releases before
-    the tracker) and the shared dwell. Without it the kernel keeps a released payload
-    until the tracker's binding drops off the wire.
-
-    Example:
-        >>> from openral_core import RobotDescription
-        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
-        >>> p = _tracked_release_params(d, "tracking")
-        >>> p["tracked_release_jaw_joints"], p["tracked_release_jaw_open_sign"]
-        (['gripper'], [1.0])
-        >>> _tracked_release_params(d, "off")
-        {}
-    """
-    if object_tracking not in ("tracking", "on"):
-        return {}
-    jaws: list[str] = []
-    signs: list[float] = []
-    gaps: list[float] = []
-    for joint in getattr(description, "joints", []):
-        cal = getattr(joint, "closure_calibration", None)
-        if joint.role != "gripper" or cal is None or joint.position_limits is None:
-            continue
-        lo, hi = joint.position_limits
-        jaws.append(joint.name)
-        closed = float(cal.closed_position)
-        signs.append(1.0 if abs(closed - lo) <= abs(closed - hi) else -1.0)
-        gaps.append(float(cal.stall_gap) / 2.0)
-    if not jaws:
-        return {}
-    return {
-        "tracked_release_jaw_joints": jaws,
-        "tracked_release_jaw_open_sign": signs,
-        "tracked_release_gap": max(gaps),
-        "tracked_release_dwell_s": RELEASE_DWELL_S,
-    }
-
-
-def _payload_own_cells(object_tracking: str, *, tracked_grasp_exemption_enabled: bool) -> bool:
-    """``payload_own_cells_enabled`` (issue #418, hazard OT-10 amendment): ``on`` + K2.
-
-    A provider rule since ADR-0121 step 3 (reaches only ``contact_exemptions.*``).
-
-    "A bound payload's measured cells cannot stop that payload": a relaxation of the
-    payload-vs-voxel check for cells inside the payload's own measured / grown geometry. It
-    rides ``on`` only (the tracker publishes the evidence tags and the tracked set it reads)
-    and needs K2 (the kernel refuses it without), and ``on`` is already sim-only
-    (``_object_tracking``; the kernel refuses it off sim too).
-
-    Example:
-        >>> _payload_own_cells("on", tracked_grasp_exemption_enabled=True)
-        True
-        >>> _payload_own_cells("tracking", tracked_grasp_exemption_enabled=False)
-        False
-    """
-    return object_tracking == "on" and tracked_grasp_exemption_enabled
-
-
 def _tracked_grasp_exemption(object_tracking: str, *, grasp_allowance_enabled: bool) -> bool:
-    """``tracked_grasp_exemption_enabled`` (issue #418 K2): true iff ``on``.
+    """Whether the exemption provider holds the grasp exemption (issue #418 K2): true iff ``on``.
 
-    A provider rule since ADR-0121 step 3 (reaches only ``contact_exemptions.*``; ``on``
-    without a provider is refused by ``_object_tracking``).
-
-    It selects the SOURCE of the grasp-target exemption, never disables a check:
+    Computed here, never a kernel parameter (``on`` without a provider is refused by
+    ``_object_tracking``). It selects the SOURCE of the grasp-target exemption, never disables a
+    check:
     ``off`` keeps the HAL-measured region and ``tracking`` the tracker-measured one
     (``TrackerSession.grasp_region``); ``on`` replaces it with the provider's per-hand
     nearest eligible tracked object (the HAL's grasp target leg stands down in
@@ -2264,32 +2197,6 @@ _FIRST_CHUNK_DEADLINE_S = 120.0
 #: Wall seconds the runner's grounding wait leaves the policy for its first chunk.
 #: *Calibration point.*
 _FIRST_CHUNK_MARGIN_S = 30.0
-
-
-def _workspace_explained_cells(
-    object_tracking: str, *, workspace_contact_enabled: bool, requested: bool = True
-) -> bool:
-    """``workspace_explained_cells_enabled`` (issue #418 K7): ``on`` + workspace.
-
-    A provider rule since ADR-0121 step 3 (reaches only ``contact_exemptions.*``).
-
-    It narrows workspace contact to cells a tracked object, the declared static geometry or the
-    measured support explains, so it only ever adds stops. It has nothing to narrow without the
-    workspace rule, and the kernel refuses it there. ``on`` is already sim-only
-    (``_object_tracking``). ``requested`` is ``DeployRuntime.workspace_explained_cells``: a
-    scene may keep the workspace rule alone (restock, 2026-10-23 decision).
-
-    Example:
-        >>> _workspace_explained_cells("on", workspace_contact_enabled=True)
-        True
-        >>> _workspace_explained_cells("on", workspace_contact_enabled=False)
-        False
-        >>> _workspace_explained_cells("tracking", workspace_contact_enabled=True)
-        False
-        >>> _workspace_explained_cells("on", workspace_contact_enabled=True, requested=False)
-        False
-    """
-    return object_tracking == "on" and workspace_contact_enabled and requested
 
 
 #: The skill runner's ``ExecuteRskill`` action (``/openral/execute_rskill``, fixed for every
@@ -2489,52 +2396,30 @@ def _exemption_provider_kernel_params(
 
 
 #: Open-kernel rule switches a provider takes over (the #349 workspace contact rule and its
-#: brake), and their "off" value. Mirrored by ``tools/kernel_replay_diff.py`` (pinned by
-#: ``tests/unit/test_exemption_provider_launch.py``).
+#: brake), and their "off" value (pinned by ``tests/unit/test_exemption_provider_launch.py``).
 _PROVIDER_MOVED_RULES_OFF: dict[str, object] = {
     "workspace_contact_enabled": False,
     "workspace_contact_brake_enabled": False,
     "workspace_contact_hold_max_consecutive": 0,
 }
-#: Rule params ADR-0121 step 3 removed from the open kernel (K2, the K5 release decision, K7,
-#: OT-10): only an exemption provider reads them, under ``contact_exemptions.``, so they are
-#: never emitted as kernel params. Mirrored by ``tools/kernel_replay_diff.py``.
-_PROVIDER_ONLY_RULES: tuple[str, ...] = (
-    "tracked_grasp_exemption_enabled",
-    "tracked_release_jaw_joints",
-    "tracked_release_jaw_open_sign",
-    "tracked_release_gap",
-    "tracked_release_dwell_s",
-    "workspace_explained_cells_enabled",
-    "payload_own_cells_enabled",
-    "pinch_payload_own_cells_enabled",
-)
 #: Open-kernel inputs that only feed a provider: the kernel refuses
 #: ``tracked_grasp_extra_contact_links`` without one and reads ``static_points_file`` only for
 #: the provider's view. Emitted only with a provider.
 _PROVIDER_INPUTS: tuple[str, ...] = ("tracked_grasp_extra_contact_links", "static_points_file")
-#: Kernel parameter prefixes the provider reads under ``contact_exemptions.``.
-_PROVIDER_MIRRORED_PREFIXES: tuple[str, ...] = (
-    "workspace_contact_",
-    "workspace_explained_",
-    "tracked_grasp_",
-    "tracked_release_",
-    "payload_own_",
-    "pinch_payload_own_",
-)
+#: Kernel parameter prefix the provider reads under ``contact_exemptions.`` (its #349 bounds and
+#: brake).
+_PROVIDER_MIRRORED_PREFIX = "workspace_contact_"
 
 
 def _hand_rules_to_provider(kernel_params: dict[str, object]) -> dict[str, object]:
-    """The provider-only rules go to the exemption provider, or nowhere (ADR-0121 step 3).
+    """The #349 workspace rule goes to the exemption provider, or stays in the kernel (ADR-0121).
 
-    Without a provider the rules the open kernel no longer has (``_PROVIDER_ONLY_RULES``) and
-    the inputs only a provider reads (``_PROVIDER_INPUTS``) are dropped; the box-based rules
-    (ADR-0115 grasp allowance, #349 workspace contact) stay as they are. With one, each rule's
-    parameter is mirrored under ``contact_exemptions.`` for the provider, the #349 in-tree
-    switches are turned off and the provider-only rules leave the kernel's own set, so the
-    provider decides what those rules did, never both at once. The open kernel keeps
-    measuring the hand (``workspace_contact_control_period_s``, ``..._jaw_joints``) and keeps
-    its own release window.
+    Without a provider the inputs only a provider reads (``_PROVIDER_INPUTS``) are dropped and
+    the box-based rules (ADR-0115 grasp allowance, #349 workspace contact) stay as they are.
+    With one, the #349 parameters are mirrored under ``contact_exemptions.`` for the provider and
+    the in-tree switches are turned off, so the provider decides, never both at once. The open
+    kernel keeps measuring the hand (``workspace_contact_control_period_s``, ``..._jaw_joints``)
+    and keeps its own release window.
 
     Example:
         >>> out = _hand_rules_to_provider(
@@ -2543,20 +2428,17 @@ def _hand_rules_to_provider(kernel_params: dict[str, object]) -> dict[str, objec
         >>> out["workspace_contact_enabled"], out["contact_exemptions.workspace_contact_enabled"]
         (False, True)
         >>> _hand_rules_to_provider(
-        ...     {"workspace_contact_enabled": True, "tracked_release_gap": 0.01}
+        ...     {"workspace_contact_enabled": True, "static_points_file": "/tmp/s.txt"}
         ... )
         {'workspace_contact_enabled': True}
     """
     if not kernel_params.get("exemption_provider"):
-        drop = (*_PROVIDER_ONLY_RULES, *_PROVIDER_INPUTS)
-        return {k: v for k, v in kernel_params.items() if k not in drop}
+        return {k: v for k, v in kernel_params.items() if k not in _PROVIDER_INPUTS}
     out = dict(kernel_params)
     for key, value in kernel_params.items():
-        if key.startswith(_PROVIDER_MIRRORED_PREFIXES):
+        if key.startswith(_PROVIDER_MIRRORED_PREFIX):
             out[f"contact_exemptions.{key}"] = value
     out.update(_PROVIDER_MOVED_RULES_OFF)
-    for key in _PROVIDER_ONLY_RULES:
-        out.pop(key, None)
     # An empty list has no ROS parameter type (launch_ros refuses it); the kernel's default for
     # every list parameter here is empty, so leaving one out is its "off".
     return {k: v for k, v in out.items() if not (isinstance(v, list | tuple) and not v)}
@@ -4158,7 +4040,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     kernel_params = {**kernel_params_from_envelope(envelope), **collision_params}
     kernel_params["use_sim_time"] = use_sim_time
     kernel_params["tracked_release_timeout_s"] = tracked_release_timeout_s
-    kernel_params.update(_tracked_release_params(description, object_tracking))
     # The kernel refuses sim-only rules (workspace contact, #349) on anything but sim.
     kernel_params["hal_mode"] = hal_mode
     # Actuated joint order (length n_dof) so the kernel maps /joint_states (named) into q_meas
@@ -4326,25 +4207,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "grasp-target exemption with no producer measuring its region."
         )
     kernel_params["grasp_allowance_enabled"] = grasp_allowance_enabled
-    # Issue #418 K2, K5, K7 and OT-10 below are exemption-provider rules (ADR-0121 step 3): their
-    # values are computed here and reach only the provider, as `contact_exemptions.*`
-    # (`_hand_rules_to_provider`); without one they are not emitted. K2: `object_tracking: on`
-    # (which needs a provider) makes the tracked objects the grasp exemption's source.
-    kernel_params["tracked_grasp_exemption_enabled"] = _tracked_grasp_exemption(
+    # `object_tracking: on` (which needs a provider) hands the grasp exemption to the provider;
+    # it needs the box-based grasp exemption on (refused here otherwise). A fixed jaw that is a
+    # body link (the SO-101's `gripper`) joins the provider's hands. Omitted when empty (no ROS
+    # parameter type).
+    tracked_hold = _tracked_grasp_exemption(
         object_tracking, grasp_allowance_enabled=grasp_allowance_enabled
     )
-    # Issue #418 OT-10 amendment: with K2 (so only in `on`, only in sim) a bound payload's
-    # measured / grown cells cannot stop that payload.
-    kernel_params["payload_own_cells_enabled"] = _payload_own_cells(
-        object_tracking,
-        tracked_grasp_exemption_enabled=bool(kernel_params["tracked_grasp_exemption_enabled"]),
-    )
-    # ...and an untracked pinch hold's own cells too (the same posture: `on`, K2, sim only;
-    # the object in the hand stopped its own pinch-volume payload).
-    kernel_params["pinch_payload_own_cells_enabled"] = kernel_params["payload_own_cells_enabled"]
-    # A fixed jaw that is a body link (the SO-101's `gripper`), K2 only: the legacy
-    # allowlist above is unchanged. Omitted when empty (no ROS parameter type).
-    if kernel_params["tracked_grasp_exemption_enabled"] and description.fixed_jaw_links():
+    if tracked_hold and description.fixed_jaw_links():
         kernel_params["tracked_grasp_extra_contact_links"] = [
             kernel_link_name.get(link, link) for link in description.fixed_jaw_links()
         ]
@@ -4377,33 +4247,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     kernel_params = _hand_links_in_kernel_naming(kernel_params, kernel_link_name)
     _refuse_tracking_on_a_renamed_kernel(object_tracking, kernel_link_name, description.name)
-    # Issue #418 K7: in `on`, workspace contact is tolerated only on explained cells; the
-    # declared static geometry explains its own cells (the bridge's cells, one centre each).
-    explained_requested = (
-        LaunchConfiguration("workspace_explained_cells").perform(context).lower() != "false"
-    )
-    if object_tracking == "on" and workspace_contact_enabled and not explained_requested:
-        print(
-            "[deploy_e2e] workspace_explained_cells:=false: issue #418 K7 off, workspace "
-            "contact is the workspace rule alone (slow hand links inside workspace_box)",
-            flush=True,
-        )
-    if _workspace_explained_cells(
-        object_tracking,
-        workspace_contact_enabled=workspace_contact_enabled,
-        requested=explained_requested,
-    ):
-        kernel_params["workspace_explained_cells_enabled"] = True
-    # The declared static cells also keep the kernel's payload ownership honest: "a declared
-    # static collider's cell is never the payload". Without them a shelf cell inside the held
-    # box was tolerated as payload with K7 off (Spark R374, `payload_own_armed static_cells=0`).
-    # Only ever removes tolerance, so it follows any consumer, not K7 alone. The kernel reads it
-    # only for the provider's view, so it is dropped without one (`_PROVIDER_INPUTS`).
-    if static_geometry_file and (
-        kernel_params.get("workspace_explained_cells_enabled")
-        or kernel_params["payload_own_cells_enabled"]
-        or kernel_params["pinch_payload_own_cells_enabled"]
-    ):
+    # The declared static cells keep the provider's ownership honest: "a declared static
+    # collider's cell is never the held object's" (Spark R374). Only ever removes tolerance. The
+    # kernel reads it only for the provider's view, so it is dropped without one
+    # (`_PROVIDER_INPUTS`).
+    if static_geometry_file and tracked_hold:
         kernel_params["static_points_file"] = _static_points_file(
             static_geometry_file, _octomap_resolution(hal_mode), kernel_cells=True
         )
@@ -7467,15 +7315,6 @@ def generate_launch_description() -> LaunchDescription:
                 "Hand lead (push) bound (m) of the workspace contact rule: commanded vs "
                 "measured hand displacement; required when it is enabled "
                 "(DeployRuntime.workspace_contact_max_lead_m)."
-            ),
-        ),
-        DeclareLaunchArgument(
-            "workspace_explained_cells",
-            default_value="true",
-            description=(
-                "Issue #418 K7 (an exemption-provider rule) with object_tracking on: "
-                "workspace contact only on explained cells; false keeps the workspace rule alone "
-                "(DeployRuntime.workspace_explained_cells)."
             ),
         ),
         DeclareLaunchArgument(

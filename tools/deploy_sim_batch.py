@@ -19,9 +19,9 @@ Run (a sourced ROS 2 overlay and the scene's rSkill/prompt)::
         --rskill-id OpenRAL/rskill-smolvla-so101-leisaac_pick_orange \\
         --prompt "Grab orange and place into plate" --deadline-s 90
 
-``--record`` also bags each episode's kernel inputs and verdicts (``kernel_replay_diff``'s
-``REPLAY_TOPICS``, into ``<episode>/bag``) and dumps the kernel's parameters into
-``<episode>/kernel_params.yaml``: the input of ``tools/kernel_replay_diff.py diff`` (ADR-0121).
+``--record`` also bags each episode's kernel inputs and verdicts (``KERNEL_TOPICS``, into
+``<episode>/bag``) and dumps the kernel's parameters into ``<episode>/kernel_params.yaml``, so a
+stop can be replayed and explained offline.
 
 ``--end-on-grade`` ends a goal through ``/openral/rskill/complete`` (the completion check's own
 service) once the HAL's sim grader has held ``complete`` for ``--grade-settle-s`` of sim time,
@@ -46,7 +46,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +79,39 @@ def episode_scene(
 
 
 #: The HAL's grade-change line (``SimAttachedHAL._observe_placement_grade``), JSON variant.
+#: Everything the safety kernel consumes, plus its verdict topics (``--record``).
+KERNEL_TOPICS: tuple[str, ...] = (
+    "/clock",
+    "/joint_states",
+    "/openral/candidate_action",
+    "/openral/world_voxels",
+    "/openral/world_state_fast",
+    "/openral/estop",
+    "/openral/safe_action",
+    "/openral/safety_status",
+    "/openral/failure/safety",
+)
+
+
+def record_command(out_dir: str, extra: Sequence[str] = ()) -> list[str]:
+    """The ``ros2 bag record`` argv for ``--record``: MCAP, exactly ``KERNEL_TOPICS``.
+
+    With ``extra`` (topic names or whole-name regexes), one anchored ``--regex`` over both:
+    Jazzy's rosbag2 stops discovering once it holds as many topics as were listed explicitly,
+    regex matches included (``openral_observability.replay.cli.build_record_command`` too).
+
+    Example:
+        >>> record_command("/tmp/b")[:5]
+        ['ros2', 'bag', 'record', '--storage', 'mcap']
+        >>> record_command("/tmp/b", ["/openral/cameras/.*"])[-1].endswith("|/openral/cameras/.*)$")
+        True
+    """
+    base = ["ros2", "bag", "record", "--storage", "mcap", "-o", out_dir]
+    if not extra:
+        return [*base, *KERNEL_TOPICS]
+    return [*base, "--regex", "^(?:" + "|".join([*map(re.escape, KERNEL_TOPICS), *extra]) + ")$"]
+
+
 _GRADE_EVENT = "sim.placement_grade {"
 
 
@@ -452,10 +485,6 @@ def run_batch(args: argparse.Namespace) -> int:  # reason: one linear episode lo
             goal: dict[str, Any] = {}
             recorder = None
             if boot_s is not None and args.record:
-                from kernel_replay_diff import (  # type: ignore[import-not-found,unused-ignore]  # reason: sibling tool, on sys.path[0] when run as a script
-                    record_command,
-                )
-
                 recorder = subprocess.Popen(
                     record_command(str(ep / "bag"), args.record_topic),
                     stdout=(ep / "record.log").open("wb"),

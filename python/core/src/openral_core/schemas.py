@@ -6046,8 +6046,7 @@ class AttachedCollisionPrimitive(BaseModel):
             wire, nothing produces it) or ``fallback`` (the pinch volume, or boxes of
             candidates that may not be the held object; the default, and what a reader treats an
             unknown code as). Only measured and grown primitives can explain the payload's own
-            cells to the exemption provider's payload-own rule
-            (``contact_exemptions.payload_own_cells_enabled``, sim only; ADR-0121).
+            cells to the exemption provider (a held object's own cells, sim only; ADR-0121).
 
     Example:
         >>> p = AttachedCollisionPrimitive(
@@ -14186,14 +14185,10 @@ class DeployRuntime(BaseModel):
     ``docs/reference/manipulation-workspace-contact.md`` §8 (the real-hardware value is a
     Safety-WG decision). Capped at 0.10 m (``le=0.10``), mirrored by the kernel's
     ``kMaxWorkspaceContactLeadM``. Backward-compatible addition."""
-    workspace_explained_cells: bool = True
-    """Issue #418 K7, with ``object_tracking: on``: workspace contact is tolerated only on
-    cells a tracked object, the declared static geometry or the measured support explains.
-    ``false`` keeps the workspace contact rule alone (slow hand links inside
-    ``workspace_box`` may touch lightly, as before #418): for a scene whose neighbours the
-    depth cameras cannot track (restock: the tote carton beside the target sits behind the
-    gripper in the one depth camera; Spark R264-R292; 2026-10-23 user decision).
-    Logged at launch when false. Safety-WG review owed. Backward-compatible addition."""
+    workspace_explained_cells: bool | None = Field(default=None, deprecated=True, exclude=True)
+    """Retired (issue #418 K7 left with the deleted ``ContactExemptions`` provider,
+    openral-pro#115). Kept in the schema so an older scene still validates; any value is
+    ignored with a ``FutureWarning``."""
     workspace_contact_wrist_links: int = Field(default=1, ge=1, le=2)
     """How many actuated links behind the gripper's carrier the workspace contact rule
     takes as the wrist (``RobotDescription.hand_links(wrist_links=...)``). ``1`` is the
@@ -14270,6 +14265,22 @@ class DeployRuntime(BaseModel):
     object_surface_model: ObjectSurfaceModelConfig | None = None
     """Optional resource-bounded object-local registration settings. This config
     controls observation/model work only; it grants no contact or safety allowance."""
+
+    @field_validator("workspace_explained_cells", mode="before")
+    @classmethod
+    def _ignore_retired_explained_cells(cls, value: object) -> None:
+        """Ignore the retired ``workspace_explained_cells`` with a ``FutureWarning``."""
+        if value is None:
+            return None
+        import warnings  # noqa: PLC0415  # reason: only paid when the retired key is present
+
+        warnings.warn(
+            "DeployRuntime.workspace_explained_cells is retired and ignored (issue #418 K7 "
+            "left with the deleted ContactExemptions provider, openral-pro#115).",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return None
 
     @field_validator("object_tracking", mode="before")
     @classmethod

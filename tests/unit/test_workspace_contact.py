@@ -339,24 +339,21 @@ def test_deploy_sim_forwards_workspace_contact_and_deploy_run_refuses_it(
         _invoke(scene, "real")
 
 
-def test_a_scene_may_keep_the_workspace_rule_alone_without_k7(
+def test_a_retired_explained_cells_key_loads_and_is_not_forwarded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Restock (2026-10-23 decision): the tote neighbour the finger brushes is hidden from
-    the one depth camera, so K7 cannot explain it; the scene keeps the workspace rule alone."""
+    """K7 left with ContactExemptions (openral-pro#115): an old scene loads, with a warning."""
     monkeypatch.delenv("OPENRAL_ROBOT_UNIT", raising=False)
     rule: dict[str, object] = {
         "grasp_allowance_enabled": True,
         "workspace_contact_enabled": True,
         "workspace_contact_max_speed_mps": 0.05,
         "workspace_contact_max_lead_m": 0.04,
+        "workspace_explained_cells": False,
     }
-    on = _invoke(_cell_scene(tmp_path, rule), "sim").argv_template
-    assert "workspace_explained_cells:=true" in on, "the default: K7 as before"
-    off = _invoke(
-        _cell_scene(tmp_path, {**rule, "workspace_explained_cells": False}), "sim"
-    ).argv_template
-    assert "workspace_explained_cells:=false" in off
+    with pytest.warns(FutureWarning, match="workspace_explained_cells is retired"):
+        argv = _invoke(_cell_scene(tmp_path, rule), "sim").argv_template
+    assert not any(a.startswith("workspace_explained_cells") for a in argv)
 
 
 # ── producer (HAL grasp-target leg) ───────────────────────────────────────────
