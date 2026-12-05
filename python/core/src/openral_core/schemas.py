@@ -11821,20 +11821,6 @@ _NAME_TAIL_QUANT_LIKE: frozenset[str] = CANONICAL_QUANT_TOKENS | {"none"}
 """Trailing tokens the author-slug fallback drops from a name tail — the quant
 tokens plus the legacy ``none`` some pre-convention names carried."""
 
-_QUANT_DTYPE_TO_TOKEN: dict[QuantizationDtype, str] = {
-    QuantizationDtype.FP32: "fp32",
-    QuantizationDtype.FP16: "fp16",
-    QuantizationDtype.BF16: "bf16",
-    QuantizationDtype.INT8: "int8",
-    # 4-bit checkpoints ship as bitsandbytes NF4 (see the ``*-nf4`` in-tree
-    # rSkills and OpenRAL org repos, e.g. rskill-molmoact2-...-nf4): the token
-    # says ``nf4``, not the schema's ``int4`` dtype. ``fp4_nvfp4`` has no
-    # canonical token yet (unused in tree) and is intentionally absent.
-    QuantizationDtype.INT4: "nf4",
-}
-"""Map a ``QuantizationDtype`` to its name token. Every manifest has a
-``quantization.dtype`` (default ``fp32``), so ``<quant>`` is always derivable."""
-
 CANONICAL_MODEL_TOKENS: frozenset[str] = frozenset(
     {
         # VLA / policy checkpoint tokens. Where a ModelFamily exists the token
@@ -11953,17 +11939,6 @@ tokens are an open registry (``robots/*/robot.yaml``): ``repo_name_is_canonical`
 checks them by shape only, and CI checks in-tree names against the robot tags
 (with the ``so10x_follower`` tags shortened to ``so100``/``so101`` via
 ``_EMBODIMENT_TO_ROBOT_TOKEN``) plus these reserved tokens."""
-
-
-def _quant_token_for_dtype(dtype: QuantizationDtype) -> str:
-    """Return the canonical ``<quant>`` token for a dtype (raises if unmapped)."""
-    token = _QUANT_DTYPE_TO_TOKEN.get(dtype)
-    if token is None:
-        raise ValueError(
-            f"quantization dtype {dtype.value!r} has no canonical name token yet; "
-            f"extend CANONICAL_QUANT_TOKENS + _QUANT_DTYPE_TO_TOKEN."
-        )
-    return token
 
 
 def _robot_token_for_manifest(manifest: RSkillManifest) -> str:
@@ -12168,11 +12143,10 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
 
     Playbooks map to ``<owner>/rskill-playbook-<name>``; ROS wrappers
     (``ros_action`` / ``ros_service``) to ``<owner>/rskill-<model>-<robot>-<task>``
-    (no ``<quant>``); every other kind to
-    ``<owner>/rskill-<model>-<robot>-<task>`` when the manifest already uses the
-    ADR-0139 shape (it declares ``quantization.variants``, or its name has no
-    dtype segment), else the legacy ``<owner>/rskill-<model>-<robot>-<task>-<quant>``
-    until the Hub migration renames it.
+    (no ``<quant>``); every other kind to ``<owner>/rskill-<model>-<robot>-<task>``:
+    an rSkill id carries no dtype (ADR-0139). A legacy ``…-<quant>`` id still passes
+    ``repo_name_is_canonical``, but the suggestion is always the dtype-free one, so
+    ``--fix-name`` and the publisher's warning name the id it should move to.
 
     Raises:
         ValueError: If no canonical ``<model>`` token can be determined (see
@@ -12217,13 +12191,7 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
     model = _model_token_for_manifest(manifest)
     robot = _robot_token_for_manifest(manifest)
     task = _task_slug_for_manifest(manifest, model, robot)
-    # Weightless wrappers (ros_action / ros_service) omit the <quant> segment.
-    if manifest.kind in _WEIGHTLESS_KINDS:
-        return f"{owner}/rskill-{model}-{robot}-{task}"
-    if manifest.quantization.variants or not repo_name_has_dtype_segment(manifest.name):
-        return f"{owner}/rskill-{model}-{robot}-{task}"
-    quant = _quant_token_for_dtype(manifest.quantization.dtype)
-    return f"{owner}/rskill-{model}-{robot}-{task}-{quant}"
+    return f"{owner}/rskill-{model}-{robot}-{task}"
 
 
 def assert_vla_reward_fits(

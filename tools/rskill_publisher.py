@@ -250,6 +250,7 @@ def _enforce_repo_name(
                     "ADR-0139 drops the dtype from rSkill ids; the precision is "
                     "quantization.dtype plus quantization.variants"
                 ),
+                rename_to=expected_repo_name(manifest),
             )
         return manifest
 
