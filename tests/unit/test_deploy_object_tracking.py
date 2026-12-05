@@ -209,10 +209,10 @@ def test_on_without_an_exemption_provider_is_refused_at_scene_load(path: Path) -
     with pytest.raises(ROSConfigError, match="ADR-0121"):
         _argv(path, "sim", {"object_tracking": "on"})
     argv = _argv(
-        path, "sim", {"object_tracking": "on", "exemption_provider": "pro_pkg/ContactExemptions"}
+        path, "sim", {"object_tracking": "on", "exemption_provider": "pro_pkg/ContactPhases"}
     )
     assert "object_tracking:=on" in argv
-    assert "exemption_provider:=pro_pkg/ContactExemptions" in argv
+    assert "exemption_provider:=pro_pkg/ContactPhases" in argv
 
 
 @pytest.mark.parametrize(
@@ -242,7 +242,7 @@ def test_the_isaac_twins_commit_a_locator_for_their_unseeded_target(path: Path) 
 def test_deploy_run_refuses_every_tracking_mode(mode: str) -> None:
     """`shadow` was the one real posture; it now maps to `tracking`, which is sim-only."""
     # `on` names a provider so the schema accepts it and the real-HAL refusal is what fires.
-    provider = {"exemption_provider": "pro_pkg/ContactExemptions"} if mode == "on" else {}
+    provider = {"exemption_provider": "pro_pkg/ContactPhases"} if mode == "on" else {}
     with pytest.raises(ROSConfigError, match="sim-only until Safety-WG"):
         _argv(_REAL, "real", {"object_tracking": mode, "grounding_wait_s": 5, **provider})
 
@@ -284,7 +284,7 @@ def test_the_launch_tracks_every_depth_camera_unless_named(object_tracking: obje
     f = object_tracking
     assert f("off", **_OK) == ("off", ())  # type: ignore[operator]
     assert f("tracking", **_OK) == ("tracking", ("top_depth",))  # type: ignore[operator]
-    on = {**_OK, "cameras": "a, b", "exemption_provider": "pro_pkg/ContactExemptions"}
+    on = {**_OK, "cameras": "a, b", "exemption_provider": "pro_pkg/ContactPhases"}
     assert f("on", **on) == ("on", ("a", "b"))  # type: ignore[operator]
 
 

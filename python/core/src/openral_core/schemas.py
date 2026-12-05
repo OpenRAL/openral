@@ -14215,7 +14215,7 @@ class DeployRuntime(BaseModel):
     exemption_provider: str = ""
     """Safety-kernel exemption provider (ADR-0121): a pluginlib class deriving
     ``openral_safety_kernel::ExemptionProvider`` (e.g. OpenRAL Pro's
-    ``openral_pro_safety_exemptions/ContactExemptions``), forwarded as the launch's
+    ``openral_pro_safety_exemptions/ContactPhases``), forwarded as the launch's
     ``exemption_provider`` argument. Empty (default) = none: the in-tree rules decide.
     The kernel fails closed on any provider it cannot load, and the provider can only
     tolerate pairs on the manifest's hand links. **Sim-only**: ``openral deploy run``, the

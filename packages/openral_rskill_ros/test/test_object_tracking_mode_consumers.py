@@ -102,7 +102,7 @@ _PROVIDER_ONLY = _K5 | {
     "pinch_payload_own_cells_enabled",
     "workspace_explained_cells_enabled",
 }
-_PROVIDER = "openral_pro_safety_exemptions/ContactExemptions"
+_PROVIDER = "openral_pro_safety_exemptions/ContactPhases"
 _ON = {
     **_TRACKING,
     _KERNEL: {

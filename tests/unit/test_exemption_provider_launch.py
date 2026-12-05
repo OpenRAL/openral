@@ -24,7 +24,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _LAUNCH = _REPO / "packages/openral_rskill_ros/launch/deploy_e2e.launch.py"
 _OPENARM = _REPO / "robots" / "openarm" / "robot.yaml"
 _DROID = _REPO / "robots" / "droid_franka_robotiq" / "robot.yaml"
-_PROVIDER = "openral_pro_safety_exemptions/ContactExemptions"
+_PROVIDER = "openral_pro_safety_exemptions/ContactPhases"
 _CELL = _REPO / "scenes" / "deploy" / "openarm_real_world_voxels.yaml"
 
 

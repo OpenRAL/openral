@@ -28,7 +28,7 @@ Usage::
     # offline, anywhere with ROS 2 Jazzy and both packages built:
     python tools/kernel_replay_diff.py diff --bag /data/run_01/replay_bag \\
         --params /data/run_01/kernel_params.yaml \\
-        --provider openral_pro_safety_exemptions/ContactExemptions --out diff.json
+        --provider openral_pro_safety_exemptions/ContactPhases --out diff.json
 
 Not part of the runtime; CI-adjacent parity tooling only.
 """
@@ -155,7 +155,7 @@ def provider_params(params: Mapping[str, Any], provider: str) -> dict[str, Any]:
 
     Args:
         params: Kernel A's ``ros__parameters``.
-        provider: The pluginlib class, e.g. ``openral_pro_safety_exemptions/ContactExemptions``.
+        provider: The pluginlib class, e.g. ``openral_pro_safety_exemptions/ContactPhases``.
 
     Returns:
         Kernel B's ``ros__parameters``.
