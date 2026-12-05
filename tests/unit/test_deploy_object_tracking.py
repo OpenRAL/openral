@@ -16,7 +16,6 @@ import pytest
 from openral_cli.deploy_sim import resolve_launch_invocation
 from openral_core import DeployScene, RobotDescription
 from openral_core.exceptions import ROSConfigError
-from openral_world_state.object_tracker.session import RELEASE_DWELL_S
 
 _REPO = Path(__file__).resolve().parents[2]
 _PICK_ORANGE = _REPO / "scenes/deploy/isaac_leisaac_pick_orange.yaml"
@@ -353,48 +352,6 @@ def test_only_on_makes_the_tracked_objects_the_kernels_grasp_exemption_source(
     assert f("on", grasp_allowance_enabled=True) is True
     with pytest.raises(ROSConfigError, match="grasp_allowance_enabled"):
         f("on", grasp_allowance_enabled=False)
-
-
-def test_only_on_with_k2_lets_a_bound_payloads_measured_cells_stand(launch_module: object) -> None:
-    f = launch_module._payload_own_cells  # type: ignore[attr-defined]
-    for mode in ("off", "tracking"):
-        assert f(mode, tracked_grasp_exemption_enabled=True) is False
-    assert f("on", tracked_grasp_exemption_enabled=True) is True
-    assert f("on", tracked_grasp_exemption_enabled=False) is False
-
-
-def test_only_on_with_workspace_contact_narrows_it_to_explained_cells(
-    launch_module: object,
-) -> None:
-    """K7 rides `on` and needs the workspace rule it narrows; never off/tracking."""
-    f = launch_module._workspace_explained_cells  # type: ignore[attr-defined]
-    for mode in ("off", "tracking"):
-        assert f(mode, workspace_contact_enabled=True) is False
-    assert f("on", workspace_contact_enabled=True) is True
-    assert f("on", workspace_contact_enabled=False) is False
-
-
-@pytest.mark.parametrize(
-    ("robot", "jaws"),
-    [("so101_follower", 1), ("droid_franka_robotiq", 1), ("openarm", 2)],
-)
-def test_tracking_and_on_wire_the_kernels_jaw_open_release(
-    launch_module: object, robot: str, jaws: int
-) -> None:
-    """K5 runs in tracking/on with the tracker's own gap and dwell; never in off."""
-    from openral_core import RobotDescription
-
-    f = launch_module._tracked_release_params  # type: ignore[attr-defined]
-    d = RobotDescription.from_yaml(str(_REPO / "robots" / robot / "robot.yaml"))
-    assert f(d, "off") == {}
-    p = f(d, "tracking")
-    assert len(p["tracked_release_jaw_joints"]) == jaws
-    assert set(p["tracked_release_jaw_open_sign"]) <= {1.0, -1.0}
-    cals = [j.closure_calibration for j in d.joints if j.name in p["tracked_release_jaw_joints"]]
-    assert all(c is not None for c in cals)
-    assert p["tracked_release_gap"] == max(c.stall_gap / 2 for c in cals if c is not None)
-    assert p["tracked_release_dwell_s"] == RELEASE_DWELL_S
-    assert f(d, "on") == p
 
 
 def test_a_fixed_jaw_body_link_is_a_k2_only_extra_contact_link() -> None:

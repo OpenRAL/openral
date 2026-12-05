@@ -2248,7 +2248,6 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
                 f"workspace_contact_max_speed_mps:={rt.workspace_contact_max_speed_mps}",
                 f"workspace_contact_max_lead_m:={rt.workspace_contact_max_lead_m}",
                 f"workspace_contact_wrist_links:={rt.workspace_contact_wrist_links}",
-                f"workspace_explained_cells:={str(rt.workspace_explained_cells).lower()}",
             ]
         )
     # The payload's octree clearing: forwarded only when enabled (sim-only; refused above
