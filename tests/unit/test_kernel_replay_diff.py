@@ -46,7 +46,7 @@ _A = {
     "tracked_release_jaw_open_sign": [-1.0],
     "tracked_release_timeout_s": 3.0,
 }
-_P = "openral_pro_safety_exemptions/ContactExemptions"
+_P = "openral_pro_safety_exemptions/ContactPhases"
 
 
 def test_the_recorder_records_every_kernel_input() -> None:
