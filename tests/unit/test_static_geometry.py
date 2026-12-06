@@ -272,3 +272,32 @@ def test_the_cache_lives_in_a_directory_only_the_user_can_write(
     out = Path(launch_module._static_points_file(str(_cell_geometry(tmp_path)), 0.015))
     assert out.parent == tmp_path / "cache" / "static_geometry"
     assert out.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_mesh_pose_moves_its_samples(tmp_path: Path) -> None:
+    """``xyz`` / ``quat_xyzw`` place one mesh file per copy (each rack of an aisle)."""
+    path = _cell_geometry(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    mesh = data["static_geometry"][1]
+    moved = {**mesh, "xyz": [1.0, 2.0, 0.5], "quat_xyzw": [0.0, 0.0, 0.70710678, 0.70710678]}
+    path.write_text(yaml.safe_dump({"static_geometry": [mesh, moved]}))
+    loaded, base = load_static_geometry(path)
+    pts = surface_points(loaded, base, 0.01)
+    half = len(pts) // 2
+    # Yaw 90 deg: (x, y, z) -> (-y, x, z), then + (1, 2, 0.5).
+    expect = pts[:half][:, [1, 0, 2]] * [-1.0, 1.0, 1.0] + [1.0, 2.0, 0.5]
+    assert np.allclose(pts[half:], expect, atol=1e-6)
+
+
+def test_the_launch_thins_map_frame_geometry(launch_module: Any, tmp_path: Path) -> None:
+    geometry = _cell_geometry(tmp_path)
+    full = Path(launch_module._static_points_file(str(geometry), 0.015))
+    thin = Path(launch_module._static_points_file(str(geometry), 0.015, thin=True))
+    try:
+        dense, sparse = np.loadtxt(full), np.loadtxt(thin)
+        assert 0 < len(sparse) < len(dense)
+        d = np.min(np.linalg.norm(dense[:, None] - sparse[None], axis=2), axis=1)
+        assert d.max() <= 0.9 * 0.015  # every dense sample within ~0.9 cell of a kept one
+    finally:
+        full.unlink(missing_ok=True)
+        thin.unlink(missing_ok=True)
