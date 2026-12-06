@@ -200,7 +200,7 @@ def _judge_replay(episode: int, *, budget_steps: int | None = None) -> tuple[Any
     cube, target = (tuple(float(v) for v in ep[k]) for k in ("cube_xy", "target_xy"))
     scene = SimScene.from_yaml(str(_ROOT / "scenes" / "sim" / "makermods_metal_pick_place.yaml"))
     declared = success_condition_for_prompt(scene.task.instruction, scene.success_conditions)
-    assert declared is not None
+    assert declared is not None and declared.region is not None
     centre = (target[0], target[1], declared.region.pose.xyz[2])
     pose = declared.region.pose.model_copy(update={"xyz": centre})
     judge = SuccessJudge(

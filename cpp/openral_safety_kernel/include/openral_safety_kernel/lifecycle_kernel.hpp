@@ -1102,6 +1102,11 @@ private:
   /// other stop, so a robot cannot sit in the band shoving a shelf forever.
   std::uint64_t advisory_refusals_{0};
   std::uint64_t place_advisory_max_consecutive_{0};
+  /// `payload_world_contact_refuses`: a carried payload's world contact refuses the chunk
+  /// without latching (the robot's own links still latch). Consecutive count, for the log;
+  /// reset by any accepted chunk.
+  bool payload_world_refuses_{false};
+  std::uint64_t payload_world_refusals_{0};
 
   /// Distance-graded velocity scaling (issue #188 — "Path A").
   ///

@@ -60,7 +60,13 @@ class SuccessJudge:
     """
 
     def __init__(self, condition: SuccessCondition) -> None:
-        """Start judging ``condition`` with no evidence."""
+        """Start judging ``condition`` with no evidence.
+
+        Raises:
+            ValueError: ``condition`` is ``arms_at_home``: the runner judges that one.
+        """
+        if condition.object_label is None or condition.region is None:
+            raise ValueError("SuccessJudge judges object conditions; arms_at_home is the runner's")
         self.condition = condition
         self._last: TrackedObjectSet | None = None
         self._held_since_ns: int | None = None
@@ -92,6 +98,7 @@ class SuccessJudge:
 
     def _judged(self, tracked: TrackedObjectSet | None) -> TaskOutcome:
         cond = self.condition
+        assert cond.object_label is not None and cond.region is not None  # __init__
 
         def outcome(
             verdict: TaskVerdict, reason: str, tracks: list[TrackedObject], resting: int = 0

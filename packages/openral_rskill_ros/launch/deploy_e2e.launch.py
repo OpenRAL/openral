@@ -3841,10 +3841,12 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     world_pose: Pose6D | None = None
     carrier_contents: dict[str, object] = {}
     carrier_links: list[str] = []
+    reasoner_notes = ""
     if deploy_config:
         from openral_core import DeployScene
 
         _scene = DeployScene.from_yaml(deploy_config)
+        reasoner_notes = _scene.reasoner_notes
         world_pose = _scene_robot_world_pose(_scene)
         scene_sensors = list(_scene.sensors)
         scene_drivers = list(_scene.drivers)
@@ -4226,6 +4228,17 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "attached_max_primitives": 16,
             "attached_max_touch_links": 32,
         }
+    # A carried payload's world contact refuses the chunk without latching
+    # (DeployRuntime.payload_world_contact_refuses): sim-only until Safety-WG review.
+    if LaunchConfiguration("payload_world_contact_refuses").perform(context).lower() == "true":
+        if hal_mode != "sim":
+            from openral_core.exceptions import ROSConfigError
+
+            raise ROSConfigError(
+                "payload_world_contact_refuses is sim-only until Safety-WG review; refused on "
+                f"hal_mode={hal_mode!r}."
+            )
+        kernel_params = {**kernel_params, "payload_world_contact_refuses": True}
     # Grasp-target exemption (real pick-and-place design §2.1; ADR draft in
     # docs/reference/real-pick-place-adr-drafts.md). The allowlist is ALWAYS the manifest's
     # gripper links — every `role: gripper` jaw and its mimic follower jaw — on or off, so
@@ -4617,6 +4630,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # The cell's named navigation goals (ADR-0133), seeded as spatial-memory places.
     if nav_goals_json:
         reasoner_params["nav_goals_json"] = nav_goals_json
+    if reasoner_notes:  # the scene's standing instructions (DeployScene.reasoner_notes)
+        reasoner_params["reasoner_notes"] = reasoner_notes
     reasoner_params["object_tracking"] = object_tracking
     # The deployment's declared grasping hand: a grasp_target naming no contact_links takes it,
     # so the reasoner never guesses which hand a learned policy grasps with (empty arrays are
@@ -7355,6 +7370,15 @@ def generate_launch_description() -> LaunchDescription:
                 "Safety kernel grasp-target exemption (DeployRuntime.grasp_allowance_enabled): "
                 "world-voxel cells inside a live GraspDeclaration's producer-measured region "
                 "do not trip the manifest's gripper contact links. Default off."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "payload_world_contact_refuses",
+            default_value="false",
+            description=(
+                "Safety kernel: a carried payload touching the world refuses the chunk "
+                "without latching; the robot's own links still e-stop (DeployRuntime."
+                "payload_world_contact_refuses; sim-only until Safety-WG review). Default off."
             ),
         ),
         DeclareLaunchArgument(

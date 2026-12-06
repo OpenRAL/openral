@@ -465,7 +465,7 @@ def test_deploy_forwards_the_scenes_success_conditions(tmp_path: Path) -> None:
     condition = success_condition_for_prompt("Grab orange and place into plate", declared)
     assert condition is not None and len(declared) == 2
     assert (condition.object_label, condition.min_count) == ("orange", 3)
-    assert condition.region.frame_id == "base"
+    assert condition.region is not None and condition.region.frame_id == "base"
     scene = yaml.safe_load(_PICK_ORANGE.read_text())
     bare = tmp_path / "no_conditions.yaml"
     bare.write_text(yaml.safe_dump({k: v for k, v in scene.items() if k != "success_conditions"}))
