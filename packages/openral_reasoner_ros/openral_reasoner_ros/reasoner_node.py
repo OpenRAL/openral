@@ -1054,6 +1054,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # Reasoner playbooks + self-maintained memory §3 / Phase 4b — path to the self-maintained
         # MEMORY.md (read at configure into the `## MEMORY` context block). Empty omits the section.
         self.declare_parameter("memory_md_path", "")
+        # DeployScene.reasoner_notes: the operator's standing instructions for this cell,
+        # appended to the system prompt as `## OPERATOR NOTES`. Empty omits the block.
+        self.declare_parameter("reasoner_notes", "")
         # Reasoner playbooks + self-maintained memory §3 / Phase 5 — retrieval-under-cap: render at
         # most this many memory entries in the always-on `## MEMORY` block (top by importance then
         # recency; the tail stays searchable via memory_search). 0 = no cap.
@@ -1750,6 +1753,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         system_prompt = (
             f"{base_prompt}\n\n{self._playbooks_block}" if self._playbooks_block else base_prompt
         )
+        notes = str(self.get_parameter("reasoner_notes").value).strip()
+        if notes:
+            system_prompt = f"{system_prompt}\n\n## OPERATOR NOTES\n{notes}"
         self._core = ReasonerCore(
             client=client,
             system_prompt=system_prompt,

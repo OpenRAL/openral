@@ -6748,8 +6748,10 @@ class TaskOutcome(BaseModel):
 class SuccessCondition(BaseModel):
     """What success means for a policy run, as a predicate over world state (issue #635).
 
-    One predicate today: *at least ``min_count`` objects labelled ``object_label`` rest,
-    released, with their box centres inside ``region``, and have for ``settle_s``*.
+    Two predicates: *at least ``min_count`` objects labelled ``object_label`` rest,
+    released, with their box centres inside ``region``, and have for ``settle_s``*; or,
+    with ``arms_at_home``, *every arm joint measures at the robot manifest's
+    ``home_pose``* (judged by the rSkill runner from the measured joints, no tracker).
     ``openral_core.success.SuccessJudge`` judges it over the object tracker's
     ``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,
     with ``end_on_success``, ends a run that satisfies it.
@@ -6770,6 +6772,9 @@ class SuccessCondition(BaseModel):
             tracked set alone never decides a success).
         max_evidence_gap_s: Longest gap between two sets the tracker publishes that the
             hold may span; a longer one restarts ``settle_s``.
+        arms_at_home: The home predicate instead of the object one (``object_label`` and
+            ``region`` then unset). Scene-declared only: the goal's wire field carries the
+            object predicate.
         end_on_success: End the run once the condition has settled. Off by default: the
             verdict then only labels the result, and the run still ends on its budget,
             its skill or a completion check. A wrong ``succeeded`` (the tracker holding
@@ -6787,8 +6792,9 @@ class SuccessCondition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    object_label: str = Field(min_length=1, max_length=64)
-    region: PlaceRegion
+    object_label: str | None = Field(default=None, min_length=1, max_length=64)
+    region: PlaceRegion | None = None
+    arms_at_home: bool = False
     min_count: int = Field(default=1, ge=1, le=32)
     settle_s: float = Field(default=1.0, gt=0.0, le=60.0)
     max_evidence_gap_s: float = Field(default=2.0, gt=0.0, le=60.0)
@@ -6796,6 +6802,12 @@ class SuccessCondition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_condition(self) -> Self:
+        if self.arms_at_home:
+            if self.object_label is not None or self.region is not None:
+                raise ValueError("SuccessCondition.arms_at_home takes no object_label or region.")
+            return self
+        if self.object_label is None or self.region is None:
+            raise ValueError("SuccessCondition needs object_label and region, or arms_at_home.")
         if self.region.geometry:
             raise ValueError("SuccessCondition.region.geometry must be empty.")
         if self.region.pose.frame_id != self.region.frame_id:
@@ -6830,6 +6842,8 @@ class SuccessCondition(BaseModel):
 
     def fill_idl(self, msg: object) -> None:
         """Populate a duck-typed ``openral_msgs/SuccessCondition`` without importing ROS."""
+        if self.object_label is None or self.region is None:
+            raise ValueError("an arms_at_home SuccessCondition has no wire form")
         msg.object_label = self.object_label  # type: ignore[attr-defined]
         self.region.fill_idl(msg.region)  # type: ignore[attr-defined]
         msg.min_count = int(self.min_count)  # type: ignore[attr-defined]
@@ -14184,6 +14198,13 @@ class DeployRuntime(BaseModel):
     table or the bowl rim with no physical contact; 2026-10-21 decision, sim only,
     Safety-WG review and a hazard-log row owed). Only the kernel's contact rule reads it;
     the self-filter's mask keeps the one-link set. Backward-compatible addition."""
+    payload_world_contact_refuses: bool = False
+    """The safety kernel refuses a chunk whose carried payload (an attached object) touches
+    the world, without latching an e-stop: the arm keeps its last accepted command and the
+    skill may go on. The robot's own links touching the world, itself or a peer, and the
+    payload touching the robot or a peer, still latch. Default off (every world contact
+    latches). **Sim-only until Safety-WG review**: ``openral deploy run`` and the launch on a
+    non-sim HAL refuse it."""
     payload_sweep_clear_enabled: bool = False
     """Turn on the octomap bridge's payload clearing in the OCTREE (its
     ``payload_sweep_clear_service`` = octomap_server's ``~/clear_bbox``): every
@@ -14532,6 +14553,11 @@ class DeployScene(BaseModel):
     by convention (each artifact loaded by its correct consumer). ``--memory-dir`` on
     the CLI overrides this. ``None`` = no bundle (the reasoner starts with empty
     memory). Advisory only — never a safety-kernel input (§1.1)."""
+    reasoner_notes: str = ""
+    """Standing instructions for the reasoner in this cell, appended to its system prompt as
+    an ``## OPERATOR NOTES`` block on every run: what the operator knows it should do here
+    (an order of operations, an argument it must not drop, a skill to prefer). Advisory
+    only — never a safety-kernel input (§1.1). Empty = no block."""
     runtime: DeployRuntime | None = None
     """Committed deploy-posture toggles (see ``DeployRuntime``). ``None``
     = every leg on its CLI/auto default. CLI flags override field-by-field."""

@@ -83,6 +83,11 @@ uint8 DROP_PLACE_ADVISORY         = 109
 # and the run of holds starts again: the goal ends, no operator reset is needed.
 uint8 DROP_WORKSPACE_HOLD_EXHAUSTED = 110
 
+# A carried payload (an attached object) touched the world, with
+# `payload_world_contact_refuses` on: this chunk was refused without a latch. The
+# e-stop is kept for the robot's own links touching the world, itself or a peer.
+uint8 DROP_PAYLOAD_WORLD          = 111
+
 # Not a drop: the kernel is publishing a hold in place of a refused command and
 # has done so for half the cap above. Nothing is dropped and nothing is latched;
 # the next accepted chunk publishes DROP_NONE.

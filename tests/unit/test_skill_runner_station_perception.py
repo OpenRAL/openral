@@ -626,7 +626,8 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
         _goal_lock=threading.Lock(),
         _active_skill_id="restock",
         _move_arms_home=move,
-        # The hand may hold the object: its allowance is kept for the move, before it starts.
+        # The hand holds the object: its allowance is kept for the move, before it starts.
+        _held_object_ids=["carton_3"],
         _extend_grasp_declaration=lambda budget_s: events.append(f"extend_grasp:{budget_s:g}"),
         _retract_place_declaration=lambda: events.append("retract_place"),
         _retract_grasp_declaration=lambda: events.append("retract_grasp"),
@@ -667,6 +668,13 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     assert events[-2:] == ["retract_place", "retract_grasp"]  # ... and the goal is still cleared
     assert node._active_goal is None
 
+    # A hand that let go loses its allowance before the move: it is checked against the
+    # object it just placed all the way home.
+    node._held_object_ids, node._home_after_goal, node._move_arms_home = [], object(), move
+    events.clear()
+    reset()
+    assert events[:2] == ["retract_grasp", "home"]
+
 
 def test_a_skill_trained_without_gravity_feed_forward_gets_it_back_before_the_move_home() -> None:
     """The switch ends before the goal-end home on every path (aisle m6, 2026-12-06).
@@ -692,6 +700,7 @@ def test_a_skill_trained_without_gravity_feed_forward_gets_it_back_before_the_mo
         _goal_lock=threading.Lock(),
         _active_skill_id="restock",
         _move_arms_home=lambda *_a, **_k: events.append(f"home gravity_off={node._gravity_off}"),
+        _held_object_ids=["carton_3"],
         _extend_grasp_declaration=lambda budget_s: None,
         get_logger=lambda: SimpleNamespace(info=lambda _m: None, warning=lambda _m: None),
     )

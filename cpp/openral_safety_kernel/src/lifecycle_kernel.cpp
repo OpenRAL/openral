@@ -543,6 +543,9 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // can't clear the band in three attempts isn't grazing the receptacle;
   // the fourth refusal latches.
   this->declare_parameter<std::int64_t>("place_advisory_max_consecutive", 3);
+  // A carried payload touching the world refuses the chunk, never latches: the e-stop is
+  // for the robot's own links. Off (false) keeps every world contact a latched stop.
+  this->declare_parameter<bool>("payload_world_contact_refuses", false);
 
   // Distance-graded velocity scaling (#188). Width of the band ABOVE each
   // check's own gate margin where an accepted chunk is slowed, not passed at
@@ -1903,6 +1906,26 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // is set only for an attached payload inside its live declaration,
         // within one voxel of the approach allowance; refusals are capped;
         // every other check here reaches report with advisory == false.
+        // A carried payload touching the world: the chunk is refused, the arm keeps its last
+        // accepted command, nothing latches. The robot's own links (world, self, peer) and the
+        // payload against the robot or a peer still stop below.
+        if (payload_world_refuses_ && na.tag == 'a' && std::strcmp(kind, "world") == 0) {
+          ++payload_world_refusals_;
+          last_drop_reason_ = "payload_world_contact";
+          publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
+          set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD,
+                            "payload_world_contact", msg->rskill_id, msg->trace_id);
+          RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+                               "safety.payload_world_contact a=%s b=%s step=%d min_distance_m=%g "
+                               "consecutive=%llu (action refused, no latch)",
+                               a.c_str(), b.c_str(), step, hit.min_distance,
+                               static_cast<unsigned long long>(payload_world_refusals_));
+          span->SetAttribute("safety.severity", "advisory");
+          span->SetAttribute("safety.drop_reason", "payload_world_contact");
+          span->SetAttribute("safety.violation_value", hit.min_distance);
+          span->End();
+          return;
+        }
         if (hit.advisory && advisory_refusals_ < place_advisory_max_consecutive_) {
           ++advisory_refusals_;
           last_drop_reason_ = "collision_advisory";
@@ -3272,6 +3295,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // counts toward the cap; a skill that alternates progress with the odd
     // in-receptacle graze is making progress, not shoving.
     advisory_refusals_ = 0;
+    payload_world_refusals_ = 0;
     span->SetAttribute("safety.severity", "info");
     span->End();
     return;
@@ -4480,6 +4504,8 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
         advisory_cap > 0 ? static_cast<std::uint64_t>(advisory_cap) : 0U;
   }
   advisory_refusals_ = 0;
+  payload_world_refuses_ = this->get_parameter("payload_world_contact_refuses").as_bool();
+  payload_world_refusals_ = 0;
   {
     // A negative band is a misconfiguration, and the safe reading is "no
     // band".
