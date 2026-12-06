@@ -1407,6 +1407,23 @@ if _ROS2_AVAILABLE:
                 ),
             )
 
+            # A twin's arm gravity feed-forward, off for the goal of a skill trained without
+            # it (manifest ``gravity_compensation: false``; the HAL node forwards it to an
+            # Isaac sidecar). TRANSIENT_LOCAL: a HAL that activates late reads the switch.
+            from std_msgs.msg import Bool as _Bool
+
+            self._gravity_msg_cls: Any = _Bool
+            self._gravity_pub = self.create_publisher(
+                _Bool,
+                "/openral/sim/gravity_compensation",
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    depth=1,
+                ),
+            )
+            self._gravity_off = False
+
             # ADR-0097 — the place-phase declaration. This node is the goal
             # lifecycle authority (accept / succeed / abort / cancel / E-stop),
             # so it is the one place that can honestly scope a declaration to a
@@ -2245,6 +2262,11 @@ if _ROS2_AVAILABLE:
                 # publish period + DDS + cross-node latency after motion completes (stale first
                 # observation → OOD → self-collision wedge). Gate the first tick on a
                 # joint state stamped at/after this instant.
+                # A policy trained on a twin without gravity feed-forward runs without it,
+                # from its starting pose on (reached as it was in training); on again at
+                # the goal's end (`_home_at_goal_end`), before the move home.
+                if getattr(getattr(skill, "manifest", None), "gravity_compensation", True) is False:
+                    self._switch_gravity_compensation(enabled=False)
                 starting_pose_wall_ns = time.time_ns()
                 self._hal.begin_goal()
                 if self._apply_starting_pose_or_abort(
@@ -4423,6 +4445,11 @@ if _ROS2_AVAILABLE:
             raised: the goal's own result stands, and the next drive's check retries. A
             safety stop during the move is raised (CLAUDE.md §1: never silenced).
             """
+            # Every goal end comes through here (`_finalize_goal`, `_reset_active_goal`): a
+            # skill's gravity feed-forward switch ends with it, before the move home, whose
+            # MoveIt replay needs the arm on its waypoints (no sag).
+            if getattr(self, "_gravity_off", False):  # tests build the node without __init__
+                self._switch_gravity_compensation(enabled=True)
             goal_handle, self._home_after_goal = self._home_after_goal, None
             if goal_handle is None or self._estop_latched:
                 return
@@ -5200,6 +5227,17 @@ if _ROS2_AVAILABLE:
                 self._home_at_goal_end()
             finally:
                 self._clear_goal_state()
+
+        def _switch_gravity_compensation(self, *, enabled: bool) -> None:
+            """Publish the twin's gravity feed-forward switch (``/openral/sim/...``).
+
+            Advisory to the HAL: a robot or backend without the switch ignores it.
+            """
+            msg = self._gravity_msg_cls()
+            msg.data = enabled
+            self._gravity_pub.publish(msg)
+            self._gravity_off = not enabled
+            self.get_logger().info(f"rskill_runner.gravity_compensation enabled={enabled}")
 
         def _clear_goal_state(self) -> None:
             # The declaration is scoped to this goal and dies with it — success,

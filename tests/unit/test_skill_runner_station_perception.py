@@ -668,6 +668,42 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     assert node._active_goal is None
 
 
+def test_a_skill_trained_without_gravity_feed_forward_gets_it_back_before_the_move_home() -> None:
+    """The switch ends before the goal-end home on every path (aisle m6, 2026-12-06).
+
+    ``_finalize_goal`` homes before ``_reset_active_goal`` runs: the home ran with the twin's
+    feed-forward still off, sagged ~0.1 rad short of a MoveIt waypoint and stalled.
+    """
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_home_at_goal_end")
+    )
+    events: list[str] = []
+    published: list[bool] = []
+    node: Any = SimpleNamespace(
+        _gravity_off=True,
+        _gravity_msg_cls=lambda: SimpleNamespace(data=None),
+        _gravity_pub=SimpleNamespace(publish=lambda m: published.append(m.data)),
+        _home_after_goal=object(),
+        _estop_latched=False,
+        _cancel_requested=False,
+        _goal_lock=threading.Lock(),
+        _active_skill_id="restock",
+        _move_arms_home=lambda *_a, **_k: events.append(f"home gravity_off={node._gravity_off}"),
+        _extend_grasp_declaration=lambda budget_s: None,
+        get_logger=lambda: SimpleNamespace(info=lambda _m: None, warning=lambda _m: None),
+    )
+    node._switch_gravity_compensation = MethodType(cls._switch_gravity_compensation, node)
+    home = MethodType(cls._home_at_goal_end, node)
+    home()  # `_finalize_goal`'s call
+    assert published == [True]
+    assert events == ["home gravity_off=False"]
+    home()  # `_reset_active_goal`'s call: nothing left to switch
+    assert published == [True]
+
+
 def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
     """The settle wait returns once the base holds still, and refuses the goal if it never does:
     an arm skill on a creeping base loses its station allowances mid-reach (aisle t53, t62)."""

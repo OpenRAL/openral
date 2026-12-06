@@ -20,6 +20,8 @@ environment USD and objects), and serves msgpack/ndarray framing on a ZMQ ROUTER
     footprint_overlaps->{"overlaps": [[a, b]], "events": [{"robots", "sim_time_ns"}]}
     hold_present_pose->{"ok"}: hold the arms where they are and stop a wheel-driven base
         at once (an e-stop latch or clear, scene.hold_present_pose)
+    set_gravity_compensation{enabled}->{"enabled","joints"}: switch the arms' gravity
+        feed-forward on or off (scene.set_gravity_compensation)
     observation = {"images": {"camera1": <H,W,3 uint8>}, "state": 1-D float32, "task": str}
 
 Several robots in one stage (``--robots``, openral-pro#99): every request about one robot
@@ -741,6 +743,8 @@ def _serve(
             elif endpoint == "hold_present_pose":
                 scene.robot(name).hold_present_pose()
                 reply = {"ok": True}
+            elif endpoint == "set_gravity_compensation":
+                reply = scene.robot(name).set_gravity_compensation(bool(data["enabled"]))
             elif endpoint == "footprint_overlaps":
                 reply = {"overlaps": overlaps, "events": overlap_events}
             elif endpoint == "set_object_position":
