@@ -803,6 +803,18 @@
           "default": null,
           "title": "Static Geometry File"
         },
+        "map_static_geometry_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Map Static Geometry File"
+        },
         "object_tracking": {
           "default": "off",
           "enum": [

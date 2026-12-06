@@ -383,9 +383,19 @@ def _octomap_resolution(hal_mode: str) -> float:
 
 
 def _static_points_file(
-    static_geometry_file: str, resolution_m: float, *, kernel_cells: bool = False
+    static_geometry_file: str,
+    resolution_m: float,
+    *,
+    kernel_cells: bool = False,
+    thin: bool = False,
 ) -> str:
     """Sample the declared static geometry for the octomap bridge; returns the points file.
+
+    With ``thin`` (the map-frame geometry, which the bridge moves into the base frame on every
+    grid) the samples keep one per half-cell cube of the geometry's own frame: a dozen racks
+    sample to ~10^8 points, too many to move at the grid rate (or to hold: each mesh is sampled
+    and thinned on its own). Every surface point is then within ~0.9 of a cell of a kept
+    sample (a quarter-cell spacing plus a half-cell cube's diagonal).
 
     With ``kernel_cells`` (issue #418 K7) the file instead holds one centre per grid cell the
     bridge marks from those points, for the safety kernel's explained cells: static geometry is
@@ -412,7 +422,7 @@ def _static_points_file(
     from openral_safety import static_geometry as sg
 
     geometry, base_dir = sg.load_static_geometry(static_geometry_file)
-    key = hashlib.sha256(f"{resolution_m!r}:{kernel_cells}".encode())
+    key = hashlib.sha256(f"{resolution_m!r}:{kernel_cells}:{thin}".encode())
     key.update(pathlib.Path(static_geometry_file).read_bytes())
     key.update(pathlib.Path(sg.__file__).read_bytes())  # a sampling change is a new file
     key.update(pathlib.Path(__file__).read_bytes())  # so is a change to the cell reduction
@@ -423,7 +433,7 @@ def _static_points_file(
                 key.update(mesh.read_bytes())
             except OSError as exc:
                 raise ROSConfigError(f"static mesh {mesh}: {exc}") from exc
-    kind = "cells" if kernel_cells else "points"
+    kind = "cells" if kernel_cells else "thinned" if thin else "points"
     cache = (
         pathlib.Path(os.environ.get("OPENRAL_CACHE_DIR") or pathlib.Path.home() / ".cache/openral")
         / "static_geometry"
@@ -440,7 +450,20 @@ def _static_points_file(
             flush=True,
         )
         return str(out)
-    points = sg.surface_points(geometry, base_dir, resolution_m / 4.0)
+    if thin:
+        # One mesh at a time: the whole aisle sampled at once does not fit in memory.
+        chunks = []
+        for entry in geometry.static_geometry:
+            one = sg.surface_points(
+                sg.StaticGeometry(static_geometry=[entry]), base_dir, resolution_m / 4.0
+            )
+            _, first = np.unique(
+                np.floor(one / (resolution_m / 2.0)).astype(np.int64), axis=0, return_index=True
+            )
+            chunks.append(one[np.sort(first)])
+        points = np.concatenate(chunks) if chunks else np.zeros((0, 3))
+    else:
+        points = sg.surface_points(geometry, base_dir, resolution_m / 4.0)
     if kernel_cells:
         # One centre per cell the bridge marks, as the bridge reads the points (5 decimals).
         keys = np.unique(np.floor(np.round(points, 5) / resolution_m).astype(np.int64), axis=0)
@@ -3594,16 +3617,21 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     ).lower() in ("1", "true", "yes")
     octomap_cloud_topic = LaunchConfiguration("octomap_cloud_topic").perform(context)
     static_geometry_file = LaunchConfiguration("static_geometry_file").perform(context)
-    if static_geometry_file and not enable_octomap:
-        # Declared walls must never be dropped silently: with the octomap leg off there
-        # is no world grid to mark them in, and the kernel would run without them.
-        from openral_core.exceptions import ROSConfigError
+    map_static_geometry_file = LaunchConfiguration("map_static_geometry_file").perform(context)
+    for arg, declared in (
+        ("static_geometry_file", static_geometry_file),
+        ("map_static_geometry_file", map_static_geometry_file),
+    ):
+        if declared and not enable_octomap:
+            # Declared walls must never be dropped silently: with the octomap leg off there
+            # is no world grid to mark them in, and the kernel would run without them.
+            from openral_core.exceptions import ROSConfigError
 
-        raise ROSConfigError(
-            f"static_geometry_file={static_geometry_file!r} needs enable_octomap: the declared "
-            "static geometry is marked in the octomap bridge's world grid, and with the leg "
-            "off it would be dropped silently."
-        )
+            raise ROSConfigError(
+                f"{arg}={declared!r} needs enable_octomap: the declared static geometry is "
+                "marked in the octomap bridge's world grid, and with the leg off it would be "
+                "dropped silently."
+            )
     rig = _rig_from_launch_args(
         {name: LaunchConfiguration(name).perform(context) for name in _RIG_LAUNCH_ARGS}
     )
@@ -5909,6 +5937,18 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         if static_geometry_file
                         else {}
                     ),
+                    # The same, fixed in the SLAM map (a mobile robot's racks): the bridge
+                    # places them at the base's map pose on every grid.
+                    **(
+                        {
+                            "map_static_points_file": _static_points_file(
+                                map_static_geometry_file, _octomap_resolution(hal_mode), thin=True
+                            ),
+                            "map_static_frame": "map",
+                        }
+                        if map_static_geometry_file
+                        else {}
+                    ),
                     # A held payload is cleared by looking its (manifest) attach link up
                     # on TF; a cell that names that body differently needs the rename.
                     # Omitted when there is none (an empty list has no ROS param type).
@@ -7184,6 +7224,17 @@ def generate_launch_description() -> LaunchDescription:
                 "marked occupied in every published world grid by the octomap bridge, so a "
                 "fixture the camera has not seen still stops an arm. Needs enable_octomap. "
                 "Empty (default) = off."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "map_static_geometry_file",
+            default_value="",
+            description=(
+                "Declared static geometry fixed in the SLAM map frame (StaticGeometry YAML, "
+                "absolute path): the racks a mobile robot drives between. Sampled as "
+                "static_geometry_file; the octomap bridge moves the points into base_frame "
+                "through TF on every grid and publishes no grid while map -> base is "
+                "unavailable. Needs enable_octomap. Empty (default) = off."
             ),
         ),
         DeclareLaunchArgument(

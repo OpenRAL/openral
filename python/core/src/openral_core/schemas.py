@@ -13505,7 +13505,9 @@ class StaticMesh(BaseModel):
     """One declared static fixture as a triangle mesh in the robot's ``base_frame``.
 
     ``file`` is an ``.npz`` with ``vertices`` (N, 3) metres and ``triangles`` (M, 3)
-    indices, relative to the ``StaticGeometry`` YAML that lists it.
+    indices, relative to the ``StaticGeometry`` YAML that lists it. ``xyz`` /
+    ``quat_xyzw`` place the mesh's own frame in the geometry's frame (default: the same
+    frame), so one mesh file serves every copy of a fixture (each rack of an aisle).
 
     Example:
         >>> StaticMesh(source="/World/OMAR/Rack", file="Rack.npz").kind
@@ -13518,6 +13520,16 @@ class StaticMesh(BaseModel):
     source: str = ""
     file: str = Field(min_length=1)
     triangles: int | None = Field(default=None, ge=0)
+    xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    quat_xyzw: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+
+    @model_validator(mode="after")
+    def _validate_pose(self) -> Self:
+        if not all(math.isfinite(v) for v in (*self.xyz, *self.quat_xyzw)):
+            raise ValueError("StaticMesh pose values must be finite.")
+        if abs(math.sqrt(sum(q * q for q in self.quat_xyzw)) - 1.0) > StaticBox.UNIT_QUAT_TOL:
+            raise ValueError(f"StaticMesh quat_xyzw must be a unit quaternion: {self.quat_xyzw}.")
+        return self
 
 
 class StaticGeometry(BaseModel):
@@ -14194,6 +14206,16 @@ class DeployRuntime(BaseModel):
     refuses it with the octomap leg off rather than drop declared walls. For a sim
     scene, ``tools/derive_scene_inputs.py`` exports it from the static colliders (an
     Isaac stage or a MuJoCo model). Backward-compatible addition."""
+    map_static_geometry_file: str | None = None
+    """Declared static geometry fixed in the SLAM ``map`` frame (``StaticGeometry`` YAML;
+    scene-relative, else repo-relative): the racks of an aisle a mobile robot drives
+    between, which ``static_geometry_file`` (the robot's ``base_frame``) cannot hold. The
+    launch samples its surfaces as ``static_geometry_file``'s and the octomap bridge moves
+    them into the base frame through TF on every grid it publishes, marking each cell
+    they cross occupied, so MoveIt and the safety kernel see a rack the head camera has
+    not. Only ADDS occupancy; a grid is not published while ``map`` -> ``base_frame`` is
+    unavailable. Needs the octomap leg. OpenRAL Pro's fleet scenes declare it in ``world``
+    and re-express it in each robot's map. Backward-compatible addition."""
     object_tracking: Literal["off", "tracking", "on"] = "off"
     """Layer-2 object tracker posture (issue #418). ``off``: no tracker (every real
     deploy). ``tracking`` (open, sim-only pending Safety-WG review): the tracker grounds
