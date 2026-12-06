@@ -2411,6 +2411,8 @@ class IsaacManifestScene(IsaacSceneBase):
         self._gravity_k: NDArray[np.float32] = np.zeros(0, dtype=np.float32)
         self._gravity_col_offset = 0
         self._gravity_cap: NDArray[np.float32] = np.zeros(0, dtype=np.float32)
+        # `set_gravity_compensation`: the feed-forward is on unless a skill switched it off.
+        self._gravity_on = True
         self._arm_dof_idx: list[int] = []
         # Commanded joint targets (full DOF vector). A NaN action slot keeps its
         # entry here, so holding never re-targets wherever gravity has dragged
@@ -3856,7 +3858,7 @@ class IsaacManifestScene(IsaacSceneBase):
         drive just as the controller's feed-forward sums with its PD term. Each joint's
         feed-forward is clipped to its drive's effort cap.
         """
-        if not self._gravity_idx.size:
+        if not self._gravity_idx.size or not self._gravity_on:
             return
         view = getattr(getattr(self._robot, "_articulation_view", None), "_physics_view", None)
         forces = None if view is None else view.get_gravity_compensation_forces()
@@ -3868,6 +3870,22 @@ class IsaacManifestScene(IsaacSceneBase):
         # reach twice the cap. Clamp the sum if a task ever saturates a joint.
         tau = np.clip(tau, -self._gravity_cap, self._gravity_cap)
         self._robot.set_joint_efforts(tau, joint_indices=self._gravity_idx)
+
+    def set_gravity_compensation(self, enabled: bool) -> dict[str, Any]:
+        """Switch the ``gravity_compensation`` feed-forward on or off while the scene runs.
+
+        The sidecar ``set_gravity_compensation`` endpoint: the rSkill runner switches it off
+        for a skill whose policy was trained on a twin without it (its manifest's
+        ``gravity_compensation: false``) and on again when that goal ends. Off, the
+        feed-forward efforts are zeroed at once, so the arm rests gravity torque / kp below
+        its command as in training. A no-op without configured joints (``joints: 0``).
+        """
+        self._gravity_on = bool(enabled)
+        if not self._gravity_on and self._gravity_idx.size:
+            self._robot.set_joint_efforts(
+                np.zeros(self._gravity_idx.size, dtype=np.float32), joint_indices=self._gravity_idx
+            )
+        return {"enabled": self._gravity_on, "joints": int(self._gravity_idx.size)}
 
     def _before_substep(self) -> None:
         """With ``gripper_followers_track: "measured"``, re-target every mimic follower.

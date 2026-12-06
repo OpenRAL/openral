@@ -252,6 +252,8 @@ scene:
 
 Under `deploy sim` the scene is task-less. The HAL follows `/openral/reward/active_task`, where the rSkill runner publishes each goal's prompt; a prompt with no entry is not graded. Each grade change logs `sim.placement_grade`, and the goal's end logs `sim.placement_grade_final`. A deploy run never terminates on the grade ([telemetry](telemetry.md)).
 
+The arms' `gravity_compensation` feed-forward can be switched per skill while the scene runs. A skill whose manifest sets `gravity_compensation: false` (a policy trained on a twin whose arms sag under gravity) has the rSkill runner publish `/openral/sim/gravity_compensation` off from its starting pose to its goal's end, and on again before the move home. The HAL forwards it to the sidecar's `set_gravity_compensation` and logs `sim.gravity_compensation`.
+
 **Evidence.** Every Isaac step carries `info["robot_contacts"]`, which `openral sim run` folds into each episode's `contact_stats` in `summary.json` (links, steps, `max_penetration_m`, `max_impulse_ns`). Each `sim.estop_ground_truth_snapshot` log line lists the PhysX contact pairs of a safety-kernel stop's physics step. PhysX has no shape-to-shape distance, so there are no near-miss probes beyond the contact-offset band.
 
 **Driving it.** The scene takes absolute joint targets and packs typed commands by name: `JOINT_POSITION` by `joint_names`, `GRIPPER_POSITION` by `ee_name`, `BODY_TWIST` into the base. An untouched joint holds. `isaac_sim` is a `robot_unit_io` scene, so `sim run` applies the rSkill's `PolicyIOCodec` as the deploy runner does.

@@ -1555,6 +1555,43 @@ def test_a_gravity_pattern_naming_no_urdf_joint_is_refused(_manifest_scene_mod: 
     assert gravity_feed_forward_dofs(None, _amr_urdf_dof_names()) == []
 
 
+def test_a_skill_switches_the_gravity_feed_forward_off_and_on(_manifest_scene_mod: object) -> None:
+    """Off zeroes the feed-forward at once and skips it each step; on resumes it.
+
+    The restock policy was trained without it (aisle, 2026-12-06): the runner switches it off
+    for those goals and on for MoveIt's moves, which otherwise stall ~0.1 rad short.
+    """
+    from types import SimpleNamespace
+
+    efforts: list[list[float]] = []
+    robot = SimpleNamespace(
+        set_joint_efforts=lambda tau, joint_indices: efforts.append([float(t) for t in tau]),
+        _articulation_view=SimpleNamespace(
+            _physics_view=SimpleNamespace(
+                get_gravity_compensation_forces=lambda: np.array([[3.0, -2.0]], dtype=np.float32)
+            )
+        ),
+    )
+    scene = SimpleNamespace(
+        _robot=robot,
+        _gravity_on=True,
+        _gravity_idx=np.array([0, 1], dtype=np.int64),
+        _gravity_k=np.ones(2, dtype=np.float32),
+        _gravity_col_offset=0,
+        _gravity_cap=np.full(2, 10.0, dtype=np.float32),
+    )
+    cls = _manifest_scene_mod.IsaacManifestScene  # type: ignore[attr-defined]
+    cls._compensate_gravity(scene)
+    assert efforts == [[3.0, -2.0]]
+    assert cls.set_gravity_compensation(scene, False) == {"enabled": False, "joints": 2}
+    assert efforts[-1] == [0.0, 0.0]
+    cls._compensate_gravity(scene)
+    assert len(efforts) == 2  # off: no feed-forward this step
+    assert cls.set_gravity_compensation(scene, True) == {"enabled": True, "joints": 2}
+    cls._compensate_gravity(scene)
+    assert efforts[-1] == [3.0, -2.0]
+
+
 def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(
     _manifest_scene_mod: object,
 ) -> None:

@@ -654,6 +654,17 @@ class _IsaacSimSidecar(SidecarSimRollout):
         """
         return self._client.call("set_task", {"instruction": instruction})
 
+    def set_gravity_compensation(self, enabled: bool) -> dict[str, Any]:
+        """Switch the arms' ``gravity_compensation`` feed-forward on or off at runtime.
+
+        The sidecar ``set_gravity_compensation`` endpoint
+        (``IsaacManifestScene.set_gravity_compensation``); ``SimAttachedHAL`` forwards the
+        rSkill runner's ``/openral/sim/gravity_compensation`` here. The reply:
+        ``enabled`` and ``joints`` (how many joints the scene compensates; 0 = none
+        configured, the switch changes nothing).
+        """
+        return self._client.call("set_gravity_compensation", {"enabled": bool(enabled)})
+
     def set_object_position(self, name: str, xyz: tuple[float, float, float]) -> dict[str, Any]:
         """Teleport scene object ``name`` (``objects`` / ``stage_objects``) to world ``xyz``.
 
