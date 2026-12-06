@@ -10764,6 +10764,12 @@ class RSkillManifest(BaseModel):
             gates a scene's ``task.id`` against it (empty = permissive).
         sim_env_control_mode: Optional simulator controller override
             (``"relative"``/``"absolute"``); ``None`` = backend default.
+        gravity_compensation: Whether the arm controller the checkpoint was trained
+            under added gravity feed-forward. ``False`` (a policy trained on a twin whose
+            arms sag under gravity): a twin that compensates gravity (Isaac
+            ``gravity_compensation``) turns it off for this skill's goals, from the
+            starting pose to the goal's end, so the policy runs under the dynamics it
+            was trained on. ``True`` (default): the twin keeps its scene setting.
         policy_extras: Adapter-owned runtime knobs copied into ``VLASpec.extra``
             at CLI composition.
         paper_url: Canonical paper URL for this skill / family.
@@ -10859,6 +10865,7 @@ class RSkillManifest(BaseModel):
     benchmarks: dict[BenchmarkName, float] = Field(default_factory=dict)
     evaluated_tasks: list[str] = Field(default_factory=list)
     sim_env_control_mode: str | None = None
+    gravity_compensation: bool = True
     paper_url: str | None = Field(default=None, pattern=_HTTPS_URL_PATTERN)
     dataset_uri: str | None = Field(default=None, pattern=_HF_DATASET_URI_PATTERN)
     source_repo: str | None = Field(default=None, pattern=_HF_DATASET_URI_PATTERN)

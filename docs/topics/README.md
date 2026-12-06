@@ -17,7 +17,7 @@ and every non-literal `failure_bus.topic_for(<source>)` is `{source}`, a `Failur
 Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 `just lint` and pre-commit fail when this page is stale.
 
-## Topics (63)
+## Topics (64)
 
 | Name | Type | Publishers | Subscribers |
 |---|---|---|---|
@@ -64,6 +64,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/safe_action` | `openral_msgs/ActionChunk` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp<br>packages/openral_safety/openral_safety/supervisor_node.py (SafetyPassthroughNode.on_configure) | packages/openral_safety_watchdog/openral_safety_watchdog/deadman_watchdog_node.py (DeadmanWatchdogNode.on_configure)<br>packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe)<br>python/hal/src/openral_hal/lifecycle.py (HALLifecycleNodeBase.on_activate) |
 | `/openral/safety/external_torque` | `sensor_msgs/JointState` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp | — |
 | `/openral/safety_status` | `openral_msgs/SafetyStatus` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp<br>packages/openral_safety/openral_safety/supervisor_node.py (SafetyPassthroughNode.on_configure) | packages/openral_compliance/openral_compliance/recorder_node.py (ComplianceRecorderNode.on_configure)<br>packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure)<br>packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure)<br>packages/openral_safety_watchdog/openral_safety_watchdog/deadman_watchdog_node.py (DeadmanWatchdogNode.on_configure) [param `safety_status_topic`]<br>python/observability/src/openral_observability/dashboard/safety_status_subscriber.py (SafetyStatusSubscriber._start) |
+| `/openral/sim/gravity_compensation` | `std_msgs/Bool` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | python/hal/src/openral_hal/lifecycle.py (ManifestHALLifecycleNode._subscribe_gravity_compensation) |
 | `/openral/sim/placement_grade` | `std_msgs/String` | python/hal/src/openral_hal/lifecycle.py (ManifestHALLifecycleNode._subscribe_active_task) | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) |
 | `/openral/skill_registry_changed` | `std_msgs/Empty` | tools/wait_for_action_and_signal_palette.py (main) [param `--signal-topic`] | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure) |
 | `/openral/tracked_objects` | `openral_msgs/TrackedObjectSet` | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._create_outputs) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure)<br>packages/world_state/openral_world_state_ros/instance_mask_propagator_node.py (main.Propagator.on_configure)<br>packages/world_state/openral_world_state_ros/lifecycle_node.py (_WorldStateLifecycleNode.on_configure) [param `tracked_objects_topic`] |
@@ -115,7 +116,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/rskill/complete` | `std_srvs/Trigger` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>tools/deploy_sim_batch.py (_SimGraph.__init__) |
 | `/openral/rskill/hold` | `std_srvs/SetBool` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__) |
 
-## Per-instance services (12)
+## Per-instance services (13)
 
 | Name | Type | Servers | Clients |
 |---|---|---|---|
@@ -126,6 +127,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/{ns}/torque_enable` | `interbotix_xs_msgs/TorqueEnable` | — | python/hal/src/openral_hal/interbotix_transport.py (InterbotixXSTransport.__init__) |
 | `/{target}/set_parameters_atomically` | `rcl_interfaces/SetParametersAtomically` | — | python/hal/src/openral_hal/lifecycle.py (HALLifecycleNodeBase._begin_self_filter_period_handoff) |
 | `{lifecycle_node_name}/get_state` | `lifecycle_msgs/GetState` | — | tools/wait_for_action_and_signal_palette.py (_lifecycle_active) |
+| `{namespace}/check_state_validity` | `moveit_msgs/GetStateValidity` | — | python/rskill/src/openral_rskill/ros_action_rskill.py (ROSActionRskill._start_state_collision_hint) |
 | `{node}/change_state` | `lifecycle_msgs/ChangeState` | — | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode._change_state_async) |
 | `{path}/get_state` | `lifecycle_msgs/GetState` | — | python/rskill/src/openral_rskill/ros_action_rskill.py (ROSActionRskill._lifecycle_label) |
 | `{self._controller_manager}/configure_controller` | `controller_manager_msgs/ConfigureController` | — | python/hal/src/openral_hal/ros_control_transport.py (RosControlTransport.__init__) |
