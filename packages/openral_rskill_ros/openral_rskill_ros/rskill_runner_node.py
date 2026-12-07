@@ -4587,13 +4587,15 @@ if _ROS2_AVAILABLE:
 
             with self._goal_lock:
                 self._cancel_requested = False
-            # A hand that still holds the object keeps its contact allowance for the move (to
-            # the declaration cap); the replay stops before it lapses (_grasp_allowance_lapsing).
-            # One that let go loses it: the hand and fingers are checked against the object
-            # they just placed all the way home.
+            # The hand keeps its contact allowance for the move (to the declaration cap; the
+            # replay stops before it lapses, _grasp_allowance_lapsing) while it holds the
+            # object, and on a robot with no trained home, whose move starts wherever the
+            # policy stopped: from inside a tote, without the allowance, the first waypoint is
+            # a kernel stop (aisle m15, m16). With a trained home the move starts from it, in
+            # free space, so a hand that let go is checked against what it placed all the way.
             from openral_core import GraspDeclaration
 
-            if getattr(self, "_held_object_ids", None):
+            if getattr(self, "_held_object_ids", None) or self._hands_off_home() is None:
                 self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
             else:
                 self._retract_grasp_declaration()
