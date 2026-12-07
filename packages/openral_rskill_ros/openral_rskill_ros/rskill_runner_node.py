@@ -5300,6 +5300,7 @@ if _ROS2_AVAILABLE:
         def _send_tick(self, actions: list[Any]) -> None:
             """Send one tick's actions, or, while held, the hold of the last ones sent."""
             assert self._hal is not None
+            fresh = actions
             if self._command_hold:  # the policy still stepped; its actions are dropped
                 if self._held is None:
                     self._held = self._hold_actions()
@@ -5319,6 +5320,11 @@ if _ROS2_AVAILABLE:
             else:
                 self._held = None
                 self._last_sent = actions
+            if actions is self._held and actions:
+                # A held tick goes out under this tick's number: a replayed number is
+                # refused as a replay (``TickWatermark``) and nothing is applied.
+                tick = int(getattr(fresh[0], "tick_index", 0)) if fresh else 0
+                actions = [a.model_copy(update={"tick_index": tick}) for a in actions]
             for action in actions:
                 self._hal.send_action(action)
                 self._chunks_published += 1
@@ -6420,17 +6426,21 @@ def hold_action(
         >>> h = hold_action(a, {"j1": 0.05, "j2": 1.02, "finger": 0.3}, {"finger"}, [])
         >>> h.horizon, h.joint_targets
         (1, [[0.05, 1.02, 0.4]])
-        >>> # A gripper slot of a slot group (one value, named by ``ee_name``): its last step.
-        >>> g = Action(
+        >>> # OpenArm's slot group (ADR-0102): an arm slot padded to the manifest's width,
+        >>> # naming the joints it owns, and a gripper slot. Owned joints are held.
+        >>> arm = Action(
         ...     control_mode=ControlMode.JOINT_POSITION,
-        ...     horizon=2,
-        ...     joint_targets=[[0.7], [0.2]],
-        ...     ee_name="finger",
-        ...     tick_group_size=4,
+        ...     joint_targets=[[0.9, 0.0, 0.0]],
+        ...     joint_names=["j1"],
+        ...     tick_group_size=2,
         ... )
-        >>> h = hold_action(g, {}, {"finger"}, ["j1", "finger"])
-        >>> h.horizon, h.joint_targets, h.joint_names, h.tick_group_size
-        (1, [[0.2]], None, 4)
+        >>> hold_action(arm, {"j1": 0.05}, {"finger"}, ["j1", "j2", "finger"]).joint_targets
+        [[0.05, 0.0, 0.0]]
+        >>> grip = Action(
+        ...     control_mode=ControlMode.GRIPPER_POSITION, gripper=[0.7], ee_name="finger"
+        ... )
+        >>> hold_action(grip, {}, {"finger"}, []).gripper
+        [0.7]
         >>> hold_action(
         ...     Action(control_mode=ControlMode.JOINT_VELOCITY, joint_velocities=[[0.0]]),
         ...     {},
@@ -6438,34 +6448,42 @@ def hold_action(
         ...     [],
         ... )
     """
+    stamp = time.time_ns()
+    if action.control_mode in (ControlMode.GRIPPER_POSITION, ControlMode.GRIPPER_BINARY):
+        # A gripper slot keeps its command: the grip is the policy's.
+        if not action.gripper:
+            return None
+        return action.model_copy(
+            update={"horizon": 1, "gripper": [action.gripper[-1]], "stamp_ns": stamp}
+        )
     if action.control_mode is not ControlMode.JOINT_POSITION or not action.joint_targets:
         return None
     last = list(action.joint_targets[-1])
-    names = list(action.joint_names or ())
-    if not names and len(last) == 1 and action.ee_name in gripper_joints:
-        # A gripper slot of an ADR-0102 slot group (OpenArm: four slots per tick): the grip
-        # keeps its last command. Dropping it left the group short, so the kernel never
-        # applied the held tick and the deadman fired (aisle m21, robot b, 8 s silent).
-        return action.model_copy(
-            update={"horizon": 1, "joint_targets": [last], "stamp_ns": time.time_ns()}
-        )
-    if not names and len(manifest_names) == len(last):
-        names = list(manifest_names)
-    if len(names) != len(last) or any(n not in measured for n in names if n not in gripper_joints):
+    owned = list(action.joint_names or ())
+    if len(manifest_names) == len(last) and len(owned) != len(last):
+        # Full width (unnamed, or an ADR-0102 slot padded to the manifest): positional, and
+        # only the joints the slot owns are held (the padding stays as sent).
+        layout, held = list(manifest_names), set(owned or manifest_names)
+    elif len(owned) == len(last):
+        layout, held = owned, set(owned)
+    else:
+        return None
+    if any(n not in measured for n in held if n not in gripper_joints):
         return None
     row = [
-        v if n in gripper_joints else float(measured[n]) for n, v in zip(names, last, strict=True)
+        float(measured[n]) if n in held and n not in gripper_joints else v
+        for n, v in zip(layout, last, strict=True)
     ]
     return action.model_copy(
         update={
             "horizon": 1,
             "joint_targets": [row],
-            "joint_names": names,
+            "joint_names": owned or layout,
             "gripper": None if not action.gripper else [action.gripper[-1]],
             "dex_hand_joints": (
                 None if not action.dex_hand_joints else [list(action.dex_hand_joints[-1])]
             ),
-            "stamp_ns": time.time_ns(),
+            "stamp_ns": stamp,
         }
     )
 
