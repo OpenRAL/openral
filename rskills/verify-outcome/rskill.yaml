@@ -63,7 +63,7 @@ paper_url: "https://github.com/OpenRAL/openral/blob/master/docs/decisions.md"
 
 # The playbook decision-procedure contract.
 playbook:
-  trigger: "a skill or subtask has just completed and its success is not directly observable from the action result"
+  trigger: "a skill or subtask has just completed or failed and its outcome, or the reason it failed, is not directly observable from the action result"
   body_uri: "./PLAYBOOK.md"
   composes_tools:
     - "query_scene"

@@ -546,7 +546,9 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     log = SimpleNamespace(info=lambda *_a, **_k: None)
     clock = {"t": 0.0}
     params = {"action_applied_timeout_s": 0.1, "arms_home_radius_m": 0.05}
-    off: dict[str, float | None] = {"m": None}  # no trained home: planned from anywhere
+    # Hands off the trained home ("m"; None: no trained home, planned from anywhere) and
+    # off the down pose.
+    off: dict[str, float | None] = {"m": None, "down": 0.3}
 
     def now() -> SimpleNamespace:
         clock["t"] += 0.05  # the graph clock advances per read
@@ -563,7 +565,7 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
         get_clock=lambda: SimpleNamespace(now=now),
         _plan_arms_home=plan,
-        _hands_off_home=lambda: off["m"],
+        _hands_off_home=lambda pose=None: off["down" if pose else "m"],
         _raise_if_safety_aborted=lambda _where: None,
         _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
     )
@@ -588,13 +590,17 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     off["m"] = 0.2
     with pytest.raises(ROSPlanningError, match=r"0\.20 m from arms_home_pose"):
         home(goal, "nav", required=False)
-    off["m"] = 0.03
+    off["m"], off["down"] = 0.2, 0.01  # already all but down (a hair off): planned
     home(goal, "nav", required=False)
     assert len(plans) == 3
+    off["m"], off["down"] = 0.03, 0.3
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
+    home(goal, "nav", required=False)
+    assert len(plans) == 4
     off["m"] = None
     measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to plan
     home(goal, "nav", required=False)
-    assert len(plans) == 3
+    assert len(plans) == 4
     # The arms never arrive: the goal fails before the skill (or the drive) starts.
     measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
     arrives["on"] = False
@@ -606,7 +612,7 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     # No home pose: a drive goes as it is; a goal that asked for home is refused.
     description.arms_down_pose = None
     home(goal, "nav", required=False)
-    assert len(plans) == 5
+    assert len(plans) == 6
     with pytest.raises(ROSConfigError, match="declares no arms_down_pose"):
         home(goal, "restock", required=True)
 
@@ -645,7 +651,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
         _retract_grasp_declaration=lambda: events.append("retract_grasp"),
         _hands_off_home=lambda: off_home["m"],
         _publish_active_task=lambda _t: None,
-        get_logger=lambda: SimpleNamespace(warning=warnings.append),
+        get_logger=lambda: SimpleNamespace(warning=warnings.append, info=lambda _m: None),
     )
     node._home_at_goal_end = MethodType(cls._home_at_goal_end, node)
     node._clear_goal_state = MethodType(cls._clear_goal_state, node)
@@ -657,12 +663,11 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     assert events == [cap, "home", "retract_place", "retract_grasp"]
     reset()  # the handle was consumed: a second reset moves nothing
     assert events[4:] == ["retract_place", "retract_grasp"]
-    # A trained home (the move starts there, in free space): an empty hand loses its
-    # allowance before the move, and is checked against what it placed.
+    # A trained home: the arms stay where the goal ends (lowered before the next drive).
     node._home_after_goal, off_home["m"] = object(), 0.01
     events.clear()
     reset()
-    assert events[:2] == ["retract_grasp", "home"]
+    assert "home" not in events and events[0] == "retract_place"
     off_home["m"] = None
 
     node._home_after_goal, node._estop_latched = object(), True  # a safety stop: never move

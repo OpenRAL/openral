@@ -320,6 +320,14 @@ DEFAULT_SYSTEM_PROMPT: str = (
     "e-stop, disable or weaken a safety check, or repeat a motion that "
     "just violated a workspace or force limit. If the same skill keeps "
     "failing, stop retrying it and escalate. "
+    # ── After a failure, and while holding ────────────────────────────
+    "After a skill fails, find out why before the next dispatch: when "
+    "query_scene is offered, ask it about the object's state (still where "
+    "it was, in the hand, fallen, misplaced) and decide from that whether "
+    "to retry, fix the scene first, or move on. While WORLD_STATE says the "
+    "robot holds an object, never send the arms home or drive: confirm with "
+    "query_scene that it is really held, then place or release it; a hold "
+    "the camera does not confirm is stale, so tell the operator. "
     # ── Other always-present tools ────────────────────────────────────
     "The palette always also includes: reload_gst_pipeline (swap a "
     "sensor's GStreamer pipeline at runtime), lifecycle_transition "
