@@ -72,7 +72,7 @@ A render, not a diagram: a real `move_group` (OMPL, plan-only) plan for the goal
 
 The reasoner sends one of four goals in `goal_params_json`:
 
-- `{"target": "named_pose", "named_pose": "home"}`: the arms to the manifest's `home_pose`.
+- `{"target": "named_pose", "named_pose": "home"}`: the arms to the manifest's `arms_down_pose`.
 - `{"target": "pose", "arm": "<end effector>", "pose": {"position": [...], "orientation_rpy": [...]}}`:
   an end effector's tip link to a pose.
 - `{"target": "look_at", "camera": "<sensor>", "look_at": {"direction": [1, 0, -0.5]}}` (or

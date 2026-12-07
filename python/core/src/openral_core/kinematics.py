@@ -34,6 +34,7 @@ __all__ = [
     "bounding_half_extents",
     "box_gap_lower_bound_m",
     "edge_chain",
+    "hand_positions",
     "joint_motion",
     "link_transform",
     "transform_from_xyz_rpy",
@@ -193,6 +194,35 @@ def link_transform(
         u = joints[driver].urdf_value(float(positions[driver]))
         t = t @ joint_motion(edge, edge.value_at(u) if isinstance(edge, MimicJoint) else u)
     return t
+
+
+def hand_positions(
+    description: RobotDescription, positions: Mapping[str, float]
+) -> dict[str, NDArray[np.float64]]:
+    """Each hand's mount link (its gripper joints' parent) position in the robot's root frame.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> zero = {j.name: 0.0 for j in d.joints}
+        >>> list(hand_positions(d, zero))
+        ['gripper']
+    """
+    grippers = [j for j in description.joints if j.role == "gripper"]
+    fingers = {j.child_link for j in grippers}
+    edges: list[Edge] = [
+        *description.joints,
+        *description.mimic_joints,
+        *description.fixed_attachments,
+    ]
+    parent_of = {e.child_link: e.parent_link for e in edges}
+    out: dict[str, NDArray[np.float64]] = {}
+    for mount in dict.fromkeys(j.parent_link for j in grippers if j.parent_link not in fingers):
+        root = mount
+        while root in parent_of:
+            root = parent_of[root]
+        out[mount] = link_transform(description, root, mount, positions)[:3, 3]
+    return out
 
 
 def box_gap_lower_bound_m(a: Box, b: Box) -> float:

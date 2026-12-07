@@ -612,7 +612,7 @@ def test_start_from_home_on_a_robot_without_one_is_refused_before_dispatch(
         executor = rclpy.executors.SingleThreadedExecutor()
         executor.add_node(reasoner)
         executor.add_node(sub_node)
-        assert reasoner._robot_description is None or not reasoner._robot_description.home_pose
+        assert reasoner._robot_description is None or not reasoner._robot_description.arms_down_pose
         call = ExecuteRskillTool(
             rskill_id=_VLA_ID, prompt="pick the cube", deadline_s=0.0, start_from_home=True
         )

@@ -95,11 +95,11 @@ def test_the_home_group_and_self_exemptions_are_the_manifests(
     assert all(v["max_acceleration"] > 0 for v in limits.values())
 
 
-def test_without_a_home_pose_the_arms_and_cameras_still_plan(
+def test_without_a_arms_down_pose_the_arms_and_cameras_still_plan(
     amr: tuple[RobotDescription, str],
 ) -> None:
     desc, urdf = amr
-    srdf = ET.fromstring(moveit_srdf(desc.model_copy(update={"home_pose": None}), urdf))
+    srdf = ET.fromstring(moveit_srdf(desc.model_copy(update={"arms_down_pose": None}), urdf))
     names = [g.get("name") for g in srdf.findall("group")]
     assert MOVEIT_HOME_GROUP not in names
     assert {"left_gripper", "right_gripper"} <= set(names)
@@ -107,7 +107,7 @@ def test_without_a_home_pose_the_arms_and_cameras_still_plan(
 
 def test_a_robot_with_nothing_to_plan_is_refused(amr: tuple[RobotDescription, str]) -> None:
     desc, urdf = amr
-    bare = desc.model_copy(update={"home_pose": None, "end_effectors": [], "sensors": []})
+    bare = desc.model_copy(update={"arms_down_pose": None, "end_effectors": [], "sensors": []})
     with pytest.raises(ROSConfigError, match="nothing for MoveIt to plan"):
         moveit_srdf(bare, urdf)
 

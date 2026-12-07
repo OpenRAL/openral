@@ -12,7 +12,7 @@ and sends plan-only ``MoveGroup`` goals per planning group:
 - every camera group that can aim (two joints or more): a look-at tilting its view. A camera
   whose mount the skill reads from TF at run time is planned with an identity mount (the
   camera on its parent link): planning is checked, not the live skill's TF-based goal;
-- ``openral_home``: a joint goal to ``home_pose``; ``openral_all``: a joint goal over all of
+- ``openral_home``: a joint goal to ``arms_down_pose``; ``openral_all``: a joint goal over all of
   its joints, through the skill when they lower to it, else sent to it directly.
 
 Goals go through rskill-moveit's lowering (``lower_moveit_goal``), and the group it picks
@@ -156,7 +156,7 @@ def _model(name: str, mesh_dir: Path) -> tuple[_Model, dict[str, Any]]:
             walked.append(by_child[link].name)
             link = by_child[link].parent
         groups[gname] = [j for j in reversed(walked) if j in joints]
-    home = {j: float(v) for j, v in (desc.home_pose or {}).items()}
+    home = {j: float(v) for j, v in (desc.arms_down_pose or {}).items()}
     params = {
         "robot_description": urdf,
         "robot_description_semantic": srdf,
@@ -368,7 +368,7 @@ def _start_state(client: _Client, rng: random.Random) -> tuple[dict[str, float],
         return zero, "zero"
     home = {**zero, **{n: v for n, v in model.home.items() if n in model.joints}}
     if model.home and client.valid(home, group):
-        return home, "home_pose"
+        return home, "arms_down_pose"
     for _ in range(SAMPLE_TRIES):
         trial = {n: rng.uniform(j.lower, j.upper) for n, j in model.joints.items()}
         if client.valid(trial, group):
