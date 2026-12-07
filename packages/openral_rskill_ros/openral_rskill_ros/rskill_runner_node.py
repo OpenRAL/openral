@@ -3982,21 +3982,23 @@ if _ROS2_AVAILABLE:
                 TaskVerdict.FAILED, f"a hand is {off:.2f} m from home (limit {radius:.2f} m)"
             )
 
-        def _hands_off_home(self) -> float | None:
-            """``hands_off_pose`` for ``arms_home_pose`` now; ``None`` undeclared or unmeasured."""
+        def _hands_off_home(self, pose: Mapping[str, float] | None = None) -> float | None:
+            """``hands_off_pose`` for ``pose`` (default ``arms_home_pose``) now.
+
+            ``None`` when the robot declares no ``arms_home_pose`` or no joint state is read.
+            """
             from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
 
             desc = self._description
             if desc is None or not desc.arms_home_pose or self._hal is None:
                 return None
+            pose = pose or desc.arms_home_pose
             names = [joint.name for joint in desc.joints]
             try:
                 measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
             except (ROSPerceptionStale, ROSRuntimeError):  # stale, or none received yet
                 return None
-            return hands_off_pose(
-                desc, desc.arms_home_pose, dict(zip(names, measured, strict=True))
-            )
+            return hands_off_pose(desc, pose, dict(zip(names, measured, strict=True)))
 
         def _on_scene_grade(self, msg: Any) -> None:
             """Keep the latest scene grade of the running goal's own prompt."""
@@ -4372,12 +4374,14 @@ if _ROS2_AVAILABLE:
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
             if arms_are_down(joints, home, measured):
                 return
-            # A robot with a trained home is planned down only from it: a hand still in a
-            # tote starts the plan in collision, and its first waypoint out is a kernel stop
-            # (aisle m15, m16). The policy's home prompt retreats it; this move follows.
+            # A robot with a trained home is planned down only from it, or from close to the
+            # down pose itself (a joint a hair off after an earlier move, aisle m17): a hand
+            # still in a tote starts the plan in collision, and its first waypoint out is a
+            # kernel stop (aisle m15, m16). The policy's home prompt retreats it first.
             off = self._hands_off_home()
             radius = float(self.get_parameter("arms_home_radius_m").value) if off else 0.0
-            if off is not None and off > radius:
+            near_down = off is not None and (self._hands_off_home(home) or 0.0) <= radius
+            if off is not None and off > radius and not near_down:
                 from openral_core.exceptions import ROSPlanningError
 
                 raise ROSPlanningError(
@@ -4587,18 +4591,21 @@ if _ROS2_AVAILABLE:
 
             with self._goal_lock:
                 self._cancel_requested = False
-            # The hand keeps its contact allowance for the move (to the declaration cap; the
-            # replay stops before it lapses, _grasp_allowance_lapsing) while it holds the
-            # object, and on a robot with no trained home, whose move starts wherever the
-            # policy stopped: from inside a tote, without the allowance, the first waypoint is
-            # a kernel stop (aisle m15, m16). With a trained home the move starts from it, in
-            # free space, so a hand that let go is checked against what it placed all the way.
+            # A robot with a trained home leaves the arms where the goal ends: a retry or
+            # the next manipulation starts from the policy's home, and the arms are lowered
+            # only before a drive (``_move_arms_home`` in the drive's own goal), from there.
+            # Lowering after every goal cost a MoveIt move down and a policy move back up
+            # between two attempts at the same shelf (aisle m17).
+            if self._hands_off_home() is not None:
+                self.get_logger().info("rskill_runner.arms_down_deferred until the next drive")
+                return
+            # Otherwise the move starts wherever the policy stopped, maybe inside a tote: the
+            # hand keeps its contact allowance for it (to the declaration cap; the replay
+            # stops before it lapses, _grasp_allowance_lapsing), or the first waypoint out is
+            # a kernel stop (aisle m15, m16).
             from openral_core import GraspDeclaration
 
-            if getattr(self, "_held_object_ids", None) or self._hands_off_home() is None:
-                self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
-            else:
-                self._retract_grasp_declaration()
+            self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
             try:
                 self._move_arms_home(
                     goal_handle, self._active_skill_id, required=False, cancellable=False

@@ -341,6 +341,13 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "release it or place it somewhere else; otherwise home the arms first, then retry or "
         "choose another target."
     ),
+    "drop_payload_world": (
+        "the safety kernel refused the motion because the object the robot is taken to carry "
+        "touches the scene outside a place allowance; nothing is latched. First check with "
+        "query_scene whether the hand really holds it. If it does, place or release it before "
+        "anything else: never send the arms home or drive while holding it. If the hand is "
+        "empty, the hold is stale: tell the operator."
+    ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "
         "capacity), so it refuses every motion — report it to the operator; retrying will "
@@ -498,8 +505,11 @@ def reflect_on_failure(
             "the robot / simulation clock stopped advancing — the stack is stalled, not "
             "the skill; do not substitute skills, report it and wait for the clock to resume."
             if _is_clock_stall(evidence_json)
-            else "the skill timed out — it may be stuck; try a shorter-horizon step "
-            "or a different skill."
+            else "the skill timed out on its time budget (a learned policy never ends by itself, "
+            "so this is its usual end; task_outcome, if any, is the verdict). Before "
+            "retrying, look at why: ask query_scene where the object is now (where it "
+            "started, in the hand, fallen, misplaced). Retry the same prompt only if the "
+            "scene is back to where the skill can start; otherwise fix that first or move on."
         )
     typed = _reflect_on_kind(failure_kind, evidence_json)
     if typed is not None:

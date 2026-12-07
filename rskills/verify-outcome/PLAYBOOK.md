@@ -11,6 +11,8 @@ self-evident: the action result (the policy reported "done") is not the same as
 the world state. Examples: a pick-and-place skill returned, but did the bowl
 actually land on the plate? A navigate skill returned, but is the robot really at
 the goal? Whenever the action result ≠ world state, verify before proceeding.
+Also when a skill **failed** (graded fail, ran out its budget, refused): find out
+what state it left the scene in before choosing the next step (step 6).
 
 ## Preconditions
 - A scene-query backend is available (`query_scene` tool) and, ideally, a reward
@@ -35,6 +37,17 @@ the goal? Whenever the action result ≠ world state, verify before proceeding.
    - On **FAILURE**, `memory_write(op=add, section="lessons", ...)` what went
      wrong, and signal the caller to replan or hand off. **Never** silently
      report success.
+
+6. **After a failure, diagnose before the next dispatch.** Ask `query_scene`
+   where the task's object is now: where it started, in the hand, fallen, or
+   somewhere else. Then:
+   - **where it started** (nothing changed): retry the same skill once from its
+     start pose;
+   - **in the hand**: place or release it first; never home the arms or drive
+     while holding it;
+   - **fallen or misplaced**: retry only if a skill can start from there,
+     otherwise report it and go on to the next task;
+   - the same skill failing twice from the same state: stop and report.
 
 ## Verify (done predicate)
 A success/failure classification backed by **at least one** scene or reward
