@@ -6420,6 +6420,17 @@ def hold_action(
         >>> h = hold_action(a, {"j1": 0.05, "j2": 1.02, "finger": 0.3}, {"finger"}, [])
         >>> h.horizon, h.joint_targets
         (1, [[0.05, 1.02, 0.4]])
+        >>> # A gripper slot of a slot group (one value, named by ``ee_name``): its last step.
+        >>> g = Action(
+        ...     control_mode=ControlMode.JOINT_POSITION,
+        ...     horizon=2,
+        ...     joint_targets=[[0.7], [0.2]],
+        ...     ee_name="finger",
+        ...     tick_group_size=4,
+        ... )
+        >>> h = hold_action(g, {}, {"finger"}, ["j1", "finger"])
+        >>> h.horizon, h.joint_targets, h.joint_names, h.tick_group_size
+        (1, [[0.2]], None, 4)
         >>> hold_action(
         ...     Action(control_mode=ControlMode.JOINT_VELOCITY, joint_velocities=[[0.0]]),
         ...     {},
@@ -6431,6 +6442,13 @@ def hold_action(
         return None
     last = list(action.joint_targets[-1])
     names = list(action.joint_names or ())
+    if not names and len(last) == 1 and action.ee_name in gripper_joints:
+        # A gripper slot of an ADR-0102 slot group (OpenArm: four slots per tick): the grip
+        # keeps its last command. Dropping it left the group short, so the kernel never
+        # applied the held tick and the deadman fired (aisle m21, robot b, 8 s silent).
+        return action.model_copy(
+            update={"horizon": 1, "joint_targets": [last], "stamp_ns": time.time_ns()}
+        )
     if not names and len(manifest_names) == len(last):
         names = list(manifest_names)
     if len(names) != len(last) or any(n not in measured for n in names if n not in gripper_joints):
