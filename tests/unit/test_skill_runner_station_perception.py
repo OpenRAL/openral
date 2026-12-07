@@ -508,7 +508,7 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     joints); no home pose is a no-op unless the reasoner asked for it (aisle t60-t63)."""
     from types import SimpleNamespace
 
-    from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+    from openral_core.exceptions import ROSConfigError, ROSPlanningError, ROSRuntimeError
 
     runner = _load_runner()
     joints = [
@@ -545,7 +545,8 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
 
     log = SimpleNamespace(info=lambda *_a, **_k: None)
     clock = {"t": 0.0}
-    params = {"action_applied_timeout_s": 0.1}
+    params = {"action_applied_timeout_s": 0.1, "arms_home_radius_m": 0.05}
+    off: dict[str, float | None] = {"m": None}  # no trained home: planned from anywhere
 
     def now() -> SimpleNamespace:
         clock["t"] += 0.05  # the graph clock advances per read
@@ -562,6 +563,7 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
         get_clock=lambda: SimpleNamespace(now=now),
         _plan_arms_home=plan,
+        _hands_off_home=lambda: off["m"],
         _raise_if_safety_aborted=lambda _where: None,
         _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
     )
@@ -581,9 +583,18 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     measured["q"] = [1.5, -2.0, 0.7, -0.002, -0.45, 0.1]
     home(goal, "nav", required=False)
     assert len(plans) == 2 and measured["q"][3] == 0.0
+    # A robot with a trained home is planned down only from it (a hand within the radius).
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
+    off["m"] = 0.2
+    with pytest.raises(ROSPlanningError, match=r"0\.20 m from arms_home_pose"):
+        home(goal, "nav", required=False)
+    off["m"] = 0.03
+    home(goal, "nav", required=False)
+    assert len(plans) == 3
+    off["m"] = None
     measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to plan
     home(goal, "nav", required=False)
-    assert len(plans) == 2
+    assert len(plans) == 3
     # The arms never arrive: the goal fails before the skill (or the drive) starts.
     measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
     arrives["on"] = False
@@ -595,7 +606,7 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     # No home pose: a drive goes as it is; a goal that asked for home is refused.
     description.arms_down_pose = None
     home(goal, "nav", required=False)
-    assert len(plans) == 4
+    assert len(plans) == 5
     with pytest.raises(ROSConfigError, match="declares no arms_down_pose"):
         home(goal, "restock", required=True)
 
@@ -614,6 +625,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     )
     events: list[str] = []
     warnings: list[str] = []
+    off_home: dict[str, float | None] = {"m": None}
 
     def move(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
         assert required is False and cancellable is False  # the goal's cancel is not the move's
@@ -631,6 +643,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
         _extend_grasp_declaration=lambda budget_s: events.append(f"extend_grasp:{budget_s:g}"),
         _retract_place_declaration=lambda: events.append("retract_place"),
         _retract_grasp_declaration=lambda: events.append("retract_grasp"),
+        _hands_off_home=lambda: off_home["m"],
         _publish_active_task=lambda _t: None,
         get_logger=lambda: SimpleNamespace(warning=warnings.append),
     )
@@ -644,6 +657,13 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     assert events == [cap, "home", "retract_place", "retract_grasp"]
     reset()  # the handle was consumed: a second reset moves nothing
     assert events[4:] == ["retract_place", "retract_grasp"]
+    # A trained home (the move starts there, in free space): an empty hand loses its
+    # allowance before the move, and is checked against what it placed.
+    node._home_after_goal, off_home["m"] = object(), 0.01
+    events.clear()
+    reset()
+    assert events[:2] == ["retract_grasp", "home"]
+    off_home["m"] = None
 
     node._home_after_goal, node._estop_latched = object(), True  # a safety stop: never move
     events.clear()
@@ -667,13 +687,6 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
         reset()
     assert events[-2:] == ["retract_place", "retract_grasp"]  # ... and the goal is still cleared
     assert node._active_goal is None
-
-    # A hand that let go loses its allowance before the move: it is checked against the
-    # object it just placed all the way home.
-    node._held_object_ids, node._home_after_goal, node._move_arms_home = [], object(), move
-    events.clear()
-    reset()
-    assert events[:2] == ["retract_grasp", "home"]
 
 
 def test_a_skill_trained_without_gravity_feed_forward_gets_it_back_before_the_move_home() -> None:
@@ -702,6 +715,7 @@ def test_a_skill_trained_without_gravity_feed_forward_gets_it_back_before_the_mo
         _move_arms_home=lambda *_a, **_k: events.append(f"home gravity_off={node._gravity_off}"),
         _held_object_ids=["carton_3"],
         _extend_grasp_declaration=lambda budget_s: None,
+        _hands_off_home=lambda: None,
         get_logger=lambda: SimpleNamespace(info=lambda _m: None, warning=lambda _m: None),
     )
     node._switch_gravity_compensation = MethodType(cls._switch_gravity_compensation, node)
