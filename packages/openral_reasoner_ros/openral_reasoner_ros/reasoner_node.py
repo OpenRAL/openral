@@ -1163,6 +1163,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._scene_query_available: bool = (
             self.get_parameter("scene_query_available").get_parameter_value().bool_value
         )
+        # Answer ``query_scene`` with the reasoner's own model on the completion camera's
+        # latest frame (``describe_image``) instead of the scene-VLM service: the deploy
+        # launch sets it when no scene VLM runs and the reasoner has a camera.
+        self.declare_parameter("query_scene_by_reasoner", False)
+        self._query_scene_by_reasoner: bool = (
+            self.get_parameter("query_scene_by_reasoner").get_parameter_value().bool_value
+        )
         # Cached client for the query_scene service; created lazily on first use.
         self._query_scene_client: Any = None
         # kind: reward rSkills — when true, offer the read-only ``query_task_progress`` tool
@@ -4600,7 +4607,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         executor; the answer is republished as a ``PromptStamped`` with frame_id
         ``"scene_vlm"`` (consumed by ``_on_prompt``, feeding the next tick — the
         prompt cascade). Read-only: no actuation, no ``FailureTrigger``.
+
+        With ``query_scene_by_reasoner`` the reasoner's own model answers instead, on the
+        completion camera's latest frame (``_answer_query_scene_self``).
         """
+        if self._query_scene_by_reasoner:
+            self._answer_query_scene_self(call, traceparent=traceparent)
+            return
         try:
             from openral_msgs.srv import QueryScene
         except ImportError:
@@ -4654,15 +4667,57 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 "query_scene", f"no answer: the call failed ({exc!s:.120})", ok=False
             )
             return
+        self._publish_scene_answer(
+            call, resp.camera or call.camera, resp.answer if resp.ok else None, traceparent
+        )
+
+    def _answer_query_scene_self(self, call: QuerySceneTool, *, traceparent: str | None) -> None:
+        """Answer ``call`` with the reasoner's own model on the latest camera frame.
+
+        Off the executor on the VLM worker (``describe_image`` is a network call), like
+        ``_adjudicate_completion_async``. Only the completion camera is cached: a question
+        naming another camera is answered from it, and the answer says which.
+        """
+        frame, client = self._latest_completion_frame, self._tool_use_client
+        camera = self.get_parameter("completion_camera_topic").get_parameter_value().string_value
+        if frame is None or client is None:
+            self._publish_scene_answer(call, camera, None, traceparent)
+            return
+        generation = self._llm_generation
+
+        def _worker() -> None:
+            try:
+                answer: str | None = client.describe_image(image_jpeg=frame, question=call.question)
+            except Exception as exc:  # reason: provider errors must not block the loop
+                self.get_logger().warning(f"dispatch: query_scene (reasoner) failed: {exc}")
+                answer = None
+
+            def _deliver() -> None:
+                if generation == self._llm_generation:
+                    self._publish_scene_answer(call, camera, answer, traceparent)
+
+            self._post_to_executor(_deliver)
+
+        self.get_logger().info(f"dispatch: query_scene (reasoner) question={call.question!r}")
+        if self._vlm_pool is None:
+            _worker()
+        else:
+            self._vlm_pool.submit(_worker)
+
+    def _publish_scene_answer(
+        self, call: QuerySceneTool, camera: str, answer: str | None, traceparent: str | None
+    ) -> None:
+        """Re-prompt with a ``query_scene`` answer (``None``: no answer)."""
         assert self._prompt_pub is not None
-        cam = _camera_label(resp.camera or call.camera)
-        if resp.ok:
-            text = f"query_scene[{call.question!r} | {cam}]: {resp.answer}"
+        cam = _camera_label(camera)
+        if answer is not None:
+            text = f"query_scene[{call.question!r} | {cam}]: {answer}"
         else:
             text = (
                 f"query_scene[{call.question!r} | {cam}]: no answer "
                 "(no frame available or the scene VLM errored)."
             )
+        ok = answer is not None
         msg = IDLPromptStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = "scene_vlm"  # consumed by _on_prompt → feeds the next tick
@@ -4673,7 +4728,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         msg.metadata_json = json.dumps(metadata, sort_keys=True)
         self._prompt_pub.publish(msg)
         self.get_logger().info(
-            f"dispatch: query_scene → re-prompt ok={resp.ok} ({len(text)} chars)",
+            f"dispatch: query_scene → re-prompt ok={ok} ({len(text)} chars)",
         )
 
     def _dispatch_query_task_progress(

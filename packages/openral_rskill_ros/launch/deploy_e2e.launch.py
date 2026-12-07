@@ -4694,6 +4694,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     reasoner_params["completion_camera_topic"] = (
         camera_topic(_completion_camera) if _completion_camera else ""
     )
+    # No scene VLM, but a camera: the reasoner's own model answers query_scene on it.
+    if not enable_scene_vlm and _completion_camera:
+        reasoner_params["scene_query_available"] = True
+        reasoner_params["query_scene_by_reasoner"] = True
     reasoner_params["completion_camera_flip_180"] = os.environ.get(
         "OPENRAL_DASHBOARD_FLIP_180", ""
     ) not in ("", "0", "false", "False")
