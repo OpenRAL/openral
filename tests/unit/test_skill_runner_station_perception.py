@@ -502,8 +502,8 @@ def test_a_wider_arrival_tolerance_never_skips_the_ramp() -> None:
         rclpy.shutdown(context=ctx)
 
 
-def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None:
-    """Home: MoveIt plans the named joints to ``home_pose`` and arrival is waited for; nothing
+def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() -> None:
+    """Home: MoveIt plans the named joints to ``arms_down_pose`` and arrival is waited for; nothing
     is planned when every joint is held (the base, grippers, joints at home, out-of-range
     joints); no home pose is a no-op unless the reasoner asked for it (aisle t60-t63)."""
     from types import SimpleNamespace
@@ -527,20 +527,20 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
         name="amr",
         joints=joints,
         base_joints=names[:3],
-        home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},  # a gripper named: still held
+        arms_down_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},  # a gripper named: still held
     )
     measured = {"q": [1.5, -2.0, 0.7, 0.2, 0.3, 0.1]}  # drove; a restock left the arm out
     plans: list[list[float]] = []
     arrives = {"on": True}
-    home_pose = description.home_pose
+    arms_down_pose = description.arms_down_pose
 
     def plan(_gh: Any, *, cancellable: bool) -> None:
         q = list(measured["q"])
         plans.append(q)
         if arrives["on"]:  # MoveIt's plan brings the planned (non-gripper) joints home
             for i, j in enumerate(joints):
-                if j.name in home_pose and j.role != "gripper":
-                    q[i] = home_pose[j.name]
+                if j.name in arms_down_pose and j.role != "gripper":
+                    q[i] = arms_down_pose[j.name]
             measured["q"] = q
 
     log = SimpleNamespace(info=lambda *_a, **_k: None)
@@ -557,7 +557,7 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
             read_state=lambda: SimpleNamespace(name=names, position=list(measured["q"]))
         ),
         _cancel_requested=False,
-        _home_pose_missing_logged=False,
+        _arms_down_pose_missing_logged=False,
         get_logger=lambda: log,
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
         get_clock=lambda: SimpleNamespace(now=now),
@@ -593,10 +593,10 @@ def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None
     with pytest.raises(ROSRuntimeError, match=r"\('arm_2', -0\.75\)"):
         home(goal, "restock", required=True)
     # No home pose: a drive goes as it is; a goal that asked for home is refused.
-    description.home_pose = None
+    description.arms_down_pose = None
     home(goal, "nav", required=False)
     assert len(plans) == 4
-    with pytest.raises(ROSConfigError, match="declares no home_pose"):
+    with pytest.raises(ROSConfigError, match="declares no arms_down_pose"):
         home(goal, "restock", required=True)
 
 
@@ -819,7 +819,7 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     node = SimpleNamespace(
         _moveit_arrival=lambda: {"arrival_tolerance_rad": 0.1},
         _description=SimpleNamespace(
-            home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},
+            arms_down_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},
             joints=[
                 SimpleNamespace(name="lift", role="torso"),
                 SimpleNamespace(name="arm_2", role="arm"),

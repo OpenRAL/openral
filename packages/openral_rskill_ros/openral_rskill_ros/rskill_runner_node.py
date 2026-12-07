@@ -971,7 +971,7 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
-            # Move the arms to the manifest's ``home_pose`` (clear of the cameras and the
+            # Move the arms to the manifest's ``arms_down_pose`` (clear of the cameras and the
             # footprint) at the end of every manipulation goal, and check they are there before
             # a base-only skill. A restock policy ends with the arms over the shelf: driving so
             # is a collision risk, and at the next stop they hid the tote from the head camera
@@ -981,6 +981,11 @@ if _ROS2_AVAILABLE:
             # waypoint (q5090 h5). The same kernel-checked ramp as ``starting_pose``, then an
             # arrival check. No-op on a robot with no home pose.
             self.declare_parameter("home_arms", False)
+            # How close (m) every hand must be to where the manifest's ``arms_home_pose``
+            # puts it for a home prompt to have succeeded, and for the planned move down to
+            # ``arms_down_pose`` to start. *Calibration point*: a learned policy does not
+            # repeat a joint pose to a planner's tolerance.
+            self.declare_parameter("arms_home_radius_m", 0.05)
             # The MoveGroup joint-goal skill the move home is planned with (group
             # ``openral_home`` of the launch's generated MoveIt model).
             self.declare_parameter("home_skill_id", "OpenRAL/rskill-moveit-multi-motion")
@@ -989,7 +994,7 @@ if _ROS2_AVAILABLE:
             # the MoveIt goals this runner lowers name the carrier as MoveIt's model does.
             # Empty = the manifest's robot.
             self.declare_parameter("scene_links_json", "")
-            self._home_pose_missing_logged = False
+            self._arms_down_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
             self._state_validity_client: Any = None
@@ -3953,38 +3958,44 @@ if _ROS2_AVAILABLE:
             return True
 
         def _arms_home_outcome(self) -> TaskOutcome:
-            """An ``arms_at_home`` condition judged now: every arm joint at the manifest's home.
+            """An ``arms_at_home`` condition judged now: every hand at ``arms_home_pose``.
 
-            ``succeeded`` when the measured joints are home (``arms_at_home``), ``failed``
-            when they are measured elsewhere, ``unknown`` with no home pose or no joint state.
+            ``succeeded`` when every hand is within ``arms_home_radius_m`` of where the
+            manifest's ``arms_home_pose`` puts it, ``failed`` when one is further, ``unknown``
+            with no such pose or no joint state.
             """
-            from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
 
             def outcome(verdict: TaskVerdict, reason: str) -> TaskOutcome:
                 return TaskOutcome(verdict=verdict, source="success_condition", reason=reason)
 
+            off = self._hands_off_home()
+            if off is None:
+                return outcome(
+                    TaskVerdict.UNKNOWN, "no arms_home_pose or no joint state to judge it on"
+                )
+            radius = float(self.get_parameter("arms_home_radius_m").value)
+            if off <= radius:
+                return outcome(
+                    TaskVerdict.SUCCEEDED, f"every hand is within {radius:.2f} m of home"
+                )
+            return outcome(
+                TaskVerdict.FAILED, f"a hand is {off:.2f} m from home (limit {radius:.2f} m)"
+            )
+
+        def _hands_off_home(self) -> float | None:
+            """``hands_off_pose`` for ``arms_home_pose`` now; ``None`` undeclared or unmeasured."""
+            from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
+
             desc = self._description
-            home = dict(desc.home_pose or {}) if desc is not None else {}
-            if desc is None or not home or self._hal is None:
-                return outcome(TaskVerdict.UNKNOWN, "the robot declares no home pose")
+            if desc is None or not desc.arms_home_pose or self._hal is None:
+                return None
             names = [joint.name for joint in desc.joints]
             try:
                 measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
             except (ROSPerceptionStale, ROSRuntimeError):  # stale, or none received yet
-                return outcome(TaskVerdict.UNKNOWN, "no joint state to judge the home pose on")
-            if arms_at_home(desc.joints, home, measured):
-                return outcome(TaskVerdict.SUCCEEDED, "the arms measure at the home pose")
-            off = max(
-                (
-                    abs(m - home[j.name])
-                    for j, m in zip(desc.joints, measured, strict=True)
-                    if j.name in home and j.name not in home_held_joints(desc.joints, home)
-                ),
-                default=0.0,
-            )
-            return outcome(
-                TaskVerdict.FAILED,
-                f"the arms are not at the home pose (worst joint {off:.2f} rad off)",
+                return None
+            return hands_off_pose(
+                desc, desc.arms_home_pose, dict(zip(names, measured, strict=True))
             )
 
         def _on_scene_grade(self, msg: Any) -> None:
@@ -4310,7 +4321,7 @@ if _ROS2_AVAILABLE:
         def _move_arms_home(
             self, goal_handle: Any, rskill_id: str, *, required: bool, cancellable: bool = True
         ) -> None:
-            """Plan the joints ``home_pose`` names to it with MoveIt, and wait for arrival.
+            """Plan the joints ``arms_down_pose`` names to it with MoveIt, and wait for arrival.
 
             Never a blind joint ramp: a hand inside a tote swept straight to home goes
             through its wall (aisle h10: the arm stuck 0.17 / 0.42 rad short). ``move_group``
@@ -4319,7 +4330,7 @@ if _ROS2_AVAILABLE:
             ``moveit_scene_node``), and every waypoint replays through the kernel. No
             ``move_group``: the move fails (``ROSPlanningError``); it never falls back.
 
-            Nothing to do when every planned joint is already home (``arms_at_home``). The
+            Nothing to do when every planned joint is already home (``arms_are_down``). The
             plan commands every joint of the ``openral_home`` group (``home_held_joints``
             are outside it), and arrival is checked for every one of them. A joint measured
             outside its range is planned home (MoveIt clamps the start state).
@@ -4333,7 +4344,7 @@ if _ROS2_AVAILABLE:
                     where the cancel being honoured is the goal's own).
 
             Raises:
-                ROSConfigError: ``required`` and the robot declares no ``home_pose``.
+                ROSConfigError: ``required`` and the robot declares no ``arms_down_pose``.
                 ROSPlanningError: MoveIt could not plan or run the move.
                 ROSRuntimeError: The joints did not reach the home pose in time.
                 ROSEStopRequested: A safety stop during the move.
@@ -4341,16 +4352,17 @@ if _ROS2_AVAILABLE:
             from openral_core.exceptions import ROSConfigError
 
             assert self._description is not None
-            home = self._description.home_pose
+            home = self._description.arms_down_pose
             if not home:
                 if required:
                     raise ROSConfigError(
-                        f"start_from_home: robot {self._description.name!r} declares no home_pose"
+                        f"start_from_home: robot {self._description.name!r} declares no "
+                        "arms_down_pose"
                     )
-                if not self._home_pose_missing_logged:
-                    self._home_pose_missing_logged = True
+                if not self._arms_down_pose_missing_logged:
+                    self._arms_down_pose_missing_logged = True
                     self.get_logger().info(
-                        f"rskill_runner.home_pose_missing robot={self._description.name}: "
+                        f"rskill_runner.arms_down_pose_missing robot={self._description.name}: "
                         "the arms are not moved before a drive"
                     )
                 return
@@ -4358,8 +4370,20 @@ if _ROS2_AVAILABLE:
             joints = self._description.joints
             names = [joint.name for joint in joints]
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            if arms_at_home(joints, home, measured):
+            if arms_are_down(joints, home, measured):
                 return
+            # A robot with a trained home is planned down only from it: a hand still in a
+            # tote starts the plan in collision, and its first waypoint out is a kernel stop
+            # (aisle m15, m16). The policy's home prompt retreats it; this move follows.
+            off = self._hands_off_home()
+            radius = float(self.get_parameter("arms_home_radius_m").value) if off else 0.0
+            if off is not None and off > radius:
+                from openral_core.exceptions import ROSPlanningError
+
+                raise ROSPlanningError(
+                    f"a hand is {off:.2f} m from arms_home_pose (limit {radius:.2f} m): run "
+                    "the skill's home prompt first, the arms are lowered after it"
+                )
             held = home_held_joints(joints, home)
             target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
             outcome = self._plan_arms_home(goal_handle, cancellable=cancellable)
@@ -6476,7 +6500,31 @@ def within_limits(
     return True
 
 
-def arms_at_home(
+def hands_off_pose(
+    description: RobotDescription, pose: Mapping[str, float], measured: Mapping[str, float]
+) -> float:
+    """Largest distance (m) of a hand from where ``pose`` puts it; ``inf`` with no hand.
+
+    Joints ``pose`` does not name stay as measured, so a lift or a base cancels out.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> zero = {j.name: 0.0 for j in d.joints}
+        >>> hands_off_pose(d, {}, zero)
+        0.0
+        >>> hands_off_pose(d, {"shoulder_lift": 0.5}, zero) > 0.05
+        True
+    """
+    import numpy as np
+    from openral_core.kinematics import hand_positions
+
+    actual = hand_positions(description, measured)
+    target = hand_positions(description, {**measured, **pose})
+    return max((float(np.linalg.norm(actual[k] - target[k])) for k in target), default=math.inf)
+
+
+def arms_are_down(
     joints: Sequence[Any], home: Mapping[str, float], measured: Sequence[float]
 ) -> bool:
     """Whether every planned joint (``home_held_joints`` excluded) measures at its home value.
@@ -6489,8 +6537,8 @@ def arms_at_home(
         >>> from types import SimpleNamespace as J
         >>> joints = [J(name="lift", role="torso", position_limits=(0.0, 0.35))]
         >>> (
-        ...     arms_at_home(joints, {"lift": 0.0}, [-1e-6]),
-        ...     arms_at_home(joints, {"lift": 0.0}, [0.002]),
+        ...     arms_are_down(joints, {"lift": 0.0}, [-1e-6]),
+        ...     arms_are_down(joints, {"lift": 0.0}, [0.002]),
         ... )
         (True, False)
     """

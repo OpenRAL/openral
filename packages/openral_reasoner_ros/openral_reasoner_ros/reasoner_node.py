@@ -6058,10 +6058,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # A request the robot cannot honour is refused here, not sent: the runner would
         # refuse it with FAILURE_CONFIG_ERROR, which retires the (usable) skill.
         description = self._robot_description
-        if call.start_from_home and (description is None or not description.home_pose):
+        if call.start_from_home and (description is None or not description.arms_down_pose):
             self.get_logger().warning(
                 f"dispatch: refusing execute_rskill {call.rskill_id!r} with start_from_home — "
-                "the robot declares no home_pose",
+                "the robot declares no arms_down_pose",
             )
             self._renderer.append_execution(
                 ExecutionEventRecord(

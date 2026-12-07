@@ -3670,11 +3670,17 @@ class RobotDescription(BaseModel):
         scene_defaults: Optional per-robot scene rendering defaults (``TopCameraDefaults``).
         base_joints: Optional ordered ``[forward, side, yaw]`` ``JointSpec.name`` refs for a
             planar mobile base; ``None`` for fixed-base manipulators.
-        home_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps
+        arms_down_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps
             the arms clear of the robot's own sensors and footprint. A mobile base's runner
             moves the named joints there before every drive, and the reasoner may ask for it
             before a manipulation skill (``ExecuteRskill.start_from_home``). Base joints may
-            not be named; gripper joints are never commanded by it. ``None``: no home pose.
+            not be named; gripper joints are never commanded by it. ``None``: no such pose.
+        arms_home_pose: Optional joint targets of the pose a manipulation policy's home
+            prompt ends in (the pose its training episodes start and end at). Same rules as
+            ``arms_down_pose``. A ``SuccessCondition.arms_at_home`` goal succeeds once every
+            hand is within the runner's ``arms_home_radius_m`` of where this pose puts it,
+            and on a robot that declares it the runner plans to ``arms_down_pose`` only
+            from there. ``None``: no trained home; the runner plans down from anywhere.
         collision_geometry: Per-link convex collision primitives (capsules / spheres) for the safety
             kernel. Empty by default.
         allowed_collision_pairs: Link-name pairs excluded from self-collision (from the SRDF
@@ -3778,8 +3784,10 @@ class RobotDescription(BaseModel):
     footprint_polygon: list[tuple[float, float]] | None = Field(default=None)
     # A pose that keeps the arms out of the sensors' view and inside the footprint: where the
     # runner parks them before a drive and, on the reasoner's request, before a manipulation
-    # skill. Joint name -> target. See ``_validate_home_pose``.
-    home_pose: dict[str, float] | None = None
+    # skill. Joint name -> target. See ``_validate_arm_poses``.
+    arms_down_pose: dict[str, float] | None = None
+    # Where a policy's home prompt leaves the arms (see the class docstring).
+    arms_home_pose: dict[str, float] | None = None
     # Three compute tiers replacing the single ``compute`` slot.
     # Edge: on-robot SoC (Jetson). Local: workstation / tethered laptop.
     # Cloud: SSH or HTTPS remote endpoint (set manually or via detect).
@@ -3937,30 +3945,32 @@ class RobotDescription(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_home_pose(self) -> RobotDescription:
-        """A home pose names movable non-base joints, one not a gripper, each in its range."""
-        if self.home_pose is None:
-            return self
-        if not self.home_pose:
-            raise ValueError("home_pose must name at least one joint (omit it for none)")
+    def _validate_arm_poses(self) -> RobotDescription:
+        """Each pose names movable non-base joints, one not a gripper, each in its range."""
         by_name = {j.name: j for j in self.joints}
         base = set(self.base_joints or ())
-        for name, value in self.home_pose.items():
-            joint = by_name.get(name)
-            if joint is None:
-                raise ValueError(f"home_pose names {name!r}, which is not a joint")
-            if name in base or joint.role == "base":
-                raise ValueError(f"home_pose names base joint {name!r}: a pose never drives")
-            if not math.isfinite(value):
-                raise ValueError(f"home_pose[{name!r}] must be finite")
-            limits = joint.position_limits
-            if limits is not None and not limits[0] <= value <= limits[1]:
-                raise ValueError(
-                    f"home_pose[{name!r}]={value} is outside its position_limits {limits}"
-                )
-        if all(by_name[n].role == "gripper" for n in self.home_pose):
-            # A move home never drives a gripper (it may hold an object): nothing to plan.
-            raise ValueError("home_pose must name at least one non-gripper joint")
+        for field in ("arms_down_pose", "arms_home_pose"):
+            pose = getattr(self, field)
+            if pose is None:
+                continue
+            if not pose:
+                raise ValueError(f"{field} must name at least one joint (omit it for none)")
+            for name, value in pose.items():
+                joint = by_name.get(name)
+                if joint is None:
+                    raise ValueError(f"{field} names {name!r}, which is not a joint")
+                if name in base or joint.role == "base":
+                    raise ValueError(f"{field} names base joint {name!r}: a pose never drives")
+                if not math.isfinite(value):
+                    raise ValueError(f"{field}[{name!r}] must be finite")
+                limits = joint.position_limits
+                if limits is not None and not limits[0] <= value <= limits[1]:
+                    raise ValueError(
+                        f"{field}[{name!r}]={value} is outside its position_limits {limits}"
+                    )
+            if all(by_name[n].role == "gripper" for n in pose):
+                # A move to a pose never drives a gripper (it may hold an object).
+                raise ValueError(f"{field} must name at least one non-gripper joint")
         return self
 
     @model_validator(mode="after")
@@ -6750,8 +6760,9 @@ class SuccessCondition(BaseModel):
 
     Two predicates: *at least ``min_count`` objects labelled ``object_label`` rest,
     released, with their box centres inside ``region``, and have for ``settle_s``*; or,
-    with ``arms_at_home``, *every arm joint measures at the robot manifest's
-    ``home_pose``* (judged by the rSkill runner from the measured joints, no tracker).
+    with ``arms_at_home``, *every hand is within the runner's ``arms_home_radius_m`` of where
+    the robot manifest's ``arms_home_pose`` puts it* (judged by the rSkill runner from the
+    measured joints and the manifest's kinematics, no tracker).
     ``openral_core.success.SuccessJudge`` judges it over the object tracker's
     ``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,
     with ``end_on_success``, ends a run that satisfies it.
@@ -17517,7 +17528,7 @@ class ExecuteRskillTool(_ReasonerToolBase):
             when the goal's prompt is the task's own text. Default
             ``True`` keeps the single-step task (``drive to x=4``) completing on
             that success.
-        start_from_home: Move the arms to the robot's ``RobotDescription.home_pose`` before
+        start_from_home: Move the arms to the robot's ``RobotDescription.arms_down_pose`` before
             the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a
             manipulation skill whose view or reach the arms' current pose would spoil. A
             robot with no home pose refuses a goal that asks for it.

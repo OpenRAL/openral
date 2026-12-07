@@ -4994,7 +4994,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 "station_perception_nodes": station_nodes or [""],
                 # ... and the tracker's station switch (empty = none: a fixed base).
                 "station_perception_service": _STATION_PERCEPTION_SERVICE if station else "",
-                # ... and the arms go to the manifest's home_pose (if any) as each manipulation
+                # ... and the arms go to the manifest's arms_down_pose (if any) as each manipulation
                 # goal ends, and are checked there before each drive.
                 "home_arms": station,
                 # Issue #418 step 1.4: the runner waits for its TARGET queries to ground
@@ -6736,7 +6736,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         )
 
     if (
-        (station and description.home_pose)
+        (station and description.arms_down_pose)
         or approach_skill_id == _MOVEIT_SKILL_ID
         or _moveit_skill_runs_on(description)
     ):
