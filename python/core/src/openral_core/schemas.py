@@ -17849,6 +17849,25 @@ class QuerySceneTool(_ReasonerToolBase):
     )
 
 
+class ClearHoldTool(_ReasonerToolBase):
+    """Tool variant — drop a stale hold the camera shows is not there.
+
+    The object tracker drops the hold named ``object_id`` only if it is unconfirmed (a
+    provisional, ambiguous or untracked bind: the safety kernel's payload is a stand-in,
+    not a measured object); a tracked hold is refused. It moves nothing and changes no
+    safety setting: the kernel then models the hand as empty, as the camera shows it.
+
+    Attributes:
+        tool: Discriminator (always ``"clear_hold"``).
+        object_id: The held object's id as WORLD_STATE's ``holding:`` line names it.
+        reason: What the camera showed (logged).
+    """
+
+    tool: Literal["clear_hold"] = "clear_hold"
+    object_id: str = Field(min_length=1, description="Held object id from WORLD_STATE holding.")
+    reason: str = Field(min_length=1, description="What query_scene showed about that hand.")
+
+
 class QueryTaskProgressTool(_ReasonerToolBase):
     """Tool variant (**read-only**) — ask the reward monitor how the task is going.
 
@@ -18178,6 +18197,7 @@ ReasonerToolCall: TypeAlias = Annotated[
     | ResolvePlaceTool
     | LocateInViewTool
     | QuerySceneTool
+    | ClearHoldTool
     | QueryTaskProgressTool
     | MemoryWriteTool
     | MemorySearchTool

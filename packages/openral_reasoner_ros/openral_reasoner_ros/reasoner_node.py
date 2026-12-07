@@ -57,6 +57,7 @@ from openral_core import (
     POLICY_KINDS,
     ROS_WRAPPER_KINDS,
     SIM_EXECUTABLE_CONTROL_MODES,
+    ClearHoldTool,
     ControllerEvidence,
     ControlMode,
     DecomposeMissionTool,
@@ -1172,6 +1173,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
         # Cached client for the query_scene service; created lazily on first use.
         self._query_scene_client: Any = None
+        # The question awaiting its answer: a tick that asks again before it lands is
+        # refused (aisle m19: a heartbeat tick re-asked each question, ~12 s each).
+        self._query_scene_pending: str | None = None
+        self._clear_hold_pub: Any = None
         # kind: reward rSkills — when true, offer the read-only ``query_task_progress`` tool
         # (ask the Robometer reward monitor for a windowed progress/success
         # assessment of the current task, via the
@@ -4011,6 +4016,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if isinstance(call, QuerySceneTool):
             self._dispatch_query_scene(call, traceparent=traceparent)
             return
+        if isinstance(call, ClearHoldTool):
+            self._dispatch_clear_hold(call)
+            return
         if isinstance(call, QueryTaskProgressTool):
             self._dispatch_query_task_progress(call, traceparent=traceparent)
             return
@@ -4611,7 +4619,17 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         With ``query_scene_by_reasoner`` the reasoner's own model answers instead, on the
         completion camera's latest frame (``_answer_query_scene_self``).
         """
+        if self._query_scene_pending is not None:
+            self._note_outcome(
+                "query_scene",
+                f"not asked: the answer to {self._query_scene_pending!r} is still on its way",
+                ok=False,
+                reflection="wait for that answer; it arrives as the next prompt.",
+                wake=False,
+            )
+            return
         if self._query_scene_by_reasoner:
+            self._query_scene_pending = call.question
             self._answer_query_scene_self(call, traceparent=traceparent)
             return
         try:
@@ -4643,6 +4661,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         req = QueryScene.Request()
         req.question = call.question
         req.camera = call.camera
+        self._query_scene_pending = call.question
         future = client.call_async(req)
         future.add_done_callback(
             lambda fut: self._on_query_scene_response(call, fut, traceparent=traceparent),
@@ -4662,6 +4681,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         try:
             resp = future.result()
         except Exception as exc:  # best-effort; a failed query must not kill the tick
+            self._query_scene_pending = None
             self.get_logger().warning(f"dispatch: query_scene response failed: {exc}")
             self._note_outcome(
                 "query_scene", f"no answer: the call failed ({exc!s:.120})", ok=False
@@ -4669,6 +4689,26 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         self._publish_scene_answer(
             call, resp.camera or call.camera, resp.answer if resp.ok else None, traceparent
+        )
+
+    def _dispatch_clear_hold(self, call: ClearHoldTool) -> None:
+        """Ask the object tracker to drop an unconfirmed hold (it refuses a tracked one)."""
+        if self._clear_hold_pub is None:
+            self._clear_hold_pub = self.create_publisher(
+                IDLString, "/openral/object_tracker/clear_hold", 10
+            )
+        msg = IDLString()
+        msg.data = call.object_id
+        self._clear_hold_pub.publish(msg)
+        self.get_logger().warning(
+            f"dispatch: clear_hold object_id={call.object_id!r} reason={call.reason!r}"
+        )
+        self._note_outcome(
+            "clear_hold",
+            f"asked the tracker to drop {call.object_id!r}",
+            ok=True,
+            reflection="WORLD_STATE shows whether it was dropped; if it still holds, tell the "
+            "operator.",
         )
 
     def _answer_query_scene_self(self, call: QuerySceneTool, *, traceparent: str | None) -> None:
@@ -4695,6 +4735,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             def _deliver() -> None:
                 if generation == self._llm_generation:
                     self._publish_scene_answer(call, camera, answer, traceparent)
+                else:  # a lifecycle transition landed first: the answer is stale
+                    self._query_scene_pending = None
 
             self._post_to_executor(_deliver)
 
@@ -4708,6 +4750,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self, call: QuerySceneTool, camera: str, answer: str | None, traceparent: str | None
     ) -> None:
         """Re-prompt with a ``query_scene`` answer (``None``: no answer)."""
+        self._query_scene_pending = None
         assert self._prompt_pub is not None
         cam = _camera_label(camera)
         if answer is not None:

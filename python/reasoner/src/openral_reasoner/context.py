@@ -346,7 +346,7 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "touches the scene outside a place allowance; nothing is latched. First check with "
         "query_scene whether the hand really holds it. If it does, place or release it before "
         "anything else: never send the arms home or drive while holding it. If the hand is "
-        "empty, the hold is stale: tell the operator."
+        "empty, the hold is stale: drop it with clear_hold (tell the operator if refused)."
     ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "

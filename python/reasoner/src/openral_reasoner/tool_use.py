@@ -327,7 +327,8 @@ DEFAULT_SYSTEM_PROMPT: str = (
     "to retry, fix the scene first, or move on. While WORLD_STATE says the "
     "robot holds an object, never send the arms home or drive: confirm with "
     "query_scene that it is really held, then place or release it; a hold "
-    "the camera does not confirm is stale, so tell the operator. "
+    "the camera shows empty is stale: drop it with clear_hold, and tell the "
+    "operator if it is refused. "
     # ── Other always-present tools ────────────────────────────────────
     "The palette always also includes: reload_gst_pipeline (swap a "
     "sensor's GStreamer pipeline at runtime), lifecycle_transition "
@@ -1863,7 +1864,7 @@ def _tool_palette_to_anthropic_tools(palette: ToolPalette) -> list[dict[str, obj
     # open-ended questions about the scene's state — task progress and
     # success/failure verification for the replanning ladder. No actuation.
     if palette.scene_query_available:
-        from openral_core import QuerySceneTool  # noqa: PLC0415
+        from openral_core import ClearHoldTool, QuerySceneTool  # noqa: PLC0415
 
         tools.append(
             {
@@ -1878,6 +1879,18 @@ def _tool_palette_to_anthropic_tools(palette: ToolPalette) -> list[dict[str, obj
                     "primary camera. No actuation."
                 ),
                 "input_schema": _llm_schema(QuerySceneTool),
+            },
+        )
+        tools.append(
+            {
+                "name": "clear_hold",
+                "description": (
+                    "Drop a stale hold: WORLD_STATE says a hand holds an object, but query_scene "
+                    "shows that hand empty. Pass the object_id from the holding line. Only an "
+                    "unconfirmed hold is dropped; a measured one is refused. Use it only after "
+                    "query_scene confirmed the hand is empty. Moves nothing."
+                ),
+                "input_schema": _llm_schema(ClearHoldTool),
             },
         )
 
