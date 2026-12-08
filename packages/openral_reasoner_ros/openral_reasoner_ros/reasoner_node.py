@@ -57,6 +57,7 @@ from openral_core import (
     POLICY_KINDS,
     ROS_WRAPPER_KINDS,
     SIM_EXECUTABLE_CONTROL_MODES,
+    AbandonTaskTool,
     ClearHoldTool,
     ControllerEvidence,
     ControlMode,
@@ -408,6 +409,9 @@ _SKILL_FAILURE_KIND_NAMES: dict[int, str] = {
 # `execute_server_wait_s` parameter before emitting KIND_CONTROLLER — never
 # blocking the executor thread.
 _EXECUTE_SKILL_SERVER_PROBE_S: float = 0.1
+#: The skill runner off the graph this long (s) with a goal in flight: the goal is lost
+#: (aisle m26: the runner process died after the drive succeeded, before its result).
+_RUNNER_GONE_S: float = 5.0
 _EXECUTE_SKILL_SERVER_RETRY_S: float = 0.25
 _LIFECYCLE_SERVER_PROBE_S: float = 0.1
 # The HAL advertises this topic only once its backend produces a policy state; a
@@ -1058,6 +1062,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # DeployScene.reasoner_notes: the operator's standing instructions for this cell,
         # appended to the system prompt as `## OPERATOR NOTES`. Empty omits the block.
         self.declare_parameter("reasoner_notes", "")
+        # DeployRuntime.operator_reply_timeout_s: how long an unanswered question to the
+        # operator, or a safety latch nobody resets, holds the mission (``_check_liveness``).
+        # 0 waits forever. *Calibration point.*
+        self.declare_parameter("operator_reply_timeout_s", 600.0)
+        # Past a goal's own budget (its patience, else the skill's max_execution_s) plus
+        # this, a goal with no result is given up: the runner's own deadline lost.
+        self.declare_parameter("inflight_grace_s", 120.0)
         # Reasoner playbooks + self-maintained memory §3 / Phase 5 — retrieval-under-cap: render at
         # most this many memory entries in the always-on `## MEMORY` block (top by importance then
         # recency; the tail stays searchable via memory_search). 0 = no cap.
@@ -1313,6 +1324,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if spatial_memory is not None and not self._palette.spatial_memory_available:
             self._palette = self._palette.model_copy(update={"spatial_memory_available": True})
         self._tick_timer: Any = None
+        self._liveness_timer: Any = None
+        # _check_liveness's clocks (monotonic s): the in-flight goal it times, when it saw
+        # the runner leave, and when the operator wait and the safety latch began.
+        self._liveness_goal: tuple[bytes, float] | None = None
+        self._runner_gone_since: float | None = None
+        self._operator_wait_since: float | None = None
+        self._latched_since: float | None = None
         self._prompt_pub: Any = None
         # EmitPromptTool publishers keyed by target topic (beyond the standing
         # /openral/prompt cascade publisher), created lazily per topic.
@@ -1945,6 +1963,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return TransitionCallbackReturn.FAILURE
         self._tick_hz = tick_hz
         self._tick_timer = self.create_timer(1.0 / tick_hz, self._on_tick)
+        self._liveness_timer = self.create_timer(1.0, self._check_liveness)
         self._is_active = True
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
@@ -1959,6 +1978,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if self._tick_timer is not None:
             self._tick_timer.cancel()
             self._tick_timer = None
+        if self._liveness_timer is not None:
+            self._liveness_timer.cancel()
+            self._liveness_timer = None
         # Drop any in-flight async LLM round-trip: its completion callback
         # compares generations and discards itself instead of dispatching
         # onto a deactivated node (the pre-async design could not be
@@ -4031,6 +4053,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if isinstance(call, DecomposeMissionTool):
             self._dispatch_decompose_mission(call)
             return
+        if isinstance(call, AbandonTaskTool):
+            self._dispatch_abandon_task(call, traceparent=traceparent)
+            return
         if isinstance(call, WaitTool):
             # Deliberate no-op: the LLM chose to observe. The rationale is
             # already on the reasoner span (ReasonerCore logs it); nothing to
@@ -5554,6 +5579,18 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._persist_ladder_state()
             return
         # action == "abandon" (no subdivision offer): advance with done=False.
+        self._abandon_and_advance(mission, active, verdict, traceparent=traceparent)
+
+    def _abandon_and_advance(
+        self,
+        mission: MissionState,
+        active: TaskState,
+        verdict: str,
+        *,
+        traceparent: str | None,
+        tick: bool = True,
+    ) -> None:
+        """Abandon ``active`` with ``verdict`` and activate the next task (or finish)."""
         nxt = self._renderer.advance_mission(done=False, verdict=verdict)
         self._persist_ladder_state()
         if nxt is not None:
@@ -5572,7 +5609,134 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 f"mission: task {active.task_id} abandoned ✗ ({verdict}); MISSION COMPLETE",
             )
             self._emit_mission_complete(mission, traceparent=traceparent)
-        self._on_tick(force=True, tier="C", trigger="verdict")
+        if tick:
+            self._on_tick(force=True, tier="C", trigger="verdict")
+
+    def _dispatch_abandon_task(self, call: AbandonTaskTool, *, traceparent: str | None) -> None:
+        """The model gives up the active task (``AbandonTaskTool``); refused mid-skill."""
+        mission = self._renderer.mission
+        active = mission.active() if mission is not None else None
+        if mission is None or active is None:
+            self._note_outcome("abandon_task", "refused: no active mission task", ok=False)
+            return
+        if self._active_rskill_goal is not None:
+            self._note_outcome(
+                "abandon_task",
+                "refused: a skill is still running; wait for its result",
+                ok=False,
+            )
+            return
+        self.get_logger().warning(f"mission: abandon_task {active.task_id}: {call.reason}")
+        self._abandon_and_advance(
+            mission, active, f"abandoned by the reasoner: {call.reason}", traceparent=traceparent
+        )
+
+    def _check_liveness(self) -> None:
+        """1 Hz: never wait forever on a goal, an operator or a latch nobody resets.
+
+        * A goal in flight whose runner left the graph for ``_RUNNER_GONE_S``, or with no
+          result past its budget (patience, else the skill's ``max_execution_s``) plus
+          ``inflight_grace_s``, fails as lost (``_fail_inflight_goal``).
+        * A question to the operator unanswered for ``operator_reply_timeout_s`` abandons
+          the active task: the mission moves on.
+        * A safety latch nobody reset for ``operator_reply_timeout_s`` ends the mission:
+          every remaining task is abandoned as blocked (the reasoner never resets a latch).
+        """
+        now = time.monotonic()
+        self._check_inflight_goal(now)
+        reply_s = float(self.get_parameter("operator_reply_timeout_s").value)
+        mission = self._renderer.mission
+        active = mission.active() if mission is not None else None
+        if self._renderer.awaiting_operator is None:
+            self._operator_wait_since = None
+        else:
+            if self._operator_wait_since is None:
+                self._operator_wait_since = now
+            since = self._operator_wait_since
+            if reply_s > 0 and now - since >= reply_s:
+                asked = self._renderer.awaiting_operator
+                self._renderer.awaiting_operator = None
+                self._operator_wait_since = None
+                self.get_logger().warning(
+                    f"reasoner.operator_reply_timeout after {reply_s:.0f}s: {asked!r}"
+                )
+                if mission is not None and active is not None and self._active_rskill_goal is None:
+                    self._abandon_and_advance(
+                        mission,
+                        active,
+                        f"no operator reply in {reply_s:.0f}s to: {asked}",
+                        traceparent=None,
+                    )
+        if not self._renderer.safety_latched:
+            self._latched_since = None
+            return
+        if self._latched_since is None:
+            self._latched_since = now
+        since = self._latched_since
+        if not (reply_s > 0 and now - since >= reply_s) or mission is None or active is None:
+            return
+        verdict = (
+            f"blocked: the safety stop stayed latched {reply_s:.0f}s; only an operator resets it"
+        )
+        self.get_logger().error(f"reasoner.mission_blocked {verdict}")
+        while (task := mission.active()) is not None:
+            self._abandon_and_advance(mission, task, verdict, traceparent=None, tick=False)
+
+    def _check_inflight_goal(self, now: float) -> None:
+        """``_check_liveness``'s goal leg: a lost runner, or no result past the budget."""
+        inflight = self._active_rskill_goal
+        if inflight is None:
+            self._liveness_goal = None
+            self._runner_gone_since = None
+            return
+        goal_handle, call, _traceparent = inflight
+        goal_id = bytes(goal_handle.goal_id.uuid)
+        if self._liveness_goal is None or self._liveness_goal[0] != goal_id:
+            self._liveness_goal = (goal_id, now)
+            self._runner_gone_since = None
+        client = self._execute_rskill_client
+        if client is not None and not client.server_is_ready():
+            if self._runner_gone_since is None:
+                self._runner_gone_since = now
+            gone = self._runner_gone_since
+            if now - gone >= _RUNNER_GONE_S:
+                self._fail_inflight_goal(
+                    f"the skill runner left the graph {now - gone:.0f}s ago mid-goal; its "
+                    "result is lost"
+                )
+            return
+        self._runner_gone_since = None
+        patience = self._effective_patience_s(call)
+        entry = self._palette.skill(call.rskill_id)
+        budget = patience if patience > 0 else (entry.max_execution_s if entry else None)
+        if budget is None:
+            return
+        elapsed = now - self._liveness_goal[1]
+        if elapsed > budget + float(self.get_parameter("inflight_grace_s").value):
+            self._fail_inflight_goal(
+                f"no result {elapsed:.0f}s after dispatch (budget {budget:.0f}s); the goal is lost"
+            )
+
+    def _fail_inflight_goal(self, reason: str) -> None:
+        """End the in-flight goal as failed with ``reason`` (the result path, no result)."""
+        inflight = self._active_rskill_goal
+        generation = self._active_dispatch_generation
+        if inflight is None or generation is None:
+            return
+        goal_handle, call, traceparent = inflight
+        self.get_logger().error(f"execute_rskill lost rskill_id={call.rskill_id!r}: {reason}")
+        with contextlib.suppress(Exception):  # reason: best-effort; the runner may be gone
+            goal_handle.cancel_goal_async()
+
+        from openral_core.exceptions import ROSRuntimeError
+
+        class _Lost:
+            def result(self) -> Any:
+                raise ROSRuntimeError(reason)
+
+        self._on_execute_rskill_result(
+            call, generation, bytes(goal_handle.goal_id.uuid), _Lost(), traceparent
+        )
 
     def _emit_mission_complete(self, mission: MissionState, *, traceparent: str | None) -> None:
         """Emit an honest operator-facing mission summary (self-prompt, §2).
