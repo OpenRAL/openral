@@ -461,7 +461,7 @@ _Advisory, queryable Layer-2 world model the S2 Reasoner consults to recall obje
   - `from_json(cls, path: str) -> RSkillEvalResult` [@classmethod] — Load and validate a single benchmark JSON. (L12424)
 - `prop _HF_HUB_ID_PATTERN, _SEMVER_PATTERN, _HF_DATASET_URI_PATTERN, _HTTPS_URL_PATTERN` — Regexes validating `RSkillManifest`'s URI/version/URL fields, pinned at module scope so the patterns stay greppable; `_WEIGHTS_URI_PATTERN` (`hf://org/repo[@rev]` or `local://path`) is defined above `QuantizationVariant`, which shares it. (L9812–9817)
   - `prop _RSKILL_NAME_PARTS, _RSKILL_ROS_NAME_PARTS, _RSKILL_PLAYBOOK_NAME_PARTS` — Expected hyphen-segment counts for the three name shapes. (L11839–11841)
-- `def repo_name_has_dtype_segment(name: str) -> bool` — Whether a weight-bearing rSkill id still ends in the legacy `-<quant>` segment; the publisher warns on such a name (ADR-0139). (L12138)
+- `def repo_name_has_dtype_segment(name: str) -> bool` — Whether a weight-bearing rSkill id still ends in the legacy `-<quant>` segment; the publisher warns on such a name (ADR-0139). (L12149)
 
 **Pydantic models — validation-matrix round verdicts (`outputs/validation-matrix/<round>/verdicts.json`)**
 
