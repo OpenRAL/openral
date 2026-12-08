@@ -14209,6 +14209,12 @@ class DeployRuntime(BaseModel):
     table or the bowl rim with no physical contact; 2026-10-21 decision, sim only,
     Safety-WG review and a hazard-log row owed). Only the kernel's contact rule reads it;
     the self-filter's mask keeps the one-link set. Backward-compatible addition."""
+    operator_reply_timeout_s: float | None = Field(default=None, ge=0.0)
+    """How long (s) the reasoner waits on the operator before its mission moves on without
+    them: an unanswered question to the operator abandons the active task, and a safety
+    latch nobody resets ends the mission (every remaining task abandoned as blocked). ``0``
+    waits forever; ``None`` keeps the reasoner's own default. A sim run with nobody at the
+    dashboard sets it short. Never resets a latch: only the operator does."""
     payload_world_contact_refuses: bool = False
     """The safety kernel refuses a chunk whose carried payload (an attached object) touches
     the world, without latching an e-stop: the arm keeps its last accepted command and the
@@ -18134,6 +18140,23 @@ class DecomposeMissionTool(_ReasonerToolBase):
         return [s.render() for s in self.subtasks]
 
 
+class AbandonTaskTool(_ReasonerToolBase):
+    """Tool variant — give up the mission's active task and move on to the next one.
+
+    For a task the reasoner cannot finish from here (a retry would repeat a failure the
+    scene shows is not recoverable, e.g. the object fell out of reach). The mission ledger
+    records it abandoned with ``reason`` and activates the next task; the last task's
+    abandon ends the mission. Refused while a skill is in flight. Moves nothing.
+
+    Attributes:
+        tool: Discriminator (always ``"abandon_task"``).
+        reason: Why the task is given up (logged, and shown on the mission ledger).
+    """
+
+    tool: Literal["abandon_task"] = "abandon_task"
+    reason: str = Field(min_length=1, description="Why this task cannot be finished from here.")
+
+
 class WaitTool(_ReasonerToolBase):
     """Tool variant — deliberate no-op: observe and wait for the next tick.
 
@@ -18193,6 +18216,7 @@ ReasonerToolCall: TypeAlias = Annotated[
     | LifecycleTransitionTool
     | EmitPromptTool
     | WaitTool
+    | AbandonTaskTool
     | RecallObjectTool
     | ResolvePlaceTool
     | LocateInViewTool

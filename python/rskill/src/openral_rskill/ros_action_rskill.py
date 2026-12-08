@@ -69,6 +69,9 @@ if TYPE_CHECKING:
     # uses `Any` to avoid the hard import.
     pass
 
+#: Action clients out of every wait set, destroyed at the next shutdown (``_shutdown_impl``).
+_RETIRED_ACTION_CLIENTS: list[Any] = []
+
 __all__ = [
     "CUMOTION_PIPELINE_ID",
     "ROSActionRskill",
@@ -751,12 +754,22 @@ class ROSActionRskill(rSkillBase):
         """Pause execution. The client stays connected for the next ``activate``."""
 
     def _shutdown_impl(self) -> None:
-        """Release the wrapped ActionClient / service client."""
+        """Release the wrapped ActionClient / service client.
+
+        An action client is taken out of the node's wait set now and destroyed one shutdown
+        later: destroyed here (the goal thread), a MultiThreadedExecutor still holding it in
+        its current wait set took its pending feedback from a freed handle and the runner
+        process died before the goal's result went out (aisle m26: the drive succeeded, the
+        reasoner waited 25 min on it).
+        """
         if self._client is None:
             return
         try:
             if self._interface_kind == "action":
-                self._client.destroy()
+                self._node.remove_waitable(self._client)
+                while _RETIRED_ACTION_CLIENTS:
+                    _RETIRED_ACTION_CLIENTS.pop().destroy()
+                _RETIRED_ACTION_CLIENTS.append(self._client)
             else:
                 self._node.destroy_client(self._client)
         finally:

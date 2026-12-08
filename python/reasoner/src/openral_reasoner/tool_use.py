@@ -328,7 +328,11 @@ DEFAULT_SYSTEM_PROMPT: str = (
     "robot holds an object, never send the arms home or drive: confirm with "
     "query_scene that it is really held, then place or release it; a hold "
     "the camera shows empty is stale: drop it with clear_hold, and tell the "
-    "operator if it is refused. "
+    "operator if it is refused. A task the scene shows cannot be finished "
+    "from here (a retry would fail the same way): abandon_task with the "
+    "reason and go on to the next one, rather than waiting on an operator. "
+    "An unanswered question to the operator lapses after the deployment's "
+    "operator reply budget and the active task is abandoned. "
     # ── Other always-present tools ────────────────────────────────────
     "The palette always also includes: reload_gst_pipeline (swap a "
     "sensor's GStreamer pipeline at runtime), lifecycle_transition "
@@ -1661,6 +1665,7 @@ def _tool_palette_to_anthropic_tools(palette: ToolPalette) -> list[dict[str, obj
     # Lazy import — pydantic is already a hard dep; importing here keeps
     # ``ToolPalette`` symbol-free in non-reasoner code paths.
     from openral_core import (  # noqa: PLC0415
+        AbandonTaskTool,
         EmitPromptTool,
         ExecuteRskillTool,
         LifecycleTransitionTool,
@@ -1747,6 +1752,13 @@ def _tool_palette_to_anthropic_tools(palette: ToolPalette) -> list[dict[str, obj
             "would just repeat a call whose outcome has not changed. `until` names what "
             "you wait for; `timeout_s` bounds the wait. Never pick it to avoid a "
             "decision the snapshot clearly demands.",
+        ),
+        (
+            "abandon_task",
+            AbandonTaskTool,
+            "Give up the mission's active task and move on to the next one, when it cannot "
+            "be finished from here (the scene shows a retry would fail the same way). Say why "
+            "in `reason`. Never while a skill is running. Moves nothing.",
         ),
     ):
         schema = _llm_schema(cls)

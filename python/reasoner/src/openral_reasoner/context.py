@@ -1568,7 +1568,8 @@ class ContextRenderer:
             return (
                 f"LATCHED reason={st.reason or '?'}{self._age(st.stamp_ns)} — every motion is "
                 "refused until the operator resets the e-stop. Do not dispatch skills; tell "
-                "the operator what stopped and wait(until='operator')."
+                "the operator what stopped and wait(until='operator'). If nobody resets it in "
+                "the operator reply budget, the mission ends as blocked on its own."
             )
         if st.reason.startswith("hold_"):
             return (

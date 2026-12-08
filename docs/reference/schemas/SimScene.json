@@ -781,6 +781,19 @@
           "title": "Workspace Contact Wrist Links",
           "type": "integer"
         },
+        "operator_reply_timeout_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operator Reply Timeout S"
+        },
         "payload_world_contact_refuses": {
           "default": false,
           "title": "Payload World Contact Refuses",

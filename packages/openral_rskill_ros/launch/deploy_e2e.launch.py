@@ -3842,6 +3842,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     carrier_contents: dict[str, object] = {}
     carrier_links: list[str] = []
     reasoner_notes = ""
+    operator_reply_timeout_s: float | None = None
     if deploy_config:
         from openral_core import DeployScene
 
@@ -3853,6 +3854,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         scene_unit = _scene.robot_unit
         if _scene.runtime is not None:
             joint_states_override = _scene.runtime.joint_states_topic
+            operator_reply_timeout_s = _scene.runtime.operator_reply_timeout_s
         if _scene.scene is not None:
             scene_backend = str(getattr(_scene.scene.backend, "value", _scene.scene.backend))
             if hal_mode == "sim":
@@ -4632,6 +4634,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         reasoner_params["nav_goals_json"] = nav_goals_json
     if reasoner_notes:  # the scene's standing instructions (DeployScene.reasoner_notes)
         reasoner_params["reasoner_notes"] = reasoner_notes
+    if operator_reply_timeout_s is not None:  # DeployRuntime.operator_reply_timeout_s
+        reasoner_params["operator_reply_timeout_s"] = float(operator_reply_timeout_s)
     reasoner_params["object_tracking"] = object_tracking
     # The deployment's declared grasping hand: a grasp_target naming no contact_links takes it,
     # so the reasoner never guesses which hand a learned policy grasps with (empty arrays are
