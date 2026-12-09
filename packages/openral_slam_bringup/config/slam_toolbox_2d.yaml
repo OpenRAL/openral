@@ -56,12 +56,14 @@
     # 1.0 rad barely penalise a 1-2 cm shift, so along a corridor that is
     # featureless on one axis (the AMR restock aisle: repeating uprights)
     # a near-flat response lets every re-match of a stationary base settle a
-    # little off and the map slides (openral#782). At 0.05 m / 0.1 rad a 2 cm
-    # / 1 deg shift costs ~6% / ~0.6% of the response: an ambiguous match keeps
-    # the odometry estimate, a real feature still wins (the floors cap the
-    # penalty at 50% / 10%). Measured on the two-robot aisle, see #782.
-    distance_variance_penalty: 0.05
-    angle_variance_penalty: 0.1
+    # little off and the map slides (openral#782). At 0.1 m a 2 cm shift costs
+    # 0.8% of the response (upstream: 0.03%), so an ambiguous match keeps the
+    # odometry estimate while a real feature still wins (the floor caps it at
+    # 50%). The angle penalty is tightened less: wheel odometry's heading is
+    # the weaker prior, and 0.1 rad gave larger yaw errors and slower docking
+    # on the two-robot aisle than 0.5 rad (measurements in #782's PR).
+    distance_variance_penalty: 0.1
+    angle_variance_penalty: 0.5
     scan_buffer_size: 10
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.1
