@@ -323,6 +323,9 @@ DIFF_DOCK_TURN_ACCEL_RAD_S2 = 0.5
 #: How long the base stands still after the controller's success before the goal is re-checked
 #: (``settle_tree``): longer than a 0.4 rad/s turn takes to ramp out at 1.0 rad/s^2, plus latency.
 DOCK_SETTLE_S = 1.0
+#: Settle-and-check rounds (``settle_tree``). Two: one round left a corrected base accepted at a
+#: direction reversal (near zero speed, still commanded) to turn on 0.9 deg (q5090 t5).
+DOCK_SETTLE_PASSES = 2
 
 
 def _dock_differential(params: dict[str, Any]) -> None:
@@ -541,21 +544,22 @@ def backup_recovery_tree(stock_xml: str, backup_m: float, speed_m_s: float) -> s
     return ET.tostring(tree.getroot(), encoding="unicode")
 
 
-def settle_tree(tree_xml: str, settle_s: float) -> str:
+def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES) -> str:
     """A navigate-to-pose tree that succeeds only once the base has settled on the goal.
 
     The controller's success ends the drive with the base possibly still moving (a drive ramps
     to a stop after the zero command). The navigation sequence ``NavigateWithReplanning`` is
-    followed by a ``Wait`` of ``settle_s`` and one more ``FollowPath`` on the same path: on a
-    settled base inside the goal checker's tolerance it succeeds at once, without a command; a
-    base that settled outside it is driven back, or the controller fails and the tree's
-    recovery takes over. Either way ``NavigateToPose`` never succeeds on the pose the base had
-    when the controller stopped. One settle: the correction itself ends on a stopped base
-    (``StoppedGoalChecker``).
+    followed by ``passes`` rounds (``Repeat``) of a ``Wait`` of ``settle_s`` and one more
+    ``FollowPath`` on the same path: on a settled base inside the goal checker's tolerance it
+    succeeds at once, without a command; a base that settled outside it is driven back, or the
+    controller fails and the tree's recovery takes over. ``NavigateToPose`` never succeeds on
+    the pose the base had when the controller stopped, and a correction is itself re-checked
+    after the next settle. The last round's correction is not re-checked: ``passes`` bounds it.
 
     Args:
         tree_xml: The tree's XML text (Nav2's stock tree, or ``backup_recovery_tree``'s).
         settle_s: ``Wait``'s ``wait_duration``.
+        passes: How many settle-and-check rounds (``Repeat num_cycles``).
 
     Returns:
         The XML text.
@@ -582,8 +586,10 @@ def settle_tree(tree_xml: str, settle_s: float) -> str:
     parent.remove(navigate)
     parent.insert(index, sequence)
     sequence.append(navigate)
-    ET.SubElement(sequence, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
-    recheck = ET.SubElement(sequence, "FollowPath", dict(follow.attrib))
+    repeat = ET.SubElement(sequence, "Repeat", name="SettleRounds", num_cycles=str(passes))
+    settle = ET.SubElement(repeat, "Sequence", name="SettleAndCheck")
+    ET.SubElement(settle, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
+    recheck = ET.SubElement(settle, "FollowPath", dict(follow.attrib))
     recheck.set("name", "SettledGoalCheck")
     return ET.tostring(root, encoding="unicode")
 

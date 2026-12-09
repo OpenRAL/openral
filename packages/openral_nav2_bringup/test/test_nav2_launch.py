@@ -577,17 +577,21 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
 
 
 def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
-    """Navigation, then ``Wait``, then the same ``FollowPath`` again: nothing else changes."""
+    """Navigation, then ``Repeat(Wait, same FollowPath)``: nothing else changes."""
     import xml.etree.ElementTree as ET
 
     mod = _import_launch_module()
     stock = mod._stock_nav_to_pose_tree()
     for base in (Path(stock).read_text(), mod.backup_recovery_tree(stock, 0.095, 0.05)):
-        built = ET.fromstring(mod.settle_tree(base, 1.5))
+        built = ET.fromstring(mod.settle_tree(base, 1.5, 3))
         settle = built.find(".//Sequence[@name='NavigateAndSettle']")
         assert settle is not None
-        navigate, wait, recheck = list(settle)
+        navigate, repeat = list(settle)
         assert navigate.get("name") == "NavigateWithReplanning"
+        assert repeat.tag == "Repeat"
+        assert repeat.get("num_cycles") == "3"
+        (round_,) = list(repeat)
+        wait, recheck = list(round_)
         assert wait.tag == "Wait"
         assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
         follow = navigate.find(".//FollowPath")
@@ -602,6 +606,7 @@ def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
         recovery.remove(settle)
         recovery.insert(0, navigate)
         assert ET.tostring(built) == ET.tostring(ET.fromstring(base))
+    assert 'num_cycles="2"' in mod.settle_tree(Path(stock).read_text(), 1.0)
 
 
 def test_settle_tree_refuses_a_tree_without_the_navigation_sequence() -> None:

@@ -112,8 +112,8 @@ in-place turn is blocked by a nearby obstacle.
 
 The controller's success still leaves a base that may be moving: a drive ramps
 to a stop after its zero command. So the base's navigate-to-pose tree
-(`settle_tree`) follows the navigation with a 1 s `Wait` and one more
-`FollowPath` on the same path. On a base that stood still inside the
+(`settle_tree`) follows the navigation with two rounds of a 1 s `Wait` and
+one more `FollowPath` on the same path, so a correction is itself re-checked. On a base that stood still inside the
 tolerance it succeeds at once; a base that settled outside it is driven back,
 or the controller fails into the tree's recovery. `NavigateToPose`, and so the
 navigation rSkill's result to the reasoner, succeeds only after that check.
