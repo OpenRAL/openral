@@ -306,7 +306,10 @@ def _cap_speeds(
 #: 1.3-6.3 cm and 1.1-3.5 deg, the base still turning at the shim's 0.4 rad/s when the goal was
 #: accepted, then coasting 4-5 deg on its drive's 1.0 rad/s^2 ramp. Now the goal is accepted only
 #: on a stopped base (``StoppedGoalChecker``) inside these tolerances, re-checked after a settle.
-DIFF_DOCK_XY_TOLERANCE_M = 0.01
+#: 1 cm was too tight (q5090 t3): the shim resets its position latch on every 1 Hz replan, and
+#: once SLAM jitter put the base outside 1 cm the tiny path's heading swung it +-15 deg for
+#: minutes. 2 cm holds; the rest of the true-pose error is SLAM map drift (#782).
+DIFF_DOCK_XY_TOLERANCE_M = 0.02
 DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
 #: The base counts as stopped below these (``StoppedGoalChecker``): measured odometry twist.
 DIFF_DOCK_STOPPED_M_S = 0.01
