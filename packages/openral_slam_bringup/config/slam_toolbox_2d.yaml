@@ -50,6 +50,18 @@
     # transient startup odom-TF race.
     minimum_travel_distance: 0.0
     minimum_travel_heading: 0.0
+    # How hard the scan matcher pulls a match back toward the odometry
+    # prediction (karto: response *= 1 - 0.2 * d^2 / penalty^2, floored at
+    # minimum_distance_penalty / minimum_angle_penalty). The upstream 0.5 m /
+    # 1.0 rad barely penalise a 1-2 cm shift, so along a corridor that is
+    # featureless on one axis (the AMR restock aisle: repeating uprights)
+    # a near-flat response lets every re-match of a stationary base settle a
+    # little off and the map slides (openral#782). At 0.05 m / 0.1 rad a 2 cm
+    # / 1 deg shift costs ~6% / ~0.6% of the response: an ambiguous match keeps
+    # the odometry estimate, a real feature still wins (the floors cap the
+    # penalty at 50% / 10%). Measured on the two-robot aisle, see #782.
+    distance_variance_penalty: 0.05
+    angle_variance_penalty: 0.1
     scan_buffer_size: 10
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.1
