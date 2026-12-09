@@ -296,7 +296,7 @@ _FAILURE_KIND_REFLECTIONS: dict[str, str] = {
 _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
     "gpu_out_of_memory": (
         "the GPU ran out of memory running this skill — it is withdrawn until the operator "
-        "frees VRAM and rebuilds the skill palette; tell the operator, and use a smaller or "
+        "frees VRAM and re-admits it; tell the operator, and use a smaller or "
         "quantized skill if one fits."
     ),
     "vram_insufficient": (
@@ -763,6 +763,48 @@ def render_playbooks_block(entries: list[tuple[str, str]]) -> str:
     return "\n".join(parts)
 
 
+READMIT_RSKILLS_SERVICE: Final = "/openral/readmit_rskills"
+
+
+def render_rskills_block(
+    declared: frozenset[str] | None,
+    in_palette: frozenset[str],
+    retired: Mapping[str, str],
+) -> str | None:
+    """Render the ``## RSKILLS`` block: the robot's rSkill set, the palette, the retired.
+
+    ``declared`` is the robot's rSkill set (``OPENRAL_RSKILLS``); ``retired`` maps each
+    rSkill withdrawn after a permanent failure to its reason (a re-seed keeps it out until
+    the operator calls ``/openral/readmit_rskills``). ``None`` when there is no set and
+    nothing is retired, so a robot without a set sees the same context as before.
+
+    Example:
+        >>> render_rskills_block(None, frozenset({"a"}), {}) is None
+        True
+        >>> print(render_rskills_block(None, frozenset({"a"}), {"b": "gpu_out_of_memory"}))
+        robot's rSkill set: not declared (every installed rSkill that fits this robot)
+        in your palette: a
+        retired (not offered until the operator re-admits them): b (gpu_out_of_memory)
+    """
+    if declared is None and not retired:
+        return None
+    lines = [
+        "robot's rSkill set: "
+        + (
+            ", ".join(sorted(declared)) or "(empty)"
+            if declared is not None
+            else "not declared (every installed rSkill that fits this robot)"
+        ),
+        "in your palette: " + (", ".join(sorted(in_palette)) or "(none)"),
+    ]
+    if retired:
+        lines.append(
+            "retired (not offered until the operator re-admits them): "
+            + ", ".join(f"{i} ({why})" for i, why in sorted(retired.items()))
+        )
+    return "\n".join(lines)
+
+
 def render_robot_self_model(description: RobotDescription) -> str:
     """Render the static **robot self-model** ("robot resume") text block.
 
@@ -900,6 +942,8 @@ class ContextRenderer:
         # The rendered `## MEMORY` block (the self-
         # maintained MEMORY.md), set via `set_memory_block`. None omits the section.
         self._memory_block: str | None = None
+        # The `## RSKILLS` block (`render_rskills_block`), set via `set_rskills_block`.
+        self._rskills_block: str | None = None
         # The active mission (ordered task queue). Set via
         # `set_mission`, advanced via `advance_mission`; rendered as `## MISSION`.
         # None (or an empty mission) omits the section.
@@ -985,6 +1029,13 @@ class ContextRenderer:
         the updated memory next tick. Static config — does not bump ``seq``.
         """
         self._memory_block = memory_block
+
+    def set_rskills_block(self, block: str | None) -> None:
+        """Set (or clear) the ``## RSKILLS`` block (``render_rskills_block``).
+
+        Re-set on every palette change. Static config — does not bump ``seq``.
+        """
+        self._rskills_block = block
 
     def set_spatial_memory(self, graph: SceneGraph | None) -> None:
         """Set (or clear) the spatial-memory snapshot behind ``memory_objects``.
@@ -1426,10 +1477,10 @@ class ContextRenderer:
 
         Returns:
             A multi-section text block: optional ``## ROBOT`` self-model,
-            ``## MEMORY``, ``## MISSION`` (the active task queue, when a
-            non-empty mission is set), ``## SAFETY`` (the latched safety state,
-            once one arrived), and ``## REWARD`` (the latest two-head reward
-            assessment, when set) followed by ``## WORLD_STATE``,
+            ``## MEMORY``, ``## RSKILLS`` (the robot's rSkill set and the retired ones),
+            ``## MISSION`` (the active task queue, when a non-empty mission is set),
+            ``## SAFETY`` (the latched safety state, once one arrived), and ``## REWARD``
+            (the latest two-head reward assessment, when set) followed by ``## WORLD_STATE``,
             ``## EXECUTION``, ``## FAILURES``, ``## PERCEPTION``, ``## PROMPTS``.
         """
         sections: list[str] = []
@@ -1437,6 +1488,8 @@ class ContextRenderer:
             sections += ["## ROBOT", self._robot_model, ""]
         if self._memory_block is not None:
             sections += [self._memory_block, ""]
+        if self._rskills_block is not None:
+            sections += ["## RSKILLS", self._rskills_block, ""]
         if self._mission is not None and not self._mission.is_empty():
             sections += ["## MISSION", self._mission.render(), ""]
         if self._safety is not None:

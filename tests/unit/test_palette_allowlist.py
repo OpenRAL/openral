@@ -134,3 +134,23 @@ def test_the_deploys_pre_launch_checks_follow_the_list(monkeypatch: pytest.Monke
     assert len(every) > 2
     monkeypatch.setenv("OPENRAL_RSKILLS", f"{every[0]},OpenRAL/rskill-not-installed")
     assert [m.name for m in _capability_matched_manifests(root, robot)] == [every[0]]
+
+
+def test_llm_context_shows_the_list_the_palette_and_the_retired() -> None:
+    """``## RSKILLS`` (#787): the robot's list, what is in the palette, what is retired and why."""
+    from openral_reasoner.context import ContextRenderer, render_rskills_block
+
+    full = build_tool_palette(installed_skills=_load_intree(), robot_capabilities=_franka())
+    first, second = sorted(full.execute_rskill_ids)[:2]
+    block = render_rskills_block(
+        frozenset({first, second}), frozenset({first}), {second: "gpu_out_of_memory"}
+    )
+    assert block is not None
+    renderer = ContextRenderer()
+    renderer.set_rskills_block(block)
+    out = renderer.render(world_state=None)
+    assert f"robot's rSkill set: {first}, {second}" in out
+    assert f"in your palette: {first}\n" in out
+    assert f"{second} (gpu_out_of_memory)" in out
+    # No list and nothing retired: no section, the context is what it was before #787.
+    assert render_rskills_block(None, full.execute_rskill_ids, {}) is None

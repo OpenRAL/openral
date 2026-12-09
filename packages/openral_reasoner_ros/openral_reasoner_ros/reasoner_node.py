@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -121,6 +121,7 @@ from openral_reasoner.completion import (
     resolve_patience_s as _resolve_patience_s,
 )
 from openral_reasoner.context import (
+    READMIT_RSKILLS_SERVICE,
     ContextRenderer,
     ExecutionEventRecord,
     FailureEventRecord,
@@ -134,6 +135,7 @@ from openral_reasoner.context import (
     reflect_on_reward_plateau,
     render_playbooks_block,
     render_robot_self_model,
+    render_rskills_block,
     task_outcome_judged,
     task_outcome_judged_success,
     task_outcome_text,
@@ -715,34 +717,47 @@ def _rskill_failure_kind(result: Any) -> int:
     return _failure_kind_value("FAILURE_UNKNOWN") if reason else 0
 
 
-def _palette_after_rskill_failure(
-    palette: ToolPalette,
-    rskill_id: str,
-    failure_kind: int,
-    evidence_json: str = "",
-) -> ToolPalette:
-    """Drop a skill after a typed, session-persistent availability failure.
+def _permanent_failure_reason(failure_kind: int, evidence_json: str = "") -> str | None:
+    """Why a failure retires its skill (an evidence state or ``FAILURE_*`` name), else ``None``.
 
     Classifies on the ``failure_kind`` uint8 (see ``_rskill_failure_kind``),
     not on the ``failure_reason`` prose it used to prefix-match, or on a
     ``ControllerEvidence`` state in ``_PERMANENT_FAILURE_EVIDENCE_STATES``.
     """
     if failure_kind == 0:  # FAILURE_NONE — unclassified, never "permanently broken"
-        return palette
+        return None
     try:
         state = json.loads(evidence_json).get("state") if evidence_json else None
     except (ValueError, AttributeError):
         state = None
-    if failure_kind not in {_failure_kind_value(n) for n in _PERMANENT_FAILURE_KIND_NAMES} and (
-        not isinstance(state, str) or state not in _PERMANENT_FAILURE_EVIDENCE_STATES
-    ):
+    if isinstance(state, str) and state in _PERMANENT_FAILURE_EVIDENCE_STATES:
+        return state
+    name = _failure_kind_name(failure_kind)
+    return name if name in _PERMANENT_FAILURE_KIND_NAMES else None
+
+
+def _palette_without(palette: ToolPalette, rskill_ids: Collection[str]) -> ToolPalette:
+    """``palette`` without the skills in ``rskill_ids`` (``palette`` itself if none are in it)."""
+    if not palette.execute_rskill_ids & set(rskill_ids):
         return palette
     return palette.model_copy(
         update={
-            "skills": tuple(skill for skill in palette.skills if skill.rskill_id != rskill_id),
-            "execute_rskill_ids": palette.execute_rskill_ids - {rskill_id},
+            "skills": tuple(s for s in palette.skills if s.rskill_id not in rskill_ids),
+            "execute_rskill_ids": palette.execute_rskill_ids - set(rskill_ids),
         }
     )
+
+
+def _palette_after_rskill_failure(
+    palette: ToolPalette,
+    rskill_id: str,
+    failure_kind: int,
+    evidence_json: str = "",
+) -> ToolPalette:
+    """Drop a skill after a typed, session-persistent failure (``_permanent_failure_reason``)."""
+    if _permanent_failure_reason(failure_kind, evidence_json) is None:
+        return palette
+    return _palette_without(palette, {rskill_id})
 
 
 def _should_offer_subdivision(
@@ -1410,6 +1425,12 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # The robot's curated rSkill list (OPENRAL_RSKILLS, an openral.com account setting):
         # every palette build admits only these actuating skills. None: no restriction.
         self._allowed_rskill_ids: frozenset[str] | None = allowed_rskills_from_env()
+        # rSkills retired after a permanent failure (id → reason, e.g. gpu_out_of_memory).
+        # Every palette build leaves them out (``set_palette``), so a re-seed — configure,
+        # /openral/skill_registry_changed, a policy-state publisher change — does not bring
+        # them back; only the operator's /openral/readmit_rskills (or a new deploy) does.
+        self._retired_rskills: dict[str, str] = {}
+        self._readmit_srv: Any = None
         self._deactivated_vram_peers: list[str] = []
         # Pending skill-goal deadline timers, keyed by goal-uuid bytes so
         # the result callback can cancel the deadline timer when the
@@ -1615,6 +1636,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 "/openral/skill_registry_changed",
                 self._on_skill_registry_changed,
                 _QOS_REGISTRY_CHANGED,
+            )
+        # The operator's "GPU memory freed, re-admit": lifts every retirement and re-seeds.
+        if self._readmit_srv is None:
+            from std_srvs.srv import Trigger
+
+            self._readmit_srv = self.create_service(
+                Trigger, READMIT_RSKILLS_SERVICE, self._on_readmit_rskills
             )
 
         # Publisher for EmitPromptTool dispatch.
@@ -3463,7 +3491,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 "on_demand_detectors": capability_palette.on_demand_detectors,
             }
         )
-        self._palette = new_palette
+        self.set_palette(new_palette)
         # The dashboard offers the skills the palette admits, after every filter above
         # (servers up, state contract, action mode, import deps), never more.
         self._emit_robot_manifest(description, importable)
@@ -7029,19 +7057,30 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
 
     def _retire_if_unavailable(self, rskill_id: str, result: Any) -> None:
-        """Drop ``rskill_id`` after a permanent failure (``_palette_after_rskill_failure``)."""
-        updated_palette = _palette_after_rskill_failure(
-            self._palette,
-            rskill_id,
-            _rskill_failure_kind(result),
-            str(getattr(result, "evidence_json", "") or ""),
+        """Retire ``rskill_id`` after a permanent failure (``_permanent_failure_reason``)."""
+        why = _permanent_failure_reason(
+            _rskill_failure_kind(result), str(getattr(result, "evidence_json", "") or "")
         )
-        if updated_palette != self._palette:
-            self._palette = updated_palette
-            self.get_logger().warning(
-                f"execute_rskill removing unavailable rskill_id={rskill_id!r} "
-                f"from the palette until it is rebuilt (reason={result.failure_reason!r})",
-            )
+        if why is None or rskill_id not in self._palette.execute_rskill_ids:
+            return
+        self._retired_rskills[rskill_id] = why
+        self.set_palette(self._palette)
+        self.get_logger().warning(
+            f"execute_rskill retiring rskill_id={rskill_id!r} ({why}) until the operator "
+            f"re-admits it ({READMIT_RSKILLS_SERVICE}); failure_reason={result.failure_reason!r}",
+        )
+
+    def _on_readmit_rskills(self, request: Any, response: Any) -> Any:
+        """``/openral/readmit_rskills``: lift every retirement and re-seed the palette."""
+        del request
+        readmitted = sorted(self._retired_rskills)
+        self._retired_rskills.clear()
+        self._on_skill_registry_changed(None)  # the same re-seed a registry change runs
+        self.set_palette(self._palette)  # refresh ## RSKILLS even when the re-seed was skipped
+        response.success = True
+        response.message = "re-admitted: " + (", ".join(readmitted) or "(none retired)")
+        self.get_logger().info(f"rSkill palette: {response.message}")
+        return response
 
     def _handle_object_query_result(
         self,
@@ -7378,8 +7417,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         return tuple(self._dispatched_calls)
 
     def set_palette(self, palette: ToolPalette) -> None:
-        """Replace the active palette (rebuilt on ``/openral/skill_registry_changed``)."""
-        self._palette = palette
+        """Replace the active palette, minus the retired rSkills; refresh ``## RSKILLS``."""
+        self._palette = _palette_without(palette, self._retired_rskills)
+        self._renderer.set_rskills_block(
+            render_rskills_block(
+                self._allowed_rskill_ids, self._palette.execute_rskill_ids, self._retired_rskills
+            )
+        )
 
 
 def main(args: list[str] | None = None) -> int:
