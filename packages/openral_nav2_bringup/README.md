@@ -104,10 +104,10 @@ base file's `vx`) and 0.3 rad/s.
 position with `GoalAngleCritic` off, then the shim turns in place to the goal
 heading, slowing into it at 0.5 rad/s² (half the AMR drive's own 1.0 rad/s²
 ramp, so the base follows the profile despite the command latency). The goal
-checker is a `StoppedGoalChecker` at 2 cm / 0.5 deg that also needs the
+checker is a `StoppedGoalChecker` at 3 cm / 0.5 deg that also needs the
 measured odometry twist under 0.01 m/s and 0.02 rad/s, and a
 `PoseProgressChecker` counts the turn as progress. `GoalAngleCritic` stays on
-only inside the 2 cm tolerance, so MPPI still steers the heading if the shim's
+only inside the 3 cm tolerance, so MPPI still steers the heading if the shim's
 in-place turn is blocked by a nearby obstacle.
 
 The controller's success still leaves a base that may be moving: a drive ramps
