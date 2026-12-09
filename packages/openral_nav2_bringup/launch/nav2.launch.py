@@ -301,11 +301,23 @@ def _cap_speeds(
 
 
 #: Differential-base docking (``_dock_differential``). Measured on the two-robot AMR restock aisle
-#: (q5090, true pose vs goal, 8 docks): MPPI alone with the base file's 0.25 m / 0.05 rad tolerance
-#: stopped 7-13 cm along the aisle and 2.4-2.6 deg off; with these, 2-10 cm (the rest is SLAM
-#: map-vs-truth) and <= 1.3 deg.
-DIFF_DOCK_XY_TOLERANCE_M = 0.03
-DIFF_DOCK_YAW_TOLERANCE_RAD = 0.02
+#: (q5090, true pose vs goal): MPPI alone with the base file's 0.25 m / 0.05 rad tolerance stopped
+#: 7-13 cm along the aisle and 2.4-2.6 deg off; the shim with a 3 cm / 0.02 rad tolerance (#774)
+#: 1.3-6.3 cm and 1.1-3.5 deg, the base still turning at the shim's 0.4 rad/s when the goal was
+#: accepted, then coasting 4-5 deg on its drive's 1.0 rad/s^2 ramp. Now the goal is accepted only
+#: on a stopped base (``StoppedGoalChecker``) inside these tolerances, re-checked after a settle.
+DIFF_DOCK_XY_TOLERANCE_M = 0.01
+DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
+#: The base counts as stopped below these (``StoppedGoalChecker``): measured odometry twist.
+DIFF_DOCK_STOPPED_M_S = 0.01
+DIFF_DOCK_STOPPED_RAD_S = 0.02
+#: The shim's turn deceleration (rad/s^2): it slows as sqrt(2 * a * remaining angle). Half the
+#: OpenAMRobot drive's own 1.0 rad/s^2 ramp, so the base can follow the profile with the
+#: command pipeline's latency to spare instead of arriving at speed.
+DIFF_DOCK_TURN_ACCEL_RAD_S2 = 0.5
+#: How long the base stands still after the controller's success before the goal is re-checked
+#: (``settle_tree``): longer than a 0.4 rad/s turn takes to ramp out at 1.0 rad/s^2, plus latency.
+DOCK_SETTLE_S = 1.0
 
 
 def _dock_differential(params: dict[str, Any]) -> None:
@@ -317,9 +329,12 @@ def _dock_differential(params: dict[str, Any]) -> None:
     dock tolerance (a fallback for a blocked shim turn), and
 
     ``RotationShimController`` (wrapping MPPI, same ``FollowPath`` params) turns in place to the
-    goal heading at the end (``rotate_to_goal_heading``) and onto the path at the start. The goal
-    checker tightens to ``DIFF_DOCK_*``; the progress checker allows the slow final approach and
-    counts the in-place turn as progress (``PoseProgressChecker``).
+    goal heading at the end (``rotate_to_goal_heading``) and onto the path at the start, slowing
+    down into the heading (``DIFF_DOCK_TURN_ACCEL_RAD_S2``). The goal checker tightens to
+    ``DIFF_DOCK_*`` and accepts only a stopped base (``StoppedGoalChecker`` on the measured
+    odometry twist); the progress checker allows the slow final approach and counts the in-place
+    turn as progress (``PoseProgressChecker``). ``settle_tree`` re-checks the goal once the base
+    has stood still.
 
 
     Raises:
@@ -353,7 +368,11 @@ def _dock_differential(params: dict[str, Any]) -> None:
         forward_sampling_distance=0.5,
         # Never turn faster than MPPI may (``wz_max``, already capped by ``_cap_speeds``).
         rotate_to_heading_angular_vel=min(0.4, float(follow_path.get("wz_max", 0.4))),
-        max_angular_accel=1.0,
+        max_angular_accel=DIFF_DOCK_TURN_ACCEL_RAD_S2,
+        # Ramp from the shim's own last command, not the measured twist: with the drive's
+        # latency a closed-loop ramp sees ~0 and keeps commanding one 0.025 rad/s step (q5090
+        # aisle: the in-place turn starved and every goal failed to make progress).
+        closed_loop=False,
         simulate_ahead_time=1.0,
         rotate_to_goal_heading=True,
     )
@@ -361,8 +380,11 @@ def _dock_differential(params: dict[str, Any]) -> None:
     # If the shim's in-place turn is blocked (rotational collision), it falls back to MPPI, which
     # then still steers the heading.
     goal_angle["threshold_to_consider"] = DIFF_DOCK_XY_TOLERANCE_M
+    goal["plugin"] = "nav2_controller::StoppedGoalChecker"
     goal["xy_goal_tolerance"] = DIFF_DOCK_XY_TOLERANCE_M
     goal["yaw_goal_tolerance"] = DIFF_DOCK_YAW_TOLERANCE_RAD
+    goal["trans_stopped_velocity"] = DIFF_DOCK_STOPPED_M_S
+    goal["rot_stopped_velocity"] = DIFF_DOCK_STOPPED_RAD_S
     # Pose-aware: the shim's terminal in-place turn moves no XY, so it must count as progress.
     progress["plugin"] = "nav2_controller::PoseProgressChecker"
     progress["required_movement_radius"] = 0.05
@@ -514,6 +536,85 @@ def backup_recovery_tree(stock_xml: str, backup_m: float, speed_m_s: float) -> s
     return ET.tostring(tree.getroot(), encoding="unicode")
 
 
+def settle_tree(tree_xml: str, settle_s: float) -> str:
+    """A navigate-to-pose tree that succeeds only once the base has settled on the goal.
+
+    The controller's success ends the drive with the base possibly still moving (a drive ramps
+    to a stop after the zero command). The navigation sequence ``NavigateWithReplanning`` is
+    followed by a ``Wait`` of ``settle_s`` and one more ``FollowPath`` on the same path: on a
+    settled base inside the goal checker's tolerance it succeeds at once, without a command; a
+    base that settled outside it is driven back, or the controller fails and the tree's
+    recovery takes over. Either way ``NavigateToPose`` never succeeds on the pose the base had
+    when the controller stopped. One settle: the correction itself ends on a stopped base
+    (``StoppedGoalChecker``).
+
+    Args:
+        tree_xml: The tree's XML text (Nav2's stock tree, or ``backup_recovery_tree``'s).
+        settle_s: ``Wait``'s ``wait_duration``.
+
+    Returns:
+        The XML text.
+
+    Raises:
+        ROSConfigError: The tree has no ``NavigateWithReplanning`` sequence with a
+            ``FollowPath``.
+    """
+    import xml.etree.ElementTree as ET  # reason: launch-time only
+
+    root = ET.fromstring(tree_xml)
+    parent = navigate = follow = None
+    for el in root.iter():
+        for i, child in enumerate(el):
+            if child.get("name") == "NavigateWithReplanning":
+                parent, navigate, index = el, child, i
+    if navigate is not None:
+        follow = navigate.find(".//FollowPath")
+    if parent is None or navigate is None or follow is None:
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError("navigate_to_pose tree: no NavigateWithReplanning with a FollowPath")
+    sequence = ET.Element("Sequence", name="NavigateAndSettle")
+    parent.remove(navigate)
+    parent.insert(index, sequence)
+    sequence.append(navigate)
+    ET.SubElement(sequence, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
+    recheck = ET.SubElement(sequence, "FollowPath", dict(follow.attrib))
+    recheck.set("name", "SettledGoalCheck")
+    return ET.tostring(root, encoding="unicode")
+
+
+def _nav_to_pose_tree_text(
+    params: dict[str, Any], description: RobotDescription | None
+) -> tuple[str | None, str]:
+    """The navigate-to-pose tree to write for this base (``None``: Nav2's stock one), and its log.
+
+    The backup-recovery tree when ``nav_to_pose_tree`` sizes one; a differential base's tree also
+    gets ``settle_tree``, unless the params file names its own tree.
+    """
+    navigator = (params.get("bt_navigator") or {}).get("ros__parameters") or {}
+    choice = nav_to_pose_tree(params, description)
+    tree_text: str | None = None
+    if isinstance(choice, str):
+        tree_log = f"nav2: Nav2's stock navigate_to_pose tree ({choice})"
+    else:
+        backup_m, speed = choice
+        tree_text = backup_recovery_tree(_stock_nav_to_pose_tree(), backup_m, speed)
+        tree_log = (
+            f"nav2: backup-recovery navigate_to_pose tree "
+            f"(backup_dist={backup_m:g} m, backup_speed={speed:g} m/s)"
+        )
+    if (
+        description is not None
+        and description.base_kinematics == "differential"
+        and not navigator.get("default_nav_to_pose_bt_xml")
+    ):
+        if tree_text is None:
+            tree_text = Path(_stock_nav_to_pose_tree()).read_text()
+        tree_text = settle_tree(tree_text, DOCK_SETTLE_S)
+        tree_log += f", settled goal check after {DOCK_SETTLE_S:g} s"
+    return tree_text, tree_log
+
+
 def _temp_file(prefix: str, suffix: str, text: str) -> str:
     """Write ``text`` to a new temp file (removed on launch shutdown) and return its path."""
     import tempfile  # reason: launch-time only
@@ -613,25 +714,14 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     # a params copy (``RewrittenYaml`` adds no key). Otherwise the key stays unset and Nav2
     # loads its stock tree: an empty string would be taken as the tree's file name.
     params = yaml.safe_load(Path(params_file).read_text()) or {}
-    choice = nav_to_pose_tree(params, description)
-    if isinstance(choice, str):
-        tree_log = f"nav2: Nav2's stock navigate_to_pose tree ({choice})"
-    else:
-        backup_m, speed = choice
-        tree = _temp_file(
-            "nav2_backup_recovery_",
-            ".xml",
-            backup_recovery_tree(_stock_nav_to_pose_tree(), backup_m, speed),
-        )
-        params.setdefault("bt_navigator", {}).setdefault("ros__parameters", {})[
-            "default_nav_to_pose_bt_xml"
-        ] = tree
+    navigator = params.setdefault("bt_navigator", {}).setdefault("ros__parameters", {})
+    tree_text, tree_log = _nav_to_pose_tree_text(params, description)
+    if tree_text is not None:
+        tree = _temp_file("nav2_backup_recovery_", ".xml", tree_text)
+        navigator["default_nav_to_pose_bt_xml"] = tree
         params_file = _temp_file("nav2_params_", ".yaml", yaml.safe_dump(params))
         temp_files += [tree, params_file]
-        tree_log = (
-            f"nav2: backup-recovery navigate_to_pose tree {tree} "
-            f"(backup_dist={backup_m:g} m, backup_speed={speed:g} m/s)"
-        )
+        tree_log += f": {tree}"
     resolved_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites=rewrites,

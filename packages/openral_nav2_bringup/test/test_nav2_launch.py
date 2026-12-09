@@ -509,6 +509,11 @@ def test_a_differential_base_docks_through_the_rotation_shim(config: Path) -> No
     assert follow_path["vx_max"] > 0  # MPPI's own params stay under FollowPath for the primary
     assert out["general_goal_checker"]["xy_goal_tolerance"] == mod.DIFF_DOCK_XY_TOLERANCE_M
     assert out["general_goal_checker"]["yaw_goal_tolerance"] == mod.DIFF_DOCK_YAW_TOLERANCE_RAD
+    # Accepted only on a stopped base, and the shim slows into the heading.
+    assert out["general_goal_checker"]["plugin"] == "nav2_controller::StoppedGoalChecker"
+    assert out["general_goal_checker"]["rot_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_RAD_S
+    assert out["general_goal_checker"]["trans_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_M_S
+    assert follow_path["max_angular_accel"] == mod.DIFF_DOCK_TURN_ACCEL_RAD_S2
     # The shim's terminal in-place turn must count as progress.
     assert out["progress_checker"]["plugin"] == "nav2_controller::PoseProgressChecker"
     assert out["progress_checker"]["required_movement_angle"] > 0
@@ -569,6 +574,42 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
     # Nothing else differs from the installed stock tree.
     sequence.remove(sequence[1])
     assert ET.tostring(built) == ET.tostring(ET.parse(stock).getroot())
+
+
+def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
+    """Navigation, then ``Wait``, then the same ``FollowPath`` again: nothing else changes."""
+    import xml.etree.ElementTree as ET
+
+    mod = _import_launch_module()
+    stock = mod._stock_nav_to_pose_tree()
+    for base in (Path(stock).read_text(), mod.backup_recovery_tree(stock, 0.095, 0.05)):
+        built = ET.fromstring(mod.settle_tree(base, 1.5))
+        settle = built.find(".//Sequence[@name='NavigateAndSettle']")
+        assert settle is not None
+        navigate, wait, recheck = list(settle)
+        assert navigate.get("name") == "NavigateWithReplanning"
+        assert wait.tag == "Wait"
+        assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
+        follow = navigate.find(".//FollowPath")
+        assert follow is not None
+        assert recheck.tag == "FollowPath"
+        assert {k: v for k, v in recheck.attrib.items() if k != "name"} == follow.attrib
+        # Still the first child of the outer recovery: a failed re-check gets its recovery.
+        recovery = built.find(".//RecoveryNode[@name='NavigateRecovery']")
+        assert recovery is not None
+        assert next(iter(recovery)) is settle
+        # Unwrapped, it is the tree it was built from.
+        recovery.remove(settle)
+        recovery.insert(0, navigate)
+        assert ET.tostring(built) == ET.tostring(ET.fromstring(base))
+
+
+def test_settle_tree_refuses_a_tree_without_the_navigation_sequence() -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    mod = _import_launch_module()
+    with pytest.raises(ROSConfigError, match="NavigateWithReplanning"):
+        mod.settle_tree('<root><BehaviorTree ID="MainTree"><Wait/></BehaviorTree></root>', 1.0)
 
 
 def test_shipped_configs_leave_the_tree_key_unset() -> None:

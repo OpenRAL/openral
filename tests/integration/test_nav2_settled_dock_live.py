@@ -1,0 +1,113 @@
+"""Live: a differential base that coasts off its goal after the stop is not reported arrived (#788).
+
+``nav2.launch.py`` with the ``openamrobot_v2`` manifest (``base_kinematics: differential``) runs
+the real Nav2 servers against ``fakes/fake_diff_base.py``, a base that integrates ``/cmd_vel``
+under the OpenAMRobot drive's ramps. On its first stop the fake base coasts 3 deg past where the
+command went to zero, as a drive running on after a zero command does. ``NavigateToPose`` must
+not succeed on that pose: the settle tree re-checks the goal after the base stood still, the
+controller turns it back, and the goal succeeds only with the base stopped inside the dock
+tolerance.
+
+Real components (CLAUDE.md §1.11): the repo's launch file, shipped params and manifest, and the
+installed Nav2 binaries; the base is a process-boundary double.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.integration.test_nav2_backup_tree_live import _launch, _ros2
+from tests.integration.test_nav2_scan_filter_live import (
+    _LIVE_ROS,
+    _LIVE_ROS_REASON,
+    _REPO_ROOT,
+    _process,
+)
+
+pytestmark = pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
+
+_PKG = _REPO_ROOT / "packages" / "openral_nav2_bringup"
+_LAUNCH = _PKG / "launch" / "nav2.launch.py"
+_PARAMS = _PKG / "config" / "nav2_panda_mobile.yaml"
+_AMR = _REPO_ROOT / "robots" / "openamrobot_v2" / "robot.yaml"
+_FAKE_BASE = Path(__file__).resolve().parent / "fakes" / "fake_diff_base.py"
+_GOAL = (0.6, 0.0, math.radians(60.0))
+_COAST_RAD = math.radians(3.0)
+
+
+def _launch_module() -> object:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("nav2_launch_788", _LAUNCH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_base_that_coasts_off_the_goal_is_corrected_before_success(tmp_path: Path) -> None:
+    mod = _launch_module()
+    xy_tol = mod.DIFF_DOCK_XY_TOLERANCE_M  # type: ignore[attr-defined]  # reason: launch module
+    yaw_tol = mod.DIFF_DOCK_YAW_TOLERANCE_RAD  # type: ignore[attr-defined]  # reason: launch module
+    assert 3 * yaw_tol < _COAST_RAD  # the coast leaves the tolerance by far
+
+    ros2 = shutil.which("ros2")
+    assert ros2 is not None, "ros2 is not on PATH; source the ROS setup first"
+    pose_file = tmp_path / "pose.json"
+    log = tmp_path / "nav2.log"
+    launch = [
+        sys.executable,
+        ros2,
+        "launch",
+        str(_LAUNCH),
+        "use_sim_time:=false",
+        "payload_scan_filter:=false",
+        f"params_file:={_PARAMS}",
+        f"robot_yaml:={_AMR}",
+    ]
+    base = [
+        sys.executable,
+        str(_FAKE_BASE),
+        "--pose-file",
+        str(pose_file),
+        "--coast-rad",
+        str(_COAST_RAD),
+    ]
+    x, y, yaw = _GOAL
+    with _process(base, tmp_path / "base.log"), _launch(launch, log):
+        deadline = time.monotonic() + 120.0
+        while "active [3]" not in _ros2("lifecycle", "get", "--no-daemon", "/bt_navigator"):
+            assert time.monotonic() < deadline, f"bt_navigator never active:\n{log.read_text()}"
+            time.sleep(1.0)
+        goal = _ros2(
+            "action",
+            "send_goal",
+            "/navigate_to_pose",
+            "nav2_msgs/action/NavigateToPose",
+            f"{{pose: {{header: {{frame_id: map}}, pose: {{position: {{x: {x}, y: {y}}}, "
+            f"orientation: {{z: {math.sin(yaw / 2)}, w: {math.cos(yaw / 2)}}}}}}}}}",
+            timeout_s=120.0,
+        )
+        at_result = json.loads(pose_file.read_text())
+        time.sleep(2.0)
+        later = json.loads(pose_file.read_text())
+    nav_log = log.read_text(errors="replace")
+
+    assert "SUCCEEDED" in goal, f"{goal}\n{nav_log[-4000:]}"
+    assert at_result["coasted"], "the fake base never coasted: the test proved nothing"
+    # The controller reached the goal once, the coast took the base off it, the settled
+    # re-check drove it back: two acceptances, the success only after the second.
+    assert nav_log.count("Reached the goal!") >= 2, nav_log[-4000:]
+    for pose in (at_result, later):
+        assert math.hypot(pose["x"] - x, pose["y"] - y) <= xy_tol + 0.005, pose
+        yaw_err = abs(math.atan2(math.sin(pose["yaw"] - yaw), math.cos(pose["yaw"] - yaw)))
+        assert yaw_err <= yaw_tol, (math.degrees(yaw_err), pose)
+    # Stopped at success: nothing moved after it.
+    assert abs(later["yaw"] - at_result["yaw"]) < math.radians(0.1)

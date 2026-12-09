@@ -2802,12 +2802,20 @@ class SimAttachedHAL:
         panda_mobile lifecycle node publishes it as the ``/odom`` twist.
         Zeroed once a non-BODY_TWIST action is sent or an idle HOLD step runs.
         A backend that holds its own velocity setpoint (``read_base_twist()``: the
-        G1 GR00T WBC command, which arm actions leave standing) reports it instead.
+        G1 GR00T WBC command, which arm actions leave standing) reports it instead, as does
+        one whose observation measures it (``obs["base_twist"]``: the Isaac wheel-driven base,
+        which ramps to a stop after a zero command rather than stopping dead).
         """
         read_base_twist = getattr(self._env, "read_base_twist", None)
         if callable(read_base_twist):
             vx, vy, vz, wx, wy, wz = read_base_twist()
             return (float(vx), float(vy), float(vz), float(wx), float(wy), float(wz))
+        measured = (self._last_obs or {}).get("base_twist")
+        if measured is not None:
+            arr = np.asarray(measured, dtype=np.float64).reshape(-1)
+            if arr.shape[0] == 6:  # noqa: PLR2004  # reason: (vx, vy, vz, wx, wy, wz)
+                vx, vy, vz, wx, wy, wz = (float(v) for v in arr)
+                return (vx, vy, vz, wx, wy, wz)
         return self._last_body_twist
 
     def base_pose_6dof(

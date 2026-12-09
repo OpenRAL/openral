@@ -1461,6 +1461,22 @@ def wheel_odometry_step(
     return [x + ds * math.cos(mid), y + ds * math.sin(mid), yaw + dyaw]
 
 
+def wheel_body_twist(
+    left: float, right: float, radius: float, separation: float
+) -> tuple[float, float]:
+    """The body ``(vx, wz)`` two drive-wheel speeds (rad/s) make: what the wheels measure.
+
+    The inverse of the drive's ``(vx -/+ wz * h) / r`` wheel speeds.
+
+    Example:
+        >>> wheel_body_twist(1.0, 1.0, 0.1, 0.4)
+        (0.1, 0.0)
+        >>> wheel_body_twist(-1.0, 1.0, 0.1, 0.4)
+        (0.0, 0.5)
+    """
+    return radius * (left + right) / 2.0, radius * (right - left) / separation
+
+
 def _wrapped_delta(new: float, old: float) -> float:
     """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
     return (new - old + math.pi) % (2.0 * math.pi) - math.pi
@@ -4219,6 +4235,20 @@ class IsaacManifestScene(IsaacSceneBase):
         if self._has_base:
             self._update_wheel_odometry()  # a wheel-driven base: odometry up to this step
             obs["base_pose"] = np.asarray(self._base_pose, dtype=np.float32)  # [x, y, yaw]
+            if self._wheel_idx and self._diff_drive is not None:
+                # /odom's twist, as the wheels measure it (a real base's encoders): the base
+                # still turning after a zero command shows as motion, not as the command.
+                # Parked, it is zero, as the odometry is (a wheel against its hold is slip).
+                vx = wz = 0.0
+                if self._wheel_hold is None:
+                    qd = np.asarray(self._robot.get_joint_velocities(), dtype=np.float64)
+                    vx, wz = wheel_body_twist(
+                        float(qd[self._wheel_idx[0]]),
+                        float(qd[self._wheel_idx[1]]),
+                        float(self._diff_drive["radius"]),
+                        float(self._diff_drive["separation"]),
+                    )
+                obs["base_twist"] = np.asarray([vx, 0.0, 0.0, 0.0, 0.0, wz], dtype=np.float32)
             if self._wheel_angles is not None and self._diff_drive is not None:
                 # Not manifest joints, but robot_state_publisher needs them on /tf.
                 obs["urdf_extra_joint_positions"] = {
