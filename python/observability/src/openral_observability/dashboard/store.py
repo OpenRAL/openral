@@ -423,10 +423,14 @@ class TelemetryStore:
         # they cannot evict the error lane (see _HEADLINE_EVENT_RING_SIZE).
         self._headline_events: deque[TelemetryEvent] = deque(maxlen=_HEADLINE_EVENT_RING_SIZE)
         self._counters: dict[str, int] = defaultdict(int)
-        # (kind, severity, rskill_id) of the last safety stop and when (monotonic) it last repeated:
-        # a stale input makes the kernel publish one stop per dropped chunk (tens per
-        # second), which ``record_safety_failure`` folds into the first one's row.
-        self._safety_failure_run: tuple[tuple[str, str, str], float] | None = None
+        # (kind, severity, rskill_id, collision_kind) of the last safety stop and when
+        # (monotonic) it last repeated: a stale input makes the kernel publish one stop per
+        # dropped chunk (tens per second), which ``record_safety_failure`` folds into the
+        # first one's row. ``collision_kind`` keeps a peer stop apart from a world stop (#793).
+        self._safety_failure_run: tuple[tuple[str, str, str, str], float] | None = None
+        # When (wall clock) the latest row's stop last arrived, repeats included: a latch
+        # takes the detail of a stop seen near it, not only of the row's first stop.
+        self._safety_failure_last_unix: float | None = None
         self._metrics: dict[str, _MetricSeries] = {}
         # Topical state buckets — one per "topic" the dashboard renders
         # as a dedicated card. Latched/static keys (run mode, robot
@@ -767,10 +771,29 @@ class TelemetryStore:
             payload = self._snapshot_locked()
         self._publish(payload)
 
+    def _backfill_latch_detail(self, detail: dict[str, Any] | None, now: float) -> bool:
+        """Give a latch recorded without its stop this stop's detail, if near (lock held).
+
+        The kernel publishes the trigger and the latch on two topics: either may land first.
+        Returns whether the latch took it.
+        """
+        status = self._topics["safety_status"]
+        since = status.get("latched_since_unix")
+        if (
+            detail is None
+            or status.get("latched") is not True
+            or status.get("latch_detail") is not None
+            or since is None
+            or not _within_latch_window(now, since)
+        ):
+            return False
+        status["latch_detail"] = dict(detail)
+        return True
+
     def _failure_detail_near(self, now: float) -> dict[str, Any] | None:
         """The last stop's detail when it landed within the window of ``now`` (lock held)."""
         failure = self._topics.get("safety_failure") or {}
-        ts = failure.get("ts_unix")
+        ts = self._safety_failure_last_unix
         if ts is None or not _within_latch_window(float(ts), now):
             return None
         detail = failure.get("detail")
@@ -815,10 +838,11 @@ class TelemetryStore:
         ``/openral/failure/safety``. The one-line ``text`` is built here, not in the
         console, so its wording changes with the dashboard rather than a console release.
         Each new stop is also an event-log row (the ``safety_failure`` slot keeps only
-        the latest). A stop repeating the previous one's kind, severity and skill
-        within ``_SAFETY_FAILURE_COALESCE_S`` of its last repeat only bumps that row's
-        ``repeats``: no new row, no event, no fan-out. Whether the kernel is latched
-        is the ``safety_status`` slot's to say; a stop's severity does not tell
+        the latest). A stop repeating the previous one's kind, severity, skill and
+        ``collision_kind`` within ``_SAFETY_FAILURE_COALESCE_S`` of its last repeat only
+        bumps that row's ``repeats``: no new row, no event, and no fan-out unless it gives a
+        latch recorded near it, still without a detail, the row's detail. Whether the kernel
+        is latched is the ``safety_status`` slot's to say; a stop's severity does not tell
         (a place-advisory refusal is ``SEVERITY_ABORT`` and never latches).
 
         Args:
@@ -836,14 +860,29 @@ class TelemetryStore:
         # The coalescing window runs on a monotonic clock: a wall-clock step back
         # must not stretch it. ``now`` stays the display stamp.
         mono = time.monotonic()
-        key = (kind_label, severity_label, rskill_id)
+        detail = _stop_detail(evidence_json)
+        # A peer stop after a world stop (same kind, severity, skill) is a new row (#793).
+        collision_kind = str((detail or {}).get("collision_kind") or "")
+        key = (kind_label, severity_label, rskill_id, collision_kind)
+        repeat_payload: dict[str, Any] | None = None
         with self._lock:
             run = self._safety_failure_run
-            if run is not None and run[0] == key and mono - run[1] < _SAFETY_FAILURE_COALESCE_S:
+            repeat = (
+                run is not None and run[0] == key and mono - run[1] < _SAFETY_FAILURE_COALESCE_S
+            )
+            if repeat:
                 prev = self._topics["safety_failure"]
                 self._safety_failure_run = (key, mono)
+                self._safety_failure_last_unix = now
                 self._topics["safety_failure"] = {**prev, "repeats": prev["repeats"] + 1}
-                return False
+                # A latch landing more than the window after the row's first stop still
+                # takes the detail of this repeat, which is near it: fan that out only.
+                if self._backfill_latch_detail(prev["detail"], now):
+                    repeat_payload = self._snapshot_locked()
+        if repeat:
+            if repeat_payload is not None:
+                self._publish(repeat_payload)
+            return False
         try:
             text = _safety_failure_text(kind_label, evidence_json, rskill_id)
         except Exception as exc:  # reason: a text bug must not drop the stop; the row stays
@@ -854,7 +893,7 @@ class TelemetryStore:
         entry = {
             "kind": kind,
             "severity": severity,
-            "detail": _stop_detail(evidence_json),
+            "detail": detail,
             "rskill_id": rskill_id,
             "trace_id": trace_id,
             "stamp_unix": float(stamp_unix),
@@ -867,18 +906,9 @@ class TelemetryStore:
             # Set with the row it describes, so a concurrent repeat never sees a
             # marker without its row.
             self._safety_failure_run = (key, mono)
+            self._safety_failure_last_unix = now
             self._topics["safety_failure"] = entry
-            # The kernel publishes the trigger and the latch on two topics: either may land
-            # first. A latch already recorded without its stop takes this one if it is near.
-            status = self._topics["safety_status"]
-            since = status.get("latched_since_unix")
-            if (
-                status.get("latched") is True
-                and status.get("latch_detail") is None
-                and since is not None
-                and _within_latch_window(now, since)
-            ):
-                status["latch_detail"] = entry["detail"]
+            self._backfill_latch_detail(detail, now)
             self._append_event(
                 TelemetryEvent(
                     ts_unix=now,
@@ -2007,24 +2037,27 @@ def _collision_text(ev: CollisionEvidence) -> list[str]:
 
 
 def _stop_detail(evidence_json: str) -> dict[str, Any] | None:
-    """``{kind, link, other, depth_m}`` of one kernel stop: ``/api/mission``'s ``latch_detail``.
+    """``{kind, collision_kind, link, other, depth_m}`` of one kernel stop (``latch_detail``).
 
-    A collision names the robot link (or the ``attached:<id>`` carried object) and what it
-    touched; ``depth_m`` is how far into it (``0.0`` when the pair still had clearance,
-    ``None`` when no distance was evaluated). Another kind names the joint or end effector
-    it reports, if any, with an empty ``other`` and no depth. ``None`` when the evidence
-    does not decode.
+    This is ``/api/mission``'s ``latch_detail``. A collision names the robot link (or the
+    ``attached:<id>`` carried object), what it touched, and its ``collision_kind``
+    (``"self"``, ``"world"`` or ``"peer"``, so a peer stop reads apart from a world stop);
+    ``depth_m`` is how far into it (``0.0`` when the pair still had clearance, ``None`` when
+    no distance was evaluated). Another kind names the joint or end effector it reports, if
+    any, with an empty ``other``, a ``None`` ``collision_kind`` and no depth. ``None`` when
+    the evidence does not decode.
 
     Example:
         >>> ev = (
-        ...     '{"kind": "collision", "collision_kind": "world", "link_a": "attached:trk:2", '
-        ...     '"link_b_or_object": "voxel_464002", "horizon_step": -1, '
+        ...     '{"kind": "collision", "collision_kind": "peer", "link_a": "attached:trk:2", '
+        ...     '"link_b_or_object": "peer_voxel_17", "horizon_step": -1, '
         ...     '"min_distance_m": -0.0145}'
         ... )
-        >>> _stop_detail(ev)
-        {'kind': 'collision', 'link': 'attached:trk:2', 'other': 'voxel_464002', 'depth_m': 0.0145}
+        >>> d = _stop_detail(ev)
+        >>> d["kind"], d["collision_kind"], d["link"], d["other"], d["depth_m"]
+        ('collision', 'peer', 'attached:trk:2', 'peer_voxel_17', 0.0145)
         >>> _stop_detail('{"kind": "force", "joint_or_ee": "j2", "measured_n": 9, "limit_n": 5}')
-        {'kind': 'force', 'link': 'j2', 'other': '', 'depth_m': None}
+        {'kind': 'force', 'collision_kind': None, 'link': 'j2', 'other': '', 'depth_m': None}
         >>> _stop_detail("not json") is None
         True
     """
@@ -2036,12 +2069,19 @@ def _stop_detail(evidence_json: str) -> dict[str, Any] | None:
         d = ev.min_distance_m
         return {
             "kind": "collision",
+            "collision_kind": ev.collision_kind,
             "link": ev.link_a,
             "other": ev.link_b_or_object,
             "depth_m": None if d == _DISTANCE_NOT_EVALUATED else max(0.0, -d),
         }
     link = getattr(ev, "joint_or_ee", None) or getattr(ev, "ee_name", None) or ""
-    return {"kind": str(ev.kind), "link": str(link), "other": "", "depth_m": None}
+    return {
+        "kind": str(ev.kind),
+        "collision_kind": None,
+        "link": str(link),
+        "other": "",
+        "depth_m": None,
+    }
 
 
 def _safety_failure_text(kind_label: str, evidence_json: str, rskill_id: str) -> str:

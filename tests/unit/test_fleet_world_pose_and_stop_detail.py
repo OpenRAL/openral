@@ -46,6 +46,7 @@ _COLLISION = json.dumps(
 )
 _DETAIL = {
     "kind": "collision",
+    "collision_kind": "world",
     "link": "attached:trk:2",
     "other": "voxel_464002",
     "depth_m": 0.0145,
@@ -181,6 +182,56 @@ def test_a_latched_collision_names_what_it_hit(stop_first: bool) -> None:
     assert mission_view(store.snapshot())["latch_detail"] is None
 
 
+def test_a_peer_stop_reads_apart_from_a_world_stop() -> None:
+    """``latch_detail`` keeps the evidence's ``collision_kind`` (#793)."""
+    store = TelemetryStore()
+    peer = json.loads(_COLLISION) | {"collision_kind": "peer", "link_b_or_object": "peer_voxel_3"}
+    _stop(store, json.dumps(peer))
+    _latch(store, True)
+    detail = mission_view(store.snapshot())["latch_detail"]
+    assert detail["collision_kind"] == "peer"
+    assert detail["other"] == "peer_voxel_3"
+
+
+def _peer_stop() -> str:
+    peer = json.loads(_COLLISION) | {"collision_kind": "peer", "link_b_or_object": "peer_voxel_3"}
+    return json.dumps(peer)
+
+
+def test_a_peer_stop_right_after_a_world_stop_is_its_own_row() -> None:
+    """Same kind, severity and skill, other ``collision_kind``: not folded into the world row."""
+    store = TelemetryStore()
+    _stop(store)
+    _stop(store, _peer_stop())
+    _latch(store, True)
+    assert mission_view(store.snapshot())["latch_detail"]["collision_kind"] == "peer"
+    rows = [e for e in store.snapshot()["events"] if e["kind"] == "safety.failure"]
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    "latch_first", [True, False], ids=["latch-then-repeat", "repeat-then-latch"]
+)
+def test_a_latch_long_after_the_first_stop_takes_a_near_repeat(
+    monkeypatch: pytest.MonkeyPatch, latch_first: bool
+) -> None:
+    """Stops repeat for 3 s before the latch: the latch is near a repeat, not the first stop."""
+    wall = [1000.0]
+    monkeypatch.setattr(time, "time", lambda: wall[0])
+    store = TelemetryStore()
+    _stop(store)
+    wall[0] = 1003.0  # past the 2 s window of the first stop, still in the 5 s coalescing run
+    if latch_first:
+        _latch(store, True)
+        assert mission_view(store.snapshot())["latch_detail"] is None
+        _stop(store)
+    else:
+        _stop(store)
+        _latch(store, True)
+    assert mission_view(store.snapshot())["latch_detail"] == pytest.approx(_DETAIL)
+    assert store.snapshot()["topics"]["safety_failure"]["repeats"] == 1
+
+
 def test_a_latch_without_a_stop_has_no_detail() -> None:
     """An operator E-STOP (no kernel stop) gets no detail."""
     store = TelemetryStore()
@@ -206,6 +257,7 @@ def test_other_stops_name_their_joint_and_carry_no_depth() -> None:
     _stop(store, force)
     assert mission_view(store.snapshot())["latch_detail"] == {
         "kind": "force",
+        "collision_kind": None,
         "link": "arm_joint_2",
         "other": "",
         "depth_m": None,
