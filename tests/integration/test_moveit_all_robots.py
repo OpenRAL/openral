@@ -677,6 +677,7 @@ def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
     hand-in-tote case is the Isaac aisle's, PR #831)."""
     from types import MethodType, SimpleNamespace
 
+    from moveit_msgs.srv import GetStateValidity
     from openral_core.moveit_config import MOVEIT_HOME_GROUP
 
     from tests.unit.test_skill_runner_station_perception import _load_runner
@@ -697,9 +698,11 @@ def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
         logs: list[str] = []
         log = SimpleNamespace(info=logs.append, warning=logs.append)
         node = SimpleNamespace(
-            create_client=client.node.create_client,
             _action_cb_group=None,
-            _state_validity_client=None,
+            # As the runner's on_configure makes it.
+            _state_validity_client=client.node.create_client(
+                GetStateValidity, "/check_state_validity"
+            ),
             _description=model.desc,
             get_logger=lambda: log,
         )

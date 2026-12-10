@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import importlib.util
 import itertools
 import json
 import math
@@ -1251,6 +1252,18 @@ if _ROS2_AVAILABLE:
                 cancel_callback=self._cancel_cb,
                 callback_group=self._action_cb_group,
             )
+            # move_group's state check (`_hand_in_carrier_clearance`), made now so it is
+            # discovered long before a refused move home asks it: created on that first
+            # refusal, discovery shared the call's 2 s and a busy graph got no answer (no
+            # waiver). No moveit_msgs on this host: the check stays unknown.
+            if self._state_validity_client is None and importlib.util.find_spec("moveit_msgs"):
+                from moveit_msgs.srv import GetStateValidity
+
+                self._state_validity_client = self.create_client(
+                    GetStateValidity,
+                    "/check_state_validity",
+                    callback_group=self._action_cb_group,
+                )
             # Completion check (2026-10-22): a checker holds the commands while a VLM
             # judges the task, then completes the goal or releases the hold. Holding only
             # withholds candidate actions (the HAL keeps its last safe_action, the kernel
@@ -4281,23 +4294,22 @@ if _ROS2_AVAILABLE:
         def _hand_in_carrier_clearance(self) -> bool:
             """Whether ``move_group`` calls the current state in collision by hand vs carrier only.
 
-            One ``/check_state_validity`` call on the ``openral_home`` group with the
+            One ``/check_state_validity`` call (the client made in ``on_configure``) on the
+            ``openral_home`` group with the
             monitored state (an empty diff). ``True`` only when the state is invalid and every
             contact is a pair ``allow_hand_contacts`` relaxes (``moveit_hand_contact_pairs``).
             ``False`` when move_group does not answer in ``_STATE_VALIDITY_TIMEOUT_S`` or the
             query fails: an unknown start never waives a clearance.
             """
-            from moveit_msgs.srv import GetStateValidity
             from openral_core.moveit_config import MOVEIT_HOME_GROUP, moveit_hand_contact_pairs
 
             assert self._description is not None
+            if self._state_validity_client is None:  # no moveit_msgs at configure
+                self.get_logger().warning("rskill_runner.start_state_unknown: no moveit_msgs")
+                return False
             try:
-                if self._state_validity_client is None:
-                    self._state_validity_client = self.create_client(
-                        GetStateValidity,
-                        "/check_state_validity",
-                        callback_group=self._action_cb_group,
-                    )
+                from moveit_msgs.srv import GetStateValidity
+
                 request = GetStateValidity.Request()
                 request.robot_state.is_diff = True
                 request.group_name = MOVEIT_HOME_GROUP
