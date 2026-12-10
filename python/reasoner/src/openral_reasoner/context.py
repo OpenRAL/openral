@@ -768,34 +768,41 @@ READMIT_RSKILLS_SERVICE: Final = "/openral/readmit_rskills"
 
 def render_rskills_block(
     declared: frozenset[str] | None,
-    in_palette: frozenset[str],
+    admitted: frozenset[str],
     retired: Mapping[str, str],
 ) -> str | None:
-    """Render the ``## RSKILLS`` block: the robot's rSkill set, the palette, the retired.
+    """Render the ``## RSKILLS`` block: the robot's rSkill set, the admitted, the retired.
 
-    ``declared`` is the robot's rSkill set (``OPENRAL_RSKILLS``); ``retired`` maps each
-    rSkill withdrawn after a permanent failure to its reason (a re-seed keeps it out until
-    the operator calls ``/openral/readmit_rskills``). ``None`` when there is no set and
-    nothing is retired, so a robot without a set sees the same context as before.
+    ``declared`` is the robot's rSkill set (``OPENRAL_RSKILLS``, casefolded by
+    ``allowed_rskills_from_env``); each id is shown in its manifest spelling when it is
+    admitted or retired. ``admitted`` is the palette (a per-tick tool cap may offer fewer of
+    them). ``retired`` maps each rSkill withdrawn after a permanent failure to its reason
+    (a re-seed keeps it out until the operator calls ``/openral/readmit_rskills``).
+    ``None`` when there is no set and nothing is retired, so a robot without a set sees
+    the same context as before.
 
     Example:
         >>> render_rskills_block(None, frozenset({"a"}), {}) is None
         True
         >>> print(render_rskills_block(None, frozenset({"a"}), {"b": "gpu_out_of_memory"}))
         robot's rSkill set: not declared (every installed rSkill that fits this robot)
-        in your palette: a
+        admitted: a
         retired (not offered until the operator re-admits them): b (gpu_out_of_memory)
+        >>> print(render_rskills_block(frozenset({"org/a", "org/c"}), frozenset({"Org/A"}), {}))
+        robot's rSkill set: Org/A, org/c
+        admitted: Org/A
     """
     if declared is None and not retired:
         return None
+    spelled = {i.casefold(): i for i in (*admitted, *retired)}
     lines = [
         "robot's rSkill set: "
         + (
-            ", ".join(sorted(declared)) or "(empty)"
+            ", ".join(sorted(spelled.get(i.casefold(), i) for i in declared)) or "(empty)"
             if declared is not None
             else "not declared (every installed rSkill that fits this robot)"
         ),
-        "in your palette: " + (", ".join(sorted(in_palette)) or "(none)"),
+        "admitted: " + (", ".join(sorted(admitted)) or "(none)"),
     ]
     if retired:
         lines.append(

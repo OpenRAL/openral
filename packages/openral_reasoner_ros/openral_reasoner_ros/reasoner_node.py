@@ -253,6 +253,12 @@ try:  # pragma: no cover — gated by sourced ROS install
 except ImportError:  # pragma: no cover
     IDLEmpty = None
 
+# std_srvs/Trigger — the operator's /openral/readmit_rskills (issue #787). Gated like IDLEmpty.
+try:  # pragma: no cover — gated by sourced ROS install
+    from std_srvs.srv import Trigger as IDLTrigger
+except ImportError:  # pragma: no cover
+    IDLTrigger = None
+
 # std_msgs/String — the reward monitor's active-task signal (2026-06-29). The
 # reasoner publishes the EXACT instruction the VLA is running (the active subtask)
 # so the reward model scores the same question the policy is acting on, not the
@@ -648,8 +654,9 @@ _LEGACY_FAILURE_REASON_PREFIXES: tuple[tuple[str, str], ...] = (
 
 # Kinds that mean "this skill is not going to work in this session" — a bad
 # manifest / missing weights / an embodiment the robot does not have. Retrying
-# or re-substituting cannot fix either, so the skill leaves the palette until
-# the registry is rebuilt. Everything else stays retryable.
+# or re-substituting cannot fix either, so the skill is retired from the palette
+# until the operator re-admits it (/openral/readmit_rskills). Everything else stays
+# retryable.
 _PERMANENT_FAILURE_KIND_NAMES: frozenset[str] = frozenset(
     {"FAILURE_CONFIG_ERROR", "FAILURE_CAPABILITY_MISMATCH"}
 )
@@ -657,7 +664,8 @@ _PERMANENT_FAILURE_KIND_NAMES: frozenset[str] = frozenset(
 # ControllerEvidence states of a runtime fault that re-dispatching reproduces: the GPU
 # cannot hold the skill (the runner's ``gpu_out_of_memory``, a load or forward-pass OOM).
 # Observed live (two-robot restock aisle): retrying the same OOMing load looped for
-# minutes. Retired like a permanent kind; the operator frees VRAM and rebuilds.
+# minutes. Retired like a permanent kind; the operator frees VRAM and re-admits it
+# (/openral/readmit_rskills).
 _PERMANENT_FAILURE_EVIDENCE_STATES: frozenset[str] = frozenset({"gpu_out_of_memory"})
 
 # Kinds that mean "the attempt ran out of time" rather than "the controller
@@ -746,18 +754,6 @@ def _palette_without(palette: ToolPalette, rskill_ids: Collection[str]) -> ToolP
             "execute_rskill_ids": palette.execute_rskill_ids - set(rskill_ids),
         }
     )
-
-
-def _palette_after_rskill_failure(
-    palette: ToolPalette,
-    rskill_id: str,
-    failure_kind: int,
-    evidence_json: str = "",
-) -> ToolPalette:
-    """Drop a skill after a typed, session-persistent failure (``_permanent_failure_reason``)."""
-    if _permanent_failure_reason(failure_kind, evidence_json) is None:
-        return palette
-    return _palette_without(palette, {rskill_id})
 
 
 def _should_offer_subdivision(
@@ -1430,7 +1426,12 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # /openral/skill_registry_changed, a policy-state publisher change — does not bring
         # them back; only the operator's /openral/readmit_rskills (or a new deploy) does.
         self._retired_rskills: dict[str, str] = {}
-        self._readmit_srv: Any = None
+        # The last seed's robot description and admitted manifests, for the dashboard
+        # manifest re-emitted on a retire or a re-admit. None until a seed ran.
+        self._manifest_inputs: tuple[RobotDescription, list[RSkillManifest]] | None = None
+        # Bumped by every ``set_palette``: a re-admit checks a re-seed really ran.
+        self._palette_builds = 0
+        self._readmit_srv: Any = None  # reason: rclpy.service.Service is untyped
         self._deactivated_vram_peers: list[str] = []
         # Pending skill-goal deadline timers, keyed by goal-uuid bytes so
         # the result callback can cancel the deadline timer when the
@@ -1638,11 +1639,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 _QOS_REGISTRY_CHANGED,
             )
         # The operator's "GPU memory freed, re-admit": lifts every retirement and re-seeds.
-        if self._readmit_srv is None:
-            from std_srvs.srv import Trigger
-
+        if IDLTrigger is not None and self._readmit_srv is None:
             self._readmit_srv = self.create_service(
-                Trigger, READMIT_RSKILLS_SERVICE, self._on_readmit_rskills
+                IDLTrigger, READMIT_RSKILLS_SERVICE, self._on_readmit_rskills
             )
 
         # Publisher for EmitPromptTool dispatch.
@@ -1747,6 +1746,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             max_skill_tools=max_skill_tools,
         )
 
+        # Re-applies ## RSKILLS to the renderer on_cleanup recreated, also on the paths
+        # that never re-seed (no search paths).
+        self.set_palette(self._palette)
         self.get_logger().info(
             f"on_configure: reasoner ready at {self._tick_hz} Hz "
             f"({len(self._palette.execute_rskill_ids)} skills in palette; "
@@ -1969,6 +1971,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._pending_skill_deadlines.clear()
         self._abandon_execute_server_wait()
         self._cancel_policy_state_watch()
+        if self._readmit_srv is not None:
+            self.destroy_service(self._readmit_srv)
+            self._readmit_srv = None
         if self._execute_rskill_client is not None:
             self._execute_rskill_client.destroy()
             self._execute_rskill_client = None
@@ -2689,8 +2694,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 f"palette refresh failed: {type(exc).__name__}: {exc}",
             )
             return
-        new_count = len(new_palette.execute_rskill_ids)
         self.set_palette(new_palette)
+        new_count = len(self._palette.execute_rskill_ids)
         self.get_logger().info(
             f"palette refreshed: {old_count} → {new_count} skills",
         )
@@ -2733,7 +2738,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             object_tracking=self._object_tracking_on(),
             grasp_hand_required=self._grasp_hand_required(),
         )
-        self._log_allowed_rskills(manifests, palette)
+        self._log_allowed_rskills(manifests, _palette_without(palette, self._retired_rskills))
         return palette
 
     def _declared_grasp_hand(self) -> tuple[str, ...]:
@@ -3493,13 +3498,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
         self.set_palette(new_palette)
         # The dashboard offers the skills the palette admits, after every filter above
-        # (servers up, state contract, action mode, import deps), never more.
-        self._emit_robot_manifest(description, importable)
-        self._log_allowed_rskills(manifests, new_palette)
+        # (servers up, state contract, action mode, import deps) and minus the retired
+        # ones, never more. Kept so a retire or a re-admit re-emits it.
+        self._manifest_inputs = (description, importable)
+        self._emit_admitted_robot_manifest()
+        self._log_allowed_rskills(manifests, self._palette)
         self.get_logger().info(
             f"palette seeded from {len(manifest_paths)} manifest(s) "
             f"across {len(search_paths)} path(s): "
-            f"{len(new_palette.execute_rskill_ids)} match robot capabilities"
+            f"{len(self._palette.execute_rskill_ids)} match robot capabilities"
             + (
                 f" ({n_dropped} dropped by import-deps filter — see warnings above)"
                 if n_dropped
@@ -3522,6 +3529,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         installed = {m.name.casefold(): m for m in manifests}
         in_palette = {i.casefold() for i in palette.execute_rskill_ids}
+        retired = {i.casefold(): why for i, why in self._retired_rskills.items()}
         actuating = [
             i
             for i in sorted(allowed)
@@ -3532,6 +3540,12 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self.get_logger().warning(
                     f"rSkill list: {rskill_id} is not installed on this robot; "
                     f"install it with: openral rskill install {rskill_id}",
+                )
+            elif rskill_id in retired:
+                self.get_logger().warning(
+                    f"rSkill list: {installed[rskill_id].name} is retired "
+                    f"({retired[rskill_id]}) until the operator re-admits it "
+                    f"({READMIT_RSKILLS_SERVICE})",
                 )
             elif rskill_id not in in_palette:
                 self.get_logger().warning(
@@ -7061,26 +7075,67 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         why = _permanent_failure_reason(
             _rskill_failure_kind(result), str(getattr(result, "evidence_json", "") or "")
         )
-        if why is None or rskill_id not in self._palette.execute_rskill_ids:
+        if why is None:
             return
+        # Recorded even when a re-seed already dropped the skill mid-goal: the next
+        # re-seed would otherwise bring it back.
         self._retired_rskills[rskill_id] = why
         self.set_palette(self._palette)
+        self._emit_admitted_robot_manifest()
         self.get_logger().warning(
             f"execute_rskill retiring rskill_id={rskill_id!r} ({why}) until the operator "
             f"re-admits it ({READMIT_RSKILLS_SERVICE}); failure_reason={result.failure_reason!r}",
         )
 
-    def _on_readmit_rskills(self, request: Any, response: Any) -> Any:
-        """``/openral/readmit_rskills``: lift every retirement and re-seed the palette."""
+    def _on_readmit_rskills(
+        self,
+        request: Any,  # reason: std_srvs/Trigger request, the generated IDL is untyped
+        response: Any,  # reason: std_srvs/Trigger response, the generated IDL is untyped
+    ) -> Any:  # reason: returns the untyped response
+        """``/openral/readmit_rskills``: lift every retirement and re-seed the palette.
+
+        The retirements are lifted only when the re-seed really rebuilt the palette; when
+        it could not (no seed source, or it failed) they stay and the reply says so. A
+        re-admitted skill that a runtime filter now drops (its server down, say) is named
+        as not in the palette.
+        """
         del request
-        readmitted = sorted(self._retired_rskills)
+        retired = dict(self._retired_rskills)
+        builds = self._palette_builds
         self._retired_rskills.clear()
         self._on_skill_registry_changed(None)  # the same re-seed a registry change runs
-        self.set_palette(self._palette)  # refresh ## RSKILLS even when the re-seed was skipped
+        if retired and self._palette_builds == builds:
+            self._retired_rskills.update(retired)
+            response.success = False
+            response.message = (
+                "the palette could not be rebuilt (see the reasoner log); still retired: "
+                + ", ".join(sorted(retired))
+            )
+            self.get_logger().error(f"rSkill palette: {response.message}")
+            return response
+        back = sorted(i for i in retired if i in self._palette.execute_rskill_ids)
+        dropped = sorted(i for i in retired if i not in self._palette.execute_rskill_ids)
         response.success = True
-        response.message = "re-admitted: " + (", ".join(readmitted) or "(none retired)")
+        response.message = "re-admitted: " + (", ".join(back) or "(none retired)")
+        if dropped:
+            response.message += "; not in the palette now (see the reasoner log): " + ", ".join(
+                dropped
+            )
+        self.set_palette(self._palette)
+        self._emit_admitted_robot_manifest()
         self.get_logger().info(f"rSkill palette: {response.message}")
+        if retired:  # wakes the reasoner: the skills are back among its tools
+            self._note_outcome("readmit_rskills", f"operator {response.message}", ok=True)
         return response
+
+    def _emit_admitted_robot_manifest(self) -> None:
+        """Re-emit the dashboard manifest from the last seed, minus the retired rSkills."""
+        if self._manifest_inputs is None:
+            return
+        description, admitted = self._manifest_inputs
+        self._emit_robot_manifest(
+            description, [m for m in admitted if m.name not in self._retired_rskills]
+        )
 
     def _handle_object_query_result(
         self,
@@ -7419,6 +7474,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def set_palette(self, palette: ToolPalette) -> None:
         """Replace the active palette, minus the retired rSkills; refresh ``## RSKILLS``."""
         self._palette = _palette_without(palette, self._retired_rskills)
+        self._palette_builds += 1
         self._renderer.set_rskills_block(
             render_rskills_block(
                 self._allowed_rskill_ids, self._palette.execute_rskill_ids, self._retired_rskills

@@ -105,8 +105,11 @@ def _oom_result() -> Any:
 
 
 @pytest.fixture
-def live(require_policy_runtime: Callable[[RSkillManifest], None]) -> Iterator[_Live]:
+def live(
+    require_policy_runtime: Callable[[RSkillManifest], None], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_Live]:
     """The radio skill admitted (policy state published), then retired for a GPU OOM."""
+    monkeypatch.delenv("OPENRAL_RSKILLS", raising=False)  # no declared set: every match
     require_policy_runtime(RSkillManifest.from_yaml(str(_RADIO / "rskill.yaml")))
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
@@ -180,3 +183,33 @@ def test_operator_readmit_brings_it_back(live: _Live) -> None:
     assert _SKILL_ID not in live.palette
     live.readmit()
     assert live.readmit().message == "re-admitted: (none retired)"
+
+
+def test_a_skill_already_dropped_by_a_reseed_is_still_retired(live: _Live) -> None:
+    """A re-seed drops the skill mid-goal, then its result is an OOM: it is retired anyway."""
+    assert live.readmit().success
+    live.hal_down()
+    assert _SKILL_ID not in live.palette
+    live.reasoner._retire_if_unavailable(_SKILL_ID, _oom_result())
+    live.hal_up()
+    assert _SKILL_ID not in live.palette
+    assert f"{_SKILL_ID} (gpu_out_of_memory)" in live.context()
+
+
+def test_readmit_keeps_the_retirement_when_the_palette_cannot_be_rebuilt(live: _Live) -> None:
+    from rclpy.parameter import Parameter
+
+    live.reasoner.set_parameters([Parameter("robot_yaml", value="/nonexistent/robot.yaml")])
+    reply = live.readmit()
+    assert not reply.success and "still retired" in reply.message
+    assert f"{_SKILL_ID} (gpu_out_of_memory)" in live.context()
+    live.reasoner.set_parameters([Parameter("robot_yaml", value=str(_ROBOT_YAML))])
+    assert live.readmit().success
+    assert _SKILL_ID in live.palette
+
+
+def test_readmit_wakes_the_reasoner(live: _Live) -> None:
+    seq = live.reasoner._renderer.seq
+    assert live.readmit().success
+    assert live.reasoner._renderer.seq > seq
+    assert "(readmit_rskills)" in live.context()

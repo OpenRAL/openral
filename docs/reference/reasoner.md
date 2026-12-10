@@ -206,9 +206,11 @@ retirement with
 ros2 service call /openral/readmit_rskills std_srvs/srv/Trigger
 ```
 
-which re-seeds the palette; a new deploy starts with none retired. When a set is declared
-or something is retired, the LLM context carries a `## RSKILLS` section: the set, what is in
-the palette, and each retired skill with its reason.
+which re-seeds the palette and wakes the reasoner; if the palette cannot be rebuilt the call
+fails and the skills stay retired. A new deploy starts with none retired. The dashboard's
+`skill:<id>` actions leave retired skills out too. When a set is declared or something is
+retired, the LLM context carries a `## RSKILLS` section: the set, the admitted skills, and
+each retired skill with its reason.
 
 ---
 

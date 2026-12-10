@@ -142,15 +142,17 @@ def test_llm_context_shows_the_list_the_palette_and_the_retired() -> None:
 
     full = build_tool_palette(installed_skills=_load_intree(), robot_capabilities=_franka())
     first, second = sorted(full.execute_rskill_ids)[:2]
-    block = render_rskills_block(
-        frozenset({first, second}), frozenset({first}), {second: "gpu_out_of_memory"}
-    )
+    # The declared set as the node holds it: casefolded by allowed_rskills_from_env.
+    declared = allowed_rskills_from_env({"OPENRAL_RSKILLS": f"{first},{second}"})
+    assert declared is not None
+    assert first != first.casefold(), "fixture must exercise the manifest spelling"
+    block = render_rskills_block(declared, frozenset({first}), {second: "gpu_out_of_memory"})
     assert block is not None
     renderer = ContextRenderer()
     renderer.set_rskills_block(block)
     out = renderer.render(world_state=None)
-    assert f"robot's rSkill set: {first}, {second}" in out
-    assert f"in your palette: {first}\n" in out
+    assert f"robot's rSkill set: {', '.join(sorted((first, second)))}\n" in out
+    assert f"admitted: {first}\n" in out
     assert f"{second} (gpu_out_of_memory)" in out
     # No list and nothing retired: no section, the context is what it was before #787.
     assert render_rskills_block(None, full.execute_rskill_ids, {}) is None
