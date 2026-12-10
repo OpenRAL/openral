@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1628,64 +1628,129 @@ def test_typed_runtime_error_while_loading_keeps_its_kind() -> None:
     assert '"gpu_out_of_memory"' in result.evidence_json, result.evidence_json
 
 
-def _hub_error(cls_name: str, status: int) -> BaseException:
-    """A Hub client error as ``hf_hub_download`` raises it for an HTTP ``status``."""
-    import httpx
-    from huggingface_hub import errors
-
-    response = httpx.Response(status, request=httpx.Request("GET", "https://huggingface.co"))
-    cls: type[errors.HfHubHTTPError] = getattr(errors, cls_name)
-    return cls(f"{status} from the Hub", response=response)
-
-
-def _offline_miss() -> BaseException:
-    """``hf_hub_download`` offline (or with the network down) for an uncached file."""
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    return LocalEntryNotFoundError("offline and not cached")
+_CONFIG = "ROSConfigError: "
 
 
 def _rewrapped(cause: BaseException) -> FileNotFoundError:
-    """lerobot's rewrap: ``raise FileNotFoundError(...) from <the Hub error>``."""
+    """lerobot's rewrap: ``raise FileNotFoundError(...) from <the download error>``."""
     exc = FileNotFoundError("config.json not found on the HuggingFace Hub in OpenRAL/zz")
     exc.__cause__ = cause
     return exc
 
 
+def _oom_after_a_404() -> BaseException:
+    """A CUDA OOM raised by a fallback load inside the handler of a Hub 404."""
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    try:
+        raise hub_error("entry_not_found")
+    except Exception:
+        try:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB.") from None
+        except RuntimeError as oom:
+            return oom
+
+
+def _cyclic() -> BaseException:
+    a, b = FileNotFoundError("a"), FileNotFoundError("b")
+    a.__cause__, b.__cause__ = b, a
+    return a
+
+
 @pytest.mark.parametrize(
-    ("make_exc", "config_error"),
+    ("case", "prefix", "kind"),
     [
         # Observed live (#825 proof): an unpublished repo ended FAILURE_UNKNOWN and was retried.
-        (lambda: _rewrapped(_hub_error("RepositoryNotFoundError", 404)), True),
-        (lambda: _rewrapped(_hub_error("RevisionNotFoundError", 404)), True),
-        (lambda: _hub_error("GatedRepoError", 403), True),
-        (lambda: FileNotFoundError("/opt/rskills/x/model.safetensors"), True),
-        # May clear on its own: never retire on these.
-        (lambda: _rewrapped(_hub_error("HfHubHTTPError", 503)), False),
-        (_offline_miss, False),
+        (
+            "repo_not_found",
+            "ROSConfigError: missing on the Hub: RepositoryNotFoundError",
+            "CONFIG_ERROR",
+        ),
+        (
+            "revision_not_found",
+            "ROSConfigError: missing on the Hub: RevisionNotFound",
+            "CONFIG_ERROR",
+        ),
+        (
+            "entry_not_found",
+            "ROSConfigError: missing on the Hub: RemoteEntryNotFound",
+            "CONFIG_ERROR",
+        ),
+        (
+            "gated",
+            "ROSConfigError: OpenRAL Pro rSkill 'meta-llama/Llama-3.1-8B' is gated",
+            "CONFIG_ERROR",
+        ),
+        ("token_rejected", _CONFIG + "the Hub rejected this machine's token", "CONFIG_ERROR"),
+        (
+            "local_file",
+            "ROSConfigError: a file the rSkill needs is missing: /opt/w/x",
+            "CONFIG_ERROR",
+        ),
+        # May clear by itself: never retire on these.
+        ("unavailable", "FileNotFoundError:", "UNKNOWN"),
+        ("timeout", "FileNotFoundError:", "UNKNOWN"),
+        ("offline_online", "LocalEntryNotFoundError:", "UNKNOWN"),
+        ("cycle", "FileNotFoundError:", "UNKNOWN"),
+        # Raised while a 404 was handled: still an OOM, and its VRAM is still released.
+        ("oom_after_404", "ROSGPUMemoryError:", "RUNTIME_ERROR"),
     ],
 )
-def test_missing_weights_while_loading_is_a_config_error(
-    make_exc: Callable[[], BaseException], config_error: bool
+def test_a_missing_resource_while_loading_is_a_config_error(
+    case: str, prefix: str, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Weights that do not exist end ``FAILURE_CONFIG_ERROR``, so the reasoner retires the skill.
+    """A load that can never succeed ends ``FAILURE_CONFIG_ERROR``, so the reasoner retires it.
 
-    A Hub error that can clear by itself (5xx, offline) stays ``FAILURE_UNKNOWN``.
+    The Hub errors come from recorded Hub replies (``tests/unit/fakes``) through
+    ``huggingface_hub``'s own status mapping.
     """
+    pytest.importorskip("httpx", reason="the recorded Hub replies are httpx responses")
+    pytest.importorskip("huggingface_hub.errors", reason="classifies Hub download errors")
+    from huggingface_hub.errors import LocalEntryNotFoundError
     from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros import rskill_runner_node
+
+    from tests.unit.fakes.fake_hf_hub_responses import HUB_RESPONSES, hub_error
+
+    monkeypatch.setattr(rskill_runner_node, "_release_after_load_oom", lambda _exc: None)
+    exc: BaseException
+    if case in HUB_RESPONSES:
+        exc = _rewrapped(hub_error(case))
+    elif case == "local_file":
+        exc = FileNotFoundError(2, "No such file or directory", "/opt/w/x")
+    elif case == "timeout":
+        exc = _rewrapped(TimeoutError("read timed out"))
+    elif case == "offline_online":
+        exc = LocalEntryNotFoundError("cannot reach the Hub and the file is not cached")
+    elif case == "cycle":
+        exc = _cyclic()
+    else:
+        exc = _oom_after_a_404()
 
     def _load(*_a: Any, **_k: Any) -> Any:
-        raise make_exc()
+        raise exc
 
     result = _dispatch_and_get_result(_load)
     assert not result.success
-    if config_error:
-        assert result.failure_reason.startswith("ROSConfigError: rSkill weights not found:"), (
-            result.failure_reason
-        )
-        assert result.failure_kind == ExecuteRskill.Result.FAILURE_CONFIG_ERROR
-    else:
-        assert result.failure_kind == ExecuteRskill.Result.FAILURE_UNKNOWN, result.failure_reason
+    assert result.failure_reason.startswith(prefix), result.failure_reason
+    assert result.failure_kind == getattr(ExecuteRskill.Result, f"FAILURE_{kind}")
+
+
+def test_offline_and_uncached_is_a_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under ``HF_HUB_OFFLINE=1`` an uncached file never arrives, so the skill retires."""
+    pytest.importorskip("huggingface_hub.errors", reason="classifies Hub download errors")
+    from huggingface_hub import constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from openral_msgs.action import ExecuteRskill
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    exc = LocalEntryNotFoundError("offline mode is on and the file is not cached")
+
+    def _load(*_a: Any, **_k: Any) -> Any:
+        raise exc
+
+    result = _dispatch_and_get_result(_load)
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_CONFIG_ERROR, result.failure_reason
 
 
 def test_successful_goal_reports_failure_kind_none() -> None:

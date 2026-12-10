@@ -71,6 +71,7 @@ from openral_rskill.execution_budget import (
     ExecutionBudget,
     node_execution_budget,
 )
+from openral_rskill.loader import missing_resource_error
 
 if TYPE_CHECKING:
     from openral_core.schemas import (
@@ -247,38 +248,6 @@ def _release_after_load_oom(exc: BaseException) -> None:
         gc.collect()
         if torch is not None and torch.cuda.is_available():
             torch.cuda.empty_cache()
-
-
-def _weights_not_found(exc: BaseException) -> bool:
-    """True when a raw load failure means the rSkill's weights do not exist.
-
-    An unpublished repo, a bad revision pin or a missing file in the repo is a
-    deploy configuration error: retrying cannot fix it, so the load reports
-    ``ROSConfigError`` and the reasoner retires the skill. lerobot rewraps the
-    Hub's error as a bare ``FileNotFoundError``, so the chain is read too. A
-    Hub error that may clear on its own (5xx, rate limit, offline with nothing
-    cached) stays unclassified: retiring on a network blip would be wrong.
-    """
-    try:
-        from huggingface_hub.errors import (
-            EntryNotFoundError,
-            HfHubHTTPError,
-            LocalEntryNotFoundError,
-            RepositoryNotFoundError,
-            RevisionNotFoundError,
-        )
-    except ImportError:  # reason: no Hub client, so only a local file can be missing
-        return isinstance(exc, FileNotFoundError)
-    link: BaseException | None = exc
-    while link is not None:
-        if isinstance(link, LocalEntryNotFoundError):
-            return False  # offline and uncached, or the network is down
-        if isinstance(link, (RepositoryNotFoundError, RevisionNotFoundError, EntryNotFoundError)):
-            return True  # GatedRepoError is a RepositoryNotFoundError: access is config too
-        if isinstance(link, HfHubHTTPError):
-            return False
-        link = link.__cause__ or link.__context__
-    return isinstance(exc, FileNotFoundError)
 
 
 # Type for an opaque injected skill resolver. Takes the goal's rskill_id /
@@ -2190,10 +2159,12 @@ if _ROS2_AVAILABLE:
                     if isinstance(exc, ROSError):  # typed, e.g. a resolver's ROSRuntimeError
                         _reason = f"{type(exc).__name__}: {exc!s}"
                         _failure_kind = _failure_kind_for_exception(exc)
-                    elif _weights_not_found(exc):
-                        _cfg = ROSConfigError(f"rSkill weights not found: {exc!s}")
-                        _reason = f"ROSConfigError: {_cfg!s}"
-                        _failure_kind = _failure_kind_for_exception(_cfg)
+                    elif (_missing := missing_resource_error(exc)) is not None:
+                        # A missing repo, revision, file or rejected token: retrying cannot
+                        # fix it, so the reasoner retires the skill. One that may clear by
+                        # itself (Hub 5xx, timeout) stays FAILURE_UNKNOWN below.
+                        _reason = f"ROSConfigError: {_missing!s}"
+                        _failure_kind = _failure_kind_for_exception(_missing)
                     else:
                         _reason, _failure_kind = self._classify_runtime_failure(exc)
                     self.get_logger().error(
