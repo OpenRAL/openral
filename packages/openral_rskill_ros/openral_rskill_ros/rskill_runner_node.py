@@ -1255,15 +1255,18 @@ if _ROS2_AVAILABLE:
             # move_group's state check (`_hand_in_carrier_clearance`), made now so it is
             # discovered long before a refused move home asks it: created on that first
             # refusal, discovery shared the call's 2 s and a busy graph got no answer (no
-            # waiver). No moveit_msgs on this host: the check stays unknown.
+            # waiver). No (or a broken) moveit_msgs: the check stays unknown.
             if self._state_validity_client is None and importlib.util.find_spec("moveit_msgs"):
-                from moveit_msgs.srv import GetStateValidity
+                try:
+                    from moveit_msgs.srv import GetStateValidity
 
-                self._state_validity_client = self.create_client(
-                    GetStateValidity,
-                    "/check_state_validity",
-                    callback_group=self._action_cb_group,
-                )
+                    self._state_validity_client = self.create_client(
+                        GetStateValidity,
+                        "/check_state_validity",
+                        callback_group=self._action_cb_group,
+                    )
+                except Exception as exc:  # reason: a broken typesupport must not fail configure
+                    self.get_logger().warning(f"rskill_runner.start_state_unknown: {exc!r}")
             # Completion check (2026-10-22): a checker holds the commands while a VLM
             # judges the task, then completes the goal or releases the hold. Holding only
             # withholds candidate actions (the HAL keeps its last safe_action, the kernel
