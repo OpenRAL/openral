@@ -7127,6 +7127,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self.get_logger().info(f"rSkill palette: {response.message}")
         if retired:  # wakes the reasoner: the skills are back among its tools
             self._note_outcome("readmit_rskills", f"operator {response.message}", ok=True)
+            # An event tick, like an operator prompt: a seq bump alone does not end the
+            # model's `wait until=operator` (seen live after it handed off with every
+            # skill retired).
+            self._tick_after_handler(tier="D", trigger="readmit_rskills")
         return response
 
     def _emit_admitted_robot_manifest(self) -> None:

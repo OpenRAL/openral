@@ -209,7 +209,9 @@ def test_readmit_keeps_the_retirement_when_the_palette_cannot_be_rebuilt(live: _
 
 
 def test_readmit_wakes_the_reasoner(live: _Live) -> None:
-    seq = live.reasoner._renderer.seq
+    seq, ticks = live.reasoner._renderer.seq, live.reasoner._tick_requests
     assert live.readmit().success
     assert live.reasoner._renderer.seq > seq
+    # A forced tick, not only a seq bump: a seq bump does not end `wait until=operator`.
+    assert live.reasoner._tick_requests > ticks
     assert "(readmit_rskills)" in live.context()
