@@ -57,7 +57,7 @@ Every `reasoner.tick` span carries `reasoner.tick.trigger`,
 |---|---|---|
 | **A — safety** | `/openral/failure/safety` | `severity ≥ SEVERITY_WARN` |
 | **B — execution** | `/openral/failure/{hal,sensor,rskill,wam}` | `severity ≥ SEVERITY_FAIL` |
-| **B — object query recovery** | `/openral/failure/world_state` (`KIND_OBJECT_QUERY`) | matching failure cancels the active manipulation; reobserve and re-ground within the persisted task dispatch cap, then stay blocked until a new operator goal. No human handoff. |
+| **B — object query recovery** | `/openral/failure/world_state` (`KIND_OBJECT_QUERY`) | matching failure cancels the active manipulation; reobserve and re-ground within the persisted task dispatch cap; at the cap the task is abandoned and the mission moves on to its next task. No human handoff. |
 | **C — critic** | `/openral/failure/critic` | `severity ≥ SEVERITY_FAIL` |
 | **D — operator** | `/openral/prompt` | always |
 
