@@ -668,6 +668,12 @@ _PERMANENT_FAILURE_KIND_NAMES: frozenset[str] = frozenset(
 # (/openral/readmit_rskills).
 _PERMANENT_FAILURE_EVIDENCE_STATES: frozenset[str] = frozenset({"gpu_out_of_memory"})
 
+# Retirement reasons a /openral/skill_registry_changed re-seed lifts: that event says the
+# installed rSkills or their weights changed (an install, a fix), which is what a config
+# error waits for. The runner also reports a wrapped-ROS server that is not up yet as a
+# config error. An OOM or a capability mismatch waits for the operator's re-admit.
+_REGISTRY_CHANGE_LIFTS: frozenset[str] = frozenset({"FAILURE_CONFIG_ERROR"})
+
 # Kinds that mean "the attempt ran out of time" rather than "the controller
 # faulted" — the Reflexion hint differs (shorten the horizon vs. reposition).
 _TIMED_OUT_FAILURE_KIND_NAMES: frozenset[str] = frozenset({"FAILURE_DEADLINE_MISSED"})
@@ -1421,10 +1427,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # The robot's curated rSkill list (OPENRAL_RSKILLS, an openral.com account setting):
         # every palette build admits only these actuating skills. None: no restriction.
         self._allowed_rskill_ids: frozenset[str] | None = allowed_rskills_from_env()
+        # Its actuating ids (``_log_allowed_rskills``), the set ``## RSKILLS`` shows.
+        self._declared_actuating: frozenset[str] | None = self._allowed_rskill_ids
         # rSkills retired after a permanent failure (id → reason, e.g. gpu_out_of_memory).
         # Every palette build leaves them out (``set_palette``), so a re-seed — configure,
         # /openral/skill_registry_changed, a policy-state publisher change — does not bring
-        # them back; only the operator's /openral/readmit_rskills (or a new deploy) does.
+        # them back; only the operator's /openral/readmit_rskills (or a new deploy) does,
+        # except that a registry change lifts a config-error one (``_REGISTRY_CHANGE_LIFTS``).
         self._retired_rskills: dict[str, str] = {}
         # The last seed's robot description and admitted manifests, for the dashboard
         # manifest re-emitted on a retire or a re-admit. None until a seed ran.
@@ -2656,7 +2665,21 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         Without ``robot_capabilities`` set on the constructor, logs a warning
         and leaves the palette alone (no embodiment tags to match against).
+
+        The topic (``msg`` not ``None``) first re-admits the rSkills retired for a config
+        error (``_REGISTRY_CHANGE_LIFTS``); the re-admit service's re-seed passes ``None``.
         """
+        if msg is not None:  # the topic itself, not the re-admit's re-seed
+            lifted = sorted(
+                i for i, why in self._retired_rskills.items() if why in _REGISTRY_CHANGE_LIFTS
+            )
+            for rskill_id in lifted:
+                del self._retired_rskills[rskill_id]
+            if lifted:
+                self.get_logger().info(
+                    "rSkill registry changed: re-admitting the rSkill(s) retired for a config "
+                    "error: " + ", ".join(lifted),
+                )
         del msg  # Empty payload; the topic is the signal.
         # Two refresh sources: (a) ``rskill_search_paths`` set on the constructor (deploy_sim
         # path) → re-run the full seed pipeline so in-tree manifests + the wrapped-ROS
@@ -3497,13 +3520,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 "on_demand_detectors": capability_palette.on_demand_detectors,
             }
         )
+        self._log_allowed_rskills(manifests, _palette_without(new_palette, self._retired_rskills))
         self.set_palette(new_palette)
         # The dashboard offers the skills the palette admits, after every filter above
         # (servers up, state contract, action mode, import deps) and minus the retired
-        # ones, never more. Kept so a retire or a re-admit re-emits it.
+        # ones, never more. Kept so a retire re-emits it.
         self._manifest_inputs = (description, importable)
         self._emit_admitted_robot_manifest()
-        self._log_allowed_rskills(manifests, self._palette)
         self.get_logger().info(
             f"palette seeded from {len(manifest_paths)} manifest(s) "
             f"across {len(search_paths)} path(s): "
@@ -3536,6 +3559,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             for i in sorted(allowed)
             if i not in installed or installed[i].kind in EXECUTE_RSKILL_KINDS
         ]
+        # ## RSKILLS shows only these: a listed detector is never admitted as a tool.
+        self._declared_actuating = frozenset(actuating)
         for rskill_id in actuating:
             if rskill_id not in installed:
                 self.get_logger().warning(
@@ -7128,13 +7153,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         back = sorted(i for i in retired if i in self._palette.execute_rskill_ids)
         dropped = sorted(i for i in retired if i not in self._palette.execute_rskill_ids)
         response.success = True
-        response.message = "re-admitted: " + (", ".join(back) or "(none retired)")
+        response.message = "re-admitted: " + (
+            ", ".join(back) or ("(none)" if retired else "(none retired)")
+        )
         if dropped:
             response.message += "; not in the palette now (see the reasoner log): " + ", ".join(
                 dropped
             )
-        self.set_palette(self._palette)
-        self._emit_admitted_robot_manifest()
+        # The re-seed above already set the palette (## RSKILLS) and, on the search-path
+        # seed, re-emitted the dashboard manifest (the registry path keeps none).
         self.get_logger().info(f"rSkill palette: {response.message}")
         if retired:  # wakes the reasoner: the skills are back among its tools
             self._note_outcome("readmit_rskills", f"operator {response.message}", ok=True)
@@ -7492,7 +7519,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._palette = _palette_without(palette, self._retired_rskills)
         self._palette_builds += 1
         block = render_rskills_block(
-            self._allowed_rskill_ids, self._palette.execute_rskill_ids, self._retired_rskills
+            self._declared_actuating, self._palette.execute_rskill_ids, self._retired_rskills
         )
         if block != self._rskills_block_logged:  # what the operator and the LLM see, on change
             self._rskills_block_logged = block

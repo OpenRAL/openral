@@ -47,9 +47,10 @@ pytestmark = pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
 class _Live:
     """A configured reasoner, the policy-state publisher's stand-in, and a helper node."""
 
-    def __init__(self, rclpy: Any, reasoner: Any) -> None:
+    def __init__(self, rclpy: Any, reasoner: Any, client: Any) -> None:
         self.rclpy = rclpy
         self.reasoner = reasoner
+        self.client = client  # the fake LLM: answers every tick with `wait until=operator`
         self.helper = rclpy.create_node("openral_retired_rskills_helper")
         self.hal: Any = None
 
@@ -91,6 +92,17 @@ class _Live:
         return future.result()
 
 
+def _config_error_result() -> Any:
+    """The runner's reply for a wrapped-ROS server not up in time (a restarting Nav2)."""
+    from openral_msgs.action import ExecuteRskill
+
+    result = ExecuteRskill.Result()
+    result.success = False
+    result.failure_kind = ExecuteRskill.Result.FAILURE_CONFIG_ERROR
+    result.failure_reason = "ROSConfigError: action server not available after 15.0 s"
+    return result
+
+
 def _oom_result() -> Any:
     from openral_msgs.action import ExecuteRskill
 
@@ -114,6 +126,7 @@ def live(
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     pytest.importorskip("std_srvs.srv")
+    from openral_core import WaitTool
     from openral_reasoner_ros import ReasonerNode
 
     from tests.integration.fakes.fake_llm import FakeToolUseClient
@@ -131,9 +144,12 @@ def live(
     )
     env = None
     try:
-        reasoner = ReasonerNode(tick_hz=2.0, client=FakeToolUseClient(responses=[]))
+        client = FakeToolUseClient(
+            selector=lambda _context, _palette: WaitTool(until="operator", timeout_s=120.0)
+        )
+        reasoner = ReasonerNode(tick_hz=2.0, client=client)
         reasoner.trigger_configure()
-        env = _Live(rclpy, reasoner)
+        env = _Live(rclpy, reasoner, client)
         env.hal_up()
         assert _SKILL_ID in env.palette, "the radio skill must be admitted before it is retired"
         assert "## RSKILLS" not in env.context(), "no set, nothing retired: context unchanged"
@@ -209,12 +225,62 @@ def test_readmit_keeps_the_retirement_when_the_palette_cannot_be_rebuilt(live: _
 
 
 def test_readmit_wakes_the_reasoner(live: _Live) -> None:
-    seq, ticks = live.reasoner._renderer.seq, live.reasoner._tick_requests
+    """A re-admit reaches the LLM through a `wait until=operator` (seen live, #825)."""
+    from openral_msgs.msg import PromptStamped
+
+    live.reasoner.trigger_activate()
+    prompts = live.helper.create_publisher(PromptStamped, "/openral/prompt", 10)
+    prompt = PromptStamped(text="turn on the radio", metadata_json='{"priority": 100}')
+
+    def asked() -> bool:  # re-published until discovery delivers it
+        if live.client.calls == 0:
+            prompts.publish(prompt)
+        return bool(live.client.calls >= 1)
+
+    live.spin_until(asked, "the prompt's tick")
+    waiting = live.client.calls
+    deadline = time.monotonic() + 2.0  # four 2 Hz periods: the wait holds every one
+    while time.monotonic() < deadline:
+        live.rclpy.spin_once(live.reasoner, timeout_sec=0.05)
+    assert live.client.calls == waiting, "the model waits for the operator"
     assert live.readmit().success
-    assert live.reasoner._renderer.seq > seq
-    # A forced tick, not only a seq bump: a seq bump does not end `wait until=operator`.
-    assert live.reasoner._tick_requests > ticks
-    assert "(readmit_rskills)" in live.context()
+    live.spin_until(lambda: live.client.calls > waiting, "the re-admit tick")
+    assert "(readmit_rskills)" in live.client.traces[-1].context_text
+
+
+def test_skill_registry_changed_lifts_a_config_error_retirement(live: _Live) -> None:
+    """A config error (Nav2 restarting, weights fixed) clears on a registry change; OOM stays."""
+    from std_msgs.msg import Empty
+
+    assert live.readmit().success
+    live.reasoner._retire_if_unavailable(_SKILL_ID, _config_error_result())
+    assert f"{_SKILL_ID} (FAILURE_CONFIG_ERROR)" in live.context()
+    live.hal_down()
+    live.hal_up()  # an incidental re-seed keeps it retired
+    assert _SKILL_ID not in live.palette
+    live.reasoner._on_skill_registry_changed(Empty())
+    assert _SKILL_ID in live.palette
+    assert "## RSKILLS" not in live.context()
+
+
+def test_readmit_of_a_skill_a_filter_drops_says_none(live: _Live) -> None:
+    live.hal_down()  # its policy-state publisher is gone: the re-seed cannot admit it
+    reply = live.readmit()
+    assert reply.success
+    assert reply.message.startswith("re-admitted: (none); not in the palette now")
+    assert _SKILL_ID in reply.message
+
+
+def test_rskills_block_lists_only_the_actuating_declared_skills(live: _Live) -> None:
+    """A listed detector is never a tool, so ## RSKILLS does not show it as declared."""
+    from std_msgs.msg import Empty
+
+    locator = "OpenRAL/rskill-omdet_turbo-any-locator"
+    live.reasoner._allowed_rskill_ids = frozenset({_SKILL_ID.casefold(), locator.casefold()})
+    live.reasoner._on_skill_registry_changed(Empty())
+    context = live.context()
+    assert f"robot's rSkill set: {_SKILL_ID}\n" in context
+    assert locator.casefold() not in context.casefold()
 
 
 def test_a_refused_dispatch_says_retired_only_for_a_retired_skill(live: _Live) -> None:
