@@ -52,16 +52,16 @@
     minimum_travel_heading: 0.0
     # How hard the scan matcher pulls a match back toward the odometry
     # prediction (karto: response *= 1 - 0.2 * d^2 / penalty^2, floored at
-    # minimum_distance_penalty / minimum_angle_penalty). The upstream 0.5 m /
-    # 1.0 rad barely penalise a 1-2 cm shift, so along a corridor that is
-    # featureless on one axis (the AMR restock aisle: repeating uprights)
-    # a near-flat response lets every re-match of a stationary base settle a
-    # little off and the map slides (openral#782). At 0.1 m a 2 cm shift costs
-    # 0.8% of the response (upstream: 0.03%), so an ambiguous match keeps the
-    # odometry estimate while a real feature still wins (the floor caps it at
-    # 50%). The angle penalty is tightened less: wheel odometry's heading is
-    # the weaker prior, and 0.1 rad gave larger yaw errors and slower docking
-    # on the two-robot aisle than 0.5 rad (measurements in #782's PR).
+    # minimum_distance_penalty / minimum_angle_penalty, which are not set here
+    # so slam_toolbox's own defaults apply). The upstream 0.5 m / 1.0 rad
+    # barely penalise a 1-2 cm shift, so along a corridor that is featureless
+    # on one axis (the AMR restock aisle: repeating uprights) a near-flat
+    # response lets every re-match of a stationary base settle a little off
+    # and the map slides (openral#782). At 0.1 m a 2 cm shift costs 0.8% of
+    # the response (upstream: 0.03%), so an ambiguous match keeps the odometry
+    # estimate while a real feature still wins. The pair was chosen together:
+    # 0.05 m / 0.1 rad gave larger yaw errors and slower docking on the
+    # two-robot aisle than 0.1 m / 0.5 rad (measurements in #782's PR).
     distance_variance_penalty: 0.1
     angle_variance_penalty: 0.5
     scan_buffer_size: 10

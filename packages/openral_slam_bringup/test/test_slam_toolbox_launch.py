@@ -80,8 +80,9 @@ def test_stationary_matching_trusts_odometry() -> None:
     params = yaml.safe_load(_CONFIG_PATH.read_text())["/**"]["ros__parameters"]
     assert params["minimum_travel_distance"] == 0.0
     assert params["minimum_travel_heading"] == 0.0
-    assert params["distance_variance_penalty"] < 0.5
-    assert params["angle_variance_penalty"] < 1.0
+    # The pair measured on the aisle A/B; 0.05 / 0.1 was rejected (#782's PR).
+    assert params["distance_variance_penalty"] == 0.1
+    assert params["angle_variance_penalty"] == 0.5
 
 
 def test_launch_module_pins_canonical_node_name() -> None:
