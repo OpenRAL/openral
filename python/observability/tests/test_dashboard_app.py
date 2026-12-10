@@ -588,7 +588,7 @@ def test_bounded_decode_skips_corrupt_frames() -> None:
             pass
     # Same outcome as faster-whisper's own decoder: the frames before the corruption,
     # no exception (PyAV ends its decode generator once it has raised).
-    pcm_out = app_mod._decode_audio_bounded(bytes(data))
+    pcm_out = app_mod._decode_audio_bounded(bytes(data), app_mod._STT_MAX_SECONDS)
     assert pcm_out.size > 0
     faster_whisper = pytest.importorskip("faster_whisper")
     assert pcm_out.size == faster_whisper.decode_audio(io.BytesIO(bytes(data))).size
