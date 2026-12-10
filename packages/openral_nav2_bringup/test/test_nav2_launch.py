@@ -704,3 +704,22 @@ def test_the_backup_distance_clears_an_obstacle_dead_ahead() -> None:
     assert mod.backup_distance_m(None, 0.01, 0.05) is None
     outside = [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)]  # origin outside the outline
     assert mod.backup_distance_m(outside, 0.0, 0.0) is None
+
+
+def test_only_a_differential_base_gets_the_settle_tree() -> None:
+    """``settle_tree`` applies to ``base_kinematics: differential`` only, never to a named tree."""
+    from openral_core import RobotDescription
+
+    mod = _import_launch_module()
+    params = yaml.safe_load(_CONFIG_PATH.read_text())
+
+    def tree(robot: str, p: dict[str, Any]) -> str:
+        desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / robot / "robot.yaml"))
+        text, _log = mod._nav_to_pose_tree_text(p, desc)
+        return text or Path(mod._stock_nav_to_pose_tree()).read_text()
+
+    assert "SettleRounds" not in tree("panda_mobile", params)  # omni
+    assert "SettleRounds" in tree("openamrobot_v2", params)  # differential
+    named = yaml.safe_load(_CONFIG_PATH.read_text())
+    named["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/own/tree.xml"
+    assert "SettleRounds" not in tree("openamrobot_v2", named)
