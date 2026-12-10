@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Final
 import typer
 import yaml
 from openral_core import POLICY_KINDS, ROS_WRAPPER_KINDS, EmbodimentKind
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
@@ -3849,7 +3849,7 @@ def _preflight_preload_rskill(
             manifest, _ = rSkill.fetch_manifest(preload_rskill_id, revision=preload_rskill_revision)
         else:
             manifest = load_rskill_manifest(preload_rskill_id)
-    except ROSConfigError as exc:
+    except (ROSConfigError, ROSRuntimeError) as exc:  # a Hub outage: the runner says the same
         _console.print(
             f"[yellow]preflight:[/yellow] preload rSkill {preload_rskill_id!r} does not "
             f"resolve ({exc}); launching anyway — the runner will report the same failure."
