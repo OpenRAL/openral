@@ -27,6 +27,13 @@ LAUNCH = (
     Path(__file__).resolve().parents[2] / "packages/openral_rskill_ros/launch/deploy_e2e.launch.py"
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_sros2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shell exporting SROS2 would refuse every peered deploy (#793); tests set it."""
+    monkeypatch.delenv("ROS_SECURITY_ENABLE", raising=False)
+
+
 _peers = st.builds(
     ScenePeer,
     name=st.from_regex(r"[a-z][a-z0-9]{0,23}", fullmatch=True),
@@ -206,6 +213,31 @@ def test_a_direct_launch_without_a_deploy_config_still_checks_its_peers(
     monkeypatch.delenv("ROS_DOMAIN_ID")
     with pytest.raises(ROSConfigError, match="ROS_DOMAIN_ID"):
         mod._scene_peers(object(), "sim")  # a pose is there; the missing domain is what refuses
+
+
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_resolve_refuses_peers_under_sros2(monkeypatch: pytest.MonkeyPatch, hal_mode: str) -> None:
+    """#793 item 3 (a): the keystore does not cover the peer domains, so fail closed."""
+    monkeypatch.setenv(SCENE_PEERS_ENV, format_scene_peers(P))
+    monkeypatch.setenv("ROS_DOMAIN_ID", "30")
+    monkeypatch.setenv("ROS_SECURITY_ENABLE", "true")
+    with pytest.raises(ROSConfigError, match="ROS_SECURITY_ENABLE=true"):
+        _resolve(hal_mode=hal_mode)
+
+
+def test_launch_refuses_peers_under_sros2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A direct ``ros2 launch`` with peers under SROS2 refuses too; without peers it runs."""
+    mod = _launch_module()
+    monkeypatch.setenv(SCENE_PEERS_ENV, format_scene_peers(P))
+    monkeypatch.setenv("ROS_DOMAIN_ID", "30")
+    monkeypatch.setenv("ROS_SECURITY_ENABLE", "true")
+    with pytest.raises(ROSConfigError, match="ROS_SECURITY_ENABLE=true"):
+        mod._scene_peers(object(), "sim")
+    monkeypatch.setenv("ROS_SECURITY_ENABLE", "false")
+    assert mod._scene_peers(object(), "sim") == P
+    monkeypatch.setenv("ROS_SECURITY_ENABLE", "true")
+    monkeypatch.delenv(SCENE_PEERS_ENV)
+    assert mod._scene_peers(object(), "sim") == []
 
 
 def _resolve_config(config: Path) -> None:

@@ -1243,9 +1243,9 @@ def mission_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         "estopped": estopped,
         "latched": latched,
         "latch_reason": status.get("drop_reason_label") if latched else None,
-        # What the latching stop hit (``store._stop_detail``): ``{kind, link, other,
-        # depth_m}``, so a person can judge a reset. ``None`` while not latched, or when no
-        # kernel stop came with the latch (an operator E-STOP).
+        # What the latching stop hit (``store._stop_detail``): ``{kind, collision_kind,
+        # link, other, depth_m}``, so a person can judge a reset. ``None`` while not latched,
+        # or when no kernel stop came with the latch (an operator E-STOP).
         "latch_detail": status.get("latch_detail") if latched else None,
     }
     # A robot of a scene with several robots (openral-pro#99): where its map sits in the

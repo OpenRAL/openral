@@ -103,7 +103,7 @@ def test_a_repeat_after_the_window_is_a_new_row() -> None:
     _record(store, _COLLISION.model_dump_json())
     run = store._safety_failure_run  # reason: age the run past the window without sleeping
     assert run is not None
-    store._safety_failure_run = (run[0], run[1] - _SAFETY_FAILURE_COALESCE_S - 0.1)
+    store._safety_failure_run = (run[0], run[1], run[2] - _SAFETY_FAILURE_COALESCE_S - 0.1)
     _record(store, _COLLISION.model_dump_json())
     assert sum(e["kind"] == "safety.failure" for e in store.snapshot()["events"]) == 2
 
