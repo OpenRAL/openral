@@ -49,9 +49,11 @@ User guide for the dashboard: [Dashboard quickstart](https://github.com/OpenRAL/
 - **The 3D view** is drawn by the UI from `foxglove_bridge` through `WS /ws`.
   `bridge_relay.py` keeps only the newest unsent frame of heavy snapshot topics
   while the browser is slow. The bridge port is `--bridge-port` (default 8765).
-- **Speech to text:** `POST /api/transcribe` runs a local faster-whisper model;
-  audio never leaves the machine. The endpoint returns 503 if the `dashboard`
-  extra's `faster-whisper` is missing.
+- **Speech to text:** `POST /api/transcribe` runs a local faster-whisper model
+  for the robot UI's mic button; audio never leaves the robot's host. It reads at
+  most 25 MiB (4 MiB through the tunnel), decodes at most 120 s (30 s through the
+  tunnel), transcribes one clip at a time (503 while busy), and returns 503 if the
+  `dashboard` extra's `faster-whisper` is missing.
 
 ### Listeners and roles
 
