@@ -423,14 +423,20 @@ class TelemetryStore:
         # they cannot evict the error lane (see _HEADLINE_EVENT_RING_SIZE).
         self._headline_events: deque[TelemetryEvent] = deque(maxlen=_HEADLINE_EVENT_RING_SIZE)
         self._counters: dict[str, int] = defaultdict(int)
-        # (kind, severity, rskill_id, collision_kind) of the last safety stop and when
-        # (monotonic) it last repeated: a stale input makes the kernel publish one stop per
-        # dropped chunk (tens per second), which ``record_safety_failure`` folds into the
-        # first one's row. ``collision_kind`` keeps a peer stop apart from a world stop (#793).
-        self._safety_failure_run: tuple[tuple[str, str, str, str], float] | None = None
-        # When (wall clock) the latest row's stop last arrived, repeats included: a latch
-        # takes the detail of a stop seen near it, not only of the row's first stop.
-        self._safety_failure_last_unix: float | None = None
+        # The current run of safety stops: its (kind, severity, rskill_id), the
+        # ``collision_kind`` values it has a row for, and when (monotonic) it last repeated.
+        # A stale input makes the kernel publish one stop per dropped chunk (tens per
+        # second), which ``record_safety_failure`` folds into one row. A ``collision_kind``
+        # the run has no row for yet opens one (a peer stop after a world stop, #793); one
+        # it has folds, so a contact flipping between ``world`` and ``peer`` every chunk
+        # still adds at most one row per kind.
+        self._safety_failure_run: tuple[tuple[str, str, str], frozenset[str], float] | None = None
+        # The latest stop of each kind label, repeats included: (wall clock, its own detail).
+        # A latch takes the detail of a stop of its own kind seen near it.
+        self._last_stop_by_kind: dict[str, tuple[float, dict[str, Any] | None]] = {}
+        # When (wall clock) the stop behind ``latch_detail`` arrived: a stop of the latch's
+        # kind that lands closer to the latch's start replaces it.
+        self._latch_stop_unix: float | None = None
         self._metrics: dict[str, _MetricSeries] = {}
         # Topical state buckets — one per "topic" the dashboard renders
         # as a dedicated card. Latched/static keys (run mode, robot
@@ -738,10 +744,12 @@ class TelemetryStore:
             was_latched = prev.get("latched") is True
             if not latched:
                 since, stop = None, None
+                self._latch_stop_unix = None
             elif was_latched:
                 since, stop = prev.get("latched_since_unix"), prev.get("latch_detail")
             else:
-                since, stop = now, self._failure_detail_near(now)
+                since = now
+                stop, self._latch_stop_unix = self._failure_detail_near(now, str(drop_reason_label))
             self._topics["safety_status"] = {
                 "latched": bool(latched),
                 "drop_reason": int(drop_reason),
@@ -771,33 +779,51 @@ class TelemetryStore:
             payload = self._snapshot_locked()
         self._publish(payload)
 
-    def _backfill_latch_detail(self, detail: dict[str, Any] | None, now: float) -> bool:
-        """Give a latch recorded without its stop this stop's detail, if near (lock held).
+    def _backfill_latch_detail(
+        self, detail: dict[str, Any] | None, kind_label: str, stop_unix: float
+    ) -> bool:
+        """Give the latch this stop's detail if it is the latch's cause (lock held).
 
         The kernel publishes the trigger and the latch on two topics: either may land first.
-        Returns whether the latch took it.
+        A stop is the cause when its kind is the latch's reason (``SafetyStatus.KIND_*`` and
+        ``FailureTrigger.KIND_*`` share their numbers, so their labels match), it lands
+        within the latch window, and no stop already taken landed closer to the latch's
+        start. So a stream of other stops (a stale input refused every chunk) is never a
+        collision latch's cause, and an operator E-STOP takes none. Returns whether the
+        latch took it.
         """
         status = self._topics["safety_status"]
         since = status.get("latched_since_unix")
         if (
             detail is None
             or status.get("latched") is not True
-            or status.get("latch_detail") is not None
             or since is None
-            or not _within_latch_window(now, since)
+            or status.get("drop_reason_label") != kind_label
+            or not _within_latch_window(stop_unix, since)
+        ):
+            return False
+        held = self._latch_stop_unix
+        if (
+            status.get("latch_detail") is not None
+            and held is not None
+            and abs(held - since) <= abs(stop_unix - since)
         ):
             return False
         status["latch_detail"] = dict(detail)
+        self._latch_stop_unix = stop_unix
         return True
 
-    def _failure_detail_near(self, now: float) -> dict[str, Any] | None:
-        """The last stop's detail when it landed within the window of ``now`` (lock held)."""
-        failure = self._topics.get("safety_failure") or {}
-        ts = self._safety_failure_last_unix
-        if ts is None or not _within_latch_window(float(ts), now):
-            return None
-        detail = failure.get("detail")
-        return dict(detail) if isinstance(detail, dict) else None
+    def _failure_detail_near(
+        self, now: float, kind_label: str
+    ) -> tuple[dict[str, Any] | None, float | None]:
+        """The latest ``kind_label`` stop's detail and arrival, if within the window (lock held)."""
+        last = self._last_stop_by_kind.get(kind_label)
+        if last is None:
+            return None, None
+        ts, detail = last
+        if detail is None or not _within_latch_window(ts, now):
+            return None, None
+        return dict(detail), ts
 
     def set_world_pose(self, x: float, y: float, yaw: float) -> None:
         """Record where this robot's map sits in its scene's shared ``world`` (openral-pro#99).
@@ -838,12 +864,14 @@ class TelemetryStore:
         ``/openral/failure/safety``. The one-line ``text`` is built here, not in the
         console, so its wording changes with the dashboard rather than a console release.
         Each new stop is also an event-log row (the ``safety_failure`` slot keeps only
-        the latest). A stop repeating the previous one's kind, severity, skill and
-        ``collision_kind`` within ``_SAFETY_FAILURE_COALESCE_S`` of its last repeat only
-        bumps that row's ``repeats``: no new row, no event, and no fan-out unless it gives a
-        latch recorded near it, still without a detail, the row's detail. Whether the kernel
-        is latched is the ``safety_status`` slot's to say; a stop's severity does not tell
-        (a place-advisory refusal is ``SEVERITY_ABORT`` and never latches).
+        the latest). A stop with the previous one's kind, severity and skill, within
+        ``_SAFETY_FAILURE_COALESCE_S`` of the run's last stop, and with a ``collision_kind``
+        the run already has a row for, only bumps the latest row's ``repeats``: no new row,
+        no event, and no fan-out unless it becomes a latch's cause (``latch_detail``, with
+        its own detail). A ``collision_kind`` the run has no row for yet (a peer stop after
+        a world stop, #793) opens a new row. Whether the kernel is latched is the
+        ``safety_status`` slot's to say; a stop's severity does not tell (a place-advisory
+        refusal is ``SEVERITY_ABORT`` and never latches).
 
         Args:
             kind_label: The ``kind`` constant's name (e.g. ``"kind_collision"``).
@@ -861,23 +889,24 @@ class TelemetryStore:
         # must not stretch it. ``now`` stays the display stamp.
         mono = time.monotonic()
         detail = _stop_detail(evidence_json)
-        # A peer stop after a world stop (same kind, severity, skill) is a new row (#793).
         collision_kind = str((detail or {}).get("collision_kind") or "")
-        key = (kind_label, severity_label, rskill_id, collision_kind)
+        key = (kind_label, severity_label, rskill_id)
         repeat_payload: dict[str, Any] | None = None
         with self._lock:
             run = self._safety_failure_run
-            repeat = (
-                run is not None and run[0] == key and mono - run[1] < _SAFETY_FAILURE_COALESCE_S
-            )
+            run_kinds: frozenset[str] = frozenset()
+            if run is not None and run[0] == key and mono - run[2] < _SAFETY_FAILURE_COALESCE_S:
+                run_kinds = run[1]
+            # A peer stop after a world stop (same kind, severity, skill) is a new row (#793).
+            repeat = collision_kind in run_kinds
+            self._last_stop_by_kind[kind_label] = (now, detail)
             if repeat:
                 prev = self._topics["safety_failure"]
-                self._safety_failure_run = (key, mono)
-                self._safety_failure_last_unix = now
+                self._safety_failure_run = (key, run_kinds, mono)
                 self._topics["safety_failure"] = {**prev, "repeats": prev["repeats"] + 1}
                 # A latch landing more than the window after the row's first stop still
-                # takes the detail of this repeat, which is near it: fan that out only.
-                if self._backfill_latch_detail(prev["detail"], now):
+                # takes this repeat's own detail, which is near it: fan that out only.
+                if self._backfill_latch_detail(detail, kind_label, now):
                     repeat_payload = self._snapshot_locked()
         if repeat:
             if repeat_payload is not None:
@@ -905,10 +934,9 @@ class TelemetryStore:
         with self._lock:
             # Set with the row it describes, so a concurrent repeat never sees a
             # marker without its row.
-            self._safety_failure_run = (key, mono)
-            self._safety_failure_last_unix = now
+            self._safety_failure_run = (key, run_kinds | {collision_kind}, mono)
             self._topics["safety_failure"] = entry
-            self._backfill_latch_detail(detail, now)
+            self._backfill_latch_detail(detail, kind_label, now)
             self._append_event(
                 TelemetryEvent(
                     ts_unix=now,

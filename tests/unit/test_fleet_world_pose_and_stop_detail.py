@@ -152,9 +152,11 @@ def _latch(store: TelemetryStore, latched: bool, reason: int = 10) -> None:
     )
 
 
-def _stop(store: TelemetryStore, evidence: str = _COLLISION) -> None:
+def _stop(
+    store: TelemetryStore, evidence: str = _COLLISION, kind_label: str = "kind_collision"
+) -> None:
     store.record_safety_failure(
-        kind_label="kind_collision",
+        kind_label=kind_label,
         severity_label="severity_abort",
         evidence_json=evidence,
         rskill_id="hf://qualia/restock",
@@ -237,6 +239,84 @@ def test_a_latch_without_a_stop_has_no_detail() -> None:
     store = TelemetryStore()
     _latch(store, True, reason=7)
     assert mission_view(store.snapshot())["latch_detail"] is None
+
+
+_STALE = '{"kind": "perception", "sensor_id": "/openral/world_voxels", "staleness_ms": 900.0}'
+
+
+def _latch_as(store: TelemetryStore, label: str, reason: int) -> None:
+    store.set_safety_status(
+        latched=True,
+        drop_reason=reason,
+        drop_reason_label=label,
+        detail="",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=time.time(),
+    )
+
+
+def test_a_contact_flipping_between_world_and_peer_adds_one_row_per_kind() -> None:
+    """A camera-seen peer can trip the world phase or the peer phase first, chunk by chunk."""
+    store = TelemetryStore()
+    for _ in range(10):
+        _stop(store)
+        _stop(store, _peer_stop())
+    rows = [e for e in store.snapshot()["events"] if e["kind"] == "safety.failure"]
+    assert len(rows) == 2
+    assert store.snapshot()["topics"]["safety_failure"]["repeats"] == 18
+
+
+def test_a_stream_of_other_stops_is_not_a_collision_latch_s_cause() -> None:
+    """Stale-input refusals every chunk, then a collision latch whose trigger lands after it."""
+    store = TelemetryStore()
+    for _ in range(5):
+        _stop(store, _STALE, kind_label="kind_perception")
+    _latch(store, True)
+    assert mission_view(store.snapshot())["latch_detail"] is None
+    _stop(store)
+    assert mission_view(store.snapshot())["latch_detail"] == pytest.approx(_DETAIL)
+
+
+def test_an_operator_estop_during_a_stop_stream_takes_no_detail() -> None:
+    store = TelemetryStore()
+    _stop(store, _STALE, kind_label="kind_perception")
+    _stop(store)
+    _latch_as(store, "drop_external_estop", 106)
+    assert mission_view(store.snapshot())["latch_detail"] is None
+
+
+def test_a_latch_near_a_repeat_takes_the_repeat_s_own_detail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repeat matches the row's kind, not its link or depth: the latch shows the repeat's."""
+    wall = [1000.0]
+    monkeypatch.setattr(time, "time", lambda: wall[0])
+    store = TelemetryStore()
+    _stop(store)
+    wall[0] = 1003.0
+    later = json.loads(_COLLISION) | {"link_a": "link3", "min_distance_m": -0.05}
+    _stop(store, json.dumps(later))
+    _latch(store, True)
+    detail = mission_view(store.snapshot())["latch_detail"]
+    assert (detail["link"], detail["depth_m"]) == ("link3", pytest.approx(0.05))
+
+
+def test_a_closer_stop_replaces_the_latch_s_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop 1.5 s before the latch, then its real trigger 5 ms after: the trigger wins."""
+    wall = [1000.0]
+    monkeypatch.setattr(time, "time", lambda: wall[0])
+    store = TelemetryStore()
+    _stop(store)
+    wall[0] = 1001.5
+    _latch(store, True)
+    assert mission_view(store.snapshot())["latch_detail"]["link"] == "attached:trk:2"
+    wall[0] = 1001.505
+    _stop(store, _peer_stop())
+    assert mission_view(store.snapshot())["latch_detail"]["collision_kind"] == "peer"
+    wall[0] = 1002.5  # a farther stop does not take it back
+    _stop(store)
+    assert mission_view(store.snapshot())["latch_detail"]["collision_kind"] == "peer"
 
 
 @pytest.mark.parametrize(
