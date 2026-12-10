@@ -377,7 +377,7 @@ def _skill_result(
 # The audio never leaves the host. faster-whisper ships with the dashboard extra so
 # this works out of the box; the endpoint still degrades to a 503 (rather than
 # crashing the dashboard) on the off chance the dependency is ever stripped.
-_STT_MAX_BYTES = 25 * 1024 * 1024  # 25 MB guard — a 30 s 16 kHz mono WAV is ~1 MB.
+_STT_MAX_BYTES = 25 * 1024 * 1024  # body cap, read no further — a 30 s 16 kHz mono WAV is ~1 MB.
 # Decoded budget: a compressed clip under _STT_MAX_BYTES can still expand to
 # hours of PCM, so decoding stops at this many seconds instead of buffering it.
 _STT_MAX_SECONDS = 120
@@ -476,11 +476,6 @@ async def _transcribe_response(audio: bytes) -> JSONResponse:
     """Transcribe captured operator speech to text (see module note above)."""
     if not audio:
         return JSONResponse({"error": "empty audio body"}, status_code=400)
-    if len(audio) > _STT_MAX_BYTES:
-        return JSONResponse(
-            {"error": f"audio too large ({len(audio)} bytes > {_STT_MAX_BYTES} limit)"},
-            status_code=413,
-        )
     try:
         text, model_name = await asyncio.to_thread(_transcribe_sync, audio)
     except _STTUnavailableError:
@@ -853,20 +848,24 @@ async def _skill_execute_response(
     )
 
 
-async def _read_body(request: Request) -> bytes:
+async def _read_body(request: Request, limit: int | None = None) -> bytes:
     """Read the request body, decompressing gzip if the encoding header says so.
 
     The OTel HTTP exporter compresses by default when ``--insecure`` is
     set; we honour both gzip and identity. Anything else is read as-is.
-    Both the raw and the decoded size are capped at ``_MAX_BODY_BYTES`` while
-    reading, so neither a huge upload nor a gzip bomb is buffered whole.
+    Both the raw and the decoded size are capped at ``limit`` (default
+    ``_MAX_BODY_BYTES``) while reading, so neither a huge upload nor a gzip bomb is
+    buffered whole; a ``Content-Length`` over it is refused before reading at all.
 
     Raises:
         HTTPException: 413 when the raw or decoded body exceeds the budget,
             400 when the gzip stream is corrupt.
     """
-    limit = _MAX_BODY_BYTES
+    limit = _MAX_BODY_BYTES if limit is None else limit
     too_large = HTTPException(status_code=413, detail=f"request body exceeds {limit} bytes")
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise too_large
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -1594,6 +1593,7 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     app.state.ui_dir = ui_dir()
     app.state.viz_dir = None
     app.state.viz_lock = asyncio.Lock()
+    app.state.stt_lock = asyncio.Lock()
     # Set by run_dashboard when mDNS discovery is wired; None in tests / when
     # the 'mdns' extra is absent. The /api/robots endpoint tolerates both.
     app.state.discovery = None
@@ -1826,8 +1826,17 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
         refusal = _action_refusal(_TRANSCRIBE, request.state.principal)
         if refusal is not None:
             return _error(403, refusal)
-        audio = await _read_body(request)
-        return await _transcribe_response(audio)
+        try:  # capped while reading: _STT_MAX_BYTES, not the OTLP receiver's 64 MiB
+            audio = await _read_body(request, _STT_MAX_BYTES)
+        except HTTPException as exc:
+            return _error(exc.status_code, str(exc.detail))
+        # One clip at a time: Whisper on the host's CPU is slow, and a queue of uploads
+        # (now reachable through the tunnel) would pile up threads and memory behind it.
+        lock: asyncio.Lock = request.app.state.stt_lock
+        if lock.locked():
+            return _error(503, "speech-to-text is busy with another clip; try again")
+        async with lock:
+            return await _transcribe_response(audio)
 
     @app.post("/api/viz/ticket")
     async def post_viz_ticket(request: Request) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
