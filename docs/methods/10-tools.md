@@ -25,7 +25,7 @@ _Wired as `just profile-load <rskill> [args]`. Families whose adapter lacks a ph
 - `_parse_args(argv) -> argparse.Namespace` — `--rskill <dir>` (required), `--device` (default `auto`). (L69)
 - `_build_env_cfg(rskill_dir, *, device) -> _SimpleEnvCfg` — Builds a minimal env_cfg from `<rskill_dir>/rskill.yaml`; mirrors `rskill_runner_node._SimpleEnvCfg`. (L103)
 - `_render(pairs, total_s) -> str` — Formats the captured pairs as `phase / elapsed_s / share` columns plus an `(unaccounted)` row when phase coverage misses >1 s. (L122)
-- `main() -> None` (L149) — Late-imports `openral_sim.factory.make_policy` so the import cost lands inside the profiled total; reports `HF_HUB_OFFLINE` status alongside the result.
+- `main(argv=None) -> int` (L149) — Late-imports `openral_sim.factory.make_policy` so the import cost lands inside the profiled total; reports `HF_HUB_OFFLINE` status alongside the result.
 
 ### `tools/viz_collision.py`
 _Overlays a robot's kernel collision primitives — the shapes the C++ safety kernel checks — on its real meshes at any joint pose, for eyeballing whether they clear the robot without running a deploy. Standalone inspection tool, not a pytest test; run with `PYTHONPATH=packages/openral_safety`._
@@ -44,7 +44,7 @@ _Builds `robots/openamrobot_v2/openamrobot_v2.urdf` from upstream's vendored exp
 - `MARKERLESS_LINKS: tuple[str, ...]` (L65) — links whose placeholder boxes are dropped.
 - `overlay(upstream_xml) -> str` (L68) — the overlaid URDF text (comments dropped, `ET.indent`). The CLI's `--check` (read-only) and `--expand` (re-vendor: overlays the new expansion in memory before writing either file) are mutually exclusive.
 - `expand(upperbody, platform, openarm_description) -> str` (L99) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
-- `main() -> None` (L129) — CLI entry: rewrite (default), `--check`, `--expand`.
+- `main(argv=None) -> int` (L129) — CLI entry: rewrite (default), `--check`, `--expand`.
 
 ### `tools/derive_scene_inputs.py`
 
@@ -57,7 +57,7 @@ Derive a deploy scene's safety inputs from the simulator instead of by hand (#34
 - `source_fixture(obj, colliders, tol_m=0.02, gap_m=0.25) -> tuple[Bbox, str] | None` (L114) — The static collider group the object rests on (highest box under the object's centre, then every collider sharing its parent path and connected to it within `gap_m` — RoboCasa's parked unused panels 10 m up are not) and its bound: a tote's floor + walls + rims, a counter body's geoms. Members wholly below the support's top (more than `tol_m`: a table's legs) are dropped; the colliders may include dynamic fixtures (Arena's maple table), which only ground a workspace the live map still has to confirm.
 - `destination_hull(placements, obj_name, anchor, cap_m) -> tuple[Bbox | None, list[str], list[str]]` (L182) — The hull of `obj_name`'s candidate destinations (one placement each: `target` + `adjacent`) that reach into the pick's `anchor` ± `cap_m` window, and the names kept / dropped; a candidate wholly outside (a mobile base drives between pick and place) is dropped. `main` grounds the workspace from the source fixture and this hull, and falls back to the pick side alone (logged) when the two together exceed the workspace caps.
 - `write_static(reply, out, max_distance) -> int` (L283) — The backend's colliders as a `StaticGeometry` YAML (meshes as `.npz` beside it); a `dynamic: true` fixture is never written.
-- `main() -> None` (L344) — Boots the scene (`build_sim_env_from_yaml`), resets at its seed, exports static colliders (Isaac `static_collider_boxes`; MuJoCo `mujoco_geometry.static_collider_boxes` with the robot's bodies excluded; none for a mobile base, whose base-frame fixtures hold only at the reset pose), `set_task(prompt)` + `scene_ground_truth`, grounds `search_box` with `ground_grasp_target` (sim objects as `DetectedObject`s) and `workspace_box` with `ground_workspace` (source fixture + destination region and its graded-adjacent regions), and writes the derived scene (`--out`, static geometry beside it).
+- `main(argv=None) -> int` (L344) — Boots the scene (`build_sim_env_from_yaml`), resets at its seed, exports static colliders (Isaac `static_collider_boxes`; MuJoCo `mujoco_geometry.static_collider_boxes` with the robot's bodies excluded; none for a mobile base, whose base-frame fixtures hold only at the reset pose), `set_task(prompt)` + `scene_ground_truth`, grounds `search_box` with `ground_grasp_target` (sim objects as `DetectedObject`s) and `workspace_box` with `ground_workspace` (source fixture + destination region and its graded-adjacent regions), and writes the derived scene (`--out`, static geometry beside it).
 
 ### `tools/generate_tight_geometry.py`
 
@@ -70,7 +70,7 @@ _Two modes: `emit --robot <path>` prints the YAML fragment to paste into the man
 - `link_mesh_in_box_frame(xml_path, geom_name, origin_xyz_rpy) -> np.ndarray` (L112) — Collision-mesh vertices of `geom_name`, expressed in the manifest box's frame. Raises when the geom is missing, isn't a mesh, or when `mesh_pos != geom_pos`.
 - `link_mesh_faces(xml_path, geom_name) -> Points` (L148) — Triangle face indices of `geom_name`'s collision mesh, paired with `link_mesh_in_box_frame`'s vertices for the overhang check.
 - `ROBOT_MESH_SOURCES: dict[str, tuple[str, dict[str, str]]]` (L82) — Robot name → its MJCF asset path and manifest-link → MJCF-geom name map. A new robot must be registered here before either mode will run for it.
-- `main() -> None` (L295) — CLI entry; `emit --robot <path>` / `check --robot <path>` subcommands.
+- `main(argv=None) -> int` (L295) — CLI entry; `emit --robot <path>` / `check --robot <path>` subcommands.
 - Re-exported from `openral_safety.tight_geometry` (moved there so the collision lowering can refine links; see `06-reasoning-wam-safety-observability.md`): `derive_tight_geometry`, `hull_overhang_m`, `refine_dop_to_budget`, `_dop_axes`, and `_round_up_m` / `_HULL_OVERHANG_SAFETY_MARGIN` under their old names. The tool inserts `packages/openral_safety` on `sys.path` for a standalone run.
 
 ### `tools/schema_export.py`
@@ -192,7 +192,7 @@ _The four-scene collision-stack validation matrix as one versioned command, emit
 - `cmd_diff(round_dir, baseline_dir, out_path) -> int` (L2645) — `diff` subcommand body: field-by-field round comparison via `diff_rounds`; `out_path=None` prints.
 - `cmd_import(args) -> int` (L2815) — `import-round` subcommand body.
 - `cmd_run(args) -> int` (L2904) — `run` subcommand body.
-- `main() -> None` — CLI entry; `run` / `verdicts` / `diff` / `import-round`. `3` on a guardrail refusal (nothing written), `4` when a scene bucketed `harness-error`. (L2984)
+- `main(argv=None) -> int` — CLI entry; `run` / `verdicts` / `diff` / `import-round`. `3` on a guardrail refusal (nothing written), `4` when a scene bucketed `harness-error`. (L2984)
 - `octomap_resolution_env() -> dict[str, float]` — The world-voxel resolution the round actually runs with, read from `OPENRAL_OCTOMAP_RESOLUTION_M`; a finer grid is less conservative than the shipped default. Returns `{}` (not a value) when the override is absent, so metadata never misdescribes the run. (L1807)
 
 ### `tools/_validation_matrix_monitor.py`
@@ -218,7 +218,7 @@ _Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`
 - `batch_env(environ) -> tuple[dict[str, str], str]` (L402) — The episodes' environment and ROS domain, the domain (default `"0"`) written into it so `graph_leaks`, which matches `ROS_DOMAIN_ID=<d>` in each child's environ, sees the children (#421 review). It also carries the deploy graph's Fast DDS profile (`apply_fastdds_large_data_profile`), so `--record`'s recorder and parameter dump see the graph as its own nodes do.
 - `run_batch(args) -> int` (L424) — The episode loop; refuses (exit 2) a port a sidecar already serves before its cleanup scope, so the refusal never ends that foreign sidecar.
 - `compare(a, b) -> int` (L578) — Side-by-side per-episode report of two batches; an episode with no `ground_truth.json` (it never booted) prints `n/a`.
-- `main() -> None` (L608) — `run` (default) or `compare A B`.
+- `main(argv=None) -> int` (L608) — `run` (default) or `compare A B`.
 - `restore_sigint() -> bool` (L628) — Catches SIGINT again when the harness inherited it ignored (a background job of a non-interactive shell), so every child, the launch and `ros2 bag record`, gets its SIGINT back and `_stop_group` finalizes rather than SIGKILLs it.
 - `parser() -> argparse.ArgumentParser` (L643) — The `run` command line (`--expect-preload` / `--no-expect-preload`, `--record`).
 - `const READY_MARKERS = ('HAL activated at',)` (L57) — Log lines that mean the HAL is up.
@@ -228,7 +228,7 @@ _Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`
 ### `tools/_validation_matrix_dispatch.py`
 _Private helper of `validation_matrix.py`. Sends one `ExecuteRskill` goal at the live graph (the matrix runs with the reasoner off) and prints one JSON line — the run's `goal.log`. Needs ROS 2 sourced._
 
-- `main() -> None` — `--deadline-s` / `--rskill-id` / `--prompt` / `--server-timeout-s`. (L69)
+- `main(argv=None) -> int` — `--deadline-s` / `--rskill-id` / `--prompt` / `--server-timeout-s`. (L69)
 - `_overran(*, sim_elapsed_s, wall_elapsed_s, deadline_s) -> bool` (L32) — Issue #418 (r4po_on3/on4: a 0.17x sim, the helper quit on wall time with the goal still running and printed a bare `status: -1`): the wait ends past the goal's deadline on the graph clock (`/clock`) + `GRAPH_MARGIN_S` (30 s), on wall time + `WALL_MARGIN_S` (180 s) only when no `/clock` is published, and always past `WALL_CAP_S` (3600 s). On that timeout the helper cancels the goal and prints a typed `failure_reason` (`dispatch_timeout: …`).
 - `_sim_elapsed(sim_now, sim0) -> float | None` (L51) — Graph-clock seconds since the first `/clock` sample seen while waiting, latched into `sim0` when it arrives (a clock that starts after the wait began no longer leaves the wall to decide; #421 review).
 - `GRAPH_MARGIN_S = 30.0` (L25) — Graph-clock seconds past the deadline before the helper gives up.
@@ -257,7 +257,7 @@ _Times the whole MPPI control loop against its 50 ms budget on a live `openral d
 - `controller_pid() -> int` (L58) — `pgrep` the live `nav2_controller/controller_server` PID; `SystemExit` if not running.
 - `cpu_seconds(pid) -> float` (L71) — utime+stime from `/proc/<pid>/stat`, the clock-source-independent cost.
 - `class Probe(Node)` (L77) — publishes the arm's polygon at 20 Hz, counts `/cmd_vel_nav`, and reads back `/local_costmap/published_footprint` for the validity check.
-- `main() -> None` (L129) — `--grown`, `--seconds=N`; emits one JSON line carrying `cpu_ms_per_cycle`, `cycles`, `footprint_len_m` and `arm_valid`.
+- `main() -> int` (L129) — `--grown`, `--seconds=N`; emits one JSON line carrying `cpu_ms_per_cycle`, `cycles`, `footprint_len_m` and `arm_valid`.
 
 ### `tools/_nav2_costmap_silhouette_probe.py`
 _Sweeps a live graph's Nav2 costmaps for cells marked inside the robot's own silhouette or a carried payload's, which neither costmap should ever do now that Nav2 is base-only — the scan filter is the only thing preventing it. Private, like `_nav2_mppi_loop_probe.py`: attaches to an already-launched graph, evidence tooling rather than a shipped entry point._
@@ -420,7 +420,7 @@ _Answers whether any RoboCasa task makes the base drive while holding something,
 - `robocasa_root(explicit=None) -> Path` — `--robocasa-root`, else an importable `robocasa`, else the HAL's provisioning cache. (L74)
 - `read_target50(root) -> list[str]` — The 50 task names XR-1's model card pins as its reference configuration, parsed from `dataset_registry.py`. (L95)
 - `measure(task, seed) -> CarryMeasurement` — Build, reset, measure each object's distance from `mobilebase0_base`. Needs a provisioned RoboCasa. (L120)
-- `main() -> None` — CLI; `--tasks` (default: target50), `--seeds`, `--robocasa-root`, `--json`. Per-`(task, seed)` build failures are reported, not fatal. (L175)
+- `main(argv=None) -> int` — CLI; `--tasks` (default: target50), `--seeds`, `--robocasa-root`, `--json`. Per-`(task, seed)` build failures are reported, not fatal. (L175)
 
 ### `tools/select_tests.py`
 _Selective test execution — maps a git diff to the minimal pytest targets that can observe it. Backs `just test-changed` / the `test-selective` workflow. See [`docs/contributing/selective-testing.md`](../contributing/selective-testing.md)._
@@ -436,7 +436,7 @@ _Selective test execution — maps a git diff to the minimal pytest targets that
 - `map_test_imports(repo_root) -> dict[str, set[str]]` (L187) — Each top-level `tests/` file → the `openral_*` packages it imports.
 - `select(repo_root, changed_files, config) -> SelectionResult` (L346) — Resolve changed paths to pytest targets (blast-radius → full run; else per-package dirs + import-intersecting tests), peeling `isolate_globs` matches into `isolated_targets`.
 - `changed_files_from_git(base, head, repo_root) -> list[str]` (L462) — Merge-base `git diff --name-only base...head`.
-- `main() -> None` (L502) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
+- `main(argv=None) -> int` (L502) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
 
 ### `tools/lane_report.py`
 _Opt-in lane accounting — decides, records and attests what each dependency lane actually ran. Makes a vacuous green impossible (issue #163). See [`docs/contributing/selective-testing.md`](../contributing/selective-testing.md)._
@@ -451,7 +451,7 @@ _Opt-in lane accounting — decides, records and attests what each dependency la
   - `declared_total` (L80) — How many tests were not run because of a declared capability gap; sum of `declared_skips.values()`.
 - `read_junit(paths) -> tuple[int, int, list[str]]` (L111) — Aggregate junit XML reports into `(passed, failed, skip_reasons)`; a lane may emit a batched report plus one per isolated file.
 - `build_record(lane, *, passed, failed, skip_reasons, config, exit_code=None, from_exit_code=False) -> LaneRecord` (L140) — Apply the lane policy: declared capability gaps are allowed and attributed, every other skip fails, an all-gated lane is `declared-not-run` and an empty one fails.
-- `main() -> None` (L355) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
+- `main(argv=None) -> int` (L355) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
 
 ### `tools/audit_tests.py`
 _Test-suite auditor — flags dead / shadowed / duplicate / no-assertion tests; writes `docs/contributing/test-audit.md`. Read-only; never deletes. Backs `just test-audit`._
@@ -464,7 +464,7 @@ _Test-suite auditor — flags dead / shadowed / duplicate / no-assertion tests; 
 - `collect(repo_root) -> list[TestFuncInfo]` (L206) — Scope-aware AST walk over every test root (same name in two classes is not conflated).
 - `build_report(records) -> AuditReport` (L239) — Group into the inventory + finding buckets; `shadowed` = same `(path, qualname)` redefined (earlier def is dead).
 - `render_markdown(report) -> str` (L291) — Render the committed report.
-- `main() -> None` (L378) — CLI; `--json` / `--write-report`.
+- `main(argv=None) -> int` (L378) — CLI; `--json` / `--write-report`.
 
 ### `python/observability/src/openral_observability/replay/`
 _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `openral record`._
@@ -537,7 +537,7 @@ _The only sanctioned launcher for `scenes/deploy/openarm_real_world_voxels.yaml`
 - `collect(round_dirs) -> list[StopSpeed]` (L100) — End-effector speed at each stop, from the round's recorded joint state via `mj_jacBody` on the real Panda model. Raises on an arm-joint name mismatch, since a silent mismatch would read as a stationary arm.
 - `summarise(stops) -> dict[str, Any]` (L176) — per-class medians and maxima, and the net millimetres at the two staleness figures the wire probe measured.
 - `render(stops, summary) -> str` (L195) — Render the summary as the human-readable table.
-- `main() -> None` (L226) — CLI entry. `uv run python tools/stop_ee_speed.py <round dirs...> [--json]`. Needs MuJoCo and the robosuite Panda assets; reads recorded artifacts only.
+- `main(argv=None) -> int` (L226) — CLI entry. `uv run python tools/stop_ee_speed.py <round dirs...> [--json]`. Needs MuJoCo and the robosuite Panda assets; reads recorded artifacts only.
 
 Settles the 25 → 15 mm trade by measuring real stop speeds rather than assuming worst case.
 
@@ -551,7 +551,7 @@ _Runs one graph at a time, alternating arms round by round, since scene-interlea
 
 - `HALF_DIAGONAL_MM: dict[str, float]` (L38) — resolution string → cell half-diagonal in mm (`0.025` → 21.65, `0.015` → 12.99); the PRIMARY section's per-stop budget.
 - `_stops(arm_dir) -> list[dict[str, Any]]` — every stop under one arm, with its certified truth when the run recorded one, plus the run's `started_at` / `wall_s` window.
-- `main() -> None` (L99) — CLI over the A/B's output root; writes `report.json` beside it.
+- `main(argv=None) -> int` (L99) — CLI over the A/B's output root; writes `report.json` beside it.
 
 _Pure and offline, so a battery run on one commit can be re-reported by another. Four sections: PRIMARY (paired per-stop over-approximation), INTEGRITY (flags an arm that silently ran at the wrong resolution), PAIRING (flags rounds that ran too far apart to pair), and SECONDARY (completion counts, explicitly under-powered). `tests/unit/test_resolution_ab_report_pairing.py`._
 
@@ -565,7 +565,7 @@ _Pure and offline, so a battery run on one commit can be re-reported by another.
 - `collect(round_dirs: list[Path]) -> tuple[list[Excess], list[str]]` (L72) — Certified stops plus the reasons for every skip. Reads each round's own grid resolution; a stop without one is skipped, never defaulted, since the half-diagonal is the quantity being subtracted.
 - `summarise(stops, skipped) -> dict[str, Any]` (L119) — per-class `n`, median excess, median beyond-voxel, and `has_geometry_headroom` (strict `> 0`: a class exactly at the voxel term has none).
 - `render(stops, summary) -> str` (L141) — the per-stop table plus the per-class verdict.
-- `main() -> None` (L174) — CLI. `uv run python tools/stop_excess.py <round dirs...> [--json]`.
+- `main(argv=None) -> int` (L174) — CLI. `uv run python tools/stop_excess.py <round dirs...> [--json]`.
 
 Produces the decomposition table for the programme note §5 in `docs/reference/collision-validation-evidence.md`. Pure, offline, stdlib-only; tested in `tests/unit/test_stop_excess.py`.
 
@@ -582,7 +582,7 @@ Produces the decomposition table for the programme note §5 in `docs/reference/c
 - `collect(round_dirs: list[Path]) -> tuple[list[Stop], list[Excluded]]` (L138) — read each round's `verdicts.json` into adjudicable stops plus exclusions. Selects only world stops whose `party_a` is `attached:<id>` and `party_b` is `voxel_<n>`, and only when the probe certified its distances.
 - `summarise(stops, excluded) -> dict[str, Any]` (L194) — ADR-0101's Consequences table as data: counts, recovery rate, clearance stats, and the by-fixture breakdown. Returns `recovery_rate=None` over an empty set rather than a number.
 - `render(summary) -> str` (L216) — the human-readable report; refuses to print a percentage over an empty denominator.
-- `main() -> None` (L254) — CLI. `uv run python tools/adr0101_recovery.py <round dirs...> [--json]`.
+- `main(argv=None) -> int` (L254) — CLI. `uv run python tools/adr0101_recovery.py <round dirs...> [--json]`.
 
 Produces the recovery-rate figure ADR-0101 rests on. Pure, offline, stdlib-only; reads recorded artifacts, needs no GPU or simulator. Tested in `tests/unit/test_adr0101_recovery.py`.
 
@@ -594,7 +594,7 @@ _Answers how many validation-matrix runs a comparison needs, before a battery is
 - `power(baseline, alternative, n, *, alpha=0.05) -> float` — Exact power at `n` per arm: enumerates every `(a, b)` under the two binomials and sums the probability of the pairs Fisher rejects. `O(n²)` Fisher evaluations, so sub-second to n=100 and a few seconds by n=300. (L83)
 - `required(baseline, alternative, *, alpha=0.05, target=0.80) -> tuple[int | None, float]` — Smallest ladder `n` per arm reaching `target` power, or `(None, best)` when the ladder tops out at 800 — a comparison needing more than that is not one this programme can afford, and saying so is the useful answer. (L118)
 - `_LADDER: tuple[int, ...]` (L42) — The candidate per-arm sample sizes `required` searches, `20` to `800`.
-- `main() -> None` (L145) — CLI entry; `--baseline`/`--alternative` rates, `--alpha`, `--target`; prints the required `n` (and rounds) or that the ladder tops out.
+- `main(argv=None) -> int` (L145) — CLI entry; `--baseline`/`--alternative` rates, `--alpha`, `--target`; prints the required `n` (and rounds) or that the ladder tops out.
 
 ### `tools/rskill_scaffolder.py`
 _Standalone argparse wrapper around `openral_cli._rskill_scaffolder.scaffold_rskill`._
@@ -602,14 +602,14 @@ Mirrors `openral rskill new`; exists so power users can scaffold without install
 
 - `_REPO_ROOT: Path` (L26) — Repo root, derived from `__file__`; used to add `python/<pkg>/src` onto `sys.path` before importing the CLI package.
 - `_parse_args(argv) -> argparse.Namespace` — argparse setup. (L35)
-- `main() -> None` — Entry point; returns a process exit code. (L78)
+- `main(argv=None) -> int` — Entry point; returns a process exit code. (L78)
 
 ### `tools/generate_rskill_skillmd.py`
 _Generate the standard agent-skill `SKILL.md` discovery view for every in-tree rSkill from its `rskill.yaml`._
 The single canonical producer of the `SKILL.md` mirror: `rskill.yaml` is authoritative and the generated file is discovery-only, never hand-edited. `--check` fails on any stale or missing `SKILL.md`, across every skill kind including `playbook`.
 
 - `render_skill_md(manifest_path: Path) -> str` (L174) — Render the `SKILL.md` text (YAML frontmatter + capability/verb summary + license/provenance) from one manifest; `_KIND_NOUN` maps each `kind` to its discovery noun. The weights' permissive / NOT-permissive wording comes from `RSkillLicensePosture.allows_commercial_use` (`_weights_permissive`), the loader's own gate, so it cannot drift from it.
-- `main() -> None` (L278) — Entry point. No args = regenerate every `rskills/<id>/SKILL.md`; positional ids regenerate a subset; `--check` reports stale/missing without writing (exit 1 on drift).
+- `main(argv=None) -> int` (L278) — Entry point. No args = regenerate every `rskills/<id>/SKILL.md`; positional ids regenerate a subset; `--check` reports stale/missing without writing (exit 1 on drift).
 
 ### `tools/rldx_sidecar.py`
 _Boot helper for the RLDX-1 inference sidecar, companion to `openral_sim.policies.rldx`._
@@ -846,7 +846,7 @@ _Builds the GR00T Decoupled WBC (Unitree G1) S0 policy as a LEAPP bundle NVIDIA'
 - `build_model(walk, balance) -> onnx.ModelProto` — The wrapper graph (opset 11), `onnx.checker` full-checked. (L187)
 - `leapp_config(onnx_name, onnx_sha256) -> dict` — The LEAPP YAML (`models` / `pipeline` with `feedback_flow`, zero-initialised). (L296)
 - `build_bundle(walk, balance, out_dir) -> Path` — Verify, write `gr00t_wbc_g1.{onnx,yaml}`, return the YAML path. (L382)
-- `main() -> None` — CLI: `--walk`, `--balance`, `--out`. (L397)
+- `main(argv=None) -> int` — CLI: `--walk`, `--balance`, `--out`. (L397)
 
 ### `tools/fix_libero_config.py`
 _Auto-fix for the stale `~/.libero/config.yaml` pitfall._
@@ -887,7 +887,7 @@ _Exports `PekingU/rtdetr_r18vd_coco_o365` to ONNX matching `ObjectsDetector`'s c
 _Generates `packages/openral_nav2_bringup/config/nav2_visual.yaml` (the Nav2 costmap profile for the visual-SLAM backend — cuVSLAM + nvblox, `static_layer` off the backend-agnostic `/map` OccupancyGrid instead of ray-casting `/scan`) from the base lidar profile `nav2_panda_mobile.yaml`, so the two stay in sync. One-shot; re-run after editing the base config._
 
 - `render(base_text: str) -> str` — The derived visual-SLAM profile text for a base-profile text; pure, so the sync test can diff it against the checked-in file. (L51)
-- `main() -> None` — Writes the derived profile; `--check` exits 1 when the checked-in copy is stale (run by `just lint`). (L80)
+- `main(argv=None) -> int` — Writes the derived profile; `--check` exits 1 when the checked-in copy is stale (run by `just lint`). (L80)
 
 ### `tools/gen_ros_topic_graph.py`
 _Generates `docs/topics/README.md`, the ROS 2 topic / service / action graph, by statically joining every publisher, subscriber, server and client in `python/`, `packages/`, `tools/` and `cpp/` (tests excluded) on its resolved name, plus launch-file remappings. Pre-commit rewrites the page; `just lint` and the quality workflow run `--check`._
@@ -899,7 +899,7 @@ _Generates `docs/topics/README.md`, the ROS 2 topic / service / action graph, by
 - `extract_remappings(files) -> list[tuple[str, str, str]]` — `(from, to, launch file)` for every `remappings=` pair. (L563)
 - `render(endpoints, remaps) -> str` — The Markdown page: concrete and per-instance (`{placeholder}`) topics, services and actions, unresolved endpoints, remappings. (L595)
 - `build() -> str` — Scans the tree and renders the page. (L666)
-- `main() -> None` — Writes the page; `--check` exits 1 when the checked-in copy is stale. (L674)
+- `main(argv=None) -> int` — Writes the page; `--check` exits 1 when the checked-in copy is stale. (L674)
 
 ### `tools/quantize_lingbot_vla2.py`
 _Pre-quantizes LingBot-VLA 2.0's Qwen3-VL backbone to an NF4 pack ahead of time (the sidecar normally does this at load) so deploys download ~7 GB instead of 25.5 GB and skip the per-boot conversion. Runs in the sidecar venv (torch 2.9 / transformers 4.57.3 / bitsandbytes) importing `tools/_lingbot_vla2_server.py`'s helpers (which rewrite through OpenRAL Pro's sidecar file) so the pack matches the runtime shells byte-for-byte. Frugal streaming keeps GPU peak at a few hundred MB and host peak at ~30 GB._
@@ -940,7 +940,7 @@ _Verifies selected optional test environments locally: syncs the matching depend
 - `RLBENCH_REPO: str` (L65) — RLBench upstream repo URL.
 - `THREEDDA_REPO: str` (L66) — 3D-Diffuser-Actor upstream repo URL.
 - `THREEDDA_INSTRUCTIONS: Path` (L67) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
-- `main() -> None` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L494)
+- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L494)
 
 ### `tools/wait_for_action_and_signal_palette.py`
 _Polls for a ROS 2 action server to appear, then publishes on `/openral/skill_registry_changed` so the reasoner re-seeds its rSkill palette. Needed because a wrapped-ROS rSkill can drop from the palette if its action isn't advertised yet at launch (e.g. Nav2 takes 15-30 s). Exits 0 once published, 1 on timeout._
@@ -980,14 +980,14 @@ _Galaxea A1 ROS 1 sidecar for `openral_hal.galaxea_a1.GalaxeaA1HAL`; owns roscor
 - `pct(xs, p) -> float` (L68) — nearest-rank percentile; NaN when empty.
 - `build_probe_hal(robot_yaml) -> RosControlHAL` (L76) — builds the robot's real HAL from its manifest via `build_hal(mode="real")` (so it reads at the manifest's `safety.joint_state_staleness_limit_s` on the manifest's joint-state topic); refuses a non-`RosControlHAL` robot (SO-100, ALOHA, Galaxea) with `SystemExit`.
 - `run(robot_yaml, duration_s, rate_hz, read_hz, load) -> int` (L103) — publishes synthetic `JointState` at `rate_hz` over real DDS into `RosControlTransport` (production QoS + callback) on one executor, and prints callback inter-arrival gaps, stamp→callback latency, the read-side age `now - last_arrival()` at `read_hz` (default: the manifest's control rate), and how often `hal.read_state()` raised `ROSPerceptionStale` at the manifest's limit. `load=True` adds a GIL-contending thread in the same process.
-- `main() -> None` (L257) — CLI: `uv run python tools/joint_state_staleness_probe.py --robot robots/<id>/robot.yaml --rate <joint_states Hz> [--duration 60] [--read-hz N] [--load]`. Needs a sourced ROS 2 overlay; uses `ROS_DOMAIN_ID` 77 unless set, so it never touches a live graph.
+- `main(argv=None) -> int` (L257) — CLI: `uv run python tools/joint_state_staleness_probe.py --robot robots/<id>/robot.yaml --rate <joint_states Hz> [--duration 60] [--read-hz N] [--load]`. Needs a sourced ROS 2 overlay; uses `ROS_DOMAIN_ID` 77 unless set, so it never touches a live graph.
 
 Backs `safety.joint_state_staleness_limit_s` in a real manifest — the age past which `read_state` (and the runner's waits) refuse to answer. The number must come from a measurement on the deploy host, not a schema default. Thor 2026-09-23 (Fast-DDS): idle gap p99.9 2.6 ms / max 4.6 ms, read-side age max 32 ms; under GIL starvation latency max 43 ms, no gap above 33 ms → `robots/openarm/robot.yaml` declares 0.1 s (three control periods). The other real manifests are unmeasured and marked provisional (Franka / Sawyer 0.2 s, the real HALs' former constructor default).
 
 ### `tools/lower_force_observer.py`
 _Prints a robot's `force_observer:` manifest block lowered from its MJCF (`openral_safety.dynamics_lowering`), for the kernel's external-torque observer (#373). `uv run python tools/lower_force_observer.py robots/openarm/robot.yaml`; `tests/sim/safety/test_force_observer_lowering.py` fails on drift._
 
-- `main() -> None` (L39) — CLI: lower one manifest and print the block (numeric lists inline).
+- `main(argv=None) -> int` (L39) — CLI: lower one manifest and print the block (numeric lists inline).
 
 ### `tools/force_layer_feasibility.py`
 _Force/contact layer (#373) feasibility tools on the MuJoCo OpenArm v2 right arm, fed only what `/joint_states.effort` carries (`joint_actuator_effort`). Analysis only — not on any control path. `uv run python tools/force_layer_feasibility.py probe --force-n 10` / `load-cell --xy 0.40 -0.20`._
@@ -1001,7 +1001,7 @@ _Force/contact layer (#373) feasibility tools on the MuJoCo OpenArm v2 right arm
 - `probe(force_n) -> int` (L182) — Free-motion floor, 1.2x threshold and detection latency, ideal vs hw-like. Measured 2026-10-15: ideal floor 1.7 N; hw-like 8.5 N (10 N detected in 42 ms, 5 N missed).
 - `class _Cell` (L204) — The cell scene (`cell.xml`) with IK, arm-on-table contact force, hold/average, static TCP estimate and `cond(J)` helpers.
 - `sweep(x, y) -> int` (L300) — The simulated load-cell sweep at table site `(x, y)`; returns 1 if no contact is found or the arm is already in contact before descending. Measured 2026-10-15: at well-conditioned sites (cond(J) 4-6) the hw-like estimate tracks the load cell within ~1-3 N from 2 N to 45 N (resting floor ~3 N); with the elbow on its limit near a singularity (cond(J) 31-112) it reads 27-40 N with no contact.
-- `main() -> None` (L341) — CLI: `probe [--force-n N]` or `load-cell [--xy X Y]`.
+- `main(argv=None) -> int` (L341) — CLI: `probe [--force-n N]` or `load-cell [--xy X Y]`.
 
 ### `tools/export_reasoner_models.py`
 _Exports `openral_core.reasoner_model_options()` (the curated `REASONER_MODELS` with the keys each runs on) for openral.com's Account → Settings model drop-down. `.github/workflows/reasoner-models.yml` writes it to the website's `server/reasoner-models.json`. `python tools/export_reasoner_models.py > reasoner-models.json`._
