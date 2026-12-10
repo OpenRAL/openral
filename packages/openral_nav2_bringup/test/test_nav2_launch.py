@@ -586,8 +586,17 @@ def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
         built = ET.fromstring(mod.settle_tree(base, 1.5, 3))
         settle = built.find(".//Sequence[@name='NavigateAndSettle']")
         assert settle is not None
-        navigate, repeat = list(settle)
+        navigate, guard = list(settle)
         assert navigate.get("name") == "NavigateWithReplanning"
+        # A goal update during the rounds fails them (NavigateRecovery then re-navigates):
+        # GoalUpdated is a direct ReactiveFallback child, never under a resetting decorator.
+        assert guard.tag == "Inverter"
+        (watch,) = list(guard)
+        assert watch.tag == "ReactiveFallback"
+        goal_updated, rounds = list(watch)
+        assert goal_updated.tag == "GoalUpdated"
+        assert rounds.tag == "Inverter"
+        (repeat,) = list(rounds)
         assert repeat.tag == "Repeat"
         assert repeat.get("num_cycles") == "3"
         (round_,) = list(repeat)

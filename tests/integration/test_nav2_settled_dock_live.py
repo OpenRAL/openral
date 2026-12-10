@@ -111,3 +111,68 @@ def test_a_base_that_coasts_off_the_goal_is_corrected_before_success(tmp_path: P
         assert yaw_err <= yaw_tol, (math.degrees(yaw_err), pose)
     # Stopped at success: nothing moved after it.
     assert abs(later["yaw"] - at_result["yaw"]) < math.radians(0.1)
+
+
+def _goal_yaml(x: float, y: float, yaw: float) -> str:
+    return (
+        f"{{pose: {{header: {{frame_id: map}}, pose: {{position: {{x: {x}, y: {y}}}, "
+        f"orientation: {{z: {math.sin(yaw / 2)}, w: {math.cos(yaw / 2)}}}}}}}}}"
+    )
+
+
+def test_a_goal_that_replaces_this_one_during_the_settle_rounds_is_driven_to(
+    tmp_path: Path,
+) -> None:
+    """Review of #826: goal B, sent while goal A's settle rounds run, ends at B.
+
+    A replaced goal fails the rounds (``GoalUpdated``) and ``NavigateRecovery`` navigates to B
+    from scratch; a round must never finish its path to A and report B succeeded.
+    """
+    import subprocess
+
+    mod = _launch_module()
+    xy_tol = mod.DIFF_DOCK_XY_TOLERANCE_M  # type: ignore[attr-defined]  # reason: launch module
+    yaw_tol = mod.DIFF_DOCK_YAW_TOLERANCE_RAD  # type: ignore[attr-defined]  # reason: launch module
+    ros2 = shutil.which("ros2")
+    assert ros2 is not None, "ros2 is not on PATH; source the ROS setup first"
+    pose_file = tmp_path / "pose.json"
+    log = tmp_path / "nav2.log"
+    launch = [
+        sys.executable,
+        ros2,
+        "launch",
+        str(_LAUNCH),
+        "use_sim_time:=false",
+        "payload_scan_filter:=false",
+        f"params_file:={_PARAMS}",
+        f"robot_yaml:={_AMR}",
+    ]
+    base = [sys.executable, str(_FAKE_BASE), "--pose-file", str(pose_file)]
+    goal_b = (0.3, 0.0, math.radians(-30.0))
+    send = [ros2, "action", "send_goal", "/navigate_to_pose", "nav2_msgs/action/NavigateToPose"]
+    with _process(base, tmp_path / "base.log"), _launch(launch, log):
+        deadline = time.monotonic() + 120.0
+        while "active [3]" not in _ros2("lifecycle", "get", "--no-daemon", "/bt_navigator"):
+            assert time.monotonic() < deadline, f"bt_navigator never active:\n{log.read_text()}"
+            time.sleep(1.0)
+        goal_a = subprocess.Popen(
+            [*send, _goal_yaml(*_GOAL)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
+        try:
+            # The navigation's FollowPath reached A: the settle rounds start now.
+            deadline = time.monotonic() + 90.0
+            while "Reached the goal!" not in log.read_text(errors="replace"):
+                assert time.monotonic() < deadline, log.read_text(errors="replace")[-4000:]
+                time.sleep(0.1)
+            result_b = _ros2(*send[1:], _goal_yaml(*goal_b), timeout_s=120.0)
+        finally:
+            goal_a.kill()
+            goal_a.wait()
+        at_result = json.loads(pose_file.read_text())
+    nav_log = log.read_text(errors="replace")
+
+    assert "SUCCEEDED" in result_b, f"{result_b}\n{nav_log[-4000:]}"
+    x, y, yaw = goal_b
+    assert math.hypot(at_result["x"] - x, at_result["y"] - y) <= xy_tol + 0.005, at_result
+    yaw_err = abs(math.atan2(math.sin(at_result["yaw"] - yaw), math.cos(at_result["yaw"] - yaw)))
+    assert yaw_err <= yaw_tol, (math.degrees(yaw_err), at_result)

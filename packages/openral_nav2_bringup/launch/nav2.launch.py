@@ -557,6 +557,12 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
     the controller stopped, and a correction is itself re-checked after the next settle. The
     last round's correction is not re-checked: ``passes`` bounds it.
 
+    A goal that replaces this one during the rounds fails them (``GoalUpdated``, ticked
+    directly by a ``ReactiveFallback`` as in Nav2's own recovery fallback: a decorator would
+    reset it), so ``NavigateRecovery`` retries the whole navigation to the new goal instead of
+    finishing a round's path to the old one. The guard is armed when the rounds start: the
+    navigation itself already replans to an updated goal.
+
     The round plans its own path because the navigation's ``{path}`` can be empty by then:
     when the controller succeeds while a 1 Hz replan is in flight, ``PipelineSequence`` halts
     ``ComputePathToPose``, whose ``halt()`` writes an empty path, and a ``FollowPath`` on it
@@ -596,7 +602,13 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
     parent.remove(navigate)
     parent.insert(index, sequence)
     sequence.append(navigate)
-    repeat = ET.SubElement(sequence, "Repeat", name="SettleRounds", num_cycles=str(passes))
+    # Inverter(ReactiveFallback(GoalUpdated, Inverter(Repeat))): the rounds' result, or FAILURE
+    # once the goal changes (GoalUpdated's SUCCESS, inverted).
+    guard = ET.SubElement(sequence, "Inverter", name="FailOnGoalUpdate")
+    watch = ET.SubElement(guard, "ReactiveFallback", name="SettleUnlessGoalUpdated")
+    ET.SubElement(watch, "GoalUpdated")
+    rounds = ET.SubElement(watch, "Inverter", name="SettleRoundsResult")
+    repeat = ET.SubElement(rounds, "Repeat", name="SettleRounds", num_cycles=str(passes))
     settle = ET.SubElement(repeat, "Sequence", name="SettleAndCheck")
     ET.SubElement(settle, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
     replan = ET.SubElement(settle, "ComputePathToPose", dict(plan.attrib))
@@ -739,10 +751,12 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     # a params copy (``RewrittenYaml`` adds no key). Otherwise the key stays unset and Nav2
     # loads its stock tree: an empty string would be taken as the tree's file name.
     params = yaml.safe_load(Path(params_file).read_text()) or {}
-    navigator = params.setdefault("bt_navigator", {}).setdefault("ros__parameters", {})
     tree_text, tree_log = _nav_to_pose_tree_text(params, description)
     if tree_text is not None:
         tree = _temp_file("nav2_backup_recovery_", ".xml", tree_text)
+        # A params file may name the key with no children (YAML null).
+        node = params["bt_navigator"] = params.get("bt_navigator") or {}
+        navigator = node["ros__parameters"] = node.get("ros__parameters") or {}
         navigator["default_nav_to_pose_bt_xml"] = tree
         params_file = _temp_file("nav2_params_", ".yaml", yaml.safe_dump(params))
         temp_files += [tree, params_file]
