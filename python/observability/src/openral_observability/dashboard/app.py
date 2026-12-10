@@ -371,16 +371,23 @@ def _skill_result(
 
 
 # ── Operator voice prompt (POST /api/transcribe) ──────────────────────────────
-# A client POSTs captured operator speech here (voice prompts in the robot UI are
-# a follow-up, ADR-0129 §2). We transcribe it with a local CPU Whisper model
-# (faster-whisper / CTranslate2) and hand the text back for the prompt action.
-# The audio never leaves the host. faster-whisper ships with the dashboard extra so
-# this works out of the box; the endpoint still degrades to a 503 (rather than
-# crashing the dashboard) on the off chance the dependency is ever stripped.
-_STT_MAX_BYTES = 25 * 1024 * 1024  # 25 MB guard — a 30 s 16 kHz mono WAV is ~1 MB.
+# The robot UI's mic POSTs captured operator speech here (ADR-0129 §2, openral#519).
+# We transcribe it with a local CPU Whisper model (faster-whisper / CTranslate2) and
+# hand the text back for the prompt action. The audio never leaves the robot's host;
+# from openral.com it reaches it through the tunnel, so remote clips get a tighter
+# budget. faster-whisper ships with the dashboard extra so this works out of the box;
+# the endpoint still degrades to a 503 (rather than crashing the dashboard) on the
+# off chance the dependency is ever stripped.
+_STT_MAX_BYTES = 25 * 1024 * 1024  # body cap, read no further — a 30 s 16 kHz mono WAV is ~1 MB.
+# Through the tunnel: 30 s of the console's Opus is ~120 KB; 30 s of 48 kHz 16-bit mono
+# WAV (2.9 MB) fits, stereo or float32 WAV of that length does not.
+_STT_REMOTE_MAX_BYTES = 4 * 1024 * 1024
 # Decoded budget: a compressed clip under _STT_MAX_BYTES can still expand to
 # hours of PCM, so decoding stops at this many seconds instead of buffering it.
 _STT_MAX_SECONDS = 120
+# Over the tunnel (remote listener): the console stops recording at 15 s, so this
+# leaves headroom for the container and refuses anything a hand-made upload stretches.
+_STT_REMOTE_MAX_SECONDS = 30
 _STT_SAMPLE_RATE = 16_000  # Whisper's input rate.
 _STT_MODEL_CACHE: dict[str, Any] = {}  # name → WhisperModel; loaded once, reused.
 
@@ -390,7 +397,7 @@ class _STTUnavailableError(RuntimeError):
 
 
 class _STTAudioTooLongError(ValueError):
-    """Raised when the decoded clip exceeds ``_STT_MAX_SECONDS``."""
+    """Raised when the decoded clip exceeds the request's ``max_seconds`` budget."""
 
 
 def _skip_invalid_frames(frames: Iterator[Any]) -> Iterator[Any]:
@@ -406,8 +413,8 @@ def _skip_invalid_frames(frames: Iterator[Any]) -> Iterator[Any]:
             continue
 
 
-def _decode_audio_bounded(audio: bytes) -> Any:
-    """Decode ``audio`` to 16 kHz mono float32, stopping at ``_STT_MAX_SECONDS``.
+def _decode_audio_bounded(audio: bytes, max_seconds: int) -> Any:
+    """Decode ``audio`` to 16 kHz mono float32, stopping at ``max_seconds``.
 
     Mirrors ``faster_whisper.decode_audio`` (PyAV + s16 resample) but counts
     samples as frames arrive, so a highly compressed upload cannot make the
@@ -419,7 +426,7 @@ def _decode_audio_bounded(audio: bytes) -> Any:
     import av  # faster-whisper's own decoder dependency
     import numpy as np
 
-    max_samples = _STT_MAX_SECONDS * _STT_SAMPLE_RATE
+    max_samples = max_seconds * _STT_SAMPLE_RATE
     resampler = av.audio.resampler.AudioResampler(
         format="s16", layout="mono", rate=_STT_SAMPLE_RATE
     )
@@ -439,7 +446,7 @@ def _decode_audio_bounded(audio: bytes) -> Any:
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
-def _transcribe_sync(audio: bytes) -> tuple[str, str]:
+def _transcribe_sync(audio: bytes, max_seconds: int) -> tuple[str, str]:
     """Load (once, cached) the local Whisper model and transcribe ``audio``.
 
     Blocking CPU work — call via ``asyncio.to_thread``, never on the event
@@ -447,19 +454,20 @@ def _transcribe_sync(audio: bytes) -> tuple[str, str]:
     are env-selectable (``OPENRAL_STT_MODEL`` / ``_DEVICE`` / ``_COMPUTE``),
     defaulting to ``base.en`` on CPU with int8 quantization so it runs on any
     operator host. ``audio`` may be any container PyAV can decode (WAV, WebM/
-    Opus, …); faster-whisper resamples to 16 kHz internally.
+    Opus, …); ``_decode_audio_bounded`` decodes and resamples it to 16 kHz mono,
+    stopping at ``max_seconds`` before the model is loaded.
 
     Raises:
         _STTUnavailableError: faster-whisper is not importable (it ships with the
             dashboard extra, so this only fires if the dependency was stripped).
-        _STTAudioTooLongError: the decoded clip exceeds ``_STT_MAX_SECONDS``.
+        _STTAudioTooLongError: the decoded clip exceeds ``max_seconds``.
     """
     try:
         # ships with the dashboard extra — untyped when present, ImportError if stripped.
         import faster_whisper  # type: ignore[import-not-found,import-untyped,unused-ignore]
     except ImportError as exc:  # ModuleNotFoundError + a shadowed/None sys.modules entry
         raise _STTUnavailableError from exc
-    pcm = _decode_audio_bounded(audio)  # before the model load: refuse long clips cheaply
+    pcm = _decode_audio_bounded(audio, max_seconds)  # before the model load: refuse cheaply
     name = os.environ.get("OPENRAL_STT_MODEL", "base.en")
     model = _STT_MODEL_CACHE.get(name)
     if model is None:
@@ -472,29 +480,24 @@ def _transcribe_sync(audio: bytes) -> tuple[str, str]:
     return " ".join(seg.text.strip() for seg in segments).strip(), name
 
 
-async def _transcribe_response(audio: bytes) -> JSONResponse:
-    """Transcribe captured operator speech to text (see module note above)."""
+async def _transcribe_response(audio: bytes, *, remote: bool) -> JSONResponse:
+    """Transcribe captured operator speech to text (see module note above).
+
+    ``remote``: the request came through the tunnel, so the clip gets
+    ``_STT_REMOTE_MAX_SECONDS`` instead of ``_STT_MAX_SECONDS``.
+    """
+    max_seconds = _STT_REMOTE_MAX_SECONDS if remote else _STT_MAX_SECONDS
     if not audio:
-        return JSONResponse({"error": "empty audio body"}, status_code=400)
-    if len(audio) > _STT_MAX_BYTES:
-        return JSONResponse(
-            {"error": f"audio too large ({len(audio)} bytes > {_STT_MAX_BYTES} limit)"},
-            status_code=413,
-        )
+        return _error(400, "empty audio body")
     try:
-        text, model_name = await asyncio.to_thread(_transcribe_sync, audio)
+        text, model_name = await asyncio.to_thread(_transcribe_sync, audio, max_seconds)
     except _STTUnavailableError:
-        return JSONResponse(
-            {"error": "speech-to-text unavailable — faster-whisper is not importable"},
-            status_code=503,
-        )
+        return _error(503, "speech-to-text unavailable — faster-whisper is not importable")
     except _STTAudioTooLongError:
-        return JSONResponse(
-            {"error": f"audio too long (> {_STT_MAX_SECONDS} s decoded)"}, status_code=413
-        )
+        return _error(413, f"audio too long (> {max_seconds} s decoded)")
     except Exception as exc:  # decode/runtime errors surface as 422 — logged, never swallowed
         _logger.warning("stt.transcribe_failed", error=str(exc))
-        return JSONResponse({"error": f"transcription failed: {exc}"}, status_code=422)
+        return _error(422, f"transcription failed: {exc}")
     return JSONResponse({"status": "ok", "text": text, "model": model_name})
 
 
@@ -853,20 +856,24 @@ async def _skill_execute_response(
     )
 
 
-async def _read_body(request: Request) -> bytes:
+async def _read_body(request: Request, limit: int | None = None) -> bytes:
     """Read the request body, decompressing gzip if the encoding header says so.
 
     The OTel HTTP exporter compresses by default when ``--insecure`` is
     set; we honour both gzip and identity. Anything else is read as-is.
-    Both the raw and the decoded size are capped at ``_MAX_BODY_BYTES`` while
-    reading, so neither a huge upload nor a gzip bomb is buffered whole.
+    Both the raw and the decoded size are capped at ``limit`` (default
+    ``_MAX_BODY_BYTES``) while reading, so neither a huge upload nor a gzip bomb is
+    buffered whole; a ``Content-Length`` over it is refused before reading at all.
 
     Raises:
         HTTPException: 413 when the raw or decoded body exceeds the budget,
             400 when the gzip stream is corrupt.
     """
-    limit = _MAX_BODY_BYTES
+    limit = _MAX_BODY_BYTES if limit is None else limit
     too_large = HTTPException(status_code=413, detail=f"request body exceeds {limit} bytes")
+    declared = request.headers.get("content-length", "")
+    if declared.isdecimal() and int(declared) > limit:
+        raise too_large
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -1594,6 +1601,7 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     app.state.ui_dir = ui_dir()
     app.state.viz_dir = None
     app.state.viz_lock = asyncio.Lock()
+    app.state.stt_lock = asyncio.Lock()
     # Set by run_dashboard when mDNS discovery is wired; None in tests / when
     # the 'mdns' extra is absent. The /api/robots endpoint tolerates both.
     app.state.discovery = None
@@ -1826,8 +1834,22 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
         refusal = _action_refusal(_TRANSCRIBE, request.state.principal)
         if refusal is not None:
             return _error(403, refusal)
-        audio = await _read_body(request)
-        return await _transcribe_response(audio)
+        # One clip at a time: Whisper on the host's CPU is slow, and a queue of uploads
+        # (now reachable through the tunnel) would pile up threads and memory behind it.
+        # Checked before reading so a refused upload is never buffered, and again after.
+        lock: asyncio.Lock = request.app.state.stt_lock
+        busy = "speech-to-text is busy with another clip; try again"
+        if lock.locked():
+            return _error(503, busy)
+        remote = is_remote(request.scope)
+        try:  # capped while reading, not at the OTLP receiver's 64 MiB
+            audio = await _read_body(request, _STT_REMOTE_MAX_BYTES if remote else _STT_MAX_BYTES)
+        except HTTPException as exc:
+            return _error(exc.status_code, str(exc.detail))
+        if lock.locked():
+            return _error(503, busy)
+        async with lock:
+            return await _transcribe_response(audio, remote=remote)
 
     @app.post("/api/viz/ticket")
     async def post_viz_ticket(request: Request) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]

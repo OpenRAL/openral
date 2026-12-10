@@ -34,6 +34,7 @@ What the UI shows comes from the **robot manifest**, which the deploy writes at 
 
 - **Panels**: robot identity, one camera per image sensor (`left`, `center` or `right`), joints, map, point cloud, reasoner, reward monitor (when it runs), the running rSkill, safety status, system health, metrics, events, world state, and the 3D view when the bridge runs. Operators can show, hide and reorder the tabs.
 - **Actions**: `estop`, `estop_reset` (with a "work cell clear?" confirmation), `prompt` (when the reasoner runs), and one `skill:<rskill id>` per installed rSkill the robot can run, whose form is the rSkill's `goal_params_schema`. Skills appear only with `OPENRAL_DASHBOARD_WRITE_CONTROLS=1`.
+- **Voice prompts** (robot console builds after OpenRAL/platform#207; the pinned `ROBOT_UI` gets it with its next bump): the mic button by the prompt records until you pause (or press it again, at most 15 s). The robot's own Whisper (`POST /api/transcribe`) turns the clip into text, which is added to the prompt field. It is not sent on its own: read it and press **Send**, and it goes out as the `prompt` action. A clip with no speech is not sent to Whisper. Browsers give a page the microphone only in a secure context: on the robot's screen (`http://localhost:4318`) and on openral.com it works; on the robot's plain-HTTP LAN page the button is disabled and says why. Through the tunnel a clip may be at most 4 MiB and 30 s decoded.
 
 Cameras are polled JPEG snapshots, never video.
 
@@ -110,7 +111,7 @@ A pinned [Lichtblick](https://github.com/Lichtblick-Suite/lichtblick) web build 
 | `POST /api/actions/{id}` | Run an action: body `{"args": {...}}` |
 | `POST /api/viz/ticket` · `WS /ws` | The 3D view's ticket and bridge proxy |
 | `GET /api/traces` · `GET /api/spans/{trace_id}` | Trace index (`openral replay`) |
-| `POST /api/transcribe` | Speech to text on the host (local Whisper) |
+| `POST /api/transcribe` | Speech to text on the host (local Whisper): body is the audio (WAV, WebM/Opus, …), at most 25 MiB and 120 s decoded (4 MiB and 30 s through the tunnel), one clip at a time (503 while busy); prompt rules apply |
 | `POST /v1/{traces,metrics,logs}` | OTLP/HTTP receiver (this machine, or the LAN with `OPENRAL_DASHBOARD_LAN_INGEST=1`; never through the tunnel) |
 | `GET /healthz` | `{"status": "ok"}` |
 

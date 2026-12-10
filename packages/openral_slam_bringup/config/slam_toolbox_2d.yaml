@@ -50,6 +50,12 @@
     # transient startup odom-TF race.
     minimum_travel_distance: 0.0
     minimum_travel_heading: 0.0
+    # Pull of a scan match toward odometry (karto: response *= 1 - 0.2*d^2/penalty^2).
+    # Upstream 0.5 m / 1.0 rad let a still base slide along a featureless corridor
+    # (openral#782); 0.1-0.2 m stopped that but never recovered a 20-30 cm odometry
+    # slip. 0.3 m does both; 0.1 rad worsened docking yaw. Measurements: #782's PR.
+    distance_variance_penalty: 0.3
+    angle_variance_penalty: 0.5
     scan_buffer_size: 10
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.1

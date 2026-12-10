@@ -673,6 +673,24 @@ class TelemetryStore:
             payload = self._snapshot_locked()
         self._publish(payload)
 
+    def record_node_left(self, node: str) -> None:
+        """Record that a lifecycle node left the ROS graph without a stopping transition.
+
+        ``topics.lifecycle`` is otherwise filled only from ``deploy.bringup`` spans, and a
+        node that crashes, is killed or exits on SIGINT emits none: its last entry would
+        stay ``on_activate SUCCESS`` and the console would keep prompting a node that is
+        gone. Written as ``{"transition": "left_graph", "result": "GONE"}``; a restarted
+        node's own transitions are newer and replace it.
+        """
+        with self._lock:
+            self._topics["lifecycle"][node] = {
+                "transition": "left_graph",
+                "result": "GONE",
+                "ts_unix": time.time(),
+            }
+            payload = self._snapshot_locked()
+        self._publish(payload)
+
     def set_safety_status(
         self,
         *,

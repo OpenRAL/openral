@@ -1041,3 +1041,14 @@ _Renders `robots/rizon_dual/rizon_dual.urdf` from `packages/openral_hal_rizon/ur
 - `portable(xacro_xml) -> str` (L49) — Over plain xacro output: `package://flexiv_description/` mesh refs → `rd:rizon4_description:`, each link's bare `origin`/`mass`/`inertia` wrapped in `<inertial>` (upstream `get_inertias` emits them unwrapped), the header prepended.
 - `render() -> str` (L62) — Runs `xacro` and `portable` on its output.
 - `main() -> int` (L73) — Writes the committed URDF, or `--check` exits 1 when it would change (reproduced byte-for-byte on q5090, 2026-11-19).
+
+### `tools/migrate_rskill_variants.py`
+_One-off ADR-0139 migration to dtype-free rSkill ids, in three stages: `plan` (read the in-tree manifests, write the rename/restructure/retire plan), `rewrite-tree` (apply it to the tree, idempotent), `hub` (rename the Hub repos with `HfApi.move_repo`, dry run unless `--apply`)._
+
+- `REPO_ROOT` (L45) — The repository root, from the script's own path.
+- `PLAN_PATH` (L46) — `tools/rskill_id_migration.json`, the plan the later stages read.
+- `RETIRE` (L50) — Retired rSkill id → its successor (the LingBot-VLA 2 sidecar duplicate, decided 2026-12-01).
+- `cmd_plan() -> None` (L80) — Writes `PLAN_PATH` from the current (legacy) tree.
+- `cmd_rewrite_tree() -> None` (L241) — Removes retired rSkills, renames ids and id-named folders across the tree, restructures load-time quantized manifests and pre-quantized packs into a default plus a variant.
+- `cmd_hub(apply: bool) -> None` (L287) — Renames each Hub repo (history kept, the old id redirects); prints what it would do unless `apply`.
+- `main() -> None` (L329) — CLI entry: `plan` / `rewrite-tree` / `hub [--apply]`.

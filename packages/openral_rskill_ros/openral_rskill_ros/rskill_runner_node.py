@@ -71,6 +71,7 @@ from openral_rskill.execution_budget import (
     ExecutionBudget,
     node_execution_budget,
 )
+from openral_rskill.loader import missing_resource_error
 
 if TYPE_CHECKING:
     from openral_core.schemas import (
@@ -2158,6 +2159,12 @@ if _ROS2_AVAILABLE:
                     if isinstance(exc, ROSError):  # typed, e.g. a resolver's ROSRuntimeError
                         _reason = f"{type(exc).__name__}: {exc!s}"
                         _failure_kind = _failure_kind_for_exception(exc)
+                    elif (_missing := missing_resource_error(exc)) is not None:
+                        # A missing repo, revision, file or rejected token: retrying cannot
+                        # fix it, so the reasoner retires the skill. One that may clear by
+                        # itself (Hub 5xx, timeout) stays FAILURE_UNKNOWN below.
+                        _reason = f"ROSConfigError: {_missing!s}"
+                        _failure_kind = _failure_kind_for_exception(_missing)
                     else:
                         _reason, _failure_kind = self._classify_runtime_failure(exc)
                     self.get_logger().error(

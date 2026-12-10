@@ -47,7 +47,12 @@ from typing import Any
 
 import structlog
 import yaml
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSError
+from openral_core.exceptions import (
+    ROSCapabilityMismatch,
+    ROSConfigError,
+    ROSError,
+    ROSRuntimeError,
+)
 from openral_core.schemas import (
     EXECUTE_RSKILL_KINDS,
     ComputeSpec,
@@ -264,8 +269,9 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             A validated ``rSkill`` instance ready for use.
 
         Raises:
-            ROSConfigError: If the manifest is invalid, the license blocks the
-                deployment, or ``huggingface_hub`` is not installed.
+            ROSConfigError: If the manifest is invalid or missing, the license blocks
+                the deployment, or ``huggingface_hub`` is not installed.
+            ROSRuntimeError: A download failed in a way that may clear by itself.
             ImportError: Propagated if ``huggingface_hub`` is not importable (caught
                 and re-raised as ``ROSConfigError``).
 
@@ -322,8 +328,11 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             The installed ``rSkill``.
 
         Raises:
-            ROSConfigError: ``huggingface_hub`` is missing, the snapshot download
-                fails, or ``OPENRAL_REQUIRE_SIGNED_SKILLS=1`` (provenance).
+            ROSConfigError: ``huggingface_hub`` is missing, the snapshot is missing
+                for good (``hub_download_error``), or ``OPENRAL_REQUIRE_SIGNED_SKILLS=1``
+                (provenance).
+            ROSRuntimeError: The download failed in a way that may clear by itself
+                (Hub 5xx, timeout, offline-uncached while online).
 
         Example:
             >>> # manifest, path = rSkill.fetch_manifest("openral/rskill-pick-cube-so100")
@@ -354,11 +363,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
                 cache_dir=str(cache_dir or _CACHE_HOME),
                 force_download=force_download,
             )
-        except Exception as exc:
-            gated_err = gated_repo_error(repo_id, exc)
-            if gated_err is not None:
-                raise gated_err from exc
-            raise ROSConfigError(f"Failed to download snapshot for '{repo_id}': {exc}") from exc
+        except Exception as exc:  # reason: typed by hub_download_error
+            raise hub_download_error(exc, repo_id, "snapshot") from exc
 
         entry = InstalledRSkillEntry(
             repo_id=repo_id,
@@ -404,9 +410,10 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             ``(manifest, path)`` — the validated manifest and its cached file.
 
         Raises:
-            ROSConfigError: ``huggingface_hub`` is missing, the download fails
-                (a gated repo gets ``gated_repo_error``'s access message), or
+            ROSConfigError: ``huggingface_hub`` is missing, the manifest is missing
+                for good (a gated repo gets ``gated_repo_error``'s access message), or
                 the manifest fails validation.
+            ROSRuntimeError: The download failed in a way that may clear by itself.
 
         Example:
             >>> # manifest, path = rSkill.fetch_manifest("openral/rskill-pick-cube-so100")
@@ -427,11 +434,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
                 cache_dir=str(cache_dir or _CACHE_HOME),
                 force_download=force_download,
             )
-        except Exception as exc:
-            gated_err = gated_repo_error(repo_id, exc)
-            if gated_err is not None:
-                raise gated_err from exc
-            raise ROSConfigError(f"Failed to download rskill.yaml for '{repo_id}': {exc}") from exc
+        except Exception as exc:  # reason: typed by hub_download_error
+            raise hub_download_error(exc, repo_id, "rskill.yaml") from exc
         return parse_rskill_manifest(path, source=repo_id), Path(path)
 
     @classmethod
@@ -1490,6 +1494,144 @@ def gated_repo_error(repo_id: str, exc: BaseException) -> ROSConfigError | None:
         f"https://huggingface.co/{repo_id} (signed in to the Hub as the account whose "
         "token this machine uses)."
     )
+
+
+_HTTP_UNAUTHORIZED = 401
+_HUB_REPO_IN_URL = re.compile(
+    r"huggingface\.co/(?:api/(?:models|datasets|spaces)/)?([\w.-]+/[\w.-]+)"
+)
+
+
+def missing_resource_cause(exc: BaseException) -> BaseException | None:
+    """The link in ``exc``'s cause chain proving a file or Hub resource is missing for good.
+
+    Retrying cannot fix a missing Hub repo (gated and disabled included), revision
+    or file, a token the Hub rejects (a plain 401), a missing local file, or an
+    uncached file under ``HF_HUB_OFFLINE=1``. Anything that can clear by itself
+    returns ``None``: a Hub 5xx or rate limit, a timeout, a full disk, a bad
+    download, an uncached file while online (the network may be down).
+
+    Only the explicit ``__cause__`` chain is read (lerobot rewraps a Hub error as
+    ``raise FileNotFoundError(...) from err``), and only through
+    ``FileNotFoundError`` links: an error raised while another was being handled
+    (a CUDA OOM in a fallback load) is classified as itself. Cycles end the walk.
+    Pure and import-safe: it never raises.
+
+    Args:
+        exc: The exception a weights or manifest download raised.
+
+    Returns:
+        The link that proves the resource is missing, or ``None``.
+
+    Example:
+        >>> missing = FileNotFoundError(2, "No such file", "/opt/w/model.safetensors")
+        >>> missing_resource_cause(missing) is missing
+        True
+        >>> wrapped = FileNotFoundError("config.json not found on the HuggingFace Hub")
+        >>> wrapped.__cause__ = TimeoutError("read timed out")
+        >>> missing_resource_cause(wrapped) is None
+        True
+    """
+    try:
+        from huggingface_hub import constants  # noqa: PLC0415
+
+        try:
+            from huggingface_hub import errors as hub  # noqa: PLC0415
+        except ImportError:  # reason: before 0.24 the same classes live in .utils
+            # reason: the module differs, the class names are the same
+            from huggingface_hub import utils as hub  # type: ignore[no-redef]  # noqa: PLC0415
+
+        offline = bool(constants.HF_HUB_OFFLINE)
+        gone = (
+            hub.RepositoryNotFoundError,
+            hub.RevisionNotFoundError,
+            hub.EntryNotFoundError,
+            hub.DisabledRepoError,
+        )
+        have_hub = True
+    except Exception:  # reason: no Hub client, or one whose import fails (bad HF_HUB_* env)
+        have_hub = False
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if have_hub:
+            if isinstance(link, hub.LocalEntryNotFoundError):
+                return link if offline else None
+            if isinstance(link, gone):
+                return link
+            if isinstance(link, hub.HfHubHTTPError):
+                response = getattr(link, "response", None)
+                status = getattr(response, "status_code", None)
+                return link if status == _HTTP_UNAUTHORIZED else None
+        if not isinstance(link, FileNotFoundError):
+            return None
+        if link.__cause__ is None:
+            return link
+        link = link.__cause__
+    return None
+
+
+def missing_resource_error(exc: BaseException, repo_id: str | None = None) -> ROSConfigError | None:
+    """``ROSConfigError`` for a download that failed because something is missing, else ``None``.
+
+    ``missing_resource_cause`` decides; the message names what is missing. A gated
+    repo gets ``gated_repo_error``'s request-access message (``repo_id``, else the
+    repo the Hub response names).
+
+    Args:
+        exc: The exception a weights or manifest download raised.
+        repo_id: The Hub repo the caller fetched, when it knows it.
+
+    Returns:
+        The config error, or ``None`` when the failure may clear by itself.
+
+    Example:
+        >>> err = missing_resource_error(FileNotFoundError(2, "No such file", "/opt/w/x"))
+        >>> str(err)
+        'a file the rSkill needs is missing: /opt/w/x'
+    """
+    link = missing_resource_cause(exc)
+    if link is None:
+        return None
+    if type(link) is FileNotFoundError:  # a local file; a Hub error is a subclass
+        return ROSConfigError(f"a file the rSkill needs is missing: {link.filename or link}")
+    response = getattr(link, "response", None)
+    if repo_id is None:
+        found = _HUB_REPO_IN_URL.search(str(getattr(response, "url", "")))
+        repo_id = found.group(1) if found else None
+    if repo_id is not None and (gated := gated_repo_error(repo_id, link)) is not None:
+        return gated
+    status = getattr(response, "status_code", None)
+    if status == _HTTP_UNAUTHORIZED and type(link).__name__ == "HfHubHTTPError":
+        return ROSConfigError(f"the Hub rejected this machine's token: {link}")
+    return ROSConfigError(f"missing on the Hub: {type(link).__name__}: {link}")
+
+
+def hub_download_error(exc: BaseException, repo_id: str, what: str) -> ROSError:
+    """The typed error for a failed Hub download of ``what`` from ``repo_id``.
+
+    Missing for good (``missing_resource_error``) → ``ROSConfigError``; anything
+    that may clear by itself → ``ROSRuntimeError``, so a Hub outage never reads
+    as a broken skill.
+
+    Args:
+        exc: What the download raised.
+        repo_id: The Hub repo.
+        what: What was downloaded, for the message (``"rskill.yaml"``, ``"snapshot"``).
+
+    Returns:
+        The error to raise ``from exc``.
+
+    Example:
+        >>> err = hub_download_error(TimeoutError("read timed out"), "OpenRAL/x", "snapshot")
+        >>> type(err).__name__, str(err)
+        ('ROSRuntimeError', "Failed to download snapshot for 'OpenRAL/x': read timed out")
+    """
+    missing = missing_resource_error(exc, repo_id)
+    if missing is not None:
+        return missing
+    return ROSRuntimeError(f"Failed to download {what} for '{repo_id}': {exc}")
 
 
 def load_rskill_manifest(uri: str) -> RSkillManifest:

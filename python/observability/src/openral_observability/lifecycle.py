@@ -13,9 +13,13 @@ literal ``# TODO(ivanpauno): log sth here`` in upstream rclpy — logs
 exception it logs the full traceback via the node's ROS logger
 (``get_logger()`` → ``/rosout`` → launch console) and returns a clean
 ``TransitionCallbackReturn.FAILURE`` instead of letting rclpy's silent
-``ERROR`` conversion swallow it. ``FAILURE`` (not ``ERROR``) keeps the node
-in the well-defined ``unconfigured``/``inactive`` state rather than
-``errorprocessing``.
+``ERROR`` conversion swallow it. For ``on_configure``/``on_activate``, ``FAILURE``
+(not ``ERROR``) keeps the node in the well-defined ``unconfigured``/``inactive``
+state rather than ``errorprocessing``. A *stopping* transition
+(``on_deactivate``/``on_cleanup``/``on_shutdown``) that raises is half torn down,
+and ``FAILURE`` there would return it to ``active``/``inactive`` claiming state it
+no longer has, so the wrapper keeps rclpy's ``ERROR`` (→ ``errorprocessing`` →
+``unconfigured`` by default) and only adds the log and the span.
 
 ``refuse_unavailable_transitions`` keeps a node alive when its ``change_state``
 service is asked for a transition its current state lacks (a repeated ``deactivate``).
@@ -48,6 +52,10 @@ __all__ = ["log_lifecycle_errors", "refuse_unavailable_transitions"]
 
 _Node = TypeVar("_Node", bound="LifecycleNode")
 
+# A raise mid-teardown leaves a half-stopped node: FAILURE would roll it back to a
+# state it no longer has, so these keep rclpy's ERROR (module docstring).
+_STOPPING = frozenset({"on_deactivate", "on_cleanup", "on_shutdown"})
+
 
 def log_lifecycle_errors(
     callback: Callable[[_Node, LifecycleState], TransitionCallbackReturn],
@@ -58,8 +66,9 @@ def log_lifecycle_errors(
     an ``rclpy.lifecycle.LifecycleNode``. On a clean return the decorator is
     transparent. On an uncaught exception it logs the callback name and the full
     traceback through ``self.get_logger().error(...)`` and returns
-    ``TransitionCallbackReturn.FAILURE``, so the failure surfaces on the launch
-    console instead of being reduced to rclpy's silent ``ERROR`` sentinel.
+    ``TransitionCallbackReturn.FAILURE`` (``ERROR`` for a stopping transition, see the
+    module note), so the failure surfaces on the launch console instead of being
+    reduced to rclpy's silent, unlogged ``ERROR``.
 
     Args:
         callback: A bound-method-shaped transition callback
@@ -101,9 +110,14 @@ def log_lifecycle_errors(
                 logger.error(
                     f"{callback.__name__} raised — transition failed:\n{traceback.format_exc()}"
                 )
-                span.set_attribute(semconv.BRINGUP_RESULT, "FAILURE")
+                failed = (
+                    TransitionCallbackReturn.ERROR
+                    if callback.__name__ in _STOPPING
+                    else TransitionCallbackReturn.FAILURE
+                )
+                span.set_attribute(semconv.BRINGUP_RESULT, failed.name)
                 span.set_status(Status(StatusCode.ERROR))
-                return TransitionCallbackReturn.FAILURE
+                return failed
             span.set_attribute(semconv.BRINGUP_RESULT, str(getattr(result, "name", result)))
             if result != TransitionCallbackReturn.SUCCESS:
                 # A clean FAILURE return is still a failed bringup; without
