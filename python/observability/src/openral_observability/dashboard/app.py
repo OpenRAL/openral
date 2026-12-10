@@ -379,7 +379,8 @@ def _skill_result(
 # the endpoint still degrades to a 503 (rather than crashing the dashboard) on the
 # off chance the dependency is ever stripped.
 _STT_MAX_BYTES = 25 * 1024 * 1024  # body cap, read no further — a 30 s 16 kHz mono WAV is ~1 MB.
-# Through the tunnel: 30 s of the console's Opus is ~120 KB; even 30 s of 48 kHz WAV fits.
+# Through the tunnel: 30 s of the console's Opus is ~120 KB; 30 s of 48 kHz 16-bit mono
+# WAV (2.9 MB) fits, stereo or float32 WAV of that length does not.
 _STT_REMOTE_MAX_BYTES = 4 * 1024 * 1024
 # Decoded budget: a compressed clip under _STT_MAX_BYTES can still expand to
 # hours of PCM, so decoding stops at this many seconds instead of buffering it.
@@ -876,7 +877,7 @@ async def _read_body(request: Request, limit: int | None = None) -> bytes:
     limit = _MAX_BODY_BYTES if limit is None else limit
     too_large = HTTPException(status_code=413, detail=f"request body exceeds {limit} bytes")
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > limit:
+    if declared.isdecimal() and int(declared) > limit:
         raise too_large
     body = bytearray()
     async for chunk in request.stream():
@@ -1838,16 +1839,20 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
         refusal = _action_refusal(_TRANSCRIBE, request.state.principal)
         if refusal is not None:
             return _error(403, refusal)
+        # One clip at a time: Whisper on the host's CPU is slow, and a queue of uploads
+        # (now reachable through the tunnel) would pile up threads and memory behind it.
+        # Checked before reading so a refused upload is never buffered, and again after.
+        lock: asyncio.Lock = request.app.state.stt_lock
+        busy = "speech-to-text is busy with another clip; try again"
+        if lock.locked():
+            return _error(503, busy)
         remote = is_remote(request.scope)
         try:  # capped while reading, not at the OTLP receiver's 64 MiB
             audio = await _read_body(request, _STT_REMOTE_MAX_BYTES if remote else _STT_MAX_BYTES)
         except HTTPException as exc:
             return _error(exc.status_code, str(exc.detail))
-        # One clip at a time: Whisper on the host's CPU is slow, and a queue of uploads
-        # (now reachable through the tunnel) would pile up threads and memory behind it.
-        lock: asyncio.Lock = request.app.state.stt_lock
         if lock.locked():
-            return _error(503, "speech-to-text is busy with another clip; try again")
+            return _error(503, busy)
         async with lock:
             return await _transcribe_response(audio, remote=remote)
 
