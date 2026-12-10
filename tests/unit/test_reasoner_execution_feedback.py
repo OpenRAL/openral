@@ -512,13 +512,14 @@ def test_permanent_skill_failure_removes_only_that_skill() -> None:
 
     pytest.importorskip("rclpy")
     msgs = pytest.importorskip("openral_msgs.action")
-    from openral_reasoner_ros.reasoner_node import _palette_after_rskill_failure
+    from openral_reasoner_ros.reasoner_node import _palette_without, _permanent_failure_reason
 
     result_cls = msgs.ExecuteRskill.Result
     palette = _two_skill_palette()
 
     for permanent in (result_cls.FAILURE_CONFIG_ERROR, result_cls.FAILURE_CAPABILITY_MISMATCH):
-        filtered = _palette_after_rskill_failure(palette, "broken", permanent)
+        assert _permanent_failure_reason(permanent) is not None
+        filtered = _palette_without(palette, {"broken"})
         assert filtered.execute_rskill_ids == frozenset({"healthy"})
         assert tuple(skill.rskill_id for skill in filtered.skills) == ("healthy",)
 
@@ -534,7 +535,7 @@ def test_permanent_skill_failure_removes_only_that_skill() -> None:
         result_cls.FAILURE_UNKNOWN,
         result_cls.FAILURE_NONE,
     ):
-        assert _palette_after_rskill_failure(palette, "broken", retryable) == palette
+        assert _permanent_failure_reason(retryable) is None
 
 
 def test_gpu_out_of_memory_retires_the_skill() -> None:
@@ -547,16 +548,14 @@ def test_gpu_out_of_memory_retires_the_skill() -> None:
     pytest.importorskip("rclpy")
     msgs = pytest.importorskip("openral_msgs.action")
     from openral_core import ControllerEvidence
-    from openral_reasoner_ros.reasoner_node import _palette_after_rskill_failure
+    from openral_reasoner_ros.reasoner_node import _permanent_failure_reason
 
     runtime = msgs.ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
-    palette = _two_skill_palette()
 
     def evidence(state: str) -> str:
         return ControllerEvidence(controller_name="rskill_runner", state=state).model_dump_json()
 
-    oom = _palette_after_rskill_failure(palette, "broken", runtime, evidence("gpu_out_of_memory"))
-    assert oom.execute_rskill_ids == frozenset({"healthy"})
+    assert _permanent_failure_reason(runtime, evidence("gpu_out_of_memory")) == "gpu_out_of_memory"
     for retryable in (
         evidence("quantization_mismatch"),
         "",
@@ -565,7 +564,7 @@ def test_gpu_out_of_memory_retires_the_skill() -> None:
         '{"state": []}',
         '{"state": {}}',
     ):
-        assert _palette_after_rskill_failure(palette, "broken", runtime, retryable) == palette
+        assert _permanent_failure_reason(runtime, retryable) is None
 
 
 def test_rskill_failure_kind_reads_the_typed_field() -> None:
@@ -638,7 +637,7 @@ def test_a_goal_refused_for_naming_no_grasp_object_is_replanned_not_handed_off()
     from openral_core.exceptions import ROSReasonerInvalidPlan
     from openral_reasoner_ros.reasoner_node import (
         _failure_kind_name,
-        _palette_after_rskill_failure,
+        _permanent_failure_reason,
         _rskill_failure_kind,
     )
 
@@ -651,8 +650,7 @@ def test_a_goal_refused_for_naming_no_grasp_object_is_replanned_not_handed_off()
     kind = _rskill_failure_kind(result)
     assert kind == result_cls.FAILURE_PLANNING_ERROR
     assert kind != result_cls.FAILURE_OBJECT_NOT_FOUND
-    palette = _two_skill_palette()
-    assert _palette_after_rskill_failure(palette, "broken", kind) == palette
+    assert _permanent_failure_reason(kind) is None
     hint = reflect_on_failure(
         "aborted", result.failure_reason, timed_out=False, failure_kind=_failure_kind_name(kind)
     )

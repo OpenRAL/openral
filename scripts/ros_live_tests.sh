@@ -230,6 +230,9 @@ ISOLATED_TARGETS=(
     # Asserts /openral/policy_state has NO publisher before it adds one; a HAL an
     # earlier test left behind would admit the skill early (#474).
     tests/integration/test_reasoner_palette_policy_state_gate.py
+    # #787: a retired rSkill survives every re-seed; it adds and removes the
+    # /openral/policy_state publisher too, so the same isolation applies.
+    tests/integration/test_reasoner_retired_rskills.py
     # Every MuJoCo twin heartbeats a fresh, empty attachment set, not only the
     # HALs with attach mechanics (kernel fails closed on an unstamped set).
     tests/integration/test_sim_sensor_bridge_attachment_heartbeat.py
