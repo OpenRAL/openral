@@ -29,3 +29,13 @@ def test_any_other_schema_version_is_refused(version: str) -> None:
     raw["schema_version"] = version
     with pytest.raises(ROSConfigError, match=r"only '0\.2' loads"):
         RobotDescription.model_validate(raw)
+
+
+def test_an_unknown_key_is_refused_not_dropped() -> None:
+    """A misspelled or unsupported field used to validate and silently do nothing."""
+    from pydantic import ValidationError
+
+    raw = _ur5e()
+    raw["arms_home_pose"] = {"shoulder_pan_joint": 0.0}
+    with pytest.raises(ValidationError, match="arms_home_pose"):
+        RobotDescription.model_validate(raw)
