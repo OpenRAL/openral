@@ -556,7 +556,13 @@ def workspace_with_place_zone(
 # MoveItErrorCodes.START_STATE_IN_COLLISION (-10) in a wrapped MoveGroup failure
 # (`ROSActionRskill`: `error_code.val=-10` in an aborted result, `error_code=-10` in an empty
 # trajectory): the one planning failure `_plan_arms_home` answers by waiving hand clearance.
+# MoveIt 2.12 (Jazzy) never reports it for a plan-only goal: move_group's plan-only path
+# rewrites any failed pipeline as FAILURE (99999), so `_plan_arms_home` also asks
+# move_group (`/check_state_validity`) whether the current state is in collision.
 _START_IN_COLLISION = re.compile(r"error_code(?:\.val)?=-10\b")
+
+# Bounds the `/check_state_validity` round trip after a refused home plan; no answer = no waiver.
+_STATE_VALIDITY_TIMEOUT_S = 2.0
 
 # The tick rate of a robot whose manifest declares no action_spec.control_freq_hz
 # (sim-only manifests today). Logged and recorded on the goal span as
@@ -982,6 +988,7 @@ if _ROS2_AVAILABLE:
             self._home_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
+            self._state_validity_client: Any = None
             self._description: RobotDescription | None = _with_scene_links(
                 robot_description, str(self.get_parameter("scene_links_json").value)
             )
@@ -4248,7 +4255,9 @@ if _ROS2_AVAILABLE:
                 if (
                     not isinstance(cause, ROSRuntimeError)
                     or self._approach_actions_sent
-                    or not _START_IN_COLLISION.search(str(cause))
+                    or not (
+                        _START_IN_COLLISION.search(str(cause)) or self._start_state_in_collision()
+                    )
                 ):
                     # It planned and moved (a stall or lapse), or MoveIt failed for another
                     # reason (a timeout, no server, a goal in collision): the hand's clearance
@@ -4263,6 +4272,37 @@ if _ROS2_AVAILABLE:
             return self._plan_arms_home_once(
                 goal_handle, skill_id, cancellable=cancellable, hand_contacts=True
             )
+
+        def _start_state_in_collision(self) -> bool:
+            """Whether ``move_group`` calls the robot's current state in collision.
+
+            One ``/check_state_validity`` call on the ``openral_home`` group with the
+            monitored state (an empty diff). ``False`` when move_group does not answer in
+            ``_STATE_VALIDITY_TIMEOUT_S``: no answer never waives a clearance.
+            """
+            from moveit_msgs.srv import GetStateValidity
+            from openral_core.moveit_config import MOVEIT_HOME_GROUP
+
+            if self._state_validity_client is None:
+                self._state_validity_client = self.create_client(
+                    GetStateValidity, "/check_state_validity", callback_group=self._action_cb_group
+                )
+            request = GetStateValidity.Request()
+            request.robot_state.is_diff = True
+            request.group_name = MOVEIT_HOME_GROUP
+            reply = self._station_call(
+                self._state_validity_client, request, _STATE_VALIDITY_TIMEOUT_S
+            )
+            if reply is None:
+                self.get_logger().warning(
+                    "rskill_runner.start_state_unknown: /check_state_validity did not answer"
+                )
+                return False
+            contacts = sorted({f"{c.contact_body_1}-{c.contact_body_2}" for c in reply.contacts})
+            self.get_logger().info(
+                f"rskill_runner.start_state valid={bool(reply.valid)} contacts={contacts}"
+            )
+            return not bool(reply.valid)
 
         def _plan_arms_home_once(
             self, goal_handle: Any, skill_id: str, *, cancellable: bool, hand_contacts: bool

@@ -780,6 +780,7 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         _build_and_check=build,
         _run_approach_skill=run,
         _approach_actions_sent=0,
+        _start_state_in_collision=lambda: False,
         get_logger=lambda: SimpleNamespace(warning=warnings.append),
     )
     warnings: list[str] = []
@@ -811,6 +812,23 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         plan(goal, cancellable=False)
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
     assert any("allow_hand_contacts=true" in w for w in warnings)
+    # MoveIt 2.12 reports a start in collision on a plan-only goal as FAILURE (99999), the
+    # message Spark's aisle t1 logged: the retry follows move_group's own validity check.
+    jazzy = (
+        "wrapped server returned status=STATUS_ABORTED result{error_code=99999 "
+        "trajectory_start.is_diff=False planning_time=0}"
+    )
+    outcome["run"] = ROSRuntimeError(jazzy)
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    node._start_state_in_collision = lambda: True
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
+    node._start_state_in_collision = lambda: False
     # The retry plans out of the carrier: the move home succeeds.
     calls = iter([ROSRuntimeError("wrapped trajectory is empty (error_code=-10, ...)"), True])
 

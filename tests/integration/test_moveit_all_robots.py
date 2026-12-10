@@ -662,3 +662,65 @@ def test_a_start_a_hair_outside_a_limit_still_plans_home(tmp_path: Path, ros_dom
         assert clamp is not None
         err, _took = client.plan(group, constraints, clamp)
     assert err == SUCCESS, (tmp_path / "move_group.log").read_text()[-3000:]
+
+
+@pytest.mark.skipif(not ros_pkg_available("moveit_ros_move_group"), reason="MoveIt not installed")
+def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
+    tmp_path: Path, ros_domain: int
+) -> None:
+    """Spark aisle t1: after a restock the left hand rested in the tote, and every move home
+    was refused. MoveIt 2.12 answers a plan-only goal from a colliding start with FAILURE
+    (99999), never START_STATE_IN_COLLISION (-10), so the runner's hand-contact retry never
+    ran. The runner now asks ``/check_state_validity`` (``_start_state_in_collision``)."""
+    from types import MethodType, SimpleNamespace
+
+    from openral_core.moveit_config import MOVEIT_HOME_GROUP
+
+    from tests.unit.test_skill_runner_station_perception import _load_runner
+
+    runner = _load_runner()
+    cls: Any = next(
+        v
+        for v in vars(runner).values()
+        if isinstance(v, type) and hasattr(v, "_start_state_in_collision")
+    )
+    model, params = _model("openamrobot_v2", tmp_path)
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
+        assert client.move.wait_for_server(timeout_sec=60.0), "no /move_action"
+        logs: list[str] = []
+        log = SimpleNamespace(info=logs.append, warning=logs.append)
+        node = SimpleNamespace(
+            create_client=client.node.create_client,
+            _action_cb_group=None,
+            _state_validity_client=None,
+            get_logger=lambda: log,
+        )
+        node._station_call = MethodType(cls._station_call, node)
+        in_collision = MethodType(cls._start_state_in_collision, node)
+
+        rng = random.Random(788)
+        free, _how = _start_state(client, rng)
+        client.state = free
+        time.sleep(1.0)
+        assert in_collision() is False, logs
+        colliding = None
+        for _ in range(SAMPLE_TRIES):
+            trial = dict(free)
+            for name in model.groups[MOVEIT_HOME_GROUP]:
+                j = model.joints[name]
+                trial[name] = rng.uniform(j.lower, j.upper)
+            if not client.valid(trial, MOVEIT_HOME_GROUP):
+                colliding = trial
+                break
+        assert colliding is not None, "no colliding home-group state sampled"
+        client.state = colliding
+        time.sleep(1.0)
+        group, constraints = _via_skill(model.desc, _HOME)
+        err, _took = client.plan(group, constraints)
+        assert in_collision() is True, logs
+    assert err != SUCCESS
+    print(f"plan-only home from a colliding start: error_code={err}; {logs[-1]}")
