@@ -399,6 +399,62 @@ def test_resident_vla_redispatch_skips_the_free_vram_probe(
         rclpy.shutdown()
 
 
+def test_a_preloaded_policy_is_resident_before_the_first_dispatch() -> None:
+    """The runner loads the scene's preload_rskill_id at launch: the reasoner starts with it
+    resident, so the first dispatch of that skill skips the free-VRAM probe its own weights
+    would fail. Without the parameter nothing is resident."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_reasoner_ros import ReasonerNode
+
+    for args, resident in (([], None), (["-p", f"preloaded_rskill_id:={_VLA_ID}"], _VLA_ID)):
+        rclpy.init(args=["--ros-args", *args])
+        try:
+            assert ReasonerNode()._resident_vla_id == resident
+        finally:
+            rclpy.try_shutdown()
+
+
+def test_a_failed_preload_is_not_resident_and_cleanup_keeps_a_good_one() -> None:
+    """A lifecycle cleanup keeps the runner's preload resident (the runner still holds it).
+    Once the runner's heartbeat reports that preload failed, it is no longer assumed: the
+    first dispatch pays a cold load the free-VRAM probe must judge, and a later cleanup
+    does not bring the assumption back."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("diagnostic_msgs")
+    from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+    from openral_core import WaitTool
+    from openral_reasoner_ros import ReasonerNode
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    def _beat(hardware_id: str, failed: str) -> DiagnosticArray:
+        status = DiagnosticStatus(hardware_id=hardware_id, name="openral_rskill_runner")
+        status.values = [KeyValue(key="robot", value="openarm")]
+        if failed:
+            status.values.append(KeyValue(key="preload_failed", value=failed))
+        return DiagnosticArray(status=[status])
+
+    rclpy.init(args=["--ros-args", "-p", f"preloaded_rskill_id:={_VLA_ID}"])
+    try:
+        reasoner = ReasonerNode(client=FakeToolUseClient(responses=[WaitTool()]))
+        reasoner.trigger_configure()
+        reasoner._resident_vla_id = "openral/rskill-notreal-other-vla"  # a later dispatch
+        reasoner.trigger_cleanup()
+        assert reasoner._resident_vla_id == _VLA_ID
+        reasoner.trigger_configure()
+        # A healthy beat, another node's report and another skill's failure change nothing.
+        reasoner._on_runner_diagnostics(_beat("openral_rskill_runner:openarm", ""))
+        reasoner._on_runner_diagnostics(_beat("openral_safety:openarm", _VLA_ID))
+        reasoner._on_runner_diagnostics(_beat("openral_rskill_runner:openarm", "other/skill"))
+        assert reasoner._resident_vla_id == _VLA_ID
+        reasoner._on_runner_diagnostics(_beat("openral_rskill_runner:openarm", _VLA_ID))
+        assert reasoner._resident_vla_id is None
+        reasoner.trigger_cleanup()
+        assert reasoner._resident_vla_id is None
+    finally:
+        rclpy.try_shutdown()
+
+
 def _reasoner_with_failure_sub(server_wait_s: float) -> tuple[Any, Any, list[Any]]:
     """A configured, active reasoner plus a /openral/failure/rskill subscriber."""
     import rclpy

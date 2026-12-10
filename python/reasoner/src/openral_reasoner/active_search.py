@@ -197,7 +197,8 @@ def object_query_step(
 
     The recovery budget is the task's persisted *failed* dispatch count (``failures``,
     counting the goal this query fails): earlier dispatches that succeeded, an approach
-    drive or a look-at, spend none of it (#562). An absent mission or spent budget
+    drive or a look-at, spend none of it (#562). A spent budget stops the task: the
+    reasoner abandons it and the mission moves on to its next task. An absent mission
     blocks automatic dispatch until a new operator goal. While
     recovery remains, re-observe and re-ground the named object and workspace before
     another manipulation attempt; query resolution by itself does not authorize contact.
@@ -254,6 +255,9 @@ def object_query_step(
         ending = (
             f"Recovery budget is {budget}. Stop this task; automatic dispatch remains "
             "blocked until a new operator goal."
+            if failures is None
+            else f"Recovery budget is {budget}. Stop this task: it is abandoned and the "
+            "mission moves on to its next task."
         )
     return ObjectQueryStep(
         rung=rung,
