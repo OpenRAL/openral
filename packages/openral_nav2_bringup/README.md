@@ -120,6 +120,9 @@ controller succeeds while a replan is in flight (`ComputePathToPose`'s `halt()`)
 tolerance it succeeds at once; a base that settled outside it is driven back,
 or the controller fails into the tree's recovery. `NavigateToPose`, and so the
 navigation rSkill's result to the reasoner, succeeds only after that check.
+A goal that replaces this one during the rounds fails them (`GoalUpdated`), and the
+tree's recovery navigates to the new goal from scratch instead of finishing a round's
+path to the old one.
 `tests/integration/test_nav2_settled_dock_live.py` runs it against a base
 that coasts 3 deg past its first stop.
 
