@@ -154,6 +154,8 @@ _Shared HF Hub publishing helpers, de-duped from `tools/rskill_publisher.py`._
 - `resolve_token(token_arg: str | None = None) -> str` — Resolve the HF token from arg → `HF_TOKEN` → `HUGGINGFACE_HUB_TOKEN`. Raises `ROSConfigError` with actionable hint when missing. (L87)
 - `ensure_private(api: HfApi, repo_id: str, *, repo_type: str = "model") -> None` — Re-fetch repo metadata and raise `ROSConfigError` if the repo is public. Critical safety gate; `repo_type` supports `"model"` / `"dataset"` / `"space"`. (L120)
 - `IGNORE_PATTERNS: Final[list[str]]` — Glob patterns excluded from every upload (`.env`, `__pycache__`, `*.key`, etc.). (L44)
+- `DEVICE_BOUND_SUFFIXES: Final[frozenset[str]]` — `.engine` / `.plan` / `.trt`: device-compiled artifacts never uploaded to the Hub (ADR-0139). (L40)
+- `refuse_device_bound_artifacts(folder: Path) -> None` — Raises `ROSConfigError` when `folder` holds a file with a `DEVICE_BOUND_SUFFIXES` suffix: a TensorRT engine runs only on the GPU and TensorRT version it was built with, so the ONNX graph is published and the target builds its engine. (L56)
 - `DEVICE_BOUND_SUFFIXES: Final[frozenset[str]]` — `{.engine, .plan, .trt}`: TensorRT engines, compiled for one GPU and TensorRT version, never published (ADR-0139).
 - `refuse_device_bound_artifacts(folder: Path) -> None` — Raise `ROSConfigError` listing any device-compiled file under `folder`; the rSkill publisher (dry run too) and `tools/quantize_rskill.py` call it before uploading.
 
