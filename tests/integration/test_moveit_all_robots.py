@@ -671,7 +671,10 @@ def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
     """Spark aisle t1: after a restock the left hand rested in the tote, and every move home
     was refused. MoveIt 2.12 answers a plan-only goal from a colliding start with FAILURE
     (99999), never START_STATE_IN_COLLISION (-10), so the runner's hand-contact retry never
-    ran. The runner now asks ``/check_state_validity`` (``_start_state_in_collision``)."""
+    ran. The runner now asks ``/check_state_validity`` (``_hand_in_carrier_clearance``) and
+    waives the clearance only when every contact is the hand against a scene carrier: this
+    bare model carries nothing, so an arm colliding with the lift is never waived (the
+    hand-in-tote case is the Isaac aisle's, PR #831)."""
     from types import MethodType, SimpleNamespace
 
     from openral_core.moveit_config import MOVEIT_HOME_GROUP
@@ -682,7 +685,7 @@ def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
     cls: Any = next(
         v
         for v in vars(runner).values()
-        if isinstance(v, type) and hasattr(v, "_start_state_in_collision")
+        if isinstance(v, type) and hasattr(v, "_hand_in_carrier_clearance")
     )
     model, params = _model("openamrobot_v2", tmp_path)
     with contextlib.ExitStack() as cleanup:
@@ -697,16 +700,18 @@ def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
             create_client=client.node.create_client,
             _action_cb_group=None,
             _state_validity_client=None,
+            _description=model.desc,
             get_logger=lambda: log,
         )
         node._station_call = MethodType(cls._station_call, node)
-        in_collision = MethodType(cls._start_state_in_collision, node)
+        waivable = MethodType(cls._hand_in_carrier_clearance, node)
 
         rng = random.Random(788)
         free, _how = _start_state(client, rng)
         client.state = free
         time.sleep(1.0)
-        assert in_collision() is False, logs
+        assert waivable() is False, logs
+        assert "valid=True" in logs[-1], logs
         colliding = None
         for _ in range(SAMPLE_TRIES):
             trial = dict(free)
@@ -721,6 +726,8 @@ def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
         time.sleep(1.0)
         group, constraints = _via_skill(model.desc, _HOME)
         err, _took = client.plan(group, constraints)
-        assert in_collision() is True, logs
-    assert err != SUCCESS
+        assert waivable() is False, logs
+    # MoveIt's plan-only path rewrites START_STATE_IN_COLLISION (-10) as FAILURE (99999).
+    assert err == 99999, err
+    assert "valid=False" in logs[-1], logs
     print(f"plan-only home from a colliding start: error_code={err}; {logs[-1]}")

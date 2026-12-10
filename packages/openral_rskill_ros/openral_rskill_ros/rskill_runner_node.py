@@ -557,9 +557,12 @@ def workspace_with_place_zone(
 # (`ROSActionRskill`: `error_code.val=-10` in an aborted result, `error_code=-10` in an empty
 # trajectory): the one planning failure `_plan_arms_home` answers by waiving hand clearance.
 # MoveIt 2.12 (Jazzy) never reports it for a plan-only goal: move_group's plan-only path
-# rewrites any failed pipeline as FAILURE (99999), so `_plan_arms_home` also asks
-# move_group (`/check_state_validity`) whether the current state is in collision.
+# rewrites any failed pipeline as FAILURE (99999). For that abort alone (`_PLAN_FAILURE`;
+# never a timeout, a missing server or an unconfirmed cancel) `_plan_arms_home` asks
+# move_group (`/check_state_validity`) whether the start collides, and only by the hand
+# against a scene carrier.
 _START_IN_COLLISION = re.compile(r"error_code(?:\.val)?=-10\b")
+_PLAN_FAILURE = re.compile(r"STATUS_ABORTED result\{error_code(?:\.val)?=99999\b")
 
 # Bounds the `/check_state_validity` round trip after a refused home plan; no answer = no waiver.
 _STATE_VALIDITY_TIMEOUT_S = 2.0
@@ -4256,12 +4259,14 @@ if _ROS2_AVAILABLE:
                     not isinstance(cause, ROSRuntimeError)
                     or self._approach_actions_sent
                     or not (
-                        _START_IN_COLLISION.search(str(cause)) or self._start_state_in_collision()
+                        _START_IN_COLLISION.search(str(cause))
+                        or (_PLAN_FAILURE.search(str(cause)) and self._hand_in_carrier_clearance())
                     )
                 ):
                     # It planned and moved (a stall or lapse), or MoveIt failed for another
-                    # reason (a timeout, no server, a goal in collision): the hand's clearance
-                    # is waived only for a start MoveIt itself calls in collision.
+                    # reason (a timeout, no server, an unconfirmed cancel, a goal in collision,
+                    # a start colliding by more than the hand in a carrier): the hand's
+                    # clearance is waived only for a start MoveIt itself calls in collision.
                     raise
                 # MoveIt refused to plan (a skill stopped mid-pick leaves the hand in what the
                 # robot carries, a start MoveIt calls in collision). Once more, the hand
@@ -4273,36 +4278,47 @@ if _ROS2_AVAILABLE:
                 goal_handle, skill_id, cancellable=cancellable, hand_contacts=True
             )
 
-        def _start_state_in_collision(self) -> bool:
-            """Whether ``move_group`` calls the robot's current state in collision.
+        def _hand_in_carrier_clearance(self) -> bool:
+            """Whether ``move_group`` calls the current state in collision by hand vs carrier only.
 
             One ``/check_state_validity`` call on the ``openral_home`` group with the
-            monitored state (an empty diff). ``False`` when move_group does not answer in
-            ``_STATE_VALIDITY_TIMEOUT_S``: no answer never waives a clearance.
+            monitored state (an empty diff). ``True`` only when the state is invalid and every
+            contact is a pair ``allow_hand_contacts`` relaxes (``moveit_hand_contact_pairs``).
+            ``False`` when move_group does not answer in ``_STATE_VALIDITY_TIMEOUT_S`` or the
+            query fails: an unknown start never waives a clearance.
             """
             from moveit_msgs.srv import GetStateValidity
-            from openral_core.moveit_config import MOVEIT_HOME_GROUP
+            from openral_core.moveit_config import MOVEIT_HOME_GROUP, moveit_hand_contact_pairs
 
-            if self._state_validity_client is None:
-                self._state_validity_client = self.create_client(
-                    GetStateValidity, "/check_state_validity", callback_group=self._action_cb_group
+            assert self._description is not None
+            try:
+                if self._state_validity_client is None:
+                    self._state_validity_client = self.create_client(
+                        GetStateValidity,
+                        "/check_state_validity",
+                        callback_group=self._action_cb_group,
+                    )
+                request = GetStateValidity.Request()
+                request.robot_state.is_diff = True
+                request.group_name = MOVEIT_HOME_GROUP
+                reply = self._station_call(
+                    self._state_validity_client, request, _STATE_VALIDITY_TIMEOUT_S
                 )
-            request = GetStateValidity.Request()
-            request.robot_state.is_diff = True
-            request.group_name = MOVEIT_HOME_GROUP
-            reply = self._station_call(
-                self._state_validity_client, request, _STATE_VALIDITY_TIMEOUT_S
-            )
+            except Exception as exc:  # reason: rclpy/IDL errors at teardown; unknown = no waiver
+                self.get_logger().warning(f"rskill_runner.start_state_unknown: {exc!r}")
+                return False
             if reply is None:
                 self.get_logger().warning(
                     "rskill_runner.start_state_unknown: /check_state_validity did not answer"
                 )
                 return False
-            contacts = sorted({f"{c.contact_body_1}-{c.contact_body_2}" for c in reply.contacts})
+            pairs = {frozenset((c.contact_body_1, c.contact_body_2)) for c in reply.contacts}
+            waivable = {frozenset(p) for p in moveit_hand_contact_pairs(self._description)}
+            contacts = sorted("-".join(sorted(p)) for p in pairs)
             self.get_logger().info(
                 f"rskill_runner.start_state valid={bool(reply.valid)} contacts={contacts}"
             )
-            return not bool(reply.valid)
+            return not reply.valid and bool(pairs) and pairs <= waivable
 
         def _plan_arms_home_once(
             self, goal_handle: Any, skill_id: str, *, cancellable: bool, hand_contacts: bool
