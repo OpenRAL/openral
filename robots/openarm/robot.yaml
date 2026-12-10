@@ -30,6 +30,26 @@ base_frame: "openarm_base"
 # github.com/reazon-research/openarm_ros2 (bimanual bringup).
 
 # Unified asset block. Vendored URDF + bimanual MJCF.
+# Where the restock policy's "go to home position" prompt leaves the arms: the median end
+# of the real home episodes (openral-pro benchmarks/openarm_restock.yaml starts there). A home
+# prompt succeeds with both hands within the runner's arms_home_radius_m of it, and the
+# runner plans down to arms_down_pose only from there.
+arms_home_pose:
+  left_joint1: 0.53
+  left_joint2: -0.122
+  left_joint3: -0.13
+  left_joint4: 1.797
+  left_joint5: -0.13
+  left_joint6: -0.127
+  left_joint7: -0.574
+  right_joint1: -0.661
+  right_joint2: 0.2
+  right_joint3: 0.159
+  right_joint4: 1.917
+  right_joint5: 0.074
+  right_joint6: 0.089
+  right_joint7: 0.642
+
 assets:
   urdf:
     ref: "file:openarm.urdf"
