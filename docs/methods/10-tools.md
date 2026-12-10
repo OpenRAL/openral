@@ -1044,12 +1044,12 @@ _Renders `robots/rizon_dual/rizon_dual.urdf` from `packages/openral_hal_rizon/ur
 - `main() -> int` (L73) — Writes the committed URDF, or `--check` exits 1 when it would change (reproduced byte-for-byte on q5090, 2026-11-19).
 
 ### `tools/migrate_rskill_variants.py`
-_One-off ADR-0139 migration to dtype-free rSkill ids: `plan` writes `tools/rskill_id_migration.json`, `rewrite-tree` renames ids/folders and restructures quantized manifests from it, `hub` renames the Hub repos (dry run unless `--apply`)._
+_One-off ADR-0139 migration to dtype-free rSkill ids, in three stages: `plan` (read the in-tree manifests, write the rename/restructure/retire plan), `rewrite-tree` (apply it to the tree, idempotent), `hub` (rename the Hub repos with `HfApi.move_repo`, dry run unless `--apply`)._
 
-- `PLAN_PATH` — `tools/rskill_id_migration.json`, the plan the stages share. (L46)
-- `REPO_ROOT` — The repository root the tool rewrites. (L45)
-- `RETIRE` — rSkills the migration retires, each with the successor its Hub repo points at. (L50)
-- `cmd_plan() -> None` — Reads the in-tree manifests and writes the plan (old id -> new id, the quantized rSkills' restructuring, the retired ones). (L80)
-- `cmd_rewrite_tree() -> None` — Applies the plan to the tree: renames ids everywhere and folders named after an id, restructures quantized manifests, removes retired rSkills; idempotent. (L241)
-- `cmd_hub(apply: bool) -> None` — Renames every Hub repo (`HfApi.move_repo`, history kept, the old id redirects) and points retired repos at their successor; prints only unless `apply`. (L287)
-- `main() -> None` — The CLI entry point dispatching the three stages. (L329)
+- `REPO_ROOT` (L45) — The repository root, from the script's own path.
+- `PLAN_PATH` (L46) — `tools/rskill_id_migration.json`, the plan the later stages read.
+- `RETIRE` (L50) — Retired rSkill id → its successor (the LingBot-VLA 2 sidecar duplicate, decided 2026-12-01).
+- `cmd_plan() -> None` (L80) — Writes `PLAN_PATH` from the current (legacy) tree.
+- `cmd_rewrite_tree() -> None` (L241) — Removes retired rSkills, renames ids and id-named folders across the tree, restructures load-time quantized manifests and pre-quantized packs into a default plus a variant.
+- `cmd_hub(apply: bool) -> None` (L287) — Renames each Hub repo (history kept, the old id redirects); prints what it would do unless `apply`.
+- `main() -> None` (L329) — CLI entry: `plan` / `rewrite-tree` / `hub [--apply]`.

@@ -359,6 +359,40 @@ async def test_transcribe_follows_the_prompt_rules_remotely(
 
 
 @pytest.mark.asyncio
+async def test_transcribe_over_the_tunnel_has_the_shorter_budgets(
+    issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the tunnel a clip gets ``_STT_REMOTE_MAX_SECONDS`` and ``_STT_REMOTE_MAX_BYTES``.
+
+    Every refusal here comes before Whisper: the model name does not exist, so a load
+    would answer 422, not 413. The 11 s JFK clip is decoded (PyAV, a faster-whisper dep).
+    """
+    pytest.importorskip("faster_whisper")
+    from openral_observability.dashboard import app as app_mod
+
+    monkeypatch.setenv("OPENRAL_DASHBOARD_REMOTE_CONTROL", "1")
+    monkeypatch.setenv("OPENRAL_STT_MODEL", "no-such-model")
+    monkeypatch.setattr(app_mod, "_STT_MAX_SECONDS", 8)
+    monkeypatch.setattr(app_mod, "_STT_REMOTE_MAX_SECONDS", 5)
+    clip = (_REPO / "python/observability/tests/fixtures/jfk.wav").read_bytes()
+    app = create_app(TelemetryStore(), verifier=_verifier(issuer, tmp_path))
+    async with _remote(app) as client:
+        remote = await client.post(
+            "/api/transcribe", content=clip, headers=_auth(issuer.mint(role="operator"))
+        )
+        monkeypatch.setattr(app_mod, "_STT_REMOTE_MAX_BYTES", len(clip) - 1)
+        too_big = await client.post(
+            "/api/transcribe", content=clip, headers=_auth(issuer.mint(role="operator"))
+        )
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as local:
+        on_robot = await local.post("/api/transcribe", content=clip)
+    assert remote.status_code == 413 and "> 5 s" in remote.json()["error"], remote.text
+    assert on_robot.status_code == 413 and "> 8 s" in on_robot.json()["error"], on_robot.text
+    assert too_big.status_code == 413 and "exceeds" in too_big.json()["error"], too_big.text
+
+
+@pytest.mark.asyncio
 async def test_operator_needs_the_remote_control_flag(
     issuer: FakeIssuer, tmp_path: Path, ros2_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

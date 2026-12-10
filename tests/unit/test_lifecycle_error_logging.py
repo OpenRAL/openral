@@ -187,3 +187,34 @@ def test_a_failed_transition_marks_the_bringup_span_error() -> None:
             node.destroy_node()
         rclpy.shutdown()
         exporter.clear()
+
+
+def test_a_raising_stopping_transition_keeps_rclpy_error_semantics() -> None:
+    """A raise mid-teardown must not roll the node back to ``active``.
+
+    ``FAILURE`` from ``on_deactivate`` returns rcl_lifecycle to ``active`` with the
+    teardown half done (timer gone, lifecycle claiming active). ``ERROR`` goes through
+    ``errorprocessing`` to ``unconfigured``, as an undecorated raise does.
+    """
+    import rclpy
+    from lifecycle_msgs.msg import State
+    from openral_observability import log_lifecycle_errors
+    from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
+
+    class _HalfStopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untyped
+        @log_lifecycle_errors
+        def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
+            raise RuntimeError("synthetic teardown failure")
+
+    rclpy.init()
+    node: _HalfStopNode | None = None
+    try:
+        node = _HalfStopNode("openral_lifecycle_err_test_half_stop")
+        node.trigger_configure()
+        node.trigger_activate()
+        assert node.trigger_deactivate() == TransitionCallbackReturn.ERROR
+        assert node._state_machine.current_state[0] == State.PRIMARY_STATE_UNCONFIGURED
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown()
