@@ -282,6 +282,22 @@ def test_a_secured_launch_with_peers_names_the_peers_before_the_keystore(
     assert started == []
 
 
+def test_a_malformed_peer_list_is_a_typed_refusal(
+    launch_module: ModuleType, scope_env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A malformed ``$OPENRAL_SCENE_PEERS`` raises ``ROSConfigError``, as in the CLI."""
+    from openral_core.scene_paths import SCENE_PEERS_ENV
+
+    scope_env.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    scope_env.setenv(SCENE_PEERS_ENV, "{}")
+    started: list[object] = []
+    with pytest.raises(ROSConfigError, match="is not a list of"):
+        _walk_real_deploy(
+            launch_module, started, robot_yaml=_FRANKA, hal_params=tmp_path / "hal.yaml"
+        )
+    assert started == []
+
+
 def test_a_secured_launch_refuses_a_broken_keystore(
     launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

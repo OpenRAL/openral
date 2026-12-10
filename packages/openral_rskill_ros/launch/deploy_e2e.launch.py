@@ -1553,6 +1553,21 @@ def _scene_robot_world_pose(scene: DeployScene | None) -> Pose6D | None:
     return scene.base_pose if scene.base_pose.frame_id == SHARED_SCENE_FRAME else None
 
 
+def _env_scene_peers() -> list[ScenePeer]:
+    """``$OPENRAL_SCENE_PEERS`` parsed, as ``openral deploy run`` parses it.
+
+    Raises:
+        ROSConfigError: The variable is set but malformed.
+    """
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.scene_paths import SCENE_PEERS_ENV, parse_scene_peers
+
+    try:
+        return parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
+    except ValueError as exc:
+        raise ROSConfigError(str(exc)) from exc
+
+
 def _scene_peers(world_pose: Pose6D | None, hal_mode: str) -> list[ScenePeer]:
     """``$OPENRAL_SCENE_PEERS``; peers need this robot to have a pose in the shared ``world``.
 
@@ -1560,7 +1575,8 @@ def _scene_peers(world_pose: Pose6D | None, hal_mode: str) -> list[ScenePeer]:
     as well as in ``openral deploy run`` so a direct ``ros2 launch`` is checked too.
 
     Raises:
-        ROSConfigError: Peers are listed and the robot has no ``world`` pose, the graph runs
+        ROSConfigError: ``$OPENRAL_SCENE_PEERS`` is malformed, or peers are listed and the
+            robot has no ``world`` pose, the graph runs
             under SROS2 (``refuse_peers_under_sros2``, #793), its domain is not distinct from
             theirs, or (``hal_mode == "real"``) its clock is not synchronised.
     """
@@ -1568,12 +1584,11 @@ def _scene_peers(world_pose: Pose6D | None, hal_mode: str) -> list[ScenePeer]:
     from openral_core.exceptions import ROSConfigError
     from openral_core.scene_paths import (
         SCENE_PEERS_ENV,
-        parse_scene_peers,
         refuse_peers_under_sros2,
         require_peer_domains,
     )
 
-    peers = parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
+    peers = _env_scene_peers()
     if peers and world_pose is None:
         raise ROSConfigError(
             f"{SCENE_PEERS_ENV} lists peers, but this robot has no base_pose in the shared "
@@ -3556,13 +3571,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # Peers under SROS2 are refused before any keystore check (the scope gate's and
     # `_hand_off_enclaves`'), so a direct `ros2 launch` gets the peer reason, not a keystore
     # one (#793); `_scene_peers` checks again.
-    from openral_core.scene_paths import (
-        SCENE_PEERS_ENV,
-        parse_scene_peers,
-        refuse_peers_under_sros2,
-    )
+    from openral_core.scene_paths import refuse_peers_under_sros2
 
-    refuse_peers_under_sros2(parse_scene_peers(os.environ.get(SCENE_PEERS_ENV)), os.environ)
+    refuse_peers_under_sros2(_env_scene_peers(), os.environ)
     _require_host_confined_real_graph(hal_mode, os.environ)
     enclave_env = _hand_off_enclaves(context)
     hardware_estop_device = LaunchConfiguration("hardware_estop_device").perform(context)
