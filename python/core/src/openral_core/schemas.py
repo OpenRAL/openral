@@ -3709,6 +3709,10 @@ class RobotDescription(BaseModel):
         >>> assert desc.name == "smoke_robot"
     """
 
+    # An unknown key is refused, not dropped: a misspelled or unsupported field would
+    # otherwise validate and silently do nothing.
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     embodiment_kind: EmbodimentKind
     assets: AssetRefs = Field(default_factory=AssetRefs)
