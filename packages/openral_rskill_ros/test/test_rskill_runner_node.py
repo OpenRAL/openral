@@ -1736,6 +1736,43 @@ def test_a_missing_resource_while_loading_is_a_config_error(
     assert result.failure_kind == getattr(ExecuteRskill.Result, f"FAILURE_{kind}")
 
 
+@pytest.mark.parametrize(
+    ("reply", "kind", "prefix"),
+    [
+        # A Hub outage: typed, but never a config error, so the reasoner keeps the skill.
+        ("unavailable", "RUNTIME_ERROR", "ROSRuntimeError: Failed to download rskill.yaml"),
+        ("repo_not_found", "CONFIG_ERROR", _CONFIG + "missing on the Hub: RepositoryNotFound"),
+    ],
+)
+def test_a_hub_skill_download_error_is_typed_by_the_shared_classifier(
+    reply: str, kind: str, prefix: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Hub-only skill through the real ``ManifestSkillResolver``: the loader types the failure.
+
+    The Hub reply is recorded (``tests/unit/fakes``); ``hf_hub_download`` raises the
+    exception ``huggingface_hub`` itself maps it to.
+    """
+    pytest.importorskip("httpx", reason="the recorded Hub replies are httpx responses")
+    import huggingface_hub
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros.rskill_runner_node import ManifestSkillResolver
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    exc = hub_error(reply)
+
+    def _download(**_k: Any) -> str:
+        raise exc
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+    resolver = ManifestSkillResolver(search_paths=[tmp_path], hub_fallback=True)
+    result = _dispatch_and_get_result(resolver)
+    assert not result.success
+    assert result.failure_reason.startswith(prefix), result.failure_reason
+    assert result.failure_kind == getattr(ExecuteRskill.Result, f"FAILURE_{kind}")
+    assert "gpu_out_of_memory" not in result.evidence_json  # nothing retires a runtime error
+
+
 def test_offline_and_uncached_is_a_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Under ``HF_HUB_OFFLINE=1`` an uncached file never arrives, so the skill retires."""
     pytest.importorskip("huggingface_hub.errors", reason="classifies Hub download errors")
