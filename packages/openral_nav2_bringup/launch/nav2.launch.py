@@ -549,12 +549,18 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
 
     The controller's success ends the drive with the base possibly still moving (a drive ramps
     to a stop after the zero command). The navigation sequence ``NavigateWithReplanning`` is
-    followed by ``passes`` rounds (``Repeat``) of a ``Wait`` of ``settle_s`` and one more
-    ``FollowPath`` on the same path: on a settled base inside the goal checker's tolerance it
-    succeeds at once, without a command; a base that settled outside it is driven back, or the
-    controller fails and the tree's recovery takes over. ``NavigateToPose`` never succeeds on
-    the pose the base had when the controller stopped, and a correction is itself re-checked
-    after the next settle. The last round's correction is not re-checked: ``passes`` bounds it.
+    followed by ``passes`` rounds (``Repeat``) of a ``Wait`` of ``settle_s``, a fresh
+    ``ComputePathToPose`` to the goal into ``{settle_path}`` and one more ``FollowPath`` on it:
+    on a settled base inside the goal checker's tolerance it succeeds at once, without a
+    command; a base that settled outside it is driven back, or the controller fails and the
+    tree's recovery takes over. ``NavigateToPose`` never succeeds on the pose the base had when
+    the controller stopped, and a correction is itself re-checked after the next settle. The
+    last round's correction is not re-checked: ``passes`` bounds it.
+
+    The round plans its own path because the navigation's ``{path}`` can be empty by then:
+    when the controller succeeds while a 1 Hz replan is in flight, ``PipelineSequence`` halts
+    ``ComputePathToPose``, whose ``halt()`` writes an empty path, and a ``FollowPath`` on it
+    aborts with INVALID_PATH on a base already at the goal (1 of 5 drives, Spark aisle t2).
 
     Args:
         tree_xml: The tree's XML text (Nav2's stock tree, or ``backup_recovery_tree``'s).
@@ -566,22 +572,26 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
 
     Raises:
         ROSConfigError: The tree has no ``NavigateWithReplanning`` sequence with a
-            ``FollowPath``.
+            ``ComputePathToPose`` and a ``FollowPath``.
     """
     import xml.etree.ElementTree as ET  # reason: launch-time only
 
     root = ET.fromstring(tree_xml)
-    parent = navigate = follow = None
+    parent = navigate = plan = follow = None
     for el in root.iter():
         for i, child in enumerate(el):
             if child.get("name") == "NavigateWithReplanning":
                 parent, navigate, index = el, child, i
     if navigate is not None:
+        plan = navigate.find(".//ComputePathToPose")
         follow = navigate.find(".//FollowPath")
-    if parent is None or navigate is None or follow is None:
+    if parent is None or navigate is None or plan is None or follow is None:
         from openral_core.exceptions import ROSConfigError  # reason: launch-time only
 
-        raise ROSConfigError("navigate_to_pose tree: no NavigateWithReplanning with a FollowPath")
+        raise ROSConfigError(
+            "navigate_to_pose tree: no NavigateWithReplanning with a ComputePathToPose and a "
+            "FollowPath"
+        )
     sequence = ET.Element("Sequence", name="NavigateAndSettle")
     parent.remove(navigate)
     parent.insert(index, sequence)
@@ -589,8 +599,12 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
     repeat = ET.SubElement(sequence, "Repeat", name="SettleRounds", num_cycles=str(passes))
     settle = ET.SubElement(repeat, "Sequence", name="SettleAndCheck")
     ET.SubElement(settle, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
+    replan = ET.SubElement(settle, "ComputePathToPose", dict(plan.attrib))
+    replan.set("name", "SettledGoalPath")
+    replan.set("path", "{settle_path}")
     recheck = ET.SubElement(settle, "FollowPath", dict(follow.attrib))
     recheck.set("name", "SettledGoalCheck")
+    recheck.set("path", "{settle_path}")
     return ET.tostring(root, encoding="unicode")
 
 

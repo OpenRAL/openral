@@ -577,7 +577,7 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
 
 
 def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
-    """Navigation, then ``Repeat(Wait, same FollowPath)``: nothing else changes."""
+    """Navigation, then ``Repeat(Wait, plan to the goal, FollowPath)``: nothing else changes."""
     import xml.etree.ElementTree as ET
 
     mod = _import_launch_module()
@@ -591,13 +591,26 @@ def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
         assert repeat.tag == "Repeat"
         assert repeat.get("num_cycles") == "3"
         (round_,) = list(repeat)
-        wait, recheck = list(round_)
+        wait, replan, recheck = list(round_)
         assert wait.tag == "Wait"
         assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
+        # The round plans its own path: the navigation's {path} is emptied when the controller
+        # succeeds while a replan is in flight (ComputePathToPose.halt writes an empty path).
+        plan = navigate.find(".//ComputePathToPose")
+        assert plan is not None
+        assert replan.tag == "ComputePathToPose"
+        assert replan.get("goal") == "{goal}"
+        assert replan.get("path") == "{settle_path}"
+        assert {k: v for k, v in replan.attrib.items() if k not in ("name", "path")} == {
+            k: v for k, v in plan.attrib.items() if k != "path"
+        }
         follow = navigate.find(".//FollowPath")
         assert follow is not None
         assert recheck.tag == "FollowPath"
-        assert {k: v for k, v in recheck.attrib.items() if k != "name"} == follow.attrib
+        assert recheck.get("path") == "{settle_path}"
+        assert {k: v for k, v in recheck.attrib.items() if k not in ("name", "path")} == {
+            k: v for k, v in follow.attrib.items() if k != "path"
+        }
         # Still the first child of the outer recovery: a failed re-check gets its recovery.
         recovery = built.find(".//RecoveryNode[@name='NavigateRecovery']")
         assert recovery is not None
