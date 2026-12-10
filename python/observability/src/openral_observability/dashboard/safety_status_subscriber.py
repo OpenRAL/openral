@@ -20,7 +20,7 @@ The same node also watches the ROS graph for the reasoner (``REASONER_NODE``): a
 reasoner that crashes or is killed emits no lifecycle span, so its leaving the graph
 is the only sign the console gets that a prompt would go nowhere
 (``TelemetryStore.record_node_left``). A SIGKILLed node leaves once its DDS
-participant lease expires (seconds), a clean exit at once.
+participant lease expires (20 s measured on Fast-DDS), a clean exit at once.
 """
 
 from __future__ import annotations
