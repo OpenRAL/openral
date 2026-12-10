@@ -215,3 +215,15 @@ def test_readmit_wakes_the_reasoner(live: _Live) -> None:
     # A forced tick, not only a seq bump: a seq bump does not end `wait until=operator`.
     assert live.reasoner._tick_requests > ticks
     assert "(readmit_rskills)" in live.context()
+
+
+def test_a_refused_dispatch_says_retired_only_for_a_retired_skill(live: _Live) -> None:
+    """A stale plan naming a skill outside the palette: retired, or merely not up now."""
+    from openral_core import ExecuteRskillTool
+
+    live.reasoner._dispatch_execute_rskill(ExecuteRskillTool(rskill_id=_SKILL_ID), traceparent=None)
+    assert f"refused: skill {_SKILL_ID} was retired (gpu_out_of_memory)" in live.context()
+    assert live.readmit().success
+    live.hal_down()  # a runtime filter drops it; nothing retired it
+    live.reasoner._dispatch_execute_rskill(ExecuteRskillTool(rskill_id=_SKILL_ID), traceparent=None)
+    assert f"refused: skill {_SKILL_ID} is not available now" in live.context()

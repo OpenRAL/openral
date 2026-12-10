@@ -5993,18 +5993,29 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # A plan decoded against an older palette snapshot (an LLM call in flight when a
         # result retired the skill, e.g. a GPU OOM) must not re-send the retired skill.
         if call.rskill_id not in self._palette.execute_rskill_ids:
+            # Retired (a permanent failure) or dropped by a re-seed's runtime filter (its
+            # server, policy-state publisher or import deps): only the first is permanent.
+            why = self._retired_rskills.get(call.rskill_id)
             self.get_logger().warning(
                 f"dispatch: refusing execute_rskill {call.rskill_id!r} — no longer in the "
-                "palette (retired after a permanent failure)",
+                + (f"palette (retired: {why})" if why else "palette (not available now)"),
             )
             self._renderer.append_execution(
                 ExecutionEventRecord(
                     rskill_id=call.rskill_id,
                     outcome="failed",
-                    summary=f"refused: skill {call.rskill_id} was retired from the palette",
+                    summary=(
+                        f"refused: skill {call.rskill_id} was retired ({why})"
+                        if why
+                        else f"refused: skill {call.rskill_id} is not available now"
+                    ),
                     reflection=(
                         "this skill failed permanently earlier (see its failure) and is "
-                        "withdrawn — use a different skill, or report it to the operator."
+                        "withdrawn until the operator re-admits it — use a different skill, "
+                        "or report it to the operator."
+                        if why
+                        else "this skill is not in the palette now (its server or HAL is "
+                        "not up); use a different skill, or wait and retry when it returns."
                     ),
                     stamp_ns=self.get_clock().now().nanoseconds,
                 )
