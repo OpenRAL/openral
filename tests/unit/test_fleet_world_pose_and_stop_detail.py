@@ -211,18 +211,22 @@ def test_a_peer_stop_right_after_a_world_stop_is_its_own_row() -> None:
     assert len(rows) == 2
 
 
+def _age_last_stop(
+    store: TelemetryStore, seconds: float, kind_label: str = "kind_collision"
+) -> None:
+    """Move the latest ``kind_label`` stop's recorded arrival ``seconds`` into the past."""
+    ts, detail = store._last_stop_by_kind[kind_label]
+    store._last_stop_by_kind[kind_label] = (ts - seconds, detail)
+
+
 @pytest.mark.parametrize(
     "latch_first", [True, False], ids=["latch-then-repeat", "repeat-then-latch"]
 )
-def test_a_latch_long_after_the_first_stop_takes_a_near_repeat(
-    monkeypatch: pytest.MonkeyPatch, latch_first: bool
-) -> None:
+def test_a_latch_long_after_the_first_stop_takes_a_near_repeat(latch_first: bool) -> None:
     """Stops repeat for 3 s before the latch: the latch is near a repeat, not the first stop."""
-    wall = [1000.0]
-    monkeypatch.setattr(time, "time", lambda: wall[0])
     store = TelemetryStore()
     _stop(store)
-    wall[0] = 1003.0  # past the 2 s window of the first stop, still in the 5 s coalescing run
+    _age_last_stop(store, 3.0)  # past the 2 s latch window, still in the 5 s coalescing run
     if latch_first:
         _latch(store, True)
         assert mission_view(store.snapshot())["latch_detail"] is None
@@ -286,15 +290,11 @@ def test_an_operator_estop_during_a_stop_stream_takes_no_detail() -> None:
     assert mission_view(store.snapshot())["latch_detail"] is None
 
 
-def test_a_latch_near_a_repeat_takes_the_repeat_s_own_detail(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_latch_near_a_repeat_takes_the_repeat_s_own_detail() -> None:
     """A repeat matches the row's kind, not its link or depth: the latch shows the repeat's."""
-    wall = [1000.0]
-    monkeypatch.setattr(time, "time", lambda: wall[0])
     store = TelemetryStore()
     _stop(store)
-    wall[0] = 1003.0
+    _age_last_stop(store, 3.0)
     later = json.loads(_COLLISION) | {"link_a": "link3", "min_distance_m": -0.05}
     _stop(store, json.dumps(later))
     _latch(store, True)
@@ -302,20 +302,16 @@ def test_a_latch_near_a_repeat_takes_the_repeat_s_own_detail(
     assert (detail["link"], detail["depth_m"]) == ("link3", pytest.approx(0.05))
 
 
-def test_a_closer_stop_replaces_the_latch_s_detail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stop 1.5 s before the latch, then its real trigger 5 ms after: the trigger wins."""
-    wall = [1000.0]
-    monkeypatch.setattr(time, "time", lambda: wall[0])
+def test_a_closer_stop_replaces_the_latch_s_detail() -> None:
+    """A stop 1.5 s before the latch, then its real trigger right after: the trigger wins."""
     store = TelemetryStore()
     _stop(store)
-    wall[0] = 1001.5
+    _age_last_stop(store, 1.5)
     _latch(store, True)
     assert mission_view(store.snapshot())["latch_detail"]["link"] == "attached:trk:2"
-    wall[0] = 1001.505
     _stop(store, _peer_stop())
     assert mission_view(store.snapshot())["latch_detail"]["collision_kind"] == "peer"
-    wall[0] = 1002.5  # a farther stop does not take it back
-    _stop(store)
+    _stop(store)  # arrives later than the peer stop, so farther from the latch: no take-back
     assert mission_view(store.snapshot())["latch_detail"]["collision_kind"] == "peer"
 
 
