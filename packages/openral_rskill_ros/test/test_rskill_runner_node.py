@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1626,6 +1626,66 @@ def test_typed_runtime_error_while_loading_keeps_its_kind() -> None:
     assert result.failure_reason.startswith("ROSGPUMemoryError:"), result.failure_reason
     assert result.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
     assert '"gpu_out_of_memory"' in result.evidence_json, result.evidence_json
+
+
+def _hub_error(cls_name: str, status: int) -> BaseException:
+    """A Hub client error as ``hf_hub_download`` raises it for an HTTP ``status``."""
+    import httpx
+    from huggingface_hub import errors
+
+    response = httpx.Response(status, request=httpx.Request("GET", "https://huggingface.co"))
+    cls: type[errors.HfHubHTTPError] = getattr(errors, cls_name)
+    return cls(f"{status} from the Hub", response=response)
+
+
+def _offline_miss() -> BaseException:
+    """``hf_hub_download`` offline (or with the network down) for an uncached file."""
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    return LocalEntryNotFoundError("offline and not cached")
+
+
+def _rewrapped(cause: BaseException) -> FileNotFoundError:
+    """lerobot's rewrap: ``raise FileNotFoundError(...) from <the Hub error>``."""
+    exc = FileNotFoundError("config.json not found on the HuggingFace Hub in OpenRAL/zz")
+    exc.__cause__ = cause
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("make_exc", "config_error"),
+    [
+        # Observed live (#825 proof): an unpublished repo ended FAILURE_UNKNOWN and was retried.
+        (lambda: _rewrapped(_hub_error("RepositoryNotFoundError", 404)), True),
+        (lambda: _rewrapped(_hub_error("RevisionNotFoundError", 404)), True),
+        (lambda: _hub_error("GatedRepoError", 403), True),
+        (lambda: FileNotFoundError("/opt/rskills/x/model.safetensors"), True),
+        # May clear on its own: never retire on these.
+        (lambda: _rewrapped(_hub_error("HfHubHTTPError", 503)), False),
+        (_offline_miss, False),
+    ],
+)
+def test_missing_weights_while_loading_is_a_config_error(
+    make_exc: Callable[[], BaseException], config_error: bool
+) -> None:
+    """Weights that do not exist end ``FAILURE_CONFIG_ERROR``, so the reasoner retires the skill.
+
+    A Hub error that can clear by itself (5xx, offline) stays ``FAILURE_UNKNOWN``.
+    """
+    from openral_msgs.action import ExecuteRskill
+
+    def _load(*_a: Any, **_k: Any) -> Any:
+        raise make_exc()
+
+    result = _dispatch_and_get_result(_load)
+    assert not result.success
+    if config_error:
+        assert result.failure_reason.startswith("ROSConfigError: rSkill weights not found:"), (
+            result.failure_reason
+        )
+        assert result.failure_kind == ExecuteRskill.Result.FAILURE_CONFIG_ERROR
+    else:
+        assert result.failure_kind == ExecuteRskill.Result.FAILURE_UNKNOWN, result.failure_reason
 
 
 def test_successful_goal_reports_failure_kind_none() -> None:
