@@ -255,6 +255,33 @@ def test_without_sros2_no_process_is_given_an_enclave(
     assert "ROS_SECURITY_ENCLAVE_OVERRIDE" not in os.environ
 
 
+def test_a_secured_launch_with_peers_names_the_peers_before_the_keystore(
+    launch_module: ModuleType, scope_env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A direct ``ros2 launch`` with peers under SROS2 gets the peer reason (#793).
+
+    Fails if the peer refusal moves after a keystore check (the scope gate's or
+    ``_hand_off_enclaves``'): the broken keystore
+    would then be what the operator is told about, and fixing it would not help.
+    """
+    from openral_core import ScenePeer
+    from openral_core.scene_paths import SCENE_PEERS_ENV, format_scene_peers
+
+    scope_env.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    scope_env.setenv("ROS_SECURITY_ENABLE", "true")
+    scope_env.setenv("ROS_SECURITY_STRATEGY", "Enforce")
+    scope_env.setenv("ROS_SECURITY_KEYSTORE", str(tmp_path / "empty_keystore"))
+    scope_env.setenv(
+        SCENE_PEERS_ENV, format_scene_peers([ScenePeer(name="b", robot_id="amr", domain=34)])
+    )
+    started: list[object] = []
+    with pytest.raises(ROSConfigError, match="ROS_SECURITY_ENABLE=true: the SROS2 keystore"):
+        _walk_real_deploy(
+            launch_module, started, robot_yaml=_FRANKA, hal_params=tmp_path / "hal.yaml"
+        )
+    assert started == []
+
+
 def test_a_secured_launch_refuses_a_broken_keystore(
     launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

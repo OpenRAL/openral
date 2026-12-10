@@ -37,7 +37,8 @@ the runner): `runtime_node` (the composed `world_state` + `skill_runner`), the C
 tracker, segmenter, octomap bridge, SLAM, Nav2, reward monitor, dashboard, Foxglove) are
 switched by launch arguments. A scene that lists peer robots (`OPENRAL_SCENE_PEERS`, ADR-0137)
 also gets a `peer_voxels` node; the launch fails if the kernel has no world-voxel check to
-receive it.
+receive it, and while `ROS_SECURITY_ENABLE=true` (the SROS2 keystore does not cover the peer
+domains, #793).
 
 The launch loads `robot.yaml`, calls `openral_safety.envelope_loader.compute_intersection`
 and passes each field to the safety kernel as a ROS parameter. No envelope file is written;

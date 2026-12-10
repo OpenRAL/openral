@@ -16,6 +16,13 @@ from openral_core.clock_sync import ChronyTracking, chrony_tracking, require_syn
 from openral_core.exceptions import ROSConfigError
 from openral_core.scene_paths import SCENE_PEERS_ENV, format_scene_peers
 
+
+@pytest.fixture(autouse=True)
+def _no_sros2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shell exporting SROS2 would refuse every peered deploy before its clock is checked."""
+    monkeypatch.delenv("ROS_SECURITY_ENABLE", raising=False)
+
+
 # The 14 fields of `chronyc -c tracking`: offset is index 4, root delay 10, root dispersion 11.
 _CSV = (
     "A9FEA97B,169.254.169.123,4,1764000000.0,-0.000012345,0.000001,0.000002,-1.5,0.001,0.02,"
