@@ -42,6 +42,7 @@ def test_each_stopping_transition_reaches_the_dashboard(monkeypatch: pytest.Monk
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
+    previous = trace._TRACER_PROVIDER  # restored below: later tests keep their exporter
     trace._TRACER_PROVIDER_SET_ONCE._done = False  # test-only reset
     trace._TRACER_PROVIDER = None  # test-only reset
     trace.set_tracer_provider(provider)
@@ -80,3 +81,4 @@ def test_each_stopping_transition_reaches_the_dashboard(monkeypatch: pytest.Monk
         if reasoner is not None:
             reasoner.destroy_node()
         rclpy.shutdown()
+        trace._TRACER_PROVIDER = previous  # test-only restore
