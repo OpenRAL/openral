@@ -1431,6 +1431,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._manifest_inputs: tuple[RobotDescription, list[RSkillManifest]] | None = None
         # Bumped by every ``set_palette``: a re-admit checks a re-seed really ran.
         self._palette_builds = 0
+        self._rskills_block_logged: str | None = None
         self._readmit_srv: Any = None  # reason: rclpy.service.Service is untyped
         self._deactivated_vram_peers: list[str] = []
         # Pending skill-goal deadline timers, keyed by goal-uuid bytes so
@@ -7475,11 +7476,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         """Replace the active palette, minus the retired rSkills; refresh ``## RSKILLS``."""
         self._palette = _palette_without(palette, self._retired_rskills)
         self._palette_builds += 1
-        self._renderer.set_rskills_block(
-            render_rskills_block(
-                self._allowed_rskill_ids, self._palette.execute_rskill_ids, self._retired_rskills
-            )
+        block = render_rskills_block(
+            self._allowed_rskill_ids, self._palette.execute_rskill_ids, self._retired_rskills
         )
+        if block != self._rskills_block_logged:  # what the operator and the LLM see, on change
+            self._rskills_block_logged = block
+            if block is not None:
+                self.get_logger().info("## RSKILLS: " + block.replace("\n", " | "))
+        self._renderer.set_rskills_block(block)
 
 
 def main(args: list[str] | None = None) -> int:
