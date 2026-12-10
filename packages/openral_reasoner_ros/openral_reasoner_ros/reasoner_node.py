@@ -1891,6 +1891,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
 
+    @log_lifecycle_errors
     def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Stop the tick timer (subscriptions remain attached)."""
         del state
@@ -1913,6 +1914,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self.get_logger().info("on_deactivate: stopped")
         return TransitionCallbackReturn.SUCCESS
 
+    @log_lifecycle_errors
     def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Drop state; subscriptions are auto-cleaned by rclpy."""
         del state
@@ -2028,6 +2030,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._release_inbox_guard()
         super().destroy_node()
 
+    @log_lifecycle_errors
     def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Final shutdown.
 
