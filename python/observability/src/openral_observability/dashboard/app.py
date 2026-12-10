@@ -488,21 +488,16 @@ async def _transcribe_response(audio: bytes, *, remote: bool) -> JSONResponse:
     """
     max_seconds = _STT_REMOTE_MAX_SECONDS if remote else _STT_MAX_SECONDS
     if not audio:
-        return JSONResponse({"error": "empty audio body"}, status_code=400)
+        return _error(400, "empty audio body")
     try:
         text, model_name = await asyncio.to_thread(_transcribe_sync, audio, max_seconds)
     except _STTUnavailableError:
-        return JSONResponse(
-            {"error": "speech-to-text unavailable — faster-whisper is not importable"},
-            status_code=503,
-        )
+        return _error(503, "speech-to-text unavailable — faster-whisper is not importable")
     except _STTAudioTooLongError:
-        return JSONResponse(
-            {"error": f"audio too long (> {max_seconds} s decoded)"}, status_code=413
-        )
+        return _error(413, f"audio too long (> {max_seconds} s decoded)")
     except Exception as exc:  # decode/runtime errors surface as 422 — logged, never swallowed
         _logger.warning("stt.transcribe_failed", error=str(exc))
-        return JSONResponse({"error": f"transcription failed: {exc}"}, status_code=422)
+        return _error(422, f"transcription failed: {exc}")
     return JSONResponse({"status": "ok", "text": text, "model": model_name})
 
 

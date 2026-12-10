@@ -267,7 +267,7 @@ async def test_post_transcribe_rejects_empty_body() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         resp = await client.post("/api/transcribe", content=b"")
         assert resp.status_code == 400
-        assert "empty audio" in resp.json()["error"]
+        assert resp.json() == {"ok": False, "error": "empty audio body"}
 
 
 @pytest.mark.asyncio
