@@ -4271,14 +4271,17 @@ if _ROS2_AVAILABLE:
                 )
             except ROSPlanningError as exc:
                 cause = exc.__cause__
-                if (
-                    not isinstance(cause, ROSRuntimeError)
-                    or self._approach_actions_sent
-                    or not (
+                waivable = (
+                    isinstance(cause, ROSRuntimeError)
+                    and not self._approach_actions_sent
+                    and bool(
                         _START_IN_COLLISION.search(str(cause))
                         or (_PLAN_FAILURE.search(str(cause)) and self._hand_in_carrier_clearance())
                     )
-                ):
+                )
+                # A safety stop during the state check is the cause, not the refused plan.
+                self._raise_if_safety_aborted("checking the home plan's start state")
+                if not waivable:
                     # It planned and moved (a stall or lapse), or MoveIt failed for another
                     # reason (a timeout, no server, an unconfirmed cancel, a goal in collision,
                     # a start colliding by more than the hand in a carrier): the hand's
