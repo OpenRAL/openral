@@ -144,7 +144,7 @@ def test_without_robot_yaml_nav2_runs_its_stock_tree(tmp_path: Path) -> None:
 
 def test_a_footprint_polygon_gets_the_sized_backup_tree(tmp_path: Path) -> None:
     tree, goal, log = _run_goal(tmp_path, f"robot_yaml:={_AMR}")
-    assert "nav2_backup_recovery_" in tree, tree
+    assert "nav2_nav_to_pose_" in tree, tree
     assert "Goal accepted" in goal, goal
     assert "Behavior tree threw" not in log
     assert "backup_dist=0.095 m" in log

@@ -120,9 +120,11 @@ controller succeeds while a replan is in flight (`ComputePathToPose`'s `halt()`)
 tolerance it succeeds at once; a base that settled outside it is driven back,
 or the controller fails into the tree's recovery. `NavigateToPose`, and so the
 navigation rSkill's result to the reasoner, succeeds only after that check.
-A goal that replaces this one during the rounds fails them (`GoalUpdated`), and the
-tree's recovery navigates to the new goal from scratch instead of finishing a round's
-path to the old one.
+Each round replans to the live goal at the navigation's 1 Hz while it follows
+(`PipelineSequence` with a `RateController`), so a goal that replaces this one during the
+rounds is driven to, within one replan period, as in Nav2's own tree; one that arrives in
+the last round is not re-checked after its stop. Nav2's `GoalUpdated` cannot guard the
+rounds: a `ReactiveFallback` halts it on every tick, and a halted one only re-reads the goal.
 `tests/integration/test_nav2_settled_dock_live.py` runs it against a base
 that coasts 3 deg past its first stop.
 

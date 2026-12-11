@@ -4,11 +4,12 @@ A process-boundary double (CLAUDE.md §1.11) for the robot under Nav2: it takes 
 (ramped by a drive's acceleration limits, as ``diff_drive_controller`` and the OpenAMRobot drive
 do) and publishes ``/odom`` (measured twist), ``odom -> base_link`` / ``base_footprint`` TF, a
 static ``map -> odom``, an empty ``/map`` and an empty scan. ``--coast-rad`` makes the first stop
-coast that far past where the command went to zero (a drive running on after its zero command),
+(the first ``--coast-stops``) coast that far past where the command went to zero (a drive
+running on after its zero command),
 so a test can check what Nav2 reports for a base that settles off its goal. Every tick it
 writes ``{"t", "x", "y", "yaw", "coasted"}`` to ``--pose-file``.
 
-usage: python fake_diff_base.py --pose-file <path> [--coast-rad R]
+usage: python fake_diff_base.py --pose-file <path> [--coast-rad R] [--coast-stops N]
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pose-file", required=True)
     ap.add_argument("--coast-rad", type=float, default=0.0)
+    ap.add_argument("--coast-stops", type=int, default=1)
     args = ap.parse_args()
 
     rclpy.init()
@@ -53,14 +55,17 @@ def main() -> None:
 
     state = {"x": 0.0, "y": 0.0, "yaw": 0.0, "v": 0.0, "w": 0.0}
     cmd = {"v": 0.0, "w": 0.0, "t": -1e9}
-    coast = {"left": 0.0, "rate": 0.0, "done": args.coast_rad == 0.0, "moved": False}
+    coast = {"left": 0.0, "rate": 0.0, "done": False, "moved": False}
+    stops_left = [args.coast_stops if args.coast_rad else 0]
 
     def on_cmd(msg: Twist) -> None:
         now = node.get_clock().now().nanoseconds * 1e-9
         stopped = msg.linear.x == 0.0 and msg.angular.z == 0.0
-        if stopped and coast["moved"] and not coast["done"] and abs(state["w"]) > 0.0:
-            # The first stop after turning: the base runs on by --coast-rad, in its turn direction.
+        if stopped and coast["moved"] and stops_left[0] > 0 and abs(state["w"]) > 0.0:
+            # A stop after turning: the base runs on by --coast-rad, in its turn direction.
+            stops_left[0] -= 1
             coast["done"] = True
+            coast["moved"] = False  # the next coast needs a new drive
             coast["left"] = abs(args.coast_rad)
             coast["rate"] = math.copysign(abs(args.coast_rad) / _COAST_S, state["w"])
         if not stopped:
@@ -112,7 +117,7 @@ def main() -> None:
         odom.pose.pose.orientation.w = math.cos(yaw / 2)
         odom.twist.twist.linear.x, odom.twist.twist.angular.z = state["v"], w  # measured
         odom_pub.publish(odom)
-        row = {"t": now, "x": x, "y": y, "yaw": yaw, "coasted": coast["done"] and coast["moved"]}
+        row = {"t": now, "x": x, "y": y, "yaw": yaw, "coasted": coast["done"]}
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(args.pose_file))
         with os.fdopen(fd, "w") as out:
             json.dump(row, out)

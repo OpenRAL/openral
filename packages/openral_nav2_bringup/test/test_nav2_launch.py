@@ -577,7 +577,7 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
 
 
 def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
-    """Navigation, then ``Repeat(Wait, plan to the goal, FollowPath)``: nothing else changes."""
+    """Navigation, then ``Repeat(Wait, replan to the goal while following)``: nothing else."""
     import xml.etree.ElementTree as ET
 
     mod = _import_launch_module()
@@ -586,25 +586,26 @@ def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
         built = ET.fromstring(mod.settle_tree(base, 1.5, 3))
         settle = built.find(".//Sequence[@name='NavigateAndSettle']")
         assert settle is not None
-        navigate, guard = list(settle)
+        navigate, repeat = list(settle)
         assert navigate.get("name") == "NavigateWithReplanning"
-        # A goal update during the rounds fails them (NavigateRecovery then re-navigates):
-        # GoalUpdated is a direct ReactiveFallback child, never under a resetting decorator.
-        assert guard.tag == "Inverter"
-        (watch,) = list(guard)
-        assert watch.tag == "ReactiveFallback"
-        goal_updated, rounds = list(watch)
-        assert goal_updated.tag == "GoalUpdated"
-        assert rounds.tag == "Inverter"
-        (repeat,) = list(rounds)
+        # No GoalUpdated guard: a ReactiveFallback halts it on every tick the rounds run.
+        assert built.find(".//Sequence[@name='NavigateAndSettle']//GoalUpdated") is None
         assert repeat.tag == "Repeat"
         assert repeat.get("num_cycles") == "3"
         (round_,) = list(repeat)
-        wait, replan, recheck = list(round_)
+        wait, check = list(round_)
         assert wait.tag == "Wait"
         assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
-        # The round plans its own path: the navigation's {path} is emptied when the controller
-        # succeeds while a replan is in flight (ComputePathToPose.halt writes an empty path).
+        # Each round replans to the live {goal} at the navigation's rate while it follows, so a
+        # replaced goal is driven to; its own path, as the navigation's {path} is emptied when
+        # the controller succeeds while a replan is in flight (ComputePathToPose.halt).
+        assert check.tag == "PipelineSequence"
+        replanning, recheck = list(check)
+        rate = navigate.find(".//RateController")
+        assert rate is not None
+        assert replanning.tag == "RateController"
+        assert replanning.get("hz") == rate.get("hz")
+        (replan,) = list(replanning)
         plan = navigate.find(".//ComputePathToPose")
         assert plan is not None
         assert replan.tag == "ComputePathToPose"

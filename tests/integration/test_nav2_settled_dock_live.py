@@ -18,8 +18,10 @@ import json
 import math
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +42,9 @@ _AMR = _REPO_ROOT / "robots" / "openamrobot_v2" / "robot.yaml"
 _FAKE_BASE = Path(__file__).resolve().parent / "fakes" / "fake_diff_base.py"
 _GOAL = (0.6, 0.0, math.radians(60.0))
 _COAST_RAD = math.radians(3.0)
+_REPLACED_COAST_DEG = 25.0
+#: controller_server's log line for each FollowPath goal it takes.
+_FOLLOW_STARTED = "Received a goal, begin computing control effort."
 
 
 def _launch_module() -> object:
@@ -120,19 +125,27 @@ def _goal_yaml(x: float, y: float, yaw: float) -> str:
     )
 
 
-def test_a_goal_that_replaces_this_one_during_the_settle_rounds_is_driven_to(
+def test_a_goal_that_replaces_this_one_during_the_last_round_is_driven_to(
     tmp_path: Path,
 ) -> None:
-    """Review of #826: goal B, sent while goal A's settle rounds run, ends at B.
+    """Review of #826: goal B, sent while goal A's last settle round is driving the base back
+    onto A, ends at B, never SUCCEEDED with the base at A.
 
-    A replaced goal fails the rounds (``GoalUpdated``) and ``NavigateRecovery`` navigates to B
-    from scratch; a round must never finish its path to A and report B succeeded.
+    The base coasts off at its first two stops, so both rounds drive. B is sent the moment the
+    controller takes the last round's path (its third ``FollowPath``); the round replans to the
+    live goal (B) at the navigation's rate while it follows. A round that only planned once
+    would finish its path to A, end the rounds and report B succeeded at A.
     """
-    import subprocess
+    import rclpy
+    from action_msgs.msg import GoalStatus
+    from nav2_msgs.action import NavigateToPose
+    from rclpy.action import ActionClient
+    from rclpy.executors import SingleThreadedExecutor
 
     mod = _launch_module()
     xy_tol = mod.DIFF_DOCK_XY_TOLERANCE_M  # type: ignore[attr-defined]  # reason: launch module
     yaw_tol = mod.DIFF_DOCK_YAW_TOLERANCE_RAD  # type: ignore[attr-defined]  # reason: launch module
+    passes = mod.DOCK_SETTLE_PASSES  # type: ignore[attr-defined]  # reason: launch module
     ros2 = shutil.which("ros2")
     assert ros2 is not None, "ros2 is not on PATH; source the ROS setup first"
     pose_file = tmp_path / "pose.json"
@@ -147,31 +160,66 @@ def test_a_goal_that_replaces_this_one_during_the_settle_rounds_is_driven_to(
         f"params_file:={_PARAMS}",
         f"robot_yaml:={_AMR}",
     ]
-    base = [sys.executable, str(_FAKE_BASE), "--pose-file", str(pose_file)]
+    # A long coast: the last round's correction outlasts one replan period.
+    coast = math.radians(_REPLACED_COAST_DEG)
+    base = [
+        sys.executable,
+        str(_FAKE_BASE),
+        "--pose-file",
+        str(pose_file),
+        "--coast-rad",
+        str(coast),
+        "--coast-stops",
+        str(passes),
+    ]
     goal_b = (0.3, 0.0, math.radians(-30.0))
-    send = [ros2, "action", "send_goal", "/navigate_to_pose", "nav2_msgs/action/NavigateToPose"]
+
+    def goal(x: float, y: float, yaw: float) -> NavigateToPose.Goal:
+        g = NavigateToPose.Goal()
+        g.pose.header.frame_id = "map"
+        g.pose.pose.position.x, g.pose.pose.position.y = x, y
+        g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        return g
+
+    def wait(future: Any, timeout_s: float) -> Any:
+        deadline = time.monotonic() + timeout_s
+        while not future.done():
+            assert time.monotonic() < deadline, log.read_text(errors="replace")[-4000:]
+            time.sleep(0.02)
+        return future.result()
+
     with _process(base, tmp_path / "base.log"), _launch(launch, log):
         deadline = time.monotonic() + 120.0
         while "active [3]" not in _ros2("lifecycle", "get", "--no-daemon", "/bt_navigator"):
             assert time.monotonic() < deadline, f"bt_navigator never active:\n{log.read_text()}"
             time.sleep(1.0)
-        goal_a = subprocess.Popen(
-            [*send, _goal_yaml(*_GOAL)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-        )
+        ctx = rclpy.Context()
+        rclpy.init(context=ctx)
+        node = rclpy.create_node("settle_replaced_goal", context=ctx)
+        executor = SingleThreadedExecutor(context=ctx)
+        executor.add_node(node)
+        spin = threading.Thread(target=executor.spin, daemon=True)
+        spin.start()
         try:
-            # The navigation's FollowPath reached A: the settle rounds start now.
+            client = ActionClient(node, NavigateToPose, "/navigate_to_pose")
+            assert client.wait_for_server(timeout_sec=30.0), "no /navigate_to_pose"
+            assert wait(client.send_goal_async(goal(*_GOAL)), 10.0).accepted
             deadline = time.monotonic() + 90.0
-            while "Reached the goal!" not in log.read_text(errors="replace"):
+            while log.read_text(errors="replace").count(_FOLLOW_STARTED) < 1 + passes:
                 assert time.monotonic() < deadline, log.read_text(errors="replace")[-4000:]
-                time.sleep(0.1)
-            result_b = _ros2(*send[1:], _goal_yaml(*goal_b), timeout_s=120.0)
+                time.sleep(0.02)
+            replaced = wait(client.send_goal_async(goal(*goal_b)), 10.0)
+            assert replaced.accepted
+            result = wait(replaced.get_result_async(), 120.0)
+            at_result = json.loads(pose_file.read_text())
         finally:
-            goal_a.kill()
-            goal_a.wait()
-        at_result = json.loads(pose_file.read_text())
+            executor.shutdown()
+            node.destroy_node()
+            ctx.try_shutdown()
     nav_log = log.read_text(errors="replace")
 
-    assert "SUCCEEDED" in result_b, f"{result_b}\n{nav_log[-4000:]}"
+    assert at_result["coasted"], "the fake base never coasted: the test proved nothing"
+    assert result.status == GoalStatus.STATUS_SUCCEEDED, f"{result.status}\n{nav_log[-4000:]}"
     x, y, yaw = goal_b
     assert math.hypot(at_result["x"] - x, at_result["y"] - y) <= xy_tol + 0.005, at_result
     yaw_err = abs(math.atan2(math.sin(at_result["yaw"] - yaw), math.cos(at_result["yaw"] - yaw)))

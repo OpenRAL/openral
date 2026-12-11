@@ -557,13 +557,16 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
     the controller stopped, and a correction is itself re-checked after the next settle. The
     last round's correction is not re-checked: ``passes`` bounds it.
 
-    A goal that replaces this one during the rounds fails them (``GoalUpdated``, ticked
-    directly by a ``ReactiveFallback`` as in Nav2's own recovery fallback: a decorator would
-    reset it), so ``NavigateRecovery`` retries the whole navigation to the new goal instead of
-    finishing a round's path to the old one. The guard is armed when the rounds start: the
-    navigation itself already replans to an updated goal.
+    Each round's check follows the live goal, as the navigation does: its
+    ``ComputePathToPose`` replans to ``{goal}`` at the navigation's ``RateController`` rate
+    (``PipelineSequence``), so a goal that replaces this one during the rounds is driven to,
+    not a round's path to the old one. A replacement is picked up at the next replan (within
+    one period, as in Nav2's own tree), and one that arrives during the last round is not
+    re-checked after its stop (``passes`` bounds it, as above). Nav2's ``GoalUpdated`` cannot
+    guard the rounds: a ``ReactiveFallback`` halts it on every tick the rounds run, and a
+    halted ``GoalUpdated`` only re-reads the goal (review of #826).
 
-    The round plans its own path because the navigation's ``{path}`` can be empty by then:
+    The rounds plan their own path because the navigation's ``{path}`` can be empty by then:
     when the controller succeeds while a 1 Hz replan is in flight, ``PipelineSequence`` halts
     ``ComputePathToPose``, whose ``halt()`` writes an empty path, and a ``FollowPath`` on it
     aborts with INVALID_PATH on a base already at the goal (1 of 5 drives, Spark aisle t2).
@@ -591,31 +594,29 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
     if navigate is not None:
         plan = navigate.find(".//ComputePathToPose")
         follow = navigate.find(".//FollowPath")
-    if parent is None or navigate is None or plan is None or follow is None:
+        rate = navigate.find(".//RateController")
+    if parent is None or navigate is None or plan is None or follow is None or rate is None:
         from openral_core.exceptions import ROSConfigError  # reason: launch-time only
 
         raise ROSConfigError(
-            "navigate_to_pose tree: no NavigateWithReplanning with a ComputePathToPose and a "
-            "FollowPath"
+            "navigate_to_pose tree: no NavigateWithReplanning with a RateController, a "
+            "ComputePathToPose and a FollowPath"
         )
     sequence = ET.Element("Sequence", name="NavigateAndSettle")
     parent.remove(navigate)
     parent.insert(index, sequence)
     sequence.append(navigate)
-    # Inverter(ReactiveFallback(GoalUpdated, Inverter(Repeat))): the rounds' result, or FAILURE
-    # once the goal changes (GoalUpdated's SUCCESS, inverted).
-    guard = ET.SubElement(sequence, "Inverter", name="FailOnGoalUpdate")
-    watch = ET.SubElement(guard, "ReactiveFallback", name="SettleUnlessGoalUpdated")
-    ET.SubElement(watch, "GoalUpdated")
-    rounds = ET.SubElement(watch, "Inverter", name="SettleRoundsResult")
-    repeat = ET.SubElement(rounds, "Repeat", name="SettleRounds", num_cycles=str(passes))
+    repeat = ET.SubElement(sequence, "Repeat", name="SettleRounds", num_cycles=str(passes))
     settle = ET.SubElement(repeat, "Sequence", name="SettleAndCheck")
     ET.SubElement(settle, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
-    replan = ET.SubElement(settle, "ComputePathToPose", dict(plan.attrib))
+    check = ET.SubElement(settle, "PipelineSequence", name="SettledGoalCheck")
+    replanning = ET.SubElement(check, "RateController", dict(rate.attrib))
+    replanning.set("name", "SettledGoalReplanning")
+    replan = ET.SubElement(replanning, "ComputePathToPose", dict(plan.attrib))
     replan.set("name", "SettledGoalPath")
     replan.set("path", "{settle_path}")
-    recheck = ET.SubElement(settle, "FollowPath", dict(follow.attrib))
-    recheck.set("name", "SettledGoalCheck")
+    recheck = ET.SubElement(check, "FollowPath", dict(follow.attrib))
+    recheck.set("name", "SettledGoalFollow")
     recheck.set("path", "{settle_path}")
     return ET.tostring(root, encoding="unicode")
 
@@ -647,8 +648,9 @@ def _nav_to_pose_tree_text(
     ):
         if tree_text is None:
             tree_text = Path(_stock_nav_to_pose_tree()).read_text()
+            tree_log = f"nav2: Nav2's navigate_to_pose tree ({choice})"
         tree_text = settle_tree(tree_text, DOCK_SETTLE_S)
-        tree_log += f", settled goal check after {DOCK_SETTLE_S:g} s"
+        tree_log += f" with a settled goal check after {DOCK_SETTLE_S:g} s"
     return tree_text, tree_log
 
 
@@ -747,13 +749,13 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
             temp_files.append(capped)
         params_file = capped
 
-    # The backup-recovery tree, sized for this base (``nav_to_pose_tree``), set by full path in
+    # The backup-recovery and/or settle tree (``_nav_to_pose_tree_text``), set by full path in
     # a params copy (``RewrittenYaml`` adds no key). Otherwise the key stays unset and Nav2
     # loads its stock tree: an empty string would be taken as the tree's file name.
     params = yaml.safe_load(Path(params_file).read_text()) or {}
     tree_text, tree_log = _nav_to_pose_tree_text(params, description)
     if tree_text is not None:
-        tree = _temp_file("nav2_backup_recovery_", ".xml", tree_text)
+        tree = _temp_file("nav2_nav_to_pose_", ".xml", tree_text)
         # A params file may name the key with no children (YAML null).
         node = params["bt_navigator"] = params.get("bt_navigator") or {}
         navigator = node["ros__parameters"] = node.get("ros__parameters") or {}
