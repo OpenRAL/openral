@@ -680,3 +680,28 @@ def test_start_from_home_on_a_robot_without_one_is_refused_before_dispatch(
             _teardown(executor, nodes)
         finally:
             rclpy.shutdown()
+
+
+def test_a_releasing_runner_skips_the_live_free_vram_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Robots sharing a GPU, each runner freeing its policy after a goal: the free VRAM
+    counts the other robots' policies, so the probe would refuse a dispatch that fits
+    (aisle m55-m57). Without ``runner_releases_rskill`` the same reading refuses it."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_core import ExecuteRskillTool, RSkillManifest
+    from openral_reasoner_ros import ReasonerNode
+    from openral_reasoner_ros import reasoner_node as rn_module
+
+    vla_manifest = RSkillManifest.from_yaml(str(_SMOLVLA))
+    monkeypatch.setattr(rn_module, "_detect_gpu_free_vram_gb", lambda: 0.1)
+    call = ExecuteRskillTool(rskill_id=_VLA_ID, prompt="pick the teapot", deadline_s=0.0)
+    for args, refused in (([], True), (["-p", "runner_releases_rskill:=true"], False)):
+        rclpy.init(args=["--ros-args", *args])
+        try:
+            reasoner = ReasonerNode()
+            reasoner._manifest_for_rskill = lambda _rskill_id: vla_manifest
+            reasoner._publish_skill_failure = lambda **_k: None
+            assert reasoner._refuse_unfittable_vla(call, traceparent=None) is refused
+        finally:
+            rclpy.try_shutdown()

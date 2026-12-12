@@ -6020,6 +6020,16 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 f"dispatch: skill {call.rskill_id!r} already resident in the runner; "
                 "skipping the live free-VRAM probe",
             )
+        elif self.get_parameter("runner_releases_rskill").value:
+            # Robots sharing one GPU, each runner freeing its policy after every goal: the
+            # free VRAM counts the other robots' policies, which come and go. Measured on
+            # the two-robot aisle, two policies fit beside the sim (m48-m50, no OOM) while
+            # the probe refused one against the other's (m55-m57: 9.0 GB declared, 8.2 GB
+            # free). A load that does not fit fails in the runner, typed.
+            self.get_logger().info(
+                f"dispatch: {call.rskill_id!r} on a runner that releases its policy; the live "
+                "free-VRAM probe is skipped (it would count the other robots' policies)",
+            )
         elif vla_min_gb is not None and vla_min_gb > 0.0 and not self._vram_lifecycle_peers:
             free_gb = _detect_gpu_free_vram_gb()
             if 0.0 < free_gb < vla_min_gb:
