@@ -36,6 +36,6 @@ def test_an_unknown_key_is_refused_not_dropped() -> None:
     from pydantic import ValidationError
 
     raw = _ur5e()
-    raw["arms_home_pose"] = {"shoulder_pan_joint": 0.0}
-    with pytest.raises(ValidationError, match="arms_home_pose"):
+    raw["arms_hoem_pose"] = {"shoulder_pan_joint": 0.0}  # misspelled on purpose
+    with pytest.raises(ValidationError, match="arms_hoem_pose"):
         RobotDescription.model_validate(raw)
