@@ -5063,26 +5063,31 @@ if _ROS2_AVAILABLE:
                 goal = GraspDeclaration.from_idl(request.grasp_declaration)
                 scene = GraspDeclaration.model_validate_json(raw) if raw else None
                 merged, sources = merge_grasp_declarations(goal, scene, budget_s=budget_s)
-                log_fn = self.get_logger().info
-                if sources.get("hand") == "different" and scene is not None:
-                    log_fn = self.get_logger().warning
+                other_hand = sources.get("hand") == "different" and scene is not None
+                if other_hand:
+                    assert scene is not None
                     self._grasp_hand_note = (
                         f"the goal's grasp_target named the hand {list(goal.contact_links)}, "
                         f"but this deployment grasps with {list(scene.contact_links)}; "
                         "leave grasp_target.contact_links unset to use the deployment's hand"
                     )
-                log_fn(
+                line = (
                     "rskill_runner.grasp_declaration_merged "
                     + " ".join(f"{k}={v}" for k, v in sorted(sources.items()))
                     + f" scene={scene.target_id if scene is not None else '-'}"
-                    + (
-                        f" goal_links={list(goal.contact_links)} scene_links="
+                )
+                # One call site per severity: rclpy refuses a call site whose severity
+                # changes between calls (ValueError "Logger severity cannot be changed"),
+                # which rejected the whole declaration (Spark sp1, aisle m54).
+                if other_hand:
+                    assert scene is not None
+                    self.get_logger().warning(
+                        f"{line} goal_links={list(goal.contact_links)} scene_links="
                         f"{list(scene.contact_links)}: the goal names another hand, so no "
                         "scene box is taken"
-                        if sources.get("hand") == "different" and scene is not None
-                        else ""
                     )
-                )
+                else:
+                    self.get_logger().info(line)
                 return merged
             if raw:
                 return GraspDeclaration.model_validate_json(raw)
