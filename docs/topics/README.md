@@ -121,7 +121,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/rskill/complete` | `std_srvs/Trigger` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>tools/deploy_sim_batch.py (_SimGraph.__init__) |
 | `/openral/rskill/hold` | `std_srvs/SetBool` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__) |
 
-## Per-instance services (13)
+## Per-instance services (14)
 
 | Name | Type | Servers | Clients |
 |---|---|---|---|
