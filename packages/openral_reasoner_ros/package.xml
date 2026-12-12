@@ -25,6 +25,7 @@
   <depend>std_srvs</depend>
   <depend>nav_msgs</depend>
   <depend>openral_msgs</depend>
+  <depend>diagnostic_msgs</depend>
   <depend>unique_identifier_msgs</depend>
 
   <test_depend>ament_copyright</test_depend>

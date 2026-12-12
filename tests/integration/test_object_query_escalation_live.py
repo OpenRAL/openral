@@ -580,14 +580,20 @@ def test_unresolved_grounded_query_cancels_and_blocks_at_budget_without_handoff(
     [record] = [e for e in reasoner._renderer.executions if e.rskill_id == skill]
     assert record.outcome == "failed"
     assert "object query failed" in (record.reflection or ""), record
-    assert not prompts
-    active = reasoner._renderer.mission.active()
-    assert active is not None and active.attempts == 3
-    assert (reasoner._object_query_blocked_task_id == active.task_id) is blocked, (
-        f"blocked={reasoner._object_query_blocked_task_id is not None} after "
-        f"{prior_failures} earlier failed dispatch(es)"
+    # No operator handoff: the only prompt is the mission-complete notice of the abandoned
+    # last task, and only at the budget.
+    complete = [p for p in prompts if '"mission": "complete"' in p.metadata_json]
+    assert len(complete) == len(prompts)
+    assert (len(complete) == 1) is blocked, f"{len(complete)} mission-complete notice(s)"
+    [active] = reasoner._renderer.mission.tasks
+    assert active.attempts == 3
+    # At the budget the task is abandoned and the mission moves on: idling it blocked would
+    # stall every later task with nobody asked. Below it the task stays active to recover.
+    assert (active.status == "abandoned") is blocked, (
+        f"status={active.status} after {prior_failures} earlier failed dispatch(es)"
     )
     assert active.failures == prior_failures + 1, "the failed goal is a failed dispatch"
+    assert reasoner._object_query_blocked_task_id is None
     assert elapsed < 20.0, f"the goal ran {elapsed:.1f} s, toward its 30 s deadline"
     object_query_records = [
         e for e in reasoner._renderer.executions if e.rskill_id == "(object-query)"
@@ -905,6 +911,184 @@ def test_a_verdict_dropped_by_deactivation_releases_its_hold() -> None:
         assert active.failures == 2
         assert reasoner._object_query_blocked_task_id is None
         executor.shutdown()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_failed_verdict_under_an_object_query_block_abandons_the_task() -> None:
+    """A block resting on a success's pending verdict stays while the verdict is out. When
+    the verdict then says not done, the task is at its budget with its target never
+    located: it is abandoned, not offered subdivision. Re-armed under the block, every tick
+    (the subdivision invite's included) returns early and the mission stalls."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from openral_msgs.srv import QueryTaskProgress
+    from openral_reasoner import MissionState
+    from rclpy.task import Future
+
+    rclpy.init()
+    try:
+        reasoner = _query_reasoner()
+        reasoner._task_progress_available = True
+        mission = MissionState.from_prompt("pick the banana")
+        reasoner._renderer.set_mission(mission)
+        active = mission.active()
+        assert active is not None
+        mission.record_attempt(rskill_id=_SKILL)
+        mission.record_attempt(rskill_id=_SKILL)
+        mission.record_attempt(rskill_id=_SKILL)
+        active.failures = 2  # the failed dispatch and the counted object-query goal
+        pending = (reasoner._mission_generation, active.task_id)
+        reasoner._pending_success_verdicts[pending] += 1  # the success's query was sent
+        reasoner._object_query_blocked_task_id = active.task_id  # 2 + its pending verdict
+        response = QueryTaskProgress.Response()
+        response.ok = True
+        response.progress_now = 0.05  # well below the band: not done, no VLM
+        response.success_now = 0.05
+        response.frames_seen = 30
+        future = Future()
+        future.set_result(response)
+        reasoner._on_mission_verify_response(
+            active.task_id,
+            active.text,
+            future,
+            mission=mission,
+            traceparent=None,
+            succeeded=True,
+            pending=pending,
+        )
+        assert reasoner._pending_success_verdicts[pending] == 0
+        assert active.failures == 3
+        assert active.status == "abandoned", f"status={active.status}: re-armed under a block"
+        assert reasoner._object_query_blocked_task_id is None
+        assert active.task_id not in reasoner._subdivide_offered
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_retry_verdict_under_an_object_query_block_lifts_it() -> None:
+    """The block was kept for a success's pending verdict. It says not done, but the task
+    is still below its budget (the blocked goal itself ended uncounted): the retry lifts
+    the block, else the retry's own tick returns early on the blocked task and the mission
+    idles until a new operator goal."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from openral_msgs.srv import QueryTaskProgress
+    from openral_reasoner import MissionState
+    from rclpy.task import Future
+
+    rclpy.init()
+    try:
+        reasoner = _query_reasoner()
+        reasoner._task_progress_available = True
+        mission = MissionState.from_prompt("pick the banana")
+        reasoner._renderer.set_mission(mission)
+        active = mission.active()
+        assert active is not None
+        mission.record_attempt(rskill_id=_SKILL)
+        mission.record_attempt(rskill_id=_SKILL)
+        active.failures = 1
+        pending = (reasoner._mission_generation, active.task_id)
+        reasoner._pending_success_verdicts[pending] += 1
+        reasoner._object_query_blocked_task_id = active.task_id
+        response = QueryTaskProgress.Response()
+        response.ok = True
+        response.progress_now = 0.05  # not done, no VLM
+        response.success_now = 0.05
+        response.frames_seen = 30
+        future = Future()
+        future.set_result(response)
+        reasoner._on_mission_verify_response(
+            active.task_id,
+            active.text,
+            future,
+            mission=mission,
+            traceparent=None,
+            succeeded=True,
+            pending=pending,
+        )
+        assert active.failures == 2
+        assert active.status == "active"
+        assert reasoner._object_query_blocked_task_id is None, "kept: the mission idles"
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_block_whose_predicted_failure_was_never_counted_is_lifted() -> None:
+    """The dispatch watchdog, a rejected goal and an unreadable result end a blocked goal
+    without counting its failure. Below the budget with no verdict pending, nothing would
+    ever settle that block: it is lifted and the task stays active to recover."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from openral_reasoner import MissionState
+
+    rclpy.init()
+    try:
+        reasoner = _query_reasoner()
+        mission = MissionState.from_prompt("pick the banana")
+        reasoner._renderer.set_mission(mission)
+        active = mission.active()
+        assert active is not None
+        mission.record_attempt(rskill_id=_SKILL)
+        active.failures = 2  # the escalation predicted this goal as the third
+        reasoner._object_query_blocked_task_id = active.task_id
+        reasoner._object_query_recovery_pending = True
+        reasoner._finish_object_query_cancel(
+            "object_query_blocked", active.task_id, reasoner._mission_generation
+        )
+        assert reasoner._object_query_blocked_task_id is None
+        assert active.status == "active"
+        assert active.failures == 2
+    finally:
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize(("failures", "abandoned"), [(3, True), (2, False)])
+def test_a_restored_object_query_block_is_settled_on_configure(
+    tmp_path: Any, failures: int, abandoned: bool
+) -> None:
+    """A crash mid-block restores the block, but not the verdicts it may rest on: on
+    configure the task is abandoned at its budget, else the block is lifted. Left as is,
+    every tick for the task returns early and the mission idles until a new goal."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from openral_core import WaitTool
+    from openral_reasoner import MissionState, ToolPalette
+    from openral_reasoner_ros import ReasonerNode
+    from rclpy.parameter import Parameter
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    state_path = tmp_path / "ladder.json"
+
+    def _node(name: str) -> Any:  # reason: ReasonerNode imports only with ROS sourced
+        node = ReasonerNode(
+            node_name=name,
+            client=FakeToolUseClient(responses=[WaitTool() for _ in range(8)]),
+            palette=ToolPalette(execute_rskill_ids=frozenset({_SKILL})),
+        )
+        node.set_parameters(
+            [Parameter("ladder_state_path", Parameter.Type.STRING, str(state_path))]
+        )
+        node.trigger_configure()
+        return node
+
+    rclpy.init()
+    try:
+        before = _node("openral_reasoner_before_crash")
+        mission = MissionState.from_prompt("pick the banana")
+        before._renderer.set_mission(mission)
+        active = mission.active()
+        assert active is not None
+        mission.record_attempt(rskill_id=_SKILL)
+        active.failures = failures
+        before._object_query_blocked_task_id = active.task_id
+        before._persist_ladder_state()
+
+        after = _node("openral_reasoner_after_crash")
+        [task] = after._renderer.mission.tasks
+        assert (task.status == "abandoned") is abandoned, f"status={task.status}"
+        assert after._object_query_blocked_task_id is None
     finally:
         rclpy.try_shutdown()
 

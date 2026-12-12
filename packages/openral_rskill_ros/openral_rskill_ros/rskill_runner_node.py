@@ -1126,6 +1126,9 @@ if _ROS2_AVAILABLE:
             # accepted goal arms the watchdog's first-chunk window even though
             # it could only wait on the lock.
             self._preload_in_flight = threading.Event()
+            # The rSkill id whose preload failed ("" when none did): the heartbeat reports
+            # it, so the reasoner stops assuming that skill is resident.
+            self._preload_failed_id = ""
             self._preload_thread: threading.Thread | None = None
             self._lifecycle_active = False
 
@@ -1490,6 +1493,12 @@ if _ROS2_AVAILABLE:
             robot_name = self._description.name
 
             def _status() -> tuple[int, str, dict[str, str]]:
+                level, message, values = _base_status()
+                if self._preload_failed_id:
+                    values["preload_failed"] = self._preload_failed_id
+                return level, message, values
+
+            def _base_status() -> tuple[int, str, dict[str, str]]:
                 if self._estop_latched:
                     return (
                         Level.ERROR,
@@ -1639,6 +1648,7 @@ if _ROS2_AVAILABLE:
             from openral_core.exceptions import ROSError, ROSSafetyViolation
 
             t0 = _time.monotonic()
+            self._preload_failed_id = ""
             self.get_logger().info(
                 f"rskill_runner.preload_start: {rskill_id!r} revision={revision!r} "
                 f"prompt={prompt!r}; goals are rejected until it is resident"
@@ -1673,6 +1683,7 @@ if _ROS2_AVAILABLE:
                 )
                 self._rethrow_on_executor(exc)
             except ROSError as exc:
+                self._preload_failed_id = rskill_id
                 self.get_logger().error(
                     f"rskill_runner.preload_failed: kind={type(exc).__name__} "
                     f"rskill_id={rskill_id!r} reason={exc!s}"
@@ -1680,6 +1691,7 @@ if _ROS2_AVAILABLE:
             except Exception as exc:  # reason: a preload must never take the node down
                 import traceback as _traceback
 
+                self._preload_failed_id = rskill_id
                 # Untyped means it escaped the OpenRAL exception surface, so
                 # the reason alone rarely says where; carry the frames.
                 self.get_logger().error(

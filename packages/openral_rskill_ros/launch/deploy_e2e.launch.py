@@ -4571,6 +4571,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # (launch_ros rejects an empty typed array); the reasoner defaults to [].
     if vram_lifecycle_peers:
         reasoner_params["vram_lifecycle_peers"] = vram_lifecycle_peers
+    # The policy the runner preloads is resident before the reasoner's first dispatch.
+    if preload_rskill_id:
+        reasoner_params["preloaded_rskill_id"] = preload_rskill_id
     # Same empty-array rule; the reasoner refuses these at dispatch (#475).
     if vram_refused_rskill_ids:
         reasoner_params["vram_refused_rskill_ids"] = [r.strip() for r in vram_refused_rskill_ids]

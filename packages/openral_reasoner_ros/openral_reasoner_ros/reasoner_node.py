@@ -1043,6 +1043,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # the live probe below is skipped (peers configured) and the pair fits the card's
         # total (#475). Default empty; set by ``deploy sim`` / ``deploy run``.
         self.declare_parameter("vram_refused_rskill_ids", [""])
+        # The policy the runner preloads at launch (the scene's preload_rskill_id): resident
+        # before the first dispatch, so the live free-VRAM probe must not count it as new load.
+        self.declare_parameter("preloaded_rskill_id", "")
         # Active object search, Phase 2b deployment wiring — absolute path to a persisted
         # persistent-spatial-memory scene graph (``SceneGraph`` JSON written by
         # ``SpatialMemory.save``). When set (and no ``spatial_memory`` backend
@@ -1393,7 +1396,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # re-dispatch of this exact skill: the resident policy's own VRAM is
         # why free is low, and re-dispatching it needs ~0 new VRAM — probing
         # would falsely refuse every large-VLA dispatch after the first.
-        self._resident_vla_id: str | None = None
+        # The runner's preload is taken as resident (its weights are why free VRAM reads
+        # low) until the runner's heartbeat reports that preload failed
+        # (`_on_runner_diagnostics`): then the next dispatch pays a cold load the probe
+        # must judge.
+        self._preloaded_rskill_id: str | None = (
+            str(self.get_parameter("preloaded_rskill_id").value).strip() or None
+        )
+        self._preload_failed = False
+        self._resident_vla_id: str | None = self._preloaded_rskill_id
         # monotonic() of the last operator-visible feedback WARNING (throttle).
         self._last_feedback_warn_s: float = -float("inf")
         # Crash-safe ladder persistence (`ladder_state_path` param): the
@@ -1634,6 +1645,19 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self._on_safety_status,
                 _QOS_SAFETY_STATUS,
             )
+
+        # The runner's heartbeat reports a failed preload (see `_on_runner_diagnostics`).
+        if self._preloaded_rskill_id is not None:
+            try:
+                from diagnostic_msgs.msg import DiagnosticArray
+            except ImportError:
+                self.get_logger().warning(
+                    "diagnostic_msgs is unavailable; a failed runner preload is not detected"
+                )
+            else:
+                self.create_subscription(
+                    DiagnosticArray, "/diagnostics", self._on_runner_diagnostics, 10
+                )
 
         # Palette is rebuilt on every
         # /openral/skill_registry_changed event (fired by
@@ -2005,7 +2029,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._active_dispatch_mission_generation = None
         self._active_dispatch_generation = None
         self._cancel_dispatch_watchdog()
-        self._resident_vla_id = None
+        # The runner keeps its preload across our lifecycle; a reported failure does not.
+        self._resident_vla_id = None if self._preload_failed else self._preloaded_rskill_id
         self._tick_in_flight = False
         self._queued_tick = None
         self._tick_replays = 0
@@ -2404,16 +2429,55 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 force=True, tier=_FAILURE_TIER_FOR_SOURCE["world_state"], trigger="object_query"
             )
 
+    def _on_runner_diagnostics(self, msg: Any) -> None:  # reason: diagnostic_msgs is untyped
+        """Drop the preload's assumed residency once the runner reports the preload failed.
+
+        The runner stays up after a failed preload and cold-loads the skill on its first
+        goal, so that dispatch must meet the free-VRAM probe. Only the first report acts:
+        the runner repeats it every beat, and a later accepted dispatch makes the skill
+        resident on its own.
+        """
+        if self._preload_failed or self._preloaded_rskill_id is None:
+            return
+        for status in msg.status:
+            if not status.hardware_id.startswith("openral_rskill_runner:"):
+                continue
+            if any(
+                kv.key == "preload_failed" and kv.value == self._preloaded_rskill_id
+                for kv in status.values
+            ):
+                self._preload_failed = True
+                if self._resident_vla_id == self._preloaded_rskill_id:
+                    self._resident_vla_id = None
+                self.get_logger().warning(
+                    f"dispatch: the runner's preload of {self._preloaded_rskill_id!r} failed; "
+                    "its first dispatch meets the live free-VRAM probe",
+                )
+                return
+
     def _finish_object_query_cancel(
         self,
         cancel_reason: str | None,
         task_id: str | None = None,
         mission_generation: int | None = None,
+        traceparent: str | None = None,
     ) -> None:
-        """Resume only after the failed goal is terminal; blocked tasks stay idle."""
+        """Resume only after the failed goal is terminal; settle a blocked task.
+
+        A block its counted failures justify abandons the task; any other is kept or lifted
+        by ``_abandon_object_query_blocked``.
+        """
         self._object_query_recovery_pending = False
         mission = self._renderer.mission
         active = mission.active() if mission is not None else None
+        if (
+            cancel_reason == "object_query_blocked"
+            and mission is not None
+            and active is not None
+            and active.task_id == self._object_query_blocked_task_id
+        ):
+            self._abandon_object_query_blocked(mission, active, traceparent=traceparent)
+            return
         if (
             cancel_reason == "object_query_recovery"
             and task_id is not None
@@ -2839,6 +2903,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         ):
             self._renderer.set_mission(restored.mission)
             active = restored.mission.active()
+            if active is not None and active.task_id == self._object_query_blocked_task_id:
+                # Its pending verdicts did not survive the restart: abandon the task at its
+                # budget or lift the block, never leave it idle with no event to settle it.
+                self._abandon_object_query_blocked(restored.mission, active)
+                active = restored.mission.active()
             active_txt = active.text[:60] if active is not None else "(no active task)"
             self.get_logger().info(
                 f"ladder persistence: restored mission ({len(restored.mission)} task(s), "
@@ -5422,10 +5491,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     stamp_ns=self.get_clock().now().nanoseconds,
                 )
             )
+            # A block kept for this verdict is judged now that it is in: below the cap it
+            # is lifted, or the tick below returns early on the blocked task and the
+            # mission idles.
+            self._reconcile_object_query_block(tick=False)
             self._on_tick(force=True, tier="C", trigger="verdict")
             return
         if action == "complete":
             self._complete_active_and_advance(active, verdict, traceparent=traceparent)
+            return
+        if action == "abandon" and active.task_id == self._object_query_blocked_task_id:
+            # Its target was never located: finer subtasks need it too, and re-armed under
+            # the block every tick (a subdivision invite's included) returns early.
+            self._object_query_blocked_task_id = None
+            self._abandon_and_advance(mission, active, verdict, traceparent=traceparent)
             return
         if action == "abandon" and _should_offer_subdivision(
             active, self._subdivide_offered, DEFAULT_MAX_SUBDIVIDE_DEPTH
@@ -5450,6 +5529,43 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._persist_ladder_state()
             return
         # action == "abandon" (no subdivision offer): advance with done=False.
+        self._abandon_and_advance(mission, active, verdict, traceparent=traceparent)
+
+    def _abandon_object_query_blocked(
+        self, mission: MissionState, active: TaskState, *, traceparent: str | None = None
+    ) -> None:
+        """Abandon a task whose object query stayed unresolved through its failure budget.
+
+        Idling it instead stalls the whole mission with nobody told: the later tasks never
+        run and the operator is never asked. Only a block its counted failures justify is
+        abandoned. One resting on a success still awaiting its verdict stays, for that
+        verdict to settle. One whose predicted failure was never counted (the dispatch
+        watchdog, a rejected goal, an unreadable result) is lifted, so the task recovers.
+        """
+        if active.failures < DEFAULT_MAX_ATTEMPTS:
+            if not self._pending_success_verdicts_for(active):
+                self._reconcile_object_query_block(tick=True)
+            return
+        self._object_query_blocked_task_id = None
+        self._abandon_and_advance(
+            mission,
+            active,
+            f"its object query failed at the failure budget "
+            f"({active.failures}/{DEFAULT_MAX_ATTEMPTS} failed attempts)",
+            traceparent=traceparent,
+            trigger="object_query",
+        )
+
+    def _abandon_and_advance(
+        self,
+        mission: MissionState,
+        active: TaskState,
+        verdict: str,
+        *,
+        traceparent: str | None,
+        trigger: str = "verdict",
+    ) -> None:
+        """Abandon the active task and move the mission on (or complete it)."""
         nxt = self._renderer.advance_mission(done=False, verdict=verdict)
         self._persist_ladder_state()
         if nxt is not None:
@@ -5468,7 +5584,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 f"mission: task {active.task_id} abandoned ✗ ({verdict}); MISSION COMPLETE",
             )
             self._emit_mission_complete(mission, traceparent=traceparent)
-        self._on_tick(force=True, tier="C", trigger="verdict")
+        self._on_tick(force=True, tier="C", trigger=trigger)
 
     def _emit_mission_complete(self, mission: MissionState, *, traceparent: str | None) -> None:
         """Emit an honest operator-facing mission summary (self-prompt, §2).
@@ -6691,7 +6807,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         cancel_reason = self._rskill_cancel_reason
         self._rskill_cancel_reason = None
         self._finish_object_query_cancel(
-            cancel_reason, dispatch_task_id, dispatch_mission_generation
+            cancel_reason, dispatch_task_id, dispatch_mission_generation, traceparent
         )
 
     def _on_execute_rskill_goal_response(
@@ -6900,7 +7016,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 traceparent=traceparent,
             )
             self._finish_object_query_cancel(
-                cancel_reason, dispatch_task_id, dispatch_mission_generation
+                cancel_reason, dispatch_task_id, dispatch_mission_generation, traceparent
             )
             return
         # action_msgs/GoalStatus: STATUS_SUCCEEDED=4, STATUS_ABORTED=6,
@@ -6926,6 +7042,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             now_ns,
             dispatch_task_id=dispatch_task_id,
             dispatch_mission_generation=dispatch_mission_generation,
+            traceparent=traceparent,
         ):
             return
         if status == 4 and result.success:
@@ -7193,6 +7310,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         *,
         dispatch_task_id: str | None,
         dispatch_mission_generation: int | None,
+        traceparent: str | None = None,
     ) -> bool:
         """Record typed object-query termination and apply the persisted failure cap."""
         not_found_kind = _failure_kind_value("FAILURE_OBJECT_NOT_FOUND")
@@ -7246,7 +7364,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if cancel_reason in ("object_query_recovery", "object_query_blocked"):
             self._count_failure(active)  # the goal failed; it never reaches the reward gate
             self._finish_object_query_cancel(
-                cancel_reason, dispatch_task_id, dispatch_mission_generation
+                cancel_reason, dispatch_task_id, dispatch_mission_generation, traceparent
             )
             return True
         # A runner may report the typed result before the tracker escalation arrives.
@@ -7256,7 +7374,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if blocked:
             self._object_query_blocked_task_id = active.task_id
         self._count_failure(active)  # one write: the failure and any block
-        if not blocked:
+        if blocked and mission is not None:
+            self._abandon_object_query_blocked(mission, active, traceparent=traceparent)
+        else:
             self._on_tick(
                 force=True, tier=_FAILURE_TIER_FOR_SOURCE["world_state"], trigger="object_query"
             )
