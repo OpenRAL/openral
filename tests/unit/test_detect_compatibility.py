@@ -178,3 +178,23 @@ class TestManifestLoadFailureCarriesThrough:
         assert row.compatible is False
         assert row.failure_kind == "manifest_load"
         assert "manifest load failed" in (row.reason or "")
+
+    def test_a_hub_outage_is_a_manifest_load_row_not_a_crash(
+        self, so100_robot: RobotDescription
+    ) -> None:
+        """A Hub 503 (a recorded reply) is a ``ROSRuntimeError`` now; the check still reports it."""
+        from unittest.mock import patch
+
+        from openral_detect import check_single_rskill
+
+        from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+        def outage(**_kw: object) -> str:
+            raise hub_error("unavailable")
+
+        with patch("huggingface_hub.hf_hub_download", new=outage):
+            report = check_single_rskill("OpenRAL/zz-unpublished-outage", so100_robot)
+        row = report.rows[0]
+        assert row.compatible is False
+        assert row.failure_kind == "manifest_load"
+        assert "ROSRuntimeError" in (row.reason or "")

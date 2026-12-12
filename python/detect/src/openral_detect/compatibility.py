@@ -16,7 +16,7 @@ import datetime
 from pathlib import Path
 from typing import Literal
 
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.schemas import RobotDescription, RSkillManifest
 from openral_rskill.loader import InstalledRSkillEntry, rSkill
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -397,7 +397,8 @@ def check_single_rskill(rskill_id: str, robot: RobotDescription) -> Compatibilit
 
     try:
         manifest = load_rskill_manifest(rskill_id)
-    except (ROSConfigError, ValidationError, FileNotFoundError, OSError) as exc:
+    # A Hub outage (ROSRuntimeError) is reported as a failed load too, never a crash.
+    except (ROSConfigError, ROSRuntimeError, ValidationError, FileNotFoundError, OSError) as exc:
         row = RSkillCompatRow(
             repo_id=rskill_id,
             version="",

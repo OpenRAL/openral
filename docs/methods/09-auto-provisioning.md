@@ -28,7 +28,7 @@
 - `check_installed_rskills(robot, *, registry_path=None, rskills_dir=None) -> CompatibilityReport` — Walk-all: run `rSkill.check_compatibility` against every installed (and optionally in-tree) skill. (L119)
 - const `_CLASSIFICATION_KEYWORDS: tuple[tuple[str, FailureKind], ...]` — Keyword → `FailureKind` lookup used by `_classify` to coarsely classify a `ROSCapabilityMismatch` message; most-specific match wins, falls back to `"capability_flag"`. (L227)
 - `_evaluate_sections(manifest, robot) -> list[SectionVerdict]` — Run each per-section production check and collect the six verdicts. (L283)
-- `check_single_rskill(rskill_id, robot) -> CompatibilityReport` — Resolve `rskill_id` via `load_rskill_manifest` and report its compatibility with `robot` as a one-row report with per-section verdicts; aggregate `compatible` is true when every non-informational section passes. (L365)
+- `check_single_rskill(rskill_id, robot) -> CompatibilityReport` — Resolve `rskill_id` via `load_rskill_manifest` and report its compatibility with `robot` as a one-row report with per-section verdicts; aggregate `compatible` is true when every non-informational section passes. A manifest that does not load (including a Hub outage, `ROSRuntimeError`) is a `manifest_load` row, never a raise. (L365)
 
 ### `python/detect/src/openral_detect/detect.py`
 
