@@ -1109,3 +1109,28 @@ def test_move_group_comes_up_for_every_robot_rskill_moveit_runs_on(launch_module
     assert not launch_module._moveit_skill_runs_on(pusht)
     cmd = launch_module._palette_reseed_cmd(lifecycle_node="", action="/move_action")
     assert cmd[cmd.index("--action") + 1] == "/move_action"
+
+
+def test_the_release_wait_ends_the_goal_without_claiming_a_scene_completion() -> None:
+    """No release was seen: the held-partial guard (``_stamp_task_outcome``) must still run,
+    and it skips goals completed by the scene."""
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_release_wait_over")
+    )
+    now = {"ns": 10_000_000_000}
+    node: Any = SimpleNamespace(
+        _placed_hold={"j": 0.0},
+        _release_by_ns=now["ns"] + 1,
+        _goal_completed_by="",
+        _active_skill_id="restock",
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=now["ns"])),
+        get_logger=lambda: SimpleNamespace(info=lambda _m: None, warning=lambda _m: None),
+    )
+    over = MethodType(cls._release_wait_over, node)
+    assert over() is False
+    now["ns"] += 2
+    assert over() is True
+    assert node._goal_completed_by != "scene"

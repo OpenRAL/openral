@@ -1379,6 +1379,7 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
         _client=fresh,
         _interface_kind="action",
         _node=SimpleNamespace(remove_waitable=removed.append),
+        unterminated_result_future=None,
     )
     mod._RETIRED_ACTION_CLIENTS[:] = [_JazzyClient()]
     try:
@@ -1389,3 +1390,22 @@ def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() ->
         assert fake._client is None
     finally:
         mod._RETIRED_ACTION_CLIENTS.clear()
+
+
+def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> None:
+    """The runner refuses goals until that result future completes: it must be able to."""
+    from types import SimpleNamespace
+
+    from openral_rskill import ros_action_rskill as mod
+
+    removed: list[object] = []
+    fake = SimpleNamespace(
+        _client=object(),
+        _interface_kind="action",
+        _node=SimpleNamespace(remove_waitable=removed.append),
+        unterminated_result_future=SimpleNamespace(done=lambda: False),
+    )
+    before = list(mod._RETIRED_ACTION_CLIENTS)
+    mod.ROSActionRskill._shutdown_impl(fake)  # type: ignore[arg-type]  # duck-typed self
+    assert removed == [] and before == mod._RETIRED_ACTION_CLIENTS
+    assert fake._client is None

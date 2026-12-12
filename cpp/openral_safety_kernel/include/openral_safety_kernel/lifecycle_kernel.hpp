@@ -88,6 +88,15 @@ inline constexpr double kMaxRegionMeasurementAgeS = 2.0 * kMaxWorldVoxelDeadline
 /// armed at, else the last trip's. Tunable per robot, never off: the caps keep
 /// the rule armed (configure refuses anything not in (0, cap]). The shipped
 /// launch files pass no `station_motion_*` parameter: deployments run these.
+/// Whether `payload_world_contact_refuses` answers a reported hit with a refusal instead of
+/// a latch: only an attached payload ('a') against a world voxel ('v'), outside the advisory
+/// band. The contact-force gate ('f') and a declared place target ('p') keep their own
+/// verdicts, and an advisory hit keeps the advisory band's cap.
+constexpr bool payload_world_refusal_applies(bool enabled, char a_tag, char b_tag, bool advisory,
+                                             bool world_kind) {
+  return enabled && world_kind && a_tag == 'a' && b_tag == 'v' && !advisory;
+}
+
 inline constexpr double kDefaultStationTranslationM = 0.02;
 inline constexpr double kDefaultStationRotationRad = 0.02;
 inline constexpr double kMaxStationTranslationM = 0.05;

@@ -3499,10 +3499,38 @@ TEST_F(LifecycleKernelTest, PlaceDeclarationBackstopExpiresTheAllowancePerCandid
 // payload_world_contact_refuses: the carried payload's world contact (the stop above, with
 // the declaration long expired) refuses each chunk and never latches; the e-stop stays for
 // the robot's own links.
+// The refusal takes a payload's voxel contact only: the contact-force gate, a declared place
+// target, an advisory hit, the robot's own links and every non-world kind still latch (or
+// keep their own cap).
+TEST(PayloadWorldRefusal, AppliesOnlyToAPayloadsVoxelContact) {
+  using osk::payload_world_refusal_applies;
+  EXPECT_TRUE(payload_world_refusal_applies(true, 'a', 'v', false, true));
+  EXPECT_FALSE(payload_world_refusal_applies(false, 'a', 'v', false, true)) << "flag off";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'f', false, true)) << "force gate";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'p', false, true)) << "place target";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'v', true, true)) << "advisory band";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'l', 'v', false, true)) << "a robot link";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'v', false, false)) << "self or peer";
+}
+
+// The flag is sim-only: a kernel on real hardware refuses to configure with it, whoever
+// launched it.
+TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesIsRefusedOffSim) {
+  rclcpp::NodeOptions opts;
+  auto params = place_declaration_params();
+  params.emplace_back("payload_world_contact_refuses", true);
+  params.emplace_back("hal_mode", std::string("real"));
+  opts.parameter_overrides(params);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_payload_world_real", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  EXPECT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::FAILURE);
+}
+
 TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesWithoutLatchingWhenEnabled) {
   rclcpp::NodeOptions opts;
   auto params = place_declaration_params();
   params.emplace_back("payload_world_contact_refuses", true);
+  params.emplace_back("hal_mode", std::string("sim"));  // the flag is sim-only
   opts.parameter_overrides(params);
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_payload_world", opts);
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");

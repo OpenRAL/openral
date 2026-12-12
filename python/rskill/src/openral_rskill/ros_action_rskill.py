@@ -766,6 +766,11 @@ class ROSActionRskill(rSkillBase):
         if self._client is None:
             return
         try:
+            pending = self.unterminated_result_future
+            if pending is not None and not pending.done():
+                # The runner refuses goals until this future completes (the wrapped goal was
+                # never confirmed ended): the client stays in the wait set so it can.
+                return
             if self._interface_kind == "action":
                 self._node.remove_waitable(self._client)
                 while _RETIRED_ACTION_CLIENTS:

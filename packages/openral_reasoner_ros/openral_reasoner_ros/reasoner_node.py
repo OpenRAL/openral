@@ -4766,6 +4766,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         """
         frame, client = self._latest_completion_frame, self._tool_use_client
         camera = self.get_parameter("completion_camera_topic").get_parameter_value().string_value
+        taken = self._latest_completion_frame_time
+        if frame is not None and taken is not None:
+            age_s = (self.get_clock().now() - taken).nanoseconds / 1e9
+            if not _is_frame_fresh(age_s=age_s, max_age_s=self._completion_frame_max_age_s):
+                # As for the completion check: a frame from before the scene changed is no answer.
+                self.get_logger().info(
+                    f"dispatch: query_scene (reasoner) frame is {age_s:.1f}s old"
+                )
+                frame = None
         if frame is None or client is None:
             self._publish_scene_answer(call, camera, None, traceparent)
             return
@@ -5716,7 +5725,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         goal_id = bytes(goal_handle.goal_id.uuid)
         # The budget is the skill's, on the graph clock the runner spends it on (sim time
         # in a sim slower than real time); the runner-gone leg stays on the wall clock.
-        graph_now = self.get_clock().now().nanoseconds * 1e-9
+        # Off sim time the node clock is the NTP-stepped system clock: the monotonic one
+        # times the budget there, as in the runner (``graph_clock_fn``).
+        on_sim_time = bool(self.get_parameter("use_sim_time").value)
+        graph_now = self.get_clock().now().nanoseconds * 1e-9 if on_sim_time else now
         if self._liveness_goal is None or self._liveness_goal[0] != goal_id:
             self._liveness_goal = (goal_id, graph_now)
             self._runner_gone_since = None

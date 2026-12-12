@@ -105,3 +105,15 @@ def test_the_retired_home_pose_key_is_refused_not_dropped() -> None:
     raw["home_pose"] = raw.pop("arms_down_pose")
     with pytest.raises((ROSConfigError, ValidationError), match="arms_down_pose"):
         RobotDescription.model_validate(raw)
+
+
+def test_a_robot_without_a_gripper_is_judged_at_its_chain_tips() -> None:
+    from openral_core.kinematics import hand_positions
+
+    d = RobotDescription.from_yaml(Path("robots/ur5e/robot.yaml"))
+    assert not [j for j in d.joints if j.role == "gripper"]
+    zero = {j.name: 0.0 for j in d.joints}
+    tips = hand_positions(d, zero)
+    assert tips, "no hand and no tip: arms_at_home could never pass"
+    moved = hand_positions(d, {**zero, d.joints[1].name: 0.5})
+    assert max(np.linalg.norm(moved[k] - tips[k]) for k in tips) > 0.05

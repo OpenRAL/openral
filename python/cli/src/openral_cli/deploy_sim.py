@@ -2432,10 +2432,13 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             deploy_scene.success_conditions
         )
         argv_template.append(f"success_conditions_json:={conditions.decode()}")
-        if deploy_scene.runtime is None or deploy_scene.runtime.object_tracking == "off":
+        # An arms_at_home condition is judged on the joints, tracker or not.
+        on_objects = [c for c in deploy_scene.success_conditions.values() if not c.arms_at_home]
+        tracking_off = deploy_scene.runtime is None or deploy_scene.runtime.object_tracking == "off"
+        if on_objects and tracking_off:
             _console.print(
                 "[yellow]success_conditions: object tracking is off, so nothing tracks "
-                "the objects they name; every run's task outcome will be unknown.[/yellow]"
+                "the objects they name; those runs' task outcome will be unknown.[/yellow]"
             )
     # Issue #418: the object classes the prompt's graded task names, for the tracker. A
     # direct-dispatch deploy (no reasoner, so no initial task) runs the cell's preload

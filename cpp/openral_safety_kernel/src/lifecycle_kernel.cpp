@@ -1911,8 +1911,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // payload against the robot or a peer still stop below. Only a voxel contact ('v'):
         // the contact-force gate ('f') and a declared place target ('p') keep their own
         // verdicts, and an advisory hit keeps the advisory band's cap below.
-        if (payload_world_refuses_ && na.tag == 'a' && nb.tag == 'v' && !hit.advisory &&
-            std::strcmp(kind, "world") == 0) {
+        if (payload_world_refusal_applies(payload_world_refuses_, na.tag, nb.tag, hit.advisory,
+                                          std::strcmp(kind, "world") == 0)) {
           ++payload_world_refusals_;
           last_drop_reason_ = "payload_world_contact";
           publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
@@ -4509,6 +4509,12 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
   advisory_refusals_ = 0;
   payload_world_refuses_ = this->get_parameter("payload_world_contact_refuses").as_bool();
   payload_world_refusals_ = 0;
+  if (payload_world_refuses_ && this->get_parameter("hal_mode").as_string() != "sim") {
+    // The launch refuses this too; the kernel does not rely on whoever started it.
+    error = "payload_world_contact_refuses is sim-only until Safety-WG review, hal_mode=" +
+            this->get_parameter("hal_mode").as_string();
+    return false;
+  }
   {
     // A negative band is a misconfiguration, and the safe reading is "no
     // band".

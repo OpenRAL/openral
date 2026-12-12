@@ -4602,6 +4602,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # map the producer searches: this launch's octree resolution, the same value
         # octomap_server gets.
         "grasp_target_voxel_m": _octomap_resolution(hal_mode),
+        # The graph's clock, as every other node: its goal budgets and record ages are
+        # measured against the runner's and the world state's (sim time in a sim).
+        "use_sim_time": use_sim_time,
     }
     # ADR-0129 — the robot manifest the reasoner emits to the dashboard: the same
     # resolved toggles, whether the 3D bridge runs, and the unit's serial.
@@ -5995,7 +5998,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                             "map_static_points_file": _static_points_file(
                                 map_static_geometry_file, _octomap_resolution(hal_mode), thin=True
                             ),
-                            "map_static_frame": "map",
+                            "map_static_frame": description.map_frame,
                         }
                         if map_static_geometry_file
                         else {}

@@ -40,7 +40,11 @@ def _node(
         safety_latched=False,
         advance_mission=advance_mission,
     )
-    params = {"operator_reply_timeout_s": reply_s, "inflight_grace_s": 120.0}
+    params = {
+        "operator_reply_timeout_s": reply_s,
+        "inflight_grace_s": 120.0,
+        "use_sim_time": graph_clock is not None,
+    }
     log = SimpleNamespace(warning=notes.append, error=notes.append, info=notes.append)
     node: Any = SimpleNamespace(
         _renderer=renderer,
@@ -236,3 +240,24 @@ def test_a_query_scene_answer_that_never_comes_back_does_not_block_the_next(
     clock["t"] += 121.0
     node._dispatch_query_scene(call, traceparent=None)
     assert asked == ["where is carton 2?"]
+
+
+def test_off_sim_time_a_goal_budget_runs_on_the_monotonic_clock(monkeypatch: Any) -> None:
+    """A real robot: the node clock is the NTP-stepped system clock and times nothing."""
+    wall = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: wall["t"])
+    node = _node(["pick"])  # use_sim_time false; the stub's node clock stays at 0
+    lost: list[str] = []
+    node._fail_inflight_goal = lost.append
+    node._active_rskill_goal = (
+        SimpleNamespace(goal_id=SimpleNamespace(uuid=b"g1")),
+        SimpleNamespace(rskill_id="pick"),
+        None,
+    )
+    node._execute_rskill_client = SimpleNamespace(server_is_ready=lambda: True)
+    node._effective_patience_s = lambda _call: 60.0
+    node._palette = SimpleNamespace(skill=lambda _id: None)
+    node._check_liveness()
+    wall["t"] += 181.0
+    node._check_liveness()
+    assert len(lost) == 1
