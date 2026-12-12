@@ -941,7 +941,8 @@ def attachment_local_pose(
 
 
 # How far a link attachment's bounds centre may sit from its declared collision boxes' (#834).
-# ponytail: 0.05 m is a guess; the stock tote's visual-vs-collider offset is unmeasured.
+# Measured in Isaac 6.1 (2026-12-12): the stock aisle totes sit 0.003 m off (one- and two-robot
+# scenes, five prims); the #834 scene's misplaced tote sits 0.423 m off.
 _ATTACHMENT_POSE_TOLERANCE_M = 0.05
 
 
