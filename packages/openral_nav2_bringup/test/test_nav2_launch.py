@@ -576,60 +576,97 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
     assert ET.tostring(built) == ET.tostring(ET.parse(stock).getroot())
 
 
-def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
-    """Navigation, then ``Repeat(Wait, replan to the goal while following)``: nothing else."""
+def _assert_holds_path(rate: Any, path_key: str, planning_tag: str) -> Any:
+    """``rate`` keeps ``path_key`` near an unchanged goal, else runs its planning (returned)."""
+    (hold,) = list(rate)
+    assert hold.tag == "Fallback"
+    keep, planning = list(hold)
+    assert keep.tag == "Sequence"
+    unchanged, near, valid = list(keep)
+    # A changed goal always replans (GlobalUpdatedGoal is also true on its first tick).
+    assert unchanged.tag == "Inverter"
+    assert [c.tag for c in unchanged] == ["GlobalUpdatedGoal"]
+    assert near.tag == "GoalReached"
+    assert near.get("goal") == "{goal}"
+    # A held path must still be non-empty and collision-free.
+    assert valid.tag == "IsPathValid"
+    assert valid.get("path") == path_key
+    assert planning.tag == planning_tag
+    return planning
+
+
+def test_the_settle_tree_verifies_a_still_base_before_success() -> None:
+    """Navigation, then N x (Wait, check, Wait, Timeout(check)); the path held near the goal."""
     import xml.etree.ElementTree as ET
 
     mod = _import_launch_module()
     stock = mod._stock_nav_to_pose_tree()
     for base in (Path(stock).read_text(), mod.backup_recovery_tree(stock, 0.095, 0.05)):
-        built = ET.fromstring(mod.settle_tree(base, 1.5, 3))
+        built = ET.fromstring(mod.settle_tree(base, 1.5, 4))
         settle = built.find(".//Sequence[@name='NavigateAndSettle']")
         assert settle is not None
-        navigate, repeat = list(settle)
+        navigate, retry = list(settle)
         assert navigate.get("name") == "NavigateWithReplanning"
-        # No GoalUpdated guard: a ReactiveFallback halts it on every tick the rounds run.
+        # No GoalUpdated guard: a ReactiveFallback halts it on every tick the checks run.
         assert built.find(".//Sequence[@name='NavigateAndSettle']//GoalUpdated") is None
-        assert repeat.tag == "Repeat"
-        assert repeat.get("num_cycles") == "3"
-        (round_,) = list(repeat)
-        wait, check = list(round_)
-        assert wait.tag == "Wait"
-        assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
-        # Each round replans to the live {goal} at the navigation's rate while it follows, so a
-        # replaced goal is driven to; its own path, as the navigation's {path} is emptied when
-        # the controller succeeds while a replan is in flight (ComputePathToPose.halt).
-        assert check.tag == "PipelineSequence"
-        replanning, recheck = list(check)
-        rate = navigate.find(".//RateController")
-        assert rate is not None
-        assert replanning.tag == "RateController"
-        assert replanning.get("hz") == rate.get("hz")
-        (replan,) = list(replanning)
+        assert retry.tag == "RetryUntilSuccessful"
+        assert retry.get("num_attempts") == "4"
+        (attempt,) = list(retry)
+        settle_wait, correct, stand_wait, verify = list(attempt)
+        for wait in (settle_wait, stand_wait):
+            assert wait.tag == "Wait"
+            assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
+        # The verification must succeed at once: a check that drives a correction times out.
+        assert verify.tag == "Timeout"
+        assert int(verify.get("msec", "0")) == mod.DOCK_VERIFY_TIMEOUT_MS
+        (still,) = list(verify)
+        rate = navigate.find("RateController")
         plan = navigate.find(".//ComputePathToPose")
-        assert plan is not None
-        assert replan.tag == "ComputePathToPose"
-        assert replan.get("goal") == "{goal}"
-        assert replan.get("path") == "{settle_path}"
-        assert {k: v for k, v in replan.attrib.items() if k not in ("name", "path")} == {
-            k: v for k, v in plan.attrib.items() if k != "path"
-        }
         follow = navigate.find(".//FollowPath")
-        assert follow is not None
-        assert recheck.tag == "FollowPath"
-        assert recheck.get("path") == "{settle_path}"
-        assert {k: v for k, v in recheck.attrib.items() if k not in ("name", "path")} == {
-            k: v for k, v in follow.attrib.items() if k != "path"
-        }
-        # Still the first child of the outer recovery: a failed re-check gets its recovery.
+        assert rate is not None and plan is not None and follow is not None
+        for check in (correct, still):
+            # Each check replans to the live {goal} at the navigation's rate while it follows,
+            # into its own path, as the navigation's {path} is emptied when the controller
+            # succeeds while a replan is in flight (ComputePathToPose.halt).
+            assert check.tag == "PipelineSequence"
+            replanning, recheck = list(check)
+            assert replanning.tag == "RateController"
+            assert replanning.get("hz") == rate.get("hz")
+            replan = _assert_holds_path(replanning, "{settle_path}", "ComputePathToPose")
+            assert replan.get("goal") == "{goal}"
+            assert replan.get("path") == "{settle_path}"
+            assert {k: v for k, v in replan.attrib.items() if k not in ("name", "path")} == {
+                k: v for k, v in plan.attrib.items() if k != "path"
+            }
+            assert recheck.tag == "FollowPath"
+            assert recheck.get("path") == "{settle_path}"
+            assert {k: v for k, v in recheck.attrib.items() if k not in ("name", "path")} == {
+                k: v for k, v in follow.attrib.items() if k != "path"
+            }
+        # The navigation's own replan holds its path near the goal too.
+        planning = _assert_holds_path(rate, "{path}", "RecoveryNode")
+        # Still the first child of the outer recovery: a failed settle gets its recovery.
         recovery = built.find(".//RecoveryNode[@name='NavigateRecovery']")
         assert recovery is not None
         assert next(iter(recovery)) is settle
         # Unwrapped, it is the tree it was built from.
+        rate.remove(rate[0])
+        rate.append(planning)
         recovery.remove(settle)
         recovery.insert(0, navigate)
         assert ET.tostring(built) == ET.tostring(ET.fromstring(base))
-    assert 'num_cycles="2"' in mod.settle_tree(Path(stock).read_text(), 1.0)
+    default = mod.settle_tree(Path(stock).read_text(), 1.0)
+    assert f'num_attempts="{mod.DOCK_SETTLE_ATTEMPTS}"' in default
+
+
+def test_differential_docking_sets_the_path_hold_radius() -> None:
+    """``GoalReached`` reads bt_navigator's ``goal_reached_tol``: the hold radius (> 3 cm)."""
+    mod = _import_launch_module()
+    params = yaml.safe_load(_CONFIG_PATH.read_text())
+    mod._dock_differential(params)
+    navigator = params["bt_navigator"]["ros__parameters"]
+    assert navigator["goal_reached_tol"] == pytest.approx(mod.DOCK_HOLD_PATH_RADIUS_M)
+    assert mod.DOCK_HOLD_PATH_RADIUS_M > mod.DIFF_DOCK_XY_TOLERANCE_M
 
 
 def test_settle_tree_refuses_a_tree_without_the_navigation_sequence() -> None:
@@ -728,8 +765,8 @@ def test_only_a_differential_base_gets_the_settle_tree() -> None:
         text, _log = mod._nav_to_pose_tree_text(p, desc)
         return text or Path(mod._stock_nav_to_pose_tree()).read_text()
 
-    assert "SettleRounds" not in tree("panda_mobile", params)  # omni
-    assert "SettleRounds" in tree("openamrobot_v2", params)  # differential
+    assert "SettleAttempts" not in tree("panda_mobile", params)  # omni
+    assert "SettleAttempts" in tree("openamrobot_v2", params)  # differential
     named = yaml.safe_load(_CONFIG_PATH.read_text())
     named["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/own/tree.xml"
-    assert "SettleRounds" not in tree("openamrobot_v2", named)
+    assert "SettleAttempts" not in tree("openamrobot_v2", named)
