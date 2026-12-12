@@ -1705,6 +1705,7 @@ class _FakeWheelBase:
 
     def __init__(self) -> None:
         self.q: npt.NDArray[np.float64] = np.zeros(3)  # [left wheel, right wheel, an arm joint]
+        self.qd: npt.NDArray[np.float64] = np.zeros(3)
         self.pos: npt.NDArray[np.float64] = np.array([1.0, 2.0, 0.1])
         self.yaw = 0.3
         self.lin: npt.NDArray[np.float64] = np.zeros(3)
@@ -1713,6 +1714,9 @@ class _FakeWheelBase:
 
     def get_joint_positions(self) -> npt.NDArray[np.float64]:
         return self.q.copy()
+
+    def get_joint_velocities(self) -> npt.NDArray[np.float64]:
+        return self.qd.copy()
 
     def get_world_pose(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         half = self.yaw / 2.0
@@ -1779,6 +1783,26 @@ def test_a_stopped_wheel_base_parks_only_at_rest_and_a_drive_releases_it(
 
     scene._drive_wheels(0.5, 0.0)  # a navigation skill drives: released
     assert scene._wheel_hold is None and scene._root_hold is None
+
+
+def test_odom_twist_is_the_wheels_measured_motion_and_zero_parked(
+    _manifest_scene_mod: object,
+) -> None:
+    """#788: /odom's twist is what the wheels measure, so a base still coasting after a zero
+    command reads as moving (StoppedGoalChecker waits for it); parked, it reads zero."""
+    mod: Any = _manifest_scene_mod
+    scene = object.__new__(mod.IsaacManifestScene)
+    robot = _FakeWheelBase()
+    scene._robot = robot
+    scene._diff_drive = {"left": "l", "right": "r", "separation": 0.4, "radius": 0.1}
+    scene._wheel_idx = [1, 0]  # the left wheel is joint 1: the index map, not the order, rules
+    scene._wheel_hold = None
+    robot.qd = np.array([3.0, 1.0, 9.0])  # right 3 rad/s, left 1 rad/s, an arm joint ignored
+    twist = scene._measured_base_twist()
+    assert twist.dtype == np.float32
+    assert twist.tolist() == pytest.approx([0.2, 0.0, 0.0, 0.0, 0.0, 0.5])
+    scene._wheel_hold = (0.0, 0.0)  # parked: a wheel against its hold is slip, not motion
+    assert scene._measured_base_twist().tolist() == [0.0] * 6
 
 
 def test_an_estop_reparks_a_pushed_base_where_it_is_now(_manifest_scene_mod: Any) -> None:

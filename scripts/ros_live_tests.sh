@@ -321,6 +321,10 @@ ISOLATED_TARGETS=(
     # path without robot_yaml (an empty key aborts every goal, "Empty Tree"), the
     # footprint-sized backup-recovery tree with one. Real launch, every Nav2 server.
     tests/integration/test_nav2_backup_tree_live.py
+    # Issue #788: a differential base that coasts off its goal after the stop is
+    # not reported arrived -- the settle tree re-checks it and the controller turns
+    # it back. Real launch and Nav2 servers against fakes/fake_diff_base.py.
+    tests/integration/test_nav2_settled_dock_live.py
     # Nav2's side of issue #108: a filtered scan keeps a carried payload out
     # of the cost grid, and a self-return inside the robot's own footprint is
     # dropped while a real obstacle at the same bearing survives -- only a

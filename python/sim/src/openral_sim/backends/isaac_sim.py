@@ -745,6 +745,10 @@ class _IsaacSimSidecar(SidecarSimRollout):
         base_pose = raw.get("base_pose")
         if base_pose is not None:
             obs["base_pose"] = np.asarray(base_pose, dtype=np.float32).reshape(-1)
+        # The wheel-measured body twist (vx, vy, vz, wx, wy, wz) of a wheel-driven base.
+        base_twist = raw.get("base_twist")
+        if base_twist is not None:
+            obs["base_twist"] = np.asarray(base_twist, dtype=np.float32).reshape(-1)
         # 2-D LaserScan range fan (base_link), when the manifest scene has a lidar
         # — SimSensorBridge publishes it as /scan.
         scan = raw.get("scan")

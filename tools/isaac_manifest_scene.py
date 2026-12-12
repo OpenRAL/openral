@@ -1461,6 +1461,22 @@ def wheel_odometry_step(
     return [x + ds * math.cos(mid), y + ds * math.sin(mid), yaw + dyaw]
 
 
+def wheel_body_twist(
+    left: float, right: float, radius: float, separation: float
+) -> tuple[float, float]:
+    """The body ``(vx, wz)`` two drive-wheel speeds (rad/s) make: what the wheels measure.
+
+    The inverse of the drive's ``(vx -/+ wz * h) / r`` wheel speeds.
+
+    Example:
+        >>> wheel_body_twist(1.0, 1.0, 0.1, 0.4)
+        (0.1, 0.0)
+        >>> wheel_body_twist(-1.0, 1.0, 0.1, 0.4)
+        (0.0, 0.5)
+    """
+    return radius * (left + right) / 2.0, radius * (right - left) / separation
+
+
 def _wrapped_delta(new: float, old: float) -> float:
     """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
     return (new - old + math.pi) % (2.0 * math.pi) - math.pi
@@ -4214,11 +4230,32 @@ class IsaacManifestScene(IsaacSceneBase):
             flush=True,
         )
 
+    def _measured_base_twist(self) -> NDArray[np.float32]:
+        """``/odom``'s twist ``(vx, 0, 0, 0, 0, wz)`` as the wheels measure it (encoders).
+
+        The base still turning after a zero command shows as motion, not as the command.
+        Parked (``_wheel_hold``), it is zero, as the odometry is: a wheel against its hold
+        is slip.
+        """
+        assert self._diff_drive is not None
+        vx = wz = 0.0
+        if self._wheel_hold is None:
+            qd = np.asarray(self._robot.get_joint_velocities(), dtype=np.float64)
+            vx, wz = wheel_body_twist(
+                float(qd[self._wheel_idx[0]]),
+                float(qd[self._wheel_idx[1]]),
+                float(self._diff_drive["radius"]),
+                float(self._diff_drive["separation"]),
+            )
+        return np.asarray([vx, 0.0, 0.0, 0.0, 0.0, wz], dtype=np.float32)
+
     def _observe(self, *, with_frames: bool = True) -> dict[str, Any]:
         obs = super()._observe(with_frames=with_frames)
         if self._has_base:
             self._update_wheel_odometry()  # a wheel-driven base: odometry up to this step
             obs["base_pose"] = np.asarray(self._base_pose, dtype=np.float32)  # [x, y, yaw]
+            if self._wheel_idx and self._diff_drive is not None:
+                obs["base_twist"] = self._measured_base_twist()
             if self._wheel_angles is not None and self._diff_drive is not None:
                 # Not manifest joints, but robot_state_publisher needs them on /tf.
                 obs["urdf_extra_joint_positions"] = {
