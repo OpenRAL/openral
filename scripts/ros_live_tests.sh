@@ -38,6 +38,7 @@ TARGETS=(
     tests/integration/test_reasoner_palette_preserves_detector_coverage.py
     # Configured lifecycle peers reach the palette without a skill seed.
     tests/integration/test_reasoner_lifecycle_peers_without_seed.py
+    # #824: the reasoner leaving the graph reaches the dashboard as a stop.
     tests/integration/test_reasoner_stop_reaches_dashboard.py
     # A repeated id-only deactivate is refused; the lifecycle node keeps serving.
     tests/integration/test_lifecycle_unavailable_transition_live.py

@@ -765,6 +765,12 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
             raise outcome["run"]
         return bool(outcome["run"])
 
+    asked: list[int] = []
+
+    def hand_in_tote() -> bool:
+        asked.append(1)
+        return True
+
     node = SimpleNamespace(
         _moveit_arrival=lambda: {"arrival_tolerance_rad": 0.1},
         _description=SimpleNamespace(
@@ -780,9 +786,14 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         _build_and_check=build,
         _run_approach_skill=run,
         _approach_actions_sent=0,
-        get_logger=lambda: SimpleNamespace(warning=warnings.append),
+        # The start collides by the hand in the tote, whatever MoveIt's failure.
+        _hand_in_carrier_clearance=hand_in_tote,
+        _safety_abort_reason=lambda: latch["reason"],
+        get_logger=lambda: SimpleNamespace(warning=warnings.append, error=warnings.append),
     )
+    latch: dict[str, str | None] = {"reason": None}
     warnings: list[str] = []
+    node._raise_if_safety_aborted = MethodType(cls._raise_if_safety_aborted, node)
     node._plan_arms_home_once = MethodType(cls._plan_arms_home_once, node)
     plan = MethodType(cls._plan_arms_home, node)
     goal = SimpleNamespace(is_cancel_requested=False)
@@ -802,15 +813,50 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     built.clear()
     with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
         plan(goal, cancellable=False)
-    # Review of #792: no server, a timeout or a goal in collision is not a start in
-    # collision; the hand's clearance is not waived for it.
+    # Review of #792: no server, a timeout, an unconfirmed cancel or a goal in collision is
+    # not a start in collision; the hand's clearance is not waived for it, even with the hand
+    # in the tote, and move_group is not asked.
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    outcome["run"] = ROSRuntimeError(
+        "ROSActionRskill: wrapped goal not confirmed terminated after cancel; may still be running"
+    )
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    assert not asked
     outcome["run"] = ROSRuntimeError("status=STATUS_ABORTED result{error_code.val=-10}")
     built.clear()
     with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
         plan(goal, cancellable=False)
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
     assert any("allow_hand_contacts=true" in w for w in warnings)
+    # MoveIt 2.12 reports a start in collision on a plan-only goal as FAILURE (99999), the
+    # message Spark's aisle t1 logged: the retry follows move_group's own validity check,
+    # and only when that names the hand against a carrier and nothing else.
+    jazzy = (
+        "wrapped server returned status=STATUS_ABORTED result{error_code=99999 "
+        "trajectory_start.is_diff=False planning_time=0}"
+    )
+    outcome["run"] = ROSRuntimeError(jazzy)
+    node._hand_in_carrier_clearance = lambda: False
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    node._hand_in_carrier_clearance = lambda: True
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
+    node._hand_in_carrier_clearance = lambda: False
+    # An e-stop during the state check is the goal's failure, not the refused plan.
+    latch["reason"] = "estop"
+    built.clear()
+    with pytest.raises(ROSEStopRequested, match="start state"):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    latch["reason"] = None
     # The retry plans out of the carrier: the move home succeeds.
     calls = iter([ROSRuntimeError("wrapped trajectory is empty (error_code=-10, ...)"), True])
 

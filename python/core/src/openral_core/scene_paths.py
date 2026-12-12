@@ -9,13 +9,14 @@ scene is left as written, for the existing lookups (the repo root, then the cwd)
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.ros_security import ros_security_enabled
 
 __all__ = [
     "SCENE_PEERS_ENV",
@@ -24,6 +25,7 @@ __all__ = [
     "anchor_scene_paths",
     "format_scene_peers",
     "parse_scene_peers",
+    "refuse_peers_under_sros2",
     "require_peer_domains",
 ]
 
@@ -136,6 +138,37 @@ def require_peer_domains(peers: list[ScenePeer], own_domain: str | None) -> None
                 f"ROS_DOMAIN_ID={peer.domain} is shared by {other} and {name}: "
                 "export a distinct ROS_DOMAIN_ID per robot"
             )
+
+
+def refuse_peers_under_sros2(peers: list[ScenePeer], env: Mapping[str, str]) -> None:
+    """Refuse peers at start while ``env`` runs the graph under SROS2 (#793).
+
+    The peer producer joins each peer's ``ROS_DOMAIN_ID``, but a keystore generated for
+    this robot's domain does not cover the peer domains, so under Enforce the peer grid
+    never arrives. That is not unsafe — the kernel refuses every chunk while its peer grid
+    is unavailable or stale (``peer_voxel_unavailable`` / ``peer_voxel_stale``), so the
+    robot never moves — but the deploy would start and sit there. Refused up front, with
+    the reason, until the keystore covers the peer domains.
+
+    Raises:
+        ROSConfigError: Peers are listed and ``ROS_SECURITY_ENABLE=true``.
+
+    Example:
+        >>> peers = [ScenePeer(name="b", robot_id="amr", domain=34)]
+        >>> refuse_peers_under_sros2(peers, {})
+        >>> refuse_peers_under_sros2([], {"ROS_SECURITY_ENABLE": "true"})
+        >>> refuse_peers_under_sros2(peers, {"ROS_SECURITY_ENABLE": "true"})  # doctest: +ELLIPSIS
+        Traceback (most recent call last):
+        openral_core.exceptions.ROSConfigError: OPENRAL_SCENE_PEERS lists peers, but ...
+    """
+    if peers and ros_security_enabled(env):
+        raise ROSConfigError(
+            f"{SCENE_PEERS_ENV} lists peers, but ROS_SECURITY_ENABLE=true: the SROS2 keystore "
+            "does not cover the peer domains, so the peer grid could not be received and the "
+            "kernel would refuse every chunk. A robot with peers runs without SROS2 for now, "
+            "so every robot of the scene stays on one host under LOCALHOST discovery (a "
+            "networked real robot must run SROS2); see OpenRAL/openral#793."
+        )
 
 
 _T = TypeVar("_T")

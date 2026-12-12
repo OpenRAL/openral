@@ -1355,6 +1355,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     from openral_core.scene_paths import (
         SCENE_PEERS_ENV,
         parse_scene_peers,
+        refuse_peers_under_sros2,
         require_peer_domains,
     )
 
@@ -1362,6 +1363,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         peers = parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
     except ValueError as exc:
         raise ROSConfigError(str(exc)) from exc
+    refuse_peers_under_sros2(peers, os.environ)
     require_peer_domains(peers, os.environ.get("ROS_DOMAIN_ID"))
     if hal_mode == "real" and peers:
         from openral_core.clock_sync import (  # reason: real-with-peers only

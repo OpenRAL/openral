@@ -101,11 +101,12 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/prompt_in/{source}` | `openral_msgs/PromptStamped` | — | packages/openral_prompt_router/openral_prompt_router/prompt_router_node.py (PromptRouterNode.on_configure) |
 | `/{which}_costmap/costmap_raw` | `nav2_msgs/Costmap` | — | tools/_nav2_costmap_silhouette_probe.py (SilhouetteProbe.__init__) |
 
-## Services (10)
+## Services (11)
 
 | Name | Type | Servers | Clients |
 |---|---|---|---|
 | `` | `octomap_msgs/BoundingBoxQuery` | — | packages/openral_octomap_bridge/src/octomap_voxel_bridge.hpp [param `payload_sweep_clear_service`] |
+| `/check_state_validity` | `moveit_msgs/GetStateValidity` | — | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) |
 | `/openral/estop_reset` | `std_srvs/Trigger` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp<br>packages/openral_safety/openral_safety/supervisor_node.py (SafetyPassthroughNode.on_configure) | python/cli/src/openral_cli/estop.py (estop_reset_command) |
 | `/openral/object_tracker/station_perception` | `std_srvs/SetBool` | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._create_outputs) | — |
 | `/openral/perception/locate_in_view` | `openral_msgs/LocateInView` | packages/openral_perception_ros/openral_perception_ros/ros_image_detector_node.py (_detector_node_class.RosImageObjectDetectorNode.on_configure) [param `locate_in_view_service`] | — |
