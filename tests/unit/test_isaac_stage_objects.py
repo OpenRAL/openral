@@ -396,6 +396,25 @@ def test_a_link_attachment_reaches_the_robot_spec() -> None:
     assert _environment_spec(opts)["link_attachments"] == [
         {"prim": "Tote", "link": link, "carries": []}
     ]
+    # Box collision reaches the sidecar only as its centre, for the authored-pose check (#834).
+    floor = {
+        "shape": {"shape": "box", "half_extents_m": [0.15, 0.2, 0.005]},
+        "origin_xyz_rpy": [0.37, 0.0, -0.425, 0.0, 0.0, 0.0],
+    }
+    sphere = {"shape": {"shape": "sphere", "radius_m": 0.1}, "origin_xyz_rpy": [0.0] * 6}
+    boxed, mixed = _environment_spec(
+        IsaacSimOptions.model_validate(
+            {
+                "link_attachments": [
+                    {"prim": "Tote", "link": link, "collision": [floor], "contents_above_m": 0.05},
+                    {"prim": "Bin", "link": link, "collision": [floor, sphere]},
+                ]
+            }
+        )
+    )["link_attachments"]
+    assert boxed.keys() == {"prim", "link", "carries", "collision_center"}
+    assert boxed["collision_center"] == pytest.approx([0.37, 0.0, -0.425])
+    assert mixed == {"prim": "Bin", "link": link, "carries": []}
 
 
 @pytest.mark.parametrize("prim", ["/World/Tote", "Tote/", "", "Tote bin"])
