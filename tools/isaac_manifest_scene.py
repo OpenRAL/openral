@@ -47,7 +47,11 @@ Robot-spec contract (built by ``openral_sim.backends.isaac_sim._build_robot_spec
                                        # optional; openral_sim...isaac_sim.IsaacCameraMount
       "initial_joint_positions": {manifest_joint: value},  # optional start pose
       "stage_objects": [{"name", "prim"}],  # rigid bodies inside the environment USD
-      "link_attachments": [{"prim", "link"}],  # environment prims a robot link carries
+      "link_attachments": [{"prim", "link", "carries", "collision_center"}],
+                                       # environment prims a robot link carries; with
+                                       # collision_center (its all-box collision's centre,
+                                       # link frame) a prim whose bounds centre is over
+                                       # _ATTACHMENT_POSE_TOLERANCE_M from it is refused
       "strip_xform_colliders": bool,     # drop CollisionAPI from Xform prims of the stage
       "dome_light": {"intensity", "color"} | null,  # for a stage that ships no lights
       "joint_effort_limits": {joint_regex: Nm},  # drive maxForce caps, fullmatch on joint name
@@ -944,51 +948,46 @@ _ATTACHMENT_POSE_TOLERANCE_M = 0.05
 def attachment_pose_offset_m(
     link_from_prim: NDArray[np.float64],
     local_bounds: tuple[NDArray[np.float64], NDArray[np.float64]],
-    collision: Sequence[Mapping[str, Any]] | None,
+    collision_center: Sequence[float] | None,
 ) -> float | None:
     """Distance from a link attachment's authored place to where its ``collision`` says it sits.
 
-    Both centres are of axis-aligned boxes in the link frame: the prim's own-frame
-    ``local_bounds`` moved by ``link_from_prim``, and the declared box primitives
-    (``{shape: {shape: box, half_extents_m}, origin_xyz_rpy}``, URDF rpy). ``None`` with no
-    box in ``collision`` or no geometry bounds (an empty prim's are infinite).
+    Both are centres of axis-aligned boxes in the link frame: the prim's own-frame
+    ``local_bounds`` moved by ``link_from_prim``, and ``collision_center``, its declared
+    collision boxes' (``openral_core.collision_boxes_aabb``, sent by ``_environment_spec``).
+    ``None`` with no centre (no collision, or not all boxes) or no geometry bounds (an empty
+    prim's ``GfRange3d`` is inverted, min +FLT_MAX and max -FLT_MAX).
 
     Example:
         >>> import numpy as np
-        >>> box = {
-        ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.1, 0.1]},
-        ...     "origin_xyz_rpy": [0.3, 0.0, -0.4, 0.0, 0.0, 0.0],
-        ... }
         >>> tote = np.eye(4)
         >>> tote[:3, 3] = (0.3, 0.0, -0.4)
         >>> bounds = (np.full(3, -0.1), np.full(3, 0.1))
-        >>> round(attachment_pose_offset_m(tote, bounds, [box]), 6)
+        >>> round(attachment_pose_offset_m(tote, bounds, [0.3, 0.0, -0.4]), 6)
         0.0
-        >>> attachment_pose_offset_m(tote, bounds, []) is None
+        >>> attachment_pose_offset_m(tote, bounds, None) is None
         True
     """
-    boxes = [c for c in collision or [] if (c.get("shape") or {}).get("shape") == "box"]
     lo, hi = (np.asarray(b, dtype=np.float64) for b in local_bounds)
-    if not boxes or not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+    if collision_center is None or not np.all(np.isfinite(np.r_[lo, hi])) or np.any(lo > hi):
         return None
+    m = np.asarray(link_from_prim, dtype=np.float64)
+    corners = np.array(np.meshgrid(*zip(lo, hi, strict=True))).reshape(3, -1)
+    moved = m[:3, :3] @ corners + m[:3, 3:4]
+    centre = (moved.min(axis=1) + moved.max(axis=1)) / 2.0
+    return float(np.linalg.norm(centre - np.asarray(collision_center, dtype=np.float64)))
 
-    def corners(
-        m: NDArray[np.float64], c_lo: NDArray[np.float64], c_hi: NDArray[np.float64]
-    ) -> Any:
-        """The box ``c_lo..c_hi``'s 8 corners moved by ``m``, one per column."""
-        grid = np.array(np.meshgrid(*zip(c_lo, c_hi, strict=True))).reshape(3, -1)
-        return m[:3, :3] @ grid + m[:3, 3:4]
 
-    def mid(points: Any) -> Any:
-        return (points.min(axis=1) + points.max(axis=1)) / 2.0
+def attachment_pose_refused(offset_m: float | None) -> bool:
+    """Whether ``attachment_pose_offset_m``'s answer refuses the prim: NaN refuses too.
 
-    declared = []
-    for c in boxes:
-        half = np.asarray(c["shape"]["half_extents_m"], dtype=np.float64)
-        x, y, z, roll, pitch, yaw = (float(v) for v in c.get("origin_xyz_rpy") or [0.0] * 6)
-        declared.append(corners(pose_matrix((x, y, z), _rpy_quat(roll, pitch, yaw)), -half, half))
-    prim = corners(np.asarray(link_from_prim, dtype=np.float64), lo, hi)
-    return float(np.linalg.norm(mid(prim) - mid(np.hstack(declared))))
+    Example:
+        >>> attachment_pose_refused(None), attachment_pose_refused(0.01)
+        (False, False)
+        >>> attachment_pose_refused(0.4), attachment_pose_refused(float("nan"))
+        (True, True)
+    """
+    return offset_m is not None and not offset_m <= _ATTACHMENT_POSE_TOLERANCE_M
 
 
 @dataclass
@@ -3034,8 +3033,8 @@ class IsaacManifestScene(IsaacSceneBase):
             link_from_prim = np.asarray(
                 np.linalg.inv(world_from_link) @ world_from_prim, dtype=np.float64
             )
-            offset = attachment_pose_offset_m(link_from_prim, (lo, hi), att.get("collision"))
-            if offset is not None and offset > _ATTACHMENT_POSE_TOLERANCE_M:
+            offset = attachment_pose_offset_m(link_from_prim, (lo, hi), att.get("collision_center"))
+            if attachment_pose_refused(offset):
                 raise RuntimeError(
                     f"link attachment {path} sits {offset:.3f} m from where its collision "
                     f"boxes put it on {link!r} (tolerance {_ATTACHMENT_POSE_TOLERANCE_M} m): "
