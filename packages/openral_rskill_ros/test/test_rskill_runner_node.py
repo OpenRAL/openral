@@ -866,11 +866,11 @@ def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() 
     assert reason[1] is ROSPerceptionStale, reason
 
 
-def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_in_a_row() -> None:
-    """The refusal is non-fatal (type ``None``) both ways the kernel shows it: its status
-    transition, followed at once by the other slot's ``DROP_NONE`` (a slot group, aisle r13),
-    and, refused again with no transition, the collision report each refused chunk publishes.
-    A status left standing with no report for this tick is no refusal (restock rs1)."""
+def test_a_payload_world_refusal_skips_only_its_own_tick() -> None:
+    """The refusal is non-fatal (type ``None``) on its status transition, followed at once by
+    the other slot's ``DROP_NONE`` (a slot group, aisle r13). Neither the status left standing
+    nor a collision report says a later tick was refused: those ticks wait for their ack
+    (restock rs1/rs4/rs6: read as refused, they flooded the HAL and the sim stopped)."""
     import time
 
     from openral_msgs.msg import FailureTrigger, SafetyStatus
@@ -891,15 +891,13 @@ def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_in_a_row() -
         runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
         runner._on_safety_status(_status(SafetyStatus.DROP_NONE))  # the other arm's slot
         grouped = runner._safety_drop_reason(since)
-        assert runner._safety_drop_reason(time.monotonic()) is None  # the next tick is its own
         runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
-        standing_since = time.monotonic()
-        assert runner._safety_drop_reason(standing_since) is None, "standing alone: accepted"
-        runner._on_safety_failure(report)  # refused again: no transition, a report
-        in_a_row = runner._safety_drop_reason(standing_since)
+        later = time.monotonic()
+        runner._on_safety_failure(report)  # a held arm's brake report, status standing
+        standing = runner._safety_drop_reason(later)
 
-    for reason in (grouped, in_a_row):
-        assert reason is not None and "payload_world" in reason[0] and reason[1] is None, reason
+    assert grouped is not None and "payload_world" in grouped[0] and grouped[1] is None
+    assert standing is None
 
 
 def test_the_safety_status_subscription_keeps_every_transition() -> None:

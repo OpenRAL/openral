@@ -5519,27 +5519,13 @@ if _ROS2_AVAILABLE:
             cause and the exception type it raises (``_drop_exception_type``), and records it
             for the goal's ``ControllerEvidence`` (``_attach_failure_evidence``). Non-blocking.
 
-            A ``payload_world`` refusal (type ``None``: the goal goes on) is read per tick: the
-            status names it only on its transition, so a second refused tick in a row is read
-            from the collision report the kernel publishes for every refused chunk, received
-            for this tick while the status still says ``payload_world``. The standing status
-            alone is no refusal: chunks the kernel accepts without a transition (a held arm's
-            brake) leave it standing, and read as refused they went out unpaced (restock rs1:
-            185 ticks skipped after one refusal).
+            A ``payload_world`` refusal (type ``None``: the goal goes on) is read only from its
+            own status transition received for this tick. Nothing else can say this tick was
+            refused: a held arm's brake leaves the status standing and sends collision reports
+            while its chunks are accepted, and read as refused they went out unpaced, the HAL
+            got incomplete slot groups and the sim stopped (restock rs1, rs4, rs6). A refusal
+            with no transition (the same slot again) waits out the apply timeout as any drop.
             """
-            status = self._safety_status
-            if (
-                status is not None
-                and not bool(getattr(status, "latched", False))
-                and int(getattr(status, "drop_reason", 0))
-                == int(getattr(type(status), "DROP_PAYLOAD_WORLD", -1))
-            ):
-                from openral_msgs.msg import FailureTrigger
-
-                report = self._safety_evidence.get(int(FailureTrigger.KIND_COLLISION))
-                if report is not None and report[0] >= since_monotonic:
-                    label = drop_reason_label(int(status.drop_reason), type(status))
-                    return f"{_SAFETY_STATUS_TOPIC}:{label}", None
             drop = self._last_drop
             if drop is None or drop[0] < since_monotonic:
                 return None
