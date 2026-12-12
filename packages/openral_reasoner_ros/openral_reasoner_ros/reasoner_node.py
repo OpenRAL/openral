@@ -1046,6 +1046,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # The policy the runner preloads at launch (the scene's preload_rskill_id): resident
         # before the first dispatch, so the live free-VRAM probe must not count it as new load.
         self.declare_parameter("preloaded_rskill_id", "")
+        # The runner unloads its policy after every goal (release_rskill_after_goal): no
+        # skill is ever assumed resident between goals.
+        self.declare_parameter("runner_releases_rskill", False)
         # Active object search, Phase 2b deployment wiring — absolute path to a persisted
         # persistent-spatial-memory scene graph (``SceneGraph`` JSON written by
         # ``SpatialMemory.save``). When set (and no ``spatial_memory`` backend
@@ -6875,7 +6878,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # The runner will load (or already holds) this policy; remember it so
         # the live free-VRAM probe never falsely refuses re-dispatching the
         # skill whose own residency is why free VRAM is low.
-        self._resident_vla_id = call.rskill_id
+        if not self.get_parameter("runner_releases_rskill").value:
+            self._resident_vla_id = call.rskill_id
         # VLM-adjudicated completion §2 — remember the in-flight goal so a reward-watcher wake can
         # cancel it. Cleared on the terminal result. The busy gate in
         # _dispatch_execute_rskill prevents a second dispatch overwriting it.

@@ -315,3 +315,28 @@ def test_the_reasoner_learns_the_runners_preload(
         if isinstance(p, dict):
             params.update(p)
     assert params.get("preloaded_rskill_id") == (preload or None)
+
+
+def test_a_releasing_runner_gives_the_reasoner_no_residency(
+    launch_module: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``release_rskill_after_goal``: the runner holds no policy between goals, so the
+    reasoner is told that and not handed a preload to assume resident."""
+    from launch_ros.utilities import evaluate_parameters
+
+    actions, context = _compose_actions(
+        launch_module,
+        monkeypatch,
+        robot_yaml=str(REPO_ROOT / "robots/openarm/robot.yaml"),
+        hal_mode="sim",
+        enable_reasoner="true",
+        preload_rskill_id="OpenRAL/rskill-pi05-openarm-restock_subtasks-bf16",
+        release_rskill_after_goal="true",
+    )
+    nodes = {n: a for a in actions if (n := getattr(a, "_Node__node_name", None))}
+    params: dict[str, object] = {}
+    for p in evaluate_parameters(context, nodes["openral_reasoner"]._Node__parameters):  # type: ignore[attr-defined]
+        if isinstance(p, dict):
+            params.update(p)
+    assert params.get("preloaded_rskill_id") is None
+    assert params.get("runner_releases_rskill") is True
