@@ -386,10 +386,41 @@ class TestSendActionSplit:
         with pytest.raises(ROSConfigError, match="linear_position"):
             hal.connect()
 
-    def test_a_stream_that_went_stale_voids_the_mode_check_until_reconnect(
+    def test_a_stream_that_went_stale_rereads_the_modes_before_commanding(
         self, transport: SimTransport
     ) -> None:
-        """xs_sdk relaunch: the stream drops, resumes in bring-up modes; commands stay refused."""
+        """xs_sdk relaunch: refused while stale; once fresh, the modes are re-read first."""
+        stamps = [time.monotonic()]
+        hal = AlohaHAL(
+            publish_fn=transport.publish,
+            state_fn=transport.state,
+            stamp_fn=lambda: stamps[0],
+            staleness_limit_s=0.05,
+        )
+        seam = _seam()
+        hal.attach_torque_stop(seam)
+        hal.connect()
+        try:
+            hal.read_state()  # fresh
+            stamps[0] = time.monotonic() - 1.0  # the driver went away
+            with pytest.raises(ROSPerceptionStale):
+                hal.read_state()
+            with pytest.raises(ROSPerceptionStale):
+                hal.send_action(_zero_action())
+            seam._modes["gripper"] = "linear_position"  # ... came back in the bring-up modes
+            stamps[0] = time.monotonic()
+            with pytest.raises(ROSConfigError, match="linear_position"):
+                hal.send_action(_zero_action())
+            assert transport.calls == []
+            seam._modes["gripper"] = "current_based_position"  # the operator switched it
+            hal.send_action(_zero_action())  # re-read once, then sent
+            hal.send_action(_zero_action())
+        finally:
+            hal.disconnect()
+        assert len(transport.calls) == 8
+
+    def test_a_transient_stall_does_not_need_a_reconnect(self, transport: SimTransport) -> None:
+        """A gap past the limit with the modes unchanged recovers on the next fresh sample."""
         stamps = [time.monotonic()]
         hal = AlohaHAL(
             publish_fn=transport.publish,
@@ -400,23 +431,27 @@ class TestSendActionSplit:
         hal.attach_torque_stop(_seam())
         hal.connect()
         try:
-            hal.read_state()  # fresh
-            stamps[0] = time.monotonic() - 1.0  # the driver went away
+            hal.read_state()
+            stamps[0] = time.monotonic() - 0.3  # executor stalled 300 ms
             with pytest.raises(ROSPerceptionStale):
                 hal.read_state()
-            stamps[0] = time.monotonic()  # ... and came back
-            hal.read_state()
-            with pytest.raises(ROSRuntimeError, match="went stale"):
-                hal.send_action(_zero_action())
-            assert transport.calls == []
-        finally:
-            hal.disconnect()
-        hal.connect()  # re-reads the modes
-        try:
+            stamps[0] = time.monotonic()
             hal.send_action(_zero_action())
         finally:
             hal.disconnect()
         assert len(transport.calls) == 4
+
+    def test_a_never_fresh_stream_refuses_to_command(self, transport: SimTransport) -> None:
+        """No sample covering both arms yet: the pose is unknown, so nothing is sent."""
+        hal = AlohaHAL(publish_fn=transport.publish, state_fn=transport.state, stamp_fn=lambda: 0.0)
+        hal.attach_torque_stop(_seam())
+        hal.connect()
+        try:
+            with pytest.raises(ROSPerceptionStale):
+                hal.send_action(_zero_action())
+        finally:
+            hal.disconnect()
+        assert transport.calls == []
 
     def test_never_fresh_at_startup_does_not_void_the_mode_check(
         self, transport: SimTransport

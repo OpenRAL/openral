@@ -3069,9 +3069,10 @@ if _ROS2_AVAILABLE:
                 gripper_name=hal.gripper_name,
                 gripper_position_range=hal.gripper_position_range,
             )
+            # Stored first, so a failed attach still leaves it for the release path.
+            self._interbotix_transport = transport
             hal.attach_transport(transport.publish, transport.state, transport.last_arrival)
             hal.attach_torque_stop(transport)
-            self._interbotix_transport = transport
             self.get_logger().info(
                 f"Interbotix xs_sdk transport attached: commands on "
                 f"/<ns>/commands/joint_group|joint_single, state from /<ns>/joint_states, "

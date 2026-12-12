@@ -98,8 +98,8 @@ def aloha_rig(request: pytest.FixtureRequest) -> Iterator[_Rig]:
     """Connect an AlohaHAL over the production ``InterbotixXSTransport``.
 
     Wired exactly as the lifecycle node does (``attach_transport`` +
-    ``attach_torque_stop`` before ``connect``), so the first ``send_action``
-    reads both arms' operating modes back; and the fixture refuses to yield
+    ``attach_torque_stop`` before ``connect``), so ``connect`` reads both
+    arms' operating modes back; and the fixture refuses to yield
     until all 14 joints have reported — the cache zero-fills a silent arm,
     and a hold built from those zeros would drive it to the zero pose at the
     stock ``profile_velocity: 0`` (unlimited).
@@ -112,7 +112,8 @@ def aloha_rig(request: pytest.FixtureRequest) -> Iterator[_Rig]:
     import rclpy
     from openral_hal.interbotix_transport import InterbotixXSTransport
 
-    if not rclpy.ok():
+    owns_rclpy = not rclpy.ok()
+    if owns_rclpy:
         rclpy.init()
     node = rclpy.create_node("openral_hil_aloha")
     hal = AlohaHAL(arm_namespaces=ALOHA_NAMESPACES)
@@ -147,7 +148,7 @@ def aloha_rig(request: pytest.FixtureRequest) -> Iterator[_Rig]:
             transport.close()
         with contextlib.suppress(Exception):
             node.destroy_node()
-        if rclpy.ok():
+        if owns_rclpy and rclpy.ok():
             rclpy.shutdown()
 
 
@@ -175,10 +176,26 @@ class TestAlohaHIL:
         aloha_hal = aloha_rig.hal
         aloha_rig.spin_for(0.05)
         state = aloha_hal.read_state()
+        hold = list(state.position)
+        # The gripper read-back is the normalised finger position, but the command
+        # maps [0, 1] onto gripper_cmd_range (motor radians), a separate nonlinear
+        # calibration: echoing the read-back would move the gripper. Hold it at its
+        # measured motor angle instead, and refuse (before any command) to "hold"
+        # a gripper parked outside the calibrated range, which the HAL would clamp.
+        closed, opened = aloha_hal.gripper_cmd_range
+        motor = aloha_rig.transport.gripper_motor_positions()
+        for side, idx in (("left", 6), ("right", 13)):
+            g = (motor[side] - closed) / (opened - closed)
+            if not 0.0 <= g <= 1.0:
+                pytest.fail(
+                    f"{side} gripper motor at {motor[side]:.3f} rad is outside "
+                    f"gripper_cmd_range {aloha_hal.gripper_cmd_range}; park it inside first."
+                )
+            hold[idx] = g
         action = Action(
             control_mode=ControlMode.JOINT_POSITION,
             horizon=1,
-            joint_targets=[list(state.position)],
+            joint_targets=[hold],
             stamp_ns=time.time_ns(),
         )
         aloha_hal.send_action(action)
@@ -186,14 +203,17 @@ class TestAlohaHIL:
         # would equal "before" whatever the arm did.
         aloha_rig.spin_for(0.2)
         state_after = aloha_hal.read_state()
-        # Arms only: the gripper is read as finger position but commanded as
-        # motor angle (upstream's convention), so a "hold" from its read-back
-        # is not exactly where it is — the linkage between them is nonlinear.
+        motor_after = aloha_rig.transport.gripper_motor_positions()
         for i, (before, after) in enumerate(zip(state.position, state_after.position, strict=True)):
             if i in (6, 13):
                 continue
             assert abs(after - before) < 0.02, (
                 f"ALOHA joint {state.name[i]} moved {abs(after - before):.4f} during hold"
+            )
+        for side in ("left", "right"):
+            assert abs(motor_after[side] - motor[side]) < 0.02, (
+                f"ALOHA {side} gripper moved "
+                f"{abs(motor_after[side] - motor[side]):.4f} rad during hold"
             )
 
 

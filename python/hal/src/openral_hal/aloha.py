@@ -559,8 +559,10 @@ class AlohaHAL(HALBase):
     yaml's ``linear_position`` gripper must be switched by the operator
     (upstream ``setup_follower_bot``). If the joint-state stream goes stale
     after it was fresh (an ``xs_sdk`` relaunch comes back in the bring-up
-    modes), the check is void: ``send_action`` refuses, without service
-    calls, until the HAL reconnects (lifecycle cleanup + configure).
+    modes), the check is void: ``send_action`` refuses while the stream is
+    stale and, once it is fresh again, re-reads the modes before the next
+    command (a transient executor stall is not mistaken for a relaunch that
+    needs a reconfigure).
 
     The split keeps each side addressable independently while upstream
     layers see one unified 14-DoF action. Under ``hal_mode:=real`` the
@@ -865,13 +867,22 @@ class AlohaHAL(HALBase):
         mapped from ``[0, 1]`` onto ``gripper_cmd_range``, to
         ``/<ns>/commands/joint_single`` (motor ``gripper_name``).
 
+        A stale joint-state stream refuses the command. A stream that went
+        stale after being fresh voids ``connect()``'s mode check (an
+        ``xs_sdk`` relaunch comes back in the bring-up modes); once it is
+        fresh again, the first command re-reads the modes over
+        ``get_robot_info`` — the only service call this method makes, and only
+        after such a gap — and sends only if they still hold.
+
         Raises:
-            ROSRuntimeError: If not connected, or the joint-state stream went
-                stale since ``connect()`` (the mode check ``connect()`` made
-                no longer holds; reconnect). No service call is made here.
+            ROSRuntimeError: If not connected, or the modes need a re-read and
+                ``get_robot_info`` is absent or does not answer.
+            ROSPerceptionStale: If the joint-state stream is stale (``stamp_fn``
+                given), so the arms' pose is unknown.
             ROSConfigError: If ``action.control_mode`` is not
-                ``JOINT_POSITION``, the joint count is wrong, or the sent
-                step is not finite. The gripper value is clamped to ``[0, 1]``.
+                ``JOINT_POSITION``, the joint count is wrong, the sent step is
+                not finite, or a re-read finds a wrong operating mode. The
+                gripper value is clamped to ``[0, 1]``.
         """
         self._require_connected("send_action")
         if action.control_mode != ControlMode.JOINT_POSITION:
@@ -892,13 +903,16 @@ class AlohaHAL(HALBase):
         step = action.joint_targets[0]
         if not all(math.isfinite(v) for v in step):
             raise ROSConfigError(f"AlohaHAL.send_action got a non-finite target: {list(step)!r}.")
-        self._stream_age()  # voids the mode check if the stream went stale
-        if not self._modes_verified:
-            raise ROSRuntimeError(
-                "AlohaHAL refuses to command: the xs_sdk joint-state stream went stale "
-                "since connect(), and a relaunched xs_sdk comes back in the bring-up "
-                "operating modes. Reconnect (lifecycle cleanup + configure) to re-read them."
+        age = self._stream_age()  # voids the mode check if the stream went stale
+        if self._stamp_fn is not None and age > self._staleness_limit_s:
+            raise ROSPerceptionStale(
+                f"AlohaHAL refuses to command: joint state is {age:.3f} s old "
+                f"(limit {self._staleness_limit_s} s), so the arms' pose is unknown."
             )
+        if not self._modes_verified:
+            # The stream went stale and came back: re-read before trusting it.
+            log.warning("hal.aloha.modes_reverify", robot=self.description.name)
+            self._verify_operating_modes()
         span = self._gripper_open - self._gripper_closed
         publish = self._publish_fn
         assert publish is not None  # connect() refuses without one
@@ -940,7 +954,7 @@ class AlohaHAL(HALBase):
                 "hal.aloha.modes_unverified",
                 robot=self.description.name,
                 age_s=age,
-                reason="joint-state stream went stale; commands refused until reconnect",
+                reason="joint-state stream went stale; modes re-read before the next command",
             )
         return age
 

@@ -89,17 +89,24 @@ class InterbotixXSTransport:
             two distinct finite values — the transport fails at wire-up, not
             on the first command or e-stop.
 
+    The lifecycle node wires it as ``hal.attach_transport(transport.publish,
+    transport.state, transport.last_arrival)`` plus ``hal.attach_torque_stop(transport)``.
+    A bad wire-up fails before any ROS endpoint is created:
+
     Example:
-        >>> transport = InterbotixXSTransport(  # doctest: +SKIP
-        ...     node,
-        ...     arm_namespaces=hal.arm_namespaces(),
-        ...     joint_names=hal.joint_names(),
-        ...     gripper_name=hal.gripper_name,
-        ...     gripper_position_range=hal.gripper_position_range,
-        ... )
-        >>> hal.attach_transport(
-        ...     transport.publish, transport.state, transport.last_arrival
-        ... )  # doctest: +SKIP
+        >>> from openral_core.exceptions import ROSConfigError
+        >>> from openral_hal.interbotix_transport import InterbotixXSTransport
+        >>> try:
+        ...     InterbotixXSTransport(
+        ...         None,  # type: ignore[arg-type]
+        ...         arm_namespaces=["follower_left"],
+        ...         joint_names=[],
+        ...         gripper_name="gripper",
+        ...         gripper_position_range=(0.0440, 0.0579),
+        ...     )
+        ... except ROSConfigError as exc:
+        ...     print("refused:", "exactly 2 arm namespaces" in str(exc))
+        refused: True
     """
 
     def __init__(
@@ -156,6 +163,7 @@ class InterbotixXSTransport:
         self._gripper_name = gripper_name
         self._closed, self._span = bounds[0], bounds[1] - bounds[0]
         self._latest: dict[str, tuple[float, float, float]] = {}
+        self._gripper_motor: dict[str, float] = {}
         self._side_stamps: dict[str, float] = {}
         self._node = node
         self._srv_type: Any = TorqueEnable  # reason: interbotix_xs_msgs types are ROS-only
@@ -267,6 +275,17 @@ class InterbotixXSTransport:
             return 0.0
         return min(self._side_stamps.values())
 
+    def gripper_motor_positions(self) -> dict[str, float]:
+        """Newest gripper *motor* angle (radians) per side, keyed ``left`` / ``right``.
+
+        ``state`` reports the gripper as the normalised finger position (the
+        observation convention), but ``send_action`` commands the motor angle
+        through ``gripper_cmd_range``; the two are calibrated separately and
+        the linkage between them is nonlinear. A caller that must command the
+        gripper where it already is (a hold) needs this angle, not ``state``.
+        """
+        return dict(self._gripper_motor)
+
     def missing_joints(self) -> list[str]:
         """Manifest joints no ``/<ns>/joint_states`` message has carried yet."""
         return [n for n in self._joint_names if n not in self._latest]
@@ -291,7 +310,10 @@ class InterbotixXSTransport:
                 self._latest[joint] = row(i)
         if _FINGER_JOINT in raw:
             p, v, _ = row(raw.index(_FINGER_JOINT))
-            effort = row(raw.index(self._gripper_name))[2] if self._gripper_name in raw else 0.0
+            effort = 0.0
+            if self._gripper_name in raw:
+                motor_angle, _, effort = row(raw.index(self._gripper_name))
+                self._gripper_motor[side] = motor_angle
             self._latest[f"{side}_gripper"] = (
                 (p - self._closed) / self._span,
                 v / self._span,
@@ -306,7 +328,8 @@ class InterbotixXSTransport:
 
         ``TorqueEnable`` has an empty response, so the acknowledgement is the
         call completing: a service that is absent or does not answer within
-        ``timeout_s`` is reported as ``success=False``.
+        ``timeout_s`` (discovery and reply share it) is reported as
+        ``success=False``.
 
         Raises:
             ROSConfigError: If ``robot_name`` was not declared at wire-up.
@@ -319,6 +342,7 @@ class InterbotixXSTransport:
                 f"InterbotixXSTransport has no torque_enable client for {robot_name!r}; "
                 f"declared arms: {sorted(self._clients)}."
             )
+        deadline = time.monotonic() + timeout_s  # one budget for discovery + reply
         if not client.wait_for_service(timeout_sec=timeout_s):
             return TriggerReport(
                 success=False, message=f"/{robot_name}/torque_enable not available"
@@ -329,7 +353,10 @@ class InterbotixXSTransport:
         request.enable = enable
         future = client.call_async(request)
         self._rclpy.spin_until_future_complete(
-            self._helper, future, executor=self._executor, timeout_sec=timeout_s
+            self._helper,
+            future,
+            executor=self._executor,
+            timeout_sec=max(deadline - time.monotonic(), 0.0),
         )
         if not future.done():
             return TriggerReport(
@@ -352,7 +379,7 @@ class InterbotixXSTransport:
         Raises:
             ROSConfigError: If ``robot_name`` was not declared at wire-up.
             ROSRuntimeError: If the service is absent, does not answer within
-                ``timeout_s``, or fails.
+                ``timeout_s`` (discovery and reply share it), or fails.
         """
         from openral_core.exceptions import ROSConfigError, ROSRuntimeError  # noqa: PLC0415
 
@@ -362,6 +389,7 @@ class InterbotixXSTransport:
                 f"InterbotixXSTransport has no get_robot_info client for {robot_name!r}; "
                 f"declared arms: {sorted(self._info_clients)}."
             )
+        deadline = time.monotonic() + timeout_s  # one budget for discovery + reply
         if not client.wait_for_service(timeout_sec=timeout_s):
             raise ROSRuntimeError(f"/{robot_name}/get_robot_info not available")
         request = self._info_type.Request()
@@ -369,7 +397,10 @@ class InterbotixXSTransport:
         request.name = name
         future = client.call_async(request)
         self._rclpy.spin_until_future_complete(
-            self._helper, future, executor=self._executor, timeout_sec=timeout_s
+            self._helper,
+            future,
+            executor=self._executor,
+            timeout_sec=max(deadline - time.monotonic(), 0.0),
         )
         if not future.done():
             raise ROSRuntimeError(f"/{robot_name}/get_robot_info did not answer")
@@ -387,4 +418,5 @@ class InterbotixXSTransport:
         self._pubs.clear()
         self._subs.clear()
         self._executor.remove_node(self._helper)
+        self._executor.shutdown()
         self._helper.destroy_node()

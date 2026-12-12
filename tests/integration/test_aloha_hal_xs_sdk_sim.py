@@ -146,8 +146,11 @@ def xs_sim(tmp_path: Path) -> Iterator[dict[str, subprocess.Popen[bytes]]]:
     modes.write_text(yaml.safe_dump(_MODE_CONFIG))
     tag = f"xs{os.getpid()}"
     procs = {}
+    logs = []
     for side in ("left", "right"):
         ns = f"{tag}_follower_{side}"
+        log = (tmp_path / f"{side}.log").open("wb")
+        logs.append(log)
         procs[ns] = subprocess.Popen(  # reason: our interpreter + a located upstream script
             [
                 sys.executable,
@@ -163,7 +166,7 @@ def xs_sim(tmp_path: Path) -> Iterator[dict[str, subprocess.Popen[bytes]]]:
                 f"robot_description:={_urdf()}",
             ],
             stdout=subprocess.DEVNULL,
-            stderr=(tmp_path / f"{side}.log").open("wb"),
+            stderr=log,
         )
     try:
         yield procs
@@ -172,6 +175,8 @@ def xs_sim(tmp_path: Path) -> Iterator[dict[str, subprocess.Popen[bytes]]]:
             p.terminate()
         for p in procs.values():
             p.wait(timeout=10)
+        for log in logs:
+            log.close()
 
 
 def _until(pred: Any, timeout_s: float, what: str) -> None:  # reason: any callable
@@ -187,7 +192,7 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
     import rclpy
     from interbotix_xs_msgs.srv import OperatingModes
     from openral_core import Action, ControlMode
-    from openral_core.exceptions import ROSEStopRequested, ROSPerceptionStale, ROSRuntimeError
+    from openral_core.exceptions import ROSEStopRequested, ROSPerceptionStale
     from openral_hal.lifecycle import _ManifestHALLifecycleNode
     from rclpy.executors import MultiThreadedExecutor
     from rclpy.lifecycle import TransitionCallbackReturn
@@ -210,6 +215,8 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
             10,
         )
 
+    nodes: list[Any] = [probe]  # reason: rclpy node types
+
     def node(tag: str) -> Any:  # reason: rclpy LifecycleNode
         n = _ManifestHALLifecycleNode(
             f"openral_hal_aloha_{tag}",
@@ -222,6 +229,7 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
             ],
         )
         executor.add_node(n)
+        nodes.append(n)
         return n
 
     def gripper_mode(mode: str) -> None:
@@ -242,7 +250,6 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
         stock = node("stock")
         assert stock.trigger_configure() != TransitionCallbackReturn.SUCCESS
         executor.remove_node(stock)
-        stock.destroy_node()
 
         # 2. setup_follower_bot's switch -> the configure succeeds.
         gripper_mode("current_based_position")
@@ -303,7 +310,7 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
         xs_sim[right_ns].terminate()
         xs_sim[right_ns].wait(timeout=10)
         _until(lambda: not fresh(), 3.0, "staleness after the right arm stopped")
-        with pytest.raises(ROSRuntimeError):
+        with pytest.raises(ROSPerceptionStale):
             hal.send_action(
                 Action(
                     control_mode=ControlMode.JOINT_POSITION,
@@ -321,4 +328,9 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
         assert report.controller_states == {left_ns: "torque_off", right_ns: "torque_unknown"}
     finally:
         executor.shutdown()
+        for n in nodes:
+            release = getattr(n, "_release_interbotix_transport", None)
+            if callable(release):
+                release()  # the live node's transport: helper node + endpoints
+            n.destroy_node()
         rclpy.shutdown()
