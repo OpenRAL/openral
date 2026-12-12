@@ -39,7 +39,7 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -662,3 +662,147 @@ def test_a_start_a_hair_outside_a_limit_still_plans_home(tmp_path: Path, ros_dom
         assert clamp is not None
         err, _took = client.plan(group, constraints, clamp)
     assert err == SUCCESS, (tmp_path / "move_group.log").read_text()[-3000:]
+
+
+#: The aisle's carrier mount and a finger of the left hand (``hand_links``) it may rest in.
+_CARRIAGE = "lift_carriage_link"
+_FINGER = "openarm_left_ee_link1"
+_TOTE_HALF_M = 0.015
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+@pytest.mark.skipif(not ros_pkg_available("moveit_ros_move_group"), reason="MoveIt not installed")
+def test_a_start_in_collision_is_found_by_the_runner_though_moveit_says_failure(
+    tmp_path: Path, ros_domain: int
+) -> None:
+    """Spark aisle t1: after a restock the left hand rested in the tote, and every move home
+    was refused. MoveIt 2.12 answers a plan-only goal from a colliding start with FAILURE
+    (99999), never START_STATE_IN_COLLISION (-10), so the runner's hand-contact retry never
+    ran. The runner now asks ``/check_state_validity`` (``_hand_in_carrier_clearance``) and
+    waives the clearance only when every contact is the hand against a scene carrier: a
+    collision on the bare model (no carrier) is never waived; a finger inside a Tote the
+    lift carries is."""
+    from types import MethodType, SimpleNamespace
+
+    from geometry_msgs.msg import Pose
+    from moveit_msgs.msg import AttachedCollisionObject, CollisionObject, PlanningScene
+    from moveit_msgs.srv import ApplyPlanningScene, GetStateValidity
+    from openral_core import sim_scene_description
+    from openral_core.moveit_config import MOVEIT_HOME_GROUP
+    from shape_msgs.msg import SolidPrimitive
+
+    from tests.unit.test_skill_runner_station_perception import _load_runner
+
+    runner = _load_runner()
+    cls: Any = next(
+        v
+        for v in vars(runner).values()
+        if isinstance(v, type) and hasattr(v, "_hand_in_carrier_clearance")
+    )
+    model, params = _model("openamrobot_v2", tmp_path)
+    with contextlib.ExitStack() as cleanup:
+        proc = _move_group(params, tmp_path)
+        cleanup.callback(_kill, proc)
+        client = _Client(model, ros_domain)
+        cleanup.callback(client.close)
+        assert client.move.wait_for_server(timeout_sec=60.0), "no /move_action"
+        logs: list[str] = []
+        log = SimpleNamespace(info=logs.append, warning=logs.append)
+        node = SimpleNamespace(
+            _action_cb_group=None,
+            # As the runner's on_configure makes it.
+            _state_validity_client=client.node.create_client(
+                GetStateValidity, "/check_state_validity"
+            ),
+            _description=model.desc,
+            get_logger=lambda: log,
+        )
+        node._station_call = MethodType(cls._station_call, node)
+        waivable = MethodType(cls._hand_in_carrier_clearance, node)
+
+        rng = random.Random(788)
+        free, _how = _start_state(client, rng)
+        client.state = free
+        time.sleep(1.0)
+        assert waivable() is False, logs
+        assert "valid=True" in logs[-1], logs
+        colliding = None
+        for _ in range(SAMPLE_TRIES):
+            trial = dict(free)
+            for name in model.groups[MOVEIT_HOME_GROUP]:
+                j = model.joints[name]
+                trial[name] = rng.uniform(j.lower, j.upper)
+            if not client.valid(trial, MOVEIT_HOME_GROUP):
+                colliding = trial
+                break
+        assert colliding is not None, "no colliding home-group state sampled"
+        client.state = colliding
+        time.sleep(1.0)
+        group, constraints = _via_skill(model.desc, _HOME)
+        err, _took = client.plan(group, constraints)
+        assert waivable() is False, logs
+        # MoveIt 2.12's plan-only path rewrites START_STATE_IN_COLLISION (-10) as FAILURE
+        # (99999); the runner retries on either.
+        assert err in (99999, -10), err
+        assert "valid=False" in logs[-1], logs
+        print(f"plan-only home from a colliding start: error_code={err}; {logs[-1]}")
+
+        # The hand in a carrier: a Tote on the lift carriage around the left finger, in the
+        # runner's description as a scene adds it and attached in move_group's scene alike.
+        client.state = free
+        time.sleep(1.0)
+        # compute_fk answers in the model root whatever frame is asked; the carriage only
+        # translates there (no lift tilt), so the carriage frame is the root shifted.
+        at = client.fk_pose(free, _FINGER)
+        carriage = client.fk_pose(free, _CARRIAGE)
+        assert abs(carriage.orientation.w) > 1.0 - 1e-6, carriage
+        # Around the finger's collision shape, not its joint frame (4 cm up the jaw).
+        link = next(
+            el
+            for el in ET.fromstring(params["robot_description"]).findall("link")
+            if el.attrib["name"] == _FINGER
+        )
+        origin = link.find("collision/origin")
+        assert origin is not None, f"{_FINGER} has no collision shape"
+        local = [float(v) for v in origin.attrib["xyz"].split()]
+        # The shape's centre: the link origin plus ``local`` rotated by the link's quaternion.
+        q = at.orientation
+        t = [2 * c for c in _cross((q.x, q.y, q.z), local)]
+        u = _cross((q.x, q.y, q.z), t)
+        o = tuple(getattr(at.position, k) - getattr(carriage.position, k) for k in ("x", "y", "z"))
+        px, py, pz = (o[k] + local[k] + q.w * t[k] + u[k] for k in range(3))
+        tote = {
+            "prim": "Tote",
+            "link": _CARRIAGE,
+            "collision": [
+                {
+                    "shape": {"shape": "box", "half_extents_m": [_TOTE_HALF_M] * 3},
+                    "origin_xyz_rpy": [px, py, pz, 0.0, 0.0, 0.0],
+                }
+            ],
+        }
+        node._description = sim_scene_description(model.desc, {"link_attachments": [tote]})
+        box = CollisionObject(id="Tote", operation=CollisionObject.ADD)
+        box.header.frame_id = _CARRIAGE
+        box.primitives = [
+            SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[2 * _TOTE_HALF_M] * 3)
+        ]
+        box.primitive_poses = [Pose()]
+        box.primitive_poses[0].position.x = px
+        box.primitive_poses[0].position.y = py
+        box.primitive_poses[0].position.z = pz
+        scene = PlanningScene(is_diff=True)
+        scene.robot_state.is_diff = True
+        scene.robot_state.attached_collision_objects = [
+            AttachedCollisionObject(link_name=_CARRIAGE, object=box)
+        ]
+        apply = client.node.create_client(ApplyPlanningScene, "apply_planning_scene")
+        assert apply.wait_for_service(timeout_sec=10.0), "no apply_planning_scene"
+        applied = client._wait(apply.call_async(ApplyPlanningScene.Request(scene=scene)), 10.0)
+        assert applied.success
+        assert waivable() is True, logs
+        assert "valid=False" in logs[-1] and "Tote" in logs[-1], logs
+        print(f"hand in a carrier: {logs[-1]}")
