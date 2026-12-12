@@ -1350,10 +1350,14 @@ if _ROS2_AVAILABLE:
             # runner was already going to take say why.
             from openral_msgs.msg import SafetyStatus
 
+            # Depth 16, not 1: the kernel publishes transitions only, and on a slot group a
+            # refused slot's DROP_* is followed within microseconds by the next slot's
+            # DROP_NONE. At depth 1 the second overwrote the first before this callback ran,
+            # so the drop was never seen and its apply-wait timed out (aisle r13, m56).
             status_qos = QoSProfile(
                 reliability=QoSReliabilityPolicy.RELIABLE,
                 durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-                depth=1,
+                depth=16,
             )
             self._safety_status_sub = self.create_subscription(
                 SafetyStatus, _SAFETY_STATUS_TOPIC, self._on_safety_status, status_qos

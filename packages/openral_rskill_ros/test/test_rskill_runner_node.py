@@ -895,6 +895,13 @@ def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_while_it_sta
         assert reason is not None and "payload_world" in reason[0] and reason[1] is None, reason
 
 
+def test_the_safety_status_subscription_keeps_every_transition() -> None:
+    """A slot group's refused slot and the next slot's DROP_NONE arrive back to back: at
+    depth 1 the drop was overwritten before the callback ran (aisle m56)."""
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        assert runtime.skill_runner_node._safety_status_sub.qos_profile.depth >= 8
+
+
 def test_a_republished_standing_drop_is_not_a_new_drop() -> None:
     """The kernel republishes its standing status every second: a repeat of a drop that began
     before the tick was published must not end that tick's apply-wait (review of #487)."""
