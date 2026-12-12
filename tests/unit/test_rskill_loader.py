@@ -1267,3 +1267,47 @@ def test_offline_and_uncached_is_missing_only_in_offline_mode(
     assert missing_resource_cause(exc) is None
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     assert missing_resource_cause(exc) is exc
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind", "match"),
+    [
+        # Missing for good: the skill retires (ROSConfigError).
+        ("repo_not_found", ROSConfigError, "missing on the Hub: RepositoryNotFoundError"),
+        ("revision_not_found", ROSConfigError, "missing on the Hub: RevisionNotFoundError"),
+        ("entry_not_found", ROSConfigError, r"missing on the Hub: \w*EntryNotFoundError"),
+        ("gated", ROSConfigError, "gated"),
+        # An outage may clear by itself: the skill stays available (ROSRuntimeError).
+        ("unavailable", ROSRuntimeError, r"Failed to download rskill\.yaml"),
+    ],
+)
+def test_load_rskill_manifest_types_a_recorded_hub_reply(
+    tmp_path: Path, reply: str, kind: type[Exception], match: str
+) -> None:
+    """``load_rskill_manifest`` types a Hub failure as ``from_pretrained`` does (#829)."""
+    from openral_rskill.loader import load_rskill_manifest
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=hub_error(reply))
+    with _patch_hub(hub), pytest.raises(kind, match=match):
+        load_rskill_manifest(f"OpenRAL/zz-unpublished-{reply}")
+
+
+def test_load_rskill_manifest_calls_a_hub_timeout_an_outage(tmp_path: Path) -> None:
+    """A read that timed out is a ``ROSRuntimeError``, never a broken skill."""
+    import httpx
+    from openral_rskill.loader import load_rskill_manifest
+
+    timeout = httpx.ReadTimeout("read timed out")
+    hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=timeout)
+    with _patch_hub(hub), pytest.raises(ROSRuntimeError, match="read timed out"):
+        load_rskill_manifest("OpenRAL/zz-unpublished-timeout")
+
+
+def test_load_rskill_manifest_calls_a_missing_path_a_config_error(tmp_path: Path) -> None:
+    """A path that does not exist is not a Hub repo id either: ``ROSConfigError``, no fetch."""
+    from openral_rskill.loader import load_rskill_manifest
+
+    with pytest.raises(ROSConfigError, match="not a Hub repo id"):
+        load_rskill_manifest(str(tmp_path / "no" / "such" / "rskill"))
