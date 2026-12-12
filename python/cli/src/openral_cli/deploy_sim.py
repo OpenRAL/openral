@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Final
 import typer
 import yaml
 from openral_core import POLICY_KINDS, ROS_WRAPPER_KINDS, EmbodimentKind
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
@@ -1355,6 +1355,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     from openral_core.scene_paths import (
         SCENE_PEERS_ENV,
         parse_scene_peers,
+        refuse_peers_under_sros2,
         require_peer_domains,
     )
 
@@ -1362,6 +1363,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         peers = parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
     except ValueError as exc:
         raise ROSConfigError(str(exc)) from exc
+    refuse_peers_under_sros2(peers, os.environ)
     require_peer_domains(peers, os.environ.get("ROS_DOMAIN_ID"))
     if hal_mode == "real" and peers:
         from openral_core.clock_sync import (  # reason: real-with-peers only
@@ -3849,7 +3851,7 @@ def _preflight_preload_rskill(
             manifest, _ = rSkill.fetch_manifest(preload_rskill_id, revision=preload_rskill_revision)
         else:
             manifest = load_rskill_manifest(preload_rskill_id)
-    except ROSConfigError as exc:
+    except (ROSConfigError, ROSRuntimeError) as exc:  # a Hub outage: the runner says the same
         _console.print(
             f"[yellow]preflight:[/yellow] preload rSkill {preload_rskill_id!r} does not "
             f"resolve ({exc}); launching anyway — the runner will report the same failure."

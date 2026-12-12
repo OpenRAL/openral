@@ -38,6 +38,8 @@ TARGETS=(
     tests/integration/test_reasoner_palette_preserves_detector_coverage.py
     # Configured lifecycle peers reach the palette without a skill seed.
     tests/integration/test_reasoner_lifecycle_peers_without_seed.py
+    # #824: the reasoner leaving the graph reaches the dashboard as a stop.
+    tests/integration/test_reasoner_stop_reaches_dashboard.py
     # A repeated id-only deactivate is refused; the lifecycle node keeps serving.
     tests/integration/test_lifecycle_unavailable_transition_live.py
     # The E-stop sources and the supervisor refuse it too and keep braking.
@@ -230,6 +232,9 @@ ISOLATED_TARGETS=(
     # Asserts /openral/policy_state has NO publisher before it adds one; a HAL an
     # earlier test left behind would admit the skill early (#474).
     tests/integration/test_reasoner_palette_policy_state_gate.py
+    # #787: a retired rSkill survives every re-seed; it adds and removes the
+    # /openral/policy_state publisher too, so the same isolation applies.
+    tests/integration/test_reasoner_retired_rskills.py
     # Every MuJoCo twin heartbeats a fresh, empty attachment set, not only the
     # HALs with attach mechanics (kernel fails closed on an unstamped set).
     tests/integration/test_sim_sensor_bridge_attachment_heartbeat.py
@@ -316,6 +321,10 @@ ISOLATED_TARGETS=(
     # path without robot_yaml (an empty key aborts every goal, "Empty Tree"), the
     # footprint-sized backup-recovery tree with one. Real launch, every Nav2 server.
     tests/integration/test_nav2_backup_tree_live.py
+    # Issue #788: a differential base that coasts off its goal after the stop is
+    # not reported arrived -- the settle tree re-checks it and the controller turns
+    # it back. Real launch and Nav2 servers against fakes/fake_diff_base.py.
+    tests/integration/test_nav2_settled_dock_live.py
     # Nav2's side of issue #108: a filtered scan keeps a carried payload out
     # of the cost grid, and a self-return inside the robot's own footprint is
     # dropped while a real obstacle at the same bearing survives -- only a

@@ -509,6 +509,11 @@ def test_a_differential_base_docks_through_the_rotation_shim(config: Path) -> No
     assert follow_path["vx_max"] > 0  # MPPI's own params stay under FollowPath for the primary
     assert out["general_goal_checker"]["xy_goal_tolerance"] == mod.DIFF_DOCK_XY_TOLERANCE_M
     assert out["general_goal_checker"]["yaw_goal_tolerance"] == mod.DIFF_DOCK_YAW_TOLERANCE_RAD
+    # Accepted only on a stopped base, and the shim slows into the heading.
+    assert out["general_goal_checker"]["plugin"] == "nav2_controller::StoppedGoalChecker"
+    assert out["general_goal_checker"]["rot_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_RAD_S
+    assert out["general_goal_checker"]["trans_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_M_S
+    assert follow_path["max_angular_accel"] == mod.DIFF_DOCK_TURN_ACCEL_RAD_S2
     # The shim's terminal in-place turn must count as progress.
     assert out["progress_checker"]["plugin"] == "nav2_controller::PoseProgressChecker"
     assert out["progress_checker"]["required_movement_angle"] > 0
@@ -569,6 +574,70 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
     # Nothing else differs from the installed stock tree.
     sequence.remove(sequence[1])
     assert ET.tostring(built) == ET.tostring(ET.parse(stock).getroot())
+
+
+def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
+    """Navigation, then ``Repeat(Wait, replan to the goal while following)``: nothing else."""
+    import xml.etree.ElementTree as ET
+
+    mod = _import_launch_module()
+    stock = mod._stock_nav_to_pose_tree()
+    for base in (Path(stock).read_text(), mod.backup_recovery_tree(stock, 0.095, 0.05)):
+        built = ET.fromstring(mod.settle_tree(base, 1.5, 3))
+        settle = built.find(".//Sequence[@name='NavigateAndSettle']")
+        assert settle is not None
+        navigate, repeat = list(settle)
+        assert navigate.get("name") == "NavigateWithReplanning"
+        # No GoalUpdated guard: a ReactiveFallback halts it on every tick the rounds run.
+        assert built.find(".//Sequence[@name='NavigateAndSettle']//GoalUpdated") is None
+        assert repeat.tag == "Repeat"
+        assert repeat.get("num_cycles") == "3"
+        (round_,) = list(repeat)
+        wait, check = list(round_)
+        assert wait.tag == "Wait"
+        assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
+        # Each round replans to the live {goal} at the navigation's rate while it follows, so a
+        # replaced goal is driven to; its own path, as the navigation's {path} is emptied when
+        # the controller succeeds while a replan is in flight (ComputePathToPose.halt).
+        assert check.tag == "PipelineSequence"
+        replanning, recheck = list(check)
+        rate = navigate.find(".//RateController")
+        assert rate is not None
+        assert replanning.tag == "RateController"
+        assert replanning.get("hz") == rate.get("hz")
+        (replan,) = list(replanning)
+        plan = navigate.find(".//ComputePathToPose")
+        assert plan is not None
+        assert replan.tag == "ComputePathToPose"
+        assert replan.get("goal") == "{goal}"
+        assert replan.get("path") == "{settle_path}"
+        assert {k: v for k, v in replan.attrib.items() if k not in ("name", "path")} == {
+            k: v for k, v in plan.attrib.items() if k != "path"
+        }
+        follow = navigate.find(".//FollowPath")
+        assert follow is not None
+        assert recheck.tag == "FollowPath"
+        assert recheck.get("path") == "{settle_path}"
+        assert {k: v for k, v in recheck.attrib.items() if k not in ("name", "path")} == {
+            k: v for k, v in follow.attrib.items() if k != "path"
+        }
+        # Still the first child of the outer recovery: a failed re-check gets its recovery.
+        recovery = built.find(".//RecoveryNode[@name='NavigateRecovery']")
+        assert recovery is not None
+        assert next(iter(recovery)) is settle
+        # Unwrapped, it is the tree it was built from.
+        recovery.remove(settle)
+        recovery.insert(0, navigate)
+        assert ET.tostring(built) == ET.tostring(ET.fromstring(base))
+    assert 'num_cycles="2"' in mod.settle_tree(Path(stock).read_text(), 1.0)
+
+
+def test_settle_tree_refuses_a_tree_without_the_navigation_sequence() -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    mod = _import_launch_module()
+    with pytest.raises(ROSConfigError, match="NavigateWithReplanning"):
+        mod.settle_tree('<root><BehaviorTree ID="MainTree"><Wait/></BehaviorTree></root>', 1.0)
 
 
 def test_shipped_configs_leave_the_tree_key_unset() -> None:
@@ -645,3 +714,22 @@ def test_the_backup_distance_clears_an_obstacle_dead_ahead() -> None:
     assert mod.backup_distance_m(None, 0.01, 0.05) is None
     outside = [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)]  # origin outside the outline
     assert mod.backup_distance_m(outside, 0.0, 0.0) is None
+
+
+def test_only_a_differential_base_gets_the_settle_tree() -> None:
+    """``settle_tree`` applies to ``base_kinematics: differential`` only, never to a named tree."""
+    from openral_core import RobotDescription
+
+    mod = _import_launch_module()
+    params = yaml.safe_load(_CONFIG_PATH.read_text())
+
+    def tree(robot: str, p: dict[str, Any]) -> str:
+        desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / robot / "robot.yaml"))
+        text, _log = mod._nav_to_pose_tree_text(p, desc)
+        return text or Path(mod._stock_nav_to_pose_tree()).read_text()
+
+    assert "SettleRounds" not in tree("panda_mobile", params)  # omni
+    assert "SettleRounds" in tree("openamrobot_v2", params)  # differential
+    named = yaml.safe_load(_CONFIG_PATH.read_text())
+    named["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/own/tree.xml"
+    assert "SettleRounds" not in tree("openamrobot_v2", named)

@@ -176,6 +176,16 @@ enclave present, the signed governance admits the domain, and the signed permiss
 really deny the protected surfaces (an allow-everything keystore made with plain
 `ros2 security create_enclave` is refused).
 
+A robot with peers (`OPENRAL_SCENE_PEERS`, ADR-0137) cannot run secured yet: its
+`peer_voxels` node joins each peer's `ROS_DOMAIN_ID`, and the keystore covers only
+this robot's domain, so under Enforce the peer grid would never arrive and the kernel
+would refuse every chunk (`peer_voxel_unavailable`): the robot would start and never
+move. `openral deploy run` and the deploy launch refuse peers up front while
+`ROS_SECURITY_ENABLE=true` (`openral_core.scene_paths.refuse_peers_under_sros2`) until
+the keystore covers the peer domains (#793). Until then a scene with peers runs without
+SROS2, so every robot of it stays on one host under LOCALHOST discovery: a networked
+real robot must run SROS2.
+
 ### Set it up
 
 ```bash

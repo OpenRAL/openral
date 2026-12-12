@@ -1002,6 +1002,30 @@ def test_base_twist_latches_command_for_odom() -> None:
     assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
+def test_a_measured_base_twist_is_odoms_over_the_command() -> None:
+    """#788: a backend that measures its base (``obs["base_twist"]``, the Isaac wheel base)
+    reports that, not the latched command, so a base coasting on after a zero command reads
+    as moving; a malformed measurement raises rather than falling back to the command."""
+    model, data = _build_planar_base_mjcf()
+    env = FakeSimEnv(action_dim=11, handles=(model, data))
+    hal = SimAttachedHAL(env, _two_dof_description(), body_twist_dt_s=0.05)
+    hal.connect()
+    hal.send_action(
+        Action(
+            control_mode=ControlMode.BODY_TWIST,
+            horizon=1,
+            body_twist=[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+        )
+    )
+    hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.1, 0, 0, 0, 0, 0.2]}
+    assert hal.base_twist == pytest.approx((0.1, 0.0, 0.0, 0.0, 0.0, 0.2))
+    hal.stop_stale_motion()  # drops the command; the measurement still reads the coast
+    assert hal.base_twist == pytest.approx((0.1, 0.0, 0.0, 0.0, 0.0, 0.2))
+    hal._last_obs["base_twist"] = [0.1, 0.0, 0.2]
+    with pytest.raises(ROSRuntimeError, match="expected 6"):
+        _ = hal.base_twist
+
+
 def test_idle_step_clears_base_twist_for_odom() -> None:
     """An idle HOLD step stops the base, so ``base_twist`` must read zero after it.
 

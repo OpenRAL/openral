@@ -98,18 +98,40 @@ smoother, so on the relay path Nav2 slows to the bound instead of tripping the
 kernel's E-stop. `g1` runs at 0.5 m/s and 1.0 rad/s; `r1pro` at 0.5 m/s (the
 base file's `vx`) and 0.3 rad/s.
 
-**A differential base docks on the goal pose.** With `base_kinematics:
-differential` (`openamrobot_v2`) the launch wraps MPPI in
+**A differential base docks on the goal pose, and stops there.** With
+`base_kinematics: differential` (`openamrobot_v2`) the launch wraps MPPI in
 `RotationShimController` (`_dock_differential`): MPPI drives to the goal
 position with `GoalAngleCritic` off, then the shim turns in place to the goal
-heading; the goal checker tightens to 0.03 m / 0.02 rad, and a
-`PoseProgressChecker` counts that turn as progress. `GoalAngleCritic` stays on
+heading, slowing into it at 0.5 rad/s² (half the AMR drive's own 1.0 rad/s²
+ramp, so the base follows the profile despite the command latency). The goal
+checker is a `StoppedGoalChecker` at 3 cm / 0.5 deg that also needs the
+measured odometry twist under 0.01 m/s and 0.02 rad/s, and a
+`PoseProgressChecker` counts the turn as progress. `GoalAngleCritic` stays on
 only inside the 3 cm tolerance, so MPPI still steers the heading if the shim's
-in-place turn is blocked by a nearby obstacle. MPPI alone (it can't
+in-place turn is blocked by a nearby obstacle.
 
-strafe, and the goal-angle critic turns it 0.5 m out) stopped 7-13 cm and
-2.5 deg off on the AMR restock aisle; with the shim, 2-10 cm and <= 1.3 deg,
-the rest being SLAM map error.
+The controller's success still leaves a base that may be moving: a drive ramps
+to a stop after its zero command. So the base's navigate-to-pose tree
+(`settle_tree`) follows the navigation with two rounds of a 1 s `Wait`, a fresh
+`ComputePathToPose` to the goal and one more `FollowPath` on that path, so a correction is
+itself re-checked. The round plans its own path because Nav2 empties `{path}` when the
+controller succeeds while a replan is in flight (`ComputePathToPose`'s `halt()`), and a
+`FollowPath` on an empty path aborts a goal the base already reached. On a base that stood still inside the
+tolerance it succeeds at once; a base that settled outside it is driven back,
+or the controller fails into the tree's recovery. `NavigateToPose`, and so the
+navigation rSkill's result to the reasoner, succeeds only after that check.
+Each round replans to the live goal at the navigation's 1 Hz while it follows
+(`PipelineSequence` with a `RateController`), so a goal that replaces this one during the
+rounds is driven to, within one replan period, as in Nav2's own tree; one that arrives in
+the last round is not re-checked after its stop. Nav2's `GoalUpdated` cannot guard the
+rounds: a `ReactiveFallback` halts it on every tick, and a halted one only re-reads the goal.
+`tests/integration/test_nav2_settled_dock_live.py` runs it against a base
+that coasts 3 deg past its first stop.
+
+History on the AMR restock aisle (true pose): MPPI alone (it can't strafe, and
+the goal-angle critic turns it 0.5 m out) stopped 7-13 cm and 2.5 deg off; the
+shim with a 3 cm / 0.02 rad checker (#774) 1.3-6.3 cm and 1.1-3.5 deg, the
+base accepted while still turning at 0.4 rad/s and then coasting 4-5 deg.
 
 **Opt-in supervised relay, for bases without `base_joints`.** A robot that
 advertises `body_twist` but declares no `base_joints` (today `g1`, `r1pro`) gets

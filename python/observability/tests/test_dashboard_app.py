@@ -14,7 +14,7 @@ import gzip
 import hashlib
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -267,7 +267,7 @@ async def test_post_transcribe_rejects_empty_body() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         resp = await client.post("/api/transcribe", content=b"")
         assert resp.status_code == 400
-        assert "empty audio" in resp.json()["error"]
+        assert resp.json() == {"ok": False, "error": "empty audio body"}
 
 
 @pytest.mark.asyncio
@@ -284,6 +284,43 @@ async def test_post_transcribe_returns_503_when_faster_whisper_missing(
         resp = await client.post("/api/transcribe", content=b"\x00\x01\x02\x03")
         assert resp.status_code == 503
         assert "speech-to-text unavailable" in resp.json()["error"]
+
+
+@pytest.mark.asyncio
+async def test_post_transcribe_caps_the_body_before_buffering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The route's own cap, not the OTLP receiver's 64 MiB: a declared Content-Length over
+    # it is refused before reading, and a body without one stops at the cap while streaming.
+    from openral_observability.dashboard import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_STT_MAX_BYTES", 10)
+    app = create_app(TelemetryStore())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+        declared = await client.post("/api/transcribe", content=b"x" * 11)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for _ in range(4):
+                yield b"xxxx"
+
+        streamed = await client.post("/api/transcribe", content=chunks())
+    for resp in (declared, streamed):
+        assert resp.status_code == 413, resp.text
+        assert resp.json()["error"] == "request body exceeds 10 bytes"
+
+
+@pytest.mark.asyncio
+async def test_post_transcribe_takes_one_clip_at_a_time() -> None:
+    # Whisper runs one clip at a time; a second upload meanwhile is told so, not queued.
+    app = create_app(TelemetryStore())
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="http://localhost") as client,
+        app.state.stt_lock,
+    ):
+        busy = await client.post("/api/transcribe", content=b"\x00\x01")
+    assert busy.status_code == 503 and "busy" in busy.json()["error"]
 
 
 @pytest.mark.asyncio
@@ -551,7 +588,7 @@ def test_bounded_decode_skips_corrupt_frames() -> None:
             pass
     # Same outcome as faster-whisper's own decoder: the frames before the corruption,
     # no exception (PyAV ends its decode generator once it has raised).
-    pcm_out = app_mod._decode_audio_bounded(bytes(data))
+    pcm_out = app_mod._decode_audio_bounded(bytes(data), app_mod._STT_MAX_SECONDS)
     assert pcm_out.size > 0
     faster_whisper = pytest.importorskip("faster_whisper")
     assert pcm_out.size == faster_whisper.decode_audio(io.BytesIO(bytes(data))).size

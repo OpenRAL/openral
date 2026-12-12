@@ -16,6 +16,12 @@ A thin rclpy lifecycle node around [`openral_reasoner.ReasonerCore`](../../pytho
 | `/openral/prompt` | `openral_msgs/PromptStamped` | operator goals (Tier D, always preempts) |
 | `/openral/safety_status` | `openral_msgs/SafetyStatus` (latched) | rendered as `## SAFETY`; a new latch forces a Tier-A tick |
 
+**Services**
+
+| Service | Type | Use |
+|---|---|---|
+| `/openral/readmit_rskills` | `std_srvs/Trigger` | operator re-admit: lifts every retired rSkill (retired after a GPU out-of-memory or a config / capability failure, and kept out of every palette re-seed; a `/openral/skill_registry_changed` lifts the config-error ones) and re-seeds the palette; fails, keeping them retired, when the palette cannot be rebuilt. Served while configured |
+
 Tier A (`/openral/failure/safety`) preempts at `severity >= SEVERITY_WARN`; tiers B and C (`hal`, `sensor`, `rskill`, `wam`, `critic`) at `SEVERITY_FAIL`. A matching `KIND_OBJECT_QUERY` on `/openral/failure/world_state` cancels the active manipulation and re-grounds within the per-task dispatch cap; it never produces a human handoff or changes e-stop behaviour. The node drops the FailureTriggers it publishes itself on `/openral/failure/rskill`. A HAL grasp miss (`KIND_GRASP_OUTCOME`) rides the same ladder and renders as a `[grasp_miss]` line in `## EXECUTION`.
 
 **Tool dispatch.** Each tick the LLM picks one [`ReasonerToolCall`](../../python/core/src/openral_core/schemas.py) variant. Effect tools:

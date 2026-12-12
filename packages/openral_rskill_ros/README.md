@@ -37,7 +37,8 @@ the runner): `runtime_node` (the composed `world_state` + `skill_runner`), the C
 tracker, segmenter, octomap bridge, SLAM, Nav2, reward monitor, dashboard, Foxglove) are
 switched by launch arguments. A scene that lists peer robots (`OPENRAL_SCENE_PEERS`, ADR-0137)
 also gets a `peer_voxels` node; the launch fails if the kernel has no world-voxel check to
-receive it.
+receive it, and while `ROS_SECURITY_ENABLE=true` (the SROS2 keystore does not cover the peer
+domains, #793).
 
 The launch loads `robot.yaml`, calls `openral_safety.envelope_loader.compute_intersection`
 and passes each field to the safety kernel as a ROS parameter. No envelope file is written;
@@ -204,7 +205,7 @@ fields, never on prose. `FAILURE_NONE` on a failed result means "unknown, read t
 | Kind | Value | Set by |
 |---|---|---|
 | `FAILURE_NONE` | 0 | success (or a producer without the field) |
-| `FAILURE_CONFIG_ERROR` | 1 | `ROSConfigError`: bad manifest, unusable approach manifest, bad success condition |
+| `FAILURE_CONFIG_ERROR` | 1 | `ROSConfigError`: bad manifest, unusable approach manifest, bad success condition; a load that can never succeed (`openral_rskill.missing_resource_error`: weights repo, revision or file missing on the Hub, gated, token rejected, a missing local file, uncached under `HF_HUB_OFFLINE=1`) |
 | `FAILURE_CAPABILITY_MISMATCH` | 2 | `ROSCapabilityMismatch`: a `check_manifest_gates` refusal (kind, `any` tag on an actuating skill, embodiment, capabilities, sensors, gripper encoding) |
 | `FAILURE_RUNTIME_ERROR` | 3 | `ROSRuntimeError` (incl. quantization / GPU OOM); starting pose not reached after the move |
 | `FAILURE_SAFETY_ESTOP` | 4 | `ROSEStopRequested` |
@@ -213,7 +214,7 @@ fields, never on prose. `FAILURE_NONE` on a failed result means "unknown, read t
 | `FAILURE_DEADLINE_MISSED` | 7 | budget lapsed, clock stalled, or declaration expired; `ROSDeadlineMissed` |
 | `FAILURE_CANCELLED` | 8 | cancel honoured |
 | `FAILURE_OBJECT_NOT_FOUND` | 9 | `ROSObjectNotInMemory`: the tracker exhausted the goal's object search |
-| `FAILURE_UNKNOWN` | 255 | a non-`ROSError` escaped |
+| `FAILURE_UNKNOWN` | 255 | any other non-`ROSError` escaped, incl. a download error that may clear by itself (Hub 5xx, timeout) |
 
 `ROSSafetyViolation` other than `ROSEStopRequested` has no kind: it goes to the safety
 supervisor, never into a Result. An action the kernel never applied is typed by the kernel's
