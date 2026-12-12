@@ -88,7 +88,7 @@ def test_a_turned_wrist_is_not_home() -> None:
     """Openarm's joints 6 and 7 share link7's origin: only the fingers show the turn."""
     from openral_core.kinematics import hand_positions
 
-    d = RobotDescription.from_yaml(Path("robots/openarm/robot.yaml"))
+    d = RobotDescription.from_yaml(str(Path("robots/openarm/robot.yaml")))
     zero = {j.name: 0.0 for j in d.joints}
     turned = {**zero, "left_joint7": 1.0}
     gap = np.linalg.norm(
@@ -110,7 +110,7 @@ def test_the_retired_home_pose_key_is_refused_not_dropped() -> None:
 def test_a_robot_without_a_gripper_is_judged_at_its_chain_tips() -> None:
     from openral_core.kinematics import hand_positions
 
-    d = RobotDescription.from_yaml(Path("robots/ur5e/robot.yaml"))
+    d = RobotDescription.from_yaml(str(Path("robots/ur5e/robot.yaml")))
     assert not [j for j in d.joints if j.role == "gripper"]
     zero = {j.name: 0.0 for j in d.joints}
     tips = hand_positions(d, zero)
@@ -124,11 +124,15 @@ def test_an_open_jaw_is_not_a_moved_hand() -> None:
     from openral_core.kinematics import hand_positions
 
     for robot in ("franka_panda", "aloha_bimanual", "sawyer"):
-        d = RobotDescription.from_yaml(Path(f"robots/{robot}/robot.yaml"))
+        d = RobotDescription.from_yaml(str(Path(f"robots/{robot}/robot.yaml")))
         closed = {j.name: 0.0 for j in d.joints}
         opened = {
             **closed,
-            **{j.name: j.position_limits[1] for j in d.joints if j.role == "gripper"},
+            **{
+                j.name: j.position_limits[1]
+                for j in d.joints
+                if j.role == "gripper" and j.position_limits is not None
+            },
         }
         a, b = hand_positions(d, closed), hand_positions(d, opened)
         assert max(float(np.linalg.norm(a[k] - b[k])) for k in a) < 1e-9, robot
