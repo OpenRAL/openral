@@ -80,8 +80,15 @@ Interbotix tooling, then relaunch the HAL lifecycle node. The same
 `InterbotixXSTransport` carries the commands and joint states; confirming
 them on a real cell is still the #250 on-rig work.
 
-Evidence: `tests/unit/test_aloha.py::TestSafety` (in-memory torque seam) and
-the attended `tests/hil/test_aloha.py::TestAlohaDownstreamEStop`.
+Evidence: `tests/unit/test_aloha.py::TestSafety` (in-memory torque seam),
+`tests/integration/test_aloha_hal_xs_sdk_sim.py` (the whole real-mode chain
+against two of Interbotix's `xs_sdk_sim` followers: the stock
+`linear_position` gripper refused, both arms driven, one arm silenced → stale
+and refused, e-stop torques the live arm off and reports the silent one
+unacknowledged; skips without `xs_sdk_sim.py`) and the attended
+`tests/hil/test_aloha.py::TestAlohaDownstreamEStop`. The sim stands in for the
+`xs_sdk` interface only: the cell's namespaces and `motor_config`, the physical
+gripper range and servo speed at `profile_velocity: 0` stay rig-only.
 
 ## See also
 
