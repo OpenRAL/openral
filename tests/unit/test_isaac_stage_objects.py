@@ -394,7 +394,7 @@ def test_a_link_attachment_reaches_the_robot_spec() -> None:
     assert f'<link name="{link}"' in urdf
     opts = IsaacSimOptions.model_validate({"link_attachments": [{"prim": "Tote", "link": link}]})
     assert _environment_spec(opts)["link_attachments"] == [
-        {"prim": "Tote", "link": link, "carries": []}
+        {"prim": "Tote", "link": link, "carries": [], "collision": []}
     ]
 
 

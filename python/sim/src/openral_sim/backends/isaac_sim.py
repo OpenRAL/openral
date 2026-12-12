@@ -1071,7 +1071,8 @@ class IsaacLinkAttachment(BaseModel):
     #: The prim's collision primitives in ``link``'s frame (``LinkCollisionGeometry``
     #: entries without ``link_name``). Set, the prim is a rigid link of the robot for the
     #: kernel and the octomap self-filter (``openral_core.sim_scene_description``), so it
-    #: leaves no trail in the world map while it rides the robot.
+    #: leaves no trail in the world map while it rides the robot. The sidecar refuses a prim
+    #: whose bounds centre is over 5 cm from these boxes' (a spawn moved without it, #834).
     collision: list[dict[str, Any]] = Field(default_factory=list)
     #: Set with ``collision``: the carried objects sit in the prim's bounding box raised by
     #: this much, and the octomap self-filter drops that box's points while the base drives
@@ -2950,8 +2951,7 @@ def _environment_spec(opts: IsaacSimOptions) -> dict[str, Any]:
     )
     for attachment in spec["link_attachments"]:
         attachment.pop("robot", None)  # which robot carries it is decided here, not by the sidecar
-        # The carrier's kernel/self-filter geometry: openral_core.sim_scene_description's.
-        attachment.pop("collision", None)
+        # ``collision`` stays: the sidecar checks the prim is authored where it says (#834).
         attachment.pop("contents_above_m", None)
     return spec
 

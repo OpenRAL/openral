@@ -936,6 +936,61 @@ def attachment_local_pose(
     return np.asarray(parent_from_world @ world_from_link @ link_from_prim, dtype=np.float64)
 
 
+# How far a link attachment's bounds centre may sit from its declared collision boxes' (#834).
+# ponytail: 0.05 m is a guess; the stock tote's visual-vs-collider offset is unmeasured.
+_ATTACHMENT_POSE_TOLERANCE_M = 0.05
+
+
+def attachment_pose_offset_m(
+    link_from_prim: NDArray[np.float64],
+    local_bounds: tuple[NDArray[np.float64], NDArray[np.float64]],
+    collision: Sequence[Mapping[str, Any]] | None,
+) -> float | None:
+    """Distance from a link attachment's authored place to where its ``collision`` says it sits.
+
+    Both centres are of axis-aligned boxes in the link frame: the prim's own-frame
+    ``local_bounds`` moved by ``link_from_prim``, and the declared box primitives
+    (``{shape: {shape: box, half_extents_m}, origin_xyz_rpy}``, URDF rpy). ``None`` with no
+    box in ``collision`` or no geometry bounds (an empty prim's are infinite).
+
+    Example:
+        >>> import numpy as np
+        >>> box = {
+        ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.1, 0.1]},
+        ...     "origin_xyz_rpy": [0.3, 0.0, -0.4, 0.0, 0.0, 0.0],
+        ... }
+        >>> tote = np.eye(4)
+        >>> tote[:3, 3] = (0.3, 0.0, -0.4)
+        >>> bounds = (np.full(3, -0.1), np.full(3, 0.1))
+        >>> round(attachment_pose_offset_m(tote, bounds, [box]), 6)
+        0.0
+        >>> attachment_pose_offset_m(tote, bounds, []) is None
+        True
+    """
+    boxes = [c for c in collision or [] if (c.get("shape") or {}).get("shape") == "box"]
+    lo, hi = (np.asarray(b, dtype=np.float64) for b in local_bounds)
+    if not boxes or not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+        return None
+
+    def corners(
+        m: NDArray[np.float64], c_lo: NDArray[np.float64], c_hi: NDArray[np.float64]
+    ) -> Any:
+        """The box ``c_lo..c_hi``'s 8 corners moved by ``m``, one per column."""
+        grid = np.array(np.meshgrid(*zip(c_lo, c_hi, strict=True))).reshape(3, -1)
+        return m[:3, :3] @ grid + m[:3, 3:4]
+
+    def mid(points: Any) -> Any:
+        return (points.min(axis=1) + points.max(axis=1)) / 2.0
+
+    declared = []
+    for c in boxes:
+        half = np.asarray(c["shape"]["half_extents_m"], dtype=np.float64)
+        x, y, z, roll, pitch, yaw = (float(v) for v in c.get("origin_xyz_rpy") or [0.0] * 6)
+        declared.append(corners(pose_matrix((x, y, z), _rpy_quat(roll, pitch, yaw)), -half, half))
+    prim = corners(np.asarray(link_from_prim, dtype=np.float64), lo, hi)
+    return float(np.linalg.norm(mid(prim) - mid(np.hstack(declared))))
+
+
 @dataclass
 class LinkAttachment:
     """One ``link_attachments`` prim and what keeps it on its link (``_add_link_attachments``)."""
@@ -2936,7 +2991,10 @@ class IsaacManifestScene(IsaacSceneBase):
 
         Raises:
             RuntimeError: the prim is missing, is an instance proxy (it cannot be authored
-                on), or the link is not in the imported robot.
+                on), the link is not in the imported robot, or the prim's bounds centre is
+                over ``_ATTACHMENT_POSE_TOLERANCE_M`` from its declared ``collision`` boxes'
+                (``attachment_pose_offset_m``; #834: a spawn moved without its tote put the
+                tote inside the lift and PhysX threw the robot out of the scene).
         """
         from isaacsim.core.utils.stage import get_current_stage
         from pxr import UsdGeom, UsdPhysics
@@ -2973,6 +3031,17 @@ class IsaacManifestScene(IsaacSceneBase):
             ).T
             UsdPhysics.RigidBodyAPI.Apply(prim).CreateKinematicEnabledAttr(True)
             lo, hi = prim_own_bounds(prim)
+            link_from_prim = np.asarray(
+                np.linalg.inv(world_from_link) @ world_from_prim, dtype=np.float64
+            )
+            offset = attachment_pose_offset_m(link_from_prim, (lo, hi), att.get("collision"))
+            if offset is not None and offset > _ATTACHMENT_POSE_TOLERANCE_M:
+                raise RuntimeError(
+                    f"link attachment {path} sits {offset:.3f} m from where its collision "
+                    f"boxes put it on {link!r} (tolerance {_ATTACHMENT_POSE_TOLERANCE_M} m): "
+                    "the robot's spawn (base_pose) was likely moved without moving this prim, "
+                    "or the prim without the robot; move both together or regenerate the scene"
+                )
             xform = UsdGeom.Xformable(prim)
             xform.ClearXformOpOrder()
             self._attachments.append(
@@ -2981,9 +3050,7 @@ class IsaacManifestScene(IsaacSceneBase):
                     link=link,
                     xform_op=xform.AddTransformOp(opSuffix="attachment"),
                     parent_from_world=np.asarray(np.linalg.inv(parent), dtype=np.float64),
-                    link_from_prim=np.asarray(
-                        np.linalg.inv(world_from_link) @ world_from_prim, dtype=np.float64
-                    ),
+                    link_from_prim=link_from_prim,
                     root_from_link=np.asarray(
                         np.linalg.inv(world_from_root) @ world_from_link, dtype=np.float64
                     ),
@@ -2993,7 +3060,8 @@ class IsaacManifestScene(IsaacSceneBase):
             )
             print(
                 f"[isaac_manifest_scene] {path} rides {link} (kinematic), at "
-                f"{np.round(world_from_prim[:3, 3], 4).tolist()}",
+                f"{np.round(world_from_prim[:3, 3], 4).tolist()}"
+                + ("" if offset is None else f", {offset:.3f} m from its collision boxes"),
                 flush=True,
             )
         for att in self._attachments:

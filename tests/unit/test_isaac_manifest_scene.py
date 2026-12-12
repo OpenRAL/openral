@@ -1579,6 +1579,74 @@ def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(
     assert all(a <= c <= b for a, c, b in zip(lo, carton_in_tote, hi, strict=True))
 
 
+def _box(half: list[float], origin: list[float]) -> dict[str, Any]:
+    return {"shape": {"shape": "box", "half_extents_m": half}, "origin_xyz_rpy": origin}
+
+
+# A tote's floor and two walls on lift_carriage_link, as Pro's amr_shelf_aisle declares it:
+# the collision AABB is x 0.22..0.52, y -0.2..0.2, z -0.43..-0.28 (centre 0.37, 0, -0.355).
+_TOTE = [
+    _box([0.15, 0.2, 0.005], [0.37, 0.0, -0.425, 0.0, 0.0, 0.0]),
+    _box([0.005, 0.2, 0.075], [0.225, 0.0, -0.355, 0.0, 0.0, 0.0]),
+    _box([0.005, 0.2, 0.075], [0.515, 0.0, -0.355, 0.0, 0.0, 0.0]),
+]
+
+
+def _tote_at(x: float) -> npt.NDArray[np.float64]:
+    pose = np.eye(4)
+    pose[:3, 3] = (x, 0.0, -0.355)
+    return pose
+
+
+_TOTE_BOUNDS = (np.array([-0.15, -0.2, -0.075]), np.array([0.15, 0.2, 0.075]))
+
+
+def test_a_link_attachment_where_its_collision_says_has_no_offset(_manifest_scene_mod: Any) -> None:
+    offset = _manifest_scene_mod.attachment_pose_offset_m(_tote_at(0.37), _TOTE_BOUNDS, _TOTE)
+    assert offset == pytest.approx(0.0, abs=1e-9)
+
+
+def test_a_link_attachment_left_behind_by_a_moved_spawn_is_measured(
+    _manifest_scene_mod: Any,
+) -> None:
+    """#834: the spawn moved 0.423 m, the tote did not, and PhysX threw the robot out."""
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37 + 0.423), _TOTE_BOUNDS, _TOTE
+    )
+    assert offset == pytest.approx(0.423)
+    assert offset > _manifest_scene_mod._ATTACHMENT_POSE_TOLERANCE_M
+
+
+def test_a_pitched_collision_box_is_rotated_before_its_bounds(_manifest_scene_mod: Any) -> None:
+    # A sloped wall, pitched as Pro's tote walls are: its corners reach
+    # x = ±(hx·cos p + hz·sin p), z = ±(-hx·sin p + hz·cos p) about its origin.
+    half, pitch = [0.002, 0.2, 0.068], 0.161308
+    wall = _box(half, [0.24, 0.0, -0.35, 0.0, pitch, 0.0])
+    ex = half[0] * math.cos(pitch) + half[2] * math.sin(pitch)
+    ez = half[0] * math.sin(pitch) + half[2] * math.cos(pitch)
+    lo, hi = np.array([-ex, -0.2, -ez]), np.array([ex, 0.2, ez])
+    pose = np.eye(4)
+    pose[:3, 3] = (0.24, 0.0, -0.35)
+    assert _manifest_scene_mod.attachment_pose_offset_m(pose, (lo, hi), [wall]) == pytest.approx(
+        0.0, abs=1e-9
+    )
+    # Pitch about y only grows x and z: a prim 0.1 m along y is 0.1 m off.
+    pose[1, 3] = 0.1
+    assert _manifest_scene_mod.attachment_pose_offset_m(pose, (lo, hi), [wall]) == pytest.approx(
+        0.1
+    )
+
+
+def test_a_link_attachment_without_box_collision_is_not_checked(_manifest_scene_mod: Any) -> None:
+    offset_m = _manifest_scene_mod.attachment_pose_offset_m
+    assert offset_m(_tote_at(5.0), _TOTE_BOUNDS, None) is None
+    assert offset_m(_tote_at(5.0), _TOTE_BOUNDS, []) is None
+    sphere = {"shape": {"shape": "sphere", "radius_m": 0.1}, "origin_xyz_rpy": [0.0] * 6}
+    assert offset_m(_tote_at(5.0), _TOTE_BOUNDS, [sphere]) is None
+    empty = (np.full(3, np.inf), np.full(3, -np.inf))  # an empty prim's GfRange3d
+    assert offset_m(_tote_at(5.0), empty, _TOTE) is None
+
+
 # ── several robots in one stage (openral-pro#99) ──────────────────────────────
 
 
