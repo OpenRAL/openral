@@ -1908,8 +1908,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // every other check here reaches report with advisory == false.
         // A carried payload touching the world: the chunk is refused, the arm keeps its last
         // accepted command, nothing latches. The robot's own links (world, self, peer) and the
-        // payload against the robot or a peer still stop below.
-        if (payload_world_refuses_ && na.tag == 'a' && std::strcmp(kind, "world") == 0) {
+        // payload against the robot or a peer still stop below. Only a voxel contact ('v'):
+        // the contact-force gate ('f') and a declared place target ('p') keep their own
+        // verdicts, and an advisory hit keeps the advisory band's cap below.
+        if (payload_world_refuses_ && na.tag == 'a' && nb.tag == 'v' && !hit.advisory &&
+            std::strcmp(kind, "world") == 0) {
           ++payload_world_refusals_;
           last_drop_reason_ = "payload_world_contact";
           publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
