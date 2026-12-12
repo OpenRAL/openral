@@ -730,7 +730,67 @@ def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
         wait("restock")
 
 
-def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_back() -> None:
+_TOTE = "Tote"
+
+
+@pytest.fixture
+def state_validity() -> Iterator[tuple[Any, Any, Any]]:
+    """A ``/check_state_validity`` fake on a live rclpy graph, the runner's client on it,
+    and the OpenAMR v2 with a Tote on its lift carriage (the restock station's scene).
+
+    Yields ``(fake, client, description)``; the fake answers the hand inside the Tote.
+    """
+    if importlib.util.find_spec("moveit_msgs") is None:
+        pytest.skip("moveit_msgs not on PYTHONPATH; install ros-jazzy-moveit-msgs")
+    import os
+
+    import rclpy
+    from moveit_msgs.srv import GetStateValidity
+    from openral_core import sim_scene_description
+    from openral_core.moveit_config import moveit_hand_contact_pairs
+    from openral_core.schemas import RobotDescription
+    from rclpy.executors import MultiThreadedExecutor
+
+    from tests.unit.fakes.fake_state_validity_service import FakeStateValidityService
+
+    tote = {
+        "prim": _TOTE,
+        "link": "lift_carriage_link",
+        "collision": [
+            {
+                "shape": {"shape": "box", "half_extents_m": [0.015] * 3},
+                "origin_xyz_rpy": [0.3, 0.2, 0.1, 0.0, 0.0, 0.0],
+            }
+        ],
+    }
+    desc = sim_scene_description(
+        RobotDescription.from_yaml(str(_REPO / "robots/openamrobot_v2/robot.yaml")),
+        {"link_attachments": [tote]},
+    )
+    context = rclpy.Context()
+    # A domain of this run's own: another test's move_group must not answer.
+    rclpy.init(context=context, domain_id=150 + os.getpid() % 70)
+    executor = MultiThreadedExecutor(context=context)
+    nodes = [rclpy.create_node(n, context=context) for n in ("fake_move_group", "runner")]
+    try:
+        fake = FakeStateValidityService(nodes[0])
+        fake.answer(valid=False, contacts=moveit_hand_contact_pairs(desc)[:2])
+        client = nodes[1].create_client(GetStateValidity, "/check_state_validity")
+        for node in nodes:
+            executor.add_node(node)
+        spin = threading.Thread(target=executor.spin, daemon=True)
+        spin.start()
+        yield fake, client, desc
+    finally:
+        executor.shutdown()
+        for node in nodes:
+            node.destroy_node()
+        context.try_shutdown()
+
+
+def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_back(
+    state_validity: tuple[Any, Any, Any],
+) -> None:
     """The move home builds the MoveIt rSkill with the ``home`` named pose (planned in the
     ``openral_home`` group, grippers excluded), replays it, and turns any planning failure
     (no move_group, a colliding start) into ``ROSPlanningError``; a safety stop passes through
@@ -765,36 +825,32 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
             raise outcome["run"]
         return bool(outcome["run"])
 
-    asked: list[int] = []
-
-    def hand_in_tote() -> bool:
-        asked.append(1)
-        return True
+    fake, client, desc = state_validity
+    hand_in_tote = [(_TOTE, "openarm_left_ee_link1"), (_TOTE, "openarm_left_ee_link2")]
 
     node = SimpleNamespace(
         _moveit_arrival=lambda: {"arrival_tolerance_rad": 0.1},
-        _description=SimpleNamespace(
-            home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},
-            joints=[
-                SimpleNamespace(name="lift", role="torso"),
-                SimpleNamespace(name="arm_2", role="arm"),
-                SimpleNamespace(name="jaw", role="gripper"),
-            ],
-        ),
+        _description=desc,
         _skill_resolver=lambda **_kw: None,  # an opaque resolver: built, then checked
         get_parameter=lambda _n: SimpleNamespace(value="OpenRAL/rskill-moveit-multi-motion"),
         _build_and_check=build,
         _run_approach_skill=run,
         _approach_actions_sent=0,
-        # The start collides by the hand in the tote, whatever MoveIt's failure.
-        _hand_in_carrier_clearance=hand_in_tote,
+        # move_group (the fake) calls the start in collision by the hand in the Tote,
+        # whatever MoveIt's failure.
+        _state_validity_client=client,
         _safety_abort_reason=lambda: latch["reason"],
-        get_logger=lambda: SimpleNamespace(warning=warnings.append, error=warnings.append),
+        get_logger=lambda: SimpleNamespace(
+            info=infos.append, warning=warnings.append, error=warnings.append
+        ),
     )
+    infos: list[str] = []
     latch: dict[str, str | None] = {"reason": None}
     warnings: list[str] = []
     node._raise_if_safety_aborted = MethodType(cls._raise_if_safety_aborted, node)
     node._plan_arms_home_once = MethodType(cls._plan_arms_home_once, node)
+    node._station_call = MethodType(cls._station_call, node)
+    node._hand_in_carrier_clearance = MethodType(cls._hand_in_carrier_clearance, node)
     plan = MethodType(cls._plan_arms_home, node)
     goal = SimpleNamespace(is_cancel_requested=False)
 
@@ -824,7 +880,21 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     with pytest.raises(ROSPlanningError):
         plan(goal, cancellable=False)
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
-    assert not asked
+    # Nor a goal the server rejected, a result that never came, a goal in collision
+    # (GOAL_IN_COLLISION, -12) or a lost link (COMMUNICATION_FAILURE, -25), whatever
+    # move_group says of the start.
+    for refused in (
+        ROSRuntimeError("ROSActionRskill('moveit'): wrapped server rejected the goal."),
+        ROSDeadlineMissed("ROSActionRskill('moveit'): no result within 30 s"),
+        ROSRuntimeError("wrapped server returned status=STATUS_ABORTED result{error_code=-12}"),
+        ROSRuntimeError("wrapped trajectory is empty (error_code=-25, ...)"),
+    ):
+        outcome["run"] = refused
+        built.clear()
+        with pytest.raises(ROSPlanningError):
+            plan(goal, cancellable=False)
+        assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None], refused
+    assert not fake.requests
     outcome["run"] = ROSRuntimeError("status=STATUS_ABORTED result{error_code.val=-10}")
     built.clear()
     with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
@@ -839,17 +909,31 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
         "trajectory_start.is_diff=False planning_time=0}"
     )
     outcome["run"] = ROSRuntimeError(jazzy)
-    node._hand_in_carrier_clearance = lambda: False
-    built.clear()
-    with pytest.raises(ROSPlanningError):
-        plan(goal, cancellable=False)
-    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
-    node._hand_in_carrier_clearance = lambda: True
+    # Not waived: a valid start, a contact beyond the hand (the forearm in the Tote), or
+    # one that is not with a carrier (the two hands), whatever move_group answers.
+    for valid, contacts in (
+        (True, []),
+        (False, [*hand_in_tote, (_TOTE, "openarm_left_link7")]),
+        (False, [("openarm_left_ee_link1", "openarm_right_ee_link1")]),
+    ):
+        fake.answer(valid=valid, contacts=contacts)
+        built.clear()
+        with pytest.raises(ROSPlanningError):
+            plan(goal, cancellable=False)
+        assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None], contacts
+    asked = len(fake.requests)
+    assert asked == 3
+    assert "valid=True contacts=[]" in infos[-3]
+    fake.answer(valid=False, contacts=hand_in_tote)
     built.clear()
     with pytest.raises(ROSPlanningError):
         plan(goal, cancellable=False)
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
-    node._hand_in_carrier_clearance = lambda: False
+    assert len(fake.requests) == asked + 1
+    # The runner asks for the monitored state (an empty diff) in the home group.
+    assert fake.requests[-1].robot_state.is_diff is True
+    assert fake.requests[-1].group_name == "openral_home"
+    fake.answer(valid=True)
     # An e-stop during the state check is the goal's failure, not the refused plan.
     latch["reason"] = "estop"
     built.clear()
