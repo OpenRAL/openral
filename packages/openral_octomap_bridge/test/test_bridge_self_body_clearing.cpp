@@ -16,6 +16,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -59,7 +61,7 @@ protected:
   static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
-  void start() {
+  void start(const std::vector<rclcpp::Parameter>& extra = {}) {
     const std::string suffix = ::testing::UnitTest::GetInstance()->current_test_info()->name();
     octomap_topic_ = "/test_octomap_" + suffix;
     voxel_topic_ = "/test_world_voxels_" + suffix;
@@ -91,8 +93,10 @@ protected:
         {"collision_capsule_origin_xyzrpy",
          std::vector<double>{kA.x(), kA.y(), kA.z(), 0.0, 0.0, 0.0}},
     };
+    std::vector<rclcpp::Parameter> params(overrides);
+    params.insert(params.end(), extra.begin(), extra.end());
     rclcpp::NodeOptions options;
-    options.parameter_overrides(overrides);
+    options.parameter_overrides(params);
     bridge_ = std::make_shared<bridge::OctomapVoxelBridge>(options);
     peer_ = std::make_shared<rclcpp::Node>("bridge_self_body_peer_" + suffix);
 
@@ -299,3 +303,18 @@ TEST_F(BridgeSelfBodyClearing, ATrackedObjectsCellsAreNeverClearedAsTheBody) {
 }
 
 }  // namespace
+
+TEST_F(BridgeSelfBodyClearing, DeclaredMapFrameGeometryInsideThePaddingIsNeverCleared) {
+  // A map-fixed rack cell at B (inside the hand's padding): declared geometry adds
+  // occupancy and is never cleared, whichever frame it was declared in.
+  const std::string path = ::testing::TempDir() + "map_static_points.txt";
+  {
+    std::ofstream out(path);
+    out << kB.x() << " " << kB.y() << " " << kB.z() << "\n";
+  }
+  start({{"map_static_points_file", path}, {"map_static_frame", "map"}});
+  run(0.0);
+  EXPECT_FALSE(occupied(kA)) << "the body is still cleared";
+  EXPECT_TRUE(occupied(kB)) << "the declared map-frame cell survives the self-body clear";
+  std::remove(path.c_str());
+}

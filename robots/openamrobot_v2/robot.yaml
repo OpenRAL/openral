@@ -50,7 +50,7 @@ base_kinematics: "differential"
 # the footprint. The runner parks the arms here before every drive; the reasoner may ask for
 # it before a manipulation skill. The Isaac aisle scenes spawn in this pose (their
 # initial_joint_positions). Grippers are never commanded by it.
-home_pose:
+arms_down_pose:
   lift_joint: 0.0
   left_joint1: 0.0
   left_joint2: -0.45
@@ -66,6 +66,26 @@ home_pose:
   right_joint5: 0.0
   right_joint6: 0.0
   right_joint7: 0.0
+
+# Where the restock policy's "go to home position" prompt leaves the arms: the median end
+# of the real home episodes (openral-pro benchmarks/openarm_restock.yaml starts there). A home
+# prompt succeeds with both hands within the runner's arms_home_radius_m of it, and the
+# runner plans down to arms_down_pose only from there.
+arms_home_pose:
+  left_joint1: 0.53
+  left_joint2: -0.122
+  left_joint3: -0.13
+  left_joint4: 1.797
+  left_joint5: -0.13
+  left_joint6: -0.127
+  left_joint7: -0.574
+  right_joint1: -0.661
+  right_joint2: 0.2
+  right_joint3: 0.159
+  right_joint4: 1.917
+  right_joint5: 0.074
+  right_joint6: 0.089
+  right_joint7: 0.642
 
 assets:
   urdf:
@@ -606,13 +626,19 @@ sensors:
     modality: "rgb"
     frame_id: "left_wrist_camera_optical_frame"
     rate_hz: 15.0
+    # OpenArm's wrist Arducam B0495 (robots/openarm, calibrated 2026-10-02), on the same mount:
+    # the placeholder 640x480 rendered the policy's wrist view 224x299, not the 224x358 it was
+    # trained and graded on.
     intrinsics:
-      width: 640
-      height: 480
-      fx: 457.0
-      fy: 457.0
-      cx: 320.0
-      cy: 240.0
+      width: 960
+      height: 600
+      fx: 614.255921
+      fy: 613.585651
+      cx: 502.490468
+      cy: 308.959123
+      distortion_model: plumb_bob
+      distortion_coeffs: [-0.072761672, -0.056848830, 0.002163274, 0.001326299, 0.035500496]
+    intrinsics_calibrated: true
     encoding: "rgb8"
     vla_feature_key: "observation.images.wrist_left"
     vendor: "sim"
@@ -622,13 +648,17 @@ sensors:
     modality: "rgb"
     frame_id: "right_wrist_camera_optical_frame"
     rate_hz: 15.0
+    # OpenArm's right wrist Arducam (robots/openarm, calibrated 2026-10-02); see wrist_left.
     intrinsics:
-      width: 640
-      height: 480
-      fx: 457.0
-      fy: 457.0
-      cx: 320.0
-      cy: 240.0
+      width: 960
+      height: 600
+      fx: 616.019357
+      fy: 615.588168
+      cx: 483.154560
+      cy: 306.781145
+      distortion_model: plumb_bob
+      distortion_coeffs: [-0.085062635, -0.023430633, 0.000839384, -0.000490873, 0.001898197]
+    intrinsics_calibrated: true
     encoding: "rgb8"
     vla_feature_key: "observation.images.wrist_right"
     vendor: "sim"

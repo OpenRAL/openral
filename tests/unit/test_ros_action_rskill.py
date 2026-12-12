@@ -447,6 +447,64 @@ def test_result_only_mode_raises_on_action_aborted() -> None:
         skill._send_action_goal_and_await_result()
 
 
+@pytest.mark.parametrize("valid", [False, True])
+def test_a_moveit_failure_names_a_start_state_in_collision(valid: bool) -> None:
+    """MoveIt 2.12 refuses a start in collision with a bare FAILURE (99999), no message.
+
+    The adapter asks move_group's ``check_state_validity`` about the goal's start state and
+    reports an invalid one as START_STATE_IN_COLLISION (-10) with the contacts, the code the
+    runner's move home answers by waiving the hand's clearance.
+    """
+    pytest.importorskip("moveit_msgs.srv")
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSRuntimeError
+
+    asked: list[Any] = []
+    contact = SimpleNamespace(contact_body_1="Tote", contact_body_2="left_ee_link2")
+    response = SimpleNamespace(valid=valid, contacts=[] if valid else [contact])
+
+    class _Client:
+        def wait_for_service(self, timeout_sec: float) -> bool:
+            return True
+
+        def call_async(self, request: Any) -> Any:
+            asked.append(request)
+            return _DoneFuture(response)
+
+    clients: list[str] = []
+
+    def create_client(_t: Any, name: str) -> Any:
+        clients.append(name)
+        return _Client()
+
+    node = SimpleNamespace(
+        create_client=create_client,
+        destroy_client=lambda _c: None,
+    )
+    result = SimpleNamespace(error_code=SimpleNamespace(val=99999))
+    skill = _make_skill_with_fake_action(
+        _trajectory_manifest(), _FakeResultWrapper(status=6, result=result)
+    )
+    skill._node = node
+    skill._interface_type = pytest.importorskip("moveit_msgs.action").MoveGroup
+    skill._goal_dict = {
+        "request": {
+            "group_name": "panda_arm",
+            "start_state": {"is_diff": True, "joint_state": {"name": ["lift"], "position": [0.0]}},
+        }
+    }
+    with pytest.raises(ROSRuntimeError) as err:
+        skill._send_action_goal_and_await_result()
+    assert clients == ["/check_state_validity"]
+    assert asked[0].group_name == "panda_arm"
+    assert list(asked[0].robot_state.joint_state.name) == ["lift"]
+    if valid:
+        assert "error_code=-10" not in str(err.value)
+    else:
+        assert "error_code=-10; contacts: Tote - left_ee_link2" in str(err.value)
+
+
 def test_result_only_mode_raises_on_action_canceled() -> None:
     """STATUS_CANCELED (5) also fails — the operator cancelled the goal."""
     from openral_core.exceptions import ROSRuntimeError
@@ -1300,3 +1358,34 @@ def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
     )
     sent = [_one(skill.step(start)).joint_targets for _ in range(4)]
     assert sent == [[[0.0, 0.0]], [[0.0, 1.0]], [[0.0, 1.0]], [[0.0, 1.0]]]  # waits at the detour
+
+
+def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() -> None:
+    """Jazzy's ``ActionClient.destroy`` removes the waitable we already removed: ValueError."""
+    from types import SimpleNamespace
+
+    from openral_rskill import ros_action_rskill as mod
+
+    destroyed: list[str] = []
+
+    class _JazzyClient:
+        def destroy(self) -> None:
+            destroyed.append("handle")
+            raise ValueError("list.remove(x): x not in list")
+
+    removed: list[object] = []
+    fresh = object()
+    fake = SimpleNamespace(
+        _client=fresh,
+        _interface_kind="action",
+        _node=SimpleNamespace(remove_waitable=removed.append),
+    )
+    mod._RETIRED_ACTION_CLIENTS[:] = [_JazzyClient()]
+    try:
+        mod.ROSActionRskill._shutdown_impl(fake)  # type: ignore[arg-type]  # duck-typed self
+        assert destroyed == ["handle"]
+        assert removed == [fresh]
+        assert [fresh] == mod._RETIRED_ACTION_CLIENTS
+        assert fake._client is None
+    finally:
+        mod._RETIRED_ACTION_CLIENTS.clear()

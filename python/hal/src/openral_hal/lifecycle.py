@@ -123,6 +123,10 @@ class _AtomicParameterUpdateFuture(Protocol):
 #: ``{"prompt", "grade", "score", "require_released"}``.
 PLACEMENT_GRADE_TOPIC = "/openral/sim/placement_grade"
 
+#: The rSkill runner's switch of a twin's arm gravity feed-forward: ``std_msgs/Bool``,
+#: ``False`` while a skill trained without it runs (manifest ``gravity_compensation``).
+GRAVITY_COMPENSATION_TOPIC = "/openral/sim/gravity_compensation"
+
 
 def joint_state_republish_stamp_ns(
     node_now_ns: int,
@@ -2429,6 +2433,7 @@ if _ROS2_AVAILABLE:
         # listener is on the HAL (it outlives a cleanup, so it is added once).
         _placement_grade_pub: Any = None
         _placement_grade_listening: bool = False
+        _gravity_compensation_sub: Any = None  # `_subscribe_gravity_compensation`
 
         def __init__(
             self,
@@ -2743,6 +2748,7 @@ if _ROS2_AVAILABLE:
             self._attach_interbotix_transport()
             self._open_reset_episode_service()
             self._subscribe_active_task()
+            self._subscribe_gravity_compensation()
             if not callable(getattr(self._hal, "reset_to_pose", None)):
                 return TransitionCallbackReturn.SUCCESS
             from pathlib import Path
@@ -2801,6 +2807,32 @@ if _ROS2_AVAILABLE:
                 Trigger, topic, self._handle_reset_episode
             )
             self.get_logger().info(f"reset_episode service ready at {topic}")
+
+        def _subscribe_gravity_compensation(self) -> None:
+            """Feed ``/openral/sim/gravity_compensation`` to the HAL iff it can switch it.
+
+            Reflection, like ``_subscribe_active_task``: a sim-attached HAL exposes
+            ``set_gravity_compensation`` (an Isaac twin's arm gravity feed-forward). The
+            rSkill runner publishes ``False`` for a goal whose skill was trained without
+            it and ``True`` at that goal's end. RELIABLE / TRANSIENT_LOCAL / KEEP_LAST 1
+            on both ends: a HAL that (re)activates late still reads the current switch.
+            """
+            switch = getattr(self._hal, "set_gravity_compensation", None)
+            if not callable(switch):
+                return
+            from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+            from std_msgs.msg import Bool
+
+            self._gravity_compensation_sub = self.create_subscription(
+                Bool,
+                GRAVITY_COMPENSATION_TOPIC,
+                lambda msg: switch(bool(msg.data)),
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    depth=1,
+                ),
+            )
 
         def _subscribe_active_task(self) -> None:
             """Feed ``/openral/reward/active_task`` to the HAL iff it grades goals.
@@ -3461,6 +3493,9 @@ if _ROS2_AVAILABLE:
             if self._active_task_sub is not None:
                 self.destroy_subscription(self._active_task_sub)
                 self._active_task_sub = None
+            if self._gravity_compensation_sub is not None:
+                self.destroy_subscription(self._gravity_compensation_sub)
+                self._gravity_compensation_sub = None
             if self._placement_grade_pub is not None:
                 self.destroy_publisher(self._placement_grade_pub)
                 self._placement_grade_pub = None

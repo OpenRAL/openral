@@ -31,6 +31,7 @@ schema-level tests and tooling can import this module without an
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from bisect import bisect_right
@@ -68,6 +69,9 @@ if TYPE_CHECKING:
     # (schema-only tests, CI without an ament workspace). Type-check time
     # uses `Any` to avoid the hard import.
     pass
+
+#: Action clients out of every wait set, destroyed at the next shutdown (``_shutdown_impl``).
+_RETIRED_ACTION_CLIENTS: list[Any] = []
 
 __all__ = [
     "CUMOTION_PIPELINE_ID",
@@ -140,6 +144,15 @@ _REPLAY_SETTLE_TIMEOUT_S = 10.0
 # at 15 s so a slow first-boot doesn't false-fail; subsequent goals
 # accept in <1 s once the server is warm.
 _WAIT_FOR_SERVER_TIMEOUT_S = 15.0
+
+# ``MoveItErrorCodes.FAILURE``: what MoveIt 2.12 returns when a planning request adapter
+# (``CheckStartStateCollision``) refuses the request, with no message.
+_MOVEIT_FAILURE = 99999
+
+# A joint measured this close to a limit is pinned to it in the MoveGroup start state:
+# move_group's own monitored state may read a hair past it by plan time (a lift at rest
+# read 0.0 here and -2.4e-8 there) and ``CheckStartStateBounds`` refuses that.
+_LIMIT_PIN_EPS = 1e-4
 #: Per-call wait of the lifecycle-state probe that explains a rejected goal.
 _REJECTION_PROBE_TIMEOUT_S = 1.0
 
@@ -277,20 +290,24 @@ def take_arrival_tolerance(goal: dict[str, Any]) -> float:
 def clamped_start_state(
     desc: RobotDescription, measured: Mapping[str, float]
 ) -> dict[str, Any] | None:
-    """A MoveGroup ``request.start_state`` clamping joints measured past their limits.
+    """A MoveGroup ``request.start_state`` pinning joints measured at or past their limits.
 
     A joint resting on its limit reads a hair past it (sim contact, encoder noise:
     ``-1e-6`` m on a lift), and MoveIt's ``CheckStartStateBounds`` refuses any start
     outside the model's bounds — ``fix_start_state`` only wraps continuous joints. The
     generated model bounds non-gripper joints by the manifest ``position_limits``
     (``openral_core.moveit_config``), so those are clamped to them, as a diff over
-    move_group's monitored state. ``None`` when every measured joint is in bounds.
+    move_group's monitored state. A joint within ``_LIMIT_PIN_EPS`` of a limit is
+    pinned too: it may read in bounds here and past them in move_group's state by plan
+    time. ``None`` when every measured joint is clear of its limits.
 
     Example:
         >>> from types import SimpleNamespace as NS
         >>> desc = NS(joints=[NS(name="lift", role="arm", position_limits=(0.0, 0.5))])
         >>> clamped_start_state(desc, {"lift": -1e-6})
         {'is_diff': True, 'joint_state': {'name': ['lift'], 'position': [0.0]}}
+        >>> clamped_start_state(desc, {"lift": 0.0})["joint_state"]["position"]
+        [0.0]
         >>> clamped_start_state(desc, {"lift": 0.2}) is None
         True
     """
@@ -300,7 +317,7 @@ def clamped_start_state(
         if value is None or joint.position_limits is None or joint.role == "gripper":
             continue
         lower, upper = joint.position_limits
-        if not lower <= value <= upper:
+        if not lower + _LIMIT_PIN_EPS < value < upper - _LIMIT_PIN_EPS:
             clamped[joint.name] = min(max(float(value), lower), upper)
     if not clamped:
         return None
@@ -738,12 +755,26 @@ class ROSActionRskill(rSkillBase):
         """Pause execution. The client stays connected for the next ``activate``."""
 
     def _shutdown_impl(self) -> None:
-        """Release the wrapped ActionClient / service client."""
+        """Release the wrapped ActionClient / service client.
+
+        An action client is taken out of the node's wait set now and destroyed one shutdown
+        later: destroyed here (the goal thread), a MultiThreadedExecutor still holding it in
+        its current wait set took its pending feedback from a freed handle and the runner
+        process died before the goal's result went out (aisle m26: the drive succeeded, the
+        reasoner waited 25 min on it).
+        """
         if self._client is None:
             return
         try:
             if self._interface_kind == "action":
-                self._client.destroy()
+                self._node.remove_waitable(self._client)
+                while _RETIRED_ACTION_CLIENTS:
+                    retired = _RETIRED_ACTION_CLIENTS.pop()
+                    # rclpy's destroy() frees the handle, then removes the waitable again,
+                    # which we already did: that second removal raises ValueError.
+                    with contextlib.suppress(ValueError):
+                        retired.destroy()
+                _RETIRED_ACTION_CLIENTS.append(self._client)
             else:
                 self._node.destroy_client(self._client)
         finally:
@@ -1201,11 +1232,55 @@ class ROSActionRskill(rSkillBase):
                     " (no error_code/message from the server — typically an unreachable goal, "
                     "an unpopulated/too-small costmap, or the controller failing to make progress)"
                 )
+            if self._integration.interface_type == "MoveGroup" and err_code_val == _MOVEIT_FAILURE:
+                hint += self._start_state_collision_hint()
             raise ROSRuntimeError(
                 f"ROSActionRskill({self.name!r}): wrapped server returned "
                 f"{_summarize_wrapped_outcome(label, wrapper.result, self._goal_dict)}{hint}"
             )
         return wrapper.result
+
+    def _start_state_collision_hint(self) -> str:
+        """`` (start state in collision: error_code=-10 …)`` when MoveIt calls the start invalid.
+
+        MoveIt 2.12 answers a request its ``CheckStartStateCollision`` adapter refuses with
+        the generic ``FAILURE`` (99999) and no message, so the caller cannot tell a start in
+        collision from any other failure. ``move_group``'s own ``check_state_validity``
+        (next to the action) judges the goal's start state; an invalid one is reported as
+        ``START_STATE_IN_COLLISION`` with the contacts. ``""`` when the start is valid or
+        the check is unavailable.
+        """
+        try:
+            from moveit_msgs.srv import GetStateValidity  # noqa: PLC0415
+        except ImportError:
+            return ""
+        request = self._goal_dict.get("request", {})
+        namespace = self._integration.interface_name.rpartition("/")[0]
+        client = self._node.create_client(GetStateValidity, f"{namespace}/check_state_validity")
+        try:
+            if not client.wait_for_service(timeout_sec=_CANCEL_CONFIRM_TIMEOUT_S):
+                return ""
+            req = GetStateValidity.Request()
+            req.group_name = str(request.get("group_name", ""))
+            _set_message_fields(req.robot_state, request.get("start_state", {}))
+            req.robot_state.is_diff = True
+            future = client.call_async(req)
+            self._poll_future(
+                future,
+                deadline_s=_CANCEL_CONFIRM_TIMEOUT_S,
+                what="start-state check",
+                graph_clock=False,
+                stoppable=False,
+            )
+            response = future.result()
+        except ROSError:
+            return ""
+        finally:
+            self._node.destroy_client(client)
+        if response is None or response.valid:
+            return ""
+        contacts = ", ".join(f"{c.contact_body_1} - {c.contact_body_2}" for c in response.contacts)
+        return f" (start state in collision: error_code=-10; contacts: {contacts or 'none listed'})"
 
     def _cancel_and_confirm_terminated(
         self,

@@ -3006,6 +3006,36 @@ class SimAttachedHAL:
         """Return exact MuJoCo payload body ids excluded from world perception."""
         return self._attached_body_ids
 
+    def set_gravity_compensation(self, enabled: bool) -> None:
+        """Switch the twin's arm gravity feed-forward on or off (``deploy sim``).
+
+        The HAL node calls this from ``/openral/sim/gravity_compensation``: the rSkill
+        runner publishes ``False`` for a goal whose skill was trained without gravity
+        feed-forward (manifest ``gravity_compensation: false``) and ``True`` when that
+        goal ends. Forwards to the backend's ``set_gravity_compensation`` (Isaac) and logs
+        ``sim.gravity_compensation`` with the reply. No-op for a backend without it; a
+        backend error is logged, never raised: the switch must not break actuation.
+        """
+        switch = getattr(self._env, "set_gravity_compensation", None)
+        if not callable(switch) or not self._connected:
+            return
+        try:
+            reply = switch(bool(enabled))
+        except ROSError as exc:  # reason: a dynamics switch must never break actuation
+            self._emit_task_success(
+                "sim.gravity_compensation_failed",
+                level="warning",
+                enabled=bool(enabled),
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+            return
+        self._emit_task_success(
+            "sim.gravity_compensation",
+            enabled=bool(reply.get("enabled", enabled)),
+            joints=int(reply.get("joints", 0)),
+        )
+
     def set_active_task(self, prompt: str) -> None:
         """Grade the dispatched goal's ``prompt``; ``""`` ends the goal.
 

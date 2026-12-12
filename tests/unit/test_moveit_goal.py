@@ -17,12 +17,12 @@ def _robot(name: str) -> RobotDescription:
     return RobotDescription.from_yaml(str(_ROBOTS / name / "robot.yaml"))
 
 
-def test_home_plans_the_declared_home_pose_in_the_home_group() -> None:
+def test_home_plans_the_declared_arms_down_pose_in_the_home_group() -> None:
     amr = _robot("openamrobot_v2")
     builder, goal = lower_moveit_goal({"target": "named_pose", "named_pose": "home"}, amr)
     assert builder == "joint" and goal["request"]["group_name"] == "openral_home"
     assert dict(zip(goal["joint"]["joint_names"], goal["joint"]["positions"], strict=True)) == {
-        k: v for k, v in (amr.home_pose or {}).items() if "gripper" not in k
+        k: v for k, v in (amr.arms_down_pose or {}).items() if "gripper" not in k
     }
 
 

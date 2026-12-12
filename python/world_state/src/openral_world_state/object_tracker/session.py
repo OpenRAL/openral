@@ -1913,6 +1913,34 @@ class TrackerSession:
             return self.positions
         return min(self._joint_history, key=lambda s: abs(s[0] - stamp_ns))[1]
 
+    def clear_unconfirmed_hold(self, object_id: str, stamp_ns: int) -> str:
+        """Drop the hold named ``object_id`` if it is unconfirmed; returns what happened.
+
+        The reasoner's way out of a stale hold (aisle m19: a ``pinch_fallback`` bind on a
+        hand the camera showed empty; the kernel refused every motion of the payload it
+        modelled, the jaw could not open to release it, and the robot stood still). Only a
+        hold that is not ``TRACKED`` qualifies (provisional, ambiguous, untracked: the
+        kernel's payload is a stand-in, not a measured object). A tracked hold is refused:
+        its object was measured in the hand, and only a DETACH or the jaw opening lets go.
+
+        Returns:
+            ``"released"``, or why nothing was released.
+        """
+        for joint, binder in self.binders.items():
+            held = binder.held
+            if held is None or held.attachment.object_id != object_id:
+                continue
+            if held.outcome is BindOutcome.TRACKED:
+                log.warning("object_tracker.clear_hold_refused", object_id=object_id, hand=joint)
+                return "refused: a tracked hold, measured in the hand"
+            self._release(joint, stamp_ns)
+            self.attachment_changes += 1
+            log.warning(
+                "object_tracker.clear_hold", object_id=object_id, hand=joint, outcome=held.outcome
+            )
+            return "released"
+        return "not held"
+
     def _release(self, joint: str, stamp_ns: int, *, let_go_ns: int | None = None) -> None:
         binder = self.binders[joint]
         held = binder.held

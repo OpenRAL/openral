@@ -139,6 +139,22 @@ public:
                   "occupied in every published grid",
                   static_points_.size(), static_points_file_.c_str());
     }
+    // The same, fixed in `map_static_frame` (the SLAM map) instead of the base: a mobile
+    // robot's racks. Moved into the base frame through TF on every grid; no grid goes out
+    // while that transform is unavailable, so declared racks are never silently missing.
+    map_static_points_file_ = this->declare_parameter<std::string>("map_static_points_file", "");
+    map_static_frame_ = this->declare_parameter<std::string>("map_static_frame", "map");
+    if (!map_static_points_file_.empty()) {
+      std::string error;
+      if (!load_points_file(map_static_points_file_, map_static_points_, error)) {
+        throw std::runtime_error("map_static_points_file: " + error);
+      }
+      RCLCPP_WARN(this->get_logger(),
+                  "declared static geometry: %zu %s-frame surface points from %s are marked "
+                  "occupied in every published grid",
+                  map_static_points_.size(), map_static_frame_.c_str(),
+                  map_static_points_file_.c_str());
+    }
     attached_clear_enabled_ = this->declare_parameter<bool>("attached_clear_enabled", true);
     attached_state_timeout_s_ = this->declare_parameter<double>("attached_state_timeout_s", 0.5);
     // Track-driven clearing (identity clear of a `tracked_object` binding, the released-box
@@ -262,6 +278,48 @@ private:
     octree_stamp_ = rclcpp::Time(msg->header.stamp, this->get_clock()->get_clock_type());
   }
 
+  /// Union every declared static point back into `grid` after a clear: the base-fixed
+  /// geometry and this tick's map-fixed geometry (`map_static_in_base_`).
+  void remark_static_points(openral_msgs::msg::OccupancyVoxels& grid) {
+    mark_base_points(grid, static_points_);
+    mark_base_points(grid, map_static_in_base_);
+  }
+
+  /// Mark the map-fixed declared geometry in `grid` at the base's current map pose.
+  /// False (and the grid must not go out) while `map_static_frame` -> base is unavailable.
+  bool mark_map_static_points(openral_msgs::msg::OccupancyVoxels& grid) {
+    geometry_msgs::msg::TransformStamped tf_msg;
+    try {
+      tf_msg = tf_buffer_->lookupTransform(base_frame_, map_static_frame_, tf2::TimePointZero);
+    } catch (const tf2::TransformException& ex) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                           "TF %s <- %s unavailable: %s; publishing nothing until the declared "
+                           "%s-frame geometry can be placed",
+                           base_frame_.c_str(), map_static_frame_.c_str(), ex.what(),
+                           map_static_frame_.c_str());
+      return false;
+    }
+    tf2::Transform map_to_base;
+    tf2::fromMsg(tf_msg.transform, map_to_base);
+    // Only points within the grid's reach of its centre are moved: the centre in the map
+    // frame, a squared-distance test per point (an aisle's racks are mostly far away).
+    const tf2::Vector3 centre_base(coverage_center_[0], coverage_center_[1], coverage_center_[2]);
+    const tf2::Vector3 centre_map = map_to_base.inverse() * centre_base;
+    const double reach = coverage_radius_m_ * std::sqrt(3.0) + resolution_;
+    const double reach2 = reach * reach;
+    map_static_in_base_.clear();
+    for (const auto& p : map_static_points_) {
+      if ((p - centre_map).length2() <= reach2) {
+        map_static_in_base_.push_back(map_to_base * p);
+      }
+    }
+    const std::size_t added = mark_base_points(grid, map_static_in_base_);
+    RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                         "declared %s-frame geometry added %zu cells the camera map lacked",
+                         map_static_frame_.c_str(), added);
+    return true;
+  }
+
   void on_timer() {
     if (octree_ == nullptr || octomap_frame_.empty()) {
       return;
@@ -332,6 +390,9 @@ private:
       const std::size_t added = mark_base_points(grid, static_points_);
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
                            "declared static geometry added %zu cells the camera map lacked", added);
+    }
+    if (!map_static_points_.empty() && !mark_map_static_points(grid)) {
+      return;
     }
     clearing_complete_ = true;
     clear_by_identity(grid, base_to_octomap);
@@ -545,7 +606,7 @@ private:
         clear_self_body_cells(grid, self_body_, self_mask_, self_keep_, self_keep_out_);
     if (cleared > 0) {
       // Declared static geometry is never cleared.
-      mark_base_points(grid, static_points_);
+      remark_static_points(grid);
       self_cleared_total_ += cleared;
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                            "self-body clear: self_body_cells_cleared=%zu "
@@ -624,7 +685,9 @@ private:
                                        (now - last_identity_flush_).seconds() >= sweep_period_s_);
     if (octree_work) {
       static_keys_.clear();
-      for (const auto& p : static_points_) {
+      std::vector<tf2::Vector3> declared(static_points_);
+      declared.insert(declared.end(), map_static_in_base_.begin(), map_static_in_base_.end());
+      for (const auto& p : declared) {
         const tf2::Vector3 w = base_to_octomap * p;
         octomap::OcTreeKey key;
         if (octree_->coordToKeyChecked(octomap::point3d(static_cast<float>(w.x()),
@@ -715,7 +778,7 @@ private:
     }
     if (grid_cleared > 0) {
       // Declared static geometry is unioned AFTER the clear, so it is never cleared.
-      mark_base_points(grid, static_points_);
+      remark_static_points(grid);
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                            "identity clear: %zu grid cell(s) of tracked bindings cleared",
                            grid_cleared);
@@ -951,6 +1014,10 @@ private:
   double coverage_radius_m_{0.0};
   std::string static_points_file_;
   std::vector<tf2::Vector3> static_points_;
+  std::string map_static_points_file_;
+  std::string map_static_frame_;
+  std::vector<tf2::Vector3> map_static_points_;
+  std::vector<tf2::Vector3> map_static_in_base_;  // reused buffer
   bool attached_clear_enabled_{true};
   bool tracked_clear_enabled_{false};
   double attached_state_timeout_s_{0.5};

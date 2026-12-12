@@ -170,7 +170,7 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   `base_settle_timeout_s` refuses the goal with `ROSRuntimeError`: the kernel retires a
   station's allowances when the base moves 0.02 m / 0.02 rad, and an arm mid-reach then
   latches. The check does not hold the base afterwards.
-- **Arms home after manipulation.** A robot may declare a `home_pose` in its manifest (joint
+- **Arms home after manipulation.** A robot may declare a `arms_down_pose` in its manifest (joint
   name -> target): arms clear of its cameras and inside its footprint. With `home_arms`, the
   runner moves the named joints there as each manipulation goal ends (success, failure or
   cancel; not after a safety stop), before the goal's declarations are retracted, so the

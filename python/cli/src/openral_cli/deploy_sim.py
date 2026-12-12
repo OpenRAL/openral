@@ -2047,6 +2047,11 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             "runtime.payload_sweep_clear_enabled is sim-only until Safety-WG review "
             "(packages/openral_octomap_bridge/README.md): deploy run refuses it."
         )
+    if hal_mode == "real" and rt is not None and rt.payload_world_contact_refuses:
+        raise ROSConfigError(
+            "runtime.payload_world_contact_refuses is sim-only until Safety-WG review: "
+            "deploy run refuses it."
+        )
     # An exemption provider relaxes kernel rules (ADR-0121): sim-only.
     if hal_mode == "real" and rt is not None and rt.exemption_provider:
         raise ROSConfigError(
@@ -2256,6 +2261,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # on `deploy run`, and again by the launch on a non-sim HAL).
     if rt is not None and rt.payload_sweep_clear_enabled:
         argv_template.append("payload_sweep_clear_enabled:=true")
+    if rt is not None and rt.payload_world_contact_refuses:
+        argv_template.append("payload_world_contact_refuses:=true")
     if rt is not None and rt.exemption_provider:
         argv_template.append(f"exemption_provider:={rt.exemption_provider}")
     # The #418 object tracker: forwarded only when on, so the off path's argv is unchanged.
@@ -2279,8 +2286,11 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # Declared static geometry (#349, manipulation-workspace-contact.md §3.1): scene-relative,
     # else repo-relative, resolved absolute; a declared file that is missing is a config error
     # (never run without walls the scene declared).
-    if rt is not None and rt.static_geometry_file:
-        static_geometry = Path(rt.static_geometry_file)
+    for field in ("static_geometry_file", "map_static_geometry_file"):
+        declared = getattr(rt, field, None) if rt is not None else None
+        if not declared:
+            continue
+        static_geometry = Path(declared)
         if not static_geometry.is_absolute():
             beside_scene = config.parent / static_geometry if config is not None else None
             static_geometry = (
@@ -2290,10 +2300,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             )
         if not static_geometry.exists():
             raise ROSConfigError(
-                f"runtime.static_geometry_file={rt.static_geometry_file!r} not found (looked "
-                "beside the scene and under the repo root)."
+                f"runtime.{field}={declared!r} not found (looked beside the scene and under "
+                "the repo root)."
             )
-        argv_template.append(f"static_geometry_file:={static_geometry.resolve()}")
+        argv_template.append(f"{field}:={static_geometry.resolve()}")
     # Vision attachment leg: forwarded only when enabled, so a scene without it composes
     # exactly as before. The launch couples it to the kernel's attached check.
     if vision_leg is not None and vision_leg.enabled:

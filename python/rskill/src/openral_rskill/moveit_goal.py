@@ -11,7 +11,7 @@ name for its arm, the camera's name for the chain that moves it.
 Goal keys (``goal_params_json``):
 
 - ``target``: ``"named_pose"`` | ``"joints"`` | ``"pose"`` | ``"look_at"``.
-- ``named_pose``: ``"home"`` — the manifest's ``home_pose``.
+- ``named_pose``: ``"home"`` — the manifest's ``arms_down_pose``.
 - ``joints``: ``{joint: value}``: in ``arm``'s group when named, else ``openral_home`` when
   all are home-pose joints, else ``openral_all`` (no base or gripper joints).
 - ``pose``: ``{"position": [x, y, z], "orientation_rpy": [r, p, y]`` or
@@ -99,8 +99,8 @@ def _named_pose(goal: Mapping[str, Any], desc: RobotDescription) -> tuple[str, d
         raise ROSConfigError(f"MoveIt goal: named_pose {name!r} unknown; known: ['home']")
     joints = home_group_joints(desc)
     if not joints:
-        raise ROSConfigError(f"MoveIt goal: robot {desc.name!r} declares no home_pose")
-    home = desc.home_pose or {}
+        raise ROSConfigError(f"MoveIt goal: robot {desc.name!r} declares no arms_down_pose")
+    home = desc.arms_down_pose or {}
     return MOVEIT_HOME_GROUP, {
         "joint": {"joint_names": joints, "positions": [float(home[j]) for j in joints]}
     }
@@ -264,7 +264,7 @@ def lower_moveit_goal(
         >>> from types import SimpleNamespace as NS
         >>> desc = NS(
         ...     name="r",
-        ...     home_pose={"j1": 0.5, "jaw": 0.0},
+        ...     arms_down_pose={"j1": 0.5, "jaw": 0.0},
         ...     joints=[NS(name="j1", role="arm"), NS(name="jaw", role="gripper")],
         ...     end_effectors=[NS(name="hand", parent_link="link7")],
         ...     sensors=[],

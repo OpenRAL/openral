@@ -3670,11 +3670,17 @@ class RobotDescription(BaseModel):
         scene_defaults: Optional per-robot scene rendering defaults (``TopCameraDefaults``).
         base_joints: Optional ordered ``[forward, side, yaw]`` ``JointSpec.name`` refs for a
             planar mobile base; ``None`` for fixed-base manipulators.
-        home_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps
+        arms_down_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps
             the arms clear of the robot's own sensors and footprint. A mobile base's runner
             moves the named joints there before every drive, and the reasoner may ask for it
             before a manipulation skill (``ExecuteRskill.start_from_home``). Base joints may
-            not be named; gripper joints are never commanded by it. ``None``: no home pose.
+            not be named; gripper joints are never commanded by it. ``None``: no such pose.
+        arms_home_pose: Optional joint targets of the pose a manipulation policy's home
+            prompt ends in (the pose its training episodes start and end at). Same rules as
+            ``arms_down_pose``. A ``SuccessCondition.arms_at_home`` goal succeeds once every
+            hand is within the runner's ``arms_home_radius_m`` of where this pose puts it,
+            and on a robot that declares it the runner plans to ``arms_down_pose`` only
+            from there. ``None``: no trained home; the runner plans down from anywhere.
         collision_geometry: Per-link convex collision primitives (capsules / spheres) for the safety
             kernel. Empty by default.
         allowed_collision_pairs: Link-name pairs excluded from self-collision (from the SRDF
@@ -3778,8 +3784,10 @@ class RobotDescription(BaseModel):
     footprint_polygon: list[tuple[float, float]] | None = Field(default=None)
     # A pose that keeps the arms out of the sensors' view and inside the footprint: where the
     # runner parks them before a drive and, on the reasoner's request, before a manipulation
-    # skill. Joint name -> target. See ``_validate_home_pose``.
-    home_pose: dict[str, float] | None = None
+    # skill. Joint name -> target. See ``_validate_arm_poses``.
+    arms_down_pose: dict[str, float] | None = None
+    # Where a policy's home prompt leaves the arms (see the class docstring).
+    arms_home_pose: dict[str, float] | None = None
     # Three compute tiers replacing the single ``compute`` slot.
     # Edge: on-robot SoC (Jetson). Local: workstation / tethered laptop.
     # Cloud: SSH or HTTPS remote endpoint (set manually or via detect).
@@ -3843,11 +3851,20 @@ class RobotDescription(BaseModel):
     def _refuse_old_schema_version(cls, data: object) -> object:
         """Refuse any ``schema_version`` but ``"0.2"``; there is no migration path.
 
+        Also refuses the retired ``home_pose`` key: it was renamed ``arms_down_pose``, and
+        dropped silently the runner would skip lowering the arms before a drive.
+
         Raises:
-            ROSConfigError: ``schema_version`` is not ``"0.2"``.
+            ROSConfigError: ``schema_version`` is not ``"0.2"``, or ``home_pose`` is set.
         """
         if not isinstance(data, Mapping):
             return data
+        if "home_pose" in data:
+            raise ROSConfigError(
+                f"robot manifest {data.get('name')!r}: `home_pose` was renamed "
+                "`arms_down_pose` (where the runner parks the arms before a drive); "
+                "`arms_home_pose` is where a policy's home prompt leaves them. Rename the key."
+            )
         version = str(data.get("schema_version", "0.2"))
         if version != "0.2":
             raise ROSConfigError(
@@ -3937,30 +3954,32 @@ class RobotDescription(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_home_pose(self) -> RobotDescription:
-        """A home pose names movable non-base joints, one not a gripper, each in its range."""
-        if self.home_pose is None:
-            return self
-        if not self.home_pose:
-            raise ValueError("home_pose must name at least one joint (omit it for none)")
+    def _validate_arm_poses(self) -> RobotDescription:
+        """Each pose names movable non-base joints, one not a gripper, each in its range."""
         by_name = {j.name: j for j in self.joints}
         base = set(self.base_joints or ())
-        for name, value in self.home_pose.items():
-            joint = by_name.get(name)
-            if joint is None:
-                raise ValueError(f"home_pose names {name!r}, which is not a joint")
-            if name in base or joint.role == "base":
-                raise ValueError(f"home_pose names base joint {name!r}: a pose never drives")
-            if not math.isfinite(value):
-                raise ValueError(f"home_pose[{name!r}] must be finite")
-            limits = joint.position_limits
-            if limits is not None and not limits[0] <= value <= limits[1]:
-                raise ValueError(
-                    f"home_pose[{name!r}]={value} is outside its position_limits {limits}"
-                )
-        if all(by_name[n].role == "gripper" for n in self.home_pose):
-            # A move home never drives a gripper (it may hold an object): nothing to plan.
-            raise ValueError("home_pose must name at least one non-gripper joint")
+        for field in ("arms_down_pose", "arms_home_pose"):
+            pose = getattr(self, field)
+            if pose is None:
+                continue
+            if not pose:
+                raise ValueError(f"{field} must name at least one joint (omit it for none)")
+            for name, value in pose.items():
+                joint = by_name.get(name)
+                if joint is None:
+                    raise ValueError(f"{field} names {name!r}, which is not a joint")
+                if name in base or joint.role == "base":
+                    raise ValueError(f"{field} names base joint {name!r}: a pose never drives")
+                if not math.isfinite(value):
+                    raise ValueError(f"{field}[{name!r}] must be finite")
+                limits = joint.position_limits
+                if limits is not None and not limits[0] <= value <= limits[1]:
+                    raise ValueError(
+                        f"{field}[{name!r}]={value} is outside its position_limits {limits}"
+                    )
+            if all(by_name[n].role == "gripper" for n in pose):
+                # A move to a pose never drives a gripper (it may hold an object).
+                raise ValueError(f"{field} must name at least one non-gripper joint")
         return self
 
     @model_validator(mode="after")
@@ -6748,8 +6767,11 @@ class TaskOutcome(BaseModel):
 class SuccessCondition(BaseModel):
     """What success means for a policy run, as a predicate over world state (issue #635).
 
-    One predicate today: *at least ``min_count`` objects labelled ``object_label`` rest,
-    released, with their box centres inside ``region``, and have for ``settle_s``*.
+    Two predicates: *at least ``min_count`` objects labelled ``object_label`` rest,
+    released, with their box centres inside ``region``, and have for ``settle_s``*; or,
+    with ``arms_at_home``, *every hand is within the runner's ``arms_home_radius_m`` of where
+    the robot manifest's ``arms_home_pose`` puts it* (judged by the rSkill runner from the
+    measured joints and the manifest's kinematics, no tracker).
     ``openral_core.success.SuccessJudge`` judges it over the object tracker's
     ``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,
     with ``end_on_success``, ends a run that satisfies it.
@@ -6770,6 +6792,9 @@ class SuccessCondition(BaseModel):
             tracked set alone never decides a success).
         max_evidence_gap_s: Longest gap between two sets the tracker publishes that the
             hold may span; a longer one restarts ``settle_s``.
+        arms_at_home: The home predicate instead of the object one (``object_label`` and
+            ``region`` then unset). Scene-declared only: the goal's wire field carries the
+            object predicate.
         end_on_success: End the run once the condition has settled. Off by default: the
             verdict then only labels the result, and the run still ends on its budget,
             its skill or a completion check. A wrong ``succeeded`` (the tracker holding
@@ -6787,8 +6812,9 @@ class SuccessCondition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    object_label: str = Field(min_length=1, max_length=64)
-    region: PlaceRegion
+    object_label: str | None = Field(default=None, min_length=1, max_length=64)
+    region: PlaceRegion | None = None
+    arms_at_home: bool = False
     min_count: int = Field(default=1, ge=1, le=32)
     settle_s: float = Field(default=1.0, gt=0.0, le=60.0)
     max_evidence_gap_s: float = Field(default=2.0, gt=0.0, le=60.0)
@@ -6796,6 +6822,12 @@ class SuccessCondition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_condition(self) -> Self:
+        if self.arms_at_home:
+            if self.object_label is not None or self.region is not None:
+                raise ValueError("SuccessCondition.arms_at_home takes no object_label or region.")
+            return self
+        if self.object_label is None or self.region is None:
+            raise ValueError("SuccessCondition needs object_label and region, or arms_at_home.")
         if self.region.geometry:
             raise ValueError("SuccessCondition.region.geometry must be empty.")
         if self.region.pose.frame_id != self.region.frame_id:
@@ -6830,6 +6862,8 @@ class SuccessCondition(BaseModel):
 
     def fill_idl(self, msg: object) -> None:
         """Populate a duck-typed ``openral_msgs/SuccessCondition`` without importing ROS."""
+        if self.object_label is None or self.region is None:
+            raise ValueError("an arms_at_home SuccessCondition has no wire form")
         msg.object_label = self.object_label  # type: ignore[attr-defined]
         self.region.fill_idl(msg.region)  # type: ignore[attr-defined]
         msg.min_count = int(self.min_count)  # type: ignore[attr-defined]
@@ -10764,6 +10798,12 @@ class RSkillManifest(BaseModel):
             gates a scene's ``task.id`` against it (empty = permissive).
         sim_env_control_mode: Optional simulator controller override
             (``"relative"``/``"absolute"``); ``None`` = backend default.
+        gravity_compensation: Whether the arm controller the checkpoint was trained
+            under added gravity feed-forward. ``False`` (a policy trained on a twin whose
+            arms sag under gravity): a twin that compensates gravity (Isaac
+            ``gravity_compensation``) turns it off for this skill's goals, from the
+            starting pose to the goal's end, so the policy runs under the dynamics it
+            was trained on. ``True`` (default): the twin keeps its scene setting.
         policy_extras: Adapter-owned runtime knobs copied into ``VLASpec.extra``
             at CLI composition.
         paper_url: Canonical paper URL for this skill / family.
@@ -10859,6 +10899,7 @@ class RSkillManifest(BaseModel):
     benchmarks: dict[BenchmarkName, float] = Field(default_factory=dict)
     evaluated_tasks: list[str] = Field(default_factory=list)
     sim_env_control_mode: str | None = None
+    gravity_compensation: bool = True
     paper_url: str | None = Field(default=None, pattern=_HTTPS_URL_PATTERN)
     dataset_uri: str | None = Field(default=None, pattern=_HF_DATASET_URI_PATTERN)
     source_repo: str | None = Field(default=None, pattern=_HF_DATASET_URI_PATTERN)
@@ -13505,7 +13546,9 @@ class StaticMesh(BaseModel):
     """One declared static fixture as a triangle mesh in the robot's ``base_frame``.
 
     ``file`` is an ``.npz`` with ``vertices`` (N, 3) metres and ``triangles`` (M, 3)
-    indices, relative to the ``StaticGeometry`` YAML that lists it.
+    indices, relative to the ``StaticGeometry`` YAML that lists it. ``xyz`` /
+    ``quat_xyzw`` place the mesh's own frame in the geometry's frame (default: the same
+    frame), so one mesh file serves every copy of a fixture (each rack of an aisle).
 
     Example:
         >>> StaticMesh(source="/World/OMAR/Rack", file="Rack.npz").kind
@@ -13518,6 +13561,16 @@ class StaticMesh(BaseModel):
     source: str = ""
     file: str = Field(min_length=1)
     triangles: int | None = Field(default=None, ge=0)
+    xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    quat_xyzw: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+
+    @model_validator(mode="after")
+    def _validate_pose(self) -> Self:
+        if not all(math.isfinite(v) for v in (*self.xyz, *self.quat_xyzw)):
+            raise ValueError("StaticMesh pose values must be finite.")
+        if abs(math.sqrt(sum(q * q for q in self.quat_xyzw)) - 1.0) > StaticBox.UNIT_QUAT_TOL:
+            raise ValueError(f"StaticMesh quat_xyzw must be a unit quaternion: {self.quat_xyzw}.")
+        return self
 
 
 class StaticGeometry(BaseModel):
@@ -14165,6 +14218,19 @@ class DeployRuntime(BaseModel):
     table or the bowl rim with no physical contact; 2026-10-21 decision, sim only,
     Safety-WG review and a hazard-log row owed). Only the kernel's contact rule reads it;
     the self-filter's mask keeps the one-link set. Backward-compatible addition."""
+    operator_reply_timeout_s: float | None = Field(default=None, ge=0.0)
+    """How long (s) the reasoner waits on the operator before its mission moves on without
+    them: an unanswered question to the operator abandons the active task, and a safety
+    latch nobody resets ends the mission (every remaining task abandoned as blocked). ``0``
+    waits forever; ``None`` keeps the reasoner's own default. A sim run with nobody at the
+    dashboard sets it short. Never resets a latch: only the operator does."""
+    payload_world_contact_refuses: bool = False
+    """The safety kernel refuses a chunk whose carried payload (an attached object) touches
+    the world, without latching an e-stop: the arm keeps its last accepted command and the
+    skill may go on. The robot's own links touching the world, itself or a peer, and the
+    payload touching the robot or a peer, still latch. Default off (every world contact
+    latches). **Sim-only until Safety-WG review**: ``openral deploy run`` and the launch on a
+    non-sim HAL refuse it."""
     payload_sweep_clear_enabled: bool = False
     """Turn on the octomap bridge's payload clearing in the OCTREE (its
     ``payload_sweep_clear_service`` = octomap_server's ``~/clear_bbox``): every
@@ -14194,6 +14260,16 @@ class DeployRuntime(BaseModel):
     refuses it with the octomap leg off rather than drop declared walls. For a sim
     scene, ``tools/derive_scene_inputs.py`` exports it from the static colliders (an
     Isaac stage or a MuJoCo model). Backward-compatible addition."""
+    map_static_geometry_file: str | None = None
+    """Declared static geometry fixed in the SLAM ``map`` frame (``StaticGeometry`` YAML;
+    scene-relative, else repo-relative): the racks of an aisle a mobile robot drives
+    between, which ``static_geometry_file`` (the robot's ``base_frame``) cannot hold. The
+    launch samples its surfaces as ``static_geometry_file``'s and the octomap bridge moves
+    them into the base frame through TF on every grid it publishes, marking each cell
+    they cross occupied, so MoveIt and the safety kernel see a rack the head camera has
+    not. Only ADDS occupancy; a grid is not published while ``map`` -> ``base_frame`` is
+    unavailable. Needs the octomap leg. OpenRAL Pro's fleet scenes declare it in ``world``
+    and re-express it in each robot's map. Backward-compatible addition."""
     object_tracking: Literal["off", "tracking", "on"] = "off"
     """Layer-2 object tracker posture (issue #418). ``off``: no tracker (every real
     deploy). ``tracking`` (open, sim-only pending Safety-WG review): the tracker grounds
@@ -14503,6 +14579,11 @@ class DeployScene(BaseModel):
     by convention (each artifact loaded by its correct consumer). ``--memory-dir`` on
     the CLI overrides this. ``None`` = no bundle (the reasoner starts with empty
     memory). Advisory only — never a safety-kernel input (§1.1)."""
+    reasoner_notes: str = ""
+    """Standing instructions for the reasoner in this cell, appended to its system prompt as
+    an ``## OPERATOR NOTES`` block on every run: what the operator knows it should do here
+    (an order of operations, an argument it must not drop, a skill to prefer). Advisory
+    only — never a safety-kernel input (§1.1). Empty = no block."""
     runtime: DeployRuntime | None = None
     """Committed deploy-posture toggles (see ``DeployRuntime``). ``None``
     = every leg on its CLI/auto default. CLI flags override field-by-field."""
@@ -17462,7 +17543,7 @@ class ExecuteRskillTool(_ReasonerToolBase):
             when the goal's prompt is the task's own text. Default
             ``True`` keeps the single-step task (``drive to x=4``) completing on
             that success.
-        start_from_home: Move the arms to the robot's ``RobotDescription.home_pose`` before
+        start_from_home: Move the arms to the robot's ``RobotDescription.arms_down_pose`` before
             the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a
             manipulation skill whose view or reach the arms' current pose would spoil. A
             robot with no home pose refuses a goal that asks for it.
@@ -17783,6 +17864,25 @@ class QuerySceneTool(_ReasonerToolBase):
     )
 
 
+class ClearHoldTool(_ReasonerToolBase):
+    """Tool variant — drop a stale hold the camera shows is not there.
+
+    The object tracker drops the hold named ``object_id`` only if it is unconfirmed (a
+    provisional, ambiguous or untracked bind: the safety kernel's payload is a stand-in,
+    not a measured object); a tracked hold is refused. It moves nothing and changes no
+    safety setting: the kernel then models the hand as empty, as the camera shows it.
+
+    Attributes:
+        tool: Discriminator (always ``"clear_hold"``).
+        object_id: The held object's id as WORLD_STATE's ``holding:`` line names it.
+        reason: What the camera showed (logged).
+    """
+
+    tool: Literal["clear_hold"] = "clear_hold"
+    object_id: str = Field(min_length=1, description="Held object id from WORLD_STATE holding.")
+    reason: str = Field(min_length=1, description="What query_scene showed about that hand.")
+
+
 class QueryTaskProgressTool(_ReasonerToolBase):
     """Tool variant (**read-only**) — ask the reward monitor how the task is going.
 
@@ -18049,6 +18149,23 @@ class DecomposeMissionTool(_ReasonerToolBase):
         return [s.render() for s in self.subtasks]
 
 
+class AbandonTaskTool(_ReasonerToolBase):
+    """Tool variant — give up the mission's active task and move on to the next one.
+
+    For a task the reasoner cannot finish from here (a retry would repeat a failure the
+    scene shows is not recoverable, e.g. the object fell out of reach). The mission ledger
+    records it abandoned with ``reason`` and activates the next task; the last task's
+    abandon ends the mission. Refused while a skill is in flight. Moves nothing.
+
+    Attributes:
+        tool: Discriminator (always ``"abandon_task"``).
+        reason: Why the task is given up (logged, and shown on the mission ledger).
+    """
+
+    tool: Literal["abandon_task"] = "abandon_task"
+    reason: str = Field(min_length=1, description="Why this task cannot be finished from here.")
+
+
 class WaitTool(_ReasonerToolBase):
     """Tool variant — deliberate no-op: observe and wait for the next tick.
 
@@ -18108,10 +18225,12 @@ ReasonerToolCall: TypeAlias = Annotated[
     | LifecycleTransitionTool
     | EmitPromptTool
     | WaitTool
+    | AbandonTaskTool
     | RecallObjectTool
     | ResolvePlaceTool
     | LocateInViewTool
     | QuerySceneTool
+    | ClearHoldTool
     | QueryTaskProgressTool
     | MemoryWriteTool
     | MemorySearchTool

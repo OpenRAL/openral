@@ -5487,7 +5487,7 @@
           "type": "object"
         }
       },
-      "description": "Top-level robot manifest \u2014 one per robot, published to HuggingFace Hub.\n\nAttributes:\n    name: Robot name, e.g. \"so100_follower\".\n    embodiment_kind: Top-level kinematic class.\n    assets: Unified URDF / MJCF / SRDF reference block\n        (``openral_core.assets.resolve_asset`` grammar). Empty by default.\n    base_frame: Base link tf2 frame name.\n    odom_frame: Odometry tf2 frame name.\n    map_frame: Map tf2 frame name.\n    joints: List of joint specifications.\n    end_effectors: List of end-effector specifications.\n    sensors: List of individual sensor specs.\n    sensor_bundles: List of multi-modal sensor bundles.\n    capabilities: Capability flags for skill matching.\n    safety: Safety envelope constraints.\n    ros2_namespace: ROS 2 namespace prefix.\n    middleware: ROS 2 middleware selection.\n    onboard_compute: Onboard compute descriptors.\n    sdk_kind: Whether the SDK is open or closed.\n    hal: Simulation + real-hardware HAL import strings (``deploy sim`` uses ``hal.sim``,\n        ``deploy run`` uses ``hal.real``).\n    observation_spec: VLA observation configuration.\n    action_spec: VLA action configuration.\n    sim: Optional MuJoCo wiring for ``openral_hal.MujocoArmHAL``; lets the HAL build\n        entirely from the manifest.\n    scene_defaults: Optional per-robot scene rendering defaults (``TopCameraDefaults``).\n    base_joints: Optional ordered ``[forward, side, yaw]`` ``JointSpec.name`` refs for a\n        planar mobile base; ``None`` for fixed-base manipulators.\n    home_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps\n        the arms clear of the robot's own sensors and footprint. A mobile base's runner\n        moves the named joints there before every drive, and the reasoner may ask for it\n        before a manipulation skill (``ExecuteRskill.start_from_home``). Base joints may\n        not be named; gripper joints are never commanded by it. ``None``: no home pose.\n    collision_geometry: Per-link convex collision primitives (capsules / spheres) for the safety\n        kernel. Empty by default.\n    allowed_collision_pairs: Link-name pairs excluded from self-collision (from the SRDF\n        ``disable_collisions`` block on real robots).\n    force_observer: Optional dynamics model for the kernel's external joint-torque\n        observer (issue #373); see ``ForceObserverSpec``.\n    compute_edge: Compute spec for the on-robot accelerator; falls back to ``compute_local``\n        when ``None``.\n    compute_local: Compute spec for the attached workstation / laptop.\n    compute_cloud: Optional remote compute endpoint (SSH or HTTPS).\n    schema_version: On-disk schema version; only ``\"0.2\"`` loads. Any other\n        version (including ``\"0.1\"``) is refused with a ``ROSConfigError``.\n\nExample:\n    >>> desc = RobotDescription(\n    ...     name=\"smoke_robot\",\n    ...     embodiment_kind=EmbodimentKind.MANIPULATOR,\n    ...     joints=[\n    ...         JointSpec(\n    ...             name=\"j1\",\n    ...             joint_type=JointType.REVOLUTE,\n    ...             parent_link=\"base_link\",\n    ...             child_link=\"link_1\",\n    ...         )\n    ...     ],\n    ...     capabilities=RobotCapabilities(\n    ...         supported_control_modes=[ControlMode.JOINT_POSITION],\n    ...         embodiment_tags=[\"smoke\"],\n    ...     ),\n    ...     safety=SafetyEnvelope(),\n    ... )\n    >>> assert desc.name == \"smoke_robot\"",
+      "description": "Top-level robot manifest \u2014 one per robot, published to HuggingFace Hub.\n\nAttributes:\n    name: Robot name, e.g. \"so100_follower\".\n    embodiment_kind: Top-level kinematic class.\n    assets: Unified URDF / MJCF / SRDF reference block\n        (``openral_core.assets.resolve_asset`` grammar). Empty by default.\n    base_frame: Base link tf2 frame name.\n    odom_frame: Odometry tf2 frame name.\n    map_frame: Map tf2 frame name.\n    joints: List of joint specifications.\n    end_effectors: List of end-effector specifications.\n    sensors: List of individual sensor specs.\n    sensor_bundles: List of multi-modal sensor bundles.\n    capabilities: Capability flags for skill matching.\n    safety: Safety envelope constraints.\n    ros2_namespace: ROS 2 namespace prefix.\n    middleware: ROS 2 middleware selection.\n    onboard_compute: Onboard compute descriptors.\n    sdk_kind: Whether the SDK is open or closed.\n    hal: Simulation + real-hardware HAL import strings (``deploy sim`` uses ``hal.sim``,\n        ``deploy run`` uses ``hal.real``).\n    observation_spec: VLA observation configuration.\n    action_spec: VLA action configuration.\n    sim: Optional MuJoCo wiring for ``openral_hal.MujocoArmHAL``; lets the HAL build\n        entirely from the manifest.\n    scene_defaults: Optional per-robot scene rendering defaults (``TopCameraDefaults``).\n    base_joints: Optional ordered ``[forward, side, yaw]`` ``JointSpec.name`` refs for a\n        planar mobile base; ``None`` for fixed-base manipulators.\n    arms_down_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps\n        the arms clear of the robot's own sensors and footprint. A mobile base's runner\n        moves the named joints there before every drive, and the reasoner may ask for it\n        before a manipulation skill (``ExecuteRskill.start_from_home``). Base joints may\n        not be named; gripper joints are never commanded by it. ``None``: no such pose.\n    arms_home_pose: Optional joint targets of the pose a manipulation policy's home\n        prompt ends in (the pose its training episodes start and end at). Same rules as\n        ``arms_down_pose``. A ``SuccessCondition.arms_at_home`` goal succeeds once every\n        hand is within the runner's ``arms_home_radius_m`` of where this pose puts it,\n        and on a robot that declares it the runner plans to ``arms_down_pose`` only\n        from there. ``None``: no trained home; the runner plans down from anywhere.\n    collision_geometry: Per-link convex collision primitives (capsules / spheres) for the safety\n        kernel. Empty by default.\n    allowed_collision_pairs: Link-name pairs excluded from self-collision (from the SRDF\n        ``disable_collisions`` block on real robots).\n    force_observer: Optional dynamics model for the kernel's external joint-torque\n        observer (issue #373); see ``ForceObserverSpec``.\n    compute_edge: Compute spec for the on-robot accelerator; falls back to ``compute_local``\n        when ``None``.\n    compute_local: Compute spec for the attached workstation / laptop.\n    compute_cloud: Optional remote compute endpoint (SSH or HTTPS).\n    schema_version: On-disk schema version; only ``\"0.2\"`` loads. Any other\n        version (including ``\"0.1\"``) is refused with a ``ROSConfigError``.\n\nExample:\n    >>> desc = RobotDescription(\n    ...     name=\"smoke_robot\",\n    ...     embodiment_kind=EmbodimentKind.MANIPULATOR,\n    ...     joints=[\n    ...         JointSpec(\n    ...             name=\"j1\",\n    ...             joint_type=JointType.REVOLUTE,\n    ...             parent_link=\"base_link\",\n    ...             child_link=\"link_1\",\n    ...         )\n    ...     ],\n    ...     capabilities=RobotCapabilities(\n    ...         supported_control_modes=[ControlMode.JOINT_POSITION],\n    ...         embodiment_tags=[\"smoke\"],\n    ...     ),\n    ...     safety=SafetyEnvelope(),\n    ... )\n    >>> assert desc.name == \"smoke_robot\"",
       "properties": {
         "name": {
           "title": "Name",
@@ -5752,7 +5752,7 @@
           "default": null,
           "title": "Footprint Polygon"
         },
-        "home_pose": {
+        "arms_down_pose": {
           "anyOf": [
             {
               "additionalProperties": {
@@ -5765,7 +5765,22 @@
             }
           ],
           "default": null,
-          "title": "Home Pose"
+          "title": "Arms Down Pose"
+        },
+        "arms_home_pose": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arms Home Pose"
         },
         "compute_edge": {
           "anyOf": [
@@ -6295,7 +6310,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Tool variant \u2014 invoke an installed, capability-matched rSkill.\n\nDispatch: action goal on ``/openral/execute_rskill`` (the\n``openral_msgs/action/ExecuteRskill`` action server in F1's\n``rskill_runner_node``). The chunk path that follows is\n``Skill \u2192 /openral/candidate_action \u2192 safety_node \u2192\n/openral/safe_action \u2192 HAL``.\n\nAttributes:\n    tool: Discriminator (always ``\"execute_rskill\"``).\n    rskill_id: ``RSkillManifest.name`` of an installed, capable skill.\n        Validated against the local registry by the reasoner at\n        palette-build time; an unknown id raises\n        ``ROSReasonerInvalidPlan``.\n    prompt: Natural-language prompt forwarded to the skill's\n        ``ExecuteRskill`` goal alongside the rskill_id. For VLA\n        skills this is the policy's task-conditioning signal\n        (SmolVLA writes it into ``observation[\"task\"]``); for\n        wrapped-ROS skills it's carried for trace / log context\n        but the actual goal is built from ``goal_params_json``\n        merged over the manifest's ``default_goal_json``.\n    goal_params_json: Serialised JSON object carrying\n        per-skill typed parameters the LLM produces against the\n        skill's ``RSkillManifest.goal_params_schema``. Empty\n        string disables the merge (today's behaviour). Wrapped-ROS\n        skills (``kind: ros_action`` / ``ros_service``) deep-merge\n        it over ``ros_integration.default_goal_json`` at\n        configure-time; VLA skills accept the field and ignore it\n        (their prompt is already the structured signal).\n    deadline_s: Hard deadline in seconds for the action server to\n        complete the goal. ``0`` means \"use the skill manifest's\n        default latency budget\"; the runner caps a longer one at the\n        manifest's ``latency_budget.max_execution_s``.\n    patience_s: Task-adaptive execution ceiling override (short for a\n        quick grab, long for a precise insertion). ``None`` \u2192 use the\n        reward model's ``default_patience_s``.\n    progress_tolerance: Override the reward model's ``plateau_tolerance``\n        when a task misbehaves (e.g. a noisy critic). ``None`` \u2192 use the\n        model default.\n    grasp_target: Optional pin on the object this goal grasps\n        (``GraspTargetRef``); the reasoner grounds it to a\n        ``GraspDeclaration`` search box at dispatch, or refuses the goal.\n        ``None`` (the normal case: the policy picks the object) = no named\n        target; with the HAL's approach-armed grasp target on, the runner's\n        goal-scope declaration is measured where the gripper approaches.\n    place_target: Optional hint naming the surface this goal places onto\n        (``PlaceTargetRef``); the reasoner grounds it to a ``PlaceDeclaration``\n        search box at dispatch, or refuses the goal. ``None`` (the normal case)\n        = no dispatch place declaration; the real producer still measures the\n        surface under the carried payload.\n    final_step: ``False`` when this goal is only one step of the active\n        mission task and more skills must follow (drive to the kitchen, then\n        pick the cup there). A skill whose own success completes its task\n        (``RosIntegration.completes_task_on_success``) then completes only\n        this step: the task stays active. A judged success (the scene's\n        grade, or a declared ``SuccessCondition``) completes the task only\n        when the goal's prompt is the task's own text. Default\n        ``True`` keeps the single-step task (``drive to x=4``) completing on\n        that success.\n    start_from_home: Move the arms to the robot's ``RobotDescription.home_pose`` before\n        the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a\n        manipulation skill whose view or reach the arms' current pose would spoil. A\n        robot with no home pose refuses a goal that asks for it.",
+      "description": "Tool variant \u2014 invoke an installed, capability-matched rSkill.\n\nDispatch: action goal on ``/openral/execute_rskill`` (the\n``openral_msgs/action/ExecuteRskill`` action server in F1's\n``rskill_runner_node``). The chunk path that follows is\n``Skill \u2192 /openral/candidate_action \u2192 safety_node \u2192\n/openral/safe_action \u2192 HAL``.\n\nAttributes:\n    tool: Discriminator (always ``\"execute_rskill\"``).\n    rskill_id: ``RSkillManifest.name`` of an installed, capable skill.\n        Validated against the local registry by the reasoner at\n        palette-build time; an unknown id raises\n        ``ROSReasonerInvalidPlan``.\n    prompt: Natural-language prompt forwarded to the skill's\n        ``ExecuteRskill`` goal alongside the rskill_id. For VLA\n        skills this is the policy's task-conditioning signal\n        (SmolVLA writes it into ``observation[\"task\"]``); for\n        wrapped-ROS skills it's carried for trace / log context\n        but the actual goal is built from ``goal_params_json``\n        merged over the manifest's ``default_goal_json``.\n    goal_params_json: Serialised JSON object carrying\n        per-skill typed parameters the LLM produces against the\n        skill's ``RSkillManifest.goal_params_schema``. Empty\n        string disables the merge (today's behaviour). Wrapped-ROS\n        skills (``kind: ros_action`` / ``ros_service``) deep-merge\n        it over ``ros_integration.default_goal_json`` at\n        configure-time; VLA skills accept the field and ignore it\n        (their prompt is already the structured signal).\n    deadline_s: Hard deadline in seconds for the action server to\n        complete the goal. ``0`` means \"use the skill manifest's\n        default latency budget\"; the runner caps a longer one at the\n        manifest's ``latency_budget.max_execution_s``.\n    patience_s: Task-adaptive execution ceiling override (short for a\n        quick grab, long for a precise insertion). ``None`` \u2192 use the\n        reward model's ``default_patience_s``.\n    progress_tolerance: Override the reward model's ``plateau_tolerance``\n        when a task misbehaves (e.g. a noisy critic). ``None`` \u2192 use the\n        model default.\n    grasp_target: Optional pin on the object this goal grasps\n        (``GraspTargetRef``); the reasoner grounds it to a\n        ``GraspDeclaration`` search box at dispatch, or refuses the goal.\n        ``None`` (the normal case: the policy picks the object) = no named\n        target; with the HAL's approach-armed grasp target on, the runner's\n        goal-scope declaration is measured where the gripper approaches.\n    place_target: Optional hint naming the surface this goal places onto\n        (``PlaceTargetRef``); the reasoner grounds it to a ``PlaceDeclaration``\n        search box at dispatch, or refuses the goal. ``None`` (the normal case)\n        = no dispatch place declaration; the real producer still measures the\n        surface under the carried payload.\n    final_step: ``False`` when this goal is only one step of the active\n        mission task and more skills must follow (drive to the kitchen, then\n        pick the cup there). A skill whose own success completes its task\n        (``RosIntegration.completes_task_on_success``) then completes only\n        this step: the task stays active. A judged success (the scene's\n        grade, or a declared ``SuccessCondition``) completes the task only\n        when the goal's prompt is the task's own text. Default\n        ``True`` keeps the single-step task (``drive to x=4``) completing on\n        that success.\n    start_from_home: Move the arms to the robot's ``RobotDescription.arms_down_pose`` before\n        the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a\n        manipulation skill whose view or reach the arms' current pose would spoil. A\n        robot with no home pose refuses a goal that asks for it.",
       "properties": {
         "rationale": {
           "default": "",
@@ -8083,7 +8098,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Pydantic model of the ``rskill.yaml`` package manifest (V1).\n\nOn-disk schema for an rSkill HF Hub repo; loaded by capability-checking\nagainst a ``RobotDescription``, then constructing a runtime\n``Skill``. Commercial-use posture is derived from\n``license`` via ``is_commercial_use_allowed``.\n\nAttributes:\n    schema_version: On-disk format version (CLAUDE.md \u00a71.6). ``\"0.2\"`` is\n        current; ``\"0.2\"`` made ``role`` derived from ``kind``. ``\"0.1\"`` files\n        still load: a declared role that disagrees with the kind is migrated to\n        the kind's slot with a ``UserWarning`` (see ``_derive_role``).\n    name: HF Hub identifier ``<owner>/<repo>``, e.g. ``\"openral/rskill-pick-cube-so100\"``.\n    version: SemVer string of the rSkill package (not the wrapped weights).\n    license: License posture surfaced at install time; drives ``is_commercial_use_allowed``.\n    role: rSkill slot, fixed by ``kind`` \u2014 ``\"s1\"`` (policies, ROS wrappers,\n        detector / segmenter) or ``\"s2\"`` (vlm / reward / playbook). Optional on\n        disk: omitted, it is filled from ``RSKILL_ROLE_BY_KIND``; declared, it\n        must match (schema 0.2). ``\"s0\"`` is refused in every version: S0\n        ships as ros2_control controllers.\n    model_family: Closed VLA / policy family; drives the runner's adapter dispatch.\n    embodiment_tags: Robot embodiments targeted; must intersect the robot's tags.\n        ``\"custom\"`` requires ``embodiment_extra``.\n    embodiment_extra: Sensor + actuator surface for ``\"custom\"``; required\n        iff ``\"custom\"`` is tagged, ``None`` otherwise.\n    capabilities_required: Per-flag ``RobotCapabilities`` requirements\n        the target robot must satisfy.\n    sensors_required: Sensor inputs the policy expects. See ``SensorRequirement``.\n    actuators_required: At least one ``ActuatorRequirement``; matched\n        against the robot's ``action_spec.control_mode``.\n    runtime: Preferred inference runtime.\n    quantization: Default ``QuantizationConfig`` for this rSkill.\n    weights_uri: HF Hub revision-pinned URI or local path to weights;\n        production deployments pin a SHA (CLAUDE.md operating principle 8).\n    base_weights_uri: Base checkpoint a low-rank adapter in ``weights_uri``\n        is merged into at load (``kind`` ``vla``/``wam`` only). When set,\n        ``weights_uri`` is the adapter repo \u2014 its ``config.json`` and\n        processors drive the policy \u2014 and the backbone weights come from\n        here. Same URI grammar as ``weights_uri``; must differ from it.\n    chunk_size: Action-chunk length emitted per ``Skill.step``.\n    latency_budget: Latency contract enforced by CI on the reference host (CLAUDE.md \u00a72).\n    min_vram_gb: Optional minimum VRAM (GB) per quantization dtype; informational only.\n    fallback_skill_id: rSkill id to substitute on failure (RFC \u00a78.3 replanning ladder).\n    benchmarks: Canonical suite id \u2192 success rate ``[0.0, 1.0]``; full\n        per-task breakdown lives in the matching ``eval/<key>.json``.\n    evaluated_tasks: Benchmark task ids / families trained or validated on;\n        gates a scene's ``task.id`` against it (empty = permissive).\n    sim_env_control_mode: Optional simulator controller override\n        (``\"relative\"``/``\"absolute\"``); ``None`` = backend default.\n    policy_extras: Adapter-owned runtime knobs copied into ``VLASpec.extra``\n        at CLI composition.\n    paper_url: Canonical paper URL for this skill / family.\n    dataset_uri: HF Hub URI for the training dataset.\n    source_repo: HF Hub URI for the upstream weights repo.\n    description: REQUIRED. Short (1-500 char) summary surfaced to operators\n        and the reasoner's tool palette.\n    default_prompt: Optional verbatim task string the checkpoint was\n        trained on; fallback when the goal's ``prompt`` is empty.\n    actions: REQUIRED. Closed-vocabulary action verbs (\u22651); see ``RSkillAction``.\n    objects: Optional free-form object keywords (discriminative hints for the LLM).\n    scenes: Optional free-form scene / environment keywords.\n    processors: Per-file lerobot ``PolicyProcessorPipeline`` URIs; required\n        for modern families (``smolvla``/``pi05``/``xvla``/``diffusion``/``rldx``).\n    image_preprocessing: Per-checkpoint image knobs (flip, camera renames);\n        ``None`` = schema defaults.\n    state_contract: Per-checkpoint proprioception layout.\n    action_contract: Per-checkpoint action vector contract (dim + optional representation).\n    n_action_steps: Replay cadence; omit when equal to ``chunk_size``.\n\nExample:\n    >>> m = RSkillManifest(\n    ...     name=\"openral/rskill-pick-cube-so100\",\n    ...     version=\"0.1.0\",\n    ...     license=RSkillLicensePosture.APACHE_2_0,\n    ...     role=\"s1\",\n    ...     kind=\"vla\",\n    ...     model_family=\"smolvla\",\n    ...     embodiment_tags=[\"so100_follower\"],\n    ...     runtime=RSkillRuntime.PYTORCH,\n    ...     weights_uri=\"hf://lerobot/smolvla_base\",\n    ...     chunk_size=16,\n    ...     latency_budget=RSkillLatencyBudget(per_chunk_ms=100.0),\n    ...     description=\"Pick a cube on the SO-100 follower arm.\",\n    ...     actions=[RSkillAction.PICK],\n    ...     objects=[\"cube\"],\n    ...     scenes=[\"tabletop\"],\n    ...     actuators_required=[\n    ...         ActuatorRequirement(\n    ...             kind=ControlMode.JOINT_POSITION,\n    ...             control_mode_semantics=ControlModeSemantics(mode=\"absolute\"),\n    ...         ),\n    ...     ],\n    ...     processors=RSkillProcessors(\n    ...         preprocessor_uri=\"hf://lerobot/smolvla_base/policy_preprocessor.json\",\n    ...         postprocessor_uri=\"hf://lerobot/smolvla_base/policy_postprocessor.json\",\n    ...     ),\n    ... )\n    >>> m.is_commercial_use_allowed\n    True\n    >>> m.schema_version\n    '0.2'",
+      "description": "Pydantic model of the ``rskill.yaml`` package manifest (V1).\n\nOn-disk schema for an rSkill HF Hub repo; loaded by capability-checking\nagainst a ``RobotDescription``, then constructing a runtime\n``Skill``. Commercial-use posture is derived from\n``license`` via ``is_commercial_use_allowed``.\n\nAttributes:\n    schema_version: On-disk format version (CLAUDE.md \u00a71.6). ``\"0.2\"`` is\n        current; ``\"0.2\"`` made ``role`` derived from ``kind``. ``\"0.1\"`` files\n        still load: a declared role that disagrees with the kind is migrated to\n        the kind's slot with a ``UserWarning`` (see ``_derive_role``).\n    name: HF Hub identifier ``<owner>/<repo>``, e.g. ``\"openral/rskill-pick-cube-so100\"``.\n    version: SemVer string of the rSkill package (not the wrapped weights).\n    license: License posture surfaced at install time; drives ``is_commercial_use_allowed``.\n    role: rSkill slot, fixed by ``kind`` \u2014 ``\"s1\"`` (policies, ROS wrappers,\n        detector / segmenter) or ``\"s2\"`` (vlm / reward / playbook). Optional on\n        disk: omitted, it is filled from ``RSKILL_ROLE_BY_KIND``; declared, it\n        must match (schema 0.2). ``\"s0\"`` is refused in every version: S0\n        ships as ros2_control controllers.\n    model_family: Closed VLA / policy family; drives the runner's adapter dispatch.\n    embodiment_tags: Robot embodiments targeted; must intersect the robot's tags.\n        ``\"custom\"`` requires ``embodiment_extra``.\n    embodiment_extra: Sensor + actuator surface for ``\"custom\"``; required\n        iff ``\"custom\"`` is tagged, ``None`` otherwise.\n    capabilities_required: Per-flag ``RobotCapabilities`` requirements\n        the target robot must satisfy.\n    sensors_required: Sensor inputs the policy expects. See ``SensorRequirement``.\n    actuators_required: At least one ``ActuatorRequirement``; matched\n        against the robot's ``action_spec.control_mode``.\n    runtime: Preferred inference runtime.\n    quantization: Default ``QuantizationConfig`` for this rSkill.\n    weights_uri: HF Hub revision-pinned URI or local path to weights;\n        production deployments pin a SHA (CLAUDE.md operating principle 8).\n    base_weights_uri: Base checkpoint a low-rank adapter in ``weights_uri``\n        is merged into at load (``kind`` ``vla``/``wam`` only). When set,\n        ``weights_uri`` is the adapter repo \u2014 its ``config.json`` and\n        processors drive the policy \u2014 and the backbone weights come from\n        here. Same URI grammar as ``weights_uri``; must differ from it.\n    chunk_size: Action-chunk length emitted per ``Skill.step``.\n    latency_budget: Latency contract enforced by CI on the reference host (CLAUDE.md \u00a72).\n    min_vram_gb: Optional minimum VRAM (GB) per quantization dtype; informational only.\n    fallback_skill_id: rSkill id to substitute on failure (RFC \u00a78.3 replanning ladder).\n    benchmarks: Canonical suite id \u2192 success rate ``[0.0, 1.0]``; full\n        per-task breakdown lives in the matching ``eval/<key>.json``.\n    evaluated_tasks: Benchmark task ids / families trained or validated on;\n        gates a scene's ``task.id`` against it (empty = permissive).\n    sim_env_control_mode: Optional simulator controller override\n        (``\"relative\"``/``\"absolute\"``); ``None`` = backend default.\n    gravity_compensation: Whether the arm controller the checkpoint was trained\n        under added gravity feed-forward. ``False`` (a policy trained on a twin whose\n        arms sag under gravity): a twin that compensates gravity (Isaac\n        ``gravity_compensation``) turns it off for this skill's goals, from the\n        starting pose to the goal's end, so the policy runs under the dynamics it\n        was trained on. ``True`` (default): the twin keeps its scene setting.\n    policy_extras: Adapter-owned runtime knobs copied into ``VLASpec.extra``\n        at CLI composition.\n    paper_url: Canonical paper URL for this skill / family.\n    dataset_uri: HF Hub URI for the training dataset.\n    source_repo: HF Hub URI for the upstream weights repo.\n    description: REQUIRED. Short (1-500 char) summary surfaced to operators\n        and the reasoner's tool palette.\n    default_prompt: Optional verbatim task string the checkpoint was\n        trained on; fallback when the goal's ``prompt`` is empty.\n    actions: REQUIRED. Closed-vocabulary action verbs (\u22651); see ``RSkillAction``.\n    objects: Optional free-form object keywords (discriminative hints for the LLM).\n    scenes: Optional free-form scene / environment keywords.\n    processors: Per-file lerobot ``PolicyProcessorPipeline`` URIs; required\n        for modern families (``smolvla``/``pi05``/``xvla``/``diffusion``/``rldx``).\n    image_preprocessing: Per-checkpoint image knobs (flip, camera renames);\n        ``None`` = schema defaults.\n    state_contract: Per-checkpoint proprioception layout.\n    action_contract: Per-checkpoint action vector contract (dim + optional representation).\n    n_action_steps: Replay cadence; omit when equal to ``chunk_size``.\n\nExample:\n    >>> m = RSkillManifest(\n    ...     name=\"openral/rskill-pick-cube-so100\",\n    ...     version=\"0.1.0\",\n    ...     license=RSkillLicensePosture.APACHE_2_0,\n    ...     role=\"s1\",\n    ...     kind=\"vla\",\n    ...     model_family=\"smolvla\",\n    ...     embodiment_tags=[\"so100_follower\"],\n    ...     runtime=RSkillRuntime.PYTORCH,\n    ...     weights_uri=\"hf://lerobot/smolvla_base\",\n    ...     chunk_size=16,\n    ...     latency_budget=RSkillLatencyBudget(per_chunk_ms=100.0),\n    ...     description=\"Pick a cube on the SO-100 follower arm.\",\n    ...     actions=[RSkillAction.PICK],\n    ...     objects=[\"cube\"],\n    ...     scenes=[\"tabletop\"],\n    ...     actuators_required=[\n    ...         ActuatorRequirement(\n    ...             kind=ControlMode.JOINT_POSITION,\n    ...             control_mode_semantics=ControlModeSemantics(mode=\"absolute\"),\n    ...         ),\n    ...     ],\n    ...     processors=RSkillProcessors(\n    ...         preprocessor_uri=\"hf://lerobot/smolvla_base/policy_preprocessor.json\",\n    ...         postprocessor_uri=\"hf://lerobot/smolvla_base/policy_postprocessor.json\",\n    ...     ),\n    ... )\n    >>> m.is_commercial_use_allowed\n    True\n    >>> m.schema_version\n    '0.2'",
       "properties": {
         "schema_version": {
           "default": "0.2",
@@ -8297,6 +8312,11 @@
           ],
           "default": null,
           "title": "Sim Env Control Mode"
+        },
+        "gravity_compensation": {
+          "default": true,
+          "title": "Gravity Compensation",
+          "type": "boolean"
         },
         "paper_url": {
           "anyOf": [
@@ -14101,16 +14121,37 @@
         }
       },
       "additionalProperties": false,
-      "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nOne predicate today: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*.\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
+      "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nTwo predicates: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*; or,\nwith ``arms_at_home``, *every hand is within the runner's ``arms_home_radius_m`` of where\nthe robot manifest's ``arms_home_pose`` puts it* (judged by the rSkill runner from the\nmeasured joints and the manifest's kinematics, no tracker).\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    arms_at_home: The home predicate instead of the object one (``object_label`` and\n        ``region`` then unset). Scene-declared only: the goal's wire field carries the\n        object predicate.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
       "properties": {
         "object_label": {
-          "maxLength": 64,
-          "minLength": 1,
-          "title": "Object Label",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Label"
         },
         "region": {
-          "$ref": "#/$defs/PlaceRegion"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlaceRegion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "arms_at_home": {
+          "default": false,
+          "title": "Arms At Home",
+          "type": "boolean"
         },
         "min_count": {
           "default": 1,
@@ -14139,10 +14180,6 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "object_label",
-        "region"
-      ],
       "title": "SuccessCondition",
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema"
@@ -19050,6 +19087,24 @@
               "title": "Workspace Contact Wrist Links",
               "type": "integer"
             },
+            "operator_reply_timeout_s": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Operator Reply Timeout S"
+            },
+            "payload_world_contact_refuses": {
+              "default": false,
+              "title": "Payload World Contact Refuses",
+              "type": "boolean"
+            },
             "payload_sweep_clear_enabled": {
               "default": false,
               "title": "Payload Sweep Clear Enabled",
@@ -19071,6 +19126,18 @@
               ],
               "default": null,
               "title": "Static Geometry File"
+            },
+            "map_static_geometry_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Map Static Geometry File"
             },
             "object_tracking": {
               "default": "off",
@@ -20567,16 +20634,37 @@
         },
         "SuccessCondition": {
           "additionalProperties": false,
-          "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nOne predicate today: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*.\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
+          "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nTwo predicates: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*; or,\nwith ``arms_at_home``, *every hand is within the runner's ``arms_home_radius_m`` of where\nthe robot manifest's ``arms_home_pose`` puts it* (judged by the rSkill runner from the\nmeasured joints and the manifest's kinematics, no tracker).\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    arms_at_home: The home predicate instead of the object one (``object_label`` and\n        ``region`` then unset). Scene-declared only: the goal's wire field carries the\n        object predicate.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
           "properties": {
             "object_label": {
-              "maxLength": 64,
-              "minLength": 1,
-              "title": "Object Label",
-              "type": "string"
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Object Label"
             },
             "region": {
-              "$ref": "#/$defs/PlaceRegion"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlaceRegion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "arms_at_home": {
+              "default": false,
+              "title": "Arms At Home",
+              "type": "boolean"
             },
             "min_count": {
               "default": 1,
@@ -20605,10 +20693,6 @@
               "type": "boolean"
             }
           },
-          "required": [
-            "object_label",
-            "region"
-          ],
           "title": "SuccessCondition",
           "type": "object"
         },
@@ -21051,6 +21135,11 @@
           ],
           "default": null,
           "title": "Memory Dir"
+        },
+        "reasoner_notes": {
+          "default": "",
+          "title": "Reasoner Notes",
+          "type": "string"
         },
         "runtime": {
           "anyOf": [
@@ -21897,6 +21986,24 @@
               "title": "Workspace Contact Wrist Links",
               "type": "integer"
             },
+            "operator_reply_timeout_s": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Operator Reply Timeout S"
+            },
+            "payload_world_contact_refuses": {
+              "default": false,
+              "title": "Payload World Contact Refuses",
+              "type": "boolean"
+            },
             "payload_sweep_clear_enabled": {
               "default": false,
               "title": "Payload Sweep Clear Enabled",
@@ -21918,6 +22025,18 @@
               ],
               "default": null,
               "title": "Static Geometry File"
+            },
+            "map_static_geometry_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Map Static Geometry File"
             },
             "object_tracking": {
               "default": "off",
@@ -23414,16 +23533,37 @@
         },
         "SuccessCondition": {
           "additionalProperties": false,
-          "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nOne predicate today: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*.\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
+          "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nTwo predicates: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*; or,\nwith ``arms_at_home``, *every hand is within the runner's ``arms_home_radius_m`` of where\nthe robot manifest's ``arms_home_pose`` puts it* (judged by the rSkill runner from the\nmeasured joints and the manifest's kinematics, no tracker).\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    arms_at_home: The home predicate instead of the object one (``object_label`` and\n        ``region`` then unset). Scene-declared only: the goal's wire field carries the\n        object predicate.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
           "properties": {
             "object_label": {
-              "maxLength": 64,
-              "minLength": 1,
-              "title": "Object Label",
-              "type": "string"
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Object Label"
             },
             "region": {
-              "$ref": "#/$defs/PlaceRegion"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlaceRegion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "arms_at_home": {
+              "default": false,
+              "title": "Arms At Home",
+              "type": "boolean"
             },
             "min_count": {
               "default": 1,
@@ -23452,10 +23592,6 @@
               "type": "boolean"
             }
           },
-          "required": [
-            "object_label",
-            "region"
-          ],
           "title": "SuccessCondition",
           "type": "object"
         },
@@ -23953,6 +24089,11 @@
           ],
           "default": null,
           "title": "Memory Dir"
+        },
+        "reasoner_notes": {
+          "default": "",
+          "title": "Reasoner Notes",
+          "type": "string"
         },
         "runtime": {
           "anyOf": [
@@ -24883,6 +25024,24 @@
               "title": "Workspace Contact Wrist Links",
               "type": "integer"
             },
+            "operator_reply_timeout_s": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Operator Reply Timeout S"
+            },
+            "payload_world_contact_refuses": {
+              "default": false,
+              "title": "Payload World Contact Refuses",
+              "type": "boolean"
+            },
             "payload_sweep_clear_enabled": {
               "default": false,
               "title": "Payload Sweep Clear Enabled",
@@ -24904,6 +25063,18 @@
               ],
               "default": null,
               "title": "Static Geometry File"
+            },
+            "map_static_geometry_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Map Static Geometry File"
             },
             "object_tracking": {
               "default": "off",
@@ -26400,16 +26571,37 @@
         },
         "SuccessCondition": {
           "additionalProperties": false,
-          "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nOne predicate today: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*.\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
+          "description": "What success means for a policy run, as a predicate over world state (issue #635).\n\nTwo predicates: *at least ``min_count`` objects labelled ``object_label`` rest,\nreleased, with their box centres inside ``region``, and have for ``settle_s``*; or,\nwith ``arms_at_home``, *every hand is within the runner's ``arms_home_radius_m`` of where\nthe robot manifest's ``arms_home_pose`` puts it* (judged by the rSkill runner from the\nmeasured joints and the manifest's kinematics, no tracker).\n``openral_core.success.SuccessJudge`` judges it over the object tracker's\n``TrackedObjectSet`` s; the rSkill runner reports the ``TaskOutcome`` of every run and,\nwith ``end_on_success``, ends a run that satisfies it.\n\nDeclared per goal (``ExecuteRskill.Goal.success_condition``), which wins, or per scene\nand prompt (``DeployScene.success_conditions``). Advisory: it can only end a goal or\nlabel its result; it commands nothing and is never a safety-kernel input.\n\nAttributes:\n    object_label: Label of the tracked objects (``TrackedObject.label``, compared\n        case-folded). Any track of the label counts, so an object of that class\n        already resting in ``region`` does too.\n    region: Box an object's centre must rest inside, in the tracker's grid frame\n        (the robot base frame); ``geometry`` empty. Another frame is never\n        re-expressed: the verdict is ``unknown``.\n    min_count: How many objects must rest in the region.\n    settle_s: Seconds of tracker evidence the predicate must hold over (> 0: one\n        tracked set alone never decides a success).\n    max_evidence_gap_s: Longest gap between two sets the tracker publishes that the\n        hold may span; a longer one restarts ``settle_s``.\n    arms_at_home: The home predicate instead of the object one (``object_label`` and\n        ``region`` then unset). Scene-declared only: the goal's wire field carries the\n        object predicate.\n    end_on_success: End the run once the condition has settled. Off by default: the\n        verdict then only labels the result, and the run still ends on its budget,\n        its skill or a completion check. A wrong ``succeeded`` (the tracker holding\n        a track for something that is not there) then costs a label, not the task.\n\nExample:\n    >>> region = PlaceRegion(\n    ...     frame_id=\"base\",\n    ...     pose=Pose6D(xyz=(0.3, 0.1, 0.02), quat_xyzw=(0, 0, 0, 1), frame_id=\"base\"),\n    ...     half_extents=(0.03, 0.03, 0.03),\n    ... )\n    >>> SuccessCondition(object_label=\"cube\", region=region).min_count\n    1",
           "properties": {
             "object_label": {
-              "maxLength": 64,
-              "minLength": 1,
-              "title": "Object Label",
-              "type": "string"
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Object Label"
             },
             "region": {
-              "$ref": "#/$defs/PlaceRegion"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlaceRegion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "arms_at_home": {
+              "default": false,
+              "title": "Arms At Home",
+              "type": "boolean"
             },
             "min_count": {
               "default": 1,
@@ -26438,10 +26630,6 @@
               "type": "boolean"
             }
           },
-          "required": [
-            "object_label",
-            "region"
-          ],
           "title": "SuccessCondition",
           "type": "object"
         },
@@ -26938,6 +27126,11 @@
           ],
           "default": null,
           "title": "Memory Dir"
+        },
+        "reasoner_notes": {
+          "default": "",
+          "title": "Reasoner Notes",
+          "type": "string"
         },
         "runtime": {
           "anyOf": [

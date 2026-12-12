@@ -599,13 +599,15 @@ _SAFETY_STATUS_LIVENESS_S = 3.0
 
 def _drop_exception_type(
     code: int, status_cls: Any
-) -> type[Exception]:  # reason: ROS message class is untyped
+) -> type[Exception] | None:  # reason: ROS message class is untyped
     """The exception a timed-out apply-wait raises for a kernel drop ``code``.
 
     A drop because a kernel input was too old or never arrived (``DROP_VOXEL_UNAVAILABLE``,
     ``DROP_ATTACHED_UNAVAILABLE``, ``DROP_STATE_UNAVAILABLE``) is stale perception: the
-    same skill can succeed once the input is fresh again. Anything else (an overflow, an
-    unconfigured envelope) stays a runtime error.
+    same skill can succeed once the input is fresh again. ``DROP_PAYLOAD_WORLD`` is
+    ``None``: a carried payload's world contact refuses that tick only, and the goal goes on
+    (the policy backs the payload off). Anything else (an overflow, an unconfigured
+    envelope) stays a runtime error.
 
     Example:
         >>> class _S:
@@ -615,6 +617,9 @@ def _drop_exception_type(
         'ROSPerceptionStale'
         >>> _drop_exception_type(105, _S).__name__
         'ROSRuntimeError'
+        >>> _S.DROP_PAYLOAD_WORLD = 111
+        >>> _drop_exception_type(111, _S) is None
+        True
     """
     from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
 
@@ -626,6 +631,8 @@ def _drop_exception_type(
             "DROP_STATE_UNAVAILABLE",
         )
     }
+    if code == int(getattr(status_cls, "DROP_PAYLOAD_WORLD", -1)):
+        return None
     return ROSPerceptionStale if code in stale else ROSRuntimeError
 
 
@@ -971,7 +978,7 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
-            # Move the arms to the manifest's ``home_pose`` (clear of the cameras and the
+            # Move the arms to the manifest's ``arms_down_pose`` (clear of the cameras and the
             # footprint) at the end of every manipulation goal, and check they are there before
             # a base-only skill. A restock policy ends with the arms over the shelf: driving so
             # is a collision risk, and at the next stop they hid the tote from the head camera
@@ -981,6 +988,11 @@ if _ROS2_AVAILABLE:
             # waypoint (q5090 h5). The same kernel-checked ramp as ``starting_pose``, then an
             # arrival check. No-op on a robot with no home pose.
             self.declare_parameter("home_arms", False)
+            # How close (m) every hand must be to where the manifest's ``arms_home_pose``
+            # puts it for a home prompt to have succeeded, and for the planned move down to
+            # ``arms_down_pose`` to start. *Calibration point*: a learned policy does not
+            # repeat a joint pose to a planner's tolerance.
+            self.declare_parameter("arms_home_radius_m", 0.05)
             # The MoveGroup joint-goal skill the move home is planned with (group
             # ``openral_home`` of the launch's generated MoveIt model).
             self.declare_parameter("home_skill_id", "OpenRAL/rskill-moveit-multi-motion")
@@ -989,7 +1001,7 @@ if _ROS2_AVAILABLE:
             # the MoveIt goals this runner lowers name the carrier as MoveIt's model does.
             # Empty = the manifest's robot.
             self.declare_parameter("scene_links_json", "")
-            self._home_pose_missing_logged = False
+            self._arms_down_pose_missing_logged = False
             self._home_after_goal: Any = None  # the manipulation goal's handle, until it ends
             self._station_clients: dict[str, Any] = {}
             self._state_validity_client: Any = None
@@ -1011,7 +1023,7 @@ if _ROS2_AVAILABLE:
             self._safety_status_recv_monotonic: float = 0.0
             # Newest NON-latching kernel drop (DROP_* + detail) and when it arrived.
             # (receipt monotonic, label, exception type) of the newest kernel drop.
-            self._last_drop: tuple[float, str, type[Exception], str] | None = None
+            self._last_drop: tuple[float, str, type[Exception] | None, str] | None = None
             # (drop_reason, latched) of the last status received: the kernel republishes the
             # standing status every second, and only a change is a new drop.
             self._last_status_key: tuple[int, bool] | None = None
@@ -1081,6 +1093,8 @@ if _ROS2_AVAILABLE:
             # Issue #635, per goal: the judge of its declared SuccessCondition (None:
             # none declared) and what else completed the goal ("skill" | "checker").
             self._goal_success_judge: SuccessJudge | None = None
+            # A scene's `arms_at_home` condition for this goal: judged from the joints.
+            self._goal_home_condition: SuccessCondition | None = None
             self._goal_task_outcome: TaskOutcome | None = None  # the one that ended the loop
             self._goal_completed_by = ""
             # The scene's own grade (``/openral/sim/placement_grade``): the newest one
@@ -1278,6 +1292,10 @@ if _ROS2_AVAILABLE:
             self._complete_requested = False
             self._last_sent: list[Any] = []  # the last tick's actions (`hold_action`)
             self._held: list[Any] | None = None  # the hold, frozen when it engages
+            # A placement the scene graded while the hand still holds it: the arms frozen
+            # at these measured joints, the grip still the policy's, until ``_release_by_ns``.
+            self._placed_hold: dict[str, float] | None = None
+            self._release_by_ns = 0
             self._hold_srv = self.create_service(
                 _SetBool, "/openral/rskill/hold", self._on_hold,
                 callback_group=self._action_cb_group,
@@ -1406,6 +1424,24 @@ if _ROS2_AVAILABLE:
                     depth=1,
                 ),
             )
+
+            # A twin's arm gravity feed-forward, off for the goal of a skill trained without
+            # it (manifest ``gravity_compensation: false``; the HAL node forwards it to an
+            # Isaac sidecar). TRANSIENT_LOCAL: a HAL that activates late reads the switch.
+            from std_msgs.msg import Bool as _Bool
+
+            self._gravity_msg_cls: Any = _Bool
+            self._gravity_pub = self.create_publisher(
+                _Bool,
+                "/openral/sim/gravity_compensation",
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    depth=1,
+                ),
+            )
+            # Said, not assumed: a sidecar left off by a runner that died mid-goal is on again.
+            self._switch_gravity_compensation(enabled=True)
 
             # ADR-0097 — the place-phase declaration. This node is the goal
             # lifecycle authority (accept / succeed / abort / cancel / E-stop),
@@ -1599,6 +1635,15 @@ if _ROS2_AVAILABLE:
             if self._heartbeat is not None:
                 self._heartbeat.start()
             preload_id = str(self.get_parameter("preload_rskill_id").value or "")
+            if preload_id and self.get_parameter("release_rskill_after_goal").value:
+                # A runner that frees the GPU after each goal does not hold a policy before the
+                # first either (several robots on one GPU: each would preload its own copy). The
+                # preload stays the pin its goals load at (`_execute_locked`).
+                self.get_logger().info(
+                    f"rskill_runner.preload_skipped: {preload_id!r} loads with its first goal "
+                    "(release_rskill_after_goal)"
+                )
+                preload_id = ""
             if preload_id and self._preload_thread is not None and self._preload_thread.is_alive():
                 # A deactivate/activate cycle mid-load: the running worker
                 # keeps the skill (it re-checks ``_lifecycle_active`` when it
@@ -1984,6 +2029,10 @@ if _ROS2_AVAILABLE:
             req = goal_handle.request
             rskill_id = req.rskill_id
             revision = req.revision
+            if not revision and rskill_id == str(self.get_parameter("preload_rskill_id").value):
+                # An unpinned goal for the preloaded skill keeps the deploy profile's pin after
+                # an eviction (`release_rskill_after_goal`) too, not the Hub head.
+                revision = str(self.get_parameter("preload_rskill_revision").value or "")
             deadline_s = float(req.deadline_s)
             with self._goal_lock:
                 self._active_goal = goal_handle
@@ -1997,6 +2046,7 @@ if _ROS2_AVAILABLE:
                 self._explained_drop = None
                 self._goal_outcome_summary = ""
                 self._goal_success_judge = None
+                self._goal_home_condition = None
                 self._goal_task_outcome = None
                 self._goal_completed_by = ""
                 self._goal_prompt = str(req.prompt)
@@ -2027,7 +2077,9 @@ if _ROS2_AVAILABLE:
                             f"ExecuteRskill.deadline_s must be finite; got {deadline_s!r}."
                         )
                     condition = self._resolve_success_condition(req)
-                    if condition is not None:
+                    if condition is not None and condition.arms_at_home:
+                        self._goal_home_condition = condition  # judged from the joints
+                    elif condition is not None:
                         self._goal_success_judge = SuccessJudge(condition)
                     # ADR-0097 — arm this goal's place declaration once the trace
                     # exists, so the declaration carries the id an incident review
@@ -2245,6 +2297,14 @@ if _ROS2_AVAILABLE:
                 # publish period + DDS + cross-node latency after motion completes (stale first
                 # observation → OOD → self-collision wedge). Gate the first tick on a
                 # joint state stamped at/after this instant.
+                # A policy trained on a twin without gravity feed-forward runs without it,
+                # from its starting pose on (reached as it was in training); on again at
+                # the goal's end (`_home_at_goal_end`), before the move home. Every goal says
+                # which it wants: a switch missed earlier never carries into this one.
+                self._switch_gravity_compensation(
+                    enabled=getattr(getattr(skill, "manifest", None), "gravity_compensation", True)
+                    is not False
+                )
                 starting_pose_wall_ns = time.time_ns()
                 self._hal.begin_goal()
                 if self._apply_starting_pose_or_abort(
@@ -2783,9 +2843,15 @@ if _ROS2_AVAILABLE:
                 # Issue #635: once the goal's `end_on_success` condition has settled the
                 # policy is done, so the goal ends here instead of on its budget. A scene
                 # that grades the goal's prompt decides instead: its success grade ends it.
-                if self._scene_grade_met(snapshot.tracked_objects) or (
-                    self._goal_scene_grade is None
-                    and self._success_condition_met(snapshot.tracked_objects)
+                # Placed but still held: the arms stop now, only the grip follows the policy
+                # (`_release_wait_over`), and the goal ends on the release or its wait.
+                if (
+                    self._scene_grade_met(snapshot.tracked_objects)
+                    or (
+                        self._goal_scene_grade is None
+                        and self._success_condition_met(snapshot.tracked_objects)
+                    )
+                    or self._release_wait_over()
                 ):
                     return "completed"
                 # Wrap inference so the Inference card and the rskill.id /
@@ -3890,6 +3956,17 @@ if _ROS2_AVAILABLE:
             decides nothing. False with no condition declared, or one that only labels
             the result.
             """
+            home = getattr(self, "_goal_home_condition", None)
+            if home is not None:
+                judged = self._arms_home_outcome()
+                if not home.end_on_success or judged.verdict is not TaskVerdict.SUCCEEDED:
+                    return False
+                self._goal_task_outcome = judged
+                self.get_logger().info(
+                    f"rskill_runner.success_condition_met rskill={self._active_skill_id}: "
+                    f"{judged.reason}"
+                )
+                return True
             judge = self._goal_success_judge
             if judge is None or tracked is None or not judge.condition.end_on_success:
                 return False
@@ -3903,6 +3980,49 @@ if _ROS2_AVAILABLE:
                 f"{judged.reason}"
             )
             return True
+
+        def _arms_home_outcome(self) -> TaskOutcome:
+            """An ``arms_at_home`` condition judged now: every hand at ``arms_home_pose``.
+
+            ``succeeded`` when every hand is within ``arms_home_radius_m`` of where the
+            manifest's ``arms_home_pose`` puts it, ``failed`` when one is further, ``unknown``
+            with no such pose or no joint state.
+            """
+
+            def outcome(verdict: TaskVerdict, reason: str) -> TaskOutcome:
+                return TaskOutcome(verdict=verdict, source="success_condition", reason=reason)
+
+            off = self._hands_off_home()
+            if off is None:
+                return outcome(
+                    TaskVerdict.UNKNOWN, "no arms_home_pose or no joint state to judge it on"
+                )
+            radius = float(self.get_parameter("arms_home_radius_m").value)
+            if off <= radius:
+                return outcome(
+                    TaskVerdict.SUCCEEDED, f"every hand is within {radius:.2f} m of home"
+                )
+            return outcome(
+                TaskVerdict.FAILED, f"a hand is {off:.2f} m from home (limit {radius:.2f} m)"
+            )
+
+        def _hands_off_home(self, pose: Mapping[str, float] | None = None) -> float | None:
+            """``hands_off_pose`` for ``pose`` (default ``arms_home_pose``) now.
+
+            ``None`` when the robot declares no ``arms_home_pose`` or no joint state is read.
+            """
+            from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
+
+            desc = self._description
+            if desc is None or not desc.arms_home_pose or self._hal is None:
+                return None
+            pose = pose or desc.arms_home_pose
+            names = [joint.name for joint in desc.joints]
+            try:
+                measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+            except (ROSPerceptionStale, ROSRuntimeError):  # stale, or none received yet
+                return None
+            return hands_off_pose(desc, pose, dict(zip(names, measured, strict=True)))
 
         def _on_scene_grade(self, msg: Any) -> None:
             """Keep the latest scene grade of the running goal's own prompt."""
@@ -3919,6 +4039,49 @@ if _ROS2_AVAILABLE:
                     self._goal_scene_grade = (
                         goal_scene_grade(grade, self._goal_prompt) or self._goal_scene_grade
                     )
+
+        def _release_wait_over(self) -> bool:
+            """Freeze the arms on a graded placement; True once the release wait has lapsed.
+
+            The scene graded the goal's prompt a placement (``scene_grade_placed``) but the
+            goal did not end (``_scene_grade_met``): the hand still holds the object. Every
+            arm joint is held at its measured position from here (``_send_tick``), the grip
+            keeps following the policy so it lets go, and the goal ends on the release
+            (``_scene_grade_met``) or ``PLACED_RELEASE_WAIT_S`` later on the graph clock,
+            with the scene's grade as its outcome. A policy makes no further arm motion after
+            the placement it was asked for (aisle m11b: graded complete, then pulled back out).
+            """
+            now_ns = int(self.get_clock().now().nanoseconds)
+            if getattr(self, "_placed_hold", None) is None:
+                grade = self._goal_scene_grade
+                if grade is None or not scene_grade_placed(grade) or self._hal is None:
+                    return False
+                from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
+
+                assert self._description is not None
+                names = [joint.name for joint in self._description.joints]
+                try:
+                    q = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+                except (ROSPerceptionStale, ROSRuntimeError):  # stale, or none received yet
+                    return False  # nothing to freeze at yet: the next tick tries again
+                self._placed_hold = dict(zip(names, q, strict=True))
+                self._release_by_ns = now_ns + int(PLACED_RELEASE_WAIT_S * 1e9)
+                self.get_logger().info(
+                    f"rskill_runner.placed_arms_frozen rskill={self._active_skill_id}: the scene "
+                    f"graded {grade.get('grade')!r} with the object still held; the grip "
+                    f"follows the policy for up to {PLACED_RELEASE_WAIT_S:.0f} s"
+                )
+                return False
+            if now_ns < self._release_by_ns:
+                return False
+            # Not ``_goal_completed_by = "scene"``: nothing was let go, so a partial grade
+            # still in the hand reads failed (``_stamp_task_outcome``, review of #792).
+            self.get_logger().warning(
+                f"rskill_runner.placed_release_wait_over rskill={self._active_skill_id}: "
+                f"no release seen in {PLACED_RELEASE_WAIT_S:.0f} s; the goal ends on the "
+                "scene's grade"
+            )
+            return True
 
         def _scene_grade_met(self, tracked: Any) -> bool:
             """True once the scene grades the running goal a success with the object let go.
@@ -3991,6 +4154,8 @@ if _ROS2_AVAILABLE:
                             )
                         )[: TaskOutcome.MAX_REASON_CHARS],
                     )
+            if outcome is None and getattr(self, "_goal_home_condition", None) is not None:
+                outcome = self._arms_home_outcome()  # judged on the joints as the goal ends
             judge = self._goal_success_judge
             if outcome is None and judge is not None and self._aggregator is not None:
                 # A run that ended on its budget, a stop or a cancel is judged on what the
@@ -4183,7 +4348,7 @@ if _ROS2_AVAILABLE:
         def _move_arms_home(
             self, goal_handle: Any, rskill_id: str, *, required: bool, cancellable: bool = True
         ) -> None:
-            """Plan the joints ``home_pose`` names to it with MoveIt, and wait for arrival.
+            """Plan the joints ``arms_down_pose`` names to it with MoveIt, and wait for arrival.
 
             Never a blind joint ramp: a hand inside a tote swept straight to home goes
             through its wall (aisle h10: the arm stuck 0.17 / 0.42 rad short). ``move_group``
@@ -4192,7 +4357,7 @@ if _ROS2_AVAILABLE:
             ``moveit_scene_node``), and every waypoint replays through the kernel. No
             ``move_group``: the move fails (``ROSPlanningError``); it never falls back.
 
-            Nothing to do when every planned joint is already home (``arms_at_home``). The
+            Nothing to do when every planned joint is already home (``arms_are_down``). The
             plan commands every joint of the ``openral_home`` group (``home_held_joints``
             are outside it), and arrival is checked for every one of them. A joint measured
             outside its range is planned home (MoveIt clamps the start state).
@@ -4206,7 +4371,7 @@ if _ROS2_AVAILABLE:
                     where the cancel being honoured is the goal's own).
 
             Raises:
-                ROSConfigError: ``required`` and the robot declares no ``home_pose``.
+                ROSConfigError: ``required`` and the robot declares no ``arms_down_pose``.
                 ROSPlanningError: MoveIt could not plan or run the move.
                 ROSRuntimeError: The joints did not reach the home pose in time.
                 ROSEStopRequested: A safety stop during the move.
@@ -4214,16 +4379,17 @@ if _ROS2_AVAILABLE:
             from openral_core.exceptions import ROSConfigError
 
             assert self._description is not None
-            home = self._description.home_pose
+            home = self._description.arms_down_pose
             if not home:
                 if required:
                     raise ROSConfigError(
-                        f"start_from_home: robot {self._description.name!r} declares no home_pose"
+                        f"start_from_home: robot {self._description.name!r} declares no "
+                        "arms_down_pose"
                     )
-                if not self._home_pose_missing_logged:
-                    self._home_pose_missing_logged = True
+                if not self._arms_down_pose_missing_logged:
+                    self._arms_down_pose_missing_logged = True
                     self.get_logger().info(
-                        f"rskill_runner.home_pose_missing robot={self._description.name}: "
+                        f"rskill_runner.arms_down_pose_missing robot={self._description.name}: "
                         "the arms are not moved before a drive"
                     )
                 return
@@ -4231,8 +4397,22 @@ if _ROS2_AVAILABLE:
             joints = self._description.joints
             names = [joint.name for joint in joints]
             measured = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            if arms_at_home(joints, home, measured):
+            if arms_are_down(joints, home, measured):
                 return
+            # A robot with a trained home is planned down only from it, or from close to the
+            # down pose itself (a joint a hair off after an earlier move, aisle m17): a hand
+            # still in a tote starts the plan in collision, and its first waypoint out is a
+            # kernel stop (aisle m15, m16). The policy's home prompt retreats it first.
+            off = self._hands_off_home()
+            radius = float(self.get_parameter("arms_home_radius_m").value) if off else 0.0
+            near_down = off is not None and (self._hands_off_home(home) or 0.0) <= radius
+            if off is not None and off > radius and not near_down:
+                from openral_core.exceptions import ROSPlanningError
+
+                raise ROSPlanningError(
+                    f"a hand is {off:.2f} m from arms_home_pose (limit {radius:.2f} m): run "
+                    "the skill's home prompt first, the arms are lowered after it"
+                )
             held = home_held_joints(joints, home)
             target = [m if n in held else home[n] for n, m in zip(names, measured, strict=True)]
             outcome = self._plan_arms_home(goal_handle, cancellable=cancellable)
@@ -4423,6 +4603,12 @@ if _ROS2_AVAILABLE:
             raised: the goal's own result stands, and the next drive's check retries. A
             safety stop during the move is raised (CLAUDE.md §1: never silenced).
             """
+            # Every goal end comes through here (`_finalize_goal`, `_reset_active_goal`): a
+            # skill's gravity feed-forward switch ends with it, before the move home, whose
+            # MoveIt replay needs the arm on its waypoints (no sag).
+            if getattr(self, "_gravity_off", False):  # tests build the node without __init__
+                self._switch_gravity_compensation(enabled=True)
+            self._placed_hold = None  # the move home is MoveIt's, never frozen
             goal_handle, self._home_after_goal = self._home_after_goal, None
             if goal_handle is None or self._estop_latched:
                 return
@@ -4430,8 +4616,18 @@ if _ROS2_AVAILABLE:
 
             with self._goal_lock:
                 self._cancel_requested = False
-            # The hand may still hold the object: keep its contact allowance for the move (to
-            # the declaration cap); the replay stops before it lapses (_grasp_allowance_lapsing).
+            # A robot with a trained home leaves the arms where the goal ends: a retry or
+            # the next manipulation starts from the policy's home, and the arms are lowered
+            # only before a drive (``_move_arms_home`` in the drive's own goal), from there.
+            # Lowering after every goal cost a MoveIt move down and a policy move back up
+            # between two attempts at the same shelf (aisle m17).
+            if self._hands_off_home() is not None:
+                self.get_logger().info("rskill_runner.arms_down_deferred until the next drive")
+                return
+            # Otherwise the move starts wherever the policy stopped, maybe inside a tote: the
+            # hand keeps its contact allowance for it (to the declaration cap; the replay
+            # stops before it lapses, _grasp_allowance_lapsing), or the first waypoint out is
+            # a kernel stop (aisle m15, m16).
             from openral_core import GraspDeclaration
 
             self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
@@ -5129,13 +5325,31 @@ if _ROS2_AVAILABLE:
         def _send_tick(self, actions: list[Any]) -> None:
             """Send one tick's actions, or, while held, the hold of the last ones sent."""
             assert self._hal is not None
+            fresh = actions
             if self._command_hold:  # the policy still stepped; its actions are dropped
                 if self._held is None:
                     self._held = self._hold_actions()
                 actions = self._held
+            elif (placed := getattr(self, "_placed_hold", None)) is not None:
+                # Placed: the arms stay where they were measured, the grip follows the policy.
+                assert self._description is not None
+                names = [joint.name for joint in self._description.joints]
+                grippers = {j.name for j in self._description.joints if j.role == "gripper"}
+                gripped = [hold_action(a, placed, grippers, names) for a in actions]
+                if all(h is not None for h in gripped):
+                    actions = [h for h in gripped if h is not None]
+                else:  # a command with no position to hold: hold the last one sent instead
+                    if self._held is None:
+                        self._held = self._hold_actions()
+                    actions = self._held
             else:
                 self._held = None
                 self._last_sent = actions
+            if actions is self._held and actions:
+                # A held tick goes out under this tick's number: a replayed number is
+                # refused as a replay (``TickWatermark``) and nothing is applied.
+                tick = int(getattr(fresh[0], "tick_index", 0)) if fresh else 0
+                actions = [a.model_copy(update={"tick_index": tick}) for a in actions]
             for action in actions:
                 self._hal.send_action(action)
                 self._chunks_published += 1
@@ -5201,6 +5415,17 @@ if _ROS2_AVAILABLE:
             finally:
                 self._clear_goal_state()
 
+        def _switch_gravity_compensation(self, *, enabled: bool) -> None:
+            """Publish the twin's gravity feed-forward switch (``/openral/sim/...``).
+
+            Advisory to the HAL: a robot or backend without the switch ignores it.
+            """
+            msg = self._gravity_msg_cls()
+            msg.data = enabled
+            self._gravity_pub.publish(msg)
+            self._gravity_off = not enabled
+            self.get_logger().info(f"rskill_runner.gravity_compensation enabled={enabled}")
+
         def _clear_goal_state(self) -> None:
             # The declaration is scoped to this goal and dies with it — success,
             # failure, abort, or cancel, all of which land here (HZ-0097-3).
@@ -5214,6 +5439,7 @@ if _ROS2_AVAILABLE:
                 self._cancel_requested = False
                 self._command_hold = False
                 self._complete_requested = False
+                self._placed_hold = None
                 self._last_sent = []
                 self._held = None
                 self._current_tick_index = 0
@@ -5260,7 +5486,9 @@ if _ROS2_AVAILABLE:
                     label,
                 )
 
-        def _safety_drop_reason(self, since_monotonic: float) -> tuple[str, type[Exception]] | None:
+        def _safety_drop_reason(
+            self, since_monotonic: float
+        ) -> tuple[str, type[Exception] | None] | None:
             """The newest non-latching kernel drop received at or after ``since_monotonic``.
 
             Injected into ``ROSPublishingHAL`` as ``drop_reason_getter``: a fail-closed drop
@@ -5268,9 +5496,24 @@ if _ROS2_AVAILABLE:
             and the dropped tick is never applied, so the apply-wait ends there; this names the
             cause and the exception type it raises (``_drop_exception_type``), and records it
             for the goal's ``ControllerEvidence`` (``_attach_failure_evidence``). Non-blocking.
+
+            A standing ``payload_world`` refusal (type ``None``: the goal goes on) is reported
+            whenever it was received: the kernel publishes only the transition into it, so a
+            second refused tick in a row has no newer message to show.
             """
+            status = self._safety_status
+            if (
+                status is not None
+                and not bool(getattr(status, "latched", False))
+                and int(getattr(status, "drop_reason", 0))
+                == int(getattr(type(status), "DROP_PAYLOAD_WORLD", -1))
+            ):
+                # ponytail: the apply-wait ends at once while the refusal stands, so ticks go
+                # out at the policy's rate, not the kernel's; each is refused or accepted alone.
+                label = drop_reason_label(int(status.drop_reason), type(status))
+                return f"{_SAFETY_STATUS_TOPIC}:{label}", None
             drop = self._last_drop
-            if drop is None or drop[0] < since_monotonic:
+            if drop is None or drop[0] < since_monotonic or drop[2] is None:
                 return None
             self._explained_drop = (drop[3], drop[1])
             return drop[1], drop[2]
@@ -6225,6 +6468,21 @@ def hold_action(
         >>> h = hold_action(a, {"j1": 0.05, "j2": 1.02, "finger": 0.3}, {"finger"}, [])
         >>> h.horizon, h.joint_targets
         (1, [[0.05, 1.02, 0.4]])
+        >>> # OpenArm's slot group (ADR-0102): an arm slot padded to the manifest's width,
+        >>> # naming the joints it owns, and a gripper slot. Owned joints are held.
+        >>> arm = Action(
+        ...     control_mode=ControlMode.JOINT_POSITION,
+        ...     joint_targets=[[0.9, 0.0, 0.0]],
+        ...     joint_names=["j1"],
+        ...     tick_group_size=2,
+        ... )
+        >>> hold_action(arm, {"j1": 0.05}, {"finger"}, ["j1", "j2", "finger"]).joint_targets
+        [[0.05, 0.0, 0.0]]
+        >>> grip = Action(
+        ...     control_mode=ControlMode.GRIPPER_POSITION, gripper=[0.7], ee_name="finger"
+        ... )
+        >>> hold_action(grip, {}, {"finger"}, []).gripper
+        [0.7]
         >>> hold_action(
         ...     Action(control_mode=ControlMode.JOINT_VELOCITY, joint_velocities=[[0.0]]),
         ...     {},
@@ -6232,27 +6490,42 @@ def hold_action(
         ...     [],
         ... )
     """
+    stamp = time.time_ns()
+    if action.control_mode in (ControlMode.GRIPPER_POSITION, ControlMode.GRIPPER_BINARY):
+        # A gripper slot keeps its command: the grip is the policy's.
+        if not action.gripper:
+            return None
+        return action.model_copy(
+            update={"horizon": 1, "gripper": [action.gripper[-1]], "stamp_ns": stamp}
+        )
     if action.control_mode is not ControlMode.JOINT_POSITION or not action.joint_targets:
         return None
     last = list(action.joint_targets[-1])
-    names = list(action.joint_names or ())
-    if not names and len(manifest_names) == len(last):
-        names = list(manifest_names)
-    if len(names) != len(last) or any(n not in measured for n in names if n not in gripper_joints):
+    owned = list(action.joint_names or ())
+    if len(manifest_names) == len(last) and len(owned) != len(last):
+        # Full width (unnamed, or an ADR-0102 slot padded to the manifest): positional, and
+        # only the joints the slot owns are held (the padding stays as sent).
+        layout, held = list(manifest_names), set(owned or manifest_names)
+    elif len(owned) == len(last):
+        layout, held = owned, set(owned)
+    else:
+        return None
+    if any(n not in measured for n in held if n not in gripper_joints):
         return None
     row = [
-        v if n in gripper_joints else float(measured[n]) for n, v in zip(names, last, strict=True)
+        float(measured[n]) if n in held and n not in gripper_joints else v
+        for n, v in zip(layout, last, strict=True)
     ]
     return action.model_copy(
         update={
             "horizon": 1,
             "joint_targets": [row],
-            "joint_names": names,
+            "joint_names": owned or layout,
             "gripper": None if not action.gripper else [action.gripper[-1]],
             "dex_hand_joints": (
                 None if not action.dex_hand_joints else [list(action.dex_hand_joints[-1])]
             ),
-            "stamp_ns": time.time_ns(),
+            "stamp_ns": stamp,
         }
     )
 
@@ -6314,7 +6587,31 @@ def within_limits(
     return True
 
 
-def arms_at_home(
+def hands_off_pose(
+    description: RobotDescription, pose: Mapping[str, float], measured: Mapping[str, float]
+) -> float:
+    """Largest distance (m) of a hand from where ``pose`` puts it; ``inf`` with no hand.
+
+    Joints ``pose`` does not name stay as measured, so a lift or a base cancels out.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> zero = {j.name: 0.0 for j in d.joints}
+        >>> hands_off_pose(d, {}, zero)
+        0.0
+        >>> hands_off_pose(d, {"shoulder_lift": 0.5}, zero) > 0.05
+        True
+    """
+    import numpy as np
+    from openral_core.kinematics import hand_positions
+
+    actual = hand_positions(description, measured)
+    target = hand_positions(description, {**measured, **pose})
+    return max((float(np.linalg.norm(actual[k] - target[k])) for k in target), default=math.inf)
+
+
+def arms_are_down(
     joints: Sequence[Any], home: Mapping[str, float], measured: Sequence[float]
 ) -> bool:
     """Whether every planned joint (``home_held_joints`` excluded) measures at its home value.
@@ -6327,8 +6624,8 @@ def arms_at_home(
         >>> from types import SimpleNamespace as J
         >>> joints = [J(name="lift", role="torso", position_limits=(0.0, 0.35))]
         >>> (
-        ...     arms_at_home(joints, {"lift": 0.0}, [-1e-6]),
-        ...     arms_at_home(joints, {"lift": 0.0}, [0.002]),
+        ...     arms_are_down(joints, {"lift": 0.0}, [-1e-6]),
+        ...     arms_are_down(joints, {"lift": 0.0}, [0.002]),
         ... )
         (True, False)
     """
@@ -6574,10 +6871,33 @@ def goal_scene_grade(grade: dict[str, Any] | None, prompt: str) -> dict[str, Any
     return grade
 
 
+PLACED_RELEASE_WAIT_S = 3.0
+"""How long, on the graph clock, a goal the scene graded placed waits with the arms frozen
+for the hand to let go (``_release_wait_over``) before it ends anyway."""
+
 PARTIAL_PLACEMENT_MIN_SCORE = 0.5
 """The lowest scene score that is a placement (``partial``: at the target, short of its
 success grade). Below it (``semi`` 0.25: lifted, resting off the target) the object was
 not placed, so the goal is ``failed``, never a partial the reasoner counts as done."""
+
+
+def scene_grade_placed(grade: dict[str, Any]) -> bool:
+    """Whether the scene grades a placement (success or partial) that is not ``in_progress``.
+
+    Example:
+        >>> scene_grade_placed({"prompt": "p", "grade": "partial", "score": 0.5})
+        True
+        >>> scene_grade_placed({"prompt": "p", "grade": "semi", "score": 0.25})
+        False
+        >>> scene_grade_placed({"prompt": "p", "score": 1.0, "in_progress": True})
+        False
+    """
+    outcome = scene_grade_outcome(grade)
+    return (
+        outcome is not None
+        and outcome.verdict is not TaskVerdict.FAILED
+        and grade.get("in_progress") is not True
+    )
 
 
 def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
@@ -6608,10 +6928,7 @@ def scene_grade_ends_goal(grade: dict[str, Any] | None, tracked: Any) -> bool:
         >>> scene_grade_ends_goal({**ok, "score": 0.5, "in_progress": True}, None)
         False
     """
-    outcome = scene_grade_outcome(grade)
-    if grade is None or outcome is None or outcome.verdict is TaskVerdict.FAILED:
-        return False
-    if grade.get("in_progress") is True:
+    if grade is None or not scene_grade_placed(grade):
         return False
     if grade.get("require_released") is True:
         return True
