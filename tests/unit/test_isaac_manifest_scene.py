@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -1553,6 +1554,22 @@ def test_a_gravity_pattern_naming_no_urdf_joint_is_refused(_manifest_scene_mod: 
     with pytest.raises(RuntimeError, match="left_joint4"):
         gravity_feed_forward_dofs({"left_joint4": 1.0}, _amr_urdf_dof_names())
     assert gravity_feed_forward_dofs(None, _amr_urdf_dof_names()) == []
+
+
+@pytest.mark.parametrize("worst", [0.0825, 0.2735, 1.9173])
+def test_a_robot_that_cannot_hold_its_reset_pose_fails_at_spawn(
+    _manifest_scene_mod: ModuleType, worst: float
+) -> None:
+    """Issue #833: a tote embedded in the lift column needed a 1.9173 rad hold correction;
+    healthy scenes need under 0.1 rad."""
+    names = _amr_urdf_dof_names()
+    correction = [0.01] * len(names)
+    correction[names.index("openarm_left_joint2")] = worst
+    if worst < 0.5:
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+        return
+    with pytest.raises(RuntimeError, match=r"'amr_1'.*'openarm_left_joint2'.*1\.9173 rad.*jammed"):
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
 
 
 def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(

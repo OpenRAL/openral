@@ -155,6 +155,33 @@ def gravity_feed_forward_dofs(
     return pairs
 
 
+# Largest hold correction (rad) `_after_warmup` accepts. Healthy scenes measured 0.0039,
+# 0.0136, 0.0795 and 0.0825 rad; issue #833's robot, its tote embedded in its own lift
+# column, needed 1.9173 rad (one more run of unknown health logged 0.2735).
+_MAX_HOLD_CORRECTION_RAD = 0.5
+
+
+def check_reset_hold(robot: str, correction: Sequence[float], dof_names: Sequence[str]) -> None:
+    """Refuse a robot whose drives needed more than ``_MAX_HOLD_CORRECTION_RAD`` to hold.
+
+    ``correction`` is ``|hold target - reset pose|`` per DOF after ``_after_warmup``.
+    Gravity alone moves it by hundredths of a radian; a link shoved by a collider
+    (an attached prim overlapping the robot) needs far more, and the arm then
+    vibrates through the whole episode with nothing pointing at the cause.
+
+    Example:
+        >>> check_reset_hold("amr", [0.0, 0.08], ["lift", "joint1"])
+    """
+    worst = int(np.argmax(correction))
+    if correction[worst] > _MAX_HOLD_CORRECTION_RAD:
+        raise RuntimeError(
+            f"robot {robot!r} cannot hold its reset pose: joint {dof_names[worst]!r} needed "
+            f"a {correction[worst]:.4f} rad hold correction (bound "
+            f"{_MAX_HOLD_CORRECTION_RAD} rad). It is probably jammed against something at "
+            "spawn, e.g. an attached prim such as a tote overlapping the robot."
+        )
+
+
 # Coulomb friction of the robot's finger colliders. The URDF importer authors no physics
 # material, so the fingers get PhysX's default (~0.5) and a lifted object slips out of a
 # closed, stalled jaw (Isaac i58/i59: jaw squeezing at its 7 Nm effort cap, can sliding).
@@ -4291,11 +4318,17 @@ class IsaacManifestScene(IsaacSceneBase):
                 for robot in self._robots():  # the world steps for every robot sharing it
                     robot._compensate_gravity()
                 self._world.step(render=False)
+        correction = np.abs(self._target - pose)
         print(
             "[isaac_manifest_scene] hold target raised by up to "
-            f"{float(np.abs(self._target - pose).max()):.4f} rad to hold the reset pose "
+            f"{float(correction.max()):.4f} rad to hold the reset pose "
             "under gravity",
             flush=True,
+        )
+        check_reset_hold(
+            self.name or str(self._spec.get("robot_id", "robot")),
+            correction.tolist(),
+            [str(n) for n in (self._robot.dof_names or [])],
         )
 
     def _measured_base_twist(self) -> NDArray[np.float32]:
