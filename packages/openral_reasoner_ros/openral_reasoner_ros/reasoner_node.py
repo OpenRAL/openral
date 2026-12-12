@@ -5491,6 +5491,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     stamp_ns=self.get_clock().now().nanoseconds,
                 )
             )
+            # A block kept for this verdict is judged now that it is in: below the cap it
+            # is lifted, or the tick below returns early on the blocked task and the
+            # mission idles.
+            self._reconcile_object_query_block(tick=False)
             self._on_tick(force=True, tier="C", trigger="verdict")
             return
         if action == "complete":

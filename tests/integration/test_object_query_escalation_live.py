@@ -966,6 +966,54 @@ def test_a_failed_verdict_under_an_object_query_block_abandons_the_task() -> Non
         rclpy.try_shutdown()
 
 
+def test_a_retry_verdict_under_an_object_query_block_lifts_it() -> None:
+    """The block was kept for a success's pending verdict. It says not done, but the task
+    is still below its budget (the blocked goal itself ended uncounted): the retry lifts
+    the block, else the retry's own tick returns early on the blocked task and the mission
+    idles until a new operator goal."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from openral_msgs.srv import QueryTaskProgress
+    from openral_reasoner import MissionState
+    from rclpy.task import Future
+
+    rclpy.init()
+    try:
+        reasoner = _query_reasoner()
+        reasoner._task_progress_available = True
+        mission = MissionState.from_prompt("pick the banana")
+        reasoner._renderer.set_mission(mission)
+        active = mission.active()
+        assert active is not None
+        mission.record_attempt(rskill_id=_SKILL)
+        mission.record_attempt(rskill_id=_SKILL)
+        active.failures = 1
+        pending = (reasoner._mission_generation, active.task_id)
+        reasoner._pending_success_verdicts[pending] += 1
+        reasoner._object_query_blocked_task_id = active.task_id
+        response = QueryTaskProgress.Response()
+        response.ok = True
+        response.progress_now = 0.05  # not done, no VLM
+        response.success_now = 0.05
+        response.frames_seen = 30
+        future = Future()
+        future.set_result(response)
+        reasoner._on_mission_verify_response(
+            active.task_id,
+            active.text,
+            future,
+            mission=mission,
+            traceparent=None,
+            succeeded=True,
+            pending=pending,
+        )
+        assert active.failures == 2
+        assert active.status == "active"
+        assert reasoner._object_query_blocked_task_id is None, "kept: the mission idles"
+    finally:
+        rclpy.try_shutdown()
+
+
 def test_a_block_whose_predicted_failure_was_never_counted_is_lifted() -> None:
     """The dispatch watchdog, a rejected goal and an unreadable result end a blocked goal
     without counting its failure. Below the budget with no verdict pending, nothing would
