@@ -13,10 +13,14 @@
 #include "openral_safety_kernel/otel.hpp"
 #include "openral_safety_kernel/validator.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <string>
@@ -88,6 +92,64 @@ inline constexpr double kMaxRegionMeasurementAgeS = 2.0 * kMaxWorldVoxelDeadline
 /// armed at, else the last trip's. Tunable per robot, never off: the caps keep
 /// the rule armed (configure refuses anything not in (0, cap]). The shipped
 /// launch files pass no `station_motion_*` parameter: deployments run these.
+/// One joint's measured position path over a sliding window of source (header) time: the
+/// rate a reported velocity is corroborated by (#349 workspace speed). The rate is the path
+/// length the position travelled across the window divided by the time it spans, so a joint
+/// whose positions arrive in bursts (a sim slower than real time republishing a stale
+/// position, then the whole step at once: aisle m47-m49) reads the speed it moved at over the
+/// window, not the burst over one message interval; a back-and-forth inside the window still
+/// counts in full. Fixed capacity, no allocation: at a high joint-state rate the oldest
+/// samples drop and the window shortens, which only reads the rate over fewer samples.
+class JointRateWindow {
+public:
+  static constexpr std::size_t kCapacity = 128;
+
+  void reset() noexcept { size_ = 0, path_ = 0.0; }
+
+  /// Fold in one stamped position. Unstamped (0), repeated or out-of-order stamps are ignored.
+  void push(std::int64_t stamp_ns, double q, std::int64_t window_ns) noexcept {
+    if (stamp_ns <= 0 || (size_ > 0 && stamp_ns <= t_[at(size_ - 1)])) {
+      return;
+    }
+    if (size_ == kCapacity) {
+      drop_front();
+    }
+    if (size_ > 0) {
+      path_ += std::abs(q - q_[at(size_ - 1)]);
+    }
+    t_[at(size_)] = stamp_ns;
+    q_[at(size_)] = q;
+    ++size_;
+    // Keep the newest sample at or before the window's start, so the span reaches it.
+    while (size_ >= 2 && t_[at(1)] <= stamp_ns - window_ns) {
+      drop_front();
+    }
+  }
+
+  /// Path length per second over the window; negative when fewer than two samples span it.
+  [[nodiscard]] double rate() const noexcept {
+    if (size_ < 2) {
+      return -1.0;
+    }
+    const auto span_ns = t_[at(size_ - 1)] - t_[at(0)];
+    return span_ns > 0 ? path_ / (static_cast<double>(span_ns) * 1e-9) : -1.0;
+  }
+
+private:
+  [[nodiscard]] std::size_t at(std::size_t k) const noexcept { return (head_ + k) % kCapacity; }
+  void drop_front() noexcept {
+    path_ -= std::abs(q_[at(1)] - q_[at(0)]);
+    path_ = std::max(path_, 0.0);
+    head_ = at(1);
+    --size_;
+  }
+  std::array<std::int64_t, kCapacity> t_{};
+  std::array<double, kCapacity> q_{};
+  std::size_t head_{0};
+  std::size_t size_{0};
+  double path_{0.0};
+};
+
 /// Whether `payload_world_contact_refuses` answers a reported hit with a refusal instead of
 /// a latch: only an attached payload ('a') against a world voxel ('v'), outside the advisory
 /// band. The contact-force gate ('f') and a declared place target ('p') keep their own
@@ -1027,6 +1089,10 @@ private:
   std::vector<std::uint8_t> dq_meas_seen_;
   std::vector<std::int64_t> dq_meas_stamp_ns_;
   std::vector<std::int64_t> q_meas_src_ns_;  ///< per-dof header stamp of q_meas_ (0 = none)
+  /// Per-dof measured position path over `workspace_speed_window_s` (`JointRateWindow`);
+  /// empty when the window is 0 (each velocity corroborated by its previous message only).
+  std::vector<JointRateWindow> q_rate_window_;
+  std::int64_t workspace_speed_window_ns_{0};
   // Issue #373 external-torque observer (collision tier). Off unless the launch
   // emits `force_observer_enabled` with a model; ceilings are per dof, 0 =
   // that joint is not monitored. All buffers sized at configure.

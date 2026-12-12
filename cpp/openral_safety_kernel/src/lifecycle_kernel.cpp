@@ -637,6 +637,9 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   this->declare_parameter<std::vector<std::string>>("workspace_contact_links",
                                                     std::vector<std::string>{});
   this->declare_parameter<double>("workspace_contact_max_speed_mps", 0.0);
+  // The window a reported joint velocity is corroborated over by its measured positions
+  // (`JointRateWindow`); 0 = the previous message only.
+  this->declare_parameter<double>("workspace_speed_window_s", 0.1);
   this->declare_parameter<double>("workspace_contact_max_lead_m", 0.0);
   // The gripper (jaw) joints, from the manifest's `role: gripper` joints: the lead
   // is taken with them at their measured value, so it bounds the ARM's push and
@@ -1077,6 +1080,13 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   dq_meas_seen_.assign(ndof, 0);
   dq_meas_stamp_ns_.assign(ndof, 0);
   q_meas_src_ns_.assign(ndof, 0);
+  {
+    const double window_s = this->get_parameter("workspace_speed_window_s").as_double();
+    // A negative or non-finite window is a misconfiguration: read as 0, the narrower check.
+    workspace_speed_window_ns_ =
+        std::isfinite(window_s) && window_s > 0.0 ? static_cast<std::int64_t>(window_s * 1e9) : 0;
+    q_rate_window_.assign(workspace_speed_window_ns_ > 0 ? ndof : 0, JointRateWindow{});
+  }
   q_check_.assign(ndof, 0.0);
   q_fk_.assign(ndof, 0.0);
   ws_trip_q_.assign(ndof, 0.0);
@@ -3382,8 +3392,20 @@ void SafetyKernelLifecycleNode::on_joint_state(const sensor_msgs::msg::JointStat
       // "hand" that stopped the grasp). Unstamped, repeated or out-of-order messages are
       // not corroborated: the raw reading stands. Feeds only the #349 workspace speed.
       // Safety-WG review owed.
-      if (has_v && q_meas_seen_[d] && q_meas_src_ns_[d] > 0 && src_ns > q_meas_src_ns_[d] &&
-          std::isfinite(msg->position[i])) {
+      //
+      // With `workspace_speed_window_s` the rate is the position's path over that window of
+      // source time instead (`JointRateWindow`): a sim slower than real time republishes a
+      // stale position, then the whole step at once, so the previous message alone read a
+      // still wrist as 2-4 m/s at the hand and every contact lost its allowance (aisle
+      // m47-m49). Until the window holds two samples, the previous message stands.
+      if (!q_rate_window_.empty()) {
+        q_rate_window_[d].push(src_ns, msg->position[i], workspace_speed_window_ns_);
+      }
+      const double window_rate = q_rate_window_.empty() ? -1.0 : q_rate_window_[d].rate();
+      if (has_v && window_rate >= 0.0) {
+        v = std::clamp(v, -window_rate, window_rate);
+      } else if (has_v && q_meas_seen_[d] && q_meas_src_ns_[d] > 0 && src_ns > q_meas_src_ns_[d] &&
+                 std::isfinite(msg->position[i])) {
         const double rate = std::abs(msg->position[i] - q_meas_[d]) /
                             (static_cast<double>(src_ns - q_meas_src_ns_[d]) * 1e-9);
         v = std::clamp(v, -rate, rate);

@@ -3499,6 +3499,33 @@ TEST_F(LifecycleKernelTest, PlaceDeclarationBackstopExpiresTheAllowancePerCandid
 // payload_world_contact_refuses: the carried payload's world contact (the stop above, with
 // the declaration long expired) refuses each chunk and never latches; the e-stop stays for
 // the robot's own links.
+// A sim slower than real time republishes a stale position, then the whole step at once
+// (aisle m47-m49): over the previous message alone that step read 10x its real rate.
+TEST(JointRateWindow, ReadsABurstAtTheRateItMovedOverTheWindow) {
+  osk::JointRateWindow w;
+  const std::int64_t window_ns = 100'000'000;  // 0.1 s
+  EXPECT_LT(w.rate(), 0.0) << "no rate before two samples";
+  std::int64_t t = 1'000'000'000;
+  for (int k = 0; k < 9; ++k, t += 10'000'000) {
+    w.push(t, 0.0, window_ns);  // stale: the same position, new stamps
+  }
+  w.push(t, 0.05, window_ns);  // the step that accrued over ~0.1 s arrives at once
+  EXPECT_NEAR(w.rate(), 0.05 / 0.09, 1e-6) << "0.05 rad over the 90 ms window, not over 10 ms";
+  // A back-and-forth inside the window counts in full: its path, not its net displacement.
+  osk::JointRateWindow b;
+  b.push(1'000'000'000, 0.0, window_ns);
+  b.push(1'050'000'000, 0.1, window_ns);
+  b.push(1'100'000'000, 0.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.2 / 0.1, 1e-6);
+  // Old samples leave the window, keeping the one that spans its start.
+  b.push(1'300'000'000, 0.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.0, 1e-9);
+  // Repeated and out-of-order stamps are ignored.
+  b.push(1'300'000'000, 5.0, window_ns);
+  b.push(1'200'000'000, 5.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.0, 1e-9);
+}
+
 // The refusal takes a payload's voxel contact only: the contact-force gate, a declared place
 // target, an advisory hit, the robot's own links and every non-world kind still latch (or
 // keep their own cap).
