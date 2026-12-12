@@ -278,6 +278,13 @@ private:
     octree_stamp_ = rclcpp::Time(msg->header.stamp, this->get_clock()->get_clock_type());
   }
 
+  /// Union every declared static point back into `grid` after a clear: the base-fixed
+  /// geometry and this tick's map-fixed geometry (`map_static_in_base_`).
+  void remark_static_points(openral_msgs::msg::OccupancyVoxels& grid) {
+    mark_base_points(grid, static_points_);
+    mark_base_points(grid, map_static_in_base_);
+  }
+
   /// Mark the map-fixed declared geometry in `grid` at the base's current map pose.
   /// False (and the grid must not go out) while `map_static_frame` -> base is unavailable.
   bool mark_map_static_points(openral_msgs::msg::OccupancyVoxels& grid) {
@@ -599,7 +606,7 @@ private:
         clear_self_body_cells(grid, self_body_, self_mask_, self_keep_, self_keep_out_);
     if (cleared > 0) {
       // Declared static geometry is never cleared.
-      mark_base_points(grid, static_points_);
+      remark_static_points(grid);
       self_cleared_total_ += cleared;
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                            "self-body clear: self_body_cells_cleared=%zu "
@@ -678,7 +685,9 @@ private:
                                        (now - last_identity_flush_).seconds() >= sweep_period_s_);
     if (octree_work) {
       static_keys_.clear();
-      for (const auto& p : static_points_) {
+      std::vector<tf2::Vector3> declared(static_points_);
+      declared.insert(declared.end(), map_static_in_base_.begin(), map_static_in_base_.end());
+      for (const auto& p : declared) {
         const tf2::Vector3 w = base_to_octomap * p;
         octomap::OcTreeKey key;
         if (octree_->coordToKeyChecked(octomap::point3d(static_cast<float>(w.x()),
@@ -769,7 +778,7 @@ private:
     }
     if (grid_cleared > 0) {
       // Declared static geometry is unioned AFTER the clear, so it is never cleared.
-      mark_base_points(grid, static_points_);
+      remark_static_points(grid);
       RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                            "identity clear: %zu grid cell(s) of tracked bindings cleared",
                            grid_cleared);
