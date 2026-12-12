@@ -1,20 +1,19 @@
 # RobotDescription — OpenAMRobot 2.0 (open-source mobile base + 350 mm DOLD
 # lift + two Enactic OpenArm v2.0 arms with pinch grippers). Sim-only for now.
 #
-# Source: openAMRobot/openamr-upperbody-sw @ e6ab3d1 (PR #48, 2026-11-11, MIT;
-# CAD-derived geometry CERN-OHL-P-2.0). `openamrobot_v2.urdf` is its
-# `combined_robot.xacro` expanded with the defaults (column=dold_v4_350, roadmap_masses=true,
-# base_plate=bp000, head_pitch=hp30, base_tilt=bt10, arm_package=openarm,
-# hardware_profile=mock), then normalised: the <gazebo>/<ros2_control> blocks and
-# comments dropped, the two drive wheels made fixed (the base is driven as a
-# planar body, not wheel by wheel), and the root base_footprint given a 0.1 kg
-# inertial (Isaac's converter drops a massless root and splits the robot into two
-# articulations). The xacro pins openarm_description@14ff67b and
-# openamr-platform-sw@713574f (#126 masses); the meshes resolve through the pinned clones in
+# Source: openAMRobot/openamr-upperbody-sw @ 6687f65 (v2.0.0-rc.1 candidate 2, 2026-11-26, MIT;
+# CAD-derived geometry CERN-OHL-P-2.0). upstream/combined_robot.urdf is its own
+# `combined_robot.xacro` expansion (defaults + sim_dynamics:=on), vendored byte-for-byte;
+# `openamrobot_v2.urdf` is that file with OpenRAL's camera overlay
+# (tools/openamrobot_v2_urdf.py: OpenArm's wrist mount, the head ZED lens pose) and its
+# <ros2_control>/<transmission> blocks dropped (the <gazebo> DiffDrive block stays: the
+# Isaac scene drives the base through it). Nothing else differs (wheels stay
+# continuous, the root stays massless). The xacro pins openarm_description@14ff67b and
+# openamr-platform-sw@2ac4070 (#126 masses); the meshes resolve through the pinned clones in
 # openral_hal.ros_package_overlay (OpenArm meshes are byte-identical at our
 # c103041 pin). Regenerate: robots/openamrobot_v2/README.md.
 #
-# UPSTREAM IS PRE-RELEASE (rc.1 2026-11-20, v2.0.0 2026-12-18; nothing is
+# UPSTREAM IS PRE-RELEASE (rc.1 untagged as of 2026-11-26, v2.0.0 2026-12-18; nothing is
 # physically accepted yet). Upstream marks these as placeholders: the wrist
 # camera poses (the URDF uses OpenArm's wrist mount instead), the 0.400 m wheel track, the lift's velocity/effort (DOLD
 # catalogue, "provisional") and every acceleration limit. Re-sync at v2.0.0.
@@ -30,7 +29,7 @@ embodiment_kind: "mobile_manipulator"
 # TF migration to the composed model, see README "TF").
 base_frame: "base_footprint"
 # Nav2 mobile-base properties: upstream's own Nav2 footprint (openamr-platform-sw
-# @ 713574f, openamrobot_nav2/config/nav2_params.yaml, both costmaps; rear edge per
+# @ 2ac4070, openamrobot_nav2/config/nav2_params.yaml, both costmaps; rear edge per
 # the 2026-10-12 chassis decision), an octagon 0.805 x 0.58 m with chamfered
 # corners. It is given in base_link, which sits straight above base_footprint
 # (z offset only), so it carries over unchanged. The radius encloses its corners
@@ -47,6 +46,27 @@ footprint_polygon:
   - [0.315, 0.29]
 base_kinematics: "differential"
 
+# Arms hanging beside the column, lift down: clear of head_zed's view of the tote and inside
+# the footprint. The runner parks the arms here before every drive; the reasoner may ask for
+# it before a manipulation skill. The Isaac aisle scenes spawn in this pose (their
+# initial_joint_positions). Grippers are never commanded by it.
+home_pose:
+  lift_joint: 0.0
+  left_joint1: 0.0
+  left_joint2: -0.45
+  left_joint3: 0.0
+  left_joint4: 0.0
+  left_joint5: 0.0
+  left_joint6: 0.0
+  left_joint7: 0.0
+  right_joint1: 0.0
+  right_joint2: 0.45
+  right_joint3: 0.0
+  right_joint4: 0.0
+  right_joint5: 0.0
+  right_joint6: 0.0
+  right_joint7: 0.0
+
 assets:
   urdf:
     ref: "file:openamrobot_v2.urdf"
@@ -57,13 +77,14 @@ assets:
 
 # Order is [forward_axis, side_axis, yaw_axis] per the schema. base_y exists for
 # the planar-base contract (and the twin's slide joint); a differential base never
-# commands it: the HAL refuses a BODY_TWIST with non-zero vy.
+# commands it: the HAL refuses a BODY_TWIST with non-zero vy. In the MuJoCo twin these
+# are unactuated joints that measure the body; upstream's drive wheels move it.
 base_joints:
   - "base_x"
   - "base_y"
   - "base_yaw"
 
-# Joint order IS the twin's actuator order and the 20-D action vector:
+# Joint order IS the 20-D action vector (the twin's actuators: sim.actuator_index):
 # 3 base, lift, 7 left arm, left gripper, 7 right arm, right gripper. Arm and
 # gripper joints keep the OpenArm manifest's logical names (robots/openarm), so
 # name-addressed (ADR-0102 slot) commands carry over; `sim_joint_name` is the
@@ -404,7 +425,7 @@ safety:
   contact_force_threshold_n: 30.0
   self_collision_margin_m: 0.0
   # BODY_TWIST kernel bounds; nav2.launch.py also clamps Nav2's vx_max/wz_max to them.
-  # Both are upstream's own Nav2 limits (openamr-platform-sw @ 713574f,
+  # Both are upstream's own Nav2 limits (openamr-platform-sw @ 2ac4070,
   # openamrobot_nav2/config/nav2_params.yaml: max_vel_x 0.20, max_vel_theta 0.5;
   # linear also confirmed by the OpenAMRobot project lead, openral#497, 2026-11-07).
   max_base_linear_speed_m_s: 0.2
@@ -450,8 +471,9 @@ hal:
   real: "openral_hal.composed:ComposedHAL"
   parameters:
     defaults:
-      # Same as the OpenArm twin: its v2 gains do not hold the arms under gravity.
-      gravity_enabled: false
+      # On: the wheels need the base's weight to drive it. Everything on the lift carriage
+      # is gravity-compensated in the twin, so the OpenArm v2 gains still hold the arms.
+      gravity_enabled: true
       parts:
         - entry: "openral_hal.openarm_real:OpenArmRealHAL"
           robot: "openarm"
@@ -556,7 +578,8 @@ sensors:
     frame_id: "world"
     rate_hz: 10.0
     # OpenArm's `top`: the ZED-M left image at the pick-and-place rSkill's training
-    # raster (OpenArm's intrinsics), rendered from head_zed's mount.
+    # raster (OpenArm's intrinsics), rendered from head_zed's mount. Real: the RECTIFIED
+    # left image, pixel-aligned with head_zed's registered depth (see robots/openarm).
     intrinsics:
       width: 672
       height: 376
@@ -573,7 +596,7 @@ sensors:
     deploy_binding:
       backend: ros2_image
       backend_params:
-        topic: /zed/zed_node/rgb/color/raw/image
+        topic: /zed/zed_node/rgb/color/rect/image
         reliability: best_effort
         qos_depth: 5
       max_age_ms: 200
@@ -631,41 +654,63 @@ sensors:
     vendor: "sim"
     model: "mujoco_ray"
 
-# MuJoCo wiring for the twin: the base joints and lift lead qpos (0..3); each
-# side's passive follower finger (qpos 12 / 21) tracks through an MJCF joint
-# equality and is skipped.
+# MuJoCo wiring for the twin: the base joints, base_z, the wheels and the lift lead
+# qpos (0..6); each side's passive follower finger (qpos 15 / 24) tracks through an
+# MJCF joint equality and is skipped.
 sim:
+  # qpos 0-2 are the planar base joints and 3 the passive base_z (all unactuated: the
+  # base rolls on its wheels and these measure it), 4/5 upstream's drive-wheel hinges,
+  # then the lift and the arms.
   joint_qpos_addr:
     base_x: 0
     base_y: 1
     base_yaw: 2
-    lift_joint: 3
-    left_joint1: 4
-    left_joint2: 5
-    left_joint3: 6
-    left_joint4: 7
-    left_joint5: 8
-    left_joint6: 9
-    left_joint7: 10
-    left_gripper: 11
-    right_joint1: 13
-    right_joint2: 14
-    right_joint3: 15
-    right_joint4: 16
-    right_joint5: 17
-    right_joint6: 18
-    right_joint7: 19
-    right_gripper: 20
+    lift_joint: 6
+    left_joint1: 7
+    left_joint2: 8
+    left_joint3: 9
+    left_joint4: 10
+    left_joint5: 11
+    left_joint6: 12
+    left_joint7: 13
+    left_gripper: 14
+    right_joint1: 16
+    right_joint2: 17
+    right_joint3: 18
+    right_joint4: 19
+    right_joint5: 20
+    right_joint6: 21
+    right_joint7: 22
+    right_gripper: 23
+  # The base has no actuator (its wheels drive it, actuators 17/18 after these).
+  actuator_index:
+    lift_joint: 0
+    left_joint1: 1
+    left_joint2: 2
+    left_joint3: 3
+    left_joint4: 4
+    left_joint5: 5
+    left_joint6: 6
+    left_joint7: 7
+    left_gripper: 8
+    right_joint1: 9
+    right_joint2: 10
+    right_joint3: 11
+    right_joint4: 12
+    right_joint5: 13
+    right_joint6: 14
+    right_joint7: 15
+    right_gripper: 16
   grippers:
     - joint: "left_gripper"
       ctrl_range: [0.0, 0.7854]
-      qpos_addrs: [11]
+      qpos_addrs: [14]
       qpos_scale: 0.7854
       read_mode: "passthrough"
       write_mode: "passthrough"
     - joint: "right_gripper"
       ctrl_range: [-0.7854, 0.0]
-      qpos_addrs: [20]
+      qpos_addrs: [23]
       qpos_scale: 0.7854
       read_mode: "passthrough"
       write_mode: "passthrough"

@@ -35,11 +35,21 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-franka_panda-libero_spatial-bf16
+# rskill-smolvla-franka_panda-libero_spatial
 
 > **OpenRAL rSkill** — SmolVLA (0.45 B) finetuned on the [LIBERO](https://libero-project.github.io/) benchmark, packaged for use with the [OpenRAL](https://github.com/OpenRAL/openral) robot agent framework.
 
 This package wraps [`lerobot/smolvla_libero`](https://huggingface.co/lerobot/smolvla_libero) with a `rskill.yaml` manifest that adds capability checking, license surfacing, latency budgets, and local registry integration. It does **not** copy model weights. (`HuggingFaceVLA/smolvla_libero` was the earlier wrap; its config does not match the paper — see the `rskill.yaml` header.)
+
+## Preview
+
+libero object, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-object_success_start.jpg) | ![mid](media/libero-object_success_mid.jpg) | ![end](media/libero-object_success_end.jpg) |
+
+Full clip: [libero-object_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/libero-object_smolvla_success/full.mp4)
 
 ## Quick start
 
@@ -47,7 +57,7 @@ This package wraps [`lerobot/smolvla_libero`](https://huggingface.co/lerobot/smo
 from openral_rskill.loader import rSkill
 
 # Install from HF Hub (downloads manifest + registers locally):
-pkg = rSkill.from_pretrained("OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16")
+pkg = rSkill.from_pretrained("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
 # pkg.manifest.weights_uri → "hf://lerobot/smolvla_libero"
 
 # Or load offline from a local clone:
@@ -57,7 +67,7 @@ pkg = rSkill.from_yaml("rskills/smolvla-libero/rskill.yaml")
 Via CLI:
 
 ```bash
-openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16
+openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial
 ```
 
 ## Upstream model
@@ -89,7 +99,7 @@ To add a new robot: declare matching `vla_feature_key`s on its cameras in `robot
 | RAM | 4 GiB | 16 GiB |
 | Storage | 2 GiB (weights) | SSD recommended |
 
-The deploy also loads the paired reward monitor (`reward_rskill_name: OpenRAL/rskill-robometer_4b-any-general-nf4`), which declares its own `min_vram_gb`.
+The deploy also loads the paired reward monitor (`reward_rskill_name: OpenRAL/rskill-robometer_4b-any-general`), which declares its own `min_vram_gb`.
 
 > **CPU fallback**: ~20× slower inference. Pass `--device cpu` to `openral sim run` / `openral benchmark run`.
 
@@ -132,7 +142,7 @@ Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openr
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `vla` |
@@ -144,7 +154,7 @@ Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openr
 | `weights_uri` | `hf://lerobot/smolvla_libero` |
 | `latency_budget.per_chunk_ms` | 150 ms |
 | `latency_budget.max_execution_s` | 60 s |
-| `reward_rskill_name` | `OpenRAL/rskill-robometer_4b-any-general-nf4` |
+| `reward_rskill_name` | `OpenRAL/rskill-robometer_4b-any-general` |
 | `is_commercial_use_allowed` | `true` |
 
 ## Evaluation results

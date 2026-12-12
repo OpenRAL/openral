@@ -17,8 +17,10 @@ from openral_reasoner import MissionState
 from openral_reasoner.mission import DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_TASK_DISPATCHES
 from openral_reasoner.node_policy import (
     CASCADE_PROMPT_SOURCES,
+    asks_completion_after_budget,
     forgets_conversation,
     is_operator_prompt,
+    judged_prompt_is_task,
     prompt_correlation_id,
     should_rebuild_mission,
     task_step_without_verifier,
@@ -384,3 +386,33 @@ def test_a_reply_to_the_reasoners_question_keeps_an_unstarted_mission() -> None:
     done.complete_active("ok")
     assert should_rebuild_mission("dashboard", "", done, answers_question=True)  # finished
     assert not should_rebuild_mission("detector", "", None, answers_question=True)  # cascade
+
+
+def test_a_judged_success_completes_the_task_without_a_reward_monitor() -> None:
+    """t25 (2026-11-26, AMR aisle): the scene graded the restock complete and the runner
+    reported it, but with no reward monitor and no ``completes_task_on_success`` the task
+    stayed active. A judged success on the final step completes it; on a step, it does not."""
+    kw = {"succeeded": True, "completes_task_on_success": False, "reward_available": False}
+    done = task_step_without_verifier(**kw, attempts=1, failures=0, judged_success=True)
+    assert done is not None and done[0] == "complete"
+    step = task_step_without_verifier(
+        **kw, attempts=1, failures=0, judged_success=True, final_step=False
+    )
+    assert step is None
+    assert task_step_without_verifier(**kw, attempts=1, failures=0) is None
+
+
+def test_a_judged_success_is_the_tasks_only_when_its_prompt_is_the_task() -> None:
+    """A sub-step's judged success (one box of a three-box restock) never closes the task."""
+    assert judged_prompt_is_task("Restock the three  boxes", "restock the three boxes")
+    assert not judged_prompt_is_task("restock box x1 into lower slot 3", "restock the three boxes")
+    assert not judged_prompt_is_task("", "restock the three boxes")
+
+
+def test_only_an_unjudged_unverified_final_goal_asks_after_its_budget() -> None:
+    kw = {"budget_ended": True, "judged": False, "reward_available": False, "final_step": True}
+    assert asks_completion_after_budget(**kw)
+    for flip in ("budget_ended", "final_step"):
+        assert not asks_completion_after_budget(**{**kw, flip: False})
+    for flip in ("judged", "reward_available"):
+        assert not asks_completion_after_budget(**{**kw, flip: True})

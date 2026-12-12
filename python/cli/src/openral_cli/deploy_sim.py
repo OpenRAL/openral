@@ -56,8 +56,9 @@ from typing import TYPE_CHECKING, Final
 import typer
 import yaml
 from openral_core import POLICY_KINDS, ROS_WRAPPER_KINDS, EmbodimentKind
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
+from pydantic import ValidationError
 from rich.console import Console
 
 if TYPE_CHECKING:
@@ -243,7 +244,7 @@ class LaunchInvocation:
     reset_to_pose_service: str
     """Deprecated launch-compatibility value; startup motion uses checked actions."""
     approach_skill_id: str
-    """MoveIt approach rSkill URI (e.g. ``rskills/rskill-moveit-joints``)
+    """MoveIt approach rSkill id (e.g. ``OpenRAL/rskill-moveit-multi-motion``)
     forwarded into the launch as ``approach_skill_id:=…`` so the skill_runner
     plans a collision-free MoveGroup motion to the next skill's ``starting_pose``
     instead of the runner's kernel-checked joint ramp. Empty (the default) uses
@@ -343,7 +344,9 @@ class LaunchInvocation:
     the open-vocab LocateAnything VLM sidecar; runtime:onnx → RT-DETR ONNX).
     Forwarded as ``object_detector_manifest:=<path>``. Empty = the RT-DETR ONNX
     fallback. By default (no explicit override) this resolves to the
-    ``omdet-turbo-indoor`` manifest when the omdet deps are importable."""
+    ``omdet-turbo-indoor`` manifest when the omdet deps are importable. A token
+    without a ``.yaml`` suffix is an alias for ``rskills/<alias>/rskill.yaml``
+    (e.g. ``sam3-continuous``), as for ``object_detector_locators``."""
     object_detector_query: str
     """Initial open-vocabulary query for a VLM detector
     (e.g. 'red mug'). Forwarded as ``object_detector_query:=<text>``. Empty =
@@ -394,7 +397,25 @@ class LaunchInvocation:
     once the file exists."""
 
 
-def _repo_root_from(start: Path) -> Path:
+def _is_rskill_alias(token: str) -> bool:
+    """Whether a manifest token is an ``rskills/`` alias, not a path.
+
+    An alias is a bare name: no path separator and no file suffix. Anything else is a
+    path, resolved as paths always were.
+
+    Example:
+        >>> _is_rskill_alias("sam3-continuous")
+        True
+        >>> _is_rskill_alias("rskills/sam3-continuous/rskill.yaml"), _is_rskill_alias("det.yml")
+        (False, False)
+        >>> _is_rskill_alias("my/detector")
+        False
+    """
+    path = Path(token)
+    return bool(token) and path.name == token and not path.suffix
+
+
+def repo_root_from(start: Path) -> Path:
     """Locate the repo root holding the ``robots/`` + ``rskills/`` manifest trees.
 
     Resolution order — first hit wins:
@@ -430,7 +451,7 @@ def _repo_root_from(start: Path) -> Path:
 
     Example:
         >>> from pathlib import Path
-        >>> root = _repo_root_from(Path(__file__))
+        >>> root = repo_root_from(Path(__file__))
         >>> (root / "robots").is_dir() and (root / "rskills").is_dir()
         True
     """
@@ -471,6 +492,9 @@ def _repo_root_from(start: Path) -> Path:
         "  cd openral && openral deploy sim --config <scene.yaml>\n"
         "or set OPENRAL_REPO_ROOT=/path/to/openral."
     )
+
+
+_repo_root_from = repo_root_from  # the old private name
 
 
 def _load_scene_robot_id(
@@ -1125,7 +1149,7 @@ def _preflight_reward_vram_fit(  # noqa: PLR0912, PLR0915  # reason: linear per-
     from openral_rskill.quantization_gate import pro_quantization_installed
     from openral_sim._quantization import resolved_runtime_dtype
 
-    # Under Pro, a manifest's quantization.extra.pro_dtype is what loads.
+    # Under Pro, a manifest's quantization.pro_default is what loads.
     pro_installed = pro_quantization_installed()
 
     try:
@@ -1236,7 +1260,6 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     robot_override: str | None,
     dashboard_port: int,
     reset_to_pose_service: str | None,
-    dry_run: bool = False,
     approach_skill_id: str | None = None,
     dataset_out: str | None = None,
     dataset_repo_id: str | None = None,
@@ -1284,9 +1307,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     ``rskill_auto_install`` installs the robot's openral.com rSkill list right after
     the account settings apply (``openral_cli.rskill_install.auto_install_rskills``);
     ``deploy run`` / ``deploy sim`` pass it unless ``--no-rskill-install`` or
-    ``--dry-run``. ``dry_run`` matters only for a scene with several robots, which runs
-    from here (``deploy_robots.run_scene_robots``): it prints each robot's command line
-    instead of starting them.
+    ``--dry-run``. A scene with several robots is refused at load: it starts with
+    ``openral deploy fleet`` (OpenRAL Pro).
     """
     from openral_core import (  # reason: defer schema import
         ROBOT_UNIT_ENV,
@@ -1318,24 +1340,38 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             "parallel `openral deploy sim` harnesses only."
         )
 
-    deploy_scene = DeployScene.from_yaml(str(config)) if config is not None else None
+    try:
+        deploy_scene = DeployScene.from_yaml(str(config)) if config is not None else None
+    except ValidationError as exc:
+        # One line per problem, not pydantic's traceback (a `robots:` scene names `deploy fleet`).
+        detail = "; ".join(
+            (".".join(map(str, e["loc"])) + ": " if e["loc"] else "") + e["msg"]
+            for e in exc.errors()
+        )
+        raise ROSConfigError(f"failed to load --config {config}: {detail}") from None
     if runtime_overrides:
         deploy_scene = _with_runtime_overrides(deploy_scene, runtime_overrides)
-    if deploy_scene is not None and deploy_scene.robots:
-        # A scene of several robots (openral-pro#99): one Isaac world, a graph per robot.
-        # Each graph's own `deploy sim` reads its robot's one-robot view of the scene
-        # ($OPENRAL_SCENE_ROBOT), so it never comes back here.
-        if hal_mode != "sim":
-            raise ROSConfigError(
-                f"{config}: lists several robots; `deploy run` drives one robot per graph "
-                "on its own host: not yet (openral-pro#99)."
-            )
-        from openral_cli.deploy_robots import (
-            run_scene_robots,  # reason: several-robot scenes only
+    # Before any confine_* fills a hashed domain: only an exported one is distinct from the peers'.
+    from openral_core.scene_paths import (
+        SCENE_PEERS_ENV,
+        parse_scene_peers,
+        refuse_peers_under_sros2,
+        require_peer_domains,
+    )
+
+    try:
+        peers = parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
+    except ValueError as exc:
+        raise ROSConfigError(str(exc)) from exc
+    refuse_peers_under_sros2(peers, os.environ)
+    require_peer_domains(peers, os.environ.get("ROS_DOMAIN_ID"))
+    if hal_mode == "real" and peers:
+        from openral_core.clock_sync import (  # reason: real-with-peers only
+            chrony_tracking,
+            require_synced_clock,
         )
 
-        assert config is not None  # reason: deploy_scene came from it
-        raise typer.Exit(code=run_scene_robots(deploy_scene, config, sys.argv[1:], dry_run=dry_run))
+        require_synced_clock(chrony_tracking())
     scene_robot_id = deploy_scene.robot_id if deploy_scene is not None else None
     robot_id = (
         _load_scene_robot_id(config, robot_override, sim=hal_mode == "sim")
@@ -1473,7 +1509,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
 
     from openral_sim.policies.robots import resolve_robot_manifest
 
-    repo_root = _repo_root_from(Path(__file__))
+    repo_root = repo_root_from(Path(__file__))
     # Same lookup as `sim run`: $OPENRAL_ROBOTS_DIR/<id>/robot.yaml first, then
     # <repo_root>/robots/<id>/robot.yaml. The directory name is the robot id —
     # e.g. ``--robot franka_panda`` (not ``--robot franka``).
@@ -1823,7 +1859,12 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     default_rtdetr_onnx = repo_root / "rskills" / "rtdetr-coco-r18" / "model.onnx"
     default_omdet_manifest = repo_root / "rskills" / "omdet-turbo-indoor" / "rskill.yaml"
     if object_detector_manifest:
-        resolved_object_detector_manifest = str(Path(object_detector_manifest).resolve())
+        # A manifest path (``…/rskill.yaml``) or a short alias resolved to
+        # ``rskills/<alias>/rskill.yaml``, as for the locators below.
+        manifest_token = Path(object_detector_manifest)
+        if _is_rskill_alias(object_detector_manifest):
+            manifest_token = repo_root / "rskills" / object_detector_manifest / "rskill.yaml"
+        resolved_object_detector_manifest = str(manifest_token.resolve())
         # An ONNX skill ships its model.onnx beside its manifest: use it, so a
         # manifest-only detector runs its own weights, not RT-DETR R18's.
         manifest_onnx = Path(resolved_object_detector_manifest).parent / "model.onnx"
@@ -2209,7 +2250,6 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
                 f"workspace_contact_max_speed_mps:={rt.workspace_contact_max_speed_mps}",
                 f"workspace_contact_max_lead_m:={rt.workspace_contact_max_lead_m}",
                 f"workspace_contact_wrist_links:={rt.workspace_contact_wrist_links}",
-                f"workspace_explained_cells:={str(rt.workspace_explained_cells).lower()}",
             ]
         )
     # The payload's octree clearing: forwarded only when enabled (sim-only; refused above
@@ -2258,7 +2298,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     # exactly as before. The launch couples it to the kernel's attached check.
     if vision_leg is not None and vision_leg.enabled:
         segmenter_manifest = Path(vision_leg.segmenter_manifest)
-        if not segmenter_manifest.is_absolute():
+        if _is_rskill_alias(vision_leg.segmenter_manifest):
+            # An rskills/ alias (``sam3-grasped-object-mask``), as for the locators.
+            segmenter_manifest = repo_root / "rskills" / segmenter_manifest / "rskill.yaml"
+        elif not segmenter_manifest.is_absolute():
             beside_scene = config.parent / segmenter_manifest if config is not None else None
             segmenter_manifest = (
                 beside_scene
@@ -2654,7 +2697,7 @@ def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[st
     _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
     venv_site = sysconfig.get_paths()["purelib"]
     env["OPENRAL_VENV_SITE"] = venv_site
-    env[GRAPH_ROOT_ENV] = str(_repo_root_from(Path(__file__)))
+    env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{venv_site}{os.pathsep}{existing}" if existing else venv_site
     venv_bin = os.path.dirname(sys.executable)
@@ -2693,7 +2736,7 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
     """
     vram_refused: list[str] = []
     if run_preflight:
-        repo_root = _repo_root_from(Path(__file__))
+        repo_root = repo_root_from(Path(__file__))
         # Same preflight sequence, and order, as ``deploy sim``: overlay
         # check → orphan reap → palette extras → VRAM pair. Runs here too
         # (not sim-only) because a crashed ``deploy run`` leaves orphaned
@@ -2894,7 +2937,7 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
     # after this reap (#421 review).
     env = os.environ.copy()
     _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
-    env[GRAPH_ROOT_ENV] = str(_repo_root_from(Path(__file__)))
+    env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
     killed = _kill_orphan_openral_graph_processes(env)
     if killed:
         _console.print(
@@ -3016,7 +3059,7 @@ GRAPH_ROOT_ENV: Final[str] = "OPENRAL_DEPLOY_GRAPH_ROOT"
 
 def _graph_identity(env: Mapping[str, str]) -> tuple[str, str]:
     """``(ROS_DOMAIN_ID, checkout)`` a graph launched with ``env`` runs under."""
-    root = env.get(GRAPH_ROOT_ENV) or str(_repo_root_from(Path(__file__)))
+    root = env.get(GRAPH_ROOT_ENV) or str(repo_root_from(Path(__file__)))
     return env.get("ROS_DOMAIN_ID") or "0", root
 
 
@@ -3170,7 +3213,9 @@ def _run_launch(
     Teardown runs in three escalating stages so nothing survives,
     whatever the process-group topology:
 
-    1. Forward SIGINT/SIGTERM to the launch's session so ``ros2 launch``
+    1. Forward SIGINT/SIGTERM/SIGHUP (a closed ssh session sends the last, and
+       stops the graph rather than leaving it running; an ignored SIGHUP, as under
+       ``nohup``, stays ignored) to the launch's session so ``ros2 launch``
        runs its graceful shutdown. Each node then unwinds its own
        ``main()``: rclpy's SIGINT handler shuts the context and raises out
        of ``spin``, and the ``finally`` runs the teardown — for the HAL
@@ -3202,38 +3247,51 @@ def _run_launch(
     launch_tag = uuid.uuid4().hex
     if orphan_guard:
         env = {**env, "OPENRAL_LAUNCH_TAG": launch_tag}  # _launch_guard.LAUNCH_TAG_ENV
-    proc = _spawn_launch(argv, env)
-    if orphan_guard:
-        _spawn_orphan_guard(proc.pid, launch_tag)
+    proc: subprocess.Popen[bytes] | None = None
+    pending = False
 
     def _forward(_signum: int, _frame: object) -> None:
+        nonlocal pending
+        if proc is None:  # before the spawn returned: forwarded right after it
+            pending = True
+            return
         with contextlib.suppress(ProcessLookupError, OSError):
             os.killpg(proc.pid, signal.SIGINT)
 
-    prev_int = signal.signal(signal.SIGINT, _forward)
-    prev_term = signal.signal(signal.SIGTERM, _forward)
+    # Installed before the spawn, so a signal in between cannot orphan the graph.
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    if previous[signal.SIGHUP] is signal.SIG_IGN:  # `nohup`: a hang-up must not stop it
+        del previous[signal.SIGHUP]
+    for signum in previous:
+        signal.signal(signum, _forward)  # SIGHUP: a closed ssh session
     try:
+        proc = _spawn_launch(argv, env)
+        if orphan_guard:
+            _spawn_orphan_guard(proc.pid, launch_tag)
+        if pending:
+            _forward(signal.SIGINT, None)
         proc.wait()
     finally:
-        signal.signal(signal.SIGINT, prev_int)
-        signal.signal(signal.SIGTERM, prev_term)
-        _terminate_launch_group(proc, grace_s=grace_s)
-        # ``ros2 launch`` spawns its nodes in their OWN process groups, so
-        # ``killpg`` on the launch's group only reaps them via ros2
-        # launch's *graceful* shutdown — which, under a heavy graph
-        # (nav2 + slam + sidecar), routinely does not finish before the
-        # launch process itself exits, leaving the nodes (and the
-        # own-session rldx sidecar) orphaned. Sweep by argv signature as
-        # the bulletproof backstop: it matches every graph process
-        # regardless of parentage or process group. The sweep cannot tell
-        # this run's survivors from a concurrent sibling's live graph, so
-        # ``OPENRAL_SKIP_ORPHAN_REAP=1`` (parallel workers on one host, each
-        # on its own ROS_DOMAIN_ID) skips it here too, exactly as at startup;
-        # those harnesses reap by domain instead (``_reap_domain`` in
-        # ``tools/_ceiling_probe.py``).
-        if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") != "1":
-            _kill_orphan_openral_graph_processes(env)
-    return proc.returncode if proc.returncode is not None else 0
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        if proc is not None:  # else the spawn raised: nothing was started
+            _terminate_launch_group(proc, grace_s=grace_s)
+            # ``ros2 launch`` spawns its nodes in their OWN process groups, so
+            # ``killpg`` on the launch's group only reaps them via ros2
+            # launch's *graceful* shutdown — which, under a heavy graph
+            # (nav2 + slam + sidecar), routinely does not finish before the
+            # launch process itself exits, leaving the nodes (and the
+            # own-session rldx sidecar) orphaned. Sweep by argv signature as
+            # the bulletproof backstop: it matches every graph process
+            # regardless of parentage or process group. The sweep cannot tell
+            # this run's survivors from a concurrent sibling's live graph, so
+            # ``OPENRAL_SKIP_ORPHAN_REAP=1`` (parallel workers on one host, each
+            # on its own ROS_DOMAIN_ID) skips it here too, exactly as at startup;
+            # those harnesses reap by domain instead (``_reap_domain`` in
+            # ``tools/_ceiling_probe.py``).
+            if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") != "1":
+                _kill_orphan_openral_graph_processes(env)
+    return 0 if proc.returncode is None else proc.returncode
 
 
 DDS_TRANSPORT_READY_MARKER: Final[str] = "dds_transport_ready:"
@@ -3793,7 +3851,7 @@ def _preflight_preload_rskill(
             manifest, _ = rSkill.fetch_manifest(preload_rskill_id, revision=preload_rskill_revision)
         else:
             manifest = load_rskill_manifest(preload_rskill_id)
-    except ROSConfigError as exc:
+    except (ROSConfigError, ROSRuntimeError) as exc:  # a Hub outage: the runner says the same
         _console.print(
             f"[yellow]preflight:[/yellow] preload rSkill {preload_rskill_id!r} does not "
             f"resolve ({exc}); launching anyway — the runner will report the same failure."
@@ -3808,7 +3866,7 @@ def _preflight_preload_rskill(
         for group in groups:
             cmd += ["--group", group]
         _console.print(f"[cyan]running:[/cyan] {shlex.join(cmd)}")
-        repo_root = _repo_root_from(Path(__file__))
+        repo_root = repo_root_from(Path(__file__))
         if subprocess.run(cmd, check=False, cwd=str(repo_root)).returncode == 0:
             importlib.invalidate_caches()
             ok, reason = can_import_policy_manifest(manifest)
@@ -4106,7 +4164,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         "--approach-skill-id",
         help=(
             "MoveIt approach rSkill URI (e.g. "
-            "``rskills/rskill-moveit-joints``). When set, the runner plans a "
+            "``OpenRAL/rskill-moveit-multi-motion``). When set, the runner plans a "
             "collision-free MoveGroup motion to each skill's starting_pose "
             "instead of the checked joint ramp (needs a running move_group)."
         ),
@@ -4260,7 +4318,8 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         "--object-detector-manifest",
         help=(
             "path to a kind:detector rSkill manifest "
-            "(e.g. rskills/locateanything-3b-nf4/rskill.yaml). When set, the "
+            "(e.g. rskills/locateanything-3b-nf4/rskill.yaml) or an rskills/ alias "
+            "(e.g. sam3-continuous). When set, the "
             "detector node is manifest-driven: runtime:pytorch brings up the "
             "open-vocabulary LocateAnything VLM sidecar; runtime:onnx uses "
             "RT-DETR. A manifest path auto-enables the detector leg (no ONNX "
@@ -4481,7 +4540,6 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             foxglove_port=foxglove_port,
             initial_task_prompt=initial_task,
             rskill_auto_install=rskill_install and not dry_run,
-            dry_run=dry_run,
         )
     except ROSConfigError as exc:
         _console.print(f"[red]config error:[/red] {exc}")
@@ -4608,7 +4666,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     # silently degrades to ``palette_empty`` ticks once everything is
     # up — the user gets a running but useless deploy.
     _preflight_palette_deps(
-        repo_root=_repo_root_from(Path(__file__)),
+        repo_root=repo_root_from(Path(__file__)),
         robot_yaml=Path(invocation.robot_yaml),
     )
     _preflight_preload_rskill(
@@ -4627,7 +4685,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         from openral_core import RobotDescription
 
         vram_refused = _preflight_reward_vram_fit(
-            repo_root=_repo_root_from(Path(__file__)),
+            repo_root=repo_root_from(Path(__file__)),
             description=RobotDescription.from_yaml(str(invocation.robot_yaml)),
             reward_manifest_path=invocation.reward_monitor_manifest,
             gpu_budget_gb=_detect_gpu_free_vram_gb(),

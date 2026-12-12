@@ -81,7 +81,7 @@
       "type": "string"
     },
     "QuantizationConfig": {
-      "description": "Full specification of how to quantize a skill's model weights.\n\nAttributes:\n    dtype: Target numeric format.\n    backend: Inference backend that will execute the model.\n    per_channel: Use per-channel (vs per-tensor) quantization.\n    calibration_dataset: HuggingFace dataset ID or local path used for\n        post-training calibration (INT8 / TensorRT only).\n    extra: Backend-specific overrides (e.g. ``{\"calibration_steps\": 128}``).\n        ``extra[\"pro_dtype\"]`` names the dtype to run at when OpenRAL Pro's\n        quantization module is installed (e.g. ``\"int4\"`` over an open\n        ``bf16``); it must be a ``QuantizationDtype`` value.\n\nExample:\n    >>> cfg = QuantizationConfig(dtype=QuantizationDtype.INT8)\n    >>> cfg.backend\n    <QuantizationBackend.PYTORCH: 'pytorch'>",
+      "description": "Full specification of how to quantize a skill's model weights.\n\nAttributes:\n    dtype: Target numeric format.\n    backend: Inference backend that will execute the model.\n    per_channel: Use per-channel (vs per-tensor) quantization.\n    calibration_dataset: HuggingFace dataset ID or local path used for\n        post-training calibration (INT8 / TensorRT only).\n    extra: Backend-specific overrides (e.g. ``{\"calibration_steps\": 128}``).\n        ``extra[\"pro_dtype\"]`` is deprecated (ADR-0139): it is read as\n        ``variants={pro_dtype: QuantizationVariant()}`` plus\n        ``pro_default=pro_dtype``.\n    variants: Quantized variants published with this rSkill, keyed by dtype\n        (ADR-0139). ``dtype`` is then the default variant and must be\n        fp32, fp16 or bf16, so open can load it. A variant of 8 bits or\n        fewer still needs OpenRAL Pro to load (ADR-0123).\n    pro_default: The variant to load when OpenRAL Pro's quantization module\n        is installed and the run names no dtype. Must be a key of ``variants``.\n\nExample:\n    >>> cfg = QuantizationConfig(dtype=QuantizationDtype.INT8)\n    >>> cfg.backend\n    <QuantizationBackend.PYTORCH: 'pytorch'>",
       "properties": {
         "dtype": {
           "$ref": "#/$defs/QuantizationDtype",
@@ -112,6 +112,27 @@
           "additionalProperties": true,
           "title": "Extra",
           "type": "object"
+        },
+        "variants": {
+          "additionalProperties": {
+            "$ref": "#/$defs/QuantizationVariant"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/QuantizationDtype"
+          },
+          "title": "Variants",
+          "type": "object"
+        },
+        "pro_default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuantizationDtype"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "QuantizationConfig",
@@ -130,6 +151,38 @@
       ],
       "title": "QuantizationDtype",
       "type": "string"
+    },
+    "QuantizationVariant": {
+      "additionalProperties": false,
+      "description": "One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).\n\nAttributes:\n    backend: Inference backend that runs this variant (``pytorch`` =\n        bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).\n        ``tensorrt`` is refused: an engine is compiled for one device, so it is\n        built on the target, never published.\n    weights_uri: The variant's own pre-quantized checkpoint, a pinned\n        ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).\n        ``None`` = quantize the rSkill's default weights at load.\n    benchmarks: Results measured at this variant's dtype. The rSkill's own\n        ``benchmarks`` describe the default variant only (CLAUDE.md \u00a71.4).\n\nExample:\n    >>> v = QuantizationVariant(weights_uri=\"hf://OpenRAL/rskill-x@\" + \"0\" * 40)\n    >>> v.backend.value, v.weights_uri.endswith(\"@\" + \"0\" * 40)\n    ('pytorch', True)",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/QuantizationBackend",
+          "default": "pytorch"
+        },
+        "weights_uri": {
+          "anyOf": [
+            {
+              "pattern": "^(?:hf:\\/\\/[A-Za-z0-9][A-Za-z0-9._-]*\\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?|local:\\/\\/[A-Za-z0-9._\\/-]+)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weights Uri"
+        },
+        "benchmarks": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Benchmarks",
+          "type": "object"
+        }
+      },
+      "title": "QuantizationVariant",
+      "type": "object"
     },
     "SceneSpec": {
       "additionalProperties": false,
@@ -243,7 +296,7 @@
     },
     "VLASpec": {
       "additionalProperties": false,
-      "description": "A VLA / policy declaration \u2014 the BRAIN driving the robot.\n\nLightweight pointer to a policy: either an installed rSkill (referenced\nby manifest name) or a raw HF Hub repo. The eval registry resolves this\nto a runtime adapter that returns ``Action`` objects.\n\nAttributes:\n    id: Adapter id in the eval registry, e.g. ``\"smolvla\"``, ``\"pi05\"``,\n        ``\"xvla\"``, ``\"random\"``, ``\"zero\"``. Picks the loader.\n    weights_uri: Where to fetch weights from. Pass a bare rSkill\n        reference: a name (``smolvla-libero``), a path (``rskills/smolvla-libero``),\n        or a bare HF repo ID (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16``). The\n        ``openral_sim.SimRunner`` requires a locally-resolvable\n        reference \u2014 raw ``\"hf://\"`` URIs are rejected. Other URI shapes\n        (e.g. ``\"mock://\"``) are still parsed by the schema so unit tests\n        of the eval registries can run without an rSkill, but they will\n        fail-fast if used with the runner.\n    device: Torch device override. ``\"auto\"`` picks ``cuda:0`` if\n        available, otherwise ``cpu``.\n    quantization: Optional quantization override for this run.\n    deterministic: When True, set ``torch.use_deterministic_algorithms``\n        and disable cuDNN benchmarking.\n    extra: Adapter-specific options, e.g. ``{\"chunk_size\": 16}``.\n\nExample:\n    >>> v = VLASpec(id=\"smolvla\", weights_uri=\"rskills/smolvla-libero\")\n    >>> v.device\n    'auto'",
+      "description": "A VLA / policy declaration \u2014 the BRAIN driving the robot.\n\nLightweight pointer to a policy: either an installed rSkill (referenced\nby manifest name) or a raw HF Hub repo. The eval registry resolves this\nto a runtime adapter that returns ``Action`` objects.\n\nAttributes:\n    id: Adapter id in the eval registry, e.g. ``\"smolvla\"``, ``\"pi05\"``,\n        ``\"xvla\"``, ``\"random\"``, ``\"zero\"``. Picks the loader.\n    weights_uri: Where to fetch weights from. Pass a bare rSkill\n        reference: a name (``smolvla-libero``), a path (``rskills/smolvla-libero``),\n        or a bare HF repo ID (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial``). The\n        ``openral_sim.SimRunner`` requires a locally-resolvable\n        reference \u2014 raw ``\"hf://\"`` URIs are rejected. Other URI shapes\n        (e.g. ``\"mock://\"``) are still parsed by the schema so unit tests\n        of the eval registries can run without an rSkill, but they will\n        fail-fast if used with the runner.\n    device: Torch device override. ``\"auto\"`` picks ``cuda:0`` if\n        available, otherwise ``cpu``.\n    quantization: Optional quantization override for this run.\n    deterministic: When True, set ``torch.use_deterministic_algorithms``\n        and disable cuDNN benchmarking.\n    extra: Adapter-specific options, e.g. ``{\"chunk_size\": 16}``.\n\nExample:\n    >>> v = VLASpec(id=\"smolvla\", weights_uri=\"rskills/smolvla-libero\")\n    >>> v.device\n    'auto'",
       "properties": {
         "id": {
           "title": "Id",

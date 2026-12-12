@@ -34,7 +34,7 @@ base_model:
 - omlab/omdet-turbo-swin-tiny-hf
 ---
 
-# rskill-omdet_turbo-any-locator-fp16
+# rskill-omdet_turbo-any-locator
 
 > **OpenRAL rSkill** — OmDet-Turbo (Swin-tiny) packaged as an Apache-2.0,
 > **on-demand** open-vocabulary locator (`mode: on_demand`). The
@@ -46,6 +46,12 @@ base_model:
 This package wraps `hf://omlab/omdet-turbo-swin-tiny-hf` with a `rskill.yaml`
 manifest. It does **not** copy model weights — they are the same Apache-2.0
 checkpoint as its continuous sibling [`omdet-turbo-indoor`](../omdet-turbo-indoor/).
+
+## Preview
+
+![OmDet-Turbo locator detections on a LIBERO sim frame](media/preview.png)
+
+Real output of this skill's `OmDetTurboDetector` backend (built by `build_manifest_detector` from this manifest) for the query `"can, bottle, box, basket, milk carton"` on a LIBERO `libero_object` sim frame (`rskills/smolvla-libero/media/libero-object_success_start.jpg`, 480×480), on CUDA with the backend's default fp32 load, score ≥ 0.3. Boxes returned under several labels show them all.
 
 ## What this skill does
 
@@ -124,7 +130,7 @@ Mirrors `rskill.yaml::sensors_required`.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-omdet_turbo-any-locator-fp16` |
+| `name` | `OpenRAL/rskill-omdet_turbo-any-locator` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `detector` |

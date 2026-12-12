@@ -118,6 +118,18 @@ class JawStallDetector:
         self._since_ns: int | None = None
         self._gap_since_ns: int | None = None
         self._latched = False
+        self._loose_since_ns: int | None = None
+        self._loose_ns = 0
+
+    @property
+    def let_go_ns(self) -> int | None:
+        """When the pads stopped squeezing, once that has lasted ``dwell_s``; else ``None``.
+
+        The same question as the hold, negated: the jaw is within ``gap / 2`` of its command
+        (it opened with it, or closed onto nothing after the object slipped out).
+        """
+        since = self._loose_since_ns
+        return since if since is not None and self._loose_ns - since >= self.dwell_ns else None
 
     @property
     def held_median(self) -> float:
@@ -162,6 +174,7 @@ class JawStallDetector:
         self._cmds.clear()
         self._since_ns = None
         self._gap_since_ns = None
+        self._loose_since_ns = None
         self._latched = False
 
     def _opening(self, target: float) -> bool:
@@ -215,9 +228,18 @@ class JawStallDetector:
         while self._recent[0][0] < stamp_ns - self.approach_ns:
             self._recent.popleft()
         cmd = self._command_at(stamp_ns)
+        held = median(p for _, p in self._samples)
+        # Within gap / 2 of the command either way: an opening command the jaw has not followed
+        # yet (it leads the jaw by up to a chunk) is no let-go.
+        short = None if cmd is None else abs(held - self.closed) - abs(cmd - self.closed)
+        loose = short is not None and abs(short) < self.gap / 2
+        if not loose:
+            self._loose_since_ns = None
+        elif self._loose_since_ns is None:  # a stamp of 0 is a stamp
+            self._loose_since_ns = stamp_ns
+        self._loose_ns = stamp_ns
         if cmd is None or self._latched:
             return False
-        held = median(p for _, p in self._samples)
         if abs(held - self.closed) - abs(cmd - self.closed) < self.gap:
             self._since_ns = self._gap_since_ns = None
             return False

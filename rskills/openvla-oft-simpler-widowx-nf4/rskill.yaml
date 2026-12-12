@@ -22,7 +22,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-openvla_oft-widowx-simpler_env-nf4"
+name: "OpenRAL/rskill-openvla_oft-widowx-simpler_env"
 version: "0.1.0"
 license: "mit"
 role: "s1"
@@ -32,8 +32,7 @@ kind: "vla"  # learnable Vision-Language-Action policy
 # they are not declared until reproduced locally.
 evaluated_tasks:
   - "simpler_env/widowx_carrot_on_plate"
-benchmarks:
-  simpler_env_widowx: 0.4
+benchmarks: {}
 
 # ── Policy identity ────────────────────────────────────────────────────────
 model_family: "openvla"
@@ -60,8 +59,13 @@ actuators_required:
 # ── Runtime / weights ──────────────────────────────────────────────────────
 runtime: "pytorch"
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
+  variants:
+    int4:
+      benchmarks:
+        simpler_env_widowx: 0.4
+  pro_default: "int4"
 min_vram_gb:
   # OpenVLA-7B documented footprints (paper Table 2): bf16 16.8 GB, int4 7.0 GB
   # (int4 matches bf16 task accuracy). int4 + expandable_segments fits an 8 GB card.

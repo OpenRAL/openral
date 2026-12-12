@@ -18,7 +18,7 @@ from openral_sim.registry import SCENES
 from openral_sim.sim_runner import _check_policy_units_owned
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
-_MANIFEST = load_rskill_manifest(str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place-bf16"))
+_MANIFEST = load_rskill_manifest(str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place"))
 _ROBOT = RobotDescription.from_yaml(str(_REPO / "robots" / "so101_follower" / "robot.yaml"))
 
 

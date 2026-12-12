@@ -20,7 +20,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.schemas import (
     ActuatorRequirement,
     ControlMode,
@@ -371,8 +371,11 @@ class TestFromPretrained:
             else:
                 del sys.modules["huggingface_hub"]
 
-    def test_download_error_raises_ros_config_error(self, tmp_path: Path) -> None:
-        """Network errors during hf_hub_download surface as ROSConfigError."""
+    def test_a_network_error_is_a_runtime_error(self, tmp_path: Path) -> None:
+        """A download error that may clear by itself is ROSRuntimeError, never a config error.
+
+        A config error retires the skill; a Hub outage must not.
+        """
         hub = _FakeHub(
             tmp_path / "unused.yaml",
             tmp_path,
@@ -380,7 +383,20 @@ class TestFromPretrained:
         )
         with (
             self._patch(hub),
-            pytest.raises(ROSConfigError, match=r"Failed to download rskill\.yaml"),
+            pytest.raises(ROSRuntimeError, match=r"Failed to download rskill\.yaml"),
+        ):
+            rSkill.from_pretrained("test/rskill-alpha")
+
+    def test_a_missing_repo_is_a_config_error(self, tmp_path: Path) -> None:
+        """A repo the Hub does not have (a recorded reply) is ROSConfigError."""
+        from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+        hub = _FakeHub(
+            tmp_path / "unused.yaml", tmp_path, download_error=hub_error("repo_not_found")
+        )
+        with (
+            self._patch(hub),
+            pytest.raises(ROSConfigError, match="missing on the Hub: RepositoryNotFoundError"),
         ):
             rSkill.from_pretrained("test/rskill-alpha")
 
@@ -1068,7 +1084,7 @@ class TestValidateSkillRef:
         assert validate_skill_ref("rskills/smolvla-libero") == "rskills/smolvla-libero"
 
     def test_hf_repo_id_passes_through(self) -> None:
-        ref = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+        ref = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
         assert validate_skill_ref(ref) == ref
 
     def test_surrounding_whitespace_is_stripped(self) -> None:
@@ -1164,3 +1180,90 @@ def test_resolve_rskill_snapshot_with_a_torch_checkpoint_resolves_to_itself(tmp_
     (snapshot / "rskill.yaml").write_text(manifest_src.read_text(encoding="utf-8"))
     (snapshot / "policy.pt").write_bytes(b"")
     assert resolve_rskill_to_hf_with_revision(str(snapshot)) == (str(snapshot.resolve()), None)
+
+
+# ── missing_resource_cause: what retires a skill ──────────────────────────────
+
+
+def _rewrapped(cause: BaseException) -> FileNotFoundError:
+    """lerobot's rewrap of any download error (``processor/pipeline.py`` catches all)."""
+    exc = FileNotFoundError("policy_preprocessor.json not found on the HuggingFace Hub")
+    exc.__cause__ = cause
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("cause", "missing"),
+    [
+        (TimeoutError("read timed out"), False),
+        (OSError(28, "No space left on device"), False),
+        (json.JSONDecodeError("Expecting value", "", 0), False),
+        (FileNotFoundError(2, "No such file", "/opt/w/model.safetensors"), True),
+    ],
+)
+def test_a_rewrapped_error_is_classified_by_its_cause(cause: BaseException, missing: bool) -> None:
+    """Only a cause proving something is missing counts; a blip under lerobot's rewrap does not."""
+    from openral_rskill.loader import missing_resource_cause
+
+    assert (missing_resource_cause(_rewrapped(cause)) is not None) is missing
+
+
+@pytest.mark.parametrize(
+    ("name", "missing"),
+    [
+        ("repo_not_found", True),
+        ("revision_not_found", True),
+        ("entry_not_found", True),
+        ("gated", True),
+        ("token_rejected", True),
+        ("unavailable", False),
+    ],
+)
+def test_recorded_hub_replies(name: str, missing: bool) -> None:
+    """Recorded Hub replies, through huggingface_hub's own status mapping."""
+    pytest.importorskip("httpx", reason="the recorded Hub replies are httpx responses")
+    from openral_rskill.loader import hub_download_error, missing_resource_cause
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    exc = _rewrapped(hub_error(name))
+    assert (missing_resource_cause(exc) is not None) is missing
+    err = hub_download_error(exc, "OpenRAL/x", "snapshot")
+    assert isinstance(err, ROSConfigError if missing else ROSRuntimeError)
+
+
+def test_an_error_raised_while_handling_a_404_is_itself() -> None:
+    """Only ``__cause__`` is read: an OOM in a fallback load is not 'missing'."""
+    from openral_rskill.loader import missing_resource_cause
+
+    try:
+        raise FileNotFoundError("model.safetensors")
+    except FileNotFoundError:
+        try:
+            raise RuntimeError("CUDA out of memory") from None
+        except RuntimeError as oom:
+            assert missing_resource_cause(oom) is None
+
+
+def test_a_cyclic_cause_chain_ends() -> None:
+    """A cycle (``a`` caused by ``b`` caused by ``a``) ends the walk instead of hanging."""
+    from openral_rskill.loader import missing_resource_cause
+
+    a, b = FileNotFoundError("a"), FileNotFoundError("b")
+    a.__cause__, b.__cause__ = b, a
+    assert missing_resource_cause(a) is None
+
+
+def test_offline_and_uncached_is_missing_only_in_offline_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uncached while online may be a network blip; under ``HF_HUB_OFFLINE=1`` it never arrives."""
+    from huggingface_hub import constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from openral_rskill.loader import missing_resource_cause
+
+    exc = LocalEntryNotFoundError("not cached")
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    assert missing_resource_cause(exc) is None
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    assert missing_resource_cause(exc) is exc

@@ -8,17 +8,14 @@ tags:
 - rskill
 - xr1
 - vision-language-action
-- nf4
-- 4-bit
 - franka_panda
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 - vlabench
-base_model:
-- XiaomiRobotics/Xiaomi-Robotics-1-VLABench
-base_model_relation: quantized
 inference: false
 openral:
   description: Apache-2.0 XR-1 VLABench checkpoint. It consumes the benchmark's front,
@@ -29,12 +26,15 @@ openral:
   min_vram_gb: 4.0
   latency_ms: 2000.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
+base_model:
+- XiaomiRobotics/Xiaomi-Robotics-1-VLABench
+base_model_relation: quantized
 ---
 
 # XR-1 VLABench
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > OpenRAL wrapper for Xiaomi Robotics' XR-1 VLABench checkpoint on the
 > Franka Panda benchmark embodiment.
@@ -99,12 +99,12 @@ Three RGB streams at 480x480 and VLABench's 7-D EE/gripper state.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xr1-franka_panda-vlabench-nf4` |
+| `name` | `OpenRAL/rskill-xr1-franka_panda-vlabench` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |
-| `runtime` / dtype | PyTorch sidecar / NF4 |
-| `weights_uri` | `hf://OpenRAL/rskill-xr1-franka_panda-vlabench-nf4` |
+| `runtime` / dtype | PyTorch sidecar / bf16 (variant `int4` = NF4) |
+| `weights_uri` | `hf://XiaomiRobotics/Xiaomi-Robotics-1-VLABench@2dfc33b`; `int4` variant: `hf://OpenRAL/rskill-xr1-franka_panda-vlabench@b41e564` |
 | `latency_budget.per_chunk_ms` | 2000 |
 | `is_commercial_use_allowed` | yes |
 
@@ -125,9 +125,9 @@ has completed.
 
 ### Rebuilding the NF4 pack
 
-`weights_uri` is a pre-quantized NF4 pack (`policy_extras.prequantized_nf4:
-true`), so the sidecar loads it without quantizing at load. It was exported from
-the pinned BF16 source with:
+The `int4` variant's `weights_uri` is a pre-quantized NF4 pack, so the sidecar
+loads it as `prequantized_nf4`, without quantizing at load. It was exported from
+the pinned BF16 source (the default `weights_uri`) with:
 
 ```bash
 OPENRAL_ALLOW_REMOTE_CODE=1 uv run python tools/xr1_sidecar.py \

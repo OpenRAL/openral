@@ -179,6 +179,47 @@ def test_a_stop_against_an_unmeasured_payload_says_the_bound_may_be_the_cause() 
     assert "self-collision" not in hint and "clear the obstacle" not in hint
 
 
+def test_a_stop_against_a_peer_robot_names_the_other_robot() -> None:
+    """#767: a hit on another robot's grid (ADR-0137) is not a world obstacle to clear; the
+    hint says wait for the other robot, and still that the stop stays latched."""
+    hint = reflect_on_failure(
+        "aborted",
+        "safety_estop:...",
+        failure_kind="FAILURE_SAFETY_ESTOP",
+        evidence_json=CollisionEvidence(
+            collision_kind="peer",
+            link_a="openarm_left_ee_base_link",
+            link_b_or_object="peer_voxel_303044",
+            min_distance_m=-0.0424,
+            horizon_step=0,
+        ).model_dump_json(),
+    )
+    assert "another robot" in hint and "until an operator resets it" in hint
+    assert "clear the obstacle" not in hint and "self-collision" not in hint
+
+
+def test_an_unmeasured_payload_against_a_peer_robot_still_says_wait_for_it() -> None:
+    """#767 review: a carried stand-in hitting a peer cell must not get only the re-grasp
+    hint; the wait-for-the-other-robot guidance stays, and the stand-in is named."""
+    hint = reflect_on_failure(
+        "aborted",
+        "safety_estop:...",
+        failure_kind="FAILURE_SAFETY_ESTOP",
+        evidence_json=CollisionEvidence(
+            collision_kind="peer",
+            link_a="attached:pinch:right_gripper@12083333964",
+            link_b_or_object="peer_voxel_303044",
+            min_distance_m=-0.01,
+            horizon_step=0,
+            payload_evidence_kind="pinch_fallback",
+            payload_evidence_ref="untracked_grasp",
+        ).model_dump_json(),
+    )
+    assert "another robot" in hint and "wait for the other robot" in hint
+    assert "stand-in" in hint and "until an operator resets it" in hint
+    assert "re-grasp" not in hint and "clear the obstacle" not in hint
+
+
 def test_a_stalled_clock_is_not_reported_as_a_stuck_skill() -> None:
     """A ``clock_stalled`` deadline miss means the stack stopped, not the skill."""
     stalled = TimeoutEvidence(
@@ -471,13 +512,14 @@ def test_permanent_skill_failure_removes_only_that_skill() -> None:
 
     pytest.importorskip("rclpy")
     msgs = pytest.importorskip("openral_msgs.action")
-    from openral_reasoner_ros.reasoner_node import _palette_after_rskill_failure
+    from openral_reasoner_ros.reasoner_node import _palette_without, _permanent_failure_reason
 
     result_cls = msgs.ExecuteRskill.Result
     palette = _two_skill_palette()
 
     for permanent in (result_cls.FAILURE_CONFIG_ERROR, result_cls.FAILURE_CAPABILITY_MISMATCH):
-        filtered = _palette_after_rskill_failure(palette, "broken", permanent)
+        assert _permanent_failure_reason(permanent) is not None
+        filtered = _palette_without(palette, {"broken"})
         assert filtered.execute_rskill_ids == frozenset({"healthy"})
         assert tuple(skill.rskill_id for skill in filtered.skills) == ("healthy",)
 
@@ -493,7 +535,36 @@ def test_permanent_skill_failure_removes_only_that_skill() -> None:
         result_cls.FAILURE_UNKNOWN,
         result_cls.FAILURE_NONE,
     ):
-        assert _palette_after_rskill_failure(palette, "broken", retryable) == palette
+        assert _permanent_failure_reason(retryable) is None
+
+
+def test_gpu_out_of_memory_retires_the_skill() -> None:
+    """A load/forward OOM is not retried: the skill leaves the palette like a config error.
+
+    Any other runtime fault (or no evidence, or malformed evidence) stays retryable.
+    """
+    import pytest
+
+    pytest.importorskip("rclpy")
+    msgs = pytest.importorskip("openral_msgs.action")
+    from openral_core import ControllerEvidence
+    from openral_reasoner_ros.reasoner_node import _permanent_failure_reason
+
+    runtime = msgs.ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+
+    def evidence(state: str) -> str:
+        return ControllerEvidence(controller_name="rskill_runner", state=state).model_dump_json()
+
+    assert _permanent_failure_reason(runtime, evidence("gpu_out_of_memory")) == "gpu_out_of_memory"
+    for retryable in (
+        evidence("quantization_mismatch"),
+        "",
+        "not json",
+        "[1]",
+        '{"state": []}',
+        '{"state": {}}',
+    ):
+        assert _permanent_failure_reason(runtime, retryable) is None
 
 
 def test_rskill_failure_kind_reads_the_typed_field() -> None:
@@ -566,7 +637,7 @@ def test_a_goal_refused_for_naming_no_grasp_object_is_replanned_not_handed_off()
     from openral_core.exceptions import ROSReasonerInvalidPlan
     from openral_reasoner_ros.reasoner_node import (
         _failure_kind_name,
-        _palette_after_rskill_failure,
+        _permanent_failure_reason,
         _rskill_failure_kind,
     )
 
@@ -579,8 +650,7 @@ def test_a_goal_refused_for_naming_no_grasp_object_is_replanned_not_handed_off()
     kind = _rskill_failure_kind(result)
     assert kind == result_cls.FAILURE_PLANNING_ERROR
     assert kind != result_cls.FAILURE_OBJECT_NOT_FOUND
-    palette = _two_skill_palette()
-    assert _palette_after_rskill_failure(palette, "broken", kind) == palette
+    assert _permanent_failure_reason(kind) is None
     hint = reflect_on_failure(
         "aborted", result.failure_reason, timed_out=False, failure_kind=_failure_kind_name(kind)
     )

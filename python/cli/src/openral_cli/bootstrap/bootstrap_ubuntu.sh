@@ -89,7 +89,7 @@ sudo apt-get install -y "ros-${ROS_DISTRO}-rmw-zenoh-cpp" || \
 # install lists (commit d814f4a) so a fresh-machine `just quickstart`
 # produces the same graph as the container images:
 #
-#   * moveit                              — openral/rskill-moveit-multi-joints-none
+#   * moveit                              — rskills/rskill-moveit
 #   * moveit-msgs                         — IDL for the MoveGroup action
 #   * moveit-resources-panda-moveit-config — tests/integration/test_moveit_*
 #   * nav2-bringup + nav2-msgs            — openral/rskill-nav2-mobile_base-navigate_to_pose-none
@@ -161,6 +161,22 @@ fi
 UV_VERSION="${OPENRAL_UV_VERSION:-0.12.5}"
 JUST_VERSION="${OPENRAL_JUST_VERSION:-1.58.0}"
 arch="$(uname -m)"
+# Add `export PATH="<dir>:$PATH"` to file $2, by default the one a bash login shell (incl.
+# `ssh host bash -lc ...`) reads: ~/.bash_profile, else ~/.bash_login, else ~/.profile. Once per
+# dir and file. Prints the file when it wrote to it.
+add_to_profile() {
+    local dir="$1" f="${2:-}" line
+    if [ -z "$f" ]; then
+        for f in "${HOME}/.bash_profile" "${HOME}/.bash_login" "${HOME}/.profile"; do
+            [ -e "$f" ] && break
+        done
+    fi
+    line="export PATH=\"${dir}:\$PATH\""
+    grep -qsxF "$line" "$f" && return 0
+    printf '\n# openral: PATH\n%s\n' "$line" >> "$f"
+    echo "$f"
+}
+
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL -o "$1" "$2"; }
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -174,7 +190,8 @@ if ! command -v uv >/dev/null 2>&1; then
   install -m 0755 "${tmp}/${uv}/uv" "${tmp}/${uv}/uvx" "${HOME}/.local/bin/"
   rm -rf "${tmp}"
 fi
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> "${HOME}/.bashrc"
+add_to_profile "${HOME}/.local/bin" >/dev/null
+add_to_profile "${HOME}/.local/bin" "${HOME}/.bashrc" >/dev/null  # new terminal tabs are non-login
 
 if ! command -v just >/dev/null 2>&1; then
   tmp="$(mktemp -d)"

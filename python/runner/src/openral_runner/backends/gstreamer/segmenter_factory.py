@@ -12,6 +12,9 @@ this never has to guess:
 * ``engine: sam2_hf`` → the in-process Transformers promptable segmenter
   (``Sam2Segmenter``). No ``onnx_path``; the model loads
   under the runtime's own ``transformers``.
+* ``engine: sam3_hf`` → the SAM 3 point / box segmenter (``Sam3PointSegmenter``)
+  on the process's shared SAM 3, so a SAM 3 locator in the same process shares
+  its weights.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from openral_core.schemas import RSkillManifest, SegmenterEngine
 
 from openral_runner.backends.gstreamer.detector_factory import weights_source_from_manifest
 from openral_runner.backends.gstreamer.sam2_segmenter import Sam2Segmenter
+from openral_runner.backends.gstreamer.sam3_segmenter import Sam3PointSegmenter
 
 __all__ = ["build_manifest_segmenter"]
 
@@ -51,10 +55,10 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
         >>> from openral_core import RSkillManifest
         >>> from pathlib import Path
         >>> import yaml
-        >>> path = Path("rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml")
+        >>> path = Path("rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml")
         >>> m = RSkillManifest.model_validate(yaml.safe_load(path.read_text()))
         >>> build_manifest_segmenter(m).model_id
-        'OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16'
+        'OpenRAL/rskill-sam2_1-any-grasped_object_mask'
     """
     if manifest.kind != "segmenter" or manifest.segmenter is None:
         raise ROSConfigError(
@@ -62,7 +66,12 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
             f"kind:segmenter with a segmenter block (kind={manifest.kind!r})."
         )
     contract = manifest.segmenter
-    if contract.engine is not SegmenterEngine.SAM2_HF:
+    backends: dict[SegmenterEngine, type[Sam2Segmenter]] = {
+        SegmenterEngine.SAM2_HF: Sam2Segmenter,
+        SegmenterEngine.SAM3_HF: Sam3PointSegmenter,
+    }
+    backend = backends.get(contract.engine)
+    if backend is None:  # pragma: no cover — every SegmenterEngine has a backend today
         raise ROSConfigError(
             f"build_manifest_segmenter: manifest {manifest.name!r} names engine "
             f"{contract.engine.value!r}, which has no backend."
@@ -72,7 +81,7 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
     # and the same immutable-revision requirement for `trust_remote_code`
     # checkpoints. Its `source_repo` fallback is unreachable here — the schema
     # makes `weights_uri` REQUIRED for `kind: segmenter`.
-    return Sam2Segmenter(
+    return backend(
         model_id=manifest.name,
         weights_source=weights_source_from_manifest(manifest),
         max_prompt_points=contract.max_prompt_points,

@@ -1,0 +1,75 @@
+# rSkill manifest — Meta SAM 3 as the always-on (continuous) detector
+# (kind: detector, engine: sam3_hf, mode: continuous).
+#
+# The continuous counterpart of rskills/sam3-locator: the same Sam3Detector
+# backend, run unprompted on every throttled frame and streamed to
+# /openral/perception/objects, like rskills/omdet-turbo-indoor. Each instance
+# carries its mask outline (ObjectDetection2D.contour), which the robot console
+# draws on the camera tile.
+#
+# SAM 3 runs one forward pass PER LABEL (~53 ms each in bf16 on an RTX 5090), so
+# the vocabulary is kept to the one concept the AMR aisle restock scenes need:
+# the cartons are "box". Retarget live via the detector_query topic.
+#
+# Weights: facebook/sam3 under Meta's SAM License, posture "proprietary" as for
+# sam3-locator (README "License"). Gated: accept the licence and set HF_TOKEN.
+
+schema_version: "0.1"
+name: "OpenRAL/rskill-sam3-any-continuous"
+version: "0.1.0"
+license: "proprietary"
+role: "s1"
+kind: "detector"  # Perception producer; emits ObjectsMetadata, no Action
+
+embodiment_tags: ["any"]  # explicit embodiment-agnostic wildcard
+
+sensors_required:
+  - modality: "rgb"
+    min_width: 640
+    min_height: 480
+
+actuators_required: []
+
+runtime: "pytorch"
+quantization:
+  dtype: "bf16"
+  backend: "pytorch"
+min_vram_gb:
+  bf16: 2.0  # 1.6 GB allocated measured on an RTX 5090
+  fp32: 4.0  # CPU / explicit fp32: twice the bf16 weights
+
+weights_uri: "hf://facebook/sam3@3c879f39826c281e95690f02c7821c4de09afae7"
+
+chunk_size: 1
+latency_budget:
+  # One label: ~53 ms measured in bf16 on an RTX 5090; the node throttles the
+  # continuous leg to 2 Hz (deploy_e2e _DETECTOR_MAX_RATE_HZ["sam3_hf"]).
+  per_chunk_ms: 150.0
+
+detector:
+  engine: "sam3_hf"
+  # Always-on background producer (contrast: sam3-locator, mode: on_demand).
+  mode: "continuous"
+  labels:
+    - "box"
+  input_size: [1008, 1008]  # Sam3Processor resizes every frame to 1008²
+  score_threshold: 0.5
+
+paper_url: "https://arxiv.org/abs/2511.16719"
+source_repo: "hf://facebook/sam3"
+
+description: >
+  Meta SAM 3 as the always-on open-vocabulary detector. Runs unprompted on every
+  throttled frame over a short fixed vocabulary (default "box", one pass per
+  label) and publishes ObjectsMetadata with each instance's mask outline to
+  /openral/perception/objects. Wraps facebook/sam3 (SAM License, gated).
+
+actions:
+  - "detect"
+
+objects:
+  - "box"
+
+scenes:
+  - "warehouse"
+  - "indoor"

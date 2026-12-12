@@ -200,7 +200,8 @@ private:
   void trip_force_limit(std::size_t dof, double residual_nm, double limit_nm);
 
   // Publish a FailureTrigger(KIND_COLLISION) carrying CollisionEvidence.
-  // `collision_kind` is "self" or "world"; `link_a`/`link_b` name the colliding
+  // `collision_kind` is "self", "world" or "peer" (another robot's grid, ADR-0137);
+  // `link_a`/`link_b` name the colliding
   // entities (robot links, or an occupied voxel cell for the voxel check).
   // `hit` is the exact pair and sweep result adjudicated by the kernel. Its
   // fields are copied as diagnostic evidence only; they do not alter the
@@ -529,7 +530,8 @@ private:
   /// The workspace region is ingested for the in-tree #349 rule OR for a loaded provider; the
   /// in-tree rule still needs `workspace_contact_enabled_`.
   bool workspace_ingest_enabled_{false};
-  bool ws_provider_measure_{false};  ///< this candidate: measure the hand for the provider only
+  bool ws_provider_measure_{false};     ///< this candidate: measure the hand for the provider only
+  bool provider_task_box_live_{false};  ///< this candidate: the provider was handed a live box
   /// API v5: the provider enabled the #349 rule (`workspace_contact_config`) with the in-tree one
   /// off, and the region its per-pair verdict is computed on (`ProviderGate::workspace`).
   bool provider_workspace_on_{false};
@@ -569,6 +571,9 @@ private:
   /// moved only by base dofs), which the peer check skips (`check_voxel_collision`'s
   /// `unchecked_links`).
   std::vector<std::uint8_t> peer_unchecked_links_;
+  /// Per link: 1 = a scene carrier (`collision_carrier_links`), not checked against the
+  /// world grid or an attached payload (held or frozen after release); empty = no carrier.
+  std::vector<std::uint8_t> carrier_links_;
   std::vector<std::uint8_t> peer_occupancy_;
   bool peer_voxel_enabled_{false};
   double peer_voxel_deadline_s_{kDefaultPeerVoxelDeadlineMs / 1000.0};
@@ -863,6 +868,9 @@ private:
   /// sized to the model's links at configure; never allocated on the hot path.
   std::vector<Transform> workspace_prev_plain_;
   std::vector<Transform> workspace_prev_partner_;
+  /// An ungrouped slot row's as-published chain: seeded from row 0's previous row, advanced by
+  /// the published rows only (their zero padding never advances the plain chain).
+  std::vector<Transform> workspace_prev_published_;
   std::vector<Transform> workspace_creep_prev_;  ///< the brake creep's previous scaled row
   std::vector<double> q_workspace_;              ///< row 0's previous configuration (n_dof)
   /// The jaw columns (`workspace_contact_jaw_joints`) and the row they are reset
@@ -916,6 +924,22 @@ private:
   /// sized at configure): a chunk passing as-is resets only the joints it commands,
   /// so another arm's slot passing never resets this arm's run (#349 review).
   std::vector<std::uint64_t> workspace_command_holds_;
+  /// Whether `HOLD_WORKSPACE` is published and some joint's run of holds still stands at
+  /// half the cap: a chunk accepted for OTHER joints (another arm's slot) must not publish
+  /// `DROP_NONE` over it, or the status alternates every tick. Only within the goal
+  /// (`trace_id`) the hold was published for: the next goal's first accept clears it.
+  bool workspace_hold_standing(const std::string& trace_id) const noexcept {
+    if (status_msg_.drop_reason != openral_msgs::msg::SafetyStatus::HOLD_WORKSPACE ||
+        status_msg_.trace_id != trace_id) {
+      return false;
+    }
+    for (const std::uint64_t holds : workspace_command_holds_) {
+      if (2 * holds >= workspace_hold_max_consecutive_) {
+        return true;
+      }
+    }
+    return false;
+  }
   std::uint64_t workspace_hold_max_consecutive_{0};
   /// A named geometry of a trip, formatted only when reported or logged: `tag` 'l'
   /// robot link, 'a' attached payload, 'v' voxel cell, 'r' peer-grid cell, 'p' place-target

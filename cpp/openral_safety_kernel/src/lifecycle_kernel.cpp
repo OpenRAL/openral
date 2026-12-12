@@ -451,6 +451,13 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
                                                      std::vector<std::int64_t>{});
   this->declare_parameter<std::vector<std::string>>("collision_link_names",
                                                     std::vector<std::string>{});
+  // A scene's carrier links (e.g. a tote on the lift). What it carries rests in it by
+  // design, so neither the WORLD grid (its contents) nor an attached payload, held or
+  // frozen after release (lifted out of it, or released into it), is checked against them.
+  // The arms (self-collision) and the peer grid still are. An unknown name, or any name
+  // with hal_mode != "sim" (until Safety-WG review), is refused at configure.
+  this->declare_parameter<std::vector<std::string>>("collision_carrier_links",
+                                                    std::vector<std::string>{});
 
   // Issue #373 — external joint-torque observer (collision tier). Off unless
   // the launch emits a model (openral_safety.envelope_loader
@@ -1136,6 +1143,37 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       const int parent = collision_model_.parent[l];
       moves[l] = own || (parent >= 0 && moves[static_cast<std::size_t>(parent)] != 0) ? 1 : 0;
       peer_unchecked_links_[l] = moves[l] != 0 ? 0 : 1;
+    }
+  }
+  carrier_links_.clear();
+  {
+    const auto names = this->get_parameter("collision_link_names").as_string_array();
+    const auto unchecked = this->get_parameter("collision_carrier_links").as_string_array();
+    if (!unchecked.empty() && this->get_parameter("hal_mode").as_string() != "sim") {
+      RCLCPP_ERROR(this->get_logger(),
+                   "collision_carrier_links refused: sim-only until Safety-WG review, "
+                   "hal_mode=%s",
+                   this->get_parameter("hal_mode").as_string().c_str());
+      envelope_loaded_ = false;
+      return CallbackReturn::FAILURE;
+    }
+    if (!unchecked.empty()) {
+      carrier_links_.assign(collision_model_.n_links, 0);
+      for (const auto& name : unchecked) {
+        const auto it = std::find(names.begin(), names.end(), name);
+        if (it == names.end() ||
+            static_cast<std::size_t>(it - names.begin()) >= collision_model_.n_links) {
+          RCLCPP_ERROR(this->get_logger(),
+                       "collision_carrier_links names %s, which is not a collision link",
+                       name.c_str());
+          envelope_loaded_ = false;
+          return CallbackReturn::FAILURE;
+        }
+        carrier_links_[static_cast<std::size_t>(it - names.begin())] = 1;
+        RCLCPP_WARN(this->get_logger(),
+                    "carrier link %s: not checked against the world grid or an attached payload",
+                    name.c_str());
+      }
     }
   }
   station_anchor_.assign(collision_base_dofs_.size(), 0.0);
@@ -1920,7 +1958,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             "place_target=%s depth_is_box_bound=%d grasp_exemption_active=%d "
             "grasp_target=%s grasp_exemption_source=%s%s%s "
             "workspace_gate_active=%d hand_speed_mps=%g "
-            "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s",
+            "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s "
+            "task_box_live=%d",
             kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
             static_cast<unsigned>(view.control_mode), msg->rskill_id.c_str(),
             static_cast<int>(hit.place_allowance_active),
@@ -1930,7 +1969,10 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             by_provider ? ":" : "", by_provider ? provider_->name() : "",
             static_cast<int>(std::strcmp(ws_gate, "none") != 0),
             voxel_grid_.workspace_region.hand_speed_mps, voxel_grid_.workspace_region.hand_lead_m,
-            ws_speed_measured_row_ ? "measured" : "commanded", hit.workspace_denied, ws_gate);
+            ws_speed_measured_row_ ? "measured" : "commanded", hit.workspace_denied, ws_gate,
+            // The declared box the provider was handed for this candidate (it may have expired
+            // since), whether or not #349 gates on it.
+            static_cast<int>(provider_ != nullptr ? provider_task_box_live_ : workspace_live()));
         if (std::strcmp(ws_gate, "none") != 0) {
           span->SetAttribute("safety.workspace_hand_speed_mps",
                              voxel_grid_.workspace_region.hand_speed_mps);
@@ -2042,6 +2084,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       voxel_grid_.provider_gate.provider = provider_.get();
       voxel_grid_.provider_gate.links = provider_links_.empty() ? nullptr : provider_links_.data();
       voxel_grid_.provider_gate.links_n = provider_links_.size();
+      voxel_grid_.provider_gate.carriers =
+          carrier_links_.size() == provider_links_.size() ? carrier_links_.data() : nullptr;
       voxel_grid_.provider_gate.row = 0;
       const ProviderGate* const provider_gate =
           provider_ != nullptr ? &voxel_grid_.provider_gate : nullptr;
@@ -2127,7 +2171,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         dv.stamp_ns = grasp_declaration_stamp_ns_;
         dv.timeout_s = grasp_declaration_timeout_s_;
         dv.grasp_region = region_live && grasp_region_.valid ? &grasp_region_ : nullptr;
-        dv.workspace = workspace_live() ? &workspace_region_ : nullptr;
+        provider_task_box_live_ = workspace_live();
+        dv.workspace = provider_task_box_live_ ? &workspace_region_ : nullptr;
         dv.hands = provider_hands_valid_ ? &provider_hands_ : nullptr;
         provider_->begin_candidate(pview);
       }
@@ -2342,9 +2387,10 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // which made this whole mechanism dead code until a real scene run
           // showed the scale going 1.0 → E-stop with nothing in between.
           voxel_grid_.provider_gate.row = step;
-          const auto hit = check_voxel_collision(collision_model_, collision_scratch_, voxel_grid_,
-                                                 world_voxel_margin_m_ + extra_margin,
-                                                 collision_scale_proximity_m_);
+          const auto hit = check_voxel_collision(
+              collision_model_, collision_scratch_, voxel_grid_,
+              world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
+              carrier_links_.empty() ? nullptr : carrier_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
           disclose_workspace(hit, step, "");
           disclose_provider(hit, step, "");
@@ -2357,7 +2403,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // Grasped payloads (ADR-0092): check the attach-link-composed payload
           // geometry against occupancy voxels and the robot's own links
           // (except the attach link + explicit touch links). The
-          // collision_kind stays "self"/"world" to satisfy CollisionEvidence;
+          // collision_kind stays "self"/"world"/"peer" to satisfy CollisionEvidence;
           // the attach:<object_id> label marks it as a payload hit.
           const double amargin = attached_collision_margin_m_ + extra_margin;
           // Legacy contact phase: without an attestation the kernel still can
@@ -2389,7 +2435,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
               collision_model_, attached_model_, collision_scratch_, amargin,
               workspace_contact_enabled_ ? &voxel_grid_.workspace_region : nullptr, provider_gate,
               payload_narrowing_workspace(workspace_contact_enabled_, provider_ != nullptr,
-                                          workspace_live(), workspace_region_));
+                                          workspace_live(), workspace_region_),
+              carrier_links_.empty() ? nullptr : carrier_links_.data());
           note_slack(hit, amargin);
           disclose_workspace(hit, step, "payload-self@");
           disclose_provider(hit, step, "payload-self@");
@@ -2434,6 +2481,10 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // Peer phase (ADR-0137): the robot and anything it carries against the other
         // robots' own geometry. `peer_grid_` carries no region and no provider, so no
         // contact exemption applies: a peer cell trips wherever it is.
+        // Reported as kind "peer" (#767): a stop against another robot reads apart from a
+        // world stop on /openral/safety_status and in the evidence; the check is unchanged.
+        // Known limit: a peer the cameras see can trip the world-octomap phase above first and
+        // is then still reported "world"; checking world hits against the peer grid is a follow-up.
         if (peer_voxel_enabled_) {
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
@@ -2441,7 +2492,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
               peer_unchecked_links_.empty() ? nullptr : peer_unchecked_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
           if (hit.hit) {
-            report("world", WsName{'l', hit.link_a}, WsName{'r', hit.link_b}, step, hit);
+            report("peer", WsName{'l', hit.link_a}, WsName{'r', hit.link_b}, step, hit);
             return true;
           }
           if (attached_collision_enabled_ && attached_model_.n_objects > 0) {
@@ -2451,7 +2502,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                                                              amargin, collision_scale_proximity_m_);
             note_slack(phit, amargin);
             if (phit.hit) {
-              report("world", WsName{'a', phit.link_a}, WsName{'r', phit.link_b}, step, phit);
+              report("peer", WsName{'a', phit.link_a}, WsName{'r', phit.link_b}, step, phit);
               return true;
             }
           }
@@ -2496,8 +2547,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             // allowance (ADR-0121).
             ExemptionProvider* const saved_provider = voxel_grid_.provider_gate.provider;
             voxel_grid_.provider_gate.provider = nullptr;
-            const auto touch = check_voxel_collision(collision_model_, collision_scratch_,
-                                                     voxel_grid_, world_voxel_margin_m_);
+            const auto touch = check_voxel_collision(
+                collision_model_, collision_scratch_, voxel_grid_, world_voxel_margin_m_, 0.0,
+                carrier_links_.empty() ? nullptr : carrier_links_.data());
             ws_hand_contact_ = touch.hit || touch.workspace_pairs > 0;
             if (!ws_hand_contact_ && attached_collision_enabled_ && attached_model_.n_objects > 0) {
               const auto ptouch = check_attached_voxel_collision(collision_model_, attached_model_,
@@ -2572,16 +2624,35 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             for (std::size_t d = 0; d < robot_ndof; ++d) {
               q_check_[d] = slot_commanded_[d] != 0 ? row[d] : q_meas_[d];
             }
+            // Measured only outside the brake's relaxed pass (which reads speed and lead as
+            // 0): there, a contact refused only because the padding moves a hand must stay
+            // refused, as the brake publishes the padding unchanged.
+            const bool as_published =
+                msg->tick_group_size <= 1 && ws_plain != nullptr && !ws_speed_override_;
+            if (as_published && s == 0) {
+              // Seeded once, from row 0's previous row (before the composed check advances
+              // `ws_plain`), then advanced only by the published rows: each published row is
+              // read against the previous PUBLISHED row, the motion the HAL actually makes.
+              for (const int l : workspace_link_index_) {
+                const auto i = static_cast<std::size_t>(l);
+                workspace_prev_published_[i] = (*ws_plain)[i];
+              }
+            }
             if (check_config(q_check_.data(), static_cast<int>(s), 0.0, ws_plain)) {
               return true;
             }
             // ... and, ungrouped, also as published: only a HAL staging a slot group
             // (tick_group_size > 1) composes by name; RosControlHAL and an ungrouped
             // OpenArmRealHAL action execute the full row, zero padding included. Only
-            // ever an extra check: it can refuse, never accept. Speed and lead unknown
-            // (nullptr): `ws_plain` belongs to the composed rows, and advancing it to this
-            // zero-padded pose would make the next row's speed read from the padding.
-            if (msg->tick_group_size <= 1 && check_config(row, static_cast<int>(s), 0.0, nullptr)) {
+            // ever an extra check: it can refuse, never accept. Measured on its own chain
+            // (published row to published row, seeded from row 0's previous row): the
+            // padding never feeds the composed rows' speed, and a padding jump reads as the
+            // speed it is. With unknown speed (nullptr) the workspace rule could never apply
+            // here, so a slow hand touching inside the workspace was refused every chunk
+            // (openral-pro#109).
+            if (msg->tick_group_size <= 1 &&
+                check_config(row, static_cast<int>(s), 0.0,
+                             as_published ? &workspace_prev_published_ : nullptr)) {
               return true;
             }
             // ... and, additionally, at this tick's other committed targets.
@@ -2641,6 +2712,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           bool hold_trips = true;
           bool slowed = true;
           bool hold_clear = false;
+          bool exhausted = false;
+          WsTrip refused_trip{};
           double creep = 0.0;
           if (as_is) {
             if (const auto probe = workspace_brake_probe.load(std::memory_order_relaxed)) {
@@ -2698,7 +2771,16 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             // Speed/lead only (rows pass relaxed): always a hold. A command the relaxed
             // check still refuses: a hold up to the consecutive cap, then a stop.
             const bool command_hold = rows_refused && holds < workspace_hold_max_consecutive_;
-            slowed = hold_trips || (rows_refused && !command_hold);
+            // Past the cap with the hold pose itself clear, the command is refused and the
+            // goal ends, without a latch (openral-pro#109): the arm stays at its last hold,
+            // nothing the kernel measured is in violation, and an operator reset would
+            // answer nothing. A hold pose that trips, or a cap of 0, stops as before.
+            exhausted = rows_refused && !command_hold && workspace_hold_max_consecutive_ > 0;
+            refused_trip = ws_refused_trip_;  // the jaw-hold pass below reuses the slot
+            slowed = hold_trips;
+            if (rows_refused && !command_hold && !exhausted) {
+              slowed = true;
+            }
             ws_creep_lead_m_ = 0.0;
             ws_creep_row_ = -1;
             if (!slowed && !rows_refused && view.horizon > 0) {
@@ -2811,6 +2893,38 @@ void SafetyKernelLifecycleNode::on_candidate_action(
               probe(false);
             }
           }
+          if (as_is && !slowed && hold_clear && exhausted) {
+            // Refused, not held again and not latched: the chunk is dropped (the arm keeps
+            // its last hold), the as-is trip is reported as evidence, and the typed drop
+            // ends the runner's goal so the reasoner can choose what to do next. The run
+            // of holds starts again: the next goal gets its own.
+            for (std::size_t d = 0; d < robot_ndof; ++d) {
+              if (commanded_dof(d)) {
+                workspace_command_holds_[d] = 0;
+              }
+            }
+            ++chunks_dropped_;
+            last_drop_reason_ = "workspace_hold_exhausted";
+            const WsTrip t = ws_first_trip_;
+            voxel_grid_.workspace_region.hand_speed_mps = t.hand_speed_mps;
+            voxel_grid_.workspace_region.hand_lead_m = t.hand_lead_m;
+            ws_speed_measured_row_ = t.speed_measured;
+            publish_collision_failure(*msg, t.kind, name_str(t.a), name_str(t.b), t.step, t.hit,
+                                      ws_trip_q_);
+            set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_WORKSPACE_HOLD_EXHAUSTED,
+                              "workspace_hold_exhausted", msg->rskill_id, msg->trace_id);
+            RCLCPP_WARN(this->get_logger(),
+                        "safety.workspace_hold_exhausted refused=%s as_is=%s holds=%llu "
+                        "target=%s rskill_id=%s (command refused, arm held, no latch)",
+                        trip_str(refused_trip).c_str(), trip_str(t).c_str(),
+                        static_cast<unsigned long long>(workspace_hold_max_consecutive_),
+                        workspace_target_.c_str(), msg->rskill_id.c_str());
+            span->SetAttribute("safety.severity", "advisory");
+            span->SetAttribute("safety.drop_reason", "workspace_hold_exhausted");
+            span->SetAttribute("safety.violation_value", t.hit.min_distance);
+            span->End();
+            return;
+          }
           if (as_is && !slowed && hold_clear) {
             if (rows_refused) {
               for (std::size_t d = 0; d < robot_ndof; ++d) {
@@ -2835,8 +2949,17 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             // A brake is an accept of the scaled chunk: the status says so, and the
             // tick's later slots are checked against what this slot now commits
             // (#349 review: they were checked against its measured pose).
-            set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "workspace brake",
-                              msg->rskill_id, msg->trace_id);
+            // ... unless the command has been refused for half the cap: the reasoner is
+            // told the arm is being held before the goal is failed (HOLD_WORKSPACE drops
+            // nothing; a transition, so once per run of holds).
+            if (rows_refused && 2 * (holds + 1) >= workspace_hold_max_consecutive_) {
+              set_safety_status(false, openral_msgs::msg::SafetyStatus::HOLD_WORKSPACE,
+                                "command refused, arm held; the goal fails if it continues",
+                                msg->rskill_id, msg->trace_id);
+            } else if (!workspace_hold_standing(msg->trace_id)) {
+              set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
+                                "workspace brake", msg->rskill_id, msg->trace_id);
+            }
             if (slot_row && msg->tick_index != 0 && view.horizon > 0) {
               const std::size_t last = static_cast<std::size_t>(view.horizon - 1) * robot_ndof;
               for (std::size_t d = 0; d < robot_ndof; ++d) {
@@ -2859,7 +2982,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                           workspace_measured_speed_mps_, workspace_max_speed_mps_,
                           workspace_max_lead_m_, static_cast<unsigned long long>(workspace_brakes_),
                           rows_refused ? "command_refused" : "speed_lead",
-                          rows_refused ? trip_str(ws_refused_trip_).c_str() : "", creep,
+                          rows_refused ? trip_str(refused_trip).c_str() : "", creep,
                           ws_creep_lead_m_, ws_creep_row_,
                           ws_hold_anchored_ ? "command" : "measured",
                           ws_hold_anchored_ ? "-" : ws_anchor_why_, workspace_target_.c_str(),
@@ -3038,8 +3161,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // forever. Cost on the pass-through hot path when nothing changed (the
     // overwhelmingly common case) is two integer comparisons inside
     // set_safety_status, no string touched, no publish, no allocation.
-    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "chunk accepted",
-                      msg->rskill_id, msg->trace_id);
+    // (A hold standing on other joints keeps its HOLD_WORKSPACE: this chunk is another arm's.)
+    if (!workspace_hold_standing(msg->trace_id)) {
+      set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "chunk accepted",
+                        msg->rskill_id, msg->trace_id);
+    }
 
     // Distance-graded slowdown (#188). Chunk is ALREADY accepted — this
     // never turns an accept into a drop or vice versa; it only decides how
@@ -4057,6 +4183,7 @@ SafetyKernelLifecycleNode::configure_workspace_measurement(const std::vector<std
   }
   workspace_prev_plain_.assign(n_links, Transform{});
   workspace_prev_partner_.assign(n_links, Transform{});
+  workspace_prev_published_.assign(n_links, Transform{});
   workspace_creep_prev_.assign(n_links, Transform{});
   workspace_meas_pose_.assign(n_links, Transform{});
   workspace_last_warn_.assign(n_links, std::chrono::steady_clock::time_point{});

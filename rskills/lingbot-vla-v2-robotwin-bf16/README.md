@@ -34,7 +34,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-lingbot_vla_v2-aloha_agilex-robotwin-bf16
+# rskill-lingbot_vla_v2-aloha_agilex-robotwin
 
 > **OpenRAL rSkill** — LingBot-VLA 2.0's RoboTwin 2.0 post-train, run **in-process**
 > through lerobot's vendored `LingbotVLAV2Policy` for the AgileX Cobot Magic dual-arm
@@ -49,8 +49,13 @@ processor pipeline.
 
 ## Preview
 
-No rollout media ships with this package yet. Two `robotwin/place_empty_cup` episodes
-were run on an RTX 5090 (see [Evaluation](#evaluation)).
+RoboTwin 2.0 `place_empty_cup` ("place the empty cup on the cup mat"), one episode (seed 0) in SAPIEN on the aloha-agilex, bf16 on an RTX 5090: success in 140 steps (recorded OpenRAL run, `openral benchmark scene`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robotwin-place-cup_success_start.jpg) | ![mid](media/robotwin-place-cup_success_mid.jpg) | ![end](media/robotwin-place-cup_success_end.jpg) |
+
+Full clip: [robotwin-place-cup_success.mp4](media/robotwin-place-cup_success.mp4)
 
 ## What this skill does
 
@@ -59,10 +64,10 @@ A generalist dual-arm manipulation policy for the RoboTwin 2.0 task family
 50-step chunks of a 14-DoF absolute joint command from three RGB views and a
 language instruction, and replays 25 steps per chunk.
 
-It is the same model as [`lingbot-vla2-robotwin`](../lingbot-vla2-robotwin/), which
-runs the upstream-format *foundation* checkpoint in a pinned sidecar venv. This skill
-runs the RoboTwin *post-train* in the workspace interpreter: no sidecar, no Triton-MoE
-kernels, no `transformers==4.57` pin.
+It runs the RoboTwin *post-train* in the workspace interpreter: no sidecar, no
+Triton-MoE kernels, no `transformers==4.57` pin. A sidecar rSkill that ran the
+upstream *foundation* checkpoint (NF4, 8 GB) was retired by ADR-0139 in favour of
+this one; the foundation checkpoint mean-collapses zero-shot on RoboTwin.
 
 ## How it works
 
@@ -111,7 +116,7 @@ Out: a 14-D absolute joint-position action per step (same layout as the state).
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin-bf16` |
+| `name` | `OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin` |
 | `model_family` | `lingbot_vla_v2` |
 | `license` | `apache-2.0` (code and weights) |
 | `quantization.dtype` | `bf16` |
@@ -156,5 +161,4 @@ DINOv3); inference does not use them.
 
 ## See also
 
-- [`lingbot-vla2-robotwin`](../lingbot-vla2-robotwin/) — same model, upstream foundation checkpoint, sidecar runtime, 8 GB NF4 path.
 - [`docs/reference/vla_compatibility.md`](../../docs/reference/vla_compatibility.md)

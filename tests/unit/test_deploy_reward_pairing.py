@@ -44,9 +44,9 @@ def test_palette_contains_smolvla_which_names_its_reward_model() -> None:
     declares `reward_rskill_name` (the pairing the deploy must honour)."""
     vlas = [m for m in _capability_matched_manifests(_REPO_ROOT, _franka()) if m.kind == "vla"]
     by_name = {m.name: m for m in vlas}
-    skill_name = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+    skill_name = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
     assert skill_name in by_name
-    assert by_name[skill_name].reward_rskill_name == "OpenRAL/rskill-robometer_4b-any-general-nf4"
+    assert by_name[skill_name].reward_rskill_name == "OpenRAL/rskill-robometer_4b-any-general"
 
 
 def test_explicit_reward_manifest_wins() -> None:
@@ -92,18 +92,31 @@ def test_preflight_skipped_when_no_reward_active() -> None:
 
 
 def test_preflight_passes_on_8gb_card() -> None:
-    """On an 8 GB card at least one VLA (smolvla 1.2 + robometer 5.5 = 6.7) fits, so the
-    preflight proceeds; the larger and undeclared VLAs come back as refused, the fitting
-    one does not."""
+    """Under OpenRAL Pro, on an 8 GB card at least one VLA (smolvla 1.2 + robometer int4
+    5.5 = 6.7) fits, so the preflight proceeds; the larger and undeclared VLAs come back as
+    refused, the fitting one does not. Open, robometer loads its bf16 default (9.0 GB,
+    ADR-0139), so no VLA fits beside it: every policy is refused and the deploy goes on
+    with the wrapped-ROS skills only."""
+    from openral_rskill.quantization_gate import pro_quantization_installed
+
+    if not pro_quantization_installed():
+        refused = _preflight_reward_vram_fit(
+            repo_root=_REPO_ROOT,
+            description=_franka(),
+            reward_manifest_path=str(_ROBOMETER),
+            gpu_budget_gb=8.0,
+        )
+        assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" in refused
+        return
     refused = _preflight_reward_vram_fit(
         repo_root=_REPO_ROOT,
         description=_franka(),
         reward_manifest_path=str(_ROBOMETER),
         gpu_budget_gb=8.0,
     )
-    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16" not in refused
-    assert "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4" in refused  # 7.0 GB
-    assert "OpenRAL/rskill-act-franka_panda-libero-fp32" in refused  # undeclared
+    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" not in refused
+    assert "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial" in refused  # 7.0 GB
+    assert "OpenRAL/rskill-act-franka_panda-libero" in refused  # undeclared
 
 
 def test_preflight_budgets_the_dtype_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,7 +130,7 @@ def test_preflight_budgets_the_dtype_override(monkeypatch: pytest.MonkeyPatch) -
         reward_manifest_path=str(_ROBOMETER),
         gpu_budget_gb=80.0,  # only fp32-declared policies (pi05 / 3dda …) remain
     )
-    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16" in refused
+    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" in refused
 
 
 def test_preflight_hard_exits_when_no_vla_fits(tmp_path: pathlib.Path) -> None:
@@ -145,7 +158,7 @@ def test_preflight_hard_exits_when_no_vla_fits(tmp_path: pathlib.Path) -> None:
 _PANDA_MOBILE = _REPO_ROOT / "robots" / "panda_mobile" / "robot.yaml"
 _RLDX_RC365 = _REPO_ROOT / "rskills" / "rldx1-ft-rc365-nf4" / "rskill.yaml"
 _NAV2 = _REPO_ROOT / "rskills" / "rskill-nav2-navigate-to-pose" / "rskill.yaml"
-_MOVEIT_JOINTS = _REPO_ROOT / "rskills" / "rskill-moveit-joints" / "rskill.yaml"
+_MOVEIT = _REPO_ROOT / "rskills" / "rskill-moveit" / "rskill.yaml"
 
 
 def _panda_mobile() -> RobotDescription:
@@ -204,18 +217,23 @@ def _copy_with_kind(src: pathlib.Path, dst_root: pathlib.Path, kind: str) -> Non
 # no `ros_service` rSkill): Nav2's costmap clear and move_group's planning service.
 _SERVICES = {
     _NAV2: ("nav2_msgs", "ClearEntireCostmap", "/global_costmap/clear_entirely_global_costmap"),
-    _MOVEIT_JOINTS: ("moveit_msgs", "GetMotionPlan", "/plan_kinematic_path"),
+    _MOVEIT: ("moveit_msgs", "GetMotionPlan", "/plan_kinematic_path"),
 }
 
 
-def _copy_wrapper(src: pathlib.Path, dst_root: pathlib.Path, kind: str) -> str:
+def _copy_wrapper(
+    src: pathlib.Path, dst_root: pathlib.Path, kind: str, *, tags: list[str] | None = None
+) -> str:
     """Copy a real wrapped-ROS manifest as ``kind``; return the interface it wraps.
 
     ``ros_action`` keeps the manifest as shipped. ``ros_service`` rewires
     ``ros_integration`` to that backend's real service (``_SERVICES``), so the fixture
     is a valid service manifest, not an action interface with a service discriminator.
+    ``tags`` replaces ``embodiment_tags`` (to make the copy fit a robot it does not ship for).
     """
     data = yaml.safe_load(src.read_text(encoding="utf-8"))
+    if tags is not None:
+        data["embodiment_tags"] = tags
     if kind == "ros_service":
         package, interface_type, interface_name = _SERVICES[src]
         data["kind"] = "ros_service"
@@ -262,10 +280,11 @@ def test_preflight_policy_and_wrapper_kind_matrix(
 def test_preflight_ineligible_wrapper_does_not_bypass_gate(
     tmp_path: pathlib.Path, policy_kind: str, wrapper_kind: str
 ) -> None:
-    """A MoveIt wrapper targets arm embodiments, not `panda_mobile`, so the reasoner palette
-    rejects it — it must not keep the gate open for a non-fitting policy."""
+    """A wrapper whose embodiment tags exclude `panda_mobile` is rejected by the reasoner
+    palette — it must not keep the gate open for a non-fitting policy. (`rskill-moveit` now
+    ships for `panda_mobile`, so its copy is retagged to an arm-only robot.)"""
     _copy_with_kind(_RLDX_RC365, tmp_path, policy_kind)
-    _copy_wrapper(_MOVEIT_JOINTS, tmp_path, wrapper_kind)
+    _copy_wrapper(_MOVEIT, tmp_path, wrapper_kind, tags=["ur5e"])
     with pytest.raises(typer.Exit) as exc:
         _preflight_reward_vram_fit(
             repo_root=tmp_path,

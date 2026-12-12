@@ -8,13 +8,13 @@ tags:
 - rskill
 - openvla
 - vision-language-action
-- nf4
-- 4-bit
 - widowx
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:widowx
 - rskill-license:mit
+- nf4
+- 4-bit
 - openral
 - openvla-oft
 - vla
@@ -27,18 +27,28 @@ openral:
     policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded in-process via
     transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. MIT license.
   model_family: openvla
-  min_vram_gb: 7.0
+  min_vram_gb: 16.8
   latency_ms: 2000.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
 ---
 
-# rskill-openvla_oft-widowx-simpler_env-nf4
+# rskill-openvla_oft-widowx-simpler_env
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the checkpoint at bf16. With the OpenRAL Pro quantization package installed, the `int4` (NF4) variant (`pro_default`, ADR-0139) quantizes those weights at load. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
 
 > OpenVLA-OFT bridge policy (RLinf, PPO-tuned on ManiSkill3 PutOnPlateInScene25),
 > packaged for OpenRAL and locally verified on SimplerEnv WidowX carrot-on-plate.
+
+## Preview
+
+simpler env, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/simpler-env_success_start.jpg) | ![mid](media/simpler-env_success_mid.jpg) | ![end](media/simpler-env_success_end.jpg) |
+
+Full clip: [simpler-env_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/simpler-env_openvla-widowx-nf4_success/full.mp4)
 
 ## What this skill does
 

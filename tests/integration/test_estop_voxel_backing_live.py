@@ -181,7 +181,7 @@ def test_an_evidence_voxel_index_becomes_a_position_on_the_live_graph(capfd: Any
         trigger = FailureTrigger()
         trigger.header.stamp = peer.get_clock().now().to_msg()
         trigger.kind = FailureTrigger.KIND_COLLISION
-        trigger.rskill_id = "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"
+        trigger.rskill_id = "OpenRAL/rskill-xr1-panda_mobile-robocasa365"
         trigger.trace_id = ""
         trigger.evidence_json = CollisionEvidence(
             collision_kind="world",

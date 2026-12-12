@@ -14,7 +14,7 @@ an embedded ``quantization_config`` in ``config.json`` that
 ``from_pretrained`` auto-detects. Same quantizer (bitsandbytes nf4),
 different serialization.
 
-Recipe behind the published ``OpenRAL/rskill-qwen35_4b-any-general-nf4``
+Recipe behind the published ``OpenRAL/rskill-qwen35_4b-any-general``
 weights. NF4 needs OpenRAL Pro (ADR-0123): take the ``BitsAndBytesConfig``
 kwargs from Pro in the workspace venv, then run INSIDE the sidecar venv (same
 transformers / bitsandbytes / qwen-vl-utils stack as ``tools/_qwen_vlm_server.py``)::

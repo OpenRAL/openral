@@ -32,7 +32,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-so101-leisaac_pick_orange-bf16
+# rskill-smolvla-so101-leisaac_pick_orange
 
 > **OpenRAL rSkill** — [SmolVLA](https://arxiv.org/abs/2506.01844) finetuned in
 > [LeIsaac](https://github.com/LightwheelAI/leisaac) (Isaac Sim) to **pick three
@@ -44,6 +44,16 @@ This package points at
 (model card license `apache-2.0`; pinned to commit `71cf4a9`) and adds an
 `rskill.yaml` manifest: capability checking, camera-slot aliasing, LeIsaac's
 per-joint unit calibration, the 60 Hz time base, and local registry integration.
+
+## Preview
+
+LeIsaac PickOrange ("Grab orange and place into plate"), one episode (seed 0) in Isaac Sim 6.1, bf16 on an RTX 5090: success, all three oranges on the plate in 1571 steps (26 s at 60 Hz) (recorded OpenRAL run, `openral sim run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/leisaac-pick-orange_success_start.jpg) | ![mid](media/leisaac-pick-orange_success_mid.jpg) | ![end](media/leisaac-pick-orange_success_end.jpg) |
+
+Full clip: [leisaac-pick-orange_success.mp4](media/leisaac-pick-orange_success.mp4)
 
 ## What this skill does
 
@@ -161,7 +171,7 @@ the HAL steps and the kernel measures at 60 Hz.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-so101-leisaac_pick_orange` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `vla` |
@@ -194,5 +204,5 @@ model card declares (`apache-2.0`).
 ## See also
 
 - [`scenes/sim/isaac_leisaac_pick_orange.yaml`](../../scenes/sim/isaac_leisaac_pick_orange.yaml) — the paired Isaac scene.
-- [`rskills/rskill-smolvla-so101-eraser_place-bf16`](../rskill-smolvla-so101-eraser_place-bf16/) — sibling SO-101 SmolVLA skill (real teleop, degrees).
+- [`rskills/rskill-smolvla-so101-eraser_place`](../rskill-smolvla-so101-eraser_place/) — sibling SO-101 SmolVLA skill (real teleop, degrees).
 - [`robots/so101_follower/robot.yaml`](../../robots/so101_follower/) — RobotDescription manifest.

@@ -188,6 +188,34 @@ tracked and reaches for `locate_in_view` only outside that coverage.
 The palette is closed: the LLM cannot dispatch a skill that isn't installed,
 capability-matched, and licensed.
 
+**The robot's rSkill set.** A robot that declares a set (`OPENRAL_RSKILLS`, the robot's
+rSkill list on openral.com, applied as an account setting) gets a palette of exactly that
+set after the filters above and the runtime ones (wrapped-ROS server up, state contract /
+`/openral/policy_state`, import deps), whatever else is installed. Without a set, every
+installed rSkill that fits is admitted. The set is not declared in the robot manifest or the
+deploy scene: a sim or offline robot sets `OPENRAL_RSKILLS` in its environment.
+
+**Retired rSkills.** A permanent failure (`FAILURE_CONFIG_ERROR`,
+`FAILURE_CAPABILITY_MISMATCH`, or the runner's `gpu_out_of_memory` evidence) retires the
+skill: the reasoner keeps it in a retired set (id → reason) that every palette build leaves
+out, so a re-seed — configure, `/openral/skill_registry_changed`, `/openral/policy_state`
+gaining or losing its publisher — does not bring it back. One exception:
+`/openral/skill_registry_changed` says the installed rSkills or their weights changed, so it
+lifts the `FAILURE_CONFIG_ERROR` retirements (the runner also reports a wrapped-ROS server
+that is not up yet, such as a restarting Nav2, as a config error); an out-of-memory or a
+capability retirement stays. The operator lifts every retirement with
+
+```bash
+ros2 service call /openral/readmit_rskills std_srvs/srv/Trigger
+```
+
+which re-seeds the palette and wakes the reasoner with an event tick, as an operator prompt
+does (it also ends a `wait until=operator`); if the palette cannot be rebuilt the call
+fails and the skills stay retired. A new deploy starts with none retired. The dashboard's
+`skill:<id>` actions leave retired skills out too. When a set is declared or something is
+retired, the LLM context carries a `## RSKILLS` section: the set, the admitted skills, and
+each retired skill with its reason.
+
 ---
 
 ## Reasoner model selection

@@ -112,7 +112,7 @@ def test_pack_rejects_invalid_config_before_loading_weights() -> None:
         _load("quantize_lingbot_vla2").main(
             [
                 "--ckpt",
-                str(_ROOT / "rskills" / "lingbot-vla2-robotwin"),
+                str(_ROOT / "rskills" / "lingbot-vla-4b-robotwin"),
                 "--out",
                 "/unused-pack-output",
                 "--quantization-config",

@@ -75,6 +75,8 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | voxel / state unavailable or overflow | `false` | `DROP_VOXEL_UNAVAILABLE`, `DROP_STATE_UNAVAILABLE`, `DROP_VOXEL_OVERFLOW` |
 | attached payload unverifiable | `false` | `DROP_ATTACHED_UNAVAILABLE`, `DROP_ATTACHED_OVERFLOW` |
 | arrived place refused in the advisory band | `false` | `DROP_PLACE_ADVISORY` |
+| workspace brake: refused command held for half the cap | `false` | `HOLD_WORKSPACE` |
+| workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
 
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in
@@ -124,6 +126,7 @@ lowered from the manifest by the launch and not listed):
 | `world_voxel_max_cells` | `614125` | Lattice cap (85³ at 25 mm); a larger grid is refused |
 | `peer_voxel_enabled` | `false` | Peer-grid check; needs `world_voxel_enabled` |
 | `peer_voxel_deadline_ms`, `peer_voxel_data_age_budget_ms` | `300`, `300` | Same caps as the world grid |
+| `collision_carrier_links` | `[]` | Scene carrier links (#773): not checked against the world grid or an attached payload (held, or frozen after release); self-collision and the peer grid still check them. Unknown link or `hal_mode != sim`: configure refused. Set only by `deploy_e2e` from a sim scene's `link_attachments` |
 | `attached_collision_enabled`, `attached_collision_margin_m` | `false`, `0.0` | Carried-payload check |
 | `attached_collision_deadline_ms` | `500` | Freshness of `/openral/world_state_fast` |
 | `attached_contact_tolerance_m` | `0.001` | Physical slack (FK/pose noise) on an attested support depth |
@@ -240,7 +243,11 @@ naming its joints in `ActionChunk.joint_names`. A row that leaves FK dofs uncomm
 joint* within `collision_state_deadline_ms` (else dropped `state_unavailable`, not latched; an
 unplaceable name drops `slot_joints_unmapped`); (2) again with earlier accepted slots of the same
 `(runner_session_id, tick_index)` at their targets; (3) for an ungrouped slot
-(`tick_group_size <= 1`), also as published. Checks 2 and 3 only add refusals.
+(`tick_group_size <= 1`), also as published. Checks 2 and 3 only add refusals. Check 3 reads
+the hand's speed and lead (#349) from a copy of check 1's previous row, so the zero padding
+never feeds the next row's speed, yet a slow hand touching inside the workspace is judged as in
+check 1 rather than as unknown (unknown refused every such contact, braked, then latched at the
+hold cap: openral-pro#109, openamrobot_v2).
 
 **Mimic joints and gripper curves.** A `<mimic>` follower finger is its own link
 (`collision_joint_kind` 3/4 on the leader's dof column, `collision_mimic_multiplier/offset`), and a
@@ -443,8 +450,12 @@ period, a lead not in (0, 0.10], an empty link list or an unknown link.
 **Workspace brake** (`workspace_contact_brake_enabled`): when a `JOINT_POSITION` chunk's *only*
 reasons to stop are the measured hand speed and/or lead, the kernel publishes a hold (non-jaw
 joints at a hold anchor, falling back to measured) or a creep toward the command instead of an
-E-stop; `workspace_contact_hold_max_consecutive` > 0 bounds consecutive holds, then the latched
-stop. Every hold is re-checked by every open check.
+E-stop; `workspace_contact_hold_max_consecutive` > 0 bounds consecutive holds of a command the
+relaxed check still refuses. From half the cap the status reads `HOLD_WORKSPACE` (nothing
+dropped). Past the cap the chunk is dropped with `DROP_WORKSPACE_HOLD_EXHAUSTED` and collision
+evidence, without a latch: the arm stays at its last hold, the goal ends, and the run of holds
+starts again. A hold pose that itself trips is the latched stop, as is a cap of 0. Every hold is
+re-checked by every open check.
 
 Disclosure is never silent: `safety.workspace_contact` WARN (≤ 1 Hz per link), armed/dropped/
 rejected logs, span attributes `safety.workspace_*`, and workspace fields on the stop line. Design
@@ -509,11 +520,12 @@ open.
   `exemption_provider` empty (default) = no provider. A provider is refused (ERROR
   `safety.exemption_provider refused`, `/diagnostics exemption_provider=refused: <why>`, kernel
   unchanged) on: `hal_mode` other than `sim`; an empty or unknown `exemption_provider_links`
-  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (5); a
+  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (6); a
   throwing or false `initialize`; or an unsound `workspace_contact_config()`.
 - **Fail closed.** Providers are consulted only after every open check and open exemption, only for
-  a pair that would otherwise trip, only with **every robot link of the pair** in the mask, and for
-  a payload only while carried (never a frozen one). A tolerated pair does not trip, reaches
+  a pair that would otherwise trip, only with **every robot link of the pair** in the mask (API v6:
+  or one link in the mask and the other a carrier link, `SelfPairQuery::carrier_link`, the hand
+  reaching into what the robot carries), and for a payload only while carried (never a frozen one). A tolerated pair does not trip, reaches
   `sweep_min_distance` at its own depth, is counted in `CollisionHit::provider_pairs` and logged
   (`safety.exemption_provider_contact`, ≤ 1 Hz). The limits, the envelope, the lead bound and the
   watchdog are never offered. Hooks are `noexcept` and must not allocate.

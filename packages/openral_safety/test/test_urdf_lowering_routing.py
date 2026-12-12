@@ -44,7 +44,7 @@ _ROUTES: dict[str, str | None] = {
     "franka_panda": "srdf",
     "g1": "sampling",
     "galaxea_a1": "srdf",  # galaxea:a1 URDF + galaxea_a1.srdf finger-pair row (#740)
-    "google_robot": None,
+    "google_robot": "sampling",  # simpler: URDF (SimplerEnv's Google robot), was no asset
     "gr1": "sampling",
     "h1": "sampling",
     "h2": "sampling",

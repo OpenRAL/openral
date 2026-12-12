@@ -388,7 +388,7 @@ def test_fuzz_every_deploy_scene_with_the_additive_fields(
             "grounding_required": required,
             # ADR-0121 step 3: `on` needs an exemption provider (`_check_object_tracking`).
             **(
-                {"exemption_provider": "openral_pro_safety_exemptions/ContactExemptions"}
+                {"exemption_provider": "openral_pro_safety_exemptions/ContactPhases"}
                 if mode == "on"
                 else {}
             ),

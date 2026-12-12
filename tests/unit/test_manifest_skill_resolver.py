@@ -17,7 +17,7 @@ pytest.importorskip("rclpy")
 
 _REPO = Path(__file__).resolve().parents[2]
 _VLA = _REPO / "rskills" / "smolvla-libero" / "rskill.yaml"
-_NAME = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+_NAME = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 
 
 def _copy(root: Path, text: str, *, skill_dir: str = "skill") -> Path:

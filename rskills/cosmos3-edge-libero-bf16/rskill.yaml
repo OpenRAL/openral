@@ -18,7 +18,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-cosmos3-franka_panda-libero-bf16"
+name: "OpenRAL/rskill-cosmos3-franka_panda-libero"
 version: "0.1.0"
 license: "openmdw-1.1"
 role: "s1"

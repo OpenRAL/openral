@@ -43,9 +43,9 @@ import socket
 import subprocess
 import sys
 from glob import glob
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import EntryPoint, PackageNotFoundError, entry_points, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, NamedTuple, cast
 from urllib.parse import urlparse
 
 import click
@@ -61,10 +61,12 @@ from openral_sim.cli import sim_app
 from openral_sim.registry import SCENES
 from rich.box import MINIMAL, ROUNDED
 from rich.console import Console, Group, RenderableType
+from rich.markup import escape
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
+from typer.models import CommandInfo, TyperInfo
 
 from openral_cli.check import check_command
 from openral_cli.collision import collision_app
@@ -77,6 +79,8 @@ from openral_cli.prompt import prompt_command
 from openral_cli.security import security_app
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from openral_core import (
         BenchmarkScene,
         RobotDescription,
@@ -96,6 +100,7 @@ app = typer.Typer(
     invoke_without_command=True,
 )
 console = Console()
+_err = Console(stderr=True)
 
 # ── REPL ──────────────────────────────────────────────────────────────────────
 
@@ -291,7 +296,7 @@ def _dispatch_repl_line(line: str) -> None:
         app(args=tokens, prog_name="openral", standalone_mode=False)
     except click.exceptions.UsageError as exc:
         exc.show()
-    except click.exceptions.Abort:
+    except typer.Abort:  # click.exceptions.Abort before Typer 0.29, its own after
         console.print("[yellow]aborted[/yellow]")
     except SystemExit:
         # Some commands still call sys.exit; swallow it so the REPL survives.
@@ -391,8 +396,26 @@ _SAMPLE_RATIO_BY_MODE: dict[str, float] = {
 }
 
 
+def _print_version_and_exit(value: bool) -> None:
+    """Eager ``--version`` callback: print the bare version, nothing else, and exit."""
+    if value:
+        typer.echo(_cli_version())
+        raise typer.Exit()
+
+
 @app.callback()
-def _root(ctx: typer.Context) -> None:
+def _root(
+    ctx: typer.Context,
+    version_flag: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            callback=_print_version_and_exit,
+            is_eager=True,
+            help="Print the openral version and exit.",
+        ),
+    ] = False,
+) -> None:
     """Initialise tracing+logs, open the ``cli.command`` root span, or enter REPL.
 
     Bare ``openral`` invocations (no subcommand) drop into the interactive
@@ -1830,7 +1853,7 @@ def rskill_install(
     hub_id: str = typer.Argument(
         ...,
         metavar="HUB_ID",
-        help="HF Hub repository, e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+        help="HF Hub repository, e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
     ),
     revision: str = typer.Option(
         "",
@@ -1866,7 +1889,7 @@ def rskill_install(
     can be listed with ``openral rskill list``.
 
     Example:
-        >>> # openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16
+        >>> # openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial
         >>> # openral rskill install smolvla-libero --revision abc1234
     """
     from openral_rskill.loader import gated_repo_error, rSkill
@@ -2288,7 +2311,7 @@ def rskill_check(
         metavar="RSKILL_ID",
         help=(
             "rSkill to check — bare in-tree name, path (rskills/<name>), "
-            "or HF Hub repo id (e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16). "
+            "or HF Hub repo id (e.g. OpenRAL/rskill-smolvla-franka_panda-libero_spatial). "
             "Omit to walk every installed / in-tree rSkill (walk-all mode)."
         ),
     ),
@@ -2865,7 +2888,7 @@ def benchmark_run(
         help=(
             "rSkill reference — a bare name ('smolvla-libero'), a "
             "path ('rskills/smolvla-libero'), or an HF Hub repo id "
-            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'). "
+            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial'). "
             "Raw hf:// is rejected (weights must come from a manifest). "
             "The policy adapter id is read from the manifest's `model_family` "
             "field."
@@ -3193,7 +3216,7 @@ def _parse_rskill_cli_arg(raw: str) -> VLASpec:
 
     Accepts a bare rSkill reference — a name (``smolvla-libero``),
     a path (``rskills/smolvla-libero``), or an HF repo id
-    (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16``). The adapter id is read from
+    (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial``). The adapter id is read from
     the loaded manifest's ``model_family`` field.
     """
     from openral_core import VLASpec
@@ -3258,7 +3281,7 @@ def benchmark_scene(  # noqa: PLR0915  # reason: linear CLI flow of guards and p
         help=(
             "rSkill reference — a bare name ('smolvla-libero'), a "
             "path ('rskills/smolvla-libero'), or an HF Hub repo id "
-            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'). "
+            "('OpenRAL/rskill-smolvla-franka_panda-libero_spatial'). "
             "Raw hf:// is rejected (weights must come from a manifest). "
             "The policy adapter id is read from the manifest's `model_family` "
             "field."
@@ -4627,6 +4650,105 @@ profile_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(profile_app, name="profile")
+
+
+# ── openral.cli entry-point seam ──────────────────────────────────
+
+
+_PROBE = "openral-plugin-probe"
+
+
+def _item_names(item: CommandInfo | TyperInfo) -> set[str]:
+    """The names ``item`` adds to its group's Click group, as Typer resolves them.
+
+    Built by Typer itself, so every naming rule of the installed Typer applies: a derived
+    command name is lowercased and hyphenated, a group may take its name from its callback,
+    and an unnamed group's commands are merged into its parent under their own names.
+    """
+    probe = typer.Typer()
+    probe.command(_PROBE)(lambda: None)  # a second entry: Typer then builds a group
+    if isinstance(item, CommandInfo):
+        probe.registered_commands.append(item)
+    else:
+        probe.registered_groups.append(item)
+    # Typer >= 0.29 builds its own vendored Click group, not a `click.Group`: read `.commands`.
+    commands: dict[str, Any] = typer.main.get_command(probe).commands  # type: ignore[attr-defined]
+    return set(commands) - {_PROBE}
+
+
+def _command_names(group: typer.Typer) -> set[str]:
+    """Names of the commands and sub-groups registered on ``group``."""
+    items: list[CommandInfo | TyperInfo] = [*group.registered_commands, *group.registered_groups]
+    return set().union(*(_item_names(i) for i in items))
+
+
+def _drop_replacements(
+    ep_name: str, key: str, group: typer.Typer, seen: set[str], start: tuple[int, int]
+) -> None:
+    """Remove the items a plugin appended to ``group`` that reuse a name in ``seen``."""
+    lists: tuple[tuple[list[Any], int], ...] = (
+        (group.registered_commands, start[0]),
+        (group.registered_groups, start[1]),
+    )
+    for items, first in lists:
+        for item in list(items[first:]):
+            names = _item_names(item)
+            if names & seen:
+                items.remove(item)
+                where = f"{key} " if key else ""
+                clash = ", ".join(sorted(names & seen))
+                _err.print(
+                    f"[yellow]warning:[/yellow] openral.cli plugin {escape(repr(ep_name))} "
+                    f"may not replace {escape(where + clash)}; ignored"
+                )
+            else:
+                seen |= names
+
+
+def _register_plugin_commands(eps: Iterable[EntryPoint] | None = None) -> None:
+    """Let installed packages add commands via the ``openral.cli`` entry-point group.
+
+    Each entry point loads ``register(groups)``, where ``groups`` maps ``"deploy"``,
+    ``"robot"``, ``"sim"`` and ``""`` (the root app) to their Typer apps. A plugin that
+    fails is skipped with one stderr warning; one that re-registers an existing command
+    (by any name Typer resolves for it, see ``_item_names``) has the duplicate removed, so
+    a plugin can add but never replace. A plugin that raises mid-``register`` is rolled
+    back. Never raises.
+
+    Plugins load while ``openral_cli.main`` is still importing, so a plugin must not import
+    ``openral_cli.main`` at module level. The seam only catches appended duplicates; it does
+    not detect in-place mutation of the apps, and otherwise trusts installed code.
+    """
+    try:
+        if eps is None:
+            eps = entry_points(group="openral.cli")
+        eps = list(eps)
+    except Exception as exc:  # reason: a broken metadata lookup must not break the CLI
+        _err.print(
+            f"[yellow]warning:[/yellow] openral.cli plugin lookup failed: {escape(str(exc))}"
+        )
+        return
+    groups = {"": app, "deploy": deploy_app, "robot": robot_app, "sim": sim_app}
+    for ep in eps:
+        counts = {
+            k: (len(g.registered_commands), len(g.registered_groups)) for k, g in groups.items()
+        }
+        try:
+            before = {k: _command_names(g) for k, g in groups.items()}
+            ep.load()(dict(groups))
+            for key, group in groups.items():
+                _drop_replacements(ep.name, key, group, before[key], counts[key])
+        except Exception as exc:  # reason: plugins are third-party code
+            for key, group in groups.items():
+                del group.registered_commands[counts[key][0] :]
+                del group.registered_groups[counts[key][1] :]
+            _err.print(
+                f"[yellow]warning:[/yellow] openral.cli plugin {escape(repr(ep.name))} "
+                f"skipped: {escape(str(exc))}"
+            )
+
+
+_register_plugin_commands()
 
 
 @profile_app.command(

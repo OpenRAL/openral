@@ -46,8 +46,20 @@ pytest.importorskip("qwen_vl_utils")
 pytest.importorskip("datasets", reason="lerobot dataset deps: just sync --group libero (or gr00t)")
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
-_ROBOMETER = "OpenRAL/rskill-robometer_4b-any-general-nf4"
-_TOPREWARD = "OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4"
+
+
+def _int4_pack(rskill_dir: str) -> str:
+    """The rSkill's int4 variant: its NF4 pack, ``org/repo@<sha>`` (ADR-0139)."""
+    from openral_core import QuantizationDtype, RSkillManifest
+
+    manifest = RSkillManifest.from_yaml(str(_REPO / "rskills" / rskill_dir / "rskill.yaml"))
+    uri = manifest.weights_uri_for(QuantizationDtype.INT4)
+    assert uri is not None and uri != manifest.weights_uri, rskill_dir
+    return uri.removeprefix("hf://")
+
+
+_ROBOMETER = _int4_pack("robometer-4b")
+_TOPREWARD = _int4_pack("topreward-qwen3vl-4b-nf4")
 
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a local GPU"),
@@ -142,7 +154,9 @@ def test_topreward_load_buffers_match_real_init() -> None:
 
     with init_empty_weights(include_buffers=False):
         ref = Qwen3VLForConditionalGeneration._from_config(  # type: ignore[no-untyped-call,unused-ignore]  # reason: unannotated where transformers is installed, Any where absent
-            AutoConfig.from_pretrained(_TOPREWARD)
+            AutoConfig.from_pretrained(
+                _TOPREWARD.partition("@")[0], revision=_TOPREWARD.partition("@")[2]
+            )
         )
     monitor = TOPRewardMonitor(model_id="topreward", weights_source=_TOPREWARD)
     try:

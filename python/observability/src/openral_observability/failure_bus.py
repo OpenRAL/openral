@@ -132,7 +132,7 @@ class FailureSource(str, Enum):
     WORLD_STATE = "world_state"  # issue #418: the object tracker's query escalations
 
 
-_DROP_REASON_PREFIXES = ("KIND_", "DROP_")
+_DROP_REASON_PREFIXES = ("KIND_", "DROP_", "HOLD_")
 
 
 def drop_reason_label(

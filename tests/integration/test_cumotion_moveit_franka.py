@@ -2,7 +2,7 @@
 
 Launches a real Panda MoveIt graph with ``isaac_ros_cumotion`` registered as a
 planning pipeline, starts NVIDIA's real cuMotion action server on the local GPU,
-then drives the in-tree ``rskill-moveit-multi-joints`` manifest through
+then drives the in-tree ``rskill-moveit`` manifest (a lowered ``joints`` goal) through
 ``JointGoalRskill``. The rSkill's capability gate injects
 ``MotionPlanRequest.pipeline_id = "isaac_ros_cumotion"``; a passing plan proves
 the MoveIt request went through the cuMotion-backed pipeline rather than the
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -132,15 +133,33 @@ def test_moveit_joints_rskill_plans_with_cumotion_pipeline() -> None:
     from openral_core import ComputeSpec, RobotDescription, ROSRskillGoalSatisfied, RSkillManifest
     from openral_core.schemas import ControlMode
     from openral_rskill.joint_goal_rskill import JointGoalRskill
+    from openral_rskill.moveit_goal import lower_moveit_goal
     from openral_rskill.ros_action_rskill import CUMOTION_PIPELINE_ID
 
     repo_root = Path(__file__).resolve().parents[2]
     manifest = RSkillManifest.from_yaml(
-        str(repo_root / "rskills" / "rskill-moveit-joints" / "rskill.yaml")
+        str(repo_root / "rskills" / "rskill-moveit" / "rskill.yaml")
     )
     description = RobotDescription.from_yaml(
         str(repo_root / "robots" / "franka_panda" / "robot.yaml")
     )
+    # The Franka home as a lowered ``joints`` goal, planned in this graph's `panda_arm` group.
+    builder, lowered = lower_moveit_goal(
+        {
+            "target": "joints",
+            "arm": "panda_hand",
+            "joints": dict(
+                zip(
+                    [f"panda_joint{i}" for i in range(1, 8)],
+                    [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785],
+                    strict=True,
+                )
+            ),
+        },
+        description,
+    )
+    assert builder == "joint"
+    lowered["request"]["group_name"] = "panda_arm"
     description.compute_local = ComputeSpec(
         gpu_vram_gb=24.0,
         cuda_compute_capability=(8, 9),
@@ -177,6 +196,7 @@ def test_moveit_joints_rskill_plans_with_cumotion_pipeline() -> None:
                     robot_description=description,
                     prompt="move to home with cuMotion",
                     prompt_metadata_json="",
+                    goal_params_json=json.dumps(lowered),
                 )
                 skill.configure()
                 assert skill._goal_dict["request"]["pipeline_id"] == CUMOTION_PIPELINE_ID

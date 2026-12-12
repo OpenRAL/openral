@@ -34,7 +34,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-rtdetr_v2_r50vd-any-coco-fp32
+# rskill-rtdetr_v2_r50vd-any-coco
 
 > **OpenRAL rSkill** — RT-DETRv2 (Real-Time DEtection TRansformer v2) with a
 > ResNet-50vd backbone, trained on COCO 2017. Runs as a perception producer on
@@ -46,6 +46,12 @@ openral:
 > Weights are a direct mirror of
 > [PekingU/rtdetr_v2_r50vd](https://huggingface.co/PekingU/rtdetr_v2_r50vd)
 > (Apache-2.0). This repo adds the OpenRAL `rskill.yaml` manifest.
+
+## Preview
+
+![RT-DETRv2 r50vd detections on a RoboCasa kitchen sim frame](media/preview.png)
+
+Real output of this skill's ONNX `model.onnx` (the Hub copy) through `build_manifest_detector`'s `ObjectsDetector` CPU tier (onnxruntime, fp32) on a RoboCasa GR1 kitchen sim frame (`rskills/rldx1-ft-gr1-nf4/media/rc-pick-cup_success_start.jpg`, 480×480), score ≥ 0.5. The cup and toaster are right; the "knife" and "scissors" boxes are the robot's fingers.
 
 ## What it does
 
@@ -181,7 +187,7 @@ checkpoint (see the **Weights** section above).
 ### Activate the skill
 
 ```bash
-openral rskill install OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32
+openral rskill install OpenRAL/rskill-rtdetr_v2_r50vd-any-coco
 ```
 
 ### Use in a deploy graph
@@ -201,10 +207,10 @@ from PIL import Image
 from transformers import RTDetrV2ForObjectDetection, RTDetrImageProcessor
 
 image_processor = RTDetrImageProcessor.from_pretrained(
-    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32", subfolder="weights"
+    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco", subfolder="weights"
 )
 model = RTDetrV2ForObjectDetection.from_pretrained(
-    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32", subfolder="weights"
+    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco", subfolder="weights"
 ).cuda()
 
 image = Image.open("kitchen.jpg")
@@ -247,7 +253,7 @@ ball, kite, baseball bat, baseball glove, skateboard, surfboard, tennis racket
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32` |
+| `name` | `OpenRAL/rskill-rtdetr_v2_r50vd-any-coco` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

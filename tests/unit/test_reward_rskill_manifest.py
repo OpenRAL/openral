@@ -129,7 +129,7 @@ _VALID_REWARD: dict[str, Any] = {
     "sensors_required": [{"modality": "rgb", "min_width": 224, "min_height": 224}],
     "actuators_required": [],
     "runtime": "pytorch",
-    "weights_uri": "hf://OpenRAL/rskill-robometer_4b-any-general-nf4",
+    "weights_uri": "hf://OpenRAL/rskill-robometer_4b-any-general",
     "chunk_size": 1,
     "latency_budget": {"per_chunk_ms": 3000.0},
     "description": "Test reward monitor for unit tests.",

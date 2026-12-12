@@ -16,76 +16,87 @@ name: "google_robot"
 embodiment_kind: "mobile_manipulator"
 base_frame: "base_link"
 
-# robot_state_publisher: `assets.urdf` deliberately unset.
-# The Google "Everyday Robot" (RT-1 platform) has no public URDF —
-# `awesome-robot-descriptions` and `robot_descriptions` both lack
-# one, and `google-research/robotics_transformer` ships training
-# code only, not robot description files. SimplerEnv / ManiSkill2
-# evaluate RT-1 against a MuJoCo MJCF embedded in those frameworks.
-# A community-rebuilt URDF would be required for RSP wiring; until
-# then this robot stays MJCF-only end-to-end.
+# The URDF SimplerEnv evaluates RT-1 on (`google_robot_meta_sim_fix_fingertip.urdf`
+# from simpler-env/ManiSkill2_real2sim, Apache-2.0), fetched at a pinned commit
+# (`simpler:` asset scheme). Its root is `link_base`; the arm is joint_torso ..
+# joint_gripper (7 revolute), the fingers joint_finger_right / _left.
+assets:
+  urdf:
+    ref: "simpler:google_robot_meta_sim_fix_fingertip.urdf"
+    root_frame: "link_base"  # the URDF's base link is the robot base itself
+    base_to_root_xyz_rpy: [0, 0, 0, 0, 0, 0]
 
 joints:
   - name: "arm_j1"
     joint_type: "revolute"
-    parent_link: "base_link"
-    child_link: "arm_l1"
+    parent_link: "link_base"
+    child_link: "link_torso"
+    sim_joint_name: "joint_torso"
     position_limits: [-3.14, 3.14]
     velocity_limit: 1.5
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "arm_j2"
     joint_type: "revolute"
-    parent_link: "arm_l1"
-    child_link: "arm_l2"
+    parent_link: "link_torso"
+    child_link: "link_shoulder"
+    sim_joint_name: "joint_shoulder"
     position_limits: [-2.0, 2.0]
     velocity_limit: 1.5
     effort_limit: 50.0
     actuator_kind: "bldc"
   - name: "arm_j3"
     joint_type: "revolute"
-    parent_link: "arm_l2"
-    child_link: "arm_l3"
+    parent_link: "link_shoulder"
+    child_link: "link_bicep"
+    sim_joint_name: "joint_bicep"
     position_limits: [-3.14, 3.14]
     velocity_limit: 1.5
     effort_limit: 30.0
     actuator_kind: "bldc"
   - name: "arm_j4"
     joint_type: "revolute"
-    parent_link: "arm_l3"
-    child_link: "arm_l4"
+    parent_link: "link_bicep"
+    child_link: "link_elbow"
+    sim_joint_name: "joint_elbow"
     position_limits: [-2.0, 2.0]
     velocity_limit: 1.5
     effort_limit: 30.0
     actuator_kind: "bldc"
   - name: "arm_j5"
     joint_type: "revolute"
-    parent_link: "arm_l4"
-    child_link: "arm_l5"
+    parent_link: "link_elbow"
+    child_link: "link_forearm"
+    sim_joint_name: "joint_forearm"
     position_limits: [-3.14, 3.14]
     velocity_limit: 2.0
     effort_limit: 10.0
     actuator_kind: "bldc"
   - name: "arm_j6"
     joint_type: "revolute"
-    parent_link: "arm_l5"
-    child_link: "arm_l6"
+    parent_link: "link_forearm"
+    child_link: "link_wrist"
+    sim_joint_name: "joint_wrist"
     position_limits: [-2.0, 2.0]
     velocity_limit: 2.0
     effort_limit: 10.0
     actuator_kind: "bldc"
   - name: "arm_j7"
     joint_type: "revolute"
-    parent_link: "arm_l6"
-    child_link: "arm_l7"
+    parent_link: "link_wrist"
+    child_link: "link_gripper"
+    sim_joint_name: "joint_gripper"
     position_limits: [-3.14, 3.14]
     velocity_limit: 2.5
     effort_limit: 10.0
     actuator_kind: "bldc"
+  # One normalised DoF over the two revolute fingers (joint_finger_right / _left, 0-1.3
+  # rad in the URDF); the right finger stands for the pair.
   - name: "gripper"
     joint_type: "prismatic"
-    parent_link: "arm_l7"
+    parent_link: "link_gripper"
     child_link: "finger_pair"
+    sim_joint_name: "joint_finger_right"
     position_limits: [0.0, 1.0]
     velocity_limit: 0.1
     effort_limit: 30.0

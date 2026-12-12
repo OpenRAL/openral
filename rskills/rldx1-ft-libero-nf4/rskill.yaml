@@ -22,7 +22,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4"
+name: "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial"
 evaluated_tasks: ["libero_spatial", "libero_object", "libero_goal", "libero_10"]  # trained on the full LIBERO set (all 4 suites, 40 tasks)
 version: "0.1.0"
 license: "rlwrld_non_commercial"
@@ -69,8 +69,11 @@ runtime: "pytorch"
 # (flow matcher) is quantized too, which may degrade action quality. On a
 # >=12 GiB GPU prefer `--quantization none` to keep the head at bf16.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
+  variants:
+    int4: {}
+  pro_default: "int4"
 # Informational VRAM ceilings (ral skill check / bh doctor).
 min_vram_gb:
   bf16: 18.0   # full-precision weights + 4-frame video activations.

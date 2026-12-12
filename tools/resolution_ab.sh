@@ -66,7 +66,7 @@ ROUNDS="${ROUNDS:-10}"
 SIDECAR_BOOT_S="${SIDECAR_BOOT_S:-210}"
 OUT="${OUT:-outputs/resolution-ab/$(date +%F)}"
 SCENES=(baguette sink_cup fridge utensil)
-RSKILL="OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4"
+RSKILL="OpenRAL/rskill-xr1-panda_mobile-robocasa365"
 mkdir -p "$OUT"
 
 # One round of one arm. Serial by construction: the caller waits for it.

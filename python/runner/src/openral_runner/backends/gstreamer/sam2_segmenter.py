@@ -51,6 +51,7 @@ if TYPE_CHECKING:  # pragma: no cover — typing only, keeps numpy off the impor
     import numpy as np
     from numpy.typing import NDArray
     from openral_core.schemas import IntrinsicsPinhole
+    from PIL.Image import Image as PILImage
 
 __all__ = [
     "MaskCandidate",
@@ -167,10 +168,10 @@ class Sam2Segmenter:
     ) -> None:
         """Store config; the model/processor load is deferred to first use."""
         if not weights_source:
-            raise ROSConfigError("Sam2Segmenter requires a non-empty weights_source")
+            raise ROSConfigError(f"{type(self).__name__} requires a non-empty weights_source")
         if max_prompt_points < 1 or min_mask_area_px < 1:
             raise ROSConfigError(
-                "Sam2Segmenter requires max_prompt_points >= 1 and min_mask_area_px >= 1 "
+                f"{type(self).__name__} requires max_prompt_points >= 1 and min_mask_area_px >= 1 "
                 f"(got {max_prompt_points} / {min_mask_area_px})."
             )
         self.kind = "segmenter"
@@ -297,14 +298,14 @@ class Sam2Segmenter:
 
         if not positive_points and box_xyxy is None:
             raise ROSConfigError(
-                "Sam2Segmenter.segment requires at least one positive point or a box"
+                f"{type(self).__name__}.segment requires at least one positive point or a box"
             )
         if box_xyxy is not None and not (box_xyxy[0] < box_xyxy[2] and box_xyxy[1] < box_xyxy[3]):
-            raise ROSConfigError(f"Sam2Segmenter.segment got a degenerate box {box_xyxy}")
+            raise ROSConfigError(f"{type(self).__name__}.segment got a degenerate box {box_xyxy}")
         total = len(positive_points) + len(negative_points)
         if total > self._max_prompt_points:
             raise ROSConfigError(
-                f"Sam2Segmenter.segment got {total} prompt points, "
+                f"{type(self).__name__}.segment got {total} prompt points, "
                 f"max_prompt_points is {self._max_prompt_points}."
             )
 
@@ -326,19 +327,24 @@ class Sam2Segmenter:
             prompts.update(input_points=[[points]], input_labels=[[labels]])
         if box_xyxy is not None:
             prompts["input_boxes"] = [[[float(c) for c in box_xyxy]]]
-        inputs = self._processor(images=image, return_tensors="pt", **prompts).to(self._device)
-        with self._torch.no_grad():
-            outputs = self._model(**inputs, multimask_output=self._multimask)
-        masks = self._processor.post_process_masks(outputs.pred_masks, inputs["original_sizes"])[0]
+        masks, iou_scores = self._predict(image, prompts)
         # post_process_masks returns (num_prompts, num_candidates, H, W); this
         # backend always sends exactly one prompt group.
         candidates = masks[0] if masks.ndim == 4 else masks  # noqa: PLR2004
-        scores = [float(s) for s in outputs.iou_scores.reshape(-1).tolist()]
+        scores = [float(s) for s in iou_scores.reshape(-1).tolist()]
         return build_mask_candidates(
             [np.asarray(m.cpu().numpy(), dtype=bool) for m in candidates],
             scores=scores,
             min_mask_area_px=self._min_mask_area_px,
         )
+
+    def _predict(self, image: PILImage, prompts: dict[str, Any]) -> tuple[Any, Any]:
+        """One forward pass: ``(post-processed masks, iou_scores)`` at the frame's size."""
+        inputs = self._processor(images=image, return_tensors="pt", **prompts).to(self._device)
+        with self._torch.no_grad():
+            outputs = self._model(**inputs, multimask_output=self._multimask)
+        masks = self._processor.post_process_masks(outputs.pred_masks, inputs["original_sizes"])[0]
+        return masks, outputs.iou_scores
 
     def close(self) -> None:
         """Release the model and free CUDA memory if we loaded onto the GPU."""

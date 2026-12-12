@@ -9,13 +9,13 @@ tags:
 - rskill
 - gr00t
 - vision-language-action
-- nf4
-- 4-bit
 - franka_panda
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:franka_panda
 - rskill-license:nvidia_open_model
+- nf4
+- 4-bit
 - nvidia
 - vla
 - franka
@@ -23,7 +23,7 @@ tags:
 - manipulation
 base_model:
 - nvidia/GR00T-N1.7-LIBERO
-base_model_relation: quantized
+base_model_relation: finetune
 inference: false
 openral:
   description: NVIDIA Isaac GR00T N1.7 (3B, Cosmos-Reason2-2B VLM backbone) finetuned
@@ -35,10 +35,10 @@ openral:
   min_vram_gb: null
   latency_ms: 1500.0
   runtime: pytorch
-  dtype: int4
+  dtype: fp32
 ---
 
-# rskill-gr00t_n17-franka_panda-libero_spatial-bf16
+# rskill-gr00t_n17-franka_panda-libero_spatial
 
 > **Needs OpenRAL Pro as packaged.** The manifest runs this rSkill at `int4` (NF4). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; int8, fp8, int4/NF4 and nvfp4 need the OpenRAL Pro quantization package. On open OpenRAL, run it unpacked with `OPENRAL_QUANTIZATION_DTYPE=fp32` on a GPU with 16 GB or more (see [Hardware](#hardware)).
 
@@ -74,6 +74,16 @@ subfolder checkpoint (the upstream repo has no root `model.safetensors`).
 > organizer checkpoint.) `eval/libero_spatial.json` carries
 > `reproduced_locally: true`: 1 episode per task over the 10 LIBERO-Spatial
 > tasks (seed 0, max 280 steps), `avg_success_rate` 0.9.
+
+## Preview
+
+libero spatial, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_success_start.jpg) | ![mid](media/libero-spatial_success_mid.jpg) | ![end](media/libero-spatial_success_end.jpg) |
+
+Full clip: [libero-spatial_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/libero-spatial_gr00t-n17_success/full.mp4)
 
 ## Upstream model, architecture & training
 
@@ -120,7 +130,7 @@ processor pipeline — hence no `processors` block in the manifest.
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16` |
+| `name` | `OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `nvidia_open_model` (commercial OK) |
 | `role` | `s1` |
@@ -128,7 +138,7 @@ processor pipeline — hence no `processors` block in the manifest.
 | `embodiment_tags` | `franka_panda` |
 | `runtime` | `pytorch` (in-process lerobot `GrootPolicy`) |
 | `quantization.dtype` | `int4` (NF4 at load; stored bf16 → `quantization.extra.stored_dtype`) |
-| `weights_uri` | `hf://OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16` |
+| `weights_uri` | `hf://OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial` |
 | `chunk_size` | 16 |
 | `state_contract.dim` / `action_contract.dim` | 8 / 7 |
 | `latency_budget.per_chunk_ms` | 1500 ms |

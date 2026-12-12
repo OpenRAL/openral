@@ -6,13 +6,13 @@ pipeline_tag: robotics
 tags:
 - OpenRAL
 - rskill
-- nf4
-- 4-bit
 - any
 - rskill-kind:reward
 - rskill-role:s2
 - embodiment:any
 - rskill-license:apache-2.0
+- nf4
+- 4-bit
 - reward
 - reward-model
 - robot-learning
@@ -20,26 +20,26 @@ tags:
 - success-detection
 - qwen3-vl
 - bitsandbytes
-base_model:
-- robometer/Robometer-4B
-base_model_relation: quantized
 inference: false
 openral:
   description: 'Robometer-4B (Qwen3-VL-4B robotic reward foundation model, arXiv 2603.02115)
-    as an NF4 reward rSkill. Runs parallel to a VLA: given rollout frames + the task
-    instruction it emits per-frame normalized progress (0-1) and success probability,
-    queried on demand by the Reasoner. Advisory-only — never gates motors. Embodiment-agnostic.
-    Apache-2.0.'
+    as a reward rSkill (bf16 by default, plus an NF4 int4 variant under OpenRAL Pro).
+    Runs parallel to a VLA: given rollout frames + the task instruction it emits per-frame
+    normalized progress (0-1) and success probability, queried on demand by the Reasoner.
+    Advisory-only — never gates motors. Embodiment-agnostic. Apache-2.0.'
   model_family: null
-  min_vram_gb: 5.5
+  min_vram_gb: 9.0
   latency_ms: 3000.0
   runtime: pytorch
-  dtype: int4
+  dtype: bf16
+base_model:
+- robometer/Robometer-4B
+base_model_relation: quantized
 ---
 
-# rskill-robometer_4b-any-general-nf4
+# rskill-robometer_4b-any-general
 
-> **Requires OpenRAL Pro.** This rSkill runs at `int4 (NF4)` (sub-16-bit weights). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need the OpenRAL Pro quantization package.
+> **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
 > **OpenRAL rSkill** — Robometer-4B (Qwen3-VL-4B robotic **reward foundation
 > model**) packaged as an NF4 bitsandbytes `reward` rSkill. Given a
@@ -74,7 +74,7 @@ bowl is grasped and placed:
 ## Quick Start
 
 ```bash
-openral rskill install OpenRAL/rskill-robometer_4b-any-general-nf4
+openral rskill install OpenRAL/rskill-robometer_4b-any-general
 ```
 
 ```python
@@ -197,13 +197,14 @@ The model emits no action chunks and has no proprioception contract.
 
 | Field | Value |
 |---|---|
-| `name` | `OpenRAL/rskill-robometer_4b-any-general-nf4` |
+| `name` | `OpenRAL/rskill-robometer_4b-any-general` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s2` / `reward` |
 | `runtime` | `pytorch` |
-| `quantization.dtype` / `scheme` | `int4` / `nf4` |
-| `weights_uri` | `hf://OpenRAL/rskill-robometer_4b-any-general-nf4` (pre-quantized NF4, meta-loadable; built from the SHA-pinned upstream `source_repo`) |
+| `quantization.dtype` / `scheme` | `bf16` (variant `int4` / `nf4`, `pro_default`) |
+| `weights_uri` | `hf://robometer/Robometer-4B@beef63b` (upstream, bf16; processor from the pinned Qwen3-VL-4B-Instruct base) |
+| `quantization.variants.int4.weights_uri` | `hf://OpenRAL/rskill-robometer_4b-any-general@554736f` (pre-quantized NF4, meta-loadable; built from the upstream above) |
 | `min_vram_gb.bf16` | 9.0 GB |
 | `min_vram_gb.int4` | 5.5 GB |
 | `reward.frame_window_s` / `target_fps` | 40.0 s / 3.0 fps (the Reasoner's verify scores the whole attempt start→now, not a trailing slice) |

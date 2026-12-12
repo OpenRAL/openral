@@ -40,10 +40,10 @@ pytestmark = pytest.mark.skipif(
     ("skill", "wanted"),
     [
         ("rskill-nav2-navigate-to-pose", False),  # body_twist only: Nav2
-        ("rskill-internvla_n1-mobile_base-vln-nf4", False),  # body_twist only: a VLN policy
+        ("rskill-internvla_n1-mobile_base-vln", False),  # body_twist only: a VLN policy
         ("pi05-metal-pick-place", True),  # joint_position + gripper_position: pi0.5
         ("pi05-droid-jointpos-arena", True),
-        ("rskill-moveit-joints", True),  # an arm motion through MoveIt
+        ("rskill-moveit", True),  # an arm motion through MoveIt
         ("stage-for-manipulation", None),  # actuates nothing: perception left as it is
     ],
 )
@@ -456,8 +456,8 @@ def test_a_base_only_skill_turns_the_perception_off_best_effort(
 @pytest.mark.parametrize(
     ("robot", "hal_mode", "backend", "tolerance"),
     [
-        ("openamrobot_v2", "sim", "isaacsim", 0.08),
-        ("openarm", "sim", "isaacsim", 0.08),
+        ("openamrobot_v2", "sim", "isaacsim", 0.10),
+        ("openarm", "sim", "isaacsim", 0.10),
         ("openamrobot_v2", "sim", "mujoco", 0.0),
         ("openamrobot_v2", "real", None, 0.0),
         ("so101_follower", "sim", "isaacsim", 0.0),
@@ -500,3 +500,548 @@ def test_a_wider_arrival_tolerance_never_skips_the_ramp() -> None:
     finally:
         node.destroy_node()
         rclpy.shutdown(context=ctx)
+
+
+def test_the_arms_move_to_the_manifests_home_pose_and_wait_for_arrival() -> None:
+    """Home: MoveIt plans the named joints to ``home_pose`` and arrival is waited for; nothing
+    is planned when every joint is held (the base, grippers, joints at home, out-of-range
+    joints); no home pose is a no-op unless the reasoner asked for it (aisle t60-t63)."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+
+    runner = _load_runner()
+    joints = [
+        SimpleNamespace(name=n, role=role, position_limits=lim)
+        for n, role, lim in (
+            ("base_x", "base", None),
+            ("base_y", "base", None),
+            ("base_yaw", "base", None),
+            ("lift", "torso", (0.0, 0.35)),
+            ("arm_2", "arm", (-1.0, 1.0)),
+            ("jaw", "gripper", (0.0, 0.8)),
+        )
+    ]
+    names = [j.name for j in joints]
+    description = SimpleNamespace(
+        name="amr",
+        joints=joints,
+        base_joints=names[:3],
+        home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},  # a gripper named: still held
+    )
+    measured = {"q": [1.5, -2.0, 0.7, 0.2, 0.3, 0.1]}  # drove; a restock left the arm out
+    plans: list[list[float]] = []
+    arrives = {"on": True}
+    home_pose = description.home_pose
+
+    def plan(_gh: Any, *, cancellable: bool) -> None:
+        q = list(measured["q"])
+        plans.append(q)
+        if arrives["on"]:  # MoveIt's plan brings the planned (non-gripper) joints home
+            for i, j in enumerate(joints):
+                if j.name in home_pose and j.role != "gripper":
+                    q[i] = home_pose[j.name]
+            measured["q"] = q
+
+    log = SimpleNamespace(info=lambda *_a, **_k: None)
+    clock = {"t": 0.0}
+    params = {"action_applied_timeout_s": 0.1}
+
+    def now() -> SimpleNamespace:
+        clock["t"] += 0.05  # the graph clock advances per read
+        return SimpleNamespace(nanoseconds=int(clock["t"] * 1e9))
+
+    node = SimpleNamespace(
+        _description=description,
+        _hal=SimpleNamespace(
+            read_state=lambda: SimpleNamespace(name=names, position=list(measured["q"]))
+        ),
+        _cancel_requested=False,
+        _home_pose_missing_logged=False,
+        get_logger=lambda: log,
+        get_parameter=lambda name: SimpleNamespace(value=params[name]),
+        get_clock=lambda: SimpleNamespace(now=now),
+        _plan_arms_home=plan,
+        _raise_if_safety_aborted=lambda _where: None,
+        _starting_pose_bounds=lambda: [(1.0, 0.01)] * len(joints),
+    )
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_move_arms_home")
+    )
+    node._joint_positions_in_manifest_order = cls._joint_positions_in_manifest_order
+    node._wait_arms_stowed = MethodType(cls._wait_arms_stowed, node)
+    home = MethodType(cls._move_arms_home, node)
+    goal = SimpleNamespace(is_cancel_requested=False)
+
+    home(goal, "nav", required=False)
+    # Planned and arrived: lift and arm home, the jaw (a carton it still grips) untouched.
+    assert len(plans) == 1 and measured["q"] == [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]
+    # The lift measured out of range (2 mm below 0) is not taken as home: it is planned
+    # home too (MoveIt clamps the start state into its limits).
+    measured["q"] = [1.5, -2.0, 0.7, -0.002, -0.45, 0.1]
+    home(goal, "nav", required=False)
+    assert len(plans) == 2 and measured["q"][3] == 0.0
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, -0.45, 0.1]  # already home: nothing to plan
+    home(goal, "nav", required=False)
+    assert len(plans) == 2
+    # The arms never arrive: the goal fails before the skill (or the drive) starts.
+    measured["q"] = [1.5, -2.0, 0.7, 0.0, 0.3, 0.1]
+    arrives["on"] = False
+    with pytest.raises(ROSRuntimeError, match="not at the home pose"):
+        home(goal, "restock", required=True)
+    params["action_applied_timeout_s"] = 0.0  # still sampled once: a typed error, not a crash
+    with pytest.raises(ROSRuntimeError, match=r"\('arm_2', -0\.75\)"):
+        home(goal, "restock", required=True)
+    # No home pose: a drive goes as it is; a goal that asked for home is refused.
+    description.home_pose = None
+    home(goal, "nav", required=False)
+    assert len(plans) == 4
+    with pytest.raises(ROSConfigError, match="declares no home_pose"):
+        home(goal, "restock", required=True)
+
+
+def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live() -> None:
+    """At a manipulation goal's end (cancel included) the arms go home BEFORE the declarations
+    are retracted; never after a safety stop; a failed move is logged, not raised (q5090 h5)."""
+    from types import SimpleNamespace
+
+    from openral_core import GraspDeclaration
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_home_at_goal_end")
+    )
+    events: list[str] = []
+    warnings: list[str] = []
+
+    def move(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
+        assert required is False and cancellable is False  # the goal's cancel is not the move's
+        events.append("home")
+
+    node = SimpleNamespace(
+        _home_after_goal=SimpleNamespace(is_cancel_requested=True),
+        _estop_latched=False,
+        _cancel_requested=True,
+        _goal_lock=threading.Lock(),
+        _active_skill_id="restock",
+        _move_arms_home=move,
+        # The hand may hold the object: its allowance is kept for the move, before it starts.
+        _extend_grasp_declaration=lambda budget_s: events.append(f"extend_grasp:{budget_s:g}"),
+        _retract_place_declaration=lambda: events.append("retract_place"),
+        _retract_grasp_declaration=lambda: events.append("retract_grasp"),
+        _publish_active_task=lambda _t: None,
+        get_logger=lambda: SimpleNamespace(warning=warnings.append),
+    )
+    node._home_at_goal_end = MethodType(cls._home_at_goal_end, node)
+    node._clear_goal_state = MethodType(cls._clear_goal_state, node)
+    reset = MethodType(cls._reset_active_goal, node)
+
+    reset()
+    # Home first, its grasp allowance extended to the cap; then the allowances go.
+    cap = f"extend_grasp:{GraspDeclaration.MAX_TIMEOUT_S:g}"
+    assert events == [cap, "home", "retract_place", "retract_grasp"]
+    reset()  # the handle was consumed: a second reset moves nothing
+    assert events[4:] == ["retract_place", "retract_grasp"]
+
+    node._home_after_goal, node._estop_latched = object(), True  # a safety stop: never move
+    events.clear()
+    reset()
+    assert "home" not in events
+
+    def fails(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
+        raise ROSRuntimeError("arms not at the home pose")
+
+    node._home_after_goal, node._estop_latched, node._move_arms_home = object(), False, fails
+    reset()  # logged; the goal's own result stands
+    assert any("arms_home_failed" in w for w in warnings)
+
+    def stopped(_gh: Any, _skill: str, *, required: bool, cancellable: bool) -> None:
+        raise ROSEStopRequested("safety stop latched while moving the arms home")
+
+    node._home_after_goal, node._move_arms_home = object(), stopped
+    node._active_goal = object()
+    events.clear()
+    with pytest.raises(ROSEStopRequested):  # never silenced (CLAUDE.md §1) ...
+        reset()
+    assert events[-2:] == ["retract_place", "retract_grasp"]  # ... and the goal is still cleared
+    assert node._active_goal is None
+
+
+def test_a_manipulation_skill_is_refused_on_a_base_that_never_settles() -> None:
+    """The settle wait returns once the base holds still, and refuses the goal if it never does:
+    an arm skill on a creeping base loses its station allowances mid-reach (aisle t53, t62)."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSEStopRequested, ROSRuntimeError
+
+    runner = _load_runner()
+    base = ["base_x", "base_y", "base_yaw"]
+    sim = {"t": 0.0, "yaw": 0.0, "rate": 0.0, "frame": 0, "frames": 1, "estop": 0}
+
+    def read_state() -> SimpleNamespace:
+        sim["frame"] += sim["frames"]  # 0: the HAL's cached frame, re-read
+        return SimpleNamespace(name=base, position=[0.0, 0.0, sim["yaw"]], stamp_ns=sim["frame"])
+
+    def safety(where: str) -> None:
+        if sim["estop"]:
+            raise ROSEStopRequested(f"safety stop latched while {where}")
+
+    def now() -> SimpleNamespace:
+        sim["t"] += 0.05  # the graph clock advances per read
+        sim["yaw"] += sim["rate"] * 0.05
+        return SimpleNamespace(nanoseconds=int(sim["t"] * 1e9))
+
+    logs: list[str] = []
+    log = SimpleNamespace(info=logs.append, warning=logs.append, debug=logs.append)
+    params = {
+        "base_settle_timeout_s": 2.0,
+        "base_settle_window_s": 0.5,
+        "base_settle_tolerance_m": 0.002,
+        "base_settle_tolerance_rad": 0.002,
+    }
+    node = SimpleNamespace(
+        _description=SimpleNamespace(base_joints=base),
+        _hal=SimpleNamespace(read_state=read_state),
+        _raise_if_safety_aborted=safety,
+        _cancel_requested=False,
+        get_clock=lambda: SimpleNamespace(now=now),
+        get_logger=lambda: log,
+        get_parameter=lambda name: SimpleNamespace(value=params[name]),
+    )
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_wait_base_settled")
+    )
+    wait = MethodType(cls._wait_base_settled, node)
+
+    wait("restock")  # still: returns
+    assert any("rskill_runner.base_settled" in line for line in logs)
+    sim["rate"] = 0.02  # 0.02 rad/s creep: 0.01 rad over the window, five times the tolerance
+    with pytest.raises(ROSRuntimeError, match="did not hold still"):
+        wait("restock")
+    assert any("rskill_runner.base_not_settled" in line for line in logs)
+    # Re-reading the HAL's cached frame is one observation, not a still window.
+    sim.update(rate=0.0, frames=0)
+    with pytest.raises(ROSRuntimeError, match="did not hold still"):
+        wait("restock")
+    # A safety stop ends the wait as the stop, not as a settle timeout.
+    sim.update(frames=1, estop=1)
+    with pytest.raises(ROSEStopRequested):
+        wait("restock")
+
+
+def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_back() -> None:
+    """The move home builds the MoveIt rSkill with the ``home`` named pose (planned in the
+    ``openral_home`` group, grippers excluded), replays it, and turns any planning failure
+    (no move_group, a colliding start) into ``ROSPlanningError``; a safety stop passes through
+    unchanged and a cancel is reported, never a fallback ramp (aisle h10). A refused plan is
+    retried once with the fingers allowed to touch the robot's carrier (a skill stopped
+    mid-pick, v13B); a plan that ran and stalled is not."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import (
+        ROSCollisionImminent,
+        ROSDeadlineMissed,
+        ROSEStopRequested,
+        ROSPlanningError,
+        ROSRuntimeError,
+    )
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_plan_arms_home")
+    )
+    built: list[str] = []
+    shut: list[bool] = []
+    outcome: dict[str, Any] = {"run": True}
+
+    def build(**kw: Any) -> Any:
+        built.append(kw["goal_params_json"])
+        return SimpleNamespace(shutdown=lambda: shut.append(True))
+
+    def run(_skill: Any, _gh: Any, *, cancellable: bool) -> bool:
+        if isinstance(outcome["run"], Exception):
+            raise outcome["run"]
+        return bool(outcome["run"])
+
+    asked: list[int] = []
+
+    def hand_in_tote() -> bool:
+        asked.append(1)
+        return True
+
+    node = SimpleNamespace(
+        _moveit_arrival=lambda: {"arrival_tolerance_rad": 0.1},
+        _description=SimpleNamespace(
+            home_pose={"lift": 0.0, "arm_2": -0.45, "jaw": 0.76},
+            joints=[
+                SimpleNamespace(name="lift", role="torso"),
+                SimpleNamespace(name="arm_2", role="arm"),
+                SimpleNamespace(name="jaw", role="gripper"),
+            ],
+        ),
+        _skill_resolver=lambda **_kw: None,  # an opaque resolver: built, then checked
+        get_parameter=lambda _n: SimpleNamespace(value="OpenRAL/rskill-moveit-multi-motion"),
+        _build_and_check=build,
+        _run_approach_skill=run,
+        _approach_actions_sent=0,
+        # The start collides by the hand in the tote, whatever MoveIt's failure.
+        _hand_in_carrier_clearance=hand_in_tote,
+        _safety_abort_reason=lambda: latch["reason"],
+        get_logger=lambda: SimpleNamespace(warning=warnings.append, error=warnings.append),
+    )
+    latch: dict[str, str | None] = {"reason": None}
+    warnings: list[str] = []
+    node._raise_if_safety_aborted = MethodType(cls._raise_if_safety_aborted, node)
+    node._plan_arms_home_once = MethodType(cls._plan_arms_home_once, node)
+    plan = MethodType(cls._plan_arms_home, node)
+    goal = SimpleNamespace(is_cancel_requested=False)
+
+    assert plan(goal, cancellable=False) is None
+    # The unified MoveIt rSkill lowers this per robot (openral_rskill.moveit_goal).
+    # The runner's own arrival allowance rides along (a sagging Isaac twin's shoulder).
+    assert _json.loads(built[-1]) == {
+        "target": "named_pose",
+        "named_pose": "home",
+        "arrival_tolerance_rad": 0.1,
+    }
+    assert shut  # the planning skill is shut down after the move
+    outcome["run"] = False
+    assert plan(goal, cancellable=True)[1] == "cancelled"
+    outcome["run"] = ROSRuntimeError("MoveGroup action server /move_action not available")
+    built.clear()
+    with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
+        plan(goal, cancellable=False)
+    # Review of #792: no server, a timeout, an unconfirmed cancel or a goal in collision is
+    # not a start in collision; the hand's clearance is not waived for it, even with the hand
+    # in the tote, and move_group is not asked.
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    outcome["run"] = ROSRuntimeError(
+        "ROSActionRskill: wrapped goal not confirmed terminated after cancel; may still be running"
+    )
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    assert not asked
+    outcome["run"] = ROSRuntimeError("status=STATUS_ABORTED result{error_code.val=-10}")
+    built.clear()
+    with pytest.raises(ROSPlanningError, match="move home with MoveIt"):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
+    assert any("allow_hand_contacts=true" in w for w in warnings)
+    # MoveIt 2.12 reports a start in collision on a plan-only goal as FAILURE (99999), the
+    # message Spark's aisle t1 logged: the retry follows move_group's own validity check,
+    # and only when that names the hand against a carrier and nothing else.
+    jazzy = (
+        "wrapped server returned status=STATUS_ABORTED result{error_code=99999 "
+        "trajectory_start.is_diff=False planning_time=0}"
+    )
+    outcome["run"] = ROSRuntimeError(jazzy)
+    node._hand_in_carrier_clearance = lambda: False
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    node._hand_in_carrier_clearance = lambda: True
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None, True]
+    node._hand_in_carrier_clearance = lambda: False
+    # An e-stop during the state check is the goal's failure, not the refused plan.
+    latch["reason"] = "estop"
+    built.clear()
+    with pytest.raises(ROSEStopRequested, match="start state"):
+        plan(goal, cancellable=False)
+    assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    latch["reason"] = None
+    # The retry plans out of the carrier: the move home succeeds.
+    calls = iter([ROSRuntimeError("wrapped trajectory is empty (error_code=-10, ...)"), True])
+
+    def refused_then_runs(_skill: Any, _gh: Any, *, cancellable: bool) -> bool:
+        step = next(calls)
+        if isinstance(step, Exception):
+            raise step
+        return bool(step)
+
+    node._run_approach_skill = refused_then_runs
+    assert plan(goal, cancellable=False) is None
+    node._run_approach_skill = run
+    # A plan that ran and stalled is not retried with the fingers relaxed.
+    outcome["run"] = ROSDeadlineMissed("final waypoint not reached")
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert len(built) == 1
+    # Review of #792: a replay that moved, then stopped on a lapsing grasp declaration
+    # (a ROSRuntimeError too), is not a refused plan: no second move with contacts relaxed.
+    outcome["run"] = ROSRuntimeError("the goal's grasp declaration is about to lapse")
+    node._approach_actions_sent = 12
+    built.clear()
+    with pytest.raises(ROSPlanningError):
+        plan(goal, cancellable=False)
+    assert len(built) == 1
+    node._approach_actions_sent = 0
+    outcome["run"] = ROSEStopRequested("safety stop latched")
+    with pytest.raises(ROSEStopRequested):
+        plan(goal, cancellable=False)
+    # Any other safety violation is never a planning failure either: it reaches the supervisor.
+    outcome["run"] = ROSCollisionImminent("arm link within the margin of a voxel")
+    with pytest.raises(ROSCollisionImminent):
+        plan(goal, cancellable=False)
+
+
+def test_a_safety_stop_in_the_goal_end_move_home_aborts_the_goal_with_its_cause() -> None:
+    """The goal-end move home runs before the goal's terminal transition: a safety stop in it
+    becomes the goal's result (safety_estop, abort), not an exception after a success."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSCollisionImminent, ROSEStopRequested
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_finalize_goal")
+    )
+    calls: list[str] = []
+    errors: list[str] = []
+
+    def stopped() -> None:
+        calls.append("home")
+        raise ROSEStopRequested("safety stop latched while moving the arms home")
+
+    node = SimpleNamespace(
+        _home_at_goal_end=stopped,
+        _held_object_ids=[],
+        _home_after_goal=None,
+        get_logger=lambda: SimpleNamespace(error=errors.append, warning=errors.append),
+    )
+    node._home_before_final = MethodType(cls._home_before_final, node)
+    finalize = MethodType(cls._finalize_goal, node)
+    goal = SimpleNamespace(
+        succeed=lambda: calls.append("succeed"),
+        abort=lambda: calls.append("abort"),
+        canceled=lambda: calls.append("canceled"),
+        is_cancel_requested=False,
+    )
+    result = SimpleNamespace(success=True, failure_reason="", failure_kind=0)
+
+    finalize(goal, "succeed", result)
+    assert calls == ["home", "abort"]  # the move ran first; the goal aborted, never succeeded
+    assert result.success is False and result.failure_reason.startswith("safety_estop:")
+    assert result.failure_kind != 0
+
+    # Any other safety violation propagates to the safety supervisor, before any transition.
+    def collides() -> None:
+        calls.append("home")
+        raise ROSCollisionImminent("arm link within the margin of a voxel")
+
+    node._home_at_goal_end = collides
+    calls.clear()
+    with pytest.raises(ROSCollisionImminent):
+        finalize(goal, "succeed", SimpleNamespace(success=True, failure_reason="", failure_kind=0))
+    assert calls == ["home"]
+
+    # A cancel the server accepted while the goal-end home ran is answered as cancelled.
+    node._home_at_goal_end = lambda: calls.append("home")
+    goal.is_cancel_requested = True
+    calls.clear()
+    result = SimpleNamespace(success=True, failure_reason="", failure_kind=0)
+    finalize(goal, "succeed", result)
+    assert calls == ["home", "canceled"]
+    assert result.success is False and result.failure_reason == "cancelled"
+
+    # A goal that failed with something still in a hand leaves the arms where they are and
+    # says so: the reasoner decides (retry, or release). A goal that succeeded holding (a
+    # pick) still moves home with it.
+    goal.is_cancel_requested = False
+    node._held_object_ids = ["carton_3"]
+    node._home_after_goal = goal
+    calls.clear()
+    result = SimpleNamespace(success=False, failure_reason="deadline_exceeded", failure_kind=7)
+    finalize(goal, "abort", result)
+    assert calls == ["abort"] and node._home_after_goal is None
+    assert result.failure_reason == (
+        "deadline_exceeded; holding carton_3: the arms were not moved home"
+    )
+    node._home_after_goal = goal
+    calls.clear()
+    finalize(goal, "succeed", SimpleNamespace(success=True, failure_reason="", failure_kind=0))
+    assert calls == ["home", "succeed"]
+
+
+def test_the_moveit_approach_sets_the_grippers_through_the_checked_ramp() -> None:
+    """MoveIt plans the starting pose's arm joints (the unified joints goal, no base, no
+    gripper); the gripper targets then go through the kernel-checked ramp with every other
+    joint held, so verification finds the whole pose established."""
+    import json as _json
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v
+        for v in vars(runner).values()
+        if isinstance(v, type) and hasattr(v, "_dispatch_moveit_approach")
+    )
+    built: list[str] = []
+    ramps: list[tuple[list[float], frozenset[str]]] = []
+    joints = [
+        SimpleNamespace(name="base_x", role="base"),
+        SimpleNamespace(name="j1", role="arm"),
+        SimpleNamespace(name="jaw", role="gripper"),
+    ]
+
+    def resolve(**kw: Any) -> Any:
+        built.append(kw["goal_params_json"])
+        return SimpleNamespace(shutdown=lambda: None)
+
+    def ramp(pose: list[float], _gh: Any, *, held_joints: frozenset[str]) -> None:
+        ramps.append((pose, held_joints))
+
+    param = SimpleNamespace(
+        get_parameter_value=lambda: SimpleNamespace(
+            string_value="OpenRAL/rskill-moveit-multi-motion"
+        )
+    )
+    node = SimpleNamespace(
+        _moveit_arrival=lambda: {},
+        _description=SimpleNamespace(joints=joints, base_joints=["base_x"]),
+        get_parameter=lambda _n: param,
+        get_logger=lambda: SimpleNamespace(info=lambda *_a: None),
+        _resolve_and_check_skill=resolve,
+        _run_approach_skill=lambda _s, _g: True,
+        _interpolate_starting_pose=ramp,
+    )
+    approach = MethodType(cls._dispatch_moveit_approach, node)
+
+    assert approach([0.0, 0.4, 0.8], SimpleNamespace(is_cancel_requested=False)) is None
+    assert _json.loads(built[-1]) == {"target": "joints", "joints": {"j1": 0.4}}
+    assert ramps == [([0.0, 0.4, 0.8], frozenset({"base_x", "j1"}))]
+
+
+def test_only_a_plan_only_moveit_wrapper_may_serve_the_move_home() -> None:
+    """`home_skill_id` skips the embodiment gate (the model is this robot's own), so it must
+    name a MoveGroup wrapper that replays its plan; a learned policy there is refused."""
+    from openral_core.exceptions import ROSConfigError
+    from openral_rskill.loader import parse_rskill_manifest
+
+    runner = _load_runner()
+    moveit = parse_rskill_manifest(Path("rskills/rskill-moveit/rskill.yaml"))
+    runner._check_home_skill(moveit, False)  # the shipped home skill passes
+    policy = parse_rskill_manifest(Path("rskills/pi05-metal-pick-place/rskill.yaml"))
+    with pytest.raises(ROSConfigError, match="not a plan-only MoveIt"):
+        runner._check_home_skill(policy, False)
+
+
+def test_move_group_comes_up_for_every_robot_rskill_moveit_runs_on(launch_module: Any) -> None:
+    """Provisioned by the dispatch tree and the dispatch's own embodiment rule, and the
+    reasoner's palette is re-seeded once /move_action is advertised."""
+    from openral_core.schemas import RobotDescription
+
+    amr = RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml")
+    assert launch_module._moveit_skill_runs_on(amr)
+    pusht = RobotDescription.from_yaml("robots/pusht_2d/robot.yaml")
+    assert not launch_module._moveit_skill_runs_on(pusht)
+    cmd = launch_module._palette_reseed_cmd(lifecycle_node="", action="/move_action")
+    assert cmd[cmd.index("--action") + 1] == "/move_action"

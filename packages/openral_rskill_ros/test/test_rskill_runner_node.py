@@ -1171,7 +1171,7 @@ def test_safety_loss_aborts_ungrouped_dispatch_instead_of_the_deadline() -> None
 def _make_starting_pose_skill() -> Any:
     """The constant skill carrying a REAL rSkill manifest with a ``starting_pose``.
 
-    ``rskills/rskill-smolvla-so101-eraser_place-bf16`` is an in-tree manifest
+    ``rskills/rskill-smolvla-so101-eraser_place`` is an in-tree manifest
     whose 6-D ``starting_pose`` matches the harness's so100 6-DoF description,
     which is what makes the runner run its starting-pose preamble at all. Real fixture, real
     ``RSkillManifest`` — no hand-built placeholder (CLAUDE.md §1.11). Its embodiment tag is
@@ -1182,7 +1182,7 @@ def _make_starting_pose_skill() -> Any:
 
     skill = _make_constant_skill()
     skill.manifest = load_rskill_manifest(
-        str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place-bf16")
+        str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place")
     ).model_copy(update={"embodiment_tags": ["so100_follower"]})
     return skill
 
@@ -1578,6 +1578,216 @@ def test_untyped_step_failure_carries_unknown_kind() -> None:
     assert not result.success
     assert result.failure_reason.startswith("ValueError:"), result.failure_reason
     assert result.failure_kind == ExecuteRskill.Result.FAILURE_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA out of memory. Tried to allocate 64.00 MiB.",
+        "CUDA error: CUBLAS_STATUS_ALLOC_FAILED when calling `cublasCreate(handle)`",
+    ],
+)
+def test_out_of_memory_while_loading_carries_a_typed_reason(
+    message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CUDA OOM while the policy loads ends typed, never as an empty-reason abort.
+
+    Observed live (two-robot restock aisle): ``to_empty`` OOMed inside the resolver, the
+    raw torch error escaped the execute callback, and the reasoner saw ``failure_kind=0
+    reason=''`` and kept re-dispatching the same load.
+    """
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros import rskill_runner_node
+
+    released: list[BaseException] = []
+    monkeypatch.setattr(rskill_runner_node, "_release_after_load_oom", released.append)
+
+    def _oom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError(message)
+
+    result = _dispatch_and_get_result(_oom)
+    assert len(released) == 1  # the half-loaded policy's VRAM is handed back
+    assert not result.success
+    assert result.failure_reason.startswith("ROSGPUMemoryError:"), result.failure_reason
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+    assert '"gpu_out_of_memory"' in result.evidence_json, result.evidence_json
+
+
+def test_typed_runtime_error_while_loading_keeps_its_kind() -> None:
+    """A resolver's own ``ROSGPUMemoryError`` keeps its typed kind, not FAILURE_UNKNOWN."""
+    from openral_core.exceptions import ROSGPUMemoryError
+    from openral_msgs.action import ExecuteRskill
+
+    def _typed(*_a: Any, **_k: Any) -> Any:
+        raise ROSGPUMemoryError("weights need 9 GiB, 4 GiB free")
+
+    result = _dispatch_and_get_result(_typed)
+    assert not result.success
+    assert result.failure_reason.startswith("ROSGPUMemoryError:"), result.failure_reason
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+    assert '"gpu_out_of_memory"' in result.evidence_json, result.evidence_json
+
+
+_CONFIG = "ROSConfigError: "
+
+
+def _rewrapped(cause: BaseException) -> FileNotFoundError:
+    """lerobot's rewrap: ``raise FileNotFoundError(...) from <the download error>``."""
+    exc = FileNotFoundError("config.json not found on the HuggingFace Hub in OpenRAL/zz")
+    exc.__cause__ = cause
+    return exc
+
+
+def _oom_after_a_404() -> BaseException:
+    """A CUDA OOM raised by a fallback load inside the handler of a Hub 404."""
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    try:
+        raise hub_error("entry_not_found")
+    except Exception:
+        try:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB.") from None
+        except RuntimeError as oom:
+            return oom
+
+
+def _cyclic() -> BaseException:
+    a, b = FileNotFoundError("a"), FileNotFoundError("b")
+    a.__cause__, b.__cause__ = b, a
+    return a
+
+
+@pytest.mark.parametrize(
+    ("case", "prefix", "kind"),
+    [
+        # Observed live (#825 proof): an unpublished repo ended FAILURE_UNKNOWN and was retried.
+        (
+            "repo_not_found",
+            "ROSConfigError: missing on the Hub: RepositoryNotFoundError",
+            "CONFIG_ERROR",
+        ),
+        (
+            "revision_not_found",
+            "ROSConfigError: missing on the Hub: RevisionNotFound",
+            "CONFIG_ERROR",
+        ),
+        (
+            "entry_not_found",
+            "ROSConfigError: missing on the Hub: RemoteEntryNotFound",
+            "CONFIG_ERROR",
+        ),
+        (
+            "gated",
+            "ROSConfigError: OpenRAL Pro rSkill 'meta-llama/Llama-3.1-8B' is gated",
+            "CONFIG_ERROR",
+        ),
+        ("token_rejected", _CONFIG + "the Hub rejected this machine's token", "CONFIG_ERROR"),
+        (
+            "local_file",
+            "ROSConfigError: a file the rSkill needs is missing: /opt/w/x",
+            "CONFIG_ERROR",
+        ),
+        # May clear by itself: never retire on these.
+        ("unavailable", "FileNotFoundError:", "UNKNOWN"),
+        ("timeout", "FileNotFoundError:", "UNKNOWN"),
+        ("offline_online", "LocalEntryNotFoundError:", "UNKNOWN"),
+        ("cycle", "FileNotFoundError:", "UNKNOWN"),
+        # Raised while a 404 was handled: still an OOM, and its VRAM is still released.
+        ("oom_after_404", "ROSGPUMemoryError:", "RUNTIME_ERROR"),
+    ],
+)
+def test_a_missing_resource_while_loading_is_a_config_error(
+    case: str, prefix: str, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A load that can never succeed ends ``FAILURE_CONFIG_ERROR``, so the reasoner retires it.
+
+    The Hub errors come from recorded Hub replies (``tests/unit/fakes``) through
+    ``huggingface_hub``'s own status mapping.
+    """
+    pytest.importorskip("httpx", reason="the recorded Hub replies are httpx responses")
+    pytest.importorskip("huggingface_hub.errors", reason="classifies Hub download errors")
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros import rskill_runner_node
+
+    from tests.unit.fakes.fake_hf_hub_responses import HUB_RESPONSES, hub_error
+
+    monkeypatch.setattr(rskill_runner_node, "_release_after_load_oom", lambda _exc: None)
+    exc: BaseException
+    if case in HUB_RESPONSES:
+        exc = _rewrapped(hub_error(case))
+    elif case == "local_file":
+        exc = FileNotFoundError(2, "No such file or directory", "/opt/w/x")
+    elif case == "timeout":
+        exc = _rewrapped(TimeoutError("read timed out"))
+    elif case == "offline_online":
+        exc = LocalEntryNotFoundError("cannot reach the Hub and the file is not cached")
+    elif case == "cycle":
+        exc = _cyclic()
+    else:
+        exc = _oom_after_a_404()
+
+    def _load(*_a: Any, **_k: Any) -> Any:
+        raise exc
+
+    result = _dispatch_and_get_result(_load)
+    assert not result.success
+    assert result.failure_reason.startswith(prefix), result.failure_reason
+    assert result.failure_kind == getattr(ExecuteRskill.Result, f"FAILURE_{kind}")
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind", "prefix"),
+    [
+        # A Hub outage: typed, but never a config error, so the reasoner keeps the skill.
+        ("unavailable", "RUNTIME_ERROR", "ROSRuntimeError: Failed to download rskill.yaml"),
+        ("repo_not_found", "CONFIG_ERROR", _CONFIG + "missing on the Hub: RepositoryNotFound"),
+    ],
+)
+def test_a_hub_skill_download_error_is_typed_by_the_shared_classifier(
+    reply: str, kind: str, prefix: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Hub-only skill through the real ``ManifestSkillResolver``: the loader types the failure.
+
+    The Hub reply is recorded (``tests/unit/fakes``); ``hf_hub_download`` raises the
+    exception ``huggingface_hub`` itself maps it to.
+    """
+    pytest.importorskip("httpx", reason="the recorded Hub replies are httpx responses")
+    import huggingface_hub
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill_ros.rskill_runner_node import ManifestSkillResolver
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    exc = hub_error(reply)
+
+    def _download(**_k: Any) -> str:
+        raise exc
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+    resolver = ManifestSkillResolver(search_paths=[tmp_path], hub_fallback=True)
+    result = _dispatch_and_get_result(resolver)
+    assert not result.success
+    assert result.failure_reason.startswith(prefix), result.failure_reason
+    assert result.failure_kind == getattr(ExecuteRskill.Result, f"FAILURE_{kind}")
+    assert "gpu_out_of_memory" not in result.evidence_json  # nothing retires a runtime error
+
+
+def test_offline_and_uncached_is_a_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under ``HF_HUB_OFFLINE=1`` an uncached file never arrives, so the skill retires."""
+    pytest.importorskip("huggingface_hub.errors", reason="classifies Hub download errors")
+    from huggingface_hub import constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from openral_msgs.action import ExecuteRskill
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    exc = LocalEntryNotFoundError("offline mode is on and the file is not cached")
+
+    def _load(*_a: Any, **_k: Any) -> Any:
+        raise exc
+
+    result = _dispatch_and_get_result(_load)
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_CONFIG_ERROR, result.failure_reason
 
 
 def test_successful_goal_reports_failure_kind_none() -> None:
@@ -2402,6 +2612,7 @@ def _judged_run(
     label: str = "cube",
     complete_after_s: float | None = None,
     end_on_success: bool = True,
+    scene_grades: tuple[tuple[float, dict[str, Any]], ...] = (),
 ) -> tuple[Any, float]:
     """Run the constant policy under a success condition; return (Result, seconds it ran).
 
@@ -2411,7 +2622,9 @@ def _judged_run(
     ``/openral/tracked_objects`` reports the cube, at 10 Hz from 0.3 s into the run,
     through the real World State node; ``None`` publishes no tracked-object set at all.
     ``complete_after_s`` calls ``/openral/rskill/complete`` (the completion check's service)
-    that long into the run.
+    that long into the run. ``scene_grades`` are ``(seconds, grade)`` the HAL node's
+    ``/openral/sim/placement_grade`` publishes that long into the run; a negative time
+    publishes it before the goal is sent (the reasoner set the active task first).
     """
     from openral_core import SuccessCondition
     from openral_msgs.action import ExecuteRskill
@@ -2419,6 +2632,7 @@ def _judged_run(
     from pydantic import TypeAdapter
     from rclpy.action import ActionClient
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+    from std_msgs.msg import String
     from std_srvs.srv import Trigger
 
     declared = _scene_success_conditions()
@@ -2437,9 +2651,22 @@ def _judged_run(
                 depth=1,
             ),
         )
+        grade_pub = runtime.world_state_node.create_publisher(
+            String,
+            "/openral/sim/placement_grade",
+            QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                depth=1,
+            ),
+        )
+        grades = sorted(scene_grades, key=lambda g: g[0])
         client = ActionClient(runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.3)
         assert client.wait_for_server(timeout_sec=2.0)
+        while grades and grades[0][0] < 0.0:
+            grade_pub.publish(String(data=json.dumps(grades.pop(0)[1])))
+            _spin_for(executor, 0.2)
         goal = ExecuteRskill.Goal()
         goal.rskill_id = "openral/test-constant-skill"
         goal.prompt = prompt
@@ -2464,6 +2691,8 @@ def _judged_run(
             if complete_after_s is not None and time.monotonic() - t0 >= complete_after_s:
                 complete.call_async(Trigger.Request())
                 complete_after_s = None
+            while grades and time.monotonic() - t0 >= grades[0][0]:
+                grade_pub.publish(String(data=json.dumps(grades.pop(0)[1])))
             if cube_xyz is not None and time.monotonic() >= next_pub:
                 pub.publish(_tracked_cube_msg(cube_xyz, condition.region.frame_id))
                 next_pub += 0.1
@@ -2543,6 +2772,102 @@ def test_a_run_no_success_condition_names_is_unknown(on_scene: bool) -> None:
     assert result.task_outcome == ExecuteRskill.Result.TASK_UNKNOWN
     outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
     assert (outcome.verdict, outcome.source) == (TaskVerdict.UNKNOWN, "none")
+
+
+def _grade(
+    name: str, score: float, prompt: str = _CUBE_PROMPT, *, require_released: bool = True
+) -> dict[str, Any]:
+    return {"prompt": prompt, "grade": name, "score": score, "require_released": require_released}
+
+
+def test_a_success_grade_that_may_count_a_held_object_waits_for_the_release() -> None:
+    """The rubric does not require release, so its success grade may count an object the
+    gripper still holds in the target. Nothing shows the hand empty (no tracked set): the
+    goal runs on to its budget, and its outcome is still the scene's success."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    result, ran_s = _judged_run(
+        deadline_s=2.0, scene_grades=((0.2, _grade("complete", 1.0, require_released=False)),)
+    )
+
+    assert ran_s >= 2.0, "a success grade ended the goal before anything showed the release"
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
+
+
+def test_a_success_grade_ends_the_goal_once_the_tracker_shows_the_hand_empty() -> None:
+    """The same grade, with the tracker reporting the cube resting (not BOUND): let go."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    marker = _scene_success_conditions()[_CUBE_PROMPT].region.pose.xyz
+    result, ran_s = _judged_run(
+        deadline_s=20.0,
+        cube_xyz=marker,
+        scene_grades=((0.2, _grade("complete", 1.0, require_released=False)),),
+    )
+
+    assert result.success, result.failure_reason
+    assert ran_s < 10.0, f"ran {ran_s:.1f} s of a 20 s budget"
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
+
+
+def test_a_scene_grade_published_before_the_goal_decides_it() -> None:
+    """The reasoner sets the active task before it sends the goal, so the HAL grades the
+    prompt (here already ``complete``) before the runner accepts it; the goal still ends
+    on that grade, as succeeded by the scene."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    result, ran_s = _judged_run(deadline_s=20.0, scene_grades=((-1.0, _grade("complete", 1.0)),))
+
+    assert result.success, result.failure_reason
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
+    assert ran_s < 10.0, f"ran {ran_s:.1f} s of a 20 s budget"
+
+
+def test_a_scene_success_grade_of_any_name_succeeds() -> None:
+    """A scene names its success grade (``grades[0]``, the only one scoring 1.0) freely."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    result, _ = _judged_run(deadline_s=20.0, scene_grades=((0.5, _grade("placed", 1.0)),))
+
+    assert result.success, result.failure_reason
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.SUCCEEDED, "scene")
+
+
+def test_a_partial_scene_grade_ends_the_goal_and_says_so() -> None:
+    """The scene grades the placement ``partial``: the scene decides, and a grade above zero
+    ends the goal as ``partial`` (the reasoner moves on) instead of running to its budget."""
+    from openral_core import TaskOutcome, TaskVerdict
+    from openral_msgs.action import ExecuteRskill
+
+    marker = _scene_success_conditions()[_CUBE_PROMPT].region.pose.xyz
+    result, ran_s = _judged_run(
+        deadline_s=3.0,
+        on_goal=True,
+        cube_xyz=marker,
+        scene_grades=((0.1, _grade("partial", 0.5)),),
+    )
+
+    assert ran_s < 3.0, "a partial grade must end the goal"
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert (outcome.verdict, outcome.source) == (TaskVerdict.PARTIAL, "scene")
+    assert result.task_outcome == ExecuteRskill.Result.TASK_PARTIAL
+
+
+def test_another_prompts_scene_grade_never_decides_the_goal() -> None:
+    """A grade of a different prompt (a previous goal's, published late) is not this goal's."""
+    from openral_core import TaskOutcome, TaskVerdict
+
+    result, ran_s = _judged_run(
+        deadline_s=1.5, scene_grades=((0.2, _grade("complete", 1.0, prompt="restock x")),)
+    )
+
+    assert ran_s >= 1.5
+    outcome = TaskOutcome.model_validate_json(result.task_outcome_json)
+    assert outcome.verdict is TaskVerdict.UNKNOWN and outcome.source == "none"
 
 
 def test_a_goal_with_an_invalid_success_condition_is_refused() -> None:

@@ -77,6 +77,17 @@ uint8 DROP_ATTACHED_OVERFLOW      = 108
 # `place_advisory_max_consecutive` in a row latches KIND_COLLISION).
 uint8 DROP_PLACE_ADVISORY         = 109
 
+# #349 workspace brake, openral-pro#109: a command the kernel refused for
+# `workspace_contact_hold_max_consecutive` chunks in a row while the arm, held at
+# its last accepted command, stayed clear. This chunk was dropped without a latch
+# and the run of holds starts again: the goal ends, no operator reset is needed.
+uint8 DROP_WORKSPACE_HOLD_EXHAUSTED = 110
+
+# Not a drop: the kernel is publishing a hold in place of a refused command and
+# has done so for half the cap above. Nothing is dropped and nothing is latched;
+# the next accepted chunk publishes DROP_NONE.
+uint8 HOLD_WORKSPACE             = 200
+
 # Nothing is being dropped. Published explicitly on every clear /
 # recovery transition and on lifecycle activation; never left implicit,
 # because a default-initialised message would otherwise read as

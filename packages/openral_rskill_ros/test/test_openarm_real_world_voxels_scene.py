@@ -308,7 +308,7 @@ def test_deploy_refuses_a_scene_that_names_the_zed(tmp_path: Path, hal_mode: str
 
 # ── Vision attachment leg (DeployRuntime.vision_attachment) ──────────────────
 
-_SEGMENTER_MANIFEST = _REPO_ROOT / "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+_SEGMENTER_MANIFEST = _REPO_ROOT / "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
 
 
 def _scene_with_vision_leg(tmp_path: Path, *, enabled: bool | None) -> Path:
@@ -685,7 +685,7 @@ def test_the_launch_refuses_vision_bounds_past_the_kernels_voxel_path(
 
 @pytest.mark.usefixtures("calibrated_openarm")
 def test_the_real_detector_reads_the_zed_driver_camera_info() -> None:
-    """``top`` is the manifest's sim stand-in (frame ``world``, fx 640); on Thor it is the ZED's
+    """``top`` is the manifest's sim stand-in (frame ``world``); on the real cell it is the ZED's
     rectified left image. The detector must get the DRIVER's CameraInfo beside the unit
     binding's topic — not ``/openral/cameras/top/camera_info``, which the sensor leg rebuilds
     from the stand-in — so the world-state lift projects through the real frame and K."""
@@ -700,7 +700,7 @@ def test_the_real_detector_reads_the_zed_driver_camera_info() -> None:
     assert params["sensor_id"] == "top"
     assert params["primary_camera"] == "top"
     assert params["image_topic"] == "/openral/cameras/top/image"
-    assert params["camera_infos"] == ("top=/zed/zed_node/rgb/color/raw/camera_info",)
+    assert params["camera_infos"] == ("top=/zed/zed_node/rgb/color/rect/camera_info",)
 
 
 @pytest.mark.usefixtures("calibrated_openarm")

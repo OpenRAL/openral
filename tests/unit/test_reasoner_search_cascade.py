@@ -52,7 +52,7 @@ def test_non_search_actions_reset_the_cascade() -> None:
     # search episode so the next streak starts fresh.
     assert _resets_search_episode(
         ExecuteRskillTool(
-            rskill_id="OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+            rskill_id="OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
             prompt="pick the milk",
         )
     )

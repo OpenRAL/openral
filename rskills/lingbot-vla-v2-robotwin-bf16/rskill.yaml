@@ -9,9 +9,8 @@
 #
 # Runs IN-PROCESS through lerobot>=0.7's vendored LingbotVLAV2Policy
 # (openral_sim.policies.lingbot_vla_v2): no Triton-MoE kernels and no
-# transformers 4.57 pin, so no sidecar venv. The sidecar family
-# (`lingbot_vla2`, rskills/lingbot-vla2-robotwin) keeps the upstream-format
-# foundation checkpoint and its 8 GB NF4 path.
+# transformers 4.57 pin, so no sidecar venv. (The `lingbot_vla2` sidecar rSkill
+# for the upstream foundation checkpoint was retired by ADR-0139.)
 #
 # Contract (checkpoint config.json + policy_preprocessor.json): 3 cameras
 # cam_high / cam_left_wrist / cam_right_wrist (resized with padding to 256x256),
@@ -21,7 +20,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin-bf16"
+name: "OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"

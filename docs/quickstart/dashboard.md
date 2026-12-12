@@ -34,6 +34,7 @@ What the UI shows comes from the **robot manifest**, which the deploy writes at 
 
 - **Panels**: robot identity, one camera per image sensor (`left`, `center` or `right`), joints, map, point cloud, reasoner, reward monitor (when it runs), the running rSkill, safety status, system health, metrics, events, world state, and the 3D view when the bridge runs. Operators can show, hide and reorder the tabs.
 - **Actions**: `estop`, `estop_reset` (with a "work cell clear?" confirmation), `prompt` (when the reasoner runs), and one `skill:<rskill id>` per installed rSkill the robot can run, whose form is the rSkill's `goal_params_schema`. Skills appear only with `OPENRAL_DASHBOARD_WRITE_CONTROLS=1`.
+- **Voice prompts** (robot console builds after OpenRAL/platform#207; the pinned `ROBOT_UI` gets it with its next bump): the mic button by the prompt records until you pause (or press it again, at most 15 s). The robot's own Whisper (`POST /api/transcribe`) turns the clip into text, which is added to the prompt field. It is not sent on its own: read it and press **Send**, and it goes out as the `prompt` action. A clip with no speech is not sent to Whisper. Browsers give a page the microphone only in a secure context: on the robot's screen (`http://localhost:4318`) and on openral.com it works; on the robot's plain-HTTP LAN page the button is disabled and says why. Through the tunnel a clip may be at most 4 MiB and 30 s decoded.
 
 Cameras are polled JPEG snapshots, never video.
 
@@ -79,7 +80,7 @@ What `link` does:
 - Installs the user systemd service `openral-tunnel.service` (with `loginctl enable-linger`), so the tunnel is up after every reboot. `--no-service` skips it, as does a machine without user systemd (a container); the dashboard then runs the tunnel as its own child.
 - At deploy start a linked robot fetches its settings from openral.com (cached for offline starts); a variable already set on the robot wins. A robot's rSkill list (`OPENRAL_RSKILLS`, Hugging Face repo ids) is installed at `deploy run|sim` start: Apache-2.0 / MIT / BSD rSkills install on their own, others are skipped with the `openral rskill install <id>` to run by hand. A failure never stops the deploy. `--no-rskill-install` or `OPENRAL_RSKILL_AUTO_INSTALL=0` turns this off.
 
-**Several linked robots on one host** (a multi-robot `deploy sim` scene): link each with its own enrolment and no service: `OPENRAL_ROBOT_ENROLMENT=~/.config/openral/robots/<scene id>/<robot name>/robot.json openral robot link --no-service <code>`. The deploy gives each robot's remote listener its own port (`4350 + i`, through `OPENRAL_DASHBOARD_REMOTE_PORT`) and runs one router on `127.0.0.1:4319`; every robot still checks its own tokens. Port 4319 belongs to the router while the scene runs, so a host robot's own dashboard started then keeps its local listener and E-STOP but turns its remote listener off (it warns).
+**Several linked robots on one host** (a fleet scene started by `openral deploy fleet`, OpenRAL Pro): link each with its own enrolment and no service: `OPENRAL_ROBOT_ENROLMENT=~/.config/openral/robots/<scene id>/<robot name>/robot.json openral robot link --no-service <code>`. `deploy fleet` gives each robot's remote listener its own port (`4350 + i`, through `OPENRAL_DASHBOARD_REMOTE_PORT`) and runs one router on `127.0.0.1:4319`; every robot still checks its own tokens. Port 4319 belongs to the router while the scene runs, so a host robot's own dashboard started then keeps its local listener and E-STOP but turns its remote listener off (it warns).
 
 To unlink, remove the robot on openral.com, then:
 
@@ -110,7 +111,7 @@ A pinned [Lichtblick](https://github.com/Lichtblick-Suite/lichtblick) web build 
 | `POST /api/actions/{id}` | Run an action: body `{"args": {...}}` |
 | `POST /api/viz/ticket` · `WS /ws` | The 3D view's ticket and bridge proxy |
 | `GET /api/traces` · `GET /api/spans/{trace_id}` | Trace index (`openral replay`) |
-| `POST /api/transcribe` | Speech to text on the host (local Whisper) |
+| `POST /api/transcribe` | Speech to text on the host (local Whisper): body is the audio (WAV, WebM/Opus, …), at most 25 MiB and 120 s decoded (4 MiB and 30 s through the tunnel), one clip at a time (503 while busy); prompt rules apply |
 | `POST /v1/{traces,metrics,logs}` | OTLP/HTTP receiver (this machine, or the LAN with `OPENRAL_DASHBOARD_LAN_INGEST=1`; never through the tunnel) |
 | `GET /healthz` | `{"status": "ok"}` |
 

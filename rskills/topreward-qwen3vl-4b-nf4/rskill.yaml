@@ -1,5 +1,5 @@
 schema_version: "0.1"
-name: "OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4"
+name: "OpenRAL/rskill-topreward_qwen3vl_4b-any-general"
 version: "0.1.0"
 # rSkill packaging is uniformly Apache-2.0. The TOPReward *method* is MIT and
 # the wrapped Qwen3-VL-4B-Instruct *weights* are themselves Apache-2.0
@@ -23,23 +23,30 @@ actuators_required: []
 
 runtime: "pytorch"
 
-# Pre-quantized NF4 (bitsandbytes) checkpoint of the Qwen3-VL-4B backbone, HOSTED
-# at weights_uri so consumers load the packed 4-bit weights DIRECTLY — no 8.3 GB
-# bf16 download, no re-quantize. lerobot's STOCK `TOPRewardModel` reads the
-# `quantization_config` baked into the checkpoint's config.json and loads 4-bit
-# with no OpenRAL subclass. Measured: 2.89 GB on disk, 3.13 GB peak for an
-# 8-frame Qwen3-VL forward on an 8 GB GPU. transformers 5.x (no downgrade pin).
+# Default bf16: the off-the-shelf Qwen3-VL-4B-Instruct at `weights_uri` (open;
+# ~8.9 GB of weights, a >= 12 GB GPU). Variant int4 (OpenRAL Pro's pro_default,
+# ADR-0123/0139): a pre-quantized NF4 (bitsandbytes) checkpoint of the backbone at
+# the variant's own pinned weights_uri, so Pro loads the packed 4-bit weights
+# DIRECTLY — no 8.3 GB bf16 download, no re-quantize. lerobot's STOCK
+# `TOPRewardModel` reads the `quantization_config` baked into the pack's config.json
+# and loads 4-bit with no OpenRAL subclass. Measured: 2.89 GB on disk, 3.13 GB peak
+# for an 8-frame Qwen3-VL forward on an 8 GB GPU. transformers 5.x (no downgrade
+# pin). `extra` records the variant's scheme.
 quantization:
-  dtype: "int4"
+  dtype: "bf16"
   backend: "pytorch"
   extra:
     scheme: "nf4"
     quantizer: "bitsandbytes"
     compute_dtype: "bfloat16"
     double_quant: "true"
-    # Hosted pre-quantized checkpoint; config.json carries the BitsAndBytesConfig,
-    # so lerobot's stock loader materializes 4-bit directly (no subclass).
+    # The int4 variant's pack: its config.json carries the BitsAndBytesConfig, so
+    # lerobot's stock loader materializes 4-bit directly (no subclass).
     loader: "lerobot.rewards.topreward.TOPRewardModel (stock; 4-bit from config.json)"
+  variants:
+    int4:
+      weights_uri: "hf://OpenRAL/rskill-topreward_qwen3vl_4b-any-general@53746590ae04b6a3e4e9b1ef0247b6041f240873"
+  pro_default: "int4"
 
 min_vram_gb:
   fp32: 18.0
@@ -47,17 +54,16 @@ min_vram_gb:
   int4: 3.2  # measured 3.13 GB peak (8-frame prefix forward, RTX 4070 Laptop 8 GB)
 
 # TOPReward is ZERO-SHOT: the "weights" are the off-the-shelf (Apache-2.0)
-# Qwen3-VL-4B-Instruct VLM. OpenRAL hosts a pre-quantized NF4 copy so nobody
-# re-quantizes: weights_uri points at THIS repo (self-referencing, like Robometer);
-# source_repo credits the upstream bf16 backbone.
-weights_uri: "hf://OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4@53746590ae04b6a3e4e9b1ef0247b6041f240873"
+# Qwen3-VL-4B-Instruct VLM, pinned. OpenRAL hosts a pre-quantized NF4 copy in THIS
+# repo (the int4 variant above) so nobody re-quantizes.
+weights_uri: "hf://Qwen/Qwen3-VL-4B-Instruct@ebb281ec70b05090aa6165b016eac8ec08e71b17"
 
 chunk_size: 1
 latency_budget:
   # S2-cadence monitor over a frame window; not a per-control-step signal.
   per_chunk_ms: 3000.0
 
-source_repo: "hf://Qwen/Qwen3-VL-4B-Instruct"
+source_repo: "hf://Qwen/Qwen3-VL-4B-Instruct@ebb281ec70b05090aa6165b016eac8ec08e71b17"
 paper_url: "https://arxiv.org/abs/2602.19313"
 
 # Reward / progress-monitor contract. TOPReward's model returns ONE clip-level
@@ -84,7 +90,8 @@ reward:
   default_patience_s: 30.0
 
 description: >
-  TOPReward (arXiv 2602.19313) as an NF4 reward rSkill on lerobot 0.6.0. A
+  TOPReward (arXiv 2602.19313) as a reward rSkill on lerobot 0.6.0 (bf16 by
+  default, plus an NF4 int4 variant under OpenRAL Pro). A
   ZERO-SHOT reward: asks an off-the-shelf Qwen3-VL-4B VLM how likely the task
   instruction is given the rollout video, reading log P("True") as the signal.
   Per-frame progress (0-1) comes from lerobot's prefix sweep. Runs parallel to a

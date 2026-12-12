@@ -3,10 +3,17 @@
 Native LeRobot backend (lerobot >= 0.6.0): ``lerobot.rewards.robometer.
 RobometerRewardModel``, a vanilla ``AutoModelForImageTextToText`` (Qwen3-VL-4B,
 3 prediction heads) loaded via plain ``transformers`` — no ``robometer`` git
-package, no ``auto_map``, no pinned ``transformers==4.57.1``. To fit an 8 GB
-GPU it loads OpenRAL's NF4 checkpoint
-(``OpenRAL/rskill-robometer_4b-any-general-nf4``, ~3.3 GB resident) directly
-into the native module: meta-build the skeleton (empty architecture from
+package, no ``auto_map``, no pinned ``transformers==4.57.1``. Two loads, by the
+rSkill's resolved dtype (ADR-0139):
+
+- ``bf16`` (open default): the SHA-pinned upstream ``robometer/Robometer-4B``
+  (~8.9 GB, needs a >= 12 GB GPU) is meta-built and filled with its own tensors
+  under the same key remap. That checkpoint ships no tokenizer or processor, so
+  lerobot's encoder step builds them from the pinned Qwen3-VL-4B-Instruct base and
+  registers Robometer's special tokens (``RobometerEncoderProcessorStep``).
+- ``nf4`` (the int4 variant, OpenRAL Pro): to fit an 8 GB GPU it loads the
+  variant's NF4 pack (``OpenRAL/rskill-robometer_4b-any-general`` at its pinned
+  revision, ~3.3 GB resident) directly into the native module: meta-build the skeleton (empty architecture from
 ``lerobot/Robometer-4B``'s baked ``vlm_config``, no Qwen download), drop the
 dead-weight ``lm_head`` (Robometer reads only hidden states), install empty
 ``Linear4bit`` shells, remap upstream keys (``model.language_model.*`` /
@@ -60,7 +67,15 @@ def _split_repo_rev(weights: str) -> tuple[str, str | None]:
     return weights, None
 
 
-def _resolve_local_dir(weights: str) -> str:
+# The upstream checkpoint has no tokenizer / processor files; the bf16 load takes
+# them from its base model, pinned (lerobot's step reads ``base_model_id`` unpinned).
+_BF16_PROCESSOR_REPO = "Qwen/Qwen3-VL-4B-Instruct@ebb281ec70b05090aa6165b016eac8ec08e71b17"
+# Files of the upstream training repo the bf16 load reads (not its pickled
+# ``training_args.bin`` or trainer state).
+_BF16_ALLOW = ["*.safetensors", "model.safetensors.index.json", "config.json"]
+
+
+def _resolve_local_dir(weights: str, allow_patterns: list[str] | None = None) -> str:
     """Return a local directory for ``weights`` (snapshot_download if it's an HF id)."""
     weights = weights.removeprefix("local://")
     if os.path.isdir(weights):
@@ -70,7 +85,12 @@ def _resolve_local_dir(weights: str) -> str:
     repo, rev = _split_repo_rev(weights)
     # huggingface_hub 1.33+ (not 1.13) lists the repo tree for a sha pin unless
     # local_files_only, so offline it raised on a cache without a tree listing.
-    return snapshot_download(repo, revision=rev, local_files_only=constants.HF_HUB_OFFLINE)
+    return snapshot_download(
+        repo,
+        revision=rev,
+        allow_patterns=allow_patterns,
+        local_files_only=constants.HF_HUB_OFFLINE,
+    )
 
 
 def _native_config() -> RobometerConfig:
@@ -105,38 +125,61 @@ def _remap_backbone_key(key: str) -> str:
 
 
 class Scorer:
-    """Loads the NF4 Robometer model once and scores clips (discrete -> [0,1])."""
+    """Loads the Robometer model once and scores clips (discrete -> [0,1])."""
 
-    def __init__(self, weights: str, device: str = "cuda", *, meta_buffers: bool = True) -> None:
-        """Load the NF4 checkpoint at ``weights`` onto ``device``.
+    def __init__(
+        self,
+        weights: str,
+        device: str = "cuda",
+        *,
+        quantization: str = "nf4",
+        meta_buffers: bool = True,
+    ) -> None:
+        """Load the checkpoint at ``weights`` onto ``device``.
 
         Args:
             weights: HF repo id (``repo@rev`` allowed) or local directory.
             device: Torch device for the model.
+            quantization: ``nf4`` loads an NF4 pre-quantized pack (OpenRAL Pro);
+                ``none`` loads the full-precision upstream checkpoint at bf16. A
+                checkpoint of the other kind is refused (CLAUDE.md §1.4).
             meta_buffers: Build the skeleton fully on meta (production). ``False``
                 runs every module ``__init__`` for real buffers instead — the
                 equivalence reference ``tests/sim/test_reward_nf4_buffer_equivalence.py``
                 compares the meta load against.
         """
         self.device = device
-        local = _resolve_local_dir(weights)
-        if not q.is_prequantized_checkpoint(local):
+        if quantization not in ("nf4", "none"):
+            raise ROSConfigError(f"Robometer loads nf4 or none (bf16), not {quantization!r}")
+        local = _resolve_local_dir(weights, None if quantization == "nf4" else _BF16_ALLOW)
+        packed = q.is_prequantized_checkpoint(local)
+        if packed != (quantization == "nf4"):
             raise ROSConfigError(
-                f"{local} is not an NF4 pre-quantized checkpoint (no bnb nf4 keys). "
-                "The native scorer loads OpenRAL/rskill-robometer_4b-any-general-nf4; the bf16 "
-                "lerobot/Robometer-4B is too large for an 8 GB GPU."
+                f"{local} is {'an NF4 pack' if packed else 'not an NF4 pack'}, but the "
+                f"Robometer load asked for {quantization!r}: the rSkill's int4 variant points "
+                "at its NF4 pack and its bf16 default at the upstream checkpoint (ADR-0139)."
             )
-        self.cfg, self.model = self._load_prequantized(local, meta_buffers=meta_buffers)
+        if packed:
+            self.cfg, self.model = self._load_prequantized(local, meta_buffers=meta_buffers)
+            processor_dir = local
+        else:
+            self.cfg, self.model = self._load_full_precision(local)
+            from openral_rskill import local_snapshot_dir
+
+            repo, rev = _split_repo_rev(_BF16_PROCESSOR_REPO)
+            processor_dir = local_snapshot_dir(
+                repo, revision=rev, ignore_patterns=["*.safetensors", "*.md"]
+            )
         self.model.eval()
 
         from lerobot.rewards.robometer.processor_robometer import RobometerEncoderProcessorStep
 
-        # Processor from the SAME checkpoint dir: the exact Qwen3-VL tokenizer +
-        # image/video preprocessor the weights shipped with. ``max_frames=None``
+        # Processor from the NF4 pack's own dir (the exact Qwen3-VL tokenizer + image /
+        # video preprocessor it shipped with), or the pinned base for bf16. ``max_frames=None``
         # keeps every frame the node-side client sends (it already subsampled to
         # the activation budget), so progress[] length == frames sent.
         self.step = RobometerEncoderProcessorStep(
-            base_model_id=local,
+            base_model_id=processor_dir,
             max_frames=None,
             use_multi_image=self.cfg.use_multi_image,
             use_per_frame_progress_token=self.cfg.use_per_frame_progress_token,
@@ -144,7 +187,60 @@ class Scorer:
         if device == "cuda":
             torch.cuda.synchronize()
             vram = torch.cuda.memory_allocated() / 1e9
-            print(f"[robometer] ready (native nf4): {vram:.2f} GB on {device}", flush=True)
+            mode = "nf4" if packed else "bf16"
+            print(f"[robometer] ready (native {mode}): {vram:.2f} GB on {device}", flush=True)
+
+    def _load_full_precision(self, local: str) -> tuple[RobometerConfig, Any]:
+        """Meta-build the native module and fill it with the upstream bf16 tensors.
+
+        The upstream shards hold the RBM state dict (``model.language_model.*`` /
+        ``model.visual.*`` + heads), the same keys the NF4 pack was saved from, so
+        the pack path's remap applies. Each shard loads straight onto ``device``.
+        Buffers (rotary ``inv_freq``) are built for real by the modules' own
+        ``__init__``, as the pack path's ``meta_buffers=False`` reference does.
+        """
+        import glob
+
+        from accelerate import init_empty_weights
+        from lerobot.rewards.robometer.modeling_robometer import RobometerRewardModel
+        from safetensors.torch import load_file
+
+        cfg = _native_config()
+        cfg.device = self.device
+        print(f"[robometer] native meta-build, bf16 from {local} ...", flush=True)
+        with init_empty_weights(include_buffers=False):
+            model = RobometerRewardModel(cfg)
+        for c in (
+            model.model.config,
+            getattr(model.model.config, "text_config", None),
+            getattr(model.model.config, "vision_config", None),
+        ):
+            if c is not None:
+                c._attn_implementation = "sdpa"
+        model.model.lm_head = torch.nn.Identity()  # hidden states only (see the pack path)
+        shards = sorted(glob.glob(os.path.join(local, "*.safetensors")))
+        if not shards:
+            raise ROSConfigError(f"{local} holds no *.safetensors")
+        state: dict[str, Any] = {}
+        for shard in shards:
+            raw = load_file(shard, device=self.device)
+            state.update({_remap_backbone_key(k): v.to(torch.bfloat16) for k, v in raw.items()})
+        result = model.load_state_dict(state, strict=False, assign=True)
+        if result.missing_keys:
+            raise ROSConfigError(
+                f"upstream checkpoint lacks {len(result.missing_keys)} Robometer weights: "
+                f"{result.missing_keys[:5]}"
+            )
+        model.to(self.device)  # the real buffers were built on CPU
+        still_meta = [n for n, p in model.named_parameters() if p.is_meta]
+        if still_meta:
+            raise ROSConfigError(f"meta params left after bf16 load: {still_meta[:5]}")
+        print(
+            f"[robometer] loaded bf16 ({len(state)} tensors; unused upstream keys: "
+            f"{len(result.unexpected_keys)})",
+            flush=True,
+        )
+        return cfg, model
 
     def _load_prequantized(
         self, local: str, *, meta_buffers: bool = True
@@ -194,21 +290,25 @@ class Scorer:
         )
         leftover = {k: v for k, v in state.items() if k not in consumed}
         model.load_state_dict(leftover, strict=False, assign=True)
-        # ``original_inv_freq`` is a non-persistent rope buffer equal to
-        # ``inv_freq`` at init (default rope scaling), so it's absent from the
-        # checkpoint — seed it so ``assign_meta_buffers`` can fill it. Any other
-        # rope type rescales ``inv_freq`` at init, so the copy would be wrong.
-        for bname, _buf in list(model.named_buffers()):
-            if bname.endswith("original_inv_freq") and bname not in state:
-                rope_type = getattr(model.get_submodule(bname.rsplit(".", 1)[0]), "rope_type", None)
-                if rope_type != "default":
-                    raise ROSConfigError(
-                        f"{bname}: rope_type {rope_type!r} is not 'default'; "
-                        "original_inv_freq cannot be seeded from inv_freq"
-                    )
-                src = bname.replace("original_inv_freq", "inv_freq")
-                if src in state:
-                    state[bname] = state[src]
+        # ``original_inv_freq`` is a non-persistent rope buffer that transformers
+        # builds as ``inv_freq.clone()``, so the pack does not carry it. A meta one
+        # is seeded with a clone of the pack's ``inv_freq`` for
+        # ``assign_meta_buffers`` to fill. A real one (the ``meta_buffers=False``
+        # reference) must equal its module's ``inv_freq``: that is what makes the
+        # seed right, whatever the rope type.
+        buffers = dict(model.named_buffers(remove_duplicate=False))
+        for bname, buf in buffers.items():
+            if not bname.endswith("original_inv_freq"):
+                continue
+            src = bname.removesuffix("original_inv_freq") + "inv_freq"
+            if buf.is_meta:
+                if bname not in state and src in state:
+                    state[bname] = state[src].clone()
+            elif src in buffers and not torch.equal(buf, buffers[src]):
+                raise ROSConfigError(
+                    f"{bname} differs from {src} at init, so the pack load cannot "
+                    "seed it from the pack's inv_freq"
+                )
         n_buf = q.assign_meta_buffers(model, state, self.device)
         if not meta_buffers:
             model.to(self.device)  # the real buffers were built on CPU

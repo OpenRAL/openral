@@ -29,7 +29,7 @@
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
-name: "OpenRAL/rskill-smolvla-franka_panda-maniskill3-bf16"
+name: "OpenRAL/rskill-smolvla-franka_panda-maniskill3"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"
@@ -82,8 +82,8 @@ weights_uri: "hf://Calvert0921/smolvla_franka_liftcube_1000@3cef6b29f29d5e6c454f
 # downloads exactly these files (and their `state_file` siblings) — no 404,
 # no dataset-stats recompute at load time.
 processors:
-  preprocessor_uri: "hf://OpenRAL/rskill-smolvla-franka_panda-maniskill3-bf16@794964224d7a08ad42a93e3ae6ae193213a4ffbd/policy_preprocessor.json"
-  postprocessor_uri: "hf://OpenRAL/rskill-smolvla-franka_panda-maniskill3-bf16@794964224d7a08ad42a93e3ae6ae193213a4ffbd/policy_postprocessor.json"
+  preprocessor_uri: "hf://OpenRAL/rskill-smolvla-franka_panda-maniskill3@794964224d7a08ad42a93e3ae6ae193213a4ffbd/policy_preprocessor.json"
+  postprocessor_uri: "hf://OpenRAL/rskill-smolvla-franka_panda-maniskill3@794964224d7a08ad42a93e3ae6ae193213a4ffbd/policy_postprocessor.json"
 # Per-checkpoint knobs the processor JSONs don't encode. The model was
 # trained on raw SAPIEN renders (no 180° flip); cameras need an alias
 # remap from the VLA slots (camera1 / camera2) to the checkpoint's

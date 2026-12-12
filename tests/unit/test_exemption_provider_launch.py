@@ -24,7 +24,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _LAUNCH = _REPO / "packages/openral_rskill_ros/launch/deploy_e2e.launch.py"
 _OPENARM = _REPO / "robots" / "openarm" / "robot.yaml"
 _DROID = _REPO / "robots" / "droid_franka_robotiq" / "robot.yaml"
-_PROVIDER = "openral_pro_safety_exemptions/ContactExemptions"
+_PROVIDER = "openral_pro_safety_exemptions/ContactPhases"
 _CELL = _REPO / "scenes" / "deploy" / "openarm_real_world_voxels.yaml"
 
 
@@ -32,8 +32,7 @@ class _LaunchModule(Protocol):
     """The slice of ``deploy_e2e.launch.py`` these tests read."""
 
     _PROVIDER_MOVED_RULES_OFF: dict[str, object]
-    _PROVIDER_MIRRORED_PREFIXES: tuple[str, ...]
-    _PROVIDER_ONLY_RULES: tuple[str, ...]
+    _PROVIDER_MIRRORED_PREFIX: str
     _PROVIDER_INPUTS: tuple[str, ...]
 
     def _exemption_provider_kernel_params(
@@ -141,34 +140,23 @@ def test_deploy_sim_forwards_the_runtime_provider_and_deploy_run_refuses_it(
         _cell_invocation(tmp_path, {"exemption_provider": _PROVIDER}, "real")
 
 
-#: Kernel A as the launch computes it for `object_tracking: on` (every rule's value present).
+#: The kernel's params as the launch computes them for `object_tracking: on`.
 _ALL_RULES: dict[str, object] = {
     "workspace_contact_enabled": True,
     "workspace_contact_brake_enabled": True,
     "workspace_contact_max_speed_mps": 0.5,
     "workspace_contact_control_period_s": 0.0667,
     "tracked_release_timeout_s": 3.0,
-    "tracked_grasp_exemption_enabled": True,
     "tracked_grasp_extra_contact_links": ["fixed_jaw"],
-    "tracked_release_jaw_joints": ["gripper"],
-    "tracked_release_jaw_open_sign": [1.0],
-    "tracked_release_gap": 0.01,
-    "tracked_release_dwell_s": 0.3,
-    "workspace_explained_cells_enabled": True,
-    "payload_own_cells_enabled": True,
-    "pinch_payload_own_cells_enabled": True,
     "static_points_file": "static_cells.txt",
     "grasp_allowance_enabled": True,
 }
 
 
-def test_without_a_provider_the_removed_rules_are_never_emitted(
-    launch_module: _LaunchModule,
-) -> None:
-    """ADR-0121 step 3: the open kernel has no K2 / K5-release / K7 / OT-10, so their params
-    and the inputs only a provider reads are dropped; the box-based rules stay as they are."""
+def test_without_a_provider_its_inputs_are_never_emitted(launch_module: _LaunchModule) -> None:
+    """The inputs only a provider reads are dropped; the box-based rules stay as they are."""
     out = launch_module._hand_rules_to_provider(dict(_ALL_RULES))
-    for key in (*launch_module._PROVIDER_ONLY_RULES, *launch_module._PROVIDER_INPUTS):
+    for key in launch_module._PROVIDER_INPUTS:
         assert key not in out, key
     assert not [k for k in out if k.startswith("contact_exemptions.")]
     for key in (
@@ -182,14 +170,13 @@ def test_without_a_provider_the_removed_rules_are_never_emitted(
 
 
 def test_a_provider_takes_over_the_moved_rules_never_both(launch_module: _LaunchModule) -> None:
-    """With a provider the #349 switches are off and every rule is mirrored for it (ADR-0121);
-    the removed rules reach it only as ``contact_exemptions.*``, never as kernel params."""
+    """With a provider the #349 switches are off and its params are mirrored for it (ADR-0121),
+    and nothing else is: ContactPhases reads only its bounds and the brake."""
     b = launch_module._hand_rules_to_provider({**_ALL_RULES, "exemption_provider": _PROVIDER})
     for key, off in launch_module._PROVIDER_MOVED_RULES_OFF.items():
         assert b.get(key, []) == off, key
-    for key in launch_module._PROVIDER_ONLY_RULES:
-        assert key not in b, key
-        assert b[f"contact_exemptions.{key}"] == _ALL_RULES[key], key
+    mirrored = {k.removeprefix("contact_exemptions.") for k in b if "." in k}
+    assert mirrored == {k for k in _ALL_RULES if k.startswith("workspace_contact_")}
     # launch_ros refuses an empty list (no ROS type): Spark 2026-10-25, every provider launch died.
     assert not [k for k, v in b.items() if isinstance(v, list | tuple) and not v]
     assert b["contact_exemptions.workspace_contact_enabled"] is True
@@ -237,20 +224,6 @@ def test_deploy_runtime_refuses_tracking_on_without_a_provider() -> None:
         {**base, "object_tracking": "on", "exemption_provider": _PROVIDER}
     )
     assert on.object_tracking == "on"
-
-
-def test_the_launch_and_the_replay_tool_move_the_same_rules(launch_module: _LaunchModule) -> None:
-    """``tools/kernel_replay_diff.py``'s kernel B is the launch's provider configuration."""
-    spec = importlib.util.spec_from_file_location(
-        "kernel_replay_diff_pin", _REPO / "tools" / "kernel_replay_diff.py"
-    )
-    assert spec is not None and spec.loader is not None
-    krd = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = krd
-    spec.loader.exec_module(krd)
-    assert krd._MOVED_RULES_OFF == launch_module._PROVIDER_MOVED_RULES_OFF
-    assert krd._MIRRORED_PREFIXES == launch_module._PROVIDER_MIRRORED_PREFIXES
-    assert krd._PROVIDER_ONLY_RULES == launch_module._PROVIDER_ONLY_RULES
 
 
 @pytest.mark.parametrize(("mode", "expected"), [("off", False), ("tracking", True), ("on", True)])

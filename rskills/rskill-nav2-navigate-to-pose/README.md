@@ -42,9 +42,19 @@ This package uses `kind: ros_action` with
 [`ROSActionRskill`](../../python/rskill/src/openral_rskill/ros_action_rskill.py)
 adapter into result-only mode: it sends the goal, awaits the action
 result, and raises `ROSRskillGoalSatisfied` on success. Compare with
-the sibling [`rskill-moveit-multi-joints`](../rskill-moveit-joints/)
+the sibling [`rskill-moveit`](../rskill-moveit/)
 skill, which sets `result_trajectory_field` and replays a joint
 trajectory one waypoint at a time.
+
+## Preview
+
+robocasa navigation, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robocasa-navigation_success_start.jpg) | ![mid](media/robocasa-navigation_success_mid.jpg) | ![end](media/robocasa-navigation_success_end.jpg) |
+
+Full clip: [robocasa-navigation_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/deployment/robocasa-navigation_ros2-nav_success/full.mp4)
 
 ## What this skill does
 
@@ -203,5 +213,5 @@ and lives outside this repository, installed via
 
 - [Wrapped-ROS rSkills](../../docs/reference/rskills.md#wrapped-ros-rskills-kind-ros_action)
 - [`openral_rskill.ros_action_rskill`](../../python/rskill/src/openral_rskill/ros_action_rskill.py) — adapter source
-- [`rskills/rskill-moveit-joints/`](../rskill-moveit-joints/) — sibling MoveIt wrapper (trajectory mode)
+- [`rskills/rskill-moveit/`](../rskill-moveit/) — sibling MoveIt wrapper (trajectory mode)
 - [CLAUDE.md §3 — Architecture Discipline](../../CLAUDE.md)

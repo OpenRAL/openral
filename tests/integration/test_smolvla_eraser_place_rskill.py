@@ -1,4 +1,4 @@
-"""Real-checkpoint acceptance test for ``rskill-smolvla-so101-eraser_place-bf16``.
+"""Real-checkpoint acceptance test for ``rskill-smolvla-so101-eraser_place``.
 
 The manifest makes three claims that no schema check can verify — that the
 declared camera aliasing routes the right view into the right checkpoint input,
@@ -25,7 +25,7 @@ from openral_core.schemas import RSkillManifest
 _Chunk: TypeAlias = "np.ndarray[Any, np.dtype[np.float32]]"
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_MANIFEST_PATH = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place-bf16" / "rskill.yaml"
+_MANIFEST_PATH = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place" / "rskill.yaml"
 
 # The frame the assertions below are calibrated on: mid-episode, gripper closing
 # on the eraser, so the ground-truth chunk carries real motion in every joint.

@@ -525,9 +525,9 @@ class SensorSpec(BaseModel):
     fov_v_deg: float | None = None
     # Optional override carrying the MJCF/MuJoCo camera name when it differs
     # from this sensor's logical ``name`` (issue #191 Phase 3b — mirrors
-    # ``JointSpec.sim_joint_name``). ``MujocoArmHAL.read_images`` renders
-    # ``sim_camera_name or name`` for each RGB sensor, keying the frame by the
-    # sensor ``name`` so ``SimSensorBridge`` finds it. ``None`` = "MJCF camera
+    # ``JointSpec.sim_joint_name``). ``MujocoArmHAL.read_images`` renders it, else
+    # ``name`` if a composed scene renamed it, keying the frame by the sensor
+    # ``name`` so ``SimSensorBridge`` finds it. ``None`` = "MJCF camera
     # name matches ``name``" (the common case). E.g. openarm's ``base`` sensor
     # renders the MJCF ``top`` camera.
     sim_camera_name: str | None = None
@@ -805,6 +805,16 @@ def sim_scene_description(
       that joint's ``JointSpec.urdf_curve`` — how this twin's jaw reading maps onto
       the URDF finger, so the kernel, the self-filter, /tf and the sim pose one finger
       (issue #533).
+    * ``link_attachments`` entries with ``collision`` (boxes, capsules or spheres in
+      the carrying link's frame): the carried prim (a tote on a lift) becomes a rigid
+      link of the robot, ``fixed_attachments`` child of that link, named after the
+      prim. The kernel then checks it against the world and the arms, and the octomap
+      self-filter drops its returns as it drops the robot's own, so a carrier that
+      rides the robot leaves no trail in the world map. Pairs with every link rigidly
+      fixed to the carrying link (their distance never changes) are allowed; the hand
+      links' pairs are not (openral-pro#109): the kernel checks them and offers them to an
+      exemption provider, which tolerates the hand reaching in by phase. In a scene
+      of several robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
 
     Pure (``openral_core`` has no logging dependency): each caller reports the result
     (``deploy sim`` prints it, ``SimAttachedHAL`` logs ``sim.time_base``, the runner's
@@ -859,6 +869,9 @@ def sim_scene_description(
         update["joints"] = _with_urdf_curves(
             description, raw_curves, "backend_options.gripper_joint_curve"
         )
+    carriers = _link_attachment_carriers(description, options.get("link_attachments"))
+    if carriers is not None:
+        update.update(carriers)
     if not update:
         return description
     # Re-run RobotDescription's validators on the merged robot (``model_copy`` skips
@@ -869,6 +882,218 @@ def sim_scene_description(
         raise ROSConfigError(
             f"robot {description.name!r} with this scene's backend_options is invalid: {exc}"
         ) from exc
+
+
+#: Suffix of the fixed joint ``sim_scene_description`` adds for a scene carrier: its child
+#: link is the carrier (``moveit_config.moveit_hand_contact_pairs`` reads it).
+CARRIER_JOINT_SUFFIX = "_carrier_joint"
+
+
+def _link_attachment_carriers(
+    description: RobotDescription, raw: object
+) -> dict[str, object] | None:
+    """The ``sim_scene_description`` update that makes collision-bearing carriers robot links.
+
+    ``None`` when no entry of ``raw`` (``backend_options.link_attachments``) for this robot
+    declares ``collision``.
+
+    Raises:
+        ROSConfigError: An entry with no ``prim``, a carrier on a link the robot does not
+            have, a carrier name a link already uses, or ``collision`` entries that are not
+            collision primitives.
+    """
+    if not isinstance(raw, list):
+        return None
+    me = os.environ.get("OPENRAL_SCENE_ROBOT")  # openral_core.scene_paths.SCENE_ROBOT_ENV
+    entries = [
+        a
+        for a in raw
+        if isinstance(a, Mapping)
+        and a.get("collision")
+        and (a.get("robot") is None or me is None or a.get("robot") == me)
+    ]
+    if not entries:
+        return None
+    links = {j.child_link for j in description.joints} | {
+        f.child_link for f in description.fixed_attachments
+    }
+    links |= {j.parent_link for j in description.joints} | {
+        f.parent_link for f in description.fixed_attachments
+    }
+    links |= {m.child_link for m in description.mimic_joints} | {
+        m.parent_link for m in description.mimic_joints
+    }
+    fixed = list(description.fixed_attachments)
+    geometry = list(description.collision_geometry)
+    pairs = list(description.allowed_collision_pairs)
+    for entry in entries:
+        if not isinstance(entry.get("prim"), str) or not entry["prim"]:
+            raise ROSConfigError(f"link_attachments entry {dict(entry)!r} names no prim.")
+        name = entry["prim"].replace("/", "_")
+        link = str(entry.get("link", ""))
+        if link not in links:
+            raise ROSConfigError(
+                f"link_attachments {entry['prim']!r} rides {link!r}, which is not a link of "
+                f"robot {description.name!r}."
+            )
+        if name in links:
+            raise ROSConfigError(
+                f"link_attachments {entry['prim']!r} would add link {name!r}, which robot "
+                f"{description.name!r} already has."
+            )
+        try:
+            prims = TypeAdapter(list[LinkCollisionGeometry]).validate_python(
+                [{**dict(c), "link_name": name} for c in entry["collision"]]
+            )
+        except (ValidationError, TypeError, ValueError) as exc:
+            raise ROSConfigError(
+                f"link_attachments {entry['prim']!r}: collision is invalid: {exc}"
+            ) from exc
+        # Every link rigidly fixed to the carrying one keeps a constant distance to the
+        # carrier: checking those pairs could only latch a stop that never clears.
+        rigid = {link}
+        grown = True
+        while grown:  # ponytail: a fixed chain is a handful of rows; re-scan until stable
+            grown = False
+            for f in fixed:
+                for a, b in ((f.parent_link, f.child_link), (f.child_link, f.parent_link)):
+                    if a in rigid and b not in rigid:
+                        rigid.add(b)
+                        grown = True
+        fixed.append(
+            FixedAttachment(
+                name=f"{name}{CARRIER_JOINT_SUFFIX}",
+                parent_link=link,
+                child_link=name,
+                origin_xyz=(0.0, 0.0, 0.0),
+                origin_rpy=(0.0, 0.0, 0.0),
+            )
+        )
+        geometry.extend(prims)
+        # Only geometric facts are allowed pairs. The hand reaching into the carrier is a
+        # contact phase: the kernel offers a hand-against-carrier pair to its exemption
+        # provider (API v6), and a planned motion keeps clear of it.
+        pairs.extend((name, other) for other in sorted(rigid))
+        links.add(name)
+    return {
+        "fixed_attachments": fixed,
+        "collision_geometry": geometry,
+        "allowed_collision_pairs": pairs,
+    }
+
+
+def link_attachment_carrier_links(backend_options: Mapping[str, object] | None) -> list[str]:
+    """The links ``sim_scene_description`` adds for this robot's collision-bearing carriers.
+
+    The launch hands them to the kernel as ``collision_carrier_links``: what a carrier
+    holds rests in it by design, so its geometry is checked against the arms
+    (self-collision) and the scene's other robots, not against the world grid (its
+    contents) or an attached payload, held or frozen after release (lifted out of it, or
+    released into it). The kernel refuses them outside ``hal_mode == "sim"``.
+
+    Example:
+        >>> link_attachment_carrier_links(
+        ...     {
+        ...         "link_attachments": [
+        ...             {"prim": "A/Tote", "link": "l", "collision": [{}]},
+        ...             {"prim": "B", "link": "l"},
+        ...         ]
+        ...     }
+        ... )
+        ['A_Tote']
+    """
+    raw = (backend_options or {}).get("link_attachments")
+    me = os.environ.get("OPENRAL_SCENE_ROBOT")  # openral_core.scene_paths.SCENE_ROBOT_ENV
+    return [
+        str(a["prim"]).replace("/", "_")
+        for a in (raw if isinstance(raw, list) else [])
+        if isinstance(a, Mapping)
+        and a.get("collision")
+        and (a.get("robot") is None or me is None or a.get("robot") == me)
+    ]
+
+
+def link_attachment_contents(backend_options: Mapping[str, object] | None) -> dict[str, object]:
+    """``robot_self_filter`` params for the contents of this robot's carriers, or ``{}``.
+
+    A ``link_attachments`` entry with ``collision`` and ``contents_above_m`` holds the
+    objects it ``carries`` inside its bounding box, raised by ``contents_above_m`` (what
+    sticks out over the rim). While the base drives, the self-filter drops the points in
+    that box: the carried objects ride the robot then, and would otherwise leave a trail
+    in the world map. Parked, the contents are mapped as any object is. The box is in the
+    carrier link's frame (``sim_scene_description`` adds the link). In a scene of several
+    robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
+
+    Raises:
+        ROSConfigError: ``contents_above_m`` is not a finite number >= 0, or its entry
+            has no box ``collision``.
+
+    Example:
+        >>> wall = {
+        ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.2, 0.05]},
+        ...     "origin_xyz_rpy": [0.3, 0.0, -0.4, 0.0, 0.0, 0.0],
+        ... }
+        >>> p = link_attachment_contents(
+        ...     {
+        ...         "link_attachments": [
+        ...             {"prim": "Tote", "link": "l", "collision": [wall], "contents_above_m": 0.1}
+        ...         ]
+        ...     }
+        ... )
+        >>> p["carrier_contents_links"], [round(v, 3) for v in p["carrier_contents_boxes"]]
+        (['Tote'], [0.3, 0.0, -0.35, 0.0, 0.0, 0.0, 0.1, 0.2, 0.1])
+    """
+    raw = (backend_options or {}).get("link_attachments")
+    me = os.environ.get("OPENRAL_SCENE_ROBOT")  # openral_core.scene_paths.SCENE_ROBOT_ENV
+    links: list[str] = []
+    boxes: list[float] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, Mapping) or entry.get("contents_above_m") is None:
+            continue
+        if entry.get("robot") is not None and me is not None and entry.get("robot") != me:
+            continue
+        above = entry["contents_above_m"]
+        number = isinstance(above, int | float) and not isinstance(above, bool)
+        if not number or not 0 <= above < math.inf:
+            raise ROSConfigError(
+                f"link_attachments {entry.get('prim')!r}: contents_above_m must be a finite "
+                f"number >= 0, got {above!r}"
+            )
+        corners: list[tuple[float, float, float]] = []
+        for c in entry.get("collision") or []:
+            geom = LinkCollisionGeometry.model_validate({**dict(c), "link_name": "carrier"})
+            if not isinstance(geom.shape, BoxShape):
+                raise ROSConfigError(
+                    f"link_attachments {entry['prim']!r}: contents_above_m needs box collision"
+                )
+            x, y, z, roll, pitch, yaw = geom.origin_xyz_rpy
+            cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            rot = (
+                (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+                (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+                (-sp, cp * sr, cp * cr),
+            )
+            for corner in itertools.product(*((-h, h) for h in geom.shape.half_extents_m)):
+                corners.append(
+                    tuple(
+                        o + sum(r * v for r, v in zip(row, corner, strict=True))
+                        for o, row in zip((x, y, z), rot, strict=True)
+                    )  # type: ignore[arg-type]  # reason: a 3-tuple by construction
+                )
+        if not corners:
+            raise ROSConfigError(
+                f"link_attachments {entry['prim']!r}: contents_above_m needs collision boxes"
+            )
+        lo = [min(c[i] for c in corners) for i in range(3)]
+        hi = [max(c[i] for c in corners) for i in range(3)]
+        hi[2] += float(above)
+        links.append(str(entry["prim"]).replace("/", "_"))
+        boxes.extend([(a + b) / 2 for a, b in zip(lo, hi, strict=True)] + [0.0, 0.0, 0.0])
+        boxes.extend((b - a) / 2 for a, b in zip(lo, hi, strict=True))
+    if not links:
+        return {}
+    return {"carrier_contents_links": links, "carrier_contents_boxes": boxes}
 
 
 def _with_urdf_curves(
@@ -2328,6 +2553,7 @@ _ASSET_SCHEMES = (
     "robotwin:",
     "robosuite:",
     "behavior:",
+    "simpler:",
 )
 _ROS2_DYNAMIC = "ros2://robot_description"
 
@@ -3444,6 +3670,11 @@ class RobotDescription(BaseModel):
         scene_defaults: Optional per-robot scene rendering defaults (``TopCameraDefaults``).
         base_joints: Optional ordered ``[forward, side, yaw]`` ``JointSpec.name`` refs for a
             planar mobile base; ``None`` for fixed-base manipulators.
+        home_pose: Optional joint targets (``JointSpec.name`` -> rad or m) of a pose that keeps
+            the arms clear of the robot's own sensors and footprint. A mobile base's runner
+            moves the named joints there before every drive, and the reasoner may ask for it
+            before a manipulation skill (``ExecuteRskill.start_from_home``). Base joints may
+            not be named; gripper joints are never commanded by it. ``None``: no home pose.
         collision_geometry: Per-link convex collision primitives (capsules / spheres) for the safety
             kernel. Empty by default.
         allowed_collision_pairs: Link-name pairs excluded from self-collision (from the SRDF
@@ -3545,6 +3776,10 @@ class RobotDescription(BaseModel):
     # falls back to the ``footprint_radius`` circle. Independent of
     # ``footprint_radius`` (a robot may declare either, both, or neither).
     footprint_polygon: list[tuple[float, float]] | None = Field(default=None)
+    # A pose that keeps the arms out of the sensors' view and inside the footprint: where the
+    # runner parks them before a drive and, on the reasoner's request, before a manipulation
+    # skill. Joint name -> target. See ``_validate_home_pose``.
+    home_pose: dict[str, float] | None = None
     # Three compute tiers replacing the single ``compute`` slot.
     # Edge: on-robot SoC (Jetson). Local: workstation / tethered laptop.
     # Cloud: SSH or HTTPS remote endpoint (set manually or via detect).
@@ -3699,6 +3934,33 @@ class RobotDescription(BaseModel):
                 + ", ".join(missing)
                 + note
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_home_pose(self) -> RobotDescription:
+        """A home pose names movable non-base joints, one not a gripper, each in its range."""
+        if self.home_pose is None:
+            return self
+        if not self.home_pose:
+            raise ValueError("home_pose must name at least one joint (omit it for none)")
+        by_name = {j.name: j for j in self.joints}
+        base = set(self.base_joints or ())
+        for name, value in self.home_pose.items():
+            joint = by_name.get(name)
+            if joint is None:
+                raise ValueError(f"home_pose names {name!r}, which is not a joint")
+            if name in base or joint.role == "base":
+                raise ValueError(f"home_pose names base joint {name!r}: a pose never drives")
+            if not math.isfinite(value):
+                raise ValueError(f"home_pose[{name!r}] must be finite")
+            limits = joint.position_limits
+            if limits is not None and not limits[0] <= value <= limits[1]:
+                raise ValueError(
+                    f"home_pose[{name!r}]={value} is outside its position_limits {limits}"
+                )
+        if all(by_name[n].role == "gripper" for n in self.home_pose):
+            # A move home never drives a gripper (it may hold an object): nothing to plan.
+            raise ValueError("home_pose must name at least one non-gripper joint")
         return self
 
     @model_validator(mode="after")
@@ -5784,8 +6046,7 @@ class AttachedCollisionPrimitive(BaseModel):
             wire, nothing produces it) or ``fallback`` (the pinch volume, or boxes of
             candidates that may not be the held object; the default, and what a reader treats an
             unknown code as). Only measured and grown primitives can explain the payload's own
-            cells to the exemption provider's payload-own rule
-            (``contact_exemptions.payload_own_cells_enabled``, sim only; ADR-0121).
+            cells to the exemption provider (a held object's own cells, sim only; ADR-0121).
 
     Example:
         >>> p = AttachedCollisionPrimitive(
@@ -6435,6 +6696,10 @@ class TaskVerdict(StrEnum):
 
     UNKNOWN = "unknown"
     SUCCEEDED = "succeeded"
+    #: Done, short of full credit: a scene graded the object placed (``partial``, score
+    #: >= 0.5) but below its success grade, and the object was let go. The task ends; the
+    #: reasoner moves on. A lower grade (``semi``: lifted, not at the target) fails.
+    PARTIAL = "partial"
     FAILED = "failed"
 
 
@@ -6450,7 +6715,9 @@ class TaskOutcome(BaseModel):
         source: What decided it: ``success_condition`` (a declared ``SuccessCondition``
             over the tracked objects), ``skill`` (the skill's own completion signal, e.g.
             a wrapped action's terminal status), ``checker`` (an external completion
-            check ended the goal through ``/openral/rskill/complete``), or ``none``.
+            check ended the goal through ``/openral/rskill/complete``), ``scene`` (the
+            scene's own success condition for the prompt, e.g. deploy sim's
+            ``placement_success`` grade, which wins over the tracker's), or ``none``.
         reason: One line saying why, for a person and for the reasoner.
         object_ids: The tracked objects the verdict was read from: those resting in the
             region, else the one seen held or elsewhere. Empty when none.
@@ -6470,7 +6737,7 @@ class TaskOutcome(BaseModel):
     MAX_REASON_CHARS: ClassVar[int] = 240
 
     verdict: TaskVerdict
-    source: Literal["success_condition", "skill", "checker", "none"] = "none"
+    source: Literal["success_condition", "scene", "skill", "checker", "none"] = "none"
     reason: str = Field(max_length=MAX_REASON_CHARS)
     object_ids: tuple[str, ...] = ()
     resting: int = Field(default=0, ge=0)
@@ -7330,6 +7597,79 @@ class QuantizationBackend(str, Enum):
     MLX = "mlx"
 
 
+_SUB_16_BIT_DTYPES = frozenset(
+    {
+        QuantizationDtype.INT8,
+        QuantizationDtype.FP8,
+        QuantizationDtype.INT4,
+        QuantizationDtype.FP4_NVFP4,
+    }
+)
+
+
+# ``hf://org/repo[@rev]`` or ``local://path``: an rSkill's checkpoint reference. Defined here
+# because ``QuantizationVariant`` uses it; ``RSkillManifest`` below shares it.
+_WEIGHTS_URI_PATTERN = (
+    r"^(?:hf:\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?"
+    r"|local:\/\/[A-Za-z0-9._\/-]+)$"
+)
+
+
+class QuantizationVariant(BaseModel):
+    """One quantized variant of an rSkill, published in the rSkill's own Hub repo (ADR-0139).
+
+    Attributes:
+        backend: Inference backend that runs this variant (``pytorch`` =
+            bitsandbytes NF4/int8, ``onnx`` = a quantized ONNX graph, ``gguf``).
+            ``tensorrt`` is refused: an engine is compiled for one device, so it is
+            built on the target, never published.
+        weights_uri: The variant's own pre-quantized checkpoint, a pinned
+            ``hf://org/repo@<sha>`` (same form as ``RSkillManifest.weights_uri``).
+            ``None`` = quantize the rSkill's default weights at load.
+        benchmarks: Results measured at this variant's dtype. The rSkill's own
+            ``benchmarks`` describe the default variant only (CLAUDE.md §1.4).
+
+    Example:
+        >>> v = QuantizationVariant(weights_uri="hf://OpenRAL/rskill-x@" + "0" * 40)
+        >>> v.backend.value, v.weights_uri.endswith("@" + "0" * 40)
+        ('pytorch', True)
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: QuantizationBackend = QuantizationBackend.PYTORCH
+    weights_uri: str | None = Field(default=None, pattern=_WEIGHTS_URI_PATTERN)
+    benchmarks: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("weights_uri")
+    @classmethod
+    def _hub_pack_is_pinned(cls, v: str | None) -> str | None:
+        """A Hub pack names an immutable commit (CLAUDE.md §1.8): the variant is that commit.
+
+        A branch or tag (``@main``) is refused: it can move without a manifest change.
+        """
+        if v is not None and v.startswith("hf://"):
+            _, _, rev = v.partition("@")
+            if not re.fullmatch(r"[0-9a-f]{40}", rev):
+                raise ValueError(
+                    f"quantization variant weights_uri {v!r} must pin a full commit sha "
+                    "(hf://org/repo@<40-hex sha>)"
+                )
+        return v
+
+    @field_validator("backend")
+    @classmethod
+    def _no_device_bound_backend(cls, v: QuantizationBackend) -> QuantizationBackend:
+        """A TensorRT engine is built per device from ONNX, never published (ADR-0139)."""
+        if v is QuantizationBackend.TENSORRT:
+            raise ValueError(
+                "a quantization variant cannot be a TensorRT engine: engines are compiled for one "
+                "GPU and TensorRT version, so they are built on the target from an ONNX variant "
+                "(ADR-0139)"
+            )
+        return v
+
+
 class QuantizationConfig(BaseModel):
     """Full specification of how to quantize a skill's model weights.
 
@@ -7340,9 +7680,15 @@ class QuantizationConfig(BaseModel):
         calibration_dataset: HuggingFace dataset ID or local path used for
             post-training calibration (INT8 / TensorRT only).
         extra: Backend-specific overrides (e.g. ``{"calibration_steps": 128}``).
-            ``extra["pro_dtype"]`` names the dtype to run at when OpenRAL Pro's
-            quantization module is installed (e.g. ``"int4"`` over an open
-            ``bf16``); it must be a ``QuantizationDtype`` value.
+            ``extra["pro_dtype"]`` is deprecated (ADR-0139): it is read as
+            ``variants={pro_dtype: QuantizationVariant()}`` plus
+            ``pro_default=pro_dtype``.
+        variants: Quantized variants published with this rSkill, keyed by dtype
+            (ADR-0139). ``dtype`` is then the default variant and must be
+            fp32, fp16 or bf16, so open can load it. A variant of 8 bits or
+            fewer still needs OpenRAL Pro to load (ADR-0123).
+        pro_default: The variant to load when OpenRAL Pro's quantization module
+            is installed and the run names no dtype. Must be a key of ``variants``.
 
     Example:
         >>> cfg = QuantizationConfig(dtype=QuantizationDtype.INT8)
@@ -7355,6 +7701,8 @@ class QuantizationConfig(BaseModel):
     per_channel: bool = False
     calibration_dataset: str | None = None
     extra: dict[str, object] = Field(default_factory=dict)
+    variants: dict[QuantizationDtype, QuantizationVariant] = Field(default_factory=dict)
+    pro_default: QuantizationDtype | None = None
 
     @field_validator("extra")
     @classmethod
@@ -7370,18 +7718,79 @@ class QuantizationConfig(BaseModel):
             )
         return v
 
+    @model_validator(mode="after")
+    def _check_variants(self) -> QuantizationConfig:
+        """Read the deprecated ``extra.pro_dtype``, then check the variants and ``pro_default``.
+
+        The legacy key is moved, not copied: it leaves a copy of ``extra`` so the
+        config round-trips through ``model_dump``. A legacy config keeps loading as
+        before, including one whose default is already sub-16-bit; the
+        open-loadable-default rule applies to ``variants`` declared directly.
+        """
+        pro = self.extra.get("pro_dtype")
+        legacy = pro is not None
+        if legacy:
+            if self.variants or self.pro_default is not None:
+                raise ValueError(
+                    "quantization.extra.pro_dtype is replaced by variants + pro_default "
+                    "(ADR-0139); "
+                    "declare one or the other, not both"
+                )
+            warnings.warn(
+                "quantization.extra.pro_dtype is deprecated (ADR-0139): declare "
+                f"variants: {{{pro}: {{}}}} and pro_default: {pro}",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            dtype = QuantizationDtype(str(pro))
+            self.extra = {k: v for k, v in self.extra.items() if k != "pro_dtype"}
+            if dtype != self.dtype:
+                self.variants = {dtype: QuantizationVariant()}
+                self.pro_default = dtype
+        if self.variants and not legacy and self.dtype in _SUB_16_BIT_DTYPES:
+            raise ValueError(
+                f"quantization.dtype={self.dtype.value!r} with variants: the default variant "
+                "must be "
+                "fp32, fp16 or bf16 so open can load it; declare the quantized one under variants "
+                "(ADR-0139)"
+            )
+        if self.dtype in self.variants:
+            raise ValueError(
+                f"quantization.variants lists {self.dtype.value!r}, the default dtype; a variant "
+                "is a precision other than the default"
+            )
+        if self.pro_default is not None and self.pro_default not in self.variants:
+            raise ValueError(
+                f"quantization.pro_default={self.pro_default.value!r} is not a declared variant "
+                f"({sorted(d.value for d in self.variants)})"
+            )
+        return self
+
     def runtime_dtype(self, *, pro_installed: bool = False) -> QuantizationDtype:
-        """The dtype the skill loads at: ``extra["pro_dtype"]`` under Pro, else ``dtype``.
+        """The dtype loaded when the run names none: ``pro_default`` under Pro, else ``dtype``.
 
         Example:
-            >>> cfg = QuantizationConfig(dtype="bf16", extra={"pro_dtype": "int4"})
+            >>> cfg = QuantizationConfig(dtype="bf16", variants={"int4": {}}, pro_default="int4")
             >>> cfg.runtime_dtype().value, cfg.runtime_dtype(pro_installed=True).value
             ('bf16', 'int4')
         """
-        pro = self.extra.get("pro_dtype")
-        if pro_installed and pro is not None:
-            return QuantizationDtype(str(pro))
+        if pro_installed and self.pro_default is not None:
+            return self.pro_default
         return self.dtype
+
+    def declares(self, dtype: QuantizationDtype) -> bool:
+        """Whether this rSkill ships ``dtype``: the default or a declared variant.
+
+        A config with no ``variants`` declares only its ``dtype``; callers that
+        allow free per-run overrides for such legacy manifests check
+        ``variants`` themselves.
+
+        Example:
+            >>> cfg = QuantizationConfig(dtype="bf16", variants={"int4": {}})
+            >>> cfg.declares(QuantizationDtype.INT4), cfg.declares(QuantizationDtype.INT8)
+            (True, False)
+        """
+        return dtype == self.dtype or dtype in self.variants
 
 
 class DeviceInfo(BaseModel):
@@ -7562,8 +7971,10 @@ class RSkillLatencyBudget(BaseModel):
             sentinel) would otherwise run forever. The skill_runner resolves
             ``deadline_s<=0`` to this value (or a global default) and aborts the
             goal when it lapses so the reasoner re-evaluates the outcome —
-            CLAUDE.md §3 "Deadline fallback mandatory". ``None`` = fall back to
-            the runner's global default.
+            CLAUDE.md §3 "Deadline fallback mandatory". It is also a ceiling: a
+            goal's own ``deadline_s`` above it is capped to it, and the lapsed goal
+            ends ``success=False`` (``FAILURE_DEADLINE_MISSED``). ``None`` = fall
+            back to the runner's global default, with no ceiling.
     """
 
     per_chunk_ms: float = Field(gt=0)
@@ -9375,10 +9786,6 @@ and emits a 6-D ``BODY_TWIST`` velocity command for a mobile base.
 # the patterns stay greppable.
 _HF_HUB_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$"
 _SEMVER_PATTERN = r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
-_WEIGHTS_URI_PATTERN = (
-    r"^(?:hf:\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?"
-    r"|local:\/\/[A-Za-z0-9._\/-]+)$"
-)
 _HF_DATASET_URI_PATTERN = (
     r"^hf:\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$"
 )
@@ -9401,7 +9808,7 @@ def contains_rskill_template_sentinel(text: str | None) -> bool:
     Example:
         >>> contains_rskill_template_sentinel("TEMPLATE_ORG/rskill-TEMPLATE_ID")
         True
-        >>> contains_rskill_template_sentinel("OpenRAL/rskill-qwen35_4b-any-general-nf4")
+        >>> contains_rskill_template_sentinel("OpenRAL/rskill-qwen35_4b-any-general")
         False
         >>> contains_rskill_template_sentinel(None)
         False
@@ -9691,7 +10098,7 @@ class RosIntegration(BaseModel):
     default_goal_json: str = Field(min_length=2, max_length=10_000)
     ros_dependencies: list[str] = Field(default_factory=list)
     completes_task_on_success: bool = False
-    goal_builder: Literal["joint", "pose", "look_at"] | None = None
+    goal_builder: Literal["joint", "pose", "look_at", "moveit"] | None = None
     """Optional goal-lowering adapter over the shared
     ``ROSActionRskill`` MoveGroup engine. ``None`` (the default) sends
     ``default_goal_json`` + LLM overrides verbatim (the raw-IDL escape hatch).
@@ -9704,6 +10111,10 @@ class RosIntegration(BaseModel):
       quaternion array with ``quaternion_order``, ``link_name``) → MoveGroup
       position + orientation constraints for a Cartesian end-effector goal
       (``PoseGoalRskill``).
+    * ``"moveit"`` — the reasoner-level goal of the one MoveIt rSkill
+      (``target``: named pose / joints / end-effector pose / look-at, in the robot's
+      own names), lowered per robot by ``openral_rskill.moveit_goal`` into one of the
+      three below.
     * ``"look_at"`` — a ``look_at`` block (``target_xyz``, ``camera``, …) → the
       same pose-constraint lowering, with the gaze pose computed from the
       camera's live TF pose (``LookAtRskill``,
@@ -9777,16 +10188,23 @@ class DetectorEngine(str, Enum):
             that needs no prompting — an unprompted background producer that
             populates the world object list with far more than the 80 COCO
             classes.
+        SAM3_HF: In-process Meta SAM 3 (``Sam3Model`` — ``facebook/sam3``)
+            text-prompted concept segmenter, run one forward pass per label of
+            the query; each instance becomes one box named with the label it
+            was prompted with. Query-driven (an on-demand locator).
 
     Example:
         >>> DetectorEngine.ZEROSHOT_HF.value
         'zeroshot_hf'
+        >>> DetectorEngine.SAM3_HF.value
+        'sam3_hf'
     """
 
     RTDETR_ONNX = "rtdetr_onnx"
     VLM_SIDECAR = "vlm_sidecar"
     ZEROSHOT_HF = "zeroshot_hf"
     OVB_SIDECAR = "ovb_sidecar"
+    SAM3_HF = "sam3_hf"
 
 
 class DetectorMode(str, Enum):
@@ -9963,13 +10381,20 @@ class SegmenterEngine(str, Enum):
         SAM2_HF: In-process Transformers ``Sam2Model`` promptable segmenter
             (SAM 2.1 Hiera). Consumes positive/negative point prompts in pixel
             coordinates and emits binary masks at the frame's own resolution.
+        SAM3_HF: In-process Transformers ``Sam3TrackerModel`` (SAM 3's point / box
+            prompted head), same prompts and masks as ``SAM2_HF``. Shares one SAM 3
+            per process with a ``DetectorEngine.SAM3_HF`` locator: the tracker reuses
+            the locator's vision backbone.
 
     Example:
         >>> SegmenterEngine.SAM2_HF.value
         'sam2_hf'
+        >>> SegmenterEngine.SAM3_HF.value
+        'sam3_hf'
     """
 
     SAM2_HF = "sam2_hf"
+    SAM3_HF = "sam3_hf"
 
 
 class SegmenterContract(BaseModel):
@@ -10491,7 +10916,7 @@ class RSkillManifest(BaseModel):
         ``VLASpec`` override the manifest — ``openral_sim._quantization.
         resolved_runtime_dtype`` computes it; core cannot read those). Otherwise
         ``min_vram_gb[quantization.runtime_dtype(pro_installed=...)]``:
-        ``quantization.dtype``, or ``quantization.extra["pro_dtype"]`` when the
+        ``quantization.dtype``, or ``quantization.pro_default`` when the
         caller reports OpenRAL Pro's quantization module installed. Returns
         ``None`` when ``min_vram_gb`` is unset or has no entry for that dtype
         (the size is simply not declared — the caller decides whether that is an
@@ -10499,7 +10924,7 @@ class RSkillManifest(BaseModel):
 
         Example:
             >>> m = RSkillManifest.from_yaml(
-            ...     "rskills/rskill-internvla_n1-mobile_base-vln-nf4/rskill.yaml"
+            ...     "rskills/rskill-internvla_n1-mobile_base-vln/rskill.yaml"
             ... )
             >>> m.active_min_vram_gb(), m.active_min_vram_gb(pro_installed=True)
             (16.6, 7.0)
@@ -10511,6 +10936,26 @@ class RSkillManifest(BaseModel):
         if dtype is None:
             dtype = self.quantization.runtime_dtype(pro_installed=pro_installed)
         return self.min_vram_gb.get(dtype)
+
+    def weights_uri_for(self, dtype: QuantizationDtype) -> str | None:
+        """The checkpoint a load at ``dtype`` reads (ADR-0139).
+
+        A variant that ships its own pre-quantized pack names it in
+        ``quantization.variants[dtype].weights_uri``; every other dtype (the
+        default, or a variant quantized from the default weights at load) reads
+        ``weights_uri``.
+
+        Example:
+            >>> m = RSkillManifest.from_yaml("rskills/qwen35-4b-nf4/rskill.yaml")
+            >>> m.weights_uri_for(QuantizationDtype.BF16) == m.weights_uri
+            True
+            >>> m.weights_uri_for(QuantizationDtype.INT4).startswith("hf://OpenRAL/")
+            True
+        """
+        variant = self.quantization.variants.get(dtype)
+        if variant is not None and variant.weights_uri is not None:
+            return variant.weights_uri
+        return self.weights_uri
 
     @model_validator(mode="before")
     @classmethod
@@ -10763,7 +11208,7 @@ class RSkillManifest(BaseModel):
     reward: RewardContract | None = None
 
     # The reward/progress-monitor rSkill this VLA pairs with (an rSkill
-    # ``name``, e.g. ``"OpenRAL/rskill-robometer_4b-any-general-nf4"``). A VLA emits no success
+    # ``name``, e.g. ``"OpenRAL/rskill-robometer_4b-any-general"``). A VLA emits no success
     # signal of its own, so the reasoner needs a reward model resident alongside it
     # to know whether the policy is progressing / has finished. Allowed
     # ONLY for ``kind == "vla"`` (forbidden otherwise — it is a reference FROM a VLA,
@@ -11376,20 +11821,6 @@ _NAME_TAIL_QUANT_LIKE: frozenset[str] = CANONICAL_QUANT_TOKENS | {"none"}
 """Trailing tokens the author-slug fallback drops from a name tail — the quant
 tokens plus the legacy ``none`` some pre-convention names carried."""
 
-_QUANT_DTYPE_TO_TOKEN: dict[QuantizationDtype, str] = {
-    QuantizationDtype.FP32: "fp32",
-    QuantizationDtype.FP16: "fp16",
-    QuantizationDtype.BF16: "bf16",
-    QuantizationDtype.INT8: "int8",
-    # 4-bit checkpoints ship as bitsandbytes NF4 (see the ``*-nf4`` in-tree
-    # rSkills and OpenRAL org repos, e.g. rskill-molmoact2-...-nf4): the token
-    # says ``nf4``, not the schema's ``int4`` dtype. ``fp4_nvfp4`` has no
-    # canonical token yet (unused in tree) and is intentionally absent.
-    QuantizationDtype.INT4: "nf4",
-}
-"""Map a ``QuantizationDtype`` to its name token. Every manifest has a
-``quantization.dtype`` (default ``fp32``), so ``<quant>`` is always derivable."""
-
 CANONICAL_MODEL_TOKENS: frozenset[str] = frozenset(
     {
         # VLA / policy checkpoint tokens. Where a ModelFamily exists the token
@@ -11415,6 +11846,7 @@ CANONICAL_MODEL_TOKENS: frozenset[str] = frozenset(
         "internvla_n1",  # family internvla_n1 (InternVLA-N1 / DualVLN)
         # Non-VLA tool-model tokens (detector / segmenter / depth_estimator / vlm / reward).
         "sam2_1",  # SAM 2.1 Hiera promptable segmenter
+        "sam3",  # Meta SAM 3 text-prompted (concept) detector
         "da3metric_large",  # Depth Anything 3 metric (large) depth estimator
         "da3_small",  # Depth Anything 3 small depth estimator (relative + own K)
         "depth_pro2_s",  # Apple Depth Pro 2 S metric depth estimator
@@ -11509,17 +11941,6 @@ checks them by shape only, and CI checks in-tree names against the robot tags
 ``_EMBODIMENT_TO_ROBOT_TOKEN``) plus these reserved tokens."""
 
 
-def _quant_token_for_dtype(dtype: QuantizationDtype) -> str:
-    """Return the canonical ``<quant>`` token for a dtype (raises if unmapped)."""
-    token = _QUANT_DTYPE_TO_TOKEN.get(dtype)
-    if token is None:
-        raise ValueError(
-            f"quantization dtype {dtype.value!r} has no canonical name token yet; "
-            f"extend CANONICAL_QUANT_TOKENS + _QUANT_DTYPE_TO_TOKEN."
-        )
-    return token
-
-
 def _robot_token_for_manifest(manifest: RSkillManifest) -> str:
     """Suggest the ``<robot>`` token: ``multi`` for >1 concrete tag, else the first.
 
@@ -11563,7 +11984,7 @@ def _model_token_for_manifest(manifest: RSkillManifest) -> str:
 def _repo_tail_slug(name: str) -> str:
     """Return the ``rskill-``-stripped repo tail as an underscore slug.
 
-    ``"OpenRAL/rskill-omdet_turbo-any-locator-fp16"`` → ``"omdet_turbo_any_locator_fp16"``.
+    ``"OpenRAL/rskill-omdet_turbo-any-locator"`` → ``"omdet_turbo_any_locator_fp16"``.
     """
     repo = name.split("/", 1)[1] if "/" in name else name
     tail = repo.removeprefix("rskill-")
@@ -11618,8 +12039,11 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     * ``ros_action`` / ``ros_service`` (``_WEIGHTLESS_KINDS``) →
       ``rskill-<model>-<robot>-<task>`` (4 parts) — no ``<quant>`` segment, since
       a ROS wrapper carries no weights.
-    * every other kind → ``rskill-<model>-<robot>-<task>-<quant>`` (5 parts) with
-      ``<quant>`` ∈ ``CANONICAL_QUANT_TOKENS``.
+    * every other kind → ``rskill-<model>-<robot>-<task>`` (4 parts, ADR-0139: the
+      precision is a manifest variant, not part of the id), or the legacy
+      ``rskill-<model>-<robot>-<task>-<quant>`` (5 parts) with ``<quant>`` ∈
+      ``CANONICAL_QUANT_TOKENS``, accepted until the Hub migration renames it
+      (see :func:`repo_name_has_dtype_segment`).
 
     In all cases ``<robot>`` and ``<task>`` match the segment shape (robot ids
     are an open registry, vocabulary-checked in CI). The owner prefix
@@ -11633,12 +12057,10 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     ``<model>`` ∈ ``CANONICAL_MODEL_TOKENS`` is required.
 
     Example:
-        >>> repo_name_is_canonical(
-        ...     "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16", kind="vla"
-        ... )
+        >>> repo_name_is_canonical("OpenRAL/rskill-smolvla-franka_panda-libero_spatial", kind="vla")
         True
         >>> repo_name_is_canonical(
-        ...     "OpenRAL/rskill-moveit-multi-eef_pose", kind="ros_action"
+        ...     "OpenRAL/rskill-moveit-multi-motion", kind="ros_action"
         ... )  # ROS wrapper: no quant segment
         True
         >>> repo_name_is_canonical(
@@ -11648,6 +12070,10 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
         ... )  # wrong family token
         False
         >>> repo_name_is_canonical("OpenRAL/rskill-playbook-find_object", kind="playbook")
+        True
+        >>> repo_name_is_canonical(
+        ...     "OpenRAL/rskill-smolvla-franka_panda-libero_spatial", kind="vla"
+        ... )  # ADR-0139: no dtype segment
         True
         >>> repo_name_is_canonical("OpenRAL/rskill-smolvla-libero", kind="vla")  # old 3-part name
         False
@@ -11665,6 +12091,9 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     if kind in _WEIGHTLESS_KINDS:
         if len(parts) != _RSKILL_ROS_NAME_PARTS:
             return False
+        _, model, robot, task = parts
+        quant_ok = True
+    elif len(parts) == _RSKILL_ROS_NAME_PARTS:
         _, model, robot, task = parts
         quant_ok = True
     else:
@@ -11685,6 +12114,23 @@ def repo_name_is_canonical(name: str, *, kind: RSkillKind, model_family: str | N
     )
 
 
+def repo_name_has_dtype_segment(name: str) -> bool:
+    """Whether a weight-bearing rSkill id still ends in the legacy ``-<quant>`` segment.
+
+    ADR-0139 moves the precision out of the id and into
+    ``quantization.variants``; the publisher warns on such a name.
+
+    Example:
+        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16")
+        True
+        >>> repo_name_has_dtype_segment("OpenRAL/rskill-smolvla-franka_panda-libero_spatial")
+        False
+    """
+    repo = name.split("/", 1)[1] if "/" in name else name
+    parts = repo.split("-")
+    return len(parts) == _RSKILL_NAME_PARTS and parts[-1] in CANONICAL_QUANT_TOKENS
+
+
 def expected_repo_name(manifest: RSkillManifest) -> str:
     """Suggest the canonical HF-repo name for an rSkill manifest.
 
@@ -11697,8 +12143,10 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
 
     Playbooks map to ``<owner>/rskill-playbook-<name>``; ROS wrappers
     (``ros_action`` / ``ros_service``) to ``<owner>/rskill-<model>-<robot>-<task>``
-    (no ``<quant>``); every other kind to
-    ``<owner>/rskill-<model>-<robot>-<task>-<quant>``.
+    (no ``<quant>``); every other kind to ``<owner>/rskill-<model>-<robot>-<task>``:
+    an rSkill id carries no dtype (ADR-0139). A legacy ``…-<quant>`` id still passes
+    ``repo_name_is_canonical``, but the suggestion is always the dtype-free one, so
+    ``--fix-name`` and the publisher's warning name the id it should move to.
 
     Raises:
         ValueError: If no canonical ``<model>`` token can be determined (see
@@ -11706,7 +12154,7 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
 
     Example:
         >>> m = RSkillManifest(
-        ...     name="OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16",
+        ...     name="OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
         ...     version="0.1.0",
         ...     license=RSkillLicensePosture.APACHE_2_0,
         ...     role="s1",
@@ -11733,7 +12181,7 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
         ...     ),
         ... )
         >>> expected_repo_name(m)
-        'OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16'
+        'OpenRAL/rskill-smolvla-franka_panda-libero_spatial'
     """
     owner = manifest.name.split("/", 1)[0] if "/" in manifest.name else _DEFAULT_RSKILL_OWNER
     if manifest.kind == "playbook":
@@ -11743,11 +12191,7 @@ def expected_repo_name(manifest: RSkillManifest) -> str:
     model = _model_token_for_manifest(manifest)
     robot = _robot_token_for_manifest(manifest)
     task = _task_slug_for_manifest(manifest, model, robot)
-    # Weightless wrappers (ros_action / ros_service) omit the <quant> segment.
-    if manifest.kind in _WEIGHTLESS_KINDS:
-        return f"{owner}/rskill-{model}-{robot}-{task}"
-    quant = _quant_token_for_dtype(manifest.quantization.dtype)
-    return f"{owner}/rskill-{model}-{robot}-{task}-{quant}"
+    return f"{owner}/rskill-{model}-{robot}-{task}"
 
 
 def assert_vla_reward_fits(
@@ -11774,7 +12218,7 @@ def assert_vla_reward_fits(
         gpu_total_gb: The GPU's total VRAM in GB.
         margin_gb: Headroom reserved for fragmentation / framework overhead.
         pro_installed: OpenRAL Pro's quantization module is installed, so each
-            manifest's ``quantization.extra["pro_dtype"]`` is what loads.
+            manifest's ``quantization.pro_default`` is what loads.
         vla_dtype: The dtype the VLA's loader resolved to, when the caller knows it
             (``openral_sim._quantization.resolved_runtime_dtype``:
             ``$OPENRAL_QUANTIZATION_DTYPE`` and the ``VLASpec`` override the
@@ -12705,7 +13149,7 @@ class VLASpec(BaseModel):
             ``"xvla"``, ``"random"``, ``"zero"``. Picks the loader.
         weights_uri: Where to fetch weights from. Pass a bare rSkill
             reference: a name (``smolvla-libero``), a path (``rskills/smolvla-libero``),
-            or a bare HF repo ID (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16``). The
+            or a bare HF repo ID (``OpenRAL/rskill-smolvla-franka_panda-libero_spatial``). The
             ``openral_sim.SimRunner`` requires a locally-resolvable
             reference — raw ``"hf://"`` URIs are rejected. Other URI shapes
             (e.g. ``"mock://"``) are still parsed by the schema so unit tests
@@ -12896,7 +13340,8 @@ class VisionAttachmentRuntime(BaseModel):
         rgb_camera_info_topic: The driver's ``CameraInfo`` for that RGB stream.
         depth_topic: The driver's metric depth ``Image`` the bridge back-projects.
         depth_camera_info_topic: The driver's ``CameraInfo`` for the depth stream.
-        segmenter_manifest: ``kind: segmenter`` rSkill manifest (repo- or scene-relative).
+        segmenter_manifest: ``kind: segmenter`` rSkill manifest (repo- or scene-relative
+            ``.yaml`` path, or an ``rskills/`` alias such as ``sam3-grasped-object-mask``).
         device: Segmenter torch device (``auto`` / ``cuda`` / ``cpu``).
         deadline_s: How long the bridge waits for one segmenter reply.
         evidence_timeout_s: How old the newest joint-state sample carrying a jaw position for
@@ -12972,7 +13417,7 @@ class VisionAttachmentRuntime(BaseModel):
     rgb_camera_info_topic: str | None = None
     depth_topic: str | None = None
     depth_camera_info_topic: str | None = None
-    segmenter_manifest: str = "rskills/rskill-sam2_1-any-grasped_object_mask-bf16/rskill.yaml"
+    segmenter_manifest: str = "rskills/rskill-sam2_1-any-grasped_object_mask/rskill.yaml"
     device: str = "auto"
     deadline_s: float = Field(default=0.25, gt=0)
     evidence_timeout_s: float = Field(default=0.5, gt=0)
@@ -13649,7 +14094,7 @@ class DeployRuntime(BaseModel):
     estimated_depth_rskill: str | None = None
     """The ``kind: depth_estimator`` rSkill that estimates ``estimated_depth_camera``'s
     depth: a directory under ``rskills/`` or a path to its ``rskill.yaml``. ``None`` =
-    ``rskill-da3metric_large-any-metric_depth-bf16`` (Depth Anything 3 metric, Apache-2.0).
+    ``rskill-da3metric_large-any-metric_depth`` (Depth Anything 3 metric, Apache-2.0).
     Its contract's ``output`` must be ``metric`` or ``canonical_focal``; a ``relative``
     model is refused by the depth provider. A non-commercial skill (Depth Pro 2,
     ``apple-amlr``) needs ``OPENRAL_ALLOW_NONCOMMERCIAL=1``. Only valid with
@@ -13708,14 +14153,10 @@ class DeployRuntime(BaseModel):
     ``docs/reference/manipulation-workspace-contact.md`` §8 (the real-hardware value is a
     Safety-WG decision). Capped at 0.10 m (``le=0.10``), mirrored by the kernel's
     ``kMaxWorkspaceContactLeadM``. Backward-compatible addition."""
-    workspace_explained_cells: bool = True
-    """Issue #418 K7, with ``object_tracking: on``: workspace contact is tolerated only on
-    cells a tracked object, the declared static geometry or the measured support explains.
-    ``false`` keeps the workspace contact rule alone (slow hand links inside
-    ``workspace_box`` may touch lightly, as before #418): for a scene whose neighbours the
-    depth cameras cannot track (restock: the tote carton beside the target sits behind the
-    gripper in the one depth camera; Spark R264-R292; 2026-10-23 user decision).
-    Logged at launch when false. Safety-WG review owed. Backward-compatible addition."""
+    workspace_explained_cells: bool | None = Field(default=None, deprecated=True, exclude=True)
+    """Retired (issue #418 K7 left with the deleted ``ContactExemptions`` provider,
+    openral-pro#115). Kept in the schema so an older scene still validates; any value is
+    ignored with a ``FutureWarning``."""
     workspace_contact_wrist_links: int = Field(default=1, ge=1, le=2)
     """How many actuated links behind the gripper's carrier the workspace contact rule
     takes as the wrist (``RobotDescription.hand_links(wrist_links=...)``). ``1`` is the
@@ -13737,7 +14178,7 @@ class DeployRuntime(BaseModel):
     exemption_provider: str = ""
     """Safety-kernel exemption provider (ADR-0121): a pluginlib class deriving
     ``openral_safety_kernel::ExemptionProvider`` (e.g. OpenRAL Pro's
-    ``openral_pro_safety_exemptions/ContactExemptions``), forwarded as the launch's
+    ``openral_pro_safety_exemptions/ContactPhases``), forwarded as the launch's
     ``exemption_provider`` argument. Empty (default) = none: the in-tree rules decide.
     The kernel fails closed on any provider it cannot load, and the provider can only
     tolerate pairs on the manifest's hand links. **Sim-only**: ``openral deploy run``, the
@@ -13792,6 +14233,22 @@ class DeployRuntime(BaseModel):
     object_surface_model: ObjectSurfaceModelConfig | None = None
     """Optional resource-bounded object-local registration settings. This config
     controls observation/model work only; it grants no contact or safety allowance."""
+
+    @field_validator("workspace_explained_cells", mode="before")
+    @classmethod
+    def _ignore_retired_explained_cells(cls, value: object) -> None:
+        """Ignore the retired ``workspace_explained_cells`` with a ``FutureWarning``."""
+        if value is None:
+            return None
+        import warnings  # noqa: PLC0415  # reason: only paid when the retired key is present
+
+        warnings.warn(
+            "DeployRuntime.workspace_explained_cells is retired and ignored (issue #418 K7 "
+            "left with the deleted ContactExemptions provider, openral-pro#115).",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return None
 
     @field_validator("object_tracking", mode="before")
     @classmethod
@@ -13951,51 +14408,8 @@ class DeployRuntime(BaseModel):
         return self
 
 
-#: The frame several robots of one scene share (``DeployScene.robots``): the stage's own.
+#: The frame several robots of one scene share (``openral deploy fleet``, OpenRAL Pro).
 SHARED_SCENE_FRAME = "world"
-
-
-class SceneRobot(BaseModel):
-    """One robot of a scene that runs several (``DeployScene.robots``, openral-pro#99).
-
-    Attributes:
-        name: Names the robot in the scene, its graph and its fleet entry: lowercase letters
-            and digits, a letter first.
-        robot_id: Its manifest (``robots/<robot_id>/robot.yaml``); several entries may share one.
-        base_pose: Where it starts, in the scene's shared ``world`` frame. Its map starts here,
-            so in a scene with ``nav_goals`` it is on the ground plane (z 0, yaw only).
-        robot_unit: As ``DeployScene.robot_unit``, for this robot.
-
-    Example:
-        >>> SceneRobot(
-        ...     name="south",
-        ...     robot_id="openamrobot_v2",
-        ...     base_pose=Pose6D(xyz=(0.4, -1.1, 0.0), quat_xyzw=(0, 0, 0, 1), frame_id="world"),
-        ... ).name
-        'south'
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]{0,23}$")]
-    robot_id: str = Field(min_length=1)
-    base_pose: Pose6D
-    robot_unit: str | None = None
-
-    @model_validator(mode="after")
-    def _starts_in_the_shared_frame(self) -> Self:
-        if self.base_pose.frame_id != SHARED_SCENE_FRAME:
-            raise ValueError(
-                f"robot {self.name!r}: base_pose.frame_id must be {SHARED_SCENE_FRAME!r} "
-                f"(got {self.base_pose.frame_id!r})."
-            )
-        # Unit length, as a NavGoal's: the planar-start check reads the raw components, and a
-        # scaled quaternion would pass it yet normalize to a tilt.
-        if not all(math.isfinite(v) for v in (*self.base_pose.xyz, *self.base_pose.quat_xyzw)):
-            raise ValueError(f"robot {self.name!r}: base_pose is not finite.")
-        if abs(math.sqrt(sum(v * v for v in self.base_pose.quat_xyzw)) - 1.0) > _UNIT_QUAT_TOL:
-            raise ValueError(f"robot {self.name!r}: base_pose.quat_xyzw is not a unit quaternion.")
-        return self
 
 
 class DeployScene(BaseModel):
@@ -14027,12 +14441,6 @@ class DeployScene(BaseModel):
     derived from simulator poses."""
     robot_id: str | None = None
     base_pose: Pose6D | None = None
-    robots: list[SceneRobot] = Field(default_factory=list)
-    """Several robots in this one scene (openral-pro#99), instead of ``robot_id`` /
-    ``base_pose`` / ``robot_unit``. Empty (every scene before #99): one robot, as those fields say.
-    With robots, every ``nav_goals`` pose and ``place_zones`` region is in the shared ``world``
-    frame; ``scene_for_robot`` gives each robot its own one-robot scene, with them re-expressed in
-    its map."""
     seed: int = 0
     """Simulator reset seed for ``deploy sim``. Ignored by ``deploy run``.
     Defaults to 0, preserving the pre-field deploy-sim episode."""
@@ -14197,63 +14605,25 @@ class DeployScene(BaseModel):
         dupes = repeated_nav_goal_names(self.nav_goals)
         if dupes:
             raise ValueError(f"nav_goals names/aliases must be unique; repeated: {dupes}.")
-        if self.robots:
-            self._check_robots()
         # A blank prompt would name every goal sent without one (a wrapped move).
         if any(not prompt.strip() for prompt in self.success_conditions):
             raise ValueError("success_conditions keys are task prompts; a blank one is refused.")
         return self
 
-    def _check_robots(self) -> None:
-        """A several-robot scene: two or more, unique names, no one-robot fields, shared frames."""
-        if len(self.robots) < 2:  # noqa: PLR2004  # reason: "several" is two or more
-            raise ValueError("robots: list two or more robots, or use robot_id for one.")
-        dupes = _repeated(r.name for r in self.robots)
-        if dupes:
-            raise ValueError(f"robots: names must be unique; repeated: {dupes}.")
-        single = [
-            f for f in ("robot_id", "base_pose", "robot_unit") if getattr(self, f) is not None
-        ]
-        if single:
-            raise ValueError(f"robots: names its robots; drop {single} (one-robot fields).")
-        # One map per robot: a pose in "map" would mean a different place for each of them.
-        off = [g.name for g in self.nav_goals if g.pose.frame_id != SHARED_SCENE_FRAME] + [
-            z.name for z in self.place_zones if z.region.frame_id != SHARED_SCENE_FRAME
-        ]
-        if off:
+    @model_validator(mode="before")
+    @classmethod
+    def _one_robot(cls, v: object) -> object:
+        """A scene with several robots starts with OpenRAL Pro's ``openral deploy fleet``.
+
+        Before ``extra="forbid"``, so the refusal names the command; ``SimScene`` and
+        ``BenchmarkScene`` inherit it.
+        """
+        if isinstance(v, dict) and "robots" in v:
             raise ValueError(
-                f"robots: nav_goals and place_zones are in the shared {SHARED_SCENE_FRAME!r} "
-                f"frame in a scene with several robots; not: {off}."
+                "lists several robots: start them with `openral deploy fleet` (OpenRAL Pro); "
+                "`deploy sim`/`deploy run` start one robot"
             )
-        # Each robot's map starts at its base_pose: a raised or tilted start would put every
-        # goal re-expressed in that map off the ground plane (a goal is planar).
-        tilted = [
-            r.name
-            for r in self.robots
-            if max(abs(r.base_pose.xyz[2]), *(abs(v) for v in r.base_pose.quat_xyzw[:2]))
-            > _PLANAR_TOL
-        ]
-        # A link attachment names a robot of this scene: a misspelt one would match no robot's
-        # filter (`_shared_sidecar_setup`), and its tote would ride nothing, silently.
-        names = {r.name for r in self.robots}
-        attachments = self.scene.backend_options.get("link_attachments")
-        unknown = sorted(
-            {
-                str(a["robot"])
-                for a in (attachments if isinstance(attachments, list) else [])
-                if isinstance(a, dict) and a.get("robot") is not None and a["robot"] not in names
-            }
-        )
-        if unknown:
-            raise ValueError(
-                f"robots: link_attachments name robots this scene does not list: {unknown} "
-                f"(robots: {sorted(names)})."
-            )
-        if self.nav_goals and tilted:
-            raise ValueError(
-                f"robots: with nav_goals, each robot starts on the ground plane (base_pose "
-                f"z = 0, yaw only); not: {tilted}."
-            )
+        return v
 
     @model_validator(mode="before")
     @classmethod
@@ -14369,12 +14739,6 @@ class SimScene(DeployScene):
     record_video: bool = False
     save_dir: str | None = None
     metadata: dict[str, object] | BenchmarkMetadata = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _one_robot(self) -> SimScene:
-        if self.robots:
-            raise ValueError("robots: `openral sim run` runs one robot; use robot_id.")
-        return self
 
     @model_validator(mode="after")
     def _task_scene_id_matches(self) -> SimScene:
@@ -15117,8 +15481,9 @@ class CollisionEvidence(_FailureEvidenceBase):
 
     Attributes:
         kind: Discriminator (always ``"collision"``).
-        collision_kind: ``"self"`` (link vs link) or ``"world"`` (link vs
-            obstacle).
+        collision_kind: ``"self"`` (link vs link), ``"world"`` (link vs
+            obstacle) or ``"peer"`` (link vs another robot of the scene, its
+            ``/openral/peer_voxels`` grid, ADR-0137).
         link_a: Robot link whose collision volume tripped the check.
         link_b_or_object: The other robot link (self-collision) or the world
             object / occupancy region (world-collision).
@@ -15198,7 +15563,7 @@ class CollisionEvidence(_FailureEvidenceBase):
     REACTIVE_HORIZON_STEP: ClassVar[int] = -1
 
     kind: Literal["collision"] = "collision"
-    collision_kind: Literal["self", "world"]
+    collision_kind: Literal["self", "world", "peer"]
     link_a: str
     link_b_or_object: str
     horizon_step: int = Field(ge=REACTIVE_HORIZON_STEP)
@@ -16048,6 +16413,11 @@ class ObjectDetection2D(BaseModel):
             into ``DetectedObject.track_id`` by the lift so a physical object
             carries one id whether it appears in the camera-space ``in_view`` line
             (no depth) or the 3D ``scene_objects`` line (depth).
+        contour: Optional instance outline as ``(x, y)`` pixel points, in the
+            same image frame as ``bbox_xyxy`` (the metadata's ``frame_width`` x
+            ``frame_height``, origin top-left), at most 64 points. Filled by
+            mask-producing detectors (SAM 3) for display; ``None`` for box-only
+            detectors (RT-DETR, OmDet-Turbo).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -16056,6 +16426,7 @@ class ObjectDetection2D(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     bbox_xyxy: tuple[int, int, int, int]
     det_id: int = -1
+    contour: list[tuple[float, float]] | None = Field(default=None, max_length=64)
 
 
 class MotionMetadata(_PerceptionEventBase):
@@ -17063,7 +17434,8 @@ class ExecuteRskillTool(_ReasonerToolBase):
             (their prompt is already the structured signal).
         deadline_s: Hard deadline in seconds for the action server to
             complete the goal. ``0`` means "use the skill manifest's
-            default latency budget".
+            default latency budget"; the runner caps a longer one at the
+            manifest's ``latency_budget.max_execution_s``.
         patience_s: Task-adaptive execution ceiling override (short for a
             quick grab, long for a precise insertion). ``None`` → use the
             reward model's ``default_patience_s``.
@@ -17085,8 +17457,15 @@ class ExecuteRskillTool(_ReasonerToolBase):
             mission task and more skills must follow (drive to the kitchen, then
             pick the cup there). A skill whose own success completes its task
             (``RosIntegration.completes_task_on_success``) then completes only
-            this step: the task stays active. Default ``True`` keeps the
-            single-step task (``drive to x=4``) completing on that success.
+            this step: the task stays active. A judged success (the scene's
+            grade, or a declared ``SuccessCondition``) completes the task only
+            when the goal's prompt is the task's own text. Default
+            ``True`` keeps the single-step task (``drive to x=4``) completing on
+            that success.
+        start_from_home: Move the arms to the robot's ``RobotDescription.home_pose`` before
+            the skill starts (the goal's ``ExecuteRskill.start_from_home``). For a
+            manipulation skill whose view or reach the arms' current pose would spoil. A
+            robot with no home pose refuses a goal that asks for it.
     """
 
     tool: Literal["execute_rskill"] = "execute_rskill"
@@ -17106,7 +17485,9 @@ class ExecuteRskillTool(_ReasonerToolBase):
         ),
     )
     deadline_s: float = Field(
-        default=0.0, ge=0.0, description="Hard deadline in seconds; 0 = the skill's default."
+        default=0.0,
+        ge=0.0,
+        description="Hard deadline in seconds, capped at the skill's own budget; 0 = its default.",
     )
     patience_s: float | None = Field(
         default=None,
@@ -17147,7 +17528,18 @@ class ExecuteRskillTool(_ReasonerToolBase):
         description=(
             "False when this goal is only one step of the active task and other skills must "
             "still run after it (e.g. drive to the kitchen, then pick the cup there): its "
-            "success then completes only this step, not the task. True when it finishes the task."
+            "success then completes only this step, not the task. True when it finishes the task. "
+            "A judged success (the scene's grade, or a declared success condition) completes the "
+            "task only when this goal's prompt is the task's own text."
+        ),
+    )
+    start_from_home: bool = Field(
+        default=False,
+        description=(
+            "True moves the arms to the robot's home pose (clear of the cameras and the "
+            "footprint) before the skill starts. Use it before a manipulation skill when the "
+            "arms may still be where a previous skill left them. Only on a robot that declares "
+            "a home pose."
         ),
     )
 
@@ -17330,8 +17722,8 @@ class LocateInViewTool(_ReasonerToolBase):
         detector: Optional on-demand locator selector. Empty (default)
             uses the deployment's default locator; otherwise an rSkill id / short
             alias of one of the on-demand locators in the graph (e.g.
-            ``"omdet_turbo-any-locator-fp16"`` for fast simple "find X",
-            ``"locateanything_3b-any-general-nf4"`` for complex referring
+            ``"omdet_turbo-any-locator"`` for fast simple "find X",
+            ``"locateanything_3b-any-general"`` for complex referring
             expressions). The
             reasoner routes to ``/openral/perception/<detector>/locate_in_view``.
             Still **read-only** — choosing a model does not grant actuation.

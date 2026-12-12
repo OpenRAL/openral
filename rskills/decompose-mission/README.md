@@ -30,6 +30,12 @@ A `kind: playbook` rSkill: a symbolic S2 decision procedure the Reasoner
 reads, not a neural policy. It has no weights; the authored
 [`PLAYBOOK.md`](./PLAYBOOK.md) is its runtime.
 
+## Preview
+
+![Flow diagram of the decompose-mission playbook](media/preview.png)
+
+A diagram (not a render) of the steps and branches in this playbook's `PLAYBOOK.md`: decompose into the mission ledger before the first dispatch, then execute and verify each subtask, replanning only the one that failed.
+
 ## What this skill does
 
 Breaks a compound, multi-step instruction into an ordered list of subtasks, each

@@ -224,9 +224,7 @@ def test_skill_failure_event_log_title_carries_reason() -> None:
             ),
             KeyValue(
                 key="reasoner.rskill_id",
-                value=AnyValue(
-                    string_value="OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
-                ),
+                value=AnyValue(string_value="OpenRAL/rskill-smolvla-franka_panda-libero_spatial"),
             ),
         ],
     )
@@ -246,5 +244,5 @@ def test_skill_failure_event_log_title_carries_reason() -> None:
 
     failure = next(e for e in events if e["kind"] == "openral.event.skill_failure")
     assert "timeout after 30s patience ceiling" in failure["title"]
-    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16" in failure["title"]
+    assert "OpenRAL/rskill-smolvla-franka_panda-libero_spatial" in failure["title"]
     assert failure["severity"] == "error"

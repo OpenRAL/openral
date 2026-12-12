@@ -18,6 +18,7 @@ import ``map_dof_to_manifest`` directly by putting ``tools/`` on ``sys.path``.
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -1425,6 +1426,8 @@ def test_openamrobot_lidar_fan_is_cast_from_its_mount_not_the_base(
             _root_to_lidar=root_to_lidar,
             _scan_z=0.30,
             _robot_prim="/openamrobot",
+            # A kinematic base at its spawn (IsaacManifestScene._planar_world's own case).
+            _planar_world=lambda: mod.compose_planar((0.0, 0.0, 0.0, 0.0), [0.0, 0.0, 0.0]),
         )
         return mod.IsaacManifestScene._scan_ranges(scene)
 
@@ -1629,3 +1632,199 @@ def test_only_the_world_owner_jitters_the_shared_objects(_manifest_scene_mod: ob
     rider._share_world(owner)
     assert rider._objects is owner._objects and rider._object_prims is owner._object_prims
     rider._jitter_objects(np.random.default_rng(0))  # no-op: would need the owner's prims
+
+
+# ── wheel-driven differential base (upstream's DiffDrive) ────────────────────
+
+
+def test_the_openamrobot_urdf_declares_its_diff_drive(_manifest_scene_mod: object) -> None:
+    """The scene drives the OpenAMRobot through upstream's own DiffDrive declaration."""
+    mod: Any = _manifest_scene_mod
+    urdf = (_repo_root() / "robots/openamrobot_v2/openamrobot_v2.urdf").read_text()
+    drive = mod.urdf_diff_drive(urdf)
+    assert drive == {
+        "left": "left_wheel_joint",
+        "right": "right_wheel_joint",
+        "separation": 0.4,
+        "radius": 0.098,
+        "accel": (0.5, 1.0),
+    }
+    casters = mod.urdf_caster_links(urdf, ("left_wheel_joint", "right_wheel_joint"))
+    assert casters == ["bl_wheel_link", "br_wheel_link", "fl_wheel_link", "fr_wheel_link"]
+
+
+def test_a_urdf_without_a_diff_drive_declares_none(_manifest_scene_mod: object) -> None:
+    """Every other vendored robot URDF declares no DiffDrive: those bases stay as they are."""
+    mod: Any = _manifest_scene_mod
+    others = [
+        p for p in (_repo_root() / "robots").glob("*/*.urdf") if p.parent.name != "openamrobot_v2"
+    ]
+    assert others
+    for path in others:
+        assert mod.urdf_diff_drive(path.read_text()) is None, path.name
+
+
+def test_wheel_odometry_follows_an_arc(_manifest_scene_mod: object) -> None:
+    """Many small wheel increments of a constant turn integrate to the exact arc."""
+    mod: Any = _manifest_scene_mod
+    r, sep, v, w, dt = 0.098, 0.4, 0.2, 0.5, 0.01
+    d_left, d_right = (v - w * sep / 2) * dt / r, (v + w * sep / 2) * dt / r
+    pose = [0.0, 0.0, 0.0]
+    for _ in range(200):  # 2 s
+        pose = mod.wheel_odometry_step(pose, d_left, d_right, r, sep)
+    assert pose[2] == pytest.approx(w * 2.0, abs=1e-9)
+    assert pose[0] == pytest.approx(v / w * math.sin(w * 2.0), abs=1e-6)
+    assert pose[1] == pytest.approx(v / w * (1 - math.cos(w * 2.0)), abs=1e-6)
+
+
+def test_a_wrapped_wheel_angle_reads_as_the_short_turn(_manifest_scene_mod: object) -> None:
+    mod: Any = _manifest_scene_mod
+    assert mod._wrapped_delta(-math.pi + 0.01, math.pi - 0.01) == pytest.approx(0.02)
+    assert mod._wrapped_delta(0.3, 0.1) == pytest.approx(0.2)
+
+
+def test_a_wheel_driven_base_poses_its_cameras_before_each_render(
+    _manifest_scene_mod: object,
+) -> None:
+    """The base moves under PhysX between commands: the cameras follow it at render time."""
+    mod: Any = _manifest_scene_mod
+    posed: list[int] = []
+    scene = object.__new__(mod.IsaacManifestScene)
+    scene._follow_links = lambda: None
+    scene._update_camera_poses = lambda: posed.append(1)
+    scene._diff_drive = None
+    mod.IsaacManifestScene._before_render(scene)
+    assert posed == []  # a kinematic base is posed where it is teleported
+    scene._diff_drive = {"left": "l", "right": "r"}
+    mod.IsaacManifestScene._before_render(scene)
+    assert posed == [1]
+
+
+class _FakeWheelBase:
+    """A two-wheel articulation root: wheel angles, a planar root pose and its velocities."""
+
+    def __init__(self) -> None:
+        self.q: npt.NDArray[np.float64] = np.zeros(3)  # [left wheel, right wheel, an arm joint]
+        self.qd: npt.NDArray[np.float64] = np.zeros(3)
+        self.pos: npt.NDArray[np.float64] = np.array([1.0, 2.0, 0.1])
+        self.yaw = 0.3
+        self.lin: npt.NDArray[np.float64] = np.zeros(3)
+        self.ang: npt.NDArray[np.float64] = np.zeros(3)
+        self.wheel_speeds: list[list[float]] = []
+
+    def get_joint_positions(self) -> npt.NDArray[np.float64]:
+        return self.q.copy()
+
+    def get_joint_velocities(self) -> npt.NDArray[np.float64]:
+        return self.qd.copy()
+
+    def get_world_pose(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        half = self.yaw / 2.0
+        return self.pos.copy(), np.array([np.cos(half), 0.0, 0.0, np.sin(half)])
+
+    def get_linear_velocity(self) -> npt.NDArray[np.float64]:
+        return self.lin.copy()
+
+    def get_angular_velocity(self) -> npt.NDArray[np.float64]:
+        return self.ang.copy()
+
+    def set_linear_velocity(self, v: npt.NDArray[np.float64]) -> None:
+        self.lin = np.asarray(v, dtype=np.float64)
+
+    def set_angular_velocity(self, w: npt.NDArray[np.float64]) -> None:
+        self.ang = np.asarray(w, dtype=np.float64)
+
+
+def test_a_stopped_wheel_base_parks_only_at_rest_and_a_drive_releases_it(
+    _manifest_scene_mod: object,
+) -> None:
+    """Zero twist + at rest parks the base (wheels held, brake on, odometry frozen); a coasting
+    base is braked by its wheels, never pinned; a drive releases it; reset clears it."""
+    mod: Any = _manifest_scene_mod
+    scene = object.__new__(mod.IsaacManifestScene)
+    robot = _FakeWheelBase()
+    scene._robot = robot
+    scene._diff_drive = {"left": "l", "right": "r", "separation": 0.4, "radius": 0.1,
+                         "accel": (10.0, 10.0)}  # fmt: skip
+    scene._wheel_idx = [0, 1]
+    scene._wheel_twist = (0.0, 0.0)
+    scene._wheel_angles = None
+    scene._wheel_hold = scene._root_hold = None
+    scene._base_pose = [0.0, 0.0, 0.0]
+    scene._base_dt = 0.1
+    scene._physics_dt_s = 1.0 / 120.0
+    scene._mount_z = 0.0
+    scene._set_wheel_speeds = lambda left, right: robot.wheel_speeds.append([left, right])
+    scene._update_camera_poses = lambda: None
+
+    robot.lin = np.array([0.2, 0.0, 0.0])  # still coasting at a zero command
+    scene._drive_wheels(0.0, 0.0)
+    assert scene._wheel_hold is None and robot.wheel_speeds[-1] == [0.0, 0.0]
+
+    robot.lin = np.zeros(3)  # at rest: parked here
+    scene._drive_wheels(0.0, 0.0)
+    assert scene._wheel_hold == (0.0, 0.0)
+    assert scene._root_hold == pytest.approx((1.0, 2.0, 0.3))
+
+    # The arms' reaction turns the base and a wheel: the brake servoes it back, odometry stays.
+    robot.yaw, robot.q[0] = 0.31, 0.05
+    scene._hold_wheels()
+    assert robot.ang[2] == pytest.approx(-mod._WHEEL_HOLD_GAIN * 0.01)
+    assert robot.wheel_speeds[-1][0] < 0.0  # the wheel is pulled back too
+    scene._update_wheel_odometry()
+    robot.q[0] = 0.08
+    scene._update_wheel_odometry()
+    assert scene._base_pose == [0.0, 0.0, 0.0]
+
+    # A push faster than the tires' grip is only braked by mu * g * dt per substep.
+    robot.yaw, robot.lin = 0.3, np.array([1.0, 0.0, 0.0])
+    scene._hold_wheels()
+    assert robot.lin[0] == pytest.approx(1.0 - mod._BRAKE_TRACTION * mod._GRAVITY / 120.0)
+
+    scene._drive_wheels(0.5, 0.0)  # a navigation skill drives: released
+    assert scene._wheel_hold is None and scene._root_hold is None
+
+
+def test_odom_twist_is_the_wheels_measured_motion_and_zero_parked(
+    _manifest_scene_mod: object,
+) -> None:
+    """#788: /odom's twist is what the wheels measure, so a base still coasting after a zero
+    command reads as moving (StoppedGoalChecker waits for it); parked, it reads zero."""
+    mod: Any = _manifest_scene_mod
+    scene = object.__new__(mod.IsaacManifestScene)
+    robot = _FakeWheelBase()
+    scene._robot = robot
+    scene._diff_drive = {"left": "l", "right": "r", "separation": 0.4, "radius": 0.1}
+    scene._wheel_idx = [1, 0]  # the left wheel is joint 1: the index map, not the order, rules
+    scene._wheel_hold = None
+    robot.qd = np.array([3.0, 1.0, 9.0])  # right 3 rad/s, left 1 rad/s, an arm joint ignored
+    twist = scene._measured_base_twist()
+    assert twist.dtype == np.float32
+    assert twist.tolist() == pytest.approx([0.2, 0.0, 0.0, 0.0, 0.0, 0.5])
+    scene._wheel_hold = (0.0, 0.0)  # parked: a wheel against its hold is slip, not motion
+    assert scene._measured_base_twist().tolist() == [0.0] * 6
+
+
+def test_an_estop_reparks_a_pushed_base_where_it_is_now(_manifest_scene_mod: Any) -> None:
+    """A parked base pushed off its park: the e-stop hold must not keep driving it back to
+    the old wheel angles and root pose. It is re-parked at the present pose, wheels at zero."""
+    from types import SimpleNamespace
+
+    speeds: list[tuple[float, float]] = []
+    latched: list[str] = []
+    scene = SimpleNamespace(
+        _robot=SimpleNamespace(get_joint_positions=lambda: np.zeros(4, dtype=np.float32)),
+        _target=np.zeros(4, dtype=np.float32),
+        _arm_dof_idx=[0, 1],
+        _drive_joint_positions=lambda target: None,
+        _wheel_idx=[2, 3],
+        _wheel_twist=(0.3, 0.0),
+        _wheel_hold=(1.0, 1.0),  # the old park, before the push
+        _root_hold=(0.0, 0.0, 0.0),
+        _latch_base=lambda: latched.append("present"),
+        _set_wheel_speeds=lambda left, right: speeds.append((left, right)),
+    )
+    _manifest_scene_mod.IsaacManifestScene.hold_present_pose(scene)
+    assert latched == ["present"]
+    assert speeds == [(0.0, 0.0)]
+    assert scene._wheel_twist == (0.0, 0.0)

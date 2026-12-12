@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -535,7 +536,12 @@ class SimAttachedHAL:
     #: ``reset_episode`` can start a fresh episode (the HAL node advertises the service).
     episode_reset_supported: bool = True
 
-    def __init__(
+    #: Whether the graded goal's rubric already grades a held object not placed (its
+    #: ``set_task`` reply); sent with each grade (``_notify_placement_grade``).
+    _placement_require_released: bool = False
+    _placement_progress_grade: str = ""
+
+    def __init__(  # noqa: PLR0915  # reason: one flat per-instance state setup
         self,
         env: SimEnv,
         description: RobotDescription,
@@ -646,6 +652,10 @@ class SimAttachedHAL:
         # and ``last_applied_action`` is the command each commit applied. Backends
         # that expose ``step_action_group(actions)`` receive the whole group.
         self._stager = SlotGroupStager()
+        # One simulator transition at a time: the idle stepper (a ROS timer) and the
+        # action path can run on different executor threads, and two overlapping
+        # steps render the same MuJoCo scene at once, which segfaults the renderer.
+        self._env_lock = threading.RLock()
         # Wall-clock stamp of the newest staged slot so a skill that dies
         # mid-tick cannot block ``idle_step`` forever.
         self._pending_since_ns: int = 0
@@ -698,13 +708,16 @@ class SimAttachedHAL:
         # Count of ``env.step`` calls since ``connect`` — the step ordinal
         # reported alongside each task-success transition.
         self._step_count: int = 0
-        # Graded placement (``set_active_task``; logging only): the dispatched goal's
+        # Graded placement (``set_active_task``; logged, and handed to grade listeners
+        # while the goal runs): the dispatched goal's
         # prompt ("" between goals), the prompt being graded and its grade -> score
         # (None = ungraded), the grade the last step reported, the best one the goal
         # reached, and a latch for a backend whose ``set_task`` raised.
         self._active_task: str = ""
         self._placement_prompt: str = ""
         self._placement_scores: dict[str, float] | None = None
+        # Called with each grade of the graded goal (``add_placement_grade_listener``).
+        self._placement_grade_listeners: list[Callable[[dict[str, object]], None]] = []
         self._placement_grade: str = "fail"
         self._placement_best: str = "fail"
         self._set_task_failed: bool = False
@@ -823,7 +836,8 @@ class SimAttachedHAL:
         # refused reset leaves the clock where it was (and a retry counts nothing twice).
         elapsed = self._rollout_sim_time_ns()
         try:
-            obs = self._env.reset(seed=seed)
+            with self._env_lock:
+                obs = self._env.reset(seed=seed)
         except ROSError:
             raise  # a typed refusal (a twin's MJCF that does not load) keeps its type
         except Exception as exc:
@@ -1329,18 +1343,19 @@ class SimAttachedHAL:
         Returns:
             What ``step`` returned.
         """
-        rendered = self._request_frames()
-        try:
-            result = step()
-        except ROSError:
-            raise
-        except Exception as exc:
-            raise ROSRuntimeError(
-                f"{type(self).__name__}.{source}: env.step failed: {exc}"
-            ) from exc
-        if result is not False:
-            self._finish_step(result, rendered)
-        return result
+        with self._env_lock:
+            rendered = self._request_frames()
+            try:
+                result = step()
+            except ROSError:
+                raise
+            except Exception as exc:
+                raise ROSRuntimeError(
+                    f"{type(self).__name__}.{source}: env.step failed: {exc}"
+                ) from exc
+            if result is not False:
+                self._finish_step(result, rendered)
+            return result
 
     def _step_env_group(
         self, actions: list[Action], group_step: Callable[[list[Action]], Any]
@@ -1726,6 +1741,7 @@ class SimAttachedHAL:
         self._placement_grade = grade
         if scores.get(grade, 0.0) > scores.get(self._placement_best, 0.0):
             self._placement_best = grade
+        self._notify_placement_grade()
         sim_time_ns = self.sim_time_ns()
         self._emit_task_success(
             _EVENT_PLACEMENT_GRADE,
@@ -1738,6 +1754,45 @@ class SimAttachedHAL:
             sim_time_s=None if sim_time_ns is None else round(sim_time_ns / 1e9, 3),
             step=self._step_count,
         )
+
+    def add_placement_grade_listener(self, listener: Callable[[dict[str, object]], None]) -> None:
+        """Call ``listener`` with each grade of the graded goal.
+
+        The grade is ``{prompt, grade, score, require_released, in_progress}``.
+
+        The scene's success condition for the goal's prompt (its ``placement_success``
+        rubric): the HAL node publishes it so the rSkill runner reports it as the goal's
+        task outcome. Called on the stepping thread; a raising listener is logged, never
+        allowed to break the step.
+        """
+        self._placement_grade_listeners.append(listener)
+
+    def _notify_placement_grade(self) -> None:
+        # Only while the graded goal runs: the rubric keeps grading after it ends (for the
+        # final log), but a late grade is no goal's outcome, and would read as the next
+        # goal's when it reuses the prompt.
+        if not self._active_task or self._active_task != self._placement_prompt:
+            return
+        scores = self._placement_scores or {}
+        grade = {
+            "prompt": self._placement_prompt,
+            "grade": self._placement_grade,
+            "score": scores.get(self._placement_grade, 0.0),
+            # A grade without it may count a still-held object as placed.
+            "require_released": self._placement_require_released,
+            # The rubric's `some_placed` grade: some of several objects placed, not an outcome.
+            "in_progress": bool(self._placement_progress_grade)
+            and self._placement_grade == self._placement_progress_grade,
+        }
+        for listener in self._placement_grade_listeners:
+            try:
+                listener(grade)
+            except Exception as exc:  # reason: an observability hook must never break actuation
+                _task_success_logger().warning(
+                    "sim.placement_grade_listener_failed",
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
 
     def _emit_placement_grade_final(self) -> None:
         """Log the ending goal's ``sim.placement_grade_final`` (no-op when it is ungraded)."""
@@ -2193,7 +2248,8 @@ class SimAttachedHAL:
         # starving Nav2's ``SimpleProgressChecker`` ("Failed to make progress").
         refresh = getattr(self._env, "refresh_obs", None)
         if refresh is not None:
-            refreshed = refresh()
+            with self._env_lock:  # it renders the scene the idle stepper renders
+                refreshed = refresh()
             if refreshed is not None:
                 self._merge_refreshed_obs(refreshed)
         # This path deliberately runs no ``env.step``, but it is still a
@@ -2532,7 +2588,8 @@ class SimAttachedHAL:
         """
         render = getattr(self._env, "read_images", None)
         if callable(render):
-            return dict(render())
+            with self._env_lock:  # the renderer is the one the steps use
+                return dict(render())
         if self._last_obs is None:
             return {}
         images = self._last_obs.get("images")
@@ -2721,6 +2778,22 @@ class SimAttachedHAL:
         return addrs
 
     @property
+    def urdf_extra_joint_positions(self) -> dict[str, float]:
+        """URDF joints outside the manifest that still move: name -> position (rad / m).
+
+        A wheel-driven base's drive wheels (``openamrobot_v2``): not manifest joints, so
+        they are in no action or ``/joint_states``, but ``robot_state_publisher`` needs
+        their angles to place the wheel links on ``/tf``. A backend reports them by
+        ``read_urdf_extra_joint_positions()`` (the MuJoCo twin) or as
+        ``obs["urdf_extra_joint_positions"]`` (the Isaac scene); empty otherwise.
+        """
+        read = getattr(self._env, "read_urdf_extra_joint_positions", None)
+        if callable(read):
+            return {str(k): float(v) for k, v in read().items()}
+        extra = (self._last_obs or {}).get("urdf_extra_joint_positions") or {}
+        return {str(k): float(v) for k, v in dict(extra).items()}
+
+    @property
     def base_twist(self) -> tuple[float, float, float, float, float, float]:
         """Last commanded base body twist ``(vx, vy, vz, wx, wy, wz)``.
 
@@ -2729,12 +2802,28 @@ class SimAttachedHAL:
         panda_mobile lifecycle node publishes it as the ``/odom`` twist.
         Zeroed once a non-BODY_TWIST action is sent or an idle HOLD step runs.
         A backend that holds its own velocity setpoint (``read_base_twist()``: the
-        G1 GR00T WBC command, which arm actions leave standing) reports it instead.
+        G1 GR00T WBC command, which arm actions leave standing) reports it instead, as does
+        one whose observation measures it (``obs["base_twist"]``: the Isaac wheel-driven base,
+        which ramps to a stop after a zero command rather than stopping dead).
+
+        Raises:
+            ROSRuntimeError: ``obs["base_twist"]`` does not hold six values.
         """
         read_base_twist = getattr(self._env, "read_base_twist", None)
         if callable(read_base_twist):
             vx, vy, vz, wx, wy, wz = read_base_twist()
             return (float(vx), float(vy), float(vz), float(wx), float(wy), float(wz))
+        measured = (self._last_obs or {}).get("base_twist")
+        if measured is not None:
+            arr = np.asarray(measured, dtype=np.float64).reshape(-1)
+            if arr.shape[0] != 6:  # noqa: PLR2004  # reason: (vx, vy, vz, wx, wy, wz)
+                # Never fall back to the command: /odom would read a coasting base as still.
+                raise ROSRuntimeError(
+                    f"obs['base_twist'] has {arr.shape[0]} values; expected 6 "
+                    "(vx, vy, vz, wx, wy, wz)"
+                )
+            vx, vy, vz, wx, wy, wz = (float(v) for v in arr)
+            return (vx, vy, vz, wx, wy, wz)
         return self._last_body_twist
 
     def base_pose_6dof(
@@ -2808,7 +2897,9 @@ class SimAttachedHAL:
         stepping but kept a held ``/cmd_vel`` setpoint and the twin's ctrl targets, so
         the base drove on and the arm finished its last move after the clear. A backend
         that exposes ``hold_present_pose`` (the MuJoCo twins) holds its joints where they
-        are; the base twist is dropped and ``/odom`` reads still.
+        are; the commanded base twist is dropped, so ``/odom`` reads still, except on a
+        backend that measures its base's twist (``base_twist``), which keeps reporting the
+        measured motion until the base has stopped.
         """
         self._held_twist = None
         self._latch_twist(None)
@@ -2944,8 +3035,11 @@ class SimAttachedHAL:
         once and grades nothing. Each grade change then logs ``sim.placement_grade``
         and the goal's end ``sim.placement_grade_final``. The rubric keeps grading
         after the goal ends (an object released at the end still has to settle),
-        until the next goal's prompt replaces it. Logging only: never termination,
-        reset or the action path. No-op for a backend without ``set_task``.
+        until the next goal's prompt replaces it. While the goal runs, each grade also
+        reaches the ``add_placement_grade_listener`` listeners (the HAL node publishes it
+        for the rSkill runner, which ends the goal on the success grade); the HAL itself
+        never terminates, resets or touches the action path. No-op for a backend without
+        ``set_task``.
 
         Args:
             prompt: The executing instruction, verbatim; ``""`` when none is.
@@ -2977,6 +3071,11 @@ class SimAttachedHAL:
         self._placement_scores = (
             {str(k): float(v) for k, v in scores.items()} if reply.get("graded") else None
         )
+        self._placement_require_released = bool(reply.get("require_released", False))
+        self._placement_progress_grade = str(reply.get("progress_grade", "") or "")
+        if self._placement_scores is not None:
+            # The starting grade, so a goal that never improves reads `fail`.
+            self._notify_placement_grade()
         if self._placement_scores is None and reply.get("prompts"):
             self._emit_task_success(
                 _EVENT_PLACEMENT_GRADE_UNAVAILABLE,

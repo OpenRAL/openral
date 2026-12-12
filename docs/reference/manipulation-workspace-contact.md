@@ -425,7 +425,11 @@ like-for-like baseline (world-voxel check off, payload checks with it) placed 5/
 **Hold a refused command (sim):** `workspace_contact_hold_max_consecutive` (launch: 2 s of chunks at
 the control rate). When the relaxed pass still refuses the COMMANDED rows but the hold passes,
 the command is never executed and the kernel holds the anchor instead (MoveIt Servo's
-halt on an imminent collision), up to that many consecutive chunks; then today's latched stop. r20:
+halt on an imminent collision), up to that many consecutive chunks. From half the cap the status
+reads `HOLD_WORKSPACE` (the reasoner is shown the hold). Past the cap the chunk is dropped with
+`DROP_WORKSPACE_HOLD_EXHAUSTED` and collision evidence, without a latch (openral-pro#109): the arm
+is at its last hold and clear, so the goal ends and the reasoner decides, with no operator reset;
+the run of holds starts again. A hold pose that itself trips is still the latched stop. r20:
 the policy commanded the carried box from the shelf back toward the tote floor (lead 0.2–0.28 m) —
 refusing those rows was right, latching on them was not needed while the arm stood clear. WARN
 `safety.workspace_brake ... reason=command_refused refused=<pair>`.
@@ -440,19 +444,14 @@ tolerated workspace contact that loads a joint past its ceiling still stops. It 
 A contact tier (tolerating contact under a measured force) is not built: the real OpenArm's
 effort is the PD law plus stiction and cannot resolve it (that page, §3).
 
-### 6.x Issue #418 K7 narrowing, and the scenes that keep this rule alone
+### 6.x With an exemption provider
 
-With `object_tracking: on` (which requires an exemption provider) the narrowing to
-*explained* cells (#418 K7) runs in OpenRAL Pro's exemption provider, no longer in the open
-kernel (ADR-0121 step 3): a cell a tracked object's box, the declared static geometry or the
-measured support explains. This rule itself, with its brake and hand measurement, stays in the
-open kernel.
-`DeployRuntime.workspace_explained_cells: false` (default `true`) keeps this rule alone for a
-scene whose neighbours the depth cameras cannot track. Restock is one: the tote carton beside
-the target sits behind the left gripper in the one depth camera (head ZED), and the finger
-brushes its edge on nearly every grasp (Spark R264-R295, 2026-10-23; user decision the same
-day). The launch logs `workspace_explained_cells:=false: issue #418 K7 off`. Safety-WG review
-and a hazard-log row owed.
+With `object_tracking: on` (which requires an exemption provider, ADR-0121) the provider
+decides this rule: the launch mirrors its bounds and brake under `contact_exemptions.` and turns
+the in-tree switches off. The hand measurement and the brake stay in the open kernel. The
+#418 K7 narrowing to *explained* cells was a rule of the deleted `ContactExemptions` provider
+(openral-pro#115); `DeployRuntime.workspace_explained_cells` is retired (loads with a
+`FutureWarning` and is ignored).
 
 ## 7. ADR draft — "Declaration-scoped manipulation-workspace contact for hand links"
 

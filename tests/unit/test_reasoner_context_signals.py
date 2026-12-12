@@ -87,6 +87,20 @@ def test_safety_latched_renders_and_bumps_only_on_change() -> None:
     assert "LATCHED reason=EXTERNAL_ESTOP" in r.render(world_state=None)
 
 
+def test_a_workspace_hold_reads_as_a_hold_not_a_drop() -> None:
+    """openral-pro#109: the kernel holding the arm (``HOLD_WORKSPACE``) is told apart from a
+    drop, and the goal it ends has its own hint."""
+    from openral_reasoner.context import _CONTROLLER_STATE_REFLECTIONS
+
+    r = _renderer([10.0])
+    r.set_safety_status(
+        SafetyStateRecord(latched=False, reason="hold_workspace (arm held)", stamp_ns=int(10 * _S))
+    )
+    assert "## SAFETY\nholding the arm reason=hold_workspace" in r.render(world_state=None)
+    assert not r.safety_latched
+    assert "nothing is latched" in _CONTROLLER_STATE_REFLECTIONS["drop_workspace_hold_exhausted"]
+
+
 def test_quiet_safety_status_reads_unknown_never_clear() -> None:
     now = [0.0]
     r = _renderer(now)

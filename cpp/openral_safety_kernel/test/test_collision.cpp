@@ -973,6 +973,9 @@ TEST(VoxelCollisionBox, BoxLinkIsCheckedAgainstOccupiedVoxel) {
   EXPECT_TRUE(hit.hit);
   EXPECT_EQ(hit.link_a, 0);
   EXPECT_LT(hit.min_distance, 0.0);
+  // #773: the same mask the kernel builds from `collision_carrier_links`.
+  const std::uint8_t carrier[1] = {1};
+  EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0, 0.0, carrier).hit);
 }
 
 // ── Attached collision objects (grasped payload; ADR-0092) ─────────────
@@ -1087,6 +1090,33 @@ TEST(AttachedSelfCollision, PayloadHittingNonTouchLinkIsRejected) {
   EXPECT_EQ(hit.link_a, 0);                    // attached object 0
   EXPECT_EQ(hit.link_b, 3);                    // the non-touch arm link
   EXPECT_NEAR(hit.min_distance, -0.05, 1e-9);  // centerline 0.15, radii 0.2
+}
+
+// #773: a carrier link (`collision_carrier_links`) is not checked against a payload;
+// every other link still is, and no mask is master's check.
+TEST(AttachedSelfCollision, ACarrierLinkIsNotCheckedAgainstThePayload) {
+  osk::CollisionModel m = hand_model();
+  add_capsule(m, 3, 0.1, 0.0, translate(0.15, 0.0, 0.0));  // link 3 overlaps the payload
+  osk::CollisionScratch s;
+  s.link_world = {identity(), identity(), identity(), identity()};
+  osk::AttachedModel att;
+  append_object(att, 1, identity(), {sphere_prim(0.1)});
+
+  ASSERT_TRUE(osk::check_attached_self_collision(m, att, s, 0.0).hit) << "no mask";
+  const std::vector<std::uint8_t> none(4, 0);
+  EXPECT_TRUE(
+      osk::check_attached_self_collision(m, att, s, 0.0, nullptr, nullptr, nullptr, none.data())
+          .hit)
+      << "an all-zero mask";
+  const std::vector<std::uint8_t> carrier{0, 0, 0, 1};
+  EXPECT_FALSE(
+      osk::check_attached_self_collision(m, att, s, 0.0, nullptr, nullptr, nullptr, carrier.data())
+          .hit);
+  const std::vector<std::uint8_t> other{0, 0, 1, 0};
+  EXPECT_TRUE(
+      osk::check_attached_self_collision(m, att, s, 0.0, nullptr, nullptr, nullptr, other.data())
+          .hit)
+      << "only the carrier link is exempt";
 }
 
 TEST(AttachedVoxelCollision, PayloadVsOccupiedVoxelIsRejected) {
@@ -7716,6 +7746,7 @@ TEST(ExemptionProvider, ASelfPairIsOfferedOnlyWhenBothLinksAreMasked) {
   EXPECT_GE(with.provider_pairs, 1);
   EXPECT_EQ(with.sweep_min_distance, today.sweep_min_distance);
   EXPECT_EQ(provider.last_self.row, 2);
+  EXPECT_EQ(provider.last_self.carrier_link, -1);
   EXPECT_LE(provider.last_self.distance, 0.0);
   // One hand unmasked: never offered, today's stop.
   TolerateEveryPair other;
@@ -7725,6 +7756,35 @@ TEST(ExemptionProvider, ASelfPairIsOfferedOnlyWhenBothLinksAreMasked) {
   EXPECT_EQ(other.asked_self, 0);
   // A null gate is today's check.
   expect_same_hit(osk::check_self_collision(m, s, 0.0, nullptr, nullptr), today);
+}
+
+TEST(ExemptionProvider, AHandAgainstACarrierIsOfferedAndTwoCarriersNever) {
+  const osk::CollisionModel m = grasp_cell_model();
+  osk::CollisionScratch s = grasp_scratch_all_away();
+  s.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = identity();
+  s.link_world[static_cast<std::size_t>(kGraspRightFinger)] = identity();
+  s.link_world[static_cast<std::size_t>(kGraspArm)] = translate(5.0, 0.0, 0.0);
+  s.link_world[static_cast<std::size_t>(kGraspCapFinger)] = translate(-5.0, 0.0, 0.0);
+  const auto today = osk::check_self_collision(m, s, 0.0);
+  ASSERT_TRUE(today.hit);
+  // The left finger is a hand link, the right one stands in for a carrier (a carried tote).
+  TolerateEveryPair provider;
+  const auto hand = provider_mask({kGraspLeftFinger});
+  const auto carrier = provider_mask({kGraspRightFinger});
+  osk::ProviderGate gate{&provider, hand.data(), hand.size(), 1};
+  gate.carriers = carrier.data();
+  const auto with = osk::check_self_collision(m, s, 0.0, nullptr, &gate);
+  EXPECT_FALSE(with.hit);
+  EXPECT_EQ(provider.asked_self, 1);
+  EXPECT_EQ(provider.last_self.carrier_link, kGraspRightFinger);
+  // A carrier against a link outside the mask (here: another carrier) is never offered.
+  TolerateEveryPair other;
+  const auto none = provider_mask({});
+  const auto two = provider_mask({kGraspLeftFinger, kGraspRightFinger});
+  osk::ProviderGate carriers_only{&other, none.data(), none.size(), 0};
+  carriers_only.carriers = two.data();
+  expect_same_hit(osk::check_self_collision(m, s, 0.0, nullptr, &carriers_only), today);
+  EXPECT_EQ(other.asked_self, 0);
 }
 
 TEST(ExemptionProvider, ACarriedPayloadCellIsOfferedOnlyOnAMaskedAttachLink) {

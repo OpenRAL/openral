@@ -36,7 +36,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-cosmos3-franka_panda-libero-bf16
+# rskill-cosmos3-franka_panda-libero
 
 > **OpenRAL rSkill** — NVIDIA Cosmos 3 Edge fine-tuned on LIBERO, run **in-process**
 > through lerobot's `Cosmos3Policy` as an action policy for the Franka Panda
@@ -50,8 +50,13 @@ converted to LeRobot format and fine-tuned by the lerobot team on the four LIBER
 
 ## Preview
 
-No rollout media ships with this package yet. Three `libero_spatial` episodes were run
-on an RTX 5090 (see [Evaluation](#evaluation)).
+LIBERO-Spatial task 0 ("pick up the black bowl between the plate and the ramekin and place it on the plate"), one episode (seed 0) in MuJoCo, bf16 on an RTX 5090: success in 75 steps (recorded OpenRAL run, `openral benchmark run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_success_start.jpg) | ![mid](media/libero-spatial_success_mid.jpg) | ![end](media/libero-spatial_success_end.jpg) |
+
+Full clip: [libero-spatial_success.mp4](media/libero-spatial_success.mp4)
 
 ## What this skill does
 
@@ -116,7 +121,7 @@ reproduced here.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-cosmos3-franka_panda-libero-bf16` |
+| `name` | `OpenRAL/rskill-cosmos3-franka_panda-libero` |
 | `model_family` | `cosmos3` |
 | `license` | `openmdw-1.1` (weights); OpenRAL code Apache-2.0 |
 | `quantization.dtype` | `bf16` |

@@ -160,7 +160,9 @@ def test_drop_reason_label_reads_the_idl_constants() -> None:
     assert drop_reason_label(SafetyStatus.DROP_NONE, SafetyStatus) == "drop_none"
     # A publisher newer than this dashboard degrades to a readable placeholder
     # instead of silently borrowing some other constant's name.
-    assert drop_reason_label(200, SafetyStatus) == "drop_reason_200"
+    assert (
+        drop_reason_label(254, SafetyStatus) == "drop_reason_254"
+    )  # 200 became HOLD_WORKSPACE (#792)
 
 
 def test_subscriber_writes_a_real_message_into_the_store() -> None:

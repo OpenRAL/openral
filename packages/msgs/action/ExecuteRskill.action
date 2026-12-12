@@ -8,7 +8,7 @@ string goal_params_json    # per-skill structured parameters
                             #   Wrapped-ROS skills deep-merge over
                             #   ros_integration.default_goal_json at
                             #   configure-time; VLAs ignore.
-float64 deadline_s         # 0 = use manifest default
+float64 deadline_s         # 0 = use manifest default; capped at its max_execution_s
 
 # Optional place-phase declaration (ADR-0097), additive and defaulted off.
 # False — every pre-ADR-0097 caller — means no place witness may ever arm for
@@ -36,6 +36,10 @@ GraspDeclaration grasp_declaration
 # said otherwise. Advisory: it ends the goal early or labels its result only.
 bool success_condition_valid
 SuccessCondition success_condition
+
+# Optional (additive, default off): move the arms to the robot manifest's home_pose before
+# the skill starts. Refused (FAILURE_CONFIG_ERROR) on a robot that declares none.
+bool start_from_home
 ---
 # Result
 bool success
@@ -97,6 +101,7 @@ string outcome_summary
 uint8 TASK_UNKNOWN   = 0
 uint8 TASK_SUCCEEDED = 1
 uint8 TASK_FAILED    = 2
+uint8 TASK_PARTIAL   = 3   # placed and let go (score >= 0.5), short of success
 uint8 task_outcome
 # task_outcome_json — the `openral_core.TaskOutcome` behind it (verdict, source, reason
 # and the tracked object it was read from); decode with `TaskOutcome.model_validate_json`.

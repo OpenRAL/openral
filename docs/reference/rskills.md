@@ -8,12 +8,12 @@ rSkills are HuggingFace-Hub-shaped packages — manifest + weights + reproducibl
 openral rskill search aloha                    # discover skills on the OpenRAL Hub org
 openral rskill search --kind detector --license apache-2.0   # facet filters
 openral rskill search --family pi05 --json     # programmatic / scriptable output
-openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16
+openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial
 openral rskill list                # list in-tree + installed rSkills
 openral rskill check               # which installed rSkills run on this host?
 ```
 
-`rskill install` expects an `org/name` Hub id. A bare name (e.g. `rskill-smolvla-franka_panda-libero_spatial-bf16`)
+`rskill install` expects an `org/name` Hub id. A bare name (e.g. `rskill-smolvla-franka_panda-libero_spatial`)
 fails fast with the canonical `OpenRAL/…` suggestion rather than a raw Hub 404 — use
 `rskill search` if you don't know the id.
 
@@ -76,8 +76,8 @@ All entries are published under `OpenRAL/rskill-*` on HuggingFace Hub and exerci
 | [`smolvla-maniskill-franka`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-maniskill-franka/) | SmolVLA × ManiSkill3 `PickCube-v1` | `franka_panda` | Apache-2.0 |
 | [`xvla-libero`](https://github.com/OpenRAL/openral/tree/master/rskills/xvla-libero/) | xVLA (Florence-2) | `franka_panda` | Apache-2.0 |
 | [`act-libero`](https://github.com/OpenRAL/openral/tree/master/rskills/act-libero/) | ACT | `franka_panda` | Apache-2.0 |
-| [`molmoact2-libero-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/molmoact2-libero-nf4/) | MolmoAct2 NF4 (Molmo2-ER VLM + flow-matching, ~5.5 B) | `franka_panda` | Apache-2.0 |
-| [`molmoact2-so101-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/molmoact2-so101-nf4/) | MolmoAct2 NF4 SO-101 checkpoint | `so101_follower` | Apache-2.0 |
+| [`molmoact2-libero-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/molmoact2-libero-nf4/) | MolmoAct2 (Molmo2-ER VLM + flow-matching, ~5.5 B); bf16 default, NF4 `int4` variant | `franka_panda` | Apache-2.0 |
+| [`molmoact2-so101-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/molmoact2-so101-nf4/) | MolmoAct2 SO-101 checkpoint; bf16 default, NF4 `int4` variant | `so101_follower` | Apache-2.0 |
 | [`pi05-libero-int8`](https://github.com/OpenRAL/openral/tree/master/rskills/pi05-libero-int8/) | π0.5 LLM.int8 — fits 8 GB, but costs task success vs bf16 (see the rSkill README) | `franka_panda` | Permissive research (weights non-Apache) |
 | [`act-aloha`](https://github.com/OpenRAL/openral/tree/master/rskills/act-aloha/) | ACT (Action Chunking Transformer) | `aloha_bimanual` | MIT |
 | [`act-aloha-insertion`](https://github.com/OpenRAL/openral/tree/master/rskills/act-aloha-insertion/) | ACT insertion checkpoint — *custom example* | `aloha_bimanual` | MIT |
@@ -88,21 +88,20 @@ All entries are published under `OpenRAL/rskill-*` on HuggingFace Hub and exerci
 | [`rldx1-ft-rc365-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/rldx1-ft-rc365-nf4/) | RLDX-1 (RoboCasa365 fine-tune) | `panda_mobile` | RLWRLD non-commercial — sidecar runtime |
 | [`xr1-robocasa`](https://github.com/OpenRAL/openral/tree/master/rskills/xr1-robocasa/) | Xiaomi Robotics XR-1 RoboCasa | `panda_mobile` | Apache-2.0 — pinned custom-code sidecar |
 | [`xr1-robocasa365`](https://github.com/OpenRAL/openral/tree/master/rskills/xr1-robocasa365/) | Xiaomi Robotics XR-1 RoboCasa365 | `panda_mobile` | Apache-2.0 — temporal custom-code sidecar |
-| [`xr1-vlabench`](https://github.com/OpenRAL/openral/tree/master/rskills/xr1-vlabench/) | Xiaomi Robotics XR-1 VLABench | `franka_panda` | Apache-2.0 — NF4 sidecar, live-validated at 3.66 GiB VRAM |
+| [`xr1-vlabench`](https://github.com/OpenRAL/openral/tree/master/rskills/xr1-vlabench/) | Xiaomi Robotics XR-1 VLABench | `franka_panda` | Apache-2.0 — sidecar, bf16 default; the NF4 `int4` variant (OpenRAL Pro) live-validated at 3.66 GiB VRAM |
 | [`rldx1-ft-simpler-widowx-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/rldx1-ft-simpler-widowx-nf4/) | RLDX-1 (SimplerEnv WidowX fine-tune) | `widowx` | RLWRLD non-commercial — sidecar runtime |
 | [`openvla-oft-simpler-widowx-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/openvla-oft-simpler-widowx-nf4/) | OpenVLA-OFT (RLinf PPO ManiSkill3 PutOnPlateInScene25; NF4) | `widowx` | MIT — transformers custom-code; validated 2/5 on SimplerEnv carrot |
 | [`gr00t-n17-libero`](https://github.com/OpenRAL/openral/tree/master/rskills/gr00t-n17-libero/) | NVIDIA Isaac GR00T N1.7 (3B, Cosmos-Reason2-2B VLM backbone) | `franka_panda` | NVIDIA Open Model License (commercial OK) — in-process lerobot `GrootPolicy`, backbone-only NF4 |
 | [`gr00t-n17-b1k-turning-on-radio`](https://github.com/OpenRAL/openral/tree/master/rskills/gr00t-n17-b1k-turning-on-radio/) | Official 2026 BEHAVIOR-1K GR00T N1.7 `turning_on_radio` checkpoint | `r1pro` | NVIDIA Open Model License, commercial OK (per the organizers' pinned runtime); evaluator bridge + deploy-sim, pinned Isaac-GR00T Python 3.10 sidecar by default (in-process via `OPENRAL_BEHAVIOR_GROOT_RUNTIME=inprocess`), 61-D state / atomic 23-D mixed action |
-| [`rskill-smolvla-so101-eraser_place-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-smolvla-so101-eraser_place-bf16/) | SmolVLA SO-101 "place the erase on the blue square" checkpoint (makermods, 25 real teleop episodes) | `so101_follower` | Apache-2.0 — weights stay upstream; chunk verified against the training data |
+| [`rskill-smolvla-so101-eraser_place`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-smolvla-so101-eraser_place/) | SmolVLA SO-101 "place the erase on the blue square" checkpoint (makermods, 25 real teleop episodes) | `so101_follower` | Apache-2.0 — weights stay upstream; chunk verified against the training data |
 | [`smolvla-so101-leisaac-pick-orange`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-so101-leisaac-pick-orange/) | SmolVLA SO-101 LeIsaac PickOrange (60 Isaac Sim teleop episodes, three oranges onto a plate) | `so101_follower` | Apache-2.0 — weights stay upstream; LeIsaac motor-unit `joint_calibration`, 60 Hz, Isaac Sim 6.x scene |
 | [`pi05-droid-jointpos-arena`](https://github.com/OpenRAL/openral/tree/master/rskills/pi05-droid-jointpos-arena/) | π0.5 DROID joint-position (openpi `pi05_droid_jointpos`, the checkpoint Isaac Lab-Arena evaluates; lerobot port) | `droid_franka_robotiq` | permissive research — weights stay upstream; 7 joint deltas + absolute gripper, 15 Hz, Isaac Sim Arena `banana_in_bowl` scene |
 | [`pi05-metal-pick-place`](https://github.com/OpenRAL/openral/tree/master/rskills/pi05-metal-pick-place/) | π0.5 + MakerMods' LoRA (`makermods/pi05_metal_pick_place_lora`, r=16, merged into `lerobot/pi05_base` at load via `base_weights_uri`), cube pick-and-place, 100 real teleop episodes | `makermods_metal` | permissive research (π0.5 base; LoRA + dataset Apache-2.0) — degrees + gripper stroke, 30 Hz, 50-step chunks |
 | [`act-pen-holder-bi`](https://github.com/OpenRAL/openral/tree/master/rskills/act-pen-holder-bi/) | ACT (`makermods/act_pen_holder_bi`, trained on lerobot 0.6.0, chunk 100), two-arm pen into pen cup, 41 real teleop episodes; top + two wrist views (`wrist_left` / `wrist_right` aliased to `left_wrist` / `right_wrist`) | `makermods_metal_station` | Apache-2.0 — degrees + gripper stroke, 30 Hz, 100-step chunks; closed-loop transfer to the MuJoCo twin is not demonstrated (see its README) |
 | [`smolvla-robotwin`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-robotwin/) | SmolVLA finetuned on RoboTwin 2.0 (50 bimanual SAPIEN tasks) | `aloha_agilex` | Apache-2.0 — py3.12 SAPIEN sidecar |
 | [`lingbot-vla-4b-robotwin`](https://github.com/OpenRAL/openral/tree/master/rskills/lingbot-vla-4b-robotwin/) | LingBot-VLA 1.0 (4 B, Qwen2.5-VL-3B + flow-matching expert), RoboTwin post-train | `aloha_agilex` | Apache-2.0 |
-| [`lingbot-vla2-robotwin`](https://github.com/OpenRAL/openral/tree/master/rskills/lingbot-vla2-robotwin/) | LingBot-VLA 2.0 (6.38 B, Qwen3-VL-4B + sparse-MoE expert), RoboTwin; sidecar runtime (in-process variant: `lingbot-vla-v2-robotwin-bf16`) | `aloha_agilex` | Apache-2.0 |
 | [`lingbot-va-galaxea-a1-fruit-placement`](https://github.com/OpenRAL/openral/tree/master/rskills/lingbot-va-galaxea-a1-fruit-placement/) | LingBot-VA fruit placement | `galaxea_a1` | Apache-2.0 |
-| [`rskill-internvla_n1-mobile_base-vln-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-internvla_n1-mobile_base-vln-nf4/) | InternVLA-N1 / DualVLN navigation (Qwen2.5-VL-7B + NavDP; bf16, NF4 with Pro) | `mobile_base` | CC-BY-NC-SA-4.0 weights (non-commercial) |
+| [`rskill-internvla_n1-mobile_base-vln`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-internvla_n1-mobile_base-vln/) | InternVLA-N1 / DualVLN navigation (Qwen2.5-VL-7B + NavDP; bf16, NF4 with Pro) | `mobile_base` | CC-BY-NC-SA-4.0 weights (non-commercial) |
 | [`smolvla-vlabench`](https://github.com/OpenRAL/openral/tree/master/rskills/smolvla-vlabench/) | SmolVLA finetuned on VLABench (`lerobot/vlabench_unified`, 97 tasks) — integration baseline, 0% on current tasks | `franka_panda` | Apache-2.0 |
 | [`cosmos3-edge-libero-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/cosmos3-edge-libero-bf16/) | NVIDIA Cosmos 3 Edge world action model, LIBERO finetune (`lerobot/Cosmos3-Edge-Policy-LIBERO`); in-process lerobot `Cosmos3Policy` as an action policy (not the `cosmos3-edge` reasoner) | `franka_panda` | OpenMDW-1.1 (commercial OK); LIBERO scenes only |
 | [`lingbot-vla-v2-robotwin-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/lingbot-vla-v2-robotwin-bf16/) | LingBot-VLA 2.0 (6.38 B), LeRobot-format RoboTwin checkpoint; in-process on lerobot, no sidecar | `aloha_agilex` | Apache-2.0 |
@@ -120,26 +119,28 @@ Object-detection rSkills emit `ObjectsMetadata` (2-D detections lifted to 3-D in
 |---|---|---|
 | [`rtdetr-coco-r18`](https://github.com/OpenRAL/openral/tree/master/rskills/rtdetr-coco-r18/) | RT-DETR R18 (COCO) | lightweight ONNX export |
 | [`rtdetr-v2-r50vd`](https://github.com/OpenRAL/openral/tree/master/rskills/rtdetr-v2-r50vd/) | RT-DETR v2 R50vd (COCO) | higher-accuracy fp32 ONNX export; OpenRAL Pro's NVMM tier builds a TensorRT engine from it |
-| [`locateanything-3b-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/locateanything-3b-nf4/) | NVIDIA LocateAnything-3B NF4 | open-vocabulary grounding; runs via the `VLM_SIDECAR` detector tier (out-of-process sidecar); dynamic reasoner-driven query via the read-only `locate_in_view` tool |
+| [`locateanything-3b-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/locateanything-3b-nf4/) | NVIDIA LocateAnything-3B; bf16 default, NF4 `int4` variant | open-vocabulary grounding; runs via the `VLM_SIDECAR` detector tier (out-of-process sidecar); dynamic reasoner-driven query via the read-only `locate_in_view` tool |
 | [`omdet-turbo-indoor`](https://github.com/OpenRAL/openral/tree/master/rskills/omdet-turbo-indoor/) | OmDet-Turbo Swin-tiny (`omlab/omdet-turbo-swin-tiny-hf`) | **Apache-2.0** open-vocabulary detector run **in-process** over a fixed ~266-class curated indoor vocabulary; `engine: zeroshot_hf` → `DetectorTier.ZEROSHOT_HF`; `mode: continuous` background producer, far more than the 80 COCO classes |
 | [`omdet-turbo-locator`](https://github.com/OpenRAL/openral/tree/master/rskills/omdet-turbo-locator/) | OmDet-Turbo Swin-tiny (`omlab/omdet-turbo-swin-tiny-hf`) | **Apache-2.0** on-demand sibling — same weights/engine, `mode: on_demand`; the reasoner prompts it via `locate_in_view`. Lightweight, real-time, in-process alternative to the 3B LocateAnything VLM |
+| [`sam3-locator`](https://github.com/OpenRAL/openral/tree/master/rskills/sam3-locator/) | Meta SAM 3 (`facebook/sam3`, gated) | on-demand drop-in replacement for `omdet-turbo-locator`; `engine: sam3_hf` → `DetectorTier.SAM3_HF`, in-process, one text-prompted pass per query label (~53 ms per label in bf16 on an RTX 5090, 1.6 GB). Weights under Meta's SAM License (commercial use allowed, field-of-use bans), declared `license: proprietary` |
+| [`sam3-continuous`](https://github.com/OpenRAL/openral/tree/master/rskills/sam3-continuous/) | Meta SAM 3 (`facebook/sam3`, gated) | `mode: continuous` sibling of `sam3-locator` — same weights/engine, an always-on producer over a short fixed vocabulary (`["box"]`, one pass per label, node-capped at 2 Hz). Each detection carries its mask outline (`ObjectDetection2D.contour`), drawn on the robot console's camera tile. Select it with `object_detector_manifest: sam3-continuous` in a deploy scene's `runtime:` block. `license: proprietary` (SAM License) |
 
-[`rskill-sam2_1-any-grasped_object_mask-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-sam2_1-any-grasped_object_mask-bf16/) (`kind: segmenter`, SAM 2.1 Hiera-small, Apache-2.0) is the one segmenter: it emits a grasped-object mask from a point prompt at the tool center point, not detections.
+[`rskill-sam2_1-any-grasped_object_mask`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-sam2_1-any-grasped_object_mask/) (`kind: segmenter`, SAM 2.1 Hiera-small, Apache-2.0) emits a grasped-object mask from a point prompt at the tool center point, not detections. [`sam3-grasped-object-mask`](https://github.com/OpenRAL/openral/tree/master/rskills/sam3-grasped-object-mask/) (`kind: segmenter`, `engine: sam3_hf`, SAM License → `license: proprietary`) answers the same prompts with SAM 3's tracker head on the backbone it shares with a SAM 3 locator in the same process (+24 MiB). With `object_detector_manifest: sam3-continuous`, `object_detector_locators: [sam3-locator]`, object tracking on and `vision_attachment.segmenter_manifest: sam3-grasped-object-mask`, `deploy_e2e` runs all three in one `sam3_perception_node.py` process per robot: the locator also runs the continuous leg (`continuous_leg=on`) and no separate continuous-detector node or VRAM peer exists.
 
 The RT-DETR rSkills are Apache-2.0 and runnable on any camera-equipped embodiment. They are consumed by `openral_perception_ros` (`RosImageObjectDetectorNode`) in the `openral deploy sim` / `deploy run` graph.
 
 [`open-vision-banana-4b`](https://github.com/OpenRAL/openral/tree/master/rskills/open-vision-banana-4b/) is an on-demand referring-segmentation locator: [Open Vision Banana](https://openvisionbanana.github.io/) 4B zero-shot (FLUX.2 [klein] fine-tuned to paint perception answers), selected by `detector.engine: ovb_sidecar`. The query becomes OVB's referring-segmentation prompt; the sidecar (`tools/ovb_sidecar.py`, `diffusers==0.39.0` + `transformers==4.57.6`) paints the matching region, and `OpenVisionBananaDetector` decodes it into one box per connected region. The rSkill defaults to 1 step at 224 px (median 2.04 s per query on Jetson AGX Orin with live ZED-M frames; upstream's 28 steps at 1024 px took 200 s), so it is on-demand only. Weights are FLUX Non-Commercial (`flux_non_commercial`, gated by `OPENRAL_ALLOW_NONCOMMERCIAL=1`); the detector node needs the `ovb` dependency group. OVB's relative depth output is not used.
 
-LocateAnything is NVIDIA non-commercial and ships as an NF4 PyTorch/custom-code artifact. Its executable `weights_uri` must pin an immutable HF revision; the sidecar rejects unpinned custom code. Because its custom code needs `transformers==4.57.1` (incompatible with the runtime's `transformers>=5`), it runs **out-of-process** in an isolated venv (`tools/locateanything_sidecar.py`) and is driven by the `LocateAnythingDetector` backend over ZMQ — the `DetectorTier.VLM_SIDECAR` path selected for `runtime: pytorch` detector manifests. The detector-node side needs the `pyzmq` + `msgpack` client from the `locateanything` dependency group.
+LocateAnything is NVIDIA non-commercial and ships as a PyTorch/custom-code artifact: bf16 from the upstream by default, plus an NF4 `int4` variant pack (OpenRAL Pro). Its executable `weights_uri` (and the variant's) must pin an immutable HF revision; the sidecar rejects unpinned custom code. Because its custom code needs `transformers==4.57.1` (incompatible with the runtime's `transformers>=5`), it runs **out-of-process** in an isolated venv (`tools/locateanything_sidecar.py`) and is driven by the `LocateAnythingDetector` backend over ZMQ — the `DetectorTier.VLM_SIDECAR` path selected for `runtime: pytorch` detector manifests. The detector-node side needs the `pyzmq` + `msgpack` client from the `locateanything` dependency group.
 
-`omdet-turbo-indoor` / `omdet-turbo-locator` run in-process under the runtime's own `transformers` (no sidecar). `torch` + `transformers` come from the `omdet` group (`just sync --group omdet`). The continuous detector evaluates its fixed manifest `labels` on every frame; it does not subscribe to `/openral/perception/detector_query`.
+`omdet-turbo-indoor` / `omdet-turbo-locator` / `sam3-locator` / `sam3-continuous` run in-process under the runtime's own `transformers` (no sidecar). `torch` + `transformers` come from the `omdet` group (`just sync --group omdet`). The continuous detector evaluates its fixed manifest `labels` on every frame; it does not subscribe to `/openral/perception/detector_query`.
 
 ### Invocation mode: continuous vs on-demand
 
 `detector.mode` (`DetectorMode`) is orthogonal to `detector.engine`: `engine` says how the model runs, `mode` says when the reasoner invokes it.
 
 - **`continuous`** (default) — always-on background producer (`rtdetr-coco-r18`, `rtdetr-v2-r50vd`, `omdet-turbo-indoor`). Runs on the camera tee every frame and streams `ObjectsMetadata` into `WorldState.detected_objects`; the reasoner reads it passively (world state / `recall_object`), never prompts it, and it is not an ExecuteRskill tool. `build_tool_palette` collects these into `ToolPalette.continuous_detectors` so the LLM knows what is already tracked.
-- **`on_demand`** — prompted open-vocab locator (`locateanything-3b-nf4`, `omdet-turbo-locator`), invoked via the read-only `locate_in_view` tool only when the reasoner needs an object the continuous bank doesn't cover. `omdet-turbo-locator` wraps the same OmDet-Turbo weights as `omdet-turbo-indoor` (~115M, real-time, in-process) for simple "find X" queries; LocateAnything stays the higher-quality option for complex referring expressions. The `OmDetTurboDetector` backend exposes `set_query` / `detect_with_query`, so one backend serves both modes via two single-purpose rSkills.
+- **`on_demand`** — prompted open-vocab locator (`locateanything-3b-nf4`, `omdet-turbo-locator`, `sam3-locator`), invoked via the read-only `locate_in_view` tool only when the reasoner needs an object the continuous bank doesn't cover. `omdet-turbo-locator` wraps the same OmDet-Turbo weights as `omdet-turbo-indoor` (~115M, real-time, in-process) for simple "find X" queries; LocateAnything stays the higher-quality option for complex referring expressions. The `OmDetTurboDetector` backend exposes `set_query` / `detect_with_query`, so one backend serves both modes via two single-purpose rSkills.
 
 The `locate_in_view` tool description lists the continuous detectors' class counts + keywords, so the LLM's rule is mechanical: object within continuous coverage → read world state; outside it (novel / attribute-qualified) → `locate_in_view`.
 
@@ -149,9 +150,9 @@ One RGB frame in, one depth raster out. The depth provider (`openral_perception_
 
 | Skill | Model | Output | Used by |
 |---|---|---|---|
-| [`rskill-da3metric_large-any-metric_depth-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-da3metric_large-any-metric_depth-bf16/) | Depth Anything 3 metric large, Apache-2.0 | `canonical_focal` (focal 300) | `DeployRuntime.estimated_depth_camera` (default) |
-| [`rskill-da3_small-any-depth-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-da3_small-any-depth-bf16/) | Depth Anything 3 small, Apache-2.0 | `relative` + its own K | `DeployRuntime.slam_mono_camera` |
-| [`rskill-depth_pro2_s-any-metric_depth-bf16`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-depth_pro2_s-any-metric_depth-bf16/) | Apple Depth Pro 2 S, research only (`apple-amlr`) | `metric` (given `f_px`) | `estimated_depth_rskill` alternative |
+| [`rskill-da3metric_large-any-metric_depth`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-da3metric_large-any-metric_depth/) | Depth Anything 3 metric large, Apache-2.0 | `canonical_focal` (focal 300) | `DeployRuntime.estimated_depth_camera` (default) |
+| [`rskill-da3_small-any-depth`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-da3_small-any-depth/) | Depth Anything 3 small, Apache-2.0 | `relative` + its own K | `DeployRuntime.slam_mono_camera` |
+| [`rskill-depth_pro2_s-any-metric_depth`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-depth_pro2_s-any-metric_depth/) | Apple Depth Pro 2 S, research only (`apple-amlr`) | `metric` (given `f_px`) | `estimated_depth_rskill` alternative |
 
 ## Scene-VLM rSkills (`kind: vlm`)
 
@@ -159,7 +160,7 @@ One RGB frame in, one depth raster out. The depth provider (`openral_perception_
 
 | rSkill | Backbone | Notes |
 |---|---|---|
-| [`qwen35-4b-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/qwen35-4b-nf4/) | Qwen3.5-4B NF4 (natively-multimodal, hybrid linear attention) | Apache-2.0; pre-quantized NF4 checkpoint (~3.3 GB, fits 8 GB); runs out-of-process via `tools/qwen_vlm_sidecar.py` + the `QwenSceneVlm` backend over ZMQ; served by `openral_perception_ros.scene_vlm_node` on `/openral/perception/query_scene`; drives the reasoner's read-only `query_scene` tool |
+| [`qwen35-4b-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/qwen35-4b-nf4/) | Qwen3.5-4B (natively-multimodal, hybrid linear attention) | Apache-2.0; bf16 by default from the pinned upstream (~9.3 GB, a >= 12 GB GPU); its `int4` variant (OpenRAL Pro) is a pre-quantized NF4 checkpoint (~3.3 GB, fits 8 GB); runs out-of-process via `tools/qwen_vlm_sidecar.py` + the `QwenSceneVlm` backend over ZMQ; served by `openral_perception_ros.scene_vlm_node` on `/openral/perception/query_scene`; drives the reasoner's read-only `query_scene` tool |
 
 Like the LocateAnything detector, the Qwen scene VLM runs in an **isolated sidecar venv** (its bitsandbytes / `qwen-vl-utils` / Gated-DeltaNet stack would perturb the workspace's pinned `transformers>=5.22.0,<5.23.0` runtime, and a 4B model + CUDA context should not share the `rclpy` process). The node-side ZMQ + msgpack client ships in the `qwen-vlm` dependency group (`just sync --group qwen-vlm`).
 
@@ -171,8 +172,8 @@ The rSkill's `weights_uri` is a **pre-quantized** NF4 checkpoint (transformers-n
 
 | rSkill | Backbone | Notes |
 |---|---|---|
-| [`robometer-4b`](https://github.com/OpenRAL/openral/tree/master/rskills/robometer-4b/) | Robometer-4B (Qwen3-VL-4B reward foundation model, arXiv 2603.02115) | **Apache-2.0**; pre-quantized NF4 at `hf://OpenRAL/rskill-robometer_4b-any-general-nf4`, meta-loaded directly as 4-bit (~3.3 GB resident, fits 8 GB alongside a small VLA); runtime is in-process inside `openral_perception_ros.reward_monitor_node` via `RobometerInProcessReward`; served on `/openral/perception/query_task_progress`; drives the reasoner's read-only `query_task_progress` tool. |
-| [`topreward-qwen3vl-4b-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/topreward-qwen3vl-4b-nf4/) | TOPReward (arXiv 2602.19313) — **zero-shot** reward on `Qwen/Qwen3-VL-4B-Instruct` via lerobot's first-party `lerobot.rewards.topreward` | **Apache-2.0** packaging (method MIT; Qwen3-VL weights keep the Qwen license). Zero-shot: no fine-tuned checkpoint — the model reads `log P("True" \| video, instruction)`; **per-frame progress (0–1)** comes from lerobot's native prefix sweep + per-episode min-max normalization. NF4 (bitsandbytes) on the base VLM to fit 8 GB — 3.13 GB peak measured. Runs in-process in `reward_monitor_node` via `TOPRewardMonitor` (`reward.backend: topreward`) |
+| [`robometer-4b`](https://github.com/OpenRAL/openral/tree/master/rskills/robometer-4b/) | Robometer-4B (Qwen3-VL-4B reward foundation model, arXiv 2603.02115) | **Apache-2.0**; bf16 by default from the pinned upstream `robometer/Robometer-4B` (~8.9 GB, a >= 12 GB GPU); its `int4` variant (OpenRAL Pro) is the pre-quantized NF4 pack at `hf://OpenRAL/rskill-robometer_4b-any-general@554736f`, meta-loaded directly as 4-bit (~3.3 GB resident, fits 8 GB alongside a small VLA); runtime is in-process inside `openral_perception_ros.reward_monitor_node` via `RobometerInProcessReward`; served on `/openral/perception/query_task_progress`; drives the reasoner's read-only `query_task_progress` tool. |
+| [`topreward-qwen3vl-4b-nf4`](https://github.com/OpenRAL/openral/tree/master/rskills/topreward-qwen3vl-4b-nf4/) | TOPReward (arXiv 2602.19313) — **zero-shot** reward on `Qwen/Qwen3-VL-4B-Instruct` via lerobot's first-party `lerobot.rewards.topreward` | **Apache-2.0** packaging (method MIT; Qwen3-VL weights keep the Qwen license). Zero-shot: no fine-tuned checkpoint — the model reads `log P("True" \| video, instruction)`; **per-frame progress (0–1)** comes from lerobot's native prefix sweep + per-episode min-max normalization. bf16 by default from the pinned upstream (~8.9 GB, a >= 12 GB GPU); the `int4` variant (OpenRAL Pro) is a pre-quantized NF4 (bitsandbytes) pack of the base VLM that fits 8 GB — 3.13 GB peak measured. Runs in-process in `reward_monitor_node` via `TOPRewardMonitor` (`reward.backend: topreward`) |
 
 Robometer runs in-process inside the reward-monitor ROS node, using lerobot's first-party `lerobot.rewards.robometer.RobometerRewardModel` (Apache-2.0): no extra ZMQ boundary, no dedicated venv. Frames come from a node-side `RollingFrameBuffer` on the first RGB camera of `robot.yaml` (fallback `agentview_left`) and are evenly subsampled to `max_frames` (8) to fit beside the sim on 8 GB. `weights_uri` accepts the published pre-quantized OpenRAL repo or `local:///abs/dir`. `openral deploy sim --enable-reward-monitor` starts the monitor and offers the reasoner `query_task_progress`. Build and determinism notes: [`rskills/robometer-4b/README.md`](https://github.com/OpenRAL/openral/tree/master/rskills/robometer-4b/README.md).
 
@@ -199,16 +200,25 @@ The reasoner also maintains a self-written **`MEMORY.md`** — a persistent sema
 
 | rSkill | Wraps | Targets | License |
 |---|---|---|---|
-| [`rskill-moveit-eef-pose`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit-eef-pose/) | MoveIt `MoveGroup` (Cartesian EEF-pose goal) | `franka_panda`, `ur5e`, `ur10e`, `so100_follower`, `openarm`, `rizon4`, `sawyer`, `widowx` | Apache-2.0 |
-| [`rskill-moveit-joints`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit-joints/) | MoveIt `MoveGroup` (joint-space goal) | same arm set as above | Apache-2.0 |
-| [`rskill-moveit-look-at`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit-look-at/) | MoveIt `MoveGroup` (aim wrist camera at a point) | same arm set as above | Apache-2.0 |
+| [`rskill-moveit`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-moveit/) | MoveIt `MoveGroup`, one skill for every robot: the reasoner passes `{"target": "named_pose" \| "pose" \| "look_at" \| "joints", ...}` (a declared pose such as `home`, an end effector's tip to a pose, a camera aimed at a point or direction, or joint targets) and `goal_builder: moveit` lowers it per robot onto the planning group of its generated MoveIt model | every robot whose MoveIt model generates from its manifest (see the skill's `embodiment_tags`) | Apache-2.0 |
 | [`rskill-nav2-navigate-to-pose`](https://github.com/OpenRAL/openral/tree/master/rskills/rskill-nav2-navigate-to-pose/) | Nav2 `NavigateToPose` (result-only; Nav2 publishes `/cmd_vel` itself) | `mobile_base` | Apache-2.0 |
+
+`rskill-moveit` is the one MoveIt skill (it replaced the per-goal `rskill-moveit-joints`, `-eef-pose` and `-look-at`, which hard-coded the Franka). The reasoner passes `goal_params_json` with a `target`:
+
+| `target` | Fields | Planned as |
+|---|---|---|
+| `named_pose` | `named_pose: "home"` | the robot's declared `home_pose`, in the `openral_home` group |
+| `joints` | `joints: {name: value}`, `arm` (optional when the robot has one end effector, or the joints are all home-pose joints) | a joint-space goal |
+| `pose` | `pose: {position, orientation_rpy \| orientation_xyzw, frame_id}`, `arm` | the end effector's tip link at that pose |
+| `look_at` | `camera`, `look_at: {target_xyz \| direction, frame_id}` | aiming that camera, in the group named after it |
+
+`goal_builder: "moveit"` lowers the goal per robot (`openral_rskill.moveit_goal.lower_moveit_goal`) onto the joint / pose / look-at adapters, using the planning groups of the robot's generated MoveIt model.
 
 ## Manifest format
 
 ```yaml
 # rskills/smolvla-libero/rskill.yaml (excerpt; full schema: openral_core.RSkillManifest)
-name: "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+name: "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 version: "0.1.0"
 license: "apache-2.0"
 role: "s1"

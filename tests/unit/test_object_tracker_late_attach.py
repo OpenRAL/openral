@@ -260,35 +260,6 @@ def test_a_provisional_track_binds_late_as_a_provisional_payload_carried_with_th
     )  # the measured box rides with the hand: a primitive sits at the carried object
 
 
-def _fit_at(binder: Any, xyz: NDArray[np.float64]) -> Any:
-    from openral_core import PlaceRegion, Pose6D
-    from openral_world_state.object_tracker.fit import ContainingFit
-
-    pose = Pose6D(
-        xyz=tuple(float(v) for v in xyz), quat_xyzw=(0, 0, 0, 1), frame_id=binder.frame_id
-    )
-    box = PlaceRegion(frame_id=binder.frame_id, pose=pose, half_extents=(0.02, 0.02, 0.02))
-    return ContainingFit(box=box, tight=None, surface=np.zeros((0, 3)), support_z=0.0)
-
-
-def test_two_in_hand_fits_away_from_the_hand_release_the_payload(cap: Any) -> None:
-    """2026-10-22, Spark R150: the banana slipped out with the jaw shut and rode the hand
-    into the bowl. Two consecutive in-hand fits meeting no hand box release it."""
-    s, binder, carried, _ = _run("so101_follower", lift_m=0.05, follows=True)
-    [oid] = binder.held.candidates  # type: ignore[union-attr]
-    away = _fit_at(binder, carried + np.array([0.0, 0.0, -0.5]))
-    hands = s.hand_spaces()
-    s._check_drop(oid, away, hands)
-    assert binder.held is not None, "one stray fit never releases"
-    s._check_drop(oid, _fit_at(binder, carried), hands)
-    s._check_drop(oid, away, hands)
-    assert binder.held is not None, "a fit at the hand resets the count"
-    s._check_drop(oid, away, hands)
-    assert binder.held is None
-    assert s.tracker.store.get(oid).status is TrackStatus.RELEASED
-    assert len(cap.named("object_tracker.drop_seen")) == 1
-
-
 def test_a_chattering_command_does_not_rebind_the_held_payload(cap: Any) -> None:
     """2026-10-22, Spark R157: an opening command unlatched the stall detector, the same hold
     read again as a derived ATTACH, and each one released and rebound the payload (~2 s)."""
@@ -304,6 +275,21 @@ def test_a_chattering_command_does_not_rebind_the_held_payload(cap: Any) -> None
         s.on_joint_state({**q_up, joint: jaw + wobble}, t + int(i * _S / _HZ))
     assert binder.held is held, "the same hold, not a rebind"
     assert not cap.named("object_tracker.released")
+
+
+def test_the_squeeze_shadow_logs_once_per_hold(cap: Any) -> None:
+    """Review of #792: a jaw that closes onto its command (the object slipped) leaves the
+    binding held with the let-go read standing; the shadow logs that hold once, not per
+    sample, or the A/B counts every frame as a release."""
+    s, binder, _, q_up = _run("so101_follower", lift_m=0.05, follows=True)
+    joint, _, jaw = ROBOTS["so101_follower"]
+    assert binder.held is not None
+    t = 12 * _S
+    s.on_jaw_command(joint, jaw, t)  # the command meets the jaw: the pads no longer squeeze
+    for i in range(40):
+        s.on_joint_state({**q_up, joint: jaw}, t + int(i * _S / _HZ))
+    assert s._stall[joint].let_go_ns is not None and binder.held is not None
+    assert len(cap.named("object_tracker.squeeze_release")) == 1
 
 
 def test_the_place_region_is_the_one_grounded_destination_while_a_payload_is_held() -> None:

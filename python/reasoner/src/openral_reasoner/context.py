@@ -41,6 +41,7 @@ from openral_core import (
     SceneGraph,
     SpatialNodeKind,
     TaskOutcome,
+    TaskVerdict,
     TimeoutEvidence,
     WorldState,
     belief_state,
@@ -69,6 +70,8 @@ __all__ = [
     "reflect_on_retry_cap",
     "render_playbooks_block",
     "render_robot_self_model",
+    "task_outcome_judged",
+    "task_outcome_judged_success",
     "task_outcome_text",
 ]
 
@@ -292,8 +295,9 @@ _FAILURE_KIND_REFLECTIONS: dict[str, str] = {
 # whose cause is known. None of them is fixed by retrying the same skill.
 _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
     "gpu_out_of_memory": (
-        "the GPU ran out of memory running this skill — retrying it will fail the same way; "
-        "pick a smaller or quantized skill, or wait for other models to free VRAM."
+        "the GPU ran out of memory running this skill — it is withdrawn until the operator "
+        "frees VRAM and re-admits it; tell the operator, and use a smaller or "
+        "quantized skill if one fits."
     ),
     "vram_insufficient": (
         "not enough free GPU memory to load this skill — re-dispatching it will be refused "
@@ -328,6 +332,14 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "the safety kernel refused the set-down a few millimetres past the place allowance, "
         "without a stop — retry the place once from a slightly higher approach; after three "
         "refusals in a row the next one is a latched stop."
+    ),
+    "drop_workspace_hold_exhausted": (
+        "the safety kernel held the arm still because the skill kept commanding the hand into "
+        "something outside the task's work area (see detail: which link, against what), and "
+        "ended the goal without a stop — nothing is latched. Do not re-dispatch the same "
+        "skill unchanged from this pose. If the failure says the hand is holding an object, "
+        "release it or place it somewhere else; otherwise home the arms first, then retry or "
+        "choose another target."
     ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "
@@ -390,6 +402,22 @@ def _reflect_on_safety_stop(evidence_json: str) -> str:
 
 def _reflect_on_collision(evidence: CollisionEvidence) -> str:
     """Strategy hint for a kernel collision stop: a carried stand-in, the robot, the world."""
+    # Peer first (#767): an unmeasured stand-in against another robot still needs the
+    # wait-for-the-robot guidance, not only the re-grasp one.
+    if evidence.collision_kind == "peer":
+        stand_in = (
+            " (what the hand carries was checked as a conservative stand-in, see evidence: "
+            "payload_evidence_kind)"
+            if evidence.payload_evidence_kind in _UNMEASURED_PAYLOAD_KINDS
+            else ""
+        )
+        return (
+            "the safety kernel stopped a collision with another robot of this workcell (see "
+            f"evidence: which link, against which peer cell){stand_in} — the stop stays latched "
+            "until an operator resets it, so no goal runs before that; then wait for the other "
+            "robot to move away or ask the operator, repeating the same motion beside it will "
+            "stop again."
+        )
     if evidence.payload_evidence_kind in _UNMEASURED_PAYLOAD_KINDS:
         return (
             "the safety kernel stopped what the hand carries, but perception never measured "
@@ -489,6 +517,61 @@ def reflect_on_failure(
         "the skill failed — don't repeat the same call; try a different skill "
         "or replan the subgoal."
     )
+
+
+def task_outcome_judged_success(task_outcome_json: str) -> bool:
+    """True when the run's ``TaskOutcome`` is a *judged* success, full or partial.
+
+    A ``partial`` verdict (a scene graded the placement above zero, short of its success
+    grade) completes the task too: the mission moves on, and the grade is in the outcome
+    text. Judged by the scene's own success condition (``scene``) or a declared
+    ``SuccessCondition`` (``success_condition``). A skill's or a completion check's
+    own "done" is not a judgement of the task, and an unreadable payload never reads
+    as a success.
+
+    Example:
+        >>> from openral_core import TaskOutcome, TaskVerdict
+        >>> ok = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="scene", reason="graded")
+        >>> task_outcome_judged_success(ok.model_dump_json())
+        True
+        >>> part = TaskOutcome(verdict=TaskVerdict.PARTIAL, source="scene", reason="'partial'")
+        >>> task_outcome_judged_success(part.model_dump_json())
+        True
+        >>> said = TaskOutcome(verdict=TaskVerdict.SUCCEEDED, source="skill", reason="done")
+        >>> task_outcome_judged_success(said.model_dump_json()), task_outcome_judged_success("{")
+        (False, False)
+    """
+    try:
+        outcome = TaskOutcome.model_validate_json(task_outcome_json or "")
+    except ValidationError:
+        return False
+    return outcome.verdict in {TaskVerdict.SUCCEEDED, TaskVerdict.PARTIAL} and outcome.source in {
+        "scene",
+        "success_condition",
+    }
+
+
+def task_outcome_judged(task_outcome_json: str) -> bool:
+    """True when something judged the run's task: the scene's grade or a declared condition.
+
+    ``source`` ``scene`` or ``success_condition``, whatever the verdict (an undecided
+    condition was still declared). A skill's or a completion check's own word, ``none``,
+    an empty or unreadable payload are not a judgement.
+
+    Example:
+        >>> from openral_core import TaskOutcome, TaskVerdict
+        >>> none = TaskOutcome(verdict=TaskVerdict.UNKNOWN, reason="no success condition")
+        >>> task_outcome_judged(none.model_dump_json()), task_outcome_judged("")
+        (False, False)
+        >>> failed = TaskOutcome(verdict=TaskVerdict.FAILED, source="scene", reason="partial")
+        >>> task_outcome_judged(failed.model_dump_json())
+        True
+    """
+    try:
+        outcome = TaskOutcome.model_validate_json(task_outcome_json or "")
+    except ValidationError:
+        return False
+    return outcome.source in {"scene", "success_condition"}
 
 
 def task_outcome_text(task_outcome_json: str) -> str:
@@ -680,6 +763,55 @@ def render_playbooks_block(entries: list[tuple[str, str]]) -> str:
     return "\n".join(parts)
 
 
+READMIT_RSKILLS_SERVICE: Final = "/openral/readmit_rskills"
+
+
+def render_rskills_block(
+    declared: frozenset[str] | None,
+    admitted: frozenset[str],
+    retired: Mapping[str, str],
+) -> str | None:
+    """Render the ``## RSKILLS`` block: the robot's rSkill set, the admitted, the retired.
+
+    ``declared`` is the robot's rSkill set (``OPENRAL_RSKILLS``, casefolded by
+    ``allowed_rskills_from_env``); each id is shown in its manifest spelling when it is
+    admitted or retired. ``admitted`` is the palette (a per-tick tool cap may offer fewer of
+    them). ``retired`` maps each rSkill withdrawn after a permanent failure to its reason
+    (a re-seed keeps it out until the operator calls ``/openral/readmit_rskills``).
+    ``None`` when there is no set and nothing is retired, so a robot without a set sees
+    the same context as before.
+
+    Example:
+        >>> render_rskills_block(None, frozenset({"a"}), {}) is None
+        True
+        >>> print(render_rskills_block(None, frozenset({"a"}), {"b": "gpu_out_of_memory"}))
+        robot's rSkill set: not declared (every installed rSkill that fits this robot)
+        admitted: a
+        retired (not offered until the operator re-admits them): b (gpu_out_of_memory)
+        >>> print(render_rskills_block(frozenset({"org/a", "org/c"}), frozenset({"Org/A"}), {}))
+        robot's rSkill set: Org/A, org/c
+        admitted: Org/A
+    """
+    if declared is None and not retired:
+        return None
+    spelled = {i.casefold(): i for i in (*admitted, *retired)}
+    lines = [
+        "robot's rSkill set: "
+        + (
+            ", ".join(sorted(spelled.get(i.casefold(), i) for i in declared)) or "(empty)"
+            if declared is not None
+            else "not declared (every installed rSkill that fits this robot)"
+        ),
+        "admitted: " + (", ".join(sorted(admitted)) or "(none)"),
+    ]
+    if retired:
+        lines.append(
+            "retired (not offered until the operator re-admits them): "
+            + ", ".join(f"{i} ({why})" for i, why in sorted(retired.items()))
+        )
+    return "\n".join(lines)
+
+
 def render_robot_self_model(description: RobotDescription) -> str:
     """Render the static **robot self-model** ("robot resume") text block.
 
@@ -817,6 +949,8 @@ class ContextRenderer:
         # The rendered `## MEMORY` block (the self-
         # maintained MEMORY.md), set via `set_memory_block`. None omits the section.
         self._memory_block: str | None = None
+        # The `## RSKILLS` block (`render_rskills_block`), set via `set_rskills_block`.
+        self._rskills_block: str | None = None
         # The active mission (ordered task queue). Set via
         # `set_mission`, advanced via `advance_mission`; rendered as `## MISSION`.
         # None (or an empty mission) omits the section.
@@ -902,6 +1036,13 @@ class ContextRenderer:
         the updated memory next tick. Static config — does not bump ``seq``.
         """
         self._memory_block = memory_block
+
+    def set_rskills_block(self, block: str | None) -> None:
+        """Set (or clear) the ``## RSKILLS`` block (``render_rskills_block``).
+
+        Re-set on every palette change. Static config — does not bump ``seq``.
+        """
+        self._rskills_block = block
 
     def set_spatial_memory(self, graph: SceneGraph | None) -> None:
         """Set (or clear) the spatial-memory snapshot behind ``memory_objects``.
@@ -1343,10 +1484,10 @@ class ContextRenderer:
 
         Returns:
             A multi-section text block: optional ``## ROBOT`` self-model,
-            ``## MEMORY``, ``## MISSION`` (the active task queue, when a
-            non-empty mission is set), ``## SAFETY`` (the latched safety state,
-            once one arrived), and ``## REWARD`` (the latest two-head reward
-            assessment, when set) followed by ``## WORLD_STATE``,
+            ``## MEMORY``, ``## RSKILLS`` (the robot's rSkill set and the retired ones),
+            ``## MISSION`` (the active task queue, when a non-empty mission is set),
+            ``## SAFETY`` (the latched safety state, once one arrived), and ``## REWARD``
+            (the latest two-head reward assessment, when set) followed by ``## WORLD_STATE``,
             ``## EXECUTION``, ``## FAILURES``, ``## PERCEPTION``, ``## PROMPTS``.
         """
         sections: list[str] = []
@@ -1354,6 +1495,8 @@ class ContextRenderer:
             sections += ["## ROBOT", self._robot_model, ""]
         if self._memory_block is not None:
             sections += [self._memory_block, ""]
+        if self._rskills_block is not None:
+            sections += ["## RSKILLS", self._rskills_block, ""]
         if self._mission is not None and not self._mission.is_empty():
             sections += ["## MISSION", self._mission.render(), ""]
         if self._safety is not None:
@@ -1416,6 +1559,12 @@ class ContextRenderer:
                 f"LATCHED reason={st.reason or '?'}{self._age(st.stamp_ns)} — every motion is "
                 "refused until the operator resets the e-stop. Do not dispatch skills; tell "
                 "the operator what stopped and wait(until='operator')."
+            )
+        if st.reason.startswith("hold_"):
+            return (
+                f"holding the arm reason={st.reason} (not latched) — the running skill keeps "
+                "commanding the hand into something outside its work area; the kernel is "
+                "holding the arm clear and will end the goal if it continues."
             )
         if st.reason:
             return (

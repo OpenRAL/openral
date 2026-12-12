@@ -19,8 +19,8 @@ from huggingface_hub.errors import GatedRepoError, LocalEntryNotFoundError
 from openral_cli.rskill_install import auto_install_rskills, install_listed_rskills
 
 _RSKILLS = Path(__file__).resolve().parents[2] / "rskills"
-APACHE = "OpenRAL/rskill-act-franka_panda-libero-fp32"
-NONCOMMERCIAL = "OpenRAL/rskill-locateanything_3b-any-general-nf4"
+APACHE = "OpenRAL/rskill-act-franka_panda-libero"
+NONCOMMERCIAL = "OpenRAL/rskill-locateanything_3b-any-general"
 GATED = "OpenRAL/rskill-act-so101_follower-restock-bf16"
 _REPOS = {APACHE: _RSKILLS / "act-libero", NONCOMMERCIAL: _RSKILLS / "locateanything-3b-nf4"}
 

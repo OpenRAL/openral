@@ -15,13 +15,13 @@ is bandwidth-bound: ~15-30 min on home WiFi for a ~2 GiB nf4 bundle.
 
 Usage::
 
-    HF_TOKEN=<your-token> uv run python tools/quantize_rskill.py \\
+    HF_TOKEN=<your-token> uv run --all-packages python tools/quantize_rskill.py \\
         --source <local-or-hf-lerobot-policy> \\
         --target <hf-org>/<rskill-id>-nf4
 
 For a different policy, point ``--policy-class`` at its modeling class::
 
-    HF_TOKEN=<your-token> uv run python tools/quantize_rskill.py \\
+    HF_TOKEN=<your-token> uv run --all-packages python tools/quantize_rskill.py \\
         --source <hf-org>/<smolvla-finetune> \\
         --target <hf-org>/<smolvla-finetune>-nf4 \\
         --policy-class lerobot.policies.smolvla.modeling_smolvla.SmolVLAPolicy
@@ -42,6 +42,7 @@ from typing import Any
 
 import torch
 from huggingface_hub import HfApi, get_token, snapshot_download
+from openral_cli._hf_publish import refuse_device_bound_artifacts
 from safetensors.torch import save_file
 
 
@@ -524,7 +525,7 @@ def _verify_auto_map_complete(out_dir: Path) -> None:
     Catches at quantize time rather than deploy time: a missing module makes
     ``from_pretrained`` raise ``"<repo> does not appear to have a file named
     <module>.py"`` — the bug that shipped
-    ``rskill-molmoact2-franka_panda-libero_spatial-nf4`` without
+    ``rskill-molmoact2-franka_panda-libero_spatial`` without
     ``image_processing_molmoact2.py`` / ``video_processing_molmoact2.py``.
     """
     missing = sorted(m for m in _auto_map_modules(out_dir) if not (out_dir / m).is_file())
@@ -539,6 +540,7 @@ def _verify_auto_map_complete(out_dir: Path) -> None:
 
 def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None:
     """Create the target repo (idempotent) and upload the contents of ``out_dir``."""
+    refuse_device_bound_artifacts(out_dir)
     api = HfApi(token=token)
     print(f"[quantize] ensuring HF repo {target_repo} exists...", flush=True)
     api.create_repo(repo_id=target_repo, repo_type="model", exist_ok=True, private=False)

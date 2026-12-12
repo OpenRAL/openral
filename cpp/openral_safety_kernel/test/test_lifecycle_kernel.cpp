@@ -4826,6 +4826,7 @@ openral_msgs::msg::ActionChunk grasp_chunk(double q) {
 // IDL, one in-process executor (discovery off, see the fixture).
 class GraspRig {
 public:
+  rclcpp::Node& helper() { return *helper_; }  // for a StatusSpy on the rig's executor
   explicit GraspRig(const std::string& name, std::vector<rclcpp::Parameter> params = grasp_params())
       : helper_(make_helper(name, params)) {
     rclcpp::NodeOptions opts;
@@ -7084,6 +7085,35 @@ TEST_F(LifecycleKernelTest, TheTickPartnerCheckSeedsFromThePreviousCommandToo) {
   EXPECT_EQ(logs.count("hand_speed_mps=0.048"), 1U) << logs.joined();
 }
 
+// An UNGROUPED slot row (tick_group_size 1) is also checked as published, zero padding
+// included (AnUngroupedSlotRowIsAlsoCheckedAsPublished). That check read the hand's speed and
+// lead as unknown, so the workspace rule never applied to it: a slow hand touching inside the
+// workspace was refused on every chunk, braked, and latched at the hold cap (openral-pro#109,
+// openamrobot_v2 aisle: both robots, the finger on a carton in the tote). The as-published row
+// is now measured as the composed one is, from the same previous row, on a copy.
+TEST_F(LifecycleKernelTest, AnUngroupedSlotRowAsPublishedKeepsTheHandMeasurement) {
+  LogCapture logs;
+  GraspRig rig("kernel_ws_ungrouped_slot", lag_params_two_arm());
+  rig.js_names = {"j0", "j1"};
+  rig.js_tail = {0.0};
+  rig.start();
+  GraspBeat b = workspace_beat(rig.now_ns());
+  rig.warm(&b, kLagMeasuredQ, 300);
+  std::uint32_t tick = 1;
+  for (double q = kLagMeasuredQ; q >= -1e-9; q -= 0.1, ++tick) {
+    auto c = two_arm_chunk(std::max(q, 0.0), 0.0, {"j0"}, tick);  // j1's padding = its measure
+    c.tick_group_size = 1;
+    ASSERT_TRUE(rig.send_once(&b, kLagMeasuredQ, c)) << "tick " << tick << logs.joined();
+  }
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_GE(logs.count("safety.workspace_contact link=link0"), 1U);
+  // A fast commanded step (0 -> 0.4, 0.048 m/s, still in the cell) still trips, as published.
+  auto fast = two_arm_chunk(0.4, 0.0, {"j0"}, tick);
+  fast.tick_group_size = 1;
+  EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, fast));
+  EXPECT_TRUE(rig.node->fault_latched());
+}
+
 // #349 follow-up (Isaac deploy sim, 4/4 runs): the chunk executor jumps
 // 0.5-1 rad at chunk boundaries, so the COMMANDED speed read 0.91-1.10 m/s
 // while PhysX measured the hand at <= 0.66 m/s. The speed bound now uses the
@@ -7321,7 +7351,9 @@ TEST_F(LifecycleKernelTest, AHandAlreadyTouchingGetsNoLaterRowAllowance) {
 
 // #349 r20: a command the relaxed check still refuses (here: into a cell outside
 // the workspace box) while the measured pose is clear is held — never executed — up
-// to `workspace_contact_hold_max_consecutive` chunks in a row, then latches.
+// to `workspace_contact_hold_max_consecutive` chunks in a row; the next one is refused
+// without a latch (openral-pro#109: the arm is held and clear, the goal ends, no operator
+// reset), and the run of holds starts again.
 TEST_F(LifecycleKernelTest, ARefusedCommandWithAClearMeasuredPoseHoldsUpToTheCap) {
   LogCapture logs;
   auto params =
@@ -7340,9 +7372,12 @@ TEST_F(LifecycleKernelTest, ARefusedCommandWithAClearMeasuredPoseHoldsUpToTheCap
     ASSERT_EQ(rig.last_flat.size(), 1U);
     EXPECT_DOUBLE_EQ(rig.last_flat[0], kLagMeasuredQ) << "held, the command never executed";
   }
-  EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.0)));
-  EXPECT_TRUE(rig.node->fault_latched()) << "past the cap: today's latched stop";
+  EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.0))) << "past the cap: refused";
+  EXPECT_FALSE(rig.node->fault_latched()) << "the held arm is clear: no latch";
+  EXPECT_EQ(logs.count("safety.workspace_hold_exhausted"), 1U) << logs.joined();
   EXPECT_GE(logs.count("reason=command_refused"), 1U) << logs.joined();
+  ASSERT_TRUE(rig.send_once(&b, kLagMeasuredQ, grasp_chunk(0.0))) << "a new run of holds";
+  EXPECT_DOUBLE_EQ(rig.last_flat[0], kLagMeasuredQ);
 }
 
 namespace {
@@ -7664,7 +7699,7 @@ TEST_F(LifecycleKernelTest, ARefusedBrakeReportsTheDryRunsFirstTripOnce) {
 // #349 review F: the brake's whole decision on a refused chunk — the relaxed pass, the
 // hold check, the creep scan and its scaled-row checks, the jaw hold — allocates
 // nothing; the kernel's probe brackets it, before any report, log or publish. Three
-// outcomes: a creep (speed only), a held refused command, a stop past the hold cap.
+// outcomes: a creep (speed only), a held refused command, a refusal past the hold cap.
 TEST_F(LifecycleKernelTest, TheWorkspaceBrakeDecisionDoesNotAllocate) {
   LogCapture logs;
   auto params = with_param(lag_params(0.005), "workspace_contact_brake_enabled",
@@ -7694,7 +7729,7 @@ TEST_F(LifecycleKernelTest, TheWorkspaceBrakeDecisionDoesNotAllocate) {
   EXPECT_TRUE(stopped) << logs.joined();
   EXPECT_GE(logs.count("reason=speed_lead"), 1U) << logs.joined();
   EXPECT_EQ(held_flat, std::vector<double>{kLagMeasuredQ}) << "held, never executed";
-  EXPECT_TRUE(rig.node->fault_latched()) << "past the hold cap";
+  EXPECT_FALSE(rig.node->fault_latched()) << "past the hold cap: refused, no latch";
   EXPECT_EQ(g_brake_decisions.load(), 3U) << "every refused chunk ran the decision";
   EXPECT_EQ(g_brake_allocs.load(), 0U)
       << "the workspace brake decision allocated; CLAUDE.md §2 forbids this.";
@@ -7827,6 +7862,26 @@ TEST_F(LifecycleKernelTest, WorkspaceContactConfigureRefusals) {
   EXPECT_TRUE(real_off.configure()) << "the rule off: real configures as before";
 }
 
+// #773: `collision_carrier_links` names collision links only, and only on a sim deploy;
+// empty is master's configure.
+TEST_F(LifecycleKernelTest, CollisionCarrierLinksConfigureRefusals) {
+  const auto carriers = [](const char* mode, std::vector<std::string> names) {
+    return with_param(
+        with_param(grasp_params(false), "hal_mode", rclcpp::ParameterValue(std::string(mode))),
+        "collision_carrier_links", rclcpp::ParameterValue(std::move(names)));
+  };
+  GraspRig sim_ok("kernel_carrier_sim", carriers("sim", {"link0"}));
+  EXPECT_TRUE(sim_ok.configure());
+  GraspRig unknown("kernel_carrier_unknown", carriers("sim", {"tote"}));
+  EXPECT_FALSE(unknown.configure()) << "not a collision link";
+  for (const char* mode : {"real", "", "Sim"}) {
+    GraspRig real("kernel_carrier_real", carriers(mode, {"link0"}));
+    EXPECT_FALSE(real.configure()) << "hal_mode '" << mode << "'";
+  }
+  GraspRig real_empty("kernel_carrier_real_empty", carriers("real", {}));
+  EXPECT_TRUE(real_empty.configure()) << "no carrier: real configures as before";
+}
+
 // #349 review: a hold publishes the arm at measured but the jaws at their command,
 // so a refused command whose jaw motion is itself the collision must stop, not hold.
 // Hold-cap rig with j0 as the jaw: the command walks j0 into a cell outside the box.
@@ -7882,7 +7937,7 @@ TEST_F(LifecycleKernelTest, AJawHoldIsCheckedAgainstTheOtherArmsTickTarget) {
 
 // #349 review: holds are counted per commanded joint. Two arms slot-dispatched per
 // tick: j1's slot passes every tick, j0's command is refused every tick (into a cell
-// outside the box) — j1 passing must not reset j0's run, so j0 latches at the cap.
+// outside the box) — j1 passing must not reset j0's run, so j0 is refused at the cap.
 TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   LogCapture logs;
   auto params = with_param(lag_params_two_arm(), "workspace_contact_brake_enabled",
@@ -7894,6 +7949,7 @@ TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   rig.js_tail = {0.0};
   rig.js_velocity = {0.0, 0.0};
   rig.start();
+  StatusSpy spy(rig.helper());
   GraspBeat b = workspace_beat(rig.now_ns());
   b.workspace_x = 0.5;
   rig.warm(&b, kLagMeasuredQ, 300);
@@ -7907,7 +7963,24 @@ TEST_F(LifecycleKernelTest, TheOtherArmPassingDoesNotResetAHoldRun) {
   }
   ASSERT_TRUE(rig.send_once(&b, kLagMeasuredQ, two_arm_chunk(0.0, 0.0, {"j1"}, tick)));
   EXPECT_FALSE(rig.send_once(&b, kLagMeasuredQ, two_arm_chunk(0.0, 0.0, {"j0"}, tick)));
-  EXPECT_TRUE(rig.node->fault_latched()) << "past j0's cap despite j1 passing every tick";
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.workspace_hold_exhausted"), 1U)
+      << "past j0's cap despite j1 passing every tick" << logs.joined();
+  // Review of #792: j1's accepted slots do not publish DROP_NONE over j0's standing hold
+  // (the status alternated every tick): one HOLD_WORKSPACE, then the exhausted drop.
+  using Status = openral_msgs::msg::SafetyStatus;
+  std::vector<std::uint8_t> after_hold;
+  for (const auto& m : spy.all()) {
+    if (!after_hold.empty() || m.drop_reason == Status::HOLD_WORKSPACE) {
+      if (after_hold.empty() || after_hold.back() != m.drop_reason) {  // 1 Hz repeats
+        after_hold.push_back(m.drop_reason);
+      }
+    }
+  }
+  // (The exhausted drop may not have reached the spy yet: only the absence is asserted.)
+  ASSERT_FALSE(after_hold.empty()) << "HOLD_WORKSPACE from half the cap";
+  EXPECT_EQ(std::count(after_hold.begin(), after_hold.end(), Status::DROP_NONE), 0);
+  EXPECT_EQ(std::count(after_hold.begin(), after_hold.end(), Status::HOLD_WORKSPACE), 1);
 }
 
 // ── Issue #418 K1/K3/K6: tracked objects, binding check, (id, epoch) retirement ──
@@ -10669,6 +10742,9 @@ TEST_F(LifecycleKernelTest, AGraspExemptionNeverCoversAPeerCell) {
   rig.spin_for(200);  // the failure report
   EXPECT_NE(rig.collision_evidence.find("peer_voxel_0"), std::string::npos)
       << rig.collision_evidence;
+  // #767: reported as a peer stop, not a world one; the octomap phase keeps "world".
+  EXPECT_NE(rig.collision_evidence.find(R"("collision_kind":"peer")"), std::string::npos)
+      << rig.collision_evidence;
 }
 
 TEST_F(LifecycleKernelTest, APeerAgainstALinkNoChunkMovesDoesNotStopTheArm) {
@@ -10728,4 +10804,6 @@ TEST_F(LifecycleKernelTest, ACarriedPayloadInAPeerCellStops) {
   EXPECT_NE(rig.collision_evidence.find("peer_voxel_0"), std::string::npos)
       << rig.collision_evidence;
   EXPECT_NE(rig.collision_evidence.find("attached"), std::string::npos) << rig.collision_evidence;
+  EXPECT_NE(rig.collision_evidence.find(R"("collision_kind":"peer")"), std::string::npos)
+      << rig.collision_evidence;
 }

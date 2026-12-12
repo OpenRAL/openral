@@ -267,8 +267,22 @@ joints:
     has_torque_sensor: false
     actuator_kind: "bldc"
 
-# No end-effector on this menagerie variant — wrists aren't actuated.
-end_effectors: []
+# No hands on this variant: each 4-DoF arm ends at its elbow link (no wrist or hand
+# joints in h1.urdf). Passive end effectors there, for the arm chains (MoveIt's
+# per-arm groups end at parent_link).
+end_effectors:
+  - name: "left_hand"
+    kind: "none"
+    hand: "left"
+    n_dof: 0
+    actuated: false
+    parent_link: "left_elbow_link"
+  - name: "right_hand"
+    kind: "none"
+    hand: "right"
+    n_dof: 0
+    actuated: false
+    parent_link: "right_elbow_link"
 
 capabilities:
   locomotion: ["bipedal"]

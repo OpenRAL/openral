@@ -25,21 +25,22 @@ from openral_world_state.geometry import compute_gaze_pose
 from openral_world_state.object_lift import homogeneous_from_quat_xyz
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
-_MANIFEST = _REPO / "rskills" / "rskill-moveit-look-at" / "rskill.yaml"
+_MANIFEST = _REPO / "rskills" / "rskill-moveit" / "rskill.yaml"
 _FRANKA_YAML = _REPO / "robots" / "franka_panda" / "robot.yaml"
 
 
-def test_manifest_validates_and_selects_look_at_builder() -> None:
+def test_manifest_validates_and_declares_look_at_goal() -> None:
     from openral_core.schemas import RSkillManifest
 
     m = RSkillManifest.from_yaml(str(_MANIFEST))
     assert m.kind == "ros_action"
     assert m.ros_integration is not None
-    assert m.ros_integration.goal_builder == "look_at"
+    # The one MoveIt skill: it lowers a look_at goal onto LookAtRskill (moveit_goal).
+    assert m.ros_integration.goal_builder == "moveit"
     assert m.chunk_size == 1
-    assert "look" in [a.value for a in m.actions]
     schema = m.goal_params_schema
     assert schema is not None
+    assert "look_at" in schema["properties"]["target"]["enum"]
     assert schema["properties"]["look_at"]["properties"]["target_xyz"]["minItems"] == 3
 
 

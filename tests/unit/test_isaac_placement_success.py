@@ -487,3 +487,197 @@ def test_an_unknown_also_target_is_refused() -> None:
     task = [{"object": "cracker_box", "target": "shelf_1", "also_targets": ["shelf_9"]}]
     with pytest.raises(ValidationError, match="shelf_9"):
         IsaacSimOptions.model_validate(_warehouse_options(_shelf_success(tasks={_PROMPT: task})))
+
+
+def test_any_of_names_interchangeable_objects_and_each_must_exist() -> None:
+    """A tote of interchangeable cartons: whichever the policy places fills the slot."""
+    ok = _shelf_success(
+        tasks={
+            _PROMPT: [{"object": "cracker_box", "any_of": ["mustard_bottle"], "target": "shelf_1"}]
+        }
+    )
+    opts = IsaacSimOptions.model_validate(_warehouse_options(ok))
+    assert opts.placement_success is not None
+    spec = _placement_success_spec(opts.placement_success, _PROMPT)
+    assert spec is not None and spec["placements"][0]["any_of"] == ["mustard_bottle"]
+    bad = _shelf_success(
+        tasks={_PROMPT: [{"object": "cracker_box", "any_of": ["tomato_can"], "target": "shelf_1"}]}
+    )
+    with pytest.raises(ValidationError, match="tomato_can"):
+        IsaacSimOptions.model_validate(_warehouse_options(bad))
+
+
+# ── Interchangeable objects (`any_of`): candidates, goal-start snapshot, shared world ──
+
+_ELSEWHERE = np.array([5.0, 5.0, 0.0])
+_IN_SLOT = np.array([0.25, 0.3, 0.55])
+_IN_ADJACENT = np.array([0.25, 0.1, 0.55])
+_ON_SIDE = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])  # rolled 90 deg
+
+
+def test_a_peers_carried_copy_is_never_a_candidate(scene_mod: Any) -> None:
+    """Robots a and b run one rubric: ``carton`` (a's tote) with ``any_of`` b's copy. Each is
+    graded on its own copy, and a loose interchangeable object counts for both."""
+    slot = {"object": "carton", "any_of": ["carton_b", "loose"]}
+    assert scene_mod.placement_candidates(slot, {"carton_b"}, set()) == ["carton", "loose"]
+    assert scene_mod.placement_candidates(slot, {"carton"}, set()) == ["carton_b", "loose"]
+
+
+def test_without_any_of_a_placement_grades_its_object_as_ever(scene_mod: Any) -> None:
+    """No pool: neither a peer's tote (an arm unloading another robot's tote) nor an object
+    already in place at goal start changes what is graded."""
+    assert scene_mod.placement_candidates({"object": "carton"}, {"carton"}, {"carton"}) == [
+        "carton"
+    ]
+
+
+def test_an_object_scoring_at_goal_start_leaves_the_pool(scene_mod: Any) -> None:
+    """An earlier goal's carton in this prompt's target or adjacent region is scoring; one
+    elsewhere is not. A pool whose every object is scoring has nothing left to grade."""
+    slot = {**_SLOT, "object": "c1", "any_of": ["c2", "c3"]}
+    poses = {"c1": (_IN_ADJACENT, _LEVEL), "c2": (_IN_SLOT, _ON_SIDE), "c3": (_ELSEWHERE, _LEVEL)}
+    ups = dict.fromkeys(poses, _UP)
+    scoring = scene_mod.scoring_objects(slot, poses, ups, 20.0, _RUBRIC)
+    assert scoring == {"c1", "c2"}
+    assert scene_mod.placement_candidates(slot, set(), scoring) == ["c3"]
+    assert scene_mod.placement_candidates(slot, set(), {"c1", "c2", "c3"}) == []
+
+
+def test_a_name_in_two_placements_of_a_task_is_refused() -> None:
+    """One object fills one placement: one orange must not count for two."""
+    twice = [
+        {"object": "cracker_box", "any_of": ["mustard_bottle"], "target": "shelf_1"},
+        {"object": "mustard_bottle", "target": "shelf_2"},
+    ]
+    with pytest.raises(ValidationError, match="twice"):
+        IsaacSimOptions.model_validate(_warehouse_options(_shelf_success(tasks={_PROMPT: twice})))
+
+
+def test_an_any_of_object_a_region_is_relative_to_is_refused() -> None:
+    """A pool object that is its own region's reference always sits in it."""
+    spec = _shelf_success(
+        regions={
+            "on_box": {"min_xyz": [-0.1, -0.1, -0.1], "max_xyz": [0.1, 0.1, 0.1]}
+            | {"relative_to": "mustard_bottle"},
+        },
+        tasks={
+            _PROMPT: [{"object": "cracker_box", "any_of": ["mustard_bottle"], "target": "on_box"}]
+        },
+    )
+    with pytest.raises(ValidationError, match=r"mustard_bottle.*relative_to itself"):
+        IsaacSimOptions.model_validate(_warehouse_options(spec))
+
+
+def _robot(scene_mod: Any, name: str, carries: tuple[str, ...], prims: dict[str, Any]) -> Any:
+    """One robot's real scene grading ``_PROMPT`` on ``prims``, built without Isaac."""
+    from tests.unit.fakes.fake_isaac_prim import FakeIsaacPrim
+
+    assert all(isinstance(p, FakeIsaacPrim) for p in prims.values())
+
+    class _Scene(scene_mod.IsaacManifestScene):  # type: ignore[misc]  # reason: module loaded at runtime
+        sim_dt_per_tick_s = 1.0  # one grading tick = settle_s: a still object rests at once
+
+    scene = object.__new__(_Scene)
+    scene.name = name
+    scene._peers = {name: scene}
+    scene._objects = []
+    scene._object_prims = prims
+    scene._attachments = [
+        scene_mod.LinkAttachment(
+            prim="/World/environment/Tote",
+            link="lift_carriage_link",
+            xform_op=None,
+            parent_from_world=np.eye(4),
+            link_from_prim=np.eye(4),
+            root_from_link=np.eye(4),
+            carries=carries,
+        )
+    ]
+    placement = {**_SLOT, "object": "carton", "any_of": [n for n in prims if n != "carton"]}
+    scene._placement_by_prompt = {
+        _PROMPT: {
+            "placements": [placement],
+            "grades": _RUBRIC,
+            "settle_s": 1.0,
+            "rest_speed_m_s": 0.02,
+            "upright_tol_deg": 20.0,
+        }
+    }
+    scene._rest_window = {}
+    scene._grade_clock_s = 0.0
+    scene._activate_placement_success(None)
+    return scene
+
+
+def _grade(scene: Any) -> str:
+    scene._grade_placements()  # the first pose opens the rest window
+    return str(scene._grade_placements())
+
+
+def _prims(*names: str) -> dict[str, Any]:
+    from tests.unit.fakes.fake_isaac_prim import FakeIsaacPrim
+
+    return {n: FakeIsaacPrim(n) for n in names}
+
+
+def test_a_peers_copy_in_the_slot_does_not_grade_this_robot(scene_mod: Any) -> None:
+    """Two robots in one world: b places its copy; a's task stays ungraded, b's completes."""
+    prims = _prims("carton", "carton_b")
+    a = _robot(scene_mod, "a", ("carton",), prims)
+    b = _robot(scene_mod, "b", ("carton_b",), prims)
+    a._peers = b._peers = {"a": a, "b": b}
+    assert a.set_task(_PROMPT)["graded"] and b.set_task(_PROMPT)["graded"]
+    prims["carton_b"].pose = (_IN_SLOT, _LEVEL)
+    assert _grade(a) == "fail"
+    assert _grade(b) == "complete"
+
+
+def test_a_retry_keeps_the_goal_start_snapshot(scene_mod: Any) -> None:
+    """The first attempt left the carton on its side in the slot (partial); the same prompt
+    dispatched again is a retry, so righting that carton completes the goal."""
+    prims = _prims("carton", "carton_2")
+    scene = _robot(scene_mod, "a", ("carton", "carton_2"), prims)
+    scene.set_task(_PROMPT)
+    prims["carton"].pose = (_IN_SLOT, _ON_SIDE)
+    assert _grade(scene) == "partial"
+    scene.set_task(_PROMPT)
+    prims["carton"].pose = (_IN_SLOT, _LEVEL)
+    assert _grade(scene) == "complete"
+
+
+def test_a_goal_with_no_object_left_is_ungraded(scene_mod: Any) -> None:
+    """Every pool object was already in place when this goal started: the reply says the
+    prompt is ungraded and why, rather than grading it complete or fail."""
+    prims = _prims("carton", "carton_2")
+    scene = _robot(scene_mod, "a", ("carton", "carton_2"), prims)
+    prims["carton"].pose = (_IN_SLOT, _LEVEL)
+    prims["carton_2"].pose = (_IN_ADJACENT, _LEVEL)
+    reply = scene.set_task(_PROMPT)
+    assert reply["graded"] is False and "carton" in reply["ungraded"]
+    assert scene._placement_success is None
+
+
+def test_a_retry_of_an_ungraded_goal_stays_ungraded(scene_mod: Any) -> None:
+    """Every pool object was in place when the goal started; one is taken out before the
+    same prompt is dispatched again. The retry keeps the goal's snapshot: still ungraded."""
+    prims = _prims("carton", "carton_2")
+    scene = _robot(scene_mod, "a", ("carton", "carton_2"), prims)
+    prims["carton"].pose = (_IN_SLOT, _LEVEL)
+    prims["carton_2"].pose = (_IN_ADJACENT, _LEVEL)
+    assert scene.set_task(_PROMPT)["graded"] is False
+    prims["carton_2"].pose = (_ELSEWHERE, _LEVEL)
+    assert scene.set_task(_PROMPT)["graded"] is False
+
+
+def test_a_sim_run_rubric_snapshots_the_pool_at_its_first_tick(scene_mod: Any) -> None:
+    """``sim run`` boots with its rubric and never calls ``set_task``: a pool object resting
+    in the slot when the episode starts does not complete it; the one the robot places does."""
+    prims = _prims("carton", "carton_2")
+    scene = _robot(scene_mod, "a", ("carton", "carton_2"), prims)
+    spec = scene._placement_by_prompt[_PROMPT]
+    scene._placement_by_prompt = None
+    scene._activate_placement_success(spec)
+    prims["carton_2"].pose = (_IN_SLOT, _LEVEL)
+    assert _grade(scene) == "fail"
+    prims["carton"].pose = (_IN_SLOT + np.array([0.1, 0.0, 0.0]), _LEVEL)
+    assert _grade(scene) == "complete"

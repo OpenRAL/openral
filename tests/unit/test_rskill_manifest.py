@@ -910,7 +910,7 @@ def _vlm_manifest_dict() -> dict[str, object]:
     """Minimal valid manifest dict for kind='vlm'."""
     return {
         "schema_version": "0.1",
-        "name": "OpenRAL/rskill-qwen35_4b-any-general-nf4",
+        "name": "OpenRAL/rskill-qwen35_4b-any-general",
         "version": "0.1.0",
         "license": "apache-2.0",
         "role": "s2",
@@ -946,10 +946,12 @@ class TestVlmKind:
         m = RSkillManifest.from_yaml(str(p))
         assert m.kind == "vlm"
         assert m.role == "s2"
-        # weights_uri is the deployable pre-quantized NF4 checkpoint; source_repo
-        # is the SHA-pinned upstream it was quantized from (provenance).
-        assert str(m.weights_uri).startswith("hf://OpenRAL/rskill-qwen35_4b-any-general-nf4@")
-        assert m.source_repo is not None and m.source_repo.startswith("hf://Qwen/Qwen3.5-4B@")
+        # ADR-0139: weights_uri is the SHA-pinned upstream (bf16 default, also
+        # source_repo); the int4 variant's weights_uri is the pre-quantized NF4 pack.
+        assert str(m.weights_uri).startswith("hf://Qwen/Qwen3.5-4B@")
+        assert m.source_repo == m.weights_uri
+        pack = m.quantization.variants[QuantizationDtype.INT4].weights_uri
+        assert str(pack).startswith("hf://OpenRAL/rskill-qwen35_4b-any-general@")
 
     def test_vlm_missing_weights_uri_raises(self) -> None:
         d = _vlm_manifest_dict()
@@ -1020,7 +1022,7 @@ class TestRepoNameIsCanonical:
         from openral_core import repo_name_is_canonical
 
         assert repo_name_is_canonical(
-            "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16", kind="vla"
+            "OpenRAL/rskill-smolvla-franka_panda-libero_spatial", kind="vla"
         )
 
     def test_valid_playbook_name(self) -> None:
@@ -1032,23 +1034,27 @@ class TestRepoNameIsCanonical:
         from openral_core import repo_name_is_canonical
 
         # ROS wrappers carry no weights → no <quant> segment (4 parts).
-        assert repo_name_is_canonical("OpenRAL/rskill-moveit-multi-eef_pose", kind="ros_action")
+        assert repo_name_is_canonical(
+            "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose", kind="ros_action"
+        )
 
     def test_ros_action_rejects_a_quant_segment(self) -> None:
         from openral_core import repo_name_is_canonical
 
         # A weightless wrapper may not carry any 5th (quant) segment.
         assert not repo_name_is_canonical(
-            "OpenRAL/rskill-moveit-multi-eef_pose-fp32", kind="ros_action"
+            "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose-fp32", kind="ros_action"
         )
-        assert repo_name_is_canonical("OpenRAL/rskill-moveit-multi-eef_pose", kind="ros_action")
+        assert repo_name_is_canonical(
+            "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose", kind="ros_action"
+        )
 
-    def test_weight_bearing_kind_requires_a_quant_segment(self) -> None:
+    def test_weight_bearing_kind_needs_no_quant_segment(self) -> None:
         from openral_core import repo_name_is_canonical
 
-        # A VLA needs the 5th (quant) segment; the 4-part ROS shape is rejected.
-        assert not repo_name_is_canonical("OpenRAL/rskill-smolvla-franka_panda-libero", kind="vla")
-        # ...and `none` is not a valid quant token for a weight-bearing kind.
+        # ADR-0139: the precision is a manifest variant, so a VLA id has 4 parts.
+        assert repo_name_is_canonical("OpenRAL/rskill-smolvla-franka_panda-libero", kind="vla")
+        # A legacy 5th segment must still be a real quant token: `none` is not one.
         assert not repo_name_is_canonical(
             "OpenRAL/rskill-smolvla-franka_panda-libero-none", kind="vla"
         )
@@ -1096,7 +1102,7 @@ class TestRepoNameIsCanonical:
     def test_owner_prefix_optional(self) -> None:
         from openral_core import repo_name_is_canonical
 
-        assert repo_name_is_canonical("rskill-smolvla-franka_panda-libero_spatial-bf16", kind="vla")
+        assert repo_name_is_canonical("rskill-smolvla-franka_panda-libero_spatial", kind="vla")
 
 
 class TestCanonicalTokenSets:
@@ -1161,7 +1167,8 @@ class TestExpectedRepoName:
             embodiment_tags=["franka_panda"],
             evaluated_tasks=["libero_spatial/3"],
         )
-        assert expected_repo_name(m) == "openral/rskill-smolvla-franka_panda-libero_spatial-fp32"
+        # A name without a legacy dtype segment gets the ADR-0139 shape (no dtype).
+        assert expected_repo_name(m) == "openral/rskill-smolvla-franka_panda-libero_spatial"
 
     def test_preserves_owner_prefix(self) -> None:
         from openral_core import expected_repo_name
@@ -1178,18 +1185,19 @@ class TestExpectedRepoName:
             embodiment_tags=["franka_panda"],
             evaluated_tasks=["robotwin"],
         )
-        assert expected_repo_name(m) == "openral/rskill-lingbot_vla2-franka_panda-robotwin-fp32"
+        assert expected_repo_name(m) == "openral/rskill-lingbot_vla2-franka_panda-robotwin"
 
-    def test_int4_maps_to_nf4_token(self) -> None:
+    def test_a_legacy_id_gets_a_dtype_free_suggestion(self) -> None:
+        """A legacy id (it still ends in a dtype) is told to drop it (ADR-0139)."""
         from openral_core import expected_repo_name
 
         m = self._vla(
-            "openral/rskill-x",
+            "openral/rskill-wrong-so100-x-bf16",
             embodiment_tags=["so100_follower"],
             evaluated_tasks=["libero_object"],
             quantization={"dtype": "int4", "backend": "pytorch"},
         )
-        assert expected_repo_name(m) == "openral/rskill-smolvla-so100-libero_object-nf4"
+        assert expected_repo_name(m) == "openral/rskill-smolvla-so100-libero_object"
 
     def test_multi_robot_token(self) -> None:
         from openral_core import expected_repo_name
@@ -1219,17 +1227,17 @@ class TestExpectedRepoName:
             embodiment_tags=["so101_follower"],
             quantization={"dtype": "bf16", "backend": "pytorch"},
         )
-        assert expected_repo_name(pen).endswith("-pen-bf16")
-        assert expected_repo_name(pick).endswith("-pick_place_pen-bf16")
+        assert expected_repo_name(pen).endswith("-so101-pen")
+        assert expected_repo_name(pick).endswith("-so101-pick_place_pen")
 
     def test_ros_action_suggestion_has_no_quant_segment(self) -> None:
         from openral_core import expected_repo_name, repo_name_is_canonical
 
-        m = _naming_fixture("rskill-moveit-eef-pose")
+        m = _naming_fixture("rskill-nav2-navigate-to-pose")
         got = expected_repo_name(m)
         # 4 hyphen-parts: rskill-<model>-<robot>-<task> (no quant).
         assert got.split("/", 1)[1].count("-") == 3, got
-        assert got.endswith("-moveit-multi-eef_pose"), got
+        assert got.endswith("-nav2-mobile_base-navigate_to_pose"), got
         assert repo_name_is_canonical(got, kind=m.kind)
 
     def test_all_in_tree_suggestions_are_canonical(self) -> None:

@@ -323,6 +323,8 @@ def crop_bgr(
 def uncrop_metadata(md: Any, x0: int, y0: int, width: int, height: int) -> Any:
     """``md`` (detected on a crop at ``(x0, y0)``) back in the full ``width x height`` frame.
 
+    Shifts each detection's ``bbox_xyxy`` and, when present, its ``contour``.
+
     Example:
         >>> from openral_core import ObjectDetection2D, ObjectsMetadata
         >>> md = ObjectsMetadata(
@@ -338,18 +340,23 @@ def uncrop_metadata(md: Any, x0: int, y0: int, width: int, height: int) -> Any:
     dets = [
         d.model_copy(
             update={"bbox_xyxy": (d.bbox_xyxy[0] + x0, d.bbox_xyxy[1] + y0,
-                                  d.bbox_xyxy[2] + x0, d.bbox_xyxy[3] + y0)}
+                                  d.bbox_xyxy[2] + x0, d.bbox_xyxy[3] + y0),
+                    "contour": None if d.contour is None
+                    else [(x + x0, y + y0) for x, y in d.contour]}
         )
         for d in md.detections
     ]  # fmt: skip
     return md.model_copy(update={"detections": dets, "frame_width": width, "frame_height": height})
 
 
-def main(args: Any = None) -> None:
-    """Entry point: init ROS, spin the detector node, shut down cleanly."""
-    import rclpy
+def _detector_node_class() -> type:
+    """Define the lifecycle node class behind lazy ROS imports, and return it.
+
+    Hoisted out of ``main`` (as ``segmenter_node._node_class`` is) so
+    ``sam3_perception_node`` can host this node beside the segmenter in one
+    process. Nothing ROS is imported until this is called.
+    """
     from openral_msgs.msg import PromptStamped
-    from rclpy.executors import ExternalShutdownException
     from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
     from rclpy.qos import (
         QoSDurabilityPolicy,
@@ -373,8 +380,8 @@ def main(args: Any = None) -> None:
         configured→cleanup span; only the detector model tracks active→inactive.
         """
 
-        def __init__(self) -> None:
-            super().__init__("openral_ros_image_detector")
+        def __init__(self, node_name: str = "openral_ros_image_detector") -> None:
+            super().__init__(node_name)
             from openral_observability import refuse_unavailable_transitions
 
             # A change_state the current state lacks (a repeated deactivate) is refused,
@@ -395,6 +402,14 @@ def main(args: Any = None) -> None:
             self.declare_parameter("labels", [""])
             self.declare_parameter("query", "")
             self.declare_parameter("query_topic", "/openral/perception/detector_query")
+            # "auto": the manifest's mode decides; "on": an on_demand locator also runs the
+            # primary camera's continuous leg over `query` (``detector_node_wiring``).
+            self.declare_parameter("continuous_leg", "auto")
+            # An action's ``_action/status`` topic (the skill runner's execute_rskill): while
+            # any of its goals is live the continuous leg skips frames, as the separate
+            # continuous detector did when the reasoner deactivated it before every skill,
+            # but the model stays loaded for locate_in_view. "" = never pause.
+            self.declare_parameter("pause_continuous_on_action_status", "")
             # Per-detector service namespace so several on-demand
             # locators co-exist. The deploy launch sets these to
             # /openral/perception/<alias>/locate_in_view for each locator node;
@@ -404,7 +419,11 @@ def main(args: Any = None) -> None:
             self.declare_parameter("locate_in_view_service", "/openral/perception/locate_in_view")
             self.declare_parameter("detector_id", "")
 
-            self._last_pub_ns = 0
+            # Last continuous tick that ran the detector, published or not (max_rate_hz).
+            self._last_tick_ns = 0
+            self._skill_live = False
+            self._status_sub: Any = None
+            self._status_gids: frozenset[tuple[int, ...]] = frozenset()
             # Bounded stamped BGR history per camera for exact on-demand queries.
             self._frames: dict[str, deque[_CachedImageFrame]] = {}
             # Built across lifecycle transitions. The detector model
@@ -484,6 +503,29 @@ def main(args: Any = None) -> None:
                 self._subs.append(
                     self.create_subscription(CameraInfo, topic, self._make_info_cb(cid), img_qos)
                 )
+            status_topic = (
+                gp("pause_continuous_on_action_status").get_parameter_value().string_value
+            )
+            if status_topic and self._wiring.run_continuous_leg:
+                from action_msgs.msg import GoalStatus, GoalStatusArray
+                from rclpy.qos import qos_profile_action_status_default
+
+                live = (
+                    GoalStatus.STATUS_ACCEPTED,
+                    GoalStatus.STATUS_EXECUTING,
+                    GoalStatus.STATUS_CANCELING,
+                )
+
+                def _on_status(msg: Any) -> None:
+                    self._skill_live = any(st.status in live for st in msg.status_list)
+                    # Which servers the pause waits on: a restarted one has a new gid and
+                    # publishes no status until its first goal, so it must not hold it.
+                    self._status_gids = self._status_publisher_gids()
+
+                self._status_sub = self.create_subscription(
+                    GoalStatusArray, status_topic, _on_status, qos_profile_action_status_default
+                )
+                self._subs.append(self._status_sub)
             if self._primary_id not in self._info_topics:
                 self.get_logger().warning(
                     f"no camera_infos entry for {self._primary_id!r}: detections carry no image "
@@ -569,6 +611,9 @@ def main(args: Any = None) -> None:
             for sub in self._subs:
                 self.destroy_subscription(sub)
             self._subs = []
+            self._status_sub = None
+            self._skill_live = False
+            self._status_gids = frozenset()
             if self._query_sub is not None:
                 self.destroy_subscription(self._query_sub)
                 self._query_sub = None
@@ -611,12 +656,16 @@ def main(args: Any = None) -> None:
             from openral_core.schemas import DetectorMode, RSkillManifest
             from openral_runner.backends.gstreamer.detector_factory import detector_node_wiring
 
-            manifest_path = self.get_parameter("manifest_path").get_parameter_value().string_value
+            gp = self.get_parameter
+            manifest_path = gp("manifest_path").get_parameter_value().string_value
+            continuous_leg = gp("continuous_leg").get_parameter_value().string_value
             if manifest_path:
                 manifest = RSkillManifest.from_yaml(manifest_path)
                 if manifest.detector is not None:
-                    return detector_node_wiring(manifest.detector.mode)
-            return detector_node_wiring(DetectorMode.CONTINUOUS)
+                    return detector_node_wiring(
+                        manifest.detector.mode, continuous_leg=continuous_leg
+                    )
+            return detector_node_wiring(DetectorMode.CONTINUOUS, continuous_leg=continuous_leg)
 
         def _resolve_cameras(self) -> dict[str, str]:
             """Resolve the camera-id -> topic map (camera-agnostic)."""
@@ -762,13 +811,27 @@ def main(args: Any = None) -> None:
         def _detect_and_publish(self, msg: Any) -> None:
             if self._detector is None:  # inactive (VRAM released)
                 return
+            if self._skill_live:
+                # A skill is running. Unless the action server that reported it is gone (the
+                # runner died mid-goal, maybe already restarted): no status will ever clear
+                # the flag, so clear it here.
+                if self._status_sub is None or (self._status_gids & self._status_publisher_gids()):
+                    return
+                self._skill_live = False
+                self.get_logger().warning(
+                    "continuous leg resumed: the paused-on action's status publisher is gone"
+                )
             now_ns = self.get_clock().now().nanoseconds
-            if now_ns - self._last_pub_ns < self._min_period_ns:
+            if now_ns - self._last_tick_ns < self._min_period_ns:
                 return
             frame = select_locate_frame(self._frames.get(self._primary_id, ()), 0)
             if frame is None:
                 return
             _, bgr, w, h = frame
+            # Every tick spends the period, also one that sees nothing or fails: max_rate_hz
+            # caps detector passes, not publishes (a quiet scene or a failing load must not
+            # run the model on every camera frame).
+            self._last_tick_ns = now_ns
             # Best-effort producer: one bad frame must not kill the leg — but it
             # must never fail SILENTLY. The real detector publishes nothing when it
             # sees nothing, so a swallowed detect() crash (e.g. a CUDA
@@ -795,13 +858,19 @@ def main(args: Any = None) -> None:
             if self._tracker is not None:
                 md = md.model_copy(update={"detections": self._tracker.assign(list(md.detections))})
             md = self._stamp_camera(self._primary_id, md)
-            self._last_pub_ns = now_ns
             out = PromptStamped()
             out.header.stamp = msg.header.stamp
             out.header.frame_id = self._sensor_id
             out.text = f"{len(md.detections)} objects"
             out.metadata_json = md.model_dump_json()
             self._pub.publish(out)
+
+        def _status_publisher_gids(self) -> frozenset[tuple[int, ...]]:
+            """The gids of the paused-on action status topic's current publishers."""
+            if self._status_sub is None:
+                return frozenset()
+            infos = self.get_publishers_info_by_topic(self._status_sub.topic_name)
+            return frozenset(tuple(info.endpoint_gid) for info in infos)
 
         def _on_locate_in_view(self, request: Any, response: Any) -> Any:
             """Service: one-shot 'is X in camera Y right now?'."""
@@ -871,8 +940,28 @@ def main(args: Any = None) -> None:
             )
             return response
 
+    return RosImageObjectDetectorNode
+
+
+def make_detector_node(node_name: str = "openral_ros_image_detector") -> Any:
+    """Construct the real detector lifecycle node (ROS imports happen here).
+
+    Args:
+        node_name: ROS node name.
+
+    Returns:
+        An un-configured ``RosImageObjectDetectorNode``.
+    """
+    return _detector_node_class()(node_name)
+
+
+def main(args: Any = None) -> None:
+    """Entry point: init ROS, spin the detector node, shut down cleanly."""
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+
     rclpy.init(args=args)
-    node = RosImageObjectDetectorNode()
+    node = make_detector_node()
     try:
         try:
             rclpy.spin(node)

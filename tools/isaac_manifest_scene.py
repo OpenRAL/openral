@@ -12,7 +12,9 @@ Control is by ABSOLUTE targets, the same meaning ``SimAttachedHAL`` sends: one
 slot per non-base manifest joint in manifest order (arm in rad, grippers in their
 end effector's ``command_convention``, mapped onto the URDF finger by
 ``manifest_to_urdf_gripper``;
-NaN = hold), then the base twist (vx, vy, wz) for a planar base. The openral
+NaN = hold), then the base twist (vx, vy, wz) for a planar base: integrated and
+teleported (a kinematic base), or, for a differential base whose URDF declares a Gazebo
+``DiffDrive``, ramped into speeds of those wheels on a floating articulation. The openral
 side packs typed actions into it by name
 (``openral_sim.backends.isaac_sim.pack_isaac_action``).
 
@@ -68,7 +70,7 @@ from __future__ import annotations
 import math
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -516,6 +518,68 @@ def episode_grade(
     if scores[worst] < float(some_placed["score"]):
         return str(some_placed["name"])
     return worst
+
+
+def placement_candidates(
+    placement: Mapping[str, Any], peer_carried: Collection[str], scoring_at_start: Collection[str]
+) -> list[str]:
+    """The objects ``placement`` grades the best of, for one robot.
+
+    Without ``any_of``: its ``object``, exactly as ever. With ``any_of``: the pool
+    (``object`` and ``any_of``) less the objects a peer robot's link attachments carry (that
+    robot's own copies) and those already scoring when the goal started
+    (``scoring_objects``: an earlier goal's). Empty: nothing is left for the goal to place.
+
+    Example:
+        >>> slot = {"object": "carton", "any_of": ["carton_b", "carton_2"]}
+        >>> placement_candidates(slot, {"carton_b"}, {"carton"})
+        ['carton_2']
+        >>> placement_candidates(slot, {"carton_b"}, {"carton", "carton_2"})
+        []
+        >>> placement_candidates({"object": "carton"}, {"carton"}, {"carton"})
+        ['carton']
+    """
+    names = [str(placement["object"]), *map(str, placement.get("any_of", ()))]
+    if len(names) == 1:
+        return names
+    return [n for n in names if n not in peer_carried and n not in scoring_at_start]
+
+
+def scoring_objects(
+    placement: dict[str, Any],
+    poses: Mapping[str, tuple[Any, Any]],
+    up_axes: Mapping[str, NDArray[np.float64]],
+    upright_tol_deg: float,
+    grades: Sequence[Mapping[str, Any]],
+) -> set[str]:
+    """The objects of ``poses`` (name -> ``(position, quat_wxyz)``) that ``placement_grade``
+    scores other than ``fail`` against ``placement`` (a target or an adjacent region) now.
+
+    Example:
+        >>> import numpy as np
+        >>> slot = {
+        ...     "target": {"min": [0, 0, 0], "max": [1, 1, 1]},
+        ...     "adjacent": [{"min": [0, 1, 0], "max": [1, 2, 1]}],
+        ... }
+        >>> rubric = [{"name": "semi", "score": 0.25, "region": "adjacent"}]
+        >>> level, up = np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0])
+        >>> poses = {"a": ([0.5, 1.5, 0.5], level), "b": ([5.0, 5.0, 0.0], level)}
+        >>> scoring_objects(slot, poses, {"a": up, "b": up}, 20.0, rubric)
+        {'a'}
+    """
+    return {
+        name
+        for name, (pos, quat) in poses.items()
+        if placement_grade(
+            np.asarray(pos, dtype=np.float64),
+            np.asarray(quat, dtype=np.float64),
+            up_axes[name],
+            placement,
+            upright_tol_deg,
+            grades,
+        )
+        != "fail"
+    }
 
 
 def worst_grade(grades: Iterable[str], scores: Mapping[str, float]) -> str:
@@ -1277,6 +1341,215 @@ def urdf_unset_velocity_joints(urdf_text: str) -> set[str]:
         if limit is None or float(limit.attrib.get("velocity", "0") or 0.0) == 0.0:
             out.add(str(joint.attrib.get("name")))
     return out
+
+
+# Wheel velocity-drive damping, N*m*s/rad: a tuning value (the twin's servo), not motor data.
+_WHEEL_DAMPING = 1000.0
+# Wheel hold at a zero twist, 1/s: the speed target per radian off the held angle. With
+# the damping above that is a 2e4 N*m/rad hold, as a motor controller's zero-speed loop.
+_WHEEL_HOLD_GAIN = 20.0
+# A parked base's brake. Tire-on-floor traction (rubber on concrete, a calibration point,
+# not robot data): the root's velocity change per substep is capped at mu * g * dt, so the
+# arms' reaction never moves the base but a push harder than its grip (a peer robot) does.
+_BRAKE_TRACTION = 0.8
+_GRAVITY = 9.81
+# The base latches once it moves slower than this (m/s, rad/s): a coasting base is braked by
+# its wheels, never stopped dead.
+_REST_SPEED = 0.01
+
+
+def urdf_diff_drive(urdf_text: str) -> dict[str, Any] | None:
+    """The URDF's own Gazebo ``DiffDrive`` declaration: its wheels, track, radius and ramp.
+
+    Upstream robots declare their differential drive as a ``gz-sim-diff-drive-system``
+    plugin in a ``<gazebo>`` block; the scene drives a ``base_kinematics: differential``
+    base through those wheels when the URDF declares one. ``None`` without one.
+
+    Example:
+        >>> urdf = (
+        ...     '<robot name="r"><gazebo><plugin name="gz::sim::systems::DiffDrive">'
+        ...     "<left_joint>l</left_joint><right_joint>r</right_joint>"
+        ...     "<wheel_separation>0.4</wheel_separation><wheel_radius>0.098</wheel_radius>"
+        ...     "<max_linear_acceleration>0.5</max_linear_acceleration>"
+        ...     "<max_angular_acceleration>1.0</max_angular_acceleration>"
+        ...     "</plugin></gazebo></robot>"
+        ... )
+        >>> urdf_diff_drive(urdf)
+        {'left': 'l', 'right': 'r', 'separation': 0.4, 'radius': 0.098, 'accel': (0.5, 1.0)}
+        >>> urdf_diff_drive('<robot name="r"/>') is None
+        True
+    """
+    import xml.etree.ElementTree as ET
+
+    for plugin in ET.fromstring(urdf_text).iter("plugin"):
+        if not str(plugin.attrib.get("name", "")).endswith("DiffDrive"):
+            continue
+
+        def num(tag: str, plugin: Any = plugin) -> float:
+            text = plugin.findtext(tag)
+            if text is None:
+                raise ValueError(f"DiffDrive plugin has no <{tag}>")
+            return float(text)
+
+        return {
+            "left": str(plugin.findtext("left_joint")),
+            "right": str(plugin.findtext("right_joint")),
+            "separation": num("wheel_separation"),
+            "radius": num("wheel_radius"),
+            "accel": (num("max_linear_acceleration"), num("max_angular_acceleration")),
+        }
+    return None
+
+
+def urdf_caster_links(urdf_text: str, wheels: Iterable[str]) -> list[str]:
+    """Links carrying a sphere collider on a fixed joint: the casters of a wheeled base.
+
+    A swivel caster resists no direction; PhysX has no caster, so the scene gives these
+    a frictionless material. ``wheels`` (the drive wheels' joint names) are excluded.
+
+    Example:
+        >>> urdf = (
+        ...     '<robot name="r"><link name="b"/>'
+        ...     '<link name="c"><collision><geometry><sphere radius="0.02"/></geometry>'
+        ...     "</collision></link>"
+        ...     '<link name="w"><collision><geometry><cylinder radius="0.1" length="0.05"/>'
+        ...     "</geometry></collision></link>"
+        ...     '<joint name="jc" type="fixed"><parent link="b"/><child link="c"/></joint>'
+        ...     '<joint name="jw" type="continuous"><parent link="b"/><child link="w"/></joint>'
+        ...     "</robot>"
+        ... )
+        >>> urdf_caster_links(urdf, ["jw"])
+        ['c']
+    """
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(urdf_text)
+    spheres = {
+        str(link.attrib.get("name"))
+        for link in root.findall("link")
+        if link.find("collision/geometry/sphere") is not None
+    }
+    skip = set(wheels)
+    out = []
+    for joint in root.findall("joint"):
+        child = joint.find("child")
+        if child is None or joint.attrib.get("name") in skip:
+            continue
+        name = str(child.attrib.get("link"))
+        if joint.attrib.get("type") == "fixed" and name in spheres:
+            out.append(name)
+    return sorted(out)
+
+
+def wheel_odometry_step(
+    pose: Sequence[float], d_left: float, d_right: float, radius: float, separation: float
+) -> list[float]:
+    """Advance a planar odometry ``(x, y, yaw)`` by two wheel-angle increments (rad).
+
+    The midpoint-heading arc of a differential drive, as ``diff_drive_controller`` does.
+
+    Example:
+        >>> wheel_odometry_step([0.0, 0.0, 0.0], 1.0, 1.0, 0.1, 0.4)
+        [0.1, 0.0, 0.0]
+        >>> [round(v, 4) for v in wheel_odometry_step([0.0, 0.0, 0.0], -1.0, 1.0, 0.1, 0.4)]
+        [0.0, 0.0, 0.5]
+    """
+    ds_l, ds_r = d_left * radius, d_right * radius
+    ds, dyaw = (ds_l + ds_r) / 2.0, (ds_r - ds_l) / separation
+    x, y, yaw = (float(v) for v in pose)
+    mid = yaw + dyaw / 2.0
+    return [x + ds * math.cos(mid), y + ds * math.sin(mid), yaw + dyaw]
+
+
+def wheel_body_twist(
+    left: float, right: float, radius: float, separation: float
+) -> tuple[float, float]:
+    """The body ``(vx, wz)`` two drive-wheel speeds (rad/s) make: what the wheels measure.
+
+    The inverse of the drive's ``(vx -/+ wz * h) / r`` wheel speeds.
+
+    Example:
+        >>> wheel_body_twist(1.0, 1.0, 0.1, 0.4)
+        (0.1, 0.0)
+        >>> wheel_body_twist(-1.0, 1.0, 0.1, 0.4)
+        (0.0, 0.5)
+    """
+    return radius * (left + right) / 2.0, radius * (right - left) / separation
+
+
+def _wrapped_delta(new: float, old: float) -> float:
+    """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
+    return (new - old + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def wheel_hold_speeds(
+    angles: Sequence[float], hold: Sequence[float], gain: float = _WHEEL_HOLD_GAIN
+) -> list[float]:
+    """Wheel speed targets (rad/s) that pull each wheel back to its held angle.
+
+    A velocity drive with damping only lets a stopped wheel creep under any steady
+    torque (an arm swinging on the base); this adds the stiffness. Angles read wrapped.
+
+        >>> [round(v, 6) for v in wheel_hold_speeds([0.1, -0.2], [0.0, 0.0], gain=10.0)]
+        [-1.0, 2.0]
+        >>> [round(v, 6) for v in wheel_hold_speeds([-3.1], [3.1], gain=1.0)]
+        [-0.083185]
+    """
+    return [-gain * _wrapped_delta(q, h) for q, h in zip(angles, hold, strict=True)]
+
+
+def brake_velocity(now: Sequence[float], servo: Sequence[float], max_change: float) -> list[float]:
+    """The velocity a friction-limited brake leaves: ``now`` moved towards ``servo``.
+
+    The change is capped at ``max_change`` in norm (``mu * g * dt`` for a planar velocity):
+    the brake holds against any push weaker than the tires' grip and slides past it.
+
+        >>> brake_velocity([0.0, 0.0], [0.03, -0.04], max_change=1.0)
+        [0.03, -0.04]
+        >>> [round(v, 6) for v in brake_velocity([1.0, 0.0], [0.0, 0.0], max_change=0.1)]
+        [0.9, 0.0]
+    """
+    dv = [s - n for n, s in zip(now, servo, strict=True)]
+    norm = math.sqrt(sum(d * d for d in dv))
+    scale = 1.0 if norm <= max_change else max_change / norm
+    return [n + d * scale for n, d in zip(now, dv, strict=True)]
+
+
+def _toward(value: float, target: float, step: float) -> float:
+    """``value`` moved towards ``target`` by at most ``step``."""
+    return value + max(-step, min(step, target - value))
+
+
+def bind_frictionless(stage: Any, robot_prim: str, link_names: Iterable[str]) -> list[str]:
+    """Bind a zero-friction physics material (``min`` combine) to the named links' colliders.
+
+    Returns the bound prim paths. Like ``apply_finger_friction``: de-instanced first, and
+    bound ``strongerThanDescendants`` for the ``physics`` purpose.
+    """
+    from pxr import Usd, UsdPhysics, UsdShade
+
+    names = set(link_names)
+    links = [p for p in Usd.PrimRange(stage.GetPrimAtPath(robot_prim)) if p.GetName() in names]
+    if not links:
+        return []
+    material = UsdShade.Material.Define(stage, "/World/Physics_Materials/caster")
+    physics = UsdPhysics.MaterialAPI.Apply(material.GetPrim())
+    physics.CreateStaticFrictionAttr(0.0)
+    physics.CreateDynamicFrictionAttr(0.0)
+    physics.CreateRestitutionAttr(0.0)
+    from pxr import PhysxSchema
+
+    # ``min``: the caster's zero wins over the floor's friction (PhysX averages by default).
+    PhysxSchema.PhysxMaterialAPI.Apply(material.GetPrim()).CreateFrictionCombineModeAttr("min")
+    bound = []
+    for link in links:
+        _deinstance(link)
+        for prim in [link, *(p for p in Usd.PrimRange(link) if p.IsInstance())]:
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(
+                material, UsdShade.Tokens.strongerThanDescendants, "physics"
+            )
+            bound.append(str(prim.GetPath()))
+    return bound
 
 
 def _deinstance(root: Any) -> None:
@@ -2079,6 +2352,27 @@ class IsaacManifestScene(IsaacSceneBase):
         # control period per env.step (one step = one /cmd_vel command), the
         # same interval the physics substeps span.
         self._base_pose = [0.0, 0.0, 0.0]  # odom x, y, yaw (relative to the spawn)
+        # A differential base whose URDF declares its drive (upstream's Gazebo DiffDrive)
+        # rolls on those wheels instead: a floating articulation, the twist ramped by the
+        # plugin's acceleration limits into wheel speeds, odometry from the wheel angles.
+        drive = None
+        urdf_path = str(robot_spec.get("urdf_path") or "")
+        if self._has_base and robot_spec.get("base_kinematics") == "differential" and urdf_path:
+            with open(urdf_path, encoding="utf-8") as f:
+                urdf_text = f.read()
+            drive = urdf_diff_drive(urdf_text)
+            if drive is not None:
+                drive["casters"] = urdf_caster_links(urdf_text, (drive["left"], drive["right"]))
+        self._diff_drive: dict[str, Any] | None = drive
+        self._fix_base = bool(robot_spec.get("fix_base", True)) and drive is None
+        self._wheel_idx: list[int] = []
+        self._non_wheel_idx: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
+        self._wheel_angles: tuple[float, float] | None = None
+        self._wheel_twist = (0.0, 0.0)  # (vx, wz) on the wheels, ramped towards the command
+        # Wheel angles held while the base is parked (zero twist, at rest), else None, and
+        # the planar root pose (world x, y, yaw) its brake holds.
+        self._wheel_hold: tuple[float, float] | None = None
+        self._root_hold: tuple[float, float, float] | None = None
         self._mount_z = float(robot_spec.get("mount_z", 0.0))
         # base_frame link pose in the root frame, resolved at build (see _depth_clouds).
         self._root_to_base: NDArray[np.float64] = np.eye(4)
@@ -2305,6 +2599,14 @@ class IsaacManifestScene(IsaacSceneBase):
         self._ArticulationAction = ArticulationAction
         self._euler_to_quat = rot_utils.euler_angles_to_quats
 
+        if self._diff_drive is not None:
+            import carb
+
+            # PhysX's exact cylinder barely contacts a box floor: the drive wheels carried no
+            # weight, the frictionless casters did, and the wheels spun in place while odometry
+            # ran on (q5090, AMR aisle). Approximated as convex hulls they grip. Global setting.
+            carb.settings.get_settings().set("/physics/collisionApproximateCylinders", True)
+
         prim_path = (
             self._reference_robot(robot_usd)
             if robot_usd is not None
@@ -2390,6 +2692,15 @@ class IsaacManifestScene(IsaacSceneBase):
                 f"[isaac_manifest_scene] robot material colours {colors}: "
                 f"{len(changed)} material(s) recoloured {sorted(changed)}"
                 + ("" if changed else " — WARNING: no robot material matched"),
+                flush=True,
+            )
+        if self._diff_drive is not None:
+            casters = bind_frictionless(get_current_stage(), prim_path, self._diff_drive["casters"])
+            print(
+                f"[isaac_manifest_scene] wheel-driven base: {self._diff_drive['left']} / "
+                f"{self._diff_drive['right']} (track {self._diff_drive['separation']} m, radius "
+                f"{self._diff_drive['radius']} m, ramp {self._diff_drive['accel']}); "
+                f"frictionless casters on {len(casters)} prim(s)",
                 flush=True,
             )
         result = apply_finger_friction(get_current_stage(), prim_path, finger_joints)
@@ -2931,7 +3242,7 @@ class IsaacManifestScene(IsaacSceneBase):
         n = int(self._lidar.get("n_channels") or 360)
         rmin = float(self._lidar.get("range_min_m") or 0.0)
         rmax = float(self._lidar.get("range_max_m") or 12.0)
-        base = compose_planar(self._spawn, self._base_pose)
+        base = self._planar_world()
         if self._root_to_lidar is not None:
             bx, by, z, byaw = lidar_world_pose(base, self._root_to_lidar)
         else:
@@ -3054,7 +3365,7 @@ class IsaacManifestScene(IsaacSceneBase):
         viewpoints follow. base frame is planar (x, y, yaw), so the offset position
         rotates by yaw about z and the camera's euler yaw adds the base yaw.
         """
-        bx, by, bz, byaw = compose_planar(self._spawn, self._base_pose)
+        bx, by, bz, byaw = self._planar_world()
         cos_y, sin_y = float(np.cos(byaw)), float(np.sin(byaw))
         byaw_deg = float(np.degrees(byaw))
         for meta in self._cam_meta:
@@ -3095,7 +3406,7 @@ class IsaacManifestScene(IsaacSceneBase):
             # Keep the kinematic tree faithful to the manifest: DOFs map by URDF
             # joint name.
             merge_fixed_joints=False,
-            fix_base=bool(self._spec.get("fix_base", True)),
+            fix_base=self._fix_base,
             joint_target_type="position",
             override_joint_stiffness=stiffness,
             override_joint_damping=damping,
@@ -3113,7 +3424,7 @@ class IsaacManifestScene(IsaacSceneBase):
         import re
 
         from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage
-        from pxr import PhysxSchema, Usd, UsdPhysics
+        from pxr import PhysxSchema, Sdf, Usd, UsdPhysics
 
         stage = get_current_stage()
         if self.name:
@@ -3139,7 +3450,13 @@ class IsaacManifestScene(IsaacSceneBase):
             ),
             None,
         )
-        if self._anchor_joint is not None and self._spec.get("fix_base", True):
+        if self._anchor_joint is not None and not self._fix_base:
+            # A wheel-driven base floats: no world joint may pin its root.
+            self._anchor_joint.GetPrim().CreateAttribute(
+                "physics:jointEnabled", Sdf.ValueTypeNames.Bool
+            ).Set(False)
+            self._anchor_joint = None
+        if self._anchor_joint is not None and self._fix_base:
             # The converter puts the root API on a body, creating a floating
             # articulation restrained by a solver joint. Mark the world joint
             # instead so PhysX creates a genuinely fixed-base articulation.
@@ -3408,7 +3725,7 @@ class IsaacManifestScene(IsaacSceneBase):
         # Keep the kinematic tree faithful to the manifest: do NOT merge fixed
         # joints (we map DOFs by URDF joint name), import as position-drive.
         import_config.merge_fixed_joints = False
-        import_config.fix_base = bool(self._spec.get("fix_base", True))
+        import_config.fix_base = self._fix_base
         import_config.make_default_prim = False
         # World() already owns the PhysX scene + ground plane.
         import_config.create_physics_scene = False
@@ -3458,6 +3775,24 @@ class IsaacManifestScene(IsaacSceneBase):
                 f"{'floating' if self._gravity_col_offset else 'fixed'} base",
                 flush=True,
             )
+        if self._diff_drive is not None:
+            wheels = [str(self._diff_drive["left"]), str(self._diff_drive["right"])]
+            absent = [w for w in wheels if w not in self._dof_index]
+            if absent:
+                raise RuntimeError(f"DiffDrive wheel joints {absent} are not DOFs of the robot.")
+            self._wheel_idx = [self._dof_index[w] for w in wheels]
+            self._non_wheel_idx = np.array(
+                [i for i in range(len(dof_names)) if i not in self._wheel_idx], dtype=np.int64
+            )
+            # Velocity drive on the wheels: no stiffness (a position target on a continuous
+            # joint wraps past PhysX's +/-2 pi drive range), a stiff damping that tracks the
+            # speed and, at a zero speed, brakes.
+            controller = self._robot.get_articulation_controller()
+            kps, kds = (np.asarray(g, dtype=np.float32).copy() for g in controller.get_gains())
+            kps[self._wheel_idx] = 0.0
+            kds[self._wheel_idx] = _WHEEL_DAMPING
+            controller.set_gains(kps=kps, kds=kds)
+            self._wheel_angles = None
 
     # ── IsaacSceneBase template methods ──────────────────────────────────────
 
@@ -3507,19 +3842,25 @@ class IsaacManifestScene(IsaacSceneBase):
                 float(margin),
                 qd=np.asarray(self._robot.get_joint_velocities(), dtype=np.float32),
             )
-        self._robot.get_articulation_controller().apply_action(
-            self._ArticulationAction(joint_positions=target)
-        )
+        self._drive_joint_positions(target)
         if self._has_base:
             base_i = len(self._slot_plan)
             if action.shape[0] >= base_i + 3:
                 vx, vy, wz = (float(action[base_i + i]) for i in range(3))
-                self._integrate_base(*(0.0 if np.isnan(v) else v for v in (vx, vy, wz)))
+                vx, vy, wz = (0.0 if np.isnan(v) else v for v in (vx, vy, wz))
+                if self._diff_drive is not None:
+                    self._drive_wheels(vx, wz)  # vy: refused upstream on a differential base
+                else:
+                    self._integrate_base(vx, vy, wz)
 
     def _before_render(self) -> None:
         # Reset warmup steps physics through this hook only.
         super()._before_render()
         self._follow_links()
+        if self._diff_drive is not None:
+            # A wheel-driven base moved under PhysX since _drive_wheels posed the cameras
+            # (and between commands it keeps moving): pose them where it is now.
+            self._update_camera_poses()
 
     def _compensate_gravity(self) -> None:
         """Add the motors' gravity feed-forward: ``k`` x the gravity torque at the pose.
@@ -3557,15 +3898,178 @@ class IsaacManifestScene(IsaacSceneBase):
         """
         self._compensate_gravity()
         self._follow_links()
+        self._hold_wheels()
         if self._spec.get("gripper_followers_track", "target") != "measured" or not self._grippers:
             return
         if self._target is None:
             return
         q = np.asarray(self._robot.get_joint_positions(), dtype=np.float32)
         target = mimic_follower_targets(self._target, q, self._grippers, self._dof_index)
-        self._robot.get_articulation_controller().apply_action(
-            self._ArticulationAction(joint_positions=target)
+        self._drive_joint_positions(target)
+
+    def _drive_joint_positions(self, target: NDArray[np.float32]) -> None:
+        """Position-drive every DOF to ``target``; a wheel-driven base's wheels are left out.
+
+        The wheels run on velocity targets (``_drive_wheels``); a position target on a
+        continuous wheel would wrap past PhysX's [-2 pi, 2 pi] drive range.
+        """
+        controller = self._robot.get_articulation_controller()
+        if not self._wheel_idx:
+            controller.apply_action(self._ArticulationAction(joint_positions=target))
+            return
+        idx = self._non_wheel_idx
+        controller.apply_action(
+            self._ArticulationAction(joint_positions=np.asarray(target)[idx], joint_indices=idx)
         )
+
+    def _set_wheel_speeds(self, left: float, right: float) -> None:
+        self._robot.get_articulation_controller().apply_action(
+            self._ArticulationAction(
+                joint_velocities=np.array([left, right], dtype=np.float32),
+                joint_indices=np.asarray(self._wheel_idx, dtype=np.int64),
+            )
+        )
+
+    def _update_wheel_odometry(self) -> None:
+        """Advance ``_base_pose`` (the odometry) by the wheels' turn since the last read."""
+        if not self._wheel_idx:
+            return
+        q = np.asarray(self._robot.get_joint_positions(), dtype=np.float64)
+        left, right = float(q[self._wheel_idx[0]]), float(q[self._wheel_idx[1]])
+        # Parked: the brake holds the root, so a wheel turning against its hold is slip,
+        # not travel. Odometry stays put (the reference follows the wheels).
+        if self._wheel_angles is not None and self._wheel_hold is None:
+            drive = self._diff_drive
+            assert drive is not None
+            self._base_pose = wheel_odometry_step(
+                self._base_pose,
+                _wrapped_delta(left, self._wheel_angles[0]),
+                _wrapped_delta(right, self._wheel_angles[1]),
+                float(drive["radius"]),
+                float(drive["separation"]),
+            )
+        self._wheel_angles = (left, right)
+
+    def _drive_wheels(self, vx: float, wz: float) -> None:
+        """One control period of a differential base: ramp ``(vx, wz)``, set the wheel speeds.
+
+        The ramp is the URDF DiffDrive's acceleration limits (as the robot's own drive
+        controller ramps); a NaN / zero twist ramps to a stop, an e-stop stops at once
+        (``hold_present_pose``).
+        """
+        drive = self._diff_drive
+        assert drive is not None
+        self._update_wheel_odometry()
+        a_lin, a_ang = drive["accel"]
+        v, w = self._wheel_twist
+        v = _toward(v, vx, float(a_lin) * self._base_dt)
+        w = _toward(w, wz, float(a_ang) * self._base_dt)
+        self._wheel_twist = (v, w)
+        if v == 0.0 and w == 0.0:
+            # Stopped: once the base is at rest, park it (wheels held, brake on), as a real
+            # base's zero-speed loop and brake do, so the arms' reaction cannot move it.
+            # Until then the wheels brake it at a zero speed. Once latched, the hold runs
+            # once per physics substep (``_before_substep``), not again here.
+            if self._wheel_hold is None and self._base_at_rest():
+                self._latch_base()
+            if self._wheel_hold is None:
+                self._set_wheel_speeds(0.0, 0.0)
+        else:
+            self._wheel_hold = self._root_hold = None
+            half, radius = float(drive["separation"]) / 2.0, float(drive["radius"])
+            self._set_wheel_speeds((v - w * half) / radius, (v + w * half) / radius)
+        self._update_camera_poses()
+
+    def _read_wheel_angles(self) -> tuple[float, float]:
+        q = np.asarray(self._robot.get_joint_positions(), dtype=np.float64)
+        return float(q[self._wheel_idx[0]]), float(q[self._wheel_idx[1]])
+
+    def _base_at_rest(self) -> bool:
+        lin = np.asarray(self._robot.get_linear_velocity(), dtype=np.float64)
+        ang = np.asarray(self._robot.get_angular_velocity(), dtype=np.float64)
+        return bool(np.hypot(lin[0], lin[1]) < _REST_SPEED and abs(ang[2]) < _REST_SPEED)
+
+    def _latch_base(self) -> None:
+        self._wheel_hold = self._read_wheel_angles()
+        x, y, _z, yaw = self._planar_world()
+        self._root_hold = (x, y, yaw)
+
+    def _hold_wheels(self) -> None:
+        """Hold a parked base where it stopped (every physics substep).
+
+        The wheels are pulled back to their held angles, and a friction-limited brake
+        (``brake_velocity``) servoes the root back to its held pose: the twin's wheels carry
+        too little of the weight (frictionless casters) to keep the base from sliding, so
+        locked wheels alone let an arm's reaction turn it (3 rad in 10 s on the aisle AMR,
+        wheels within 5 mrad). The brake changes the root's velocity by at most
+        ``mu * g * dt`` per substep (yaw: that over the half track), so anything pushing
+        harder than the tires' grip still moves the base. Velocity-level, so stable at any
+        substep.
+        """
+        if self._wheel_hold is None:
+            return
+        left, right = wheel_hold_speeds(self._read_wheel_angles(), self._wheel_hold)
+        self._set_wheel_speeds(left, right)
+        if self._root_hold is None or self._diff_drive is None:
+            return
+        x, y, _z, yaw = self._planar_world()
+        hx, hy, hyaw = self._root_hold
+        k = _WHEEL_HOLD_GAIN
+        max_dv = _BRAKE_TRACTION * _GRAVITY * float(self._physics_dt_s or self._base_dt)
+        lin = [float(v) for v in np.asarray(self._robot.get_linear_velocity()).reshape(-1)]
+        ang = [float(v) for v in np.asarray(self._robot.get_angular_velocity()).reshape(-1)]
+        vx, vy = brake_velocity(lin[:2], [-k * (x - hx), -k * (y - hy)], max_dv)
+        half_track = float(self._diff_drive["separation"]) / 2.0
+        (wz,) = brake_velocity([ang[2]], [-k * _wrapped_delta(yaw, hyaw)], max_dv / half_track)
+        self._robot.set_linear_velocity(np.array([vx, vy, lin[2]]))
+        self._robot.set_angular_velocity(np.array([ang[0], ang[1], wz]))
+
+    def hold_present_pose(self) -> None:
+        """Hold every slot joint where it is and stop a wheel-driven base at once (an e-stop).
+
+        ``SimAttachedHAL.stop_stale_motion`` calls it at the e-stop latch and its clear, so
+        a target still in flight is not reached after the clear. ``_arm_dof_idx`` is every
+        non-gripper slot joint (``IsaacActionLayout`` gives a lift or torso the ``arm``
+        role), so a lift mid-travel stops too. Gripper DOFs keep their targets (a held
+        object stays held).
+        """
+        if self._robot is None or self._target is None:
+            return
+        q = np.asarray(self._robot.get_joint_positions(), dtype=np.float32)
+        self._target[self._arm_dof_idx] = q[self._arm_dof_idx]
+        self._drive_joint_positions(self._target)
+        if self._wheel_idx:
+            # The wheels brake the base to a stop; the next zero-twist step parks it once it
+            # is at rest (never a dead stop from speed). A parked base is re-parked where it
+            # is now: pushed off its old park, it must not be driven back to it after the stop.
+            self._wheel_twist = (0.0, 0.0)
+            if self._wheel_hold is not None:
+                self._latch_base()
+            self._set_wheel_speeds(0.0, 0.0)
+
+    def _planar_world(self) -> tuple[float, float, float, float]:
+        """World ``(x, y, z, yaw)`` of the base without the mount height.
+
+        A kinematic base is where its odometry put it (spawn ∘ odom); a wheel-driven one
+        is wherever PhysX holds its root.
+        """
+        if self._diff_drive is not None and self._robot is not None:
+            pos, quat = self._robot.get_world_pose()
+            w, x, y, z = (float(v) for v in quat)
+            yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+            return float(pos[0]), float(pos[1]), float(pos[2]) - self._mount_z, yaw
+        return compose_planar(self._spawn, self._base_pose)
+
+    def _base_truth(self) -> list[float]:
+        """The base's ``(x, y, yaw)`` relative to the spawn, as the simulation holds it."""
+        if self._diff_drive is None:
+            return list(self._base_pose)
+        wx, wy, _wz, wyaw = self._planar_world()
+        sx, sy, _sz, syaw = self._spawn
+        c, s = math.cos(syaw), math.sin(syaw)
+        dx, dy = wx - sx, wy - sy
+        yaw = (wyaw - syaw + math.pi) % (2.0 * math.pi) - math.pi
+        return [c * dx + s * dy, -s * dx + c * dy, yaw]
 
     def _integrate_base(self, vx: float, vy: float, wyaw: float) -> None:
         """Advance the kinematic base by a base-frame twist and teleport the root.
@@ -3586,8 +4090,8 @@ class IsaacManifestScene(IsaacSceneBase):
         self._place_robot()
 
     def _world_pose(self) -> tuple[float, float, float, float]:
-        """World ``(x, y, z, yaw)`` of the robot root: spawn ∘ odom, plus the mount height."""
-        wx, wy, wz, wyaw = compose_planar(self._spawn, self._base_pose)
+        """World ``(x, y, z, yaw)`` of the robot root (``_planar_world``), plus the mount height."""
+        wx, wy, wz, wyaw = self._planar_world()
         return wx, wy, wz + self._mount_z, wyaw
 
     def _place_robot(self) -> None:
@@ -3596,7 +4100,9 @@ class IsaacManifestScene(IsaacSceneBase):
         Moves the base anchor and teleports the root together, so the pinning
         joint is satisfied at the new pose instead of yanking the robot back.
         """
-        wx, wy, wz, wyaw = self._world_pose()
+        # Spawn ∘ odom, not the measured pose: a wheel-driven base is only placed at reset.
+        wx, wy, wz, wyaw = compose_planar(self._spawn, self._base_pose)
+        wz += self._mount_z
         self._set_anchor(wx, wy, wz, wyaw)
         self._robot.set_world_pose(np.array([wx, wy, wz]), _yaw_quat(wyaw))
         self._update_camera_poses()
@@ -3608,6 +4114,9 @@ class IsaacManifestScene(IsaacSceneBase):
     def _on_reset(self, rng: np.random.Generator) -> None:
         # Odometry restarts at the spawn each episode.
         self._base_pose = [0.0, 0.0, 0.0]
+        self._wheel_angles = None
+        self._wheel_twist = (0.0, 0.0)
+        self._wheel_hold = self._root_hold = None
         self._activate_placement_success(self._boot_placement_success)
         # world.reset() returns every object, dynamic, to its declared pose.
         self._release_carried()
@@ -3683,9 +4192,7 @@ class IsaacManifestScene(IsaacSceneBase):
             self._robot.set_joints_default_state(
                 positions=self._target.copy(), velocities=np.zeros_like(self._target)
             )
-        self._robot.get_articulation_controller().apply_action(
-            self._ArticulationAction(joint_positions=self._target)
-        )
+        self._drive_joint_positions(self._target)
 
     # Hold-correction passes after the warmup and physics steps per pass: the softest
     # real OpenArm joint (kp 10, kd 0.7) settles within ~0.5 s.
@@ -3711,9 +4218,7 @@ class IsaacManifestScene(IsaacSceneBase):
             if float(np.abs(err).max()) < 1e-4:
                 break
             self._target += err
-            self._robot.get_articulation_controller().apply_action(
-                self._ArticulationAction(joint_positions=self._target)
-            )
+            self._drive_joint_positions(self._target)
             for _ in range(self._HOLD_SETTLE_STEPS):
                 for robot in self._robots():  # the world steps for every robot sharing it
                     robot._compensate_gravity()
@@ -3725,10 +4230,38 @@ class IsaacManifestScene(IsaacSceneBase):
             flush=True,
         )
 
+    def _measured_base_twist(self) -> NDArray[np.float32]:
+        """``/odom``'s twist ``(vx, 0, 0, 0, 0, wz)`` as the wheels measure it (encoders).
+
+        The base still turning after a zero command shows as motion, not as the command.
+        Parked (``_wheel_hold``), it is zero, as the odometry is: a wheel against its hold
+        is slip.
+        """
+        assert self._diff_drive is not None
+        vx = wz = 0.0
+        if self._wheel_hold is None:
+            qd = np.asarray(self._robot.get_joint_velocities(), dtype=np.float64)
+            vx, wz = wheel_body_twist(
+                float(qd[self._wheel_idx[0]]),
+                float(qd[self._wheel_idx[1]]),
+                float(self._diff_drive["radius"]),
+                float(self._diff_drive["separation"]),
+            )
+        return np.asarray([vx, 0.0, 0.0, 0.0, 0.0, wz], dtype=np.float32)
+
     def _observe(self, *, with_frames: bool = True) -> dict[str, Any]:
         obs = super()._observe(with_frames=with_frames)
         if self._has_base:
+            self._update_wheel_odometry()  # a wheel-driven base: odometry up to this step
             obs["base_pose"] = np.asarray(self._base_pose, dtype=np.float32)  # [x, y, yaw]
+            if self._wheel_idx and self._diff_drive is not None:
+                obs["base_twist"] = self._measured_base_twist()
+            if self._wheel_angles is not None and self._diff_drive is not None:
+                # Not manifest joints, but robot_state_publisher needs them on /tf.
+                obs["urdf_extra_joint_positions"] = {
+                    str(self._diff_drive["left"]): float(self._wheel_angles[0]),
+                    str(self._diff_drive["right"]): float(self._wheel_angles[1]),
+                }
         if with_frames:
             # The HAL derives each depth camera's cloud from these frames
             # (SimAttachedHAL.read_depth_clouds): no point cloud crosses the wire.
@@ -3865,14 +4398,22 @@ class IsaacManifestScene(IsaacSceneBase):
         self._grade_scores = grade_scores(self._grades)
         if self._some_placed is not None:
             self._grade_scores[str(self._some_placed["name"])] = float(self._some_placed["score"])
+        # The goal's prompt and the `any_of` objects already scoring when it started
+        # (`set_task`): an earlier goal's, which this goal does not place.
+        self._task_prompt = ""
+        self._scoring_at_start: set[str] = set()
+        # A rubric with no goal-start snapshot yet (`sim run`'s, which no `set_task` starts)
+        # takes it at its first grading tick, where the episode's objects lie.
+        self._snapshot_due = spec is not None
         declared = {str(o["name"]): o for o in self._objects}
         # A stage object (no declared pose) keeps its authored orientation: up is +z.
         self._up_axis = {
-            str(p["object"]): object_up_axis(
-                float(declared.get(str(p["object"]), {}).get("roll", 0.0)),
-                float(declared.get(str(p["object"]), {}).get("pitch", 0.0)),
+            name: object_up_axis(
+                float(declared.get(name, {}).get("roll", 0.0)),
+                float(declared.get(name, {}).get("pitch", 0.0)),
             )
             for p in (spec or {}).get("placements", [])
+            for name in (str(p["object"]), *map(str, p.get("any_of", ())))
         }
 
     def set_task(self, instruction: str) -> dict[str, Any]:
@@ -3882,19 +4423,97 @@ class IsaacManifestScene(IsaacSceneBase):
         the prompt's rubric, or none for a prompt it does not grade; a ``sim run``
         scene keeps the rubric it resolved at build. Reply: ``graded``,
         ``grade_scores`` (``{}`` when ungraded) and ``prompts`` (the graded prompts).
+
+        A placement with ``any_of`` grades the objects that were not scoring when the goal
+        started (``placement_candidates``). The same prompt dispatched again is a retry and
+        keeps that snapshot, so an object the first attempt left half-placed can still
+        complete it. A placement left with no object makes the prompt ungraded: the reply
+        adds ``ungraded`` (why), and nothing is graded; a retry of it stays ungraded. A ``sim run``
+        rubric takes its snapshot at its first grading tick, where the episode's objects lie.
         """
+        ungraded = ""
         if self._placement_by_prompt is not None:
+            # ponytail: a retry is "the same prompt as the last goal"; two tour stops that send
+            # one prompt back to back read as a retry. A goal id would tell them apart.
+            retry, kept = instruction == self._task_prompt, self._scoring_at_start
             self._activate_placement_success(self._placement_by_prompt.get(instruction))
-        return {
+            if self._placement_success is not None:
+                self._task_prompt = instruction
+                self._scoring_at_start = kept if retry else self._scoring_now()
+                self._snapshot_due = False
+                ps = self._placement_success
+                empty = [
+                    str(p["object"])
+                    for p, names in zip(ps["placements"], self._candidates(), strict=True)
+                    if not names
+                ]
+                if empty:
+                    ungraded = (
+                        f"no object left to grade for {empty}: each is a peer robot's or was "
+                        "already in place when the goal started"
+                    )
+                    print(
+                        f"[isaac_manifest_scene] {instruction!r} ungraded: {ungraded}", flush=True
+                    )
+                    snapshot = self._scoring_at_start
+                    self._activate_placement_success(None)
+                    # Still this goal: a retry of it keeps the snapshot and stays ungraded.
+                    self._task_prompt, self._scoring_at_start = instruction, snapshot
+        reply = {
             "graded": self._placement_success is not None,
             "grade_scores": self._grade_scores if self._placement_success is not None else {},
             "prompts": sorted(self._placement_by_prompt or {}),
+            # Whether a grade already means the robot let go (its touch restarts the rest
+            # window); without it a held object still in the target grades placed.
+            "require_released": bool(
+                self._placement_success is not None
+                and self._placement_success.get("require_released")
+            ),
+            # The grade of a task placing several objects while only some are placed
+            # (`some_placed`): progress, not an outcome that ends the goal.
+            "progress_grade": str(
+                ((self._placement_success or {}).get("some_placed") or {}).get("name", "")
+            ),
         }
+        return {**reply, "ungraded": ungraded} if ungraded else reply
+
+    def _candidates(self) -> list[list[str]]:
+        """Per active placement, the objects this robot is graded on (``placement_candidates``)."""
+        ps = self._placement_success
+        assert ps is not None  # reason: only called with a rubric active
+        if not any(p.get("any_of") for p in ps["placements"]):
+            return [[str(p["object"])] for p in ps["placements"]]  # no pool: as ever
+        peer_carried = {
+            name
+            for robot in self._robots()
+            if robot is not self
+            for att in robot._attachments
+            for name in att.carries
+        }
+        return [
+            placement_candidates(p, peer_carried, self._scoring_at_start) for p in ps["placements"]
+        ]
+
+    def _scoring_now(self) -> set[str]:
+        """The ``any_of`` placements' objects that grade other than ``fail`` where they lie now."""
+        ps = self._placement_success
+        assert ps is not None  # reason: only called with a rubric active
+        found: set[str] = set()
+        for placement in map(self._placement_now, (p for p in ps["placements"] if p.get("any_of"))):
+            names = (str(placement["object"]), *map(str, placement["any_of"]))
+            poses = {n: self._object_prims[n].get_world_pose() for n in names}
+            found |= scoring_objects(
+                placement, poses, self._up_axis, float(ps["upright_tol_deg"]), self._grades
+            )
+        return found
 
     def _grade_placements(self) -> str:
         """Advance each placed object's rest window and grade the episode (worst placement)."""
         ps = self._placement_success
         assert ps is not None  # reason: only called when placement_success is set
+        if self._snapshot_due:
+            self._snapshot_due = False
+            self._scoring_at_start = self._scoring_now()
         self._grade_clock_s += float(self.sim_dt_per_tick_s or 0.0)
         now = self._grade_clock_s
         settle_s = float(ps["settle_s"])
@@ -3906,8 +4525,8 @@ class IsaacManifestScene(IsaacSceneBase):
             if ps.get("require_released")
             else set()
         )
-        for placement in map(self._placement_now, ps["placements"]):
-            name = str(placement["object"])
+
+        def grade_one(name: str, placement: dict[str, Any]) -> str:
             pos_raw, quat_raw = self._object_prims[name].get_world_pose()
             pos = np.asarray(pos_raw, dtype=np.float64)
             quat = np.asarray(quat_raw, dtype=np.float64)
@@ -3921,16 +4540,25 @@ class IsaacManifestScene(IsaacSceneBase):
             while len(window) > 1 and window[1][0] <= now - settle_s + 1e-9:
                 window.popleft()  # keep the newest pose at least settle_s old as the start
             if not settled(window, settle_s, float(ps["rest_speed_m_s"]), turn_rate):
-                grades.append("fail")
-                continue
+                return "fail"
+            return placement_grade(
+                pos,
+                quat,
+                self._up_axis[name],
+                placement,
+                float(ps["upright_tol_deg"]),
+                self._grades,
+            )
+
+        # The best of each placement's candidates: whichever the robot placed.
+        for placement, names in zip(
+            map(self._placement_now, ps["placements"]), self._candidates(), strict=True
+        ):
             grades.append(
-                placement_grade(
-                    pos,
-                    quat,
-                    self._up_axis[name],
-                    placement,
-                    float(ps["upright_tol_deg"]),
-                    self._grades,
+                max(
+                    (grade_one(n, placement) for n in names),
+                    key=lambda g: self._grade_scores.get(g, 0.0),
+                    default="fail",
                 )
             )
         return episode_grade(grades, self._grade_scores, self._some_placed)
@@ -4295,13 +4923,20 @@ class IsaacManifestScene(IsaacSceneBase):
             objects[name] = oriented_box(
                 base_from_world @ world_from_local, rng.GetMin(), rng.GetMax()
             )
+        ps = self._placement_success
         placements = [
             {
-                "object": str(p["object"]),
+                # This robot's first candidate: its own copy, not a peer robot's (`any_of`).
+                "object": names[0] if names else str(p["object"]),
+                "candidates": names,
                 "target": _base_box(base_from_world, p["target"]),
                 "adjacent": [_base_box(base_from_world, a) for a in p.get("adjacent", [])],
             }
-            for p in map(self._placement_now, (self._placement_success or {}).get("placements", []))
+            for p, names in zip(
+                map(self._placement_now, (ps or {}).get("placements", [])),
+                self._candidates() if ps is not None else [],
+                strict=True,
+            )
         ]
         return {"frame": "base_frame", "objects": objects, "placements": placements}
 
@@ -4492,7 +5127,7 @@ class IsaacManifestScene(IsaacSceneBase):
             dof_index=self._dof_index,
             manifest_joints=self._manifest_joints,
             grippers=self._grippers,
-            base_values=list(self._base_pose),  # base joints = kinematic (x, y, yaw)
+            base_values=self._base_truth(),  # base joints = where the base is (x, y, yaw)
             base_joints=self._base_joints,
         )
 

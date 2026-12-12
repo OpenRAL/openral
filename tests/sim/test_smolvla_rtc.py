@@ -54,7 +54,7 @@ pytestmark = [pytest.mark.sim, pytest.mark.slow]
 torch = pytest.importorskip("torch", reason="torch not installed")
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_MANIFEST_PATH = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place-bf16" / "rskill.yaml"
+_MANIFEST_PATH = _REPO_ROOT / "rskills" / "rskill-smolvla-so101-eraser_place" / "rskill.yaml"
 
 # The frame the manifest acceptance test is calibrated on: mid-episode, gripper
 # closing on the eraser, so the chunk carries real motion in every joint.

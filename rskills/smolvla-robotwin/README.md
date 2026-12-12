@@ -35,7 +35,7 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-aloha_agilex-robotwin-bf16
+# rskill-smolvla-aloha_agilex-robotwin
 
 > **OpenRAL rSkill** — SmolVLA (0.45 B) finetuned on the **RoboTwin 2.0** unified
 > dual-arm dataset (50 bimanual SAPIEN tasks, aloha-agilex embodiment), packaged for
@@ -45,6 +45,16 @@ This package wraps
 [`lerobot/smolvla_robotwin`](https://huggingface.co/lerobot/smolvla_robotwin) with a
 `rskill.yaml` manifest that adds capability checking, license surfacing, latency
 budgets, and local registry integration. It does **not** copy model weights.
+
+## Preview
+
+robotwin, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/robotwin_fail_start.jpg) | ![mid](media/robotwin_fail_mid.jpg) | ![end](media/robotwin_fail_end.jpg) |
+
+Full clip: [robotwin_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/robotwin_smolvla_fail/full.mp4)
 
 ## What this skill does
 
@@ -84,7 +94,7 @@ position commands.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-smolvla-aloha_agilex-robotwin-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-aloha_agilex-robotwin` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

@@ -93,6 +93,12 @@ from openral_core import (
     sim_scene_description,
 )
 from openral_core.exceptions import ROSConfigError
+from openral_core.urdf_joints import (
+    UrdfJoint,
+    match_urdf_joint,
+    parse_urdf_joints,
+    urdf_subtree_links,
+)
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from openral_sim._sidecar_common import ensure_pip_venv, run_cmd, sidecar_port_for_key
@@ -110,8 +116,8 @@ _log = structlog.get_logger(__name__)
 
 _ISAAC_SCENE_ID = "isaac_sim"
 _AUTO_SPAWN_ENV = "OPENRAL_ISAAC_AUTO_SPAWN"
-#: Set by ``openral deploy sim`` for each robot graph of a scene with several robots
-#: (openral-pro#99): the run directory where each robot leaves its sidecar entry
+#: Set by ``openral deploy fleet`` (OpenRAL Pro) for each robot graph of a scene with several
+#: robots: the run directory where each robot leaves its sidecar entry
 #: (``<robot>.json``, ``<robot>.spec.json``), and the port of the one sidecar the parent
 #: starts from them. The robot is ``$OPENRAL_SCENE_ROBOT``. Unset: one robot, as before.
 SHARED_SIDECAR_DIR_ENV = "OPENRAL_ISAAC_SHARED_DIR"
@@ -431,7 +437,8 @@ class _IsaacSimSidecar(SidecarSimRollout):
         """
         if self._client.robot:
             # One robot of a shared sidecar (openral-pro#99): its `close` would end the
-            # world for every robot. `openral deploy sim` owns the sidecar and ends it.
+            # world for every robot. `openral deploy fleet` (OpenRAL Pro) owns the sidecar
+            # and ends it.
             self._client.close()
             return
         if not self.keep_alive:
@@ -603,6 +610,16 @@ class _IsaacSimSidecar(SidecarSimRollout):
         """
         return self._client.call("static_colliders")
 
+    def hold_present_pose(self) -> None:
+        """Hold the arms where they are and stop a wheel-driven base at once.
+
+        The sidecar ``hold_present_pose`` endpoint
+        (``IsaacManifestScene.hold_present_pose``): ``SimAttachedHAL.stop_stale_motion``
+        calls it at an e-stop latch and its clear, as it does a MuJoCo twin's, so a target
+        in flight is not reached after the clear and a rolling base does not coast on.
+        """
+        self._client.call("hold_present_pose")
+
     def scene_mesh(self, limit_bytes: int) -> dict[str, Any]:
         """The stage's static part as a GLB the console's Sim scene layer draws (platform#133).
 
@@ -728,6 +745,10 @@ class _IsaacSimSidecar(SidecarSimRollout):
         base_pose = raw.get("base_pose")
         if base_pose is not None:
             obs["base_pose"] = np.asarray(base_pose, dtype=np.float32).reshape(-1)
+        # The wheel-measured body twist (vx, vy, vz, wx, wy, wz) of a wheel-driven base.
+        base_twist = raw.get("base_twist")
+        if base_twist is not None:
+            obs["base_twist"] = np.asarray(base_twist, dtype=np.float32).reshape(-1)
         # 2-D LaserScan range fan (base_link), when the manifest scene has a lidar
         # — SimSensorBridge publishes it as /scan.
         scan = raw.get("scan")
@@ -1043,10 +1064,19 @@ class IsaacLinkAttachment(BaseModel):
     prim: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*$")
     link: str = Field(min_length=1)
     carries: list[str] = Field(default_factory=list)
-    #: In a scene of several robots (``DeployScene.robots``), the robot that carries it
+    #: In a scene of several robots (``openral deploy fleet``), the robot that carries it
     #: (each robot its own tote): required there, as two robots cannot carry one prim.
     #: ``None``: the robot's, in a one-robot scene.
     robot: str | None = None
+    #: The prim's collision primitives in ``link``'s frame (``LinkCollisionGeometry``
+    #: entries without ``link_name``). Set, the prim is a rigid link of the robot for the
+    #: kernel and the octomap self-filter (``openral_core.sim_scene_description``), so it
+    #: leaves no trail in the world map while it rides the robot.
+    collision: list[dict[str, Any]] = Field(default_factory=list)
+    #: Set with ``collision``: the carried objects sit in the prim's bounding box raised by
+    #: this much, and the octomap self-filter drops that box's points while the base drives
+    #: (``openral_core.link_attachment_contents``). ``None``: the contents are mapped always.
+    contents_above_m: float | None = Field(default=None, ge=0.0)
 
 
 class IsaacDomeLight(BaseModel):
@@ -1273,6 +1303,12 @@ class IsaacPlacement(BaseModel):
     #418); unset, it is derived from ``object`` (``orange_1`` → ``orange``), which only
     works for a name that is a class. Set it for a prim name that is not one
     (``stock_object``, ``carton_b``). Grading never reads it.
+    ``any_of`` are other scene objects that fill the slot as well as ``object`` does (a tote
+    of interchangeable cartons, where the policy picks whichever it reaches): the placement
+    grades the best of them, less those a peer robot's link attachments carry (that robot's
+    own copies) and those already scoring when the goal started (an earlier goal's; the same
+    prompt dispatched again is a retry and keeps that snapshot). Empty: only ``object``
+    counts, exactly as without ``any_of``. A name sits in one placement of a task.
     ``context`` are the detector labels of what stands beside the object and the hand may
     brush on the way in (a tote's other cartons): queried as ``CONTEXT`` (count ``all``),
     so the tracked neighbours explain their own cells to the kernel. Never targets; never
@@ -1283,6 +1319,7 @@ class IsaacPlacement(BaseModel):
 
     object: str
     target: str
+    any_of: list[str] = Field(default_factory=list)
     also_targets: list[str] = Field(default_factory=list)
     adjacent: list[str] = Field(default_factory=list)
     label: str | None = Field(default=None, min_length=1)
@@ -1425,7 +1462,9 @@ class IsaacPlacementSuccess(BaseModel):
         for prompt, placements in self.tasks.items():
             if not placements:
                 raise ValueError(f"placement_success.tasks[{prompt!r}] places no object")
-            objects = [p.object for p in placements]
+            # One object fills one placement: a name in two placements' pools (`object`,
+            # `any_of`) would let one orange count for "two oranges on the plate".
+            objects = [name for p in placements for name in (p.object, *p.any_of)]
             if len(set(objects)) != len(objects):
                 raise ValueError(
                     f"placement_success.tasks[{prompt!r}] places an object twice: {objects}"
@@ -1761,14 +1800,20 @@ class IsaacSimOptions(BaseModel):
             )
         for ps in self.placement_success.tasks.values():
             for p in ps:
-                if any(
-                    regions[r].relative_to == p.object
-                    for r in (p.target, *p.also_targets, *p.adjacent)
-                ):
-                    raise ValueError(
-                        f"placement_success places {p.object!r} in a region relative_to itself"
-                    )
-        placed = {p.object for ps in self.placement_success.tasks.values() for p in ps}
+                for name in (p.object, *p.any_of):
+                    if any(
+                        regions[r].relative_to == name
+                        for r in (p.target, *p.also_targets, *p.adjacent)
+                    ):
+                        raise ValueError(
+                            f"placement_success places {name!r} in a region relative_to itself"
+                        )
+        placed = {
+            name
+            for ps in self.placement_success.tasks.values()
+            for p in ps
+            for name in (p.object, *p.any_of)
+        }
         unknown = sorted(placed - set(dynamic))
         if unknown:
             raise ValueError(
@@ -1973,101 +2018,11 @@ def _sensor_dict(sensor: SensorSpec) -> dict[str, Any]:
     }
 
 
-@dataclass(frozen=True)
-class _UrdfJoint:
-    """One ``<joint>`` of a URDF, as far as the Isaac spec needs it."""
-
-    name: str
-    joint_type: str
-    parent: str
-    child: str
-    lower: float | None
-    upper: float | None
-    mimic: tuple[str, float, float] | None  # (leader, multiplier, offset)
-
-
-def _parse_urdf_joints(urdf_path: Path) -> dict[str, _UrdfJoint]:
-    """``{name: _UrdfJoint}`` for every joint in a URDF (stdlib XML; URDF is XML)."""
-    import xml.etree.ElementTree as ET
-
-    joints: dict[str, _UrdfJoint] = {}
-    for el in ET.parse(urdf_path).getroot().iter("joint"):
-        parent, child = el.find("parent"), el.find("child")
-        if parent is None or child is None:
-            continue  # a <transmission>'s <joint> reference, not a joint
-        limit, mimic = el.find("limit"), el.find("mimic")
-        joints[el.attrib["name"]] = _UrdfJoint(
-            name=el.attrib["name"],
-            joint_type=el.attrib.get("type", "fixed"),
-            parent=parent.attrib["link"],
-            child=child.attrib["link"],
-            lower=None
-            if limit is None or "lower" not in limit.attrib
-            else float(limit.attrib["lower"]),
-            upper=None
-            if limit is None or "upper" not in limit.attrib
-            else float(limit.attrib["upper"]),
-            mimic=None
-            if mimic is None
-            else (
-                mimic.attrib["joint"],
-                float(mimic.attrib.get("multiplier", 1.0)),
-                float(mimic.attrib.get("offset", 0.0)),
-            ),
-        )
-    return joints
-
-
-def _urdf_subtree_links(urdf: dict[str, _UrdfJoint], root: str) -> set[str]:
-    """Every link below ``root`` in the URDF kinematic tree."""
-    children: dict[str, list[str]] = {}
-    for j in urdf.values():
-        children.setdefault(j.parent, []).append(j.child)
-    out: set[str] = set()
-    stack = [root]
-    while stack:
-        for c in children.get(stack.pop(), []):
-            if c not in out:
-                out.add(c)
-                stack.append(c)
-    return out
-
-
-def _match_urdf_joint(j: Any, urdf: dict[str, _UrdfJoint], claimed: set[str]) -> str:
-    """The URDF joint a manifest joint drives, by the URDF's own structure.
-
-    In order: the manifest name itself; the URDF joint with the same
-    ``(parent_link, child_link)``; ``sim_joint_name`` (when it is a URDF joint —
-    it usually names the MuJoCo joint, so it is not trusted first); else the one
-    unclaimed, movable, non-mimic URDF joint below the manifest ``parent_link``
-    (a gripper whose manifest child is a logical link, e.g. ``panda_finger_pair``).
-
-    Raises:
-        ROSConfigError: no match, or an ambiguous subtree.
-    """
-    if j.name in urdf:
-        return str(j.name)
-    for u in urdf.values():
-        if (u.parent, u.child) == (j.parent_link, j.child_link):
-            return u.name
-    if j.sim_joint_name and j.sim_joint_name in urdf:
-        return str(j.sim_joint_name)
-    below = _urdf_subtree_links(urdf, str(j.parent_link))
-    candidates = [
-        u.name
-        for u in urdf.values()
-        if u.child in below
-        and u.joint_type != "fixed"
-        and u.mimic is None
-        and u.name not in claimed
-    ]
-    if len(candidates) == 1:
-        return candidates[0]
-    raise ROSConfigError(
-        f"manifest joint {j.name!r} matches no URDF joint (by name, "
-        f"({j.parent_link!r}, {j.child_link!r}), or sim_joint_name {j.sim_joint_name!r}); "
-        f"movable URDF joints below {j.parent_link!r}: {candidates or 'none'}."
-    )
+# The URDF joint matcher lives in openral_core (MoveIt's config needs it too).
+_UrdfJoint = UrdfJoint
+_parse_urdf_joints = parse_urdf_joints
+_urdf_subtree_links = urdf_subtree_links
+_match_urdf_joint = match_urdf_joint
 
 
 _LIMIT_EPS = 1e-6
@@ -2761,6 +2716,7 @@ def _resolve_placement_rubric(
         "placements": [
             {
                 "object": p.object,
+                "any_of": list(p.any_of),
                 "target": box(p.target),
                 "also_targets": [box(t) for t in p.also_targets],
                 "adjacent": [box(a) for a in p.adjacent],
@@ -2994,6 +2950,9 @@ def _environment_spec(opts: IsaacSimOptions) -> dict[str, Any]:
     )
     for attachment in spec["link_attachments"]:
         attachment.pop("robot", None)  # which robot carries it is decided here, not by the sidecar
+        # The carrier's kernel/self-filter geometry: openral_core.sim_scene_description's.
+        attachment.pop("collision", None)
+        attachment.pop("contents_above_m", None)
     return spec
 
 
@@ -3311,8 +3270,8 @@ def _build_isaac_sim_scene(env_cfg: SimEnvironment) -> _IsaacSimSidecar:  # noqa
     if environment_usd is not None:
         launch_argv += ["--environment-usd", environment_usd]
     if shared_dir:
-        # One robot of a shared sidecar: leave this robot's entry for `openral deploy sim`,
-        # which starts the one sidecar once every robot has, and connect to it below.
+        # One robot of a shared sidecar: leave this robot's entry for `openral deploy fleet`
+        # (OpenRAL Pro), which starts the one sidecar once every robot has, and connect to it below.
         return _join_shared_sidecar(
             env_cfg,
             opts,
@@ -3402,7 +3361,7 @@ def _shared_sidecar_setup(opts: IsaacSimOptions) -> tuple[str, int, IsaacSimOpti
     if not robot or not os.environ.get(SHARED_SIDECAR_PORT_ENV):
         raise ROSConfigError(
             f"${SHARED_SIDECAR_DIR_ENV} needs ${SCENE_ROBOT_ENV} and "
-            f"${SHARED_SIDECAR_PORT_ENV}; `openral deploy sim` sets all three."
+            f"${SHARED_SIDECAR_PORT_ENV}; `openral deploy fleet` (OpenRAL Pro) sets all three."
         )
     # Each robot carries only its own tote: one prim on two robots' links would be posed by both.
     unassigned = [a.prim for a in opts.link_attachments if a.robot is None]
@@ -3422,9 +3381,9 @@ def _shared_sidecar_setup(opts: IsaacSimOptions) -> tuple[str, int, IsaacSimOpti
 def shared_launch_id(shared_dir: Path) -> str:
     """The launch id of the shared sidecar of the run whose directory is ``shared_dir``.
 
-    ``openral deploy sim`` starts the sidecar with it (``deploy_robots.shared_sidecar_argv``)
-    and each robot graph requires it in ``ping``: the run directory is unique per run, so a
-    sidecar of another run on the port is refused even when it serves the same robots.
+    ``openral deploy fleet`` (OpenRAL Pro) starts the sidecar with it, and each robot graph
+    requires it in ``ping``: the run directory is unique per run, so a sidecar of another run
+    on the port is refused even when it serves the same robots.
 
     Example:
         >>> shared_launch_id(Path("/tmp/openral-robots-aisle-x1y2"))
@@ -3433,8 +3392,8 @@ def shared_launch_id(shared_dir: Path) -> str:
     return f"shared-{shared_dir.name}"
 
 
-#: How long a robot graph waits for `openral deploy sim` to start the shared sidecar: every
-#: robot's graph must reach this point, then Kit boots.
+#: How long a robot graph waits for `openral deploy fleet` (OpenRAL Pro) to start the shared
+#: sidecar: every robot's graph must reach this point, then Kit boots.
 _SHARED_BOOT_TIMEOUT_S = 900.0
 
 
@@ -3458,8 +3417,8 @@ def _join_shared_sidecar(
     """Leave ``robot``'s sidecar entry in ``shared_dir`` and connect to the shared sidecar.
 
     The entry (``<robot>.json``: the launch arguments, spawn, environment and objects;
-    ``<robot>.spec.json``: its robot spec) is what ``openral deploy sim`` builds the one
-    ``--robots`` sidecar from (``openral_cli.deploy_robots``). Written atomically: the
+    ``<robot>.spec.json``: its robot spec) is what ``openral deploy fleet`` (OpenRAL Pro)
+    builds the one ``--robots`` sidecar from. Written atomically: the
     parent starts the sidecar as soon as every robot's entry is there. The client then
     waits for that sidecar and checks it serves this robot with this robot's spec.
     """

@@ -44,7 +44,7 @@ ament_target_dependencies(octree_to_grid PUBLIC openral_msgs tf2)
 add_executable(octomap_voxel_bridge src/octomap_voxel_bridge_node.cpp)
 target_link_libraries(octomap_voxel_bridge PRIVATE octree_to_grid)
 ament_target_dependencies(octomap_voxel_bridge
-  PUBLIC rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs openral_msgs)
+  PUBLIC rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
 
 # ── Install ──────────────────────────────────────────────────────────────────
 
@@ -118,27 +118,34 @@ if(BUILD_TESTING)
   target_include_directories(test_bridge_staleness PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(test_bridge_staleness octree_to_grid)
   ament_target_dependencies(test_bridge_staleness
-    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs openral_msgs)
+    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
   ament_add_gtest(test_bridge_attach_link_tf test/test_bridge_attach_link_tf.cpp TIMEOUT 60)
   target_include_directories(test_bridge_attach_link_tf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(test_bridge_attach_link_tf octree_to_grid)
   ament_target_dependencies(test_bridge_attach_link_tf
-    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs openral_msgs)
+    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
   ament_add_gtest(test_bridge_lifted_payload test/test_bridge_lifted_payload.cpp TIMEOUT 60)
   target_include_directories(test_bridge_lifted_payload PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(test_bridge_lifted_payload octree_to_grid)
   ament_target_dependencies(test_bridge_lifted_payload
-    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs openral_msgs)
+    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
   ament_add_gtest(test_bridge_payload_sweep test/test_bridge_payload_sweep.cpp TIMEOUT 60)
   target_include_directories(test_bridge_payload_sweep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(test_bridge_payload_sweep octree_to_grid)
   ament_target_dependencies(test_bridge_payload_sweep
-    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs openral_msgs)
+    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
   ament_add_gtest(test_bridge_rate_budget test/test_bridge_rate_budget.cpp TIMEOUT 60)
   target_include_directories(test_bridge_rate_budget PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(test_bridge_rate_budget octree_to_grid)
   ament_target_dependencies(test_bridge_rate_budget
-    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs openral_msgs)
+    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
+  ament_add_gtest(test_bridge_self_body_clearing test/test_bridge_self_body_clearing.cpp
+    TIMEOUT 60)
+  target_include_directories(test_bridge_self_body_clearing
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_bridge_self_body_clearing octree_to_grid)
+  ament_target_dependencies(test_bridge_self_body_clearing
+    rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
 endif()
 
 ament_package()

@@ -66,6 +66,38 @@ def test_objects_round_trip_preserves_detection_order() -> None:
     assert decoded == src
 
 
+def test_objects_round_trip_keeps_a_contour() -> None:
+    """A SAM 3 outline survives JSON round-trip; box-only detections stay ``None``."""
+    outline = [(120.0, 40.5), (190.0, 44.0), (186.0, 130.0), (118.0, 126.0)]
+    src = ObjectsMetadata(
+        sensor_id="top",
+        model_id="OpenRAL/rskill-sam3-any-continuous",
+        detections=[
+            ObjectDetection2D(
+                label="box", confidence=0.96, bbox_xyxy=(118, 40, 191, 131), contour=outline
+            ),
+            ObjectDetection2D(label="box", confidence=0.61, bbox_xyxy=(300, 50, 360, 120)),
+        ],
+        frame_width=640,
+        frame_height=480,
+    )
+    decoded = ADAPTER.validate_json(src.model_dump_json())
+    assert isinstance(decoded, ObjectsMetadata)
+    assert decoded.detections[0].contour == outline
+    assert decoded.detections[1].contour is None
+    assert decoded == src
+
+
+def test_contour_is_capped_at_64_points() -> None:
+    with pytest.raises(ValidationError):
+        ObjectDetection2D(
+            label="box",
+            confidence=0.9,
+            bbox_xyxy=(0, 0, 100, 100),
+            contour=[(float(i), 0.0) for i in range(65)],
+        )
+
+
 def test_ocr_round_trip_with_no_region() -> None:
     """OCR metadata accepts an absent region bbox."""
     src = OcrMetadata(

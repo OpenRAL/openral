@@ -35,9 +35,9 @@ Each row's `local` column tells you what's already on this machine:
 skill:
 
 ```bash
-uv run openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16
+uv run openral rskill install OpenRAL/rskill-smolvla-franka_panda-libero_spatial
 uv run openral sim run --config scenes/sim/libero_spatial.yaml \
-  --rskill OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16
+  --rskill OpenRAL/rskill-smolvla-franka_panda-libero_spatial
 ```
 
 `--rskill` accepts a bare in-tree name, an `rskills/<id>` path, or a Hub

@@ -11,7 +11,11 @@ costmap ``inflation_radius`` (circumscribed footprint + clearance) and MPPI ``mo
 mobile base. Base ships panda_mobile's values (``robot_radius: 0.35``, ``inflation_radius: 0.48``,
 ``motion_model: Omni``, ``vy_min: -0.5``) — a no-op rewrite for panda. Velocity limits stay Nav2
 tuning in the base file, but are clamped to the manifest's kernel ``BODY_TWIST`` bounds
-(``_cap_speeds``) so Nav2 never commands a twist the safety kernel would E-stop.
+(``_cap_speeds``) so Nav2 never commands a twist the safety kernel would E-stop. A
+``base_kinematics: differential`` base also gets ``_dock_differential`` (rotation shim around MPPI,
+tight goal checker) so it ends on the goal pose. ``robot_yaml`` also sizes the backup-recovery
+navigate-to-pose tree (``nav_to_pose_tree``: a stuck controller backs the base up first); without
+it Nav2's stock tree runs.
 
 Unlike slam_toolbox (idles until the Reasoner activates it), Nav2 is always-on: each sub-node is a
 ``LifecycleNode`` driven by ``lifecycle_manager_navigation`` (``autostart=true``). The Reasoner
@@ -27,7 +31,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -39,6 +43,9 @@ from launch.actions import (
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+
+if TYPE_CHECKING:
+    from openral_core import RobotDescription
 
 #: How long ``lifecycle_manager_navigation`` waits for a managed server's bond
 #: heartbeat before declaring it dead and tearing down the whole Nav2 stack.
@@ -137,7 +144,11 @@ def generate_launch_description() -> LaunchDescription:
                 "`RobotDescription.nav2_param_overrides()` (robot_radius + "
                 "inflation_radius from the footprint, motion_model from "
                 "base_kinematics) so one shared base file serves any mobile "
-                "base. Empty string uses params_file verbatim."
+                "base; a differential base also gets the rotation-shim "
+                "docking rewrite (controller plugin, goal/progress checkers), and "
+                "bt_navigator gets the backup-recovery tree sized from its "
+                "footprint_polygon. Empty string uses params_file verbatim and "
+                "Nav2's stock navigate_to_pose tree."
             ),
         ),
         DeclareLaunchArgument(
@@ -289,24 +300,401 @@ def _cap_speeds(
     smoother["max_velocity"], smoother["min_velocity"] = hi, lo
 
 
+#: Differential-base docking (``_dock_differential``). Measured on the two-robot AMR restock aisle
+#: (q5090, true pose vs goal): MPPI alone with the base file's 0.25 m / 0.05 rad tolerance stopped
+#: 7-13 cm along the aisle and 2.4-2.6 deg off; the shim with a 3 cm / 0.02 rad tolerance (#774)
+#: 1.3-6.3 cm and 1.1-3.5 deg, the base still turning at the shim's 0.4 rad/s when the goal was
+#: accepted, then coasting 4-5 deg on its drive's 1.0 rad/s^2 ramp. Now the goal is accepted only
+#: on a stopped base (``StoppedGoalChecker``) inside these tolerances, re-checked after a settle.
+#: The xy tolerance stays #774's 3 cm, by measurement (q5090 t3, t4): the in-place turn to the
+#: heading itself moves the base ~2 cm (it does not turn about base_footprint), and the shim
+#: drops its position latch on every 1 Hz replan. At 1 cm and at 2 cm a base left just outside
+#: laterally (a differential base cannot strafe) swung +-15-50 deg for minutes between turning
+#: onto the few-cm path and back to the heading. The rest of the true-pose error is SLAM (#782).
+DIFF_DOCK_XY_TOLERANCE_M = 0.03
+DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
+#: The base counts as stopped below these (``StoppedGoalChecker``): measured odometry twist.
+DIFF_DOCK_STOPPED_M_S = 0.01
+DIFF_DOCK_STOPPED_RAD_S = 0.02
+#: The shim's turn deceleration (rad/s^2): it slows as sqrt(2 * a * remaining angle). Half the
+#: OpenAMRobot drive's own 1.0 rad/s^2 ramp, so the base can follow the profile with the
+#: command pipeline's latency to spare instead of arriving at speed.
+DIFF_DOCK_TURN_ACCEL_RAD_S2 = 0.5
+#: How long the base stands still after the controller's success before the goal is re-checked
+#: (``settle_tree``): longer than a 0.4 rad/s turn takes to ramp out at 1.0 rad/s^2, plus latency.
+DOCK_SETTLE_S = 1.0
+#: Settle-and-check rounds (``settle_tree``). Two: one round left a corrected base accepted at a
+#: direction reversal (near zero speed, still commanded) to turn on 0.9 deg (q5090 t5).
+DOCK_SETTLE_PASSES = 2
+
+
+def _dock_differential(params: dict[str, Any]) -> None:
+    """Make a differential base finish on the goal pose (in place), not merely near it.
+
+    A differential base cannot strafe the last centimetres, and MPPI's ``GoalAngleCritic`` starts
+    turning it to the goal heading 0.5 m out, so it stalls short and the loose goal checker accepts
+    that. Instead: MPPI drives to the goal position with the goal-angle critic confined to the
+    dock tolerance (a fallback for a blocked shim turn), and
+
+    ``RotationShimController`` (wrapping MPPI, same ``FollowPath`` params) turns in place to the
+    goal heading at the end (``rotate_to_goal_heading``) and onto the path at the start, slowing
+    down into the heading (``DIFF_DOCK_TURN_ACCEL_RAD_S2``). The goal checker tightens to
+    ``DIFF_DOCK_*`` and accepts only a stopped base (``StoppedGoalChecker`` on the measured
+    odometry twist); the progress checker allows the slow final approach and counts the in-place
+    turn as progress (``PoseProgressChecker``). ``settle_tree`` re-checks the goal once the base
+    has stood still.
+
+
+    Raises:
+        ROSConfigError: ``params`` lacks the MPPI ``FollowPath`` / goal / progress checkers.
+    """
+    from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+    try:
+        server = params["controller_server"]["ros__parameters"]
+        follow_path = server["FollowPath"]
+        goal = server["general_goal_checker"]
+        progress = server["progress_checker"]
+        goal_angle = follow_path["GoalAngleCritic"]
+    except (KeyError, TypeError) as exc:
+        raise ROSConfigError(
+            "nav2.launch: cannot set differential-base docking; the params file needs "
+            "controller_server FollowPath (MPPI, with GoalAngleCritic), general_goal_checker and "
+            f"progress_checker (missing: {exc})"
+        ) from exc
+    # A file that already wraps MPPI in the shim names MPPI as its primary_controller.
+    controller = follow_path.get("primary_controller", follow_path.get("plugin"))
+    if controller != "nav2_mppi_controller::MPPIController":
+        raise ROSConfigError(
+            "nav2.launch: differential-base docking wraps MPPI in RotationShimController; "
+            f"FollowPath controller is {controller!r}"
+        )
+    follow_path.update(
+        plugin="nav2_rotation_shim_controller::RotationShimController",
+        primary_controller="nav2_mppi_controller::MPPIController",
+        angular_dist_threshold=0.785,
+        forward_sampling_distance=0.5,
+        # Never turn faster than MPPI may (``wz_max``, already capped by ``_cap_speeds``).
+        rotate_to_heading_angular_vel=min(0.4, float(follow_path.get("wz_max", 0.4))),
+        max_angular_accel=DIFF_DOCK_TURN_ACCEL_RAD_S2,
+        # Ramp from the shim's own last command, not the measured twist: with the drive's
+        # latency a closed-loop ramp sees ~0 and keeps commanding one 0.025 rad/s step (q5090
+        # aisle: the in-place turn starved and every goal failed to make progress).
+        closed_loop=False,
+        simulate_ahead_time=1.0,
+        rotate_to_goal_heading=True,
+    )
+    # Off for the approach; only inside the dock tolerance, where the shim normally owns the turn.
+    # If the shim's in-place turn is blocked (rotational collision), it falls back to MPPI, which
+    # then still steers the heading.
+    goal_angle["threshold_to_consider"] = DIFF_DOCK_XY_TOLERANCE_M
+    goal["plugin"] = "nav2_controller::StoppedGoalChecker"
+    goal["xy_goal_tolerance"] = DIFF_DOCK_XY_TOLERANCE_M
+    goal["yaw_goal_tolerance"] = DIFF_DOCK_YAW_TOLERANCE_RAD
+    goal["trans_stopped_velocity"] = DIFF_DOCK_STOPPED_M_S
+    goal["rot_stopped_velocity"] = DIFF_DOCK_STOPPED_RAD_S
+    # Pose-aware: the shim's terminal in-place turn moves no XY, so it must count as progress.
+    progress["plugin"] = "nav2_controller::PoseProgressChecker"
+    progress["required_movement_radius"] = 0.05
+    progress["required_movement_angle"] = 0.2
+    progress["movement_time_allowance"] = 20.0
+
+
+#: Nav2's costmap defaults, used where the params file does not set them.
+NAV2_FOOTPRINT_PADDING_M = 0.01
+NAV2_COSTMAP_RESOLUTION_M = 0.05
+#: The backup's reverse speed (m/s), capped by the robot's own ``max_base_linear_speed_m_s``:
+#: slow, since the base backs up beside an obstacle.
+BACKUP_SPEED_M_S = 0.10
+#: Under this a base's front already reaches its turning circle: no backup.
+_MIN_BACKUP_M = 0.01
+
+
+def _padded(
+    footprint_polygon: list[tuple[float, float]], padding_m: float
+) -> list[tuple[float, float]]:
+    """The outline as Nav2's ``padFootprint`` pads it: each vertex pushed out in x and y."""
+
+    def out(v: float) -> float:
+        return v + math.copysign(padding_m, v) if v != 0.0 else v
+
+    return [(out(float(x)), out(float(y))) for x, y in footprint_polygon]
+
+
+def backup_distance_m(
+    footprint_polygon: list[tuple[float, float]] | None, padding_m: float, margin_m: float
+) -> float | None:
+    """How far a base backs straight off an obstacle dead ahead before it can turn in place.
+
+    Turning in place sweeps the padded outline's circumscribed circle. An obstacle dead ahead
+    is no nearer than where the +x ray leaves the padded outline, so backing off
+    ``circumscribed - front`` clears it; ``margin_m`` (one costmap cell) covers the cell the
+    obstacle is marked in. An obstacle beside the base is not cleared by backing straight, and
+    one behind it stops BackUp's collision check.
+
+    Args:
+        footprint_polygon: The manifest's base-frame ``(x, y)`` outline, the base origin inside.
+        padding_m: The costmap's ``footprint_padding``.
+        margin_m: Added once (the local costmap's resolution).
+
+    Returns:
+        The distance in metres; ``None`` without a polygon, when the +x ray does not leave it
+        (origin outside), or when the front already reaches the turning circle.
+
+    Example:
+        >>> backup_distance_m([(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)], 0.01, 0.05)
+        0.154
+        >>> backup_distance_m(None, 0.01, 0.05) is None
+        True
+    """
+    if not footprint_polygon:
+        return None
+    pts = _padded(footprint_polygon, padding_m)
+    circumscribed = max(math.hypot(x, y) for x, y in pts)
+    crossings = [
+        ax + (bx - ax) * (-ay) / (by - ay)
+        for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1], strict=True)
+        if ay != by and min(ay, by) <= 0.0 <= max(ay, by)
+    ]
+    front = min((x for x in crossings if x > 0.0), default=None)
+    if front is None or circumscribed - front < _MIN_BACKUP_M:
+        return None
+    return round(circumscribed - front + margin_m, 3)
+
+
+def nav_to_pose_tree(
+    params: dict[str, Any], description: RobotDescription | None
+) -> tuple[float, float] | str:
+    """The backup tree's ``(backup_dist, backup_speed)`` for this base, or why the stock one stays.
+
+    Args:
+        params: The Nav2 params file, loaded.
+        description: The robot manifest (``robot_yaml``), ``None`` without one.
+
+    Returns:
+        The BackUp sizing, or the reason Nav2's stock tree is kept: the params file names its
+        own tree, there is no ``robot_yaml`` or ``footprint_polygon``, or the base needs no
+        backup (``backup_distance_m``).
+    """
+    navigator = (params.get("bt_navigator") or {}).get("ros__parameters") or {}
+    if navigator.get("default_nav_to_pose_bt_xml"):
+        return "the params file names its own default_nav_to_pose_bt_xml"
+    if description is None:
+        return "no robot_yaml"
+    if not description.footprint_polygon:
+        return f"{description.name} has no footprint_polygon"
+    local = ((params.get("local_costmap") or {}).get("local_costmap") or {}).get(
+        "ros__parameters"
+    ) or {}
+    backup_m = backup_distance_m(
+        description.footprint_polygon,
+        float(local.get("footprint_padding", NAV2_FOOTPRINT_PADDING_M)),
+        float(local.get("resolution", NAV2_COSTMAP_RESOLUTION_M)),
+    )
+    if backup_m is None:
+        return f"{description.name}'s footprint turns in place beside an obstacle ahead"
+    linear_cap = description.safety.max_base_linear_speed_m_s
+    return backup_m, min(BACKUP_SPEED_M_S, linear_cap or BACKUP_SPEED_M_S)
+
+
+def _stock_nav_to_pose_tree() -> str:
+    """Nav2's installed ``navigate_to_pose_w_replanning_and_recovery.xml``."""
+    share = get_package_share_directory("nav2_bt_navigator")
+    return os.path.join(share, "behavior_trees", "navigate_to_pose_w_replanning_and_recovery.xml")
+
+
+def backup_recovery_tree(stock_xml: str, backup_m: float, speed_m_s: float) -> str:
+    """Nav2's stock navigate-to-pose tree whose controller recovery first backs the base up.
+
+    In the inner ``FollowPath`` recovery, ``ForceSuccess(BackUp)`` goes before the local
+    costmap clear: BackUp collision-checks the reverse path on the costmap that still holds
+    what was marked behind the base, and a backup that fails (blocked, out of time) still
+    leaves the stock clear-and-retry. The stock tree reaches BackUp only as its fourth
+    round-robin recovery, which a reasoner that re-sends a stuck goal never reaches (aisle t58).
+
+    Args:
+        stock_xml: Path of the stock tree.
+        backup_m: ``backup_dist``.
+        speed_m_s: ``backup_speed``.
+
+    Returns:
+        The XML text.
+
+    Raises:
+        ROSConfigError: The stock tree has no FollowPath recovery that clears a costmap.
+    """
+    import xml.etree.ElementTree as ET  # reason: launch-time only
+
+    tree = ET.parse(stock_xml)
+    sequence = tree.find(".//RecoveryNode[@name='FollowPath']/Sequence")
+    clear = sequence.find("ClearEntireCostmap") if sequence is not None else None
+    if sequence is None or clear is None:
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError(f"{stock_xml}: no ClearEntireCostmap in the FollowPath recovery")
+    force = ET.Element("ForceSuccess")
+    ET.SubElement(
+        force,
+        "BackUp",
+        backup_dist=f"{backup_m:g}",
+        backup_speed=f"{speed_m_s:g}",
+        error_code_id="{backup_code_id}",
+    )
+    sequence.insert(list(sequence).index(clear), force)
+    return ET.tostring(tree.getroot(), encoding="unicode")
+
+
+def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES) -> str:
+    """A navigate-to-pose tree that succeeds only once the base has settled on the goal.
+
+    The controller's success ends the drive with the base possibly still moving (a drive ramps
+    to a stop after the zero command). The navigation sequence ``NavigateWithReplanning`` is
+    followed by ``passes`` rounds (``Repeat``) of a ``Wait`` of ``settle_s``, a fresh
+    ``ComputePathToPose`` to the goal into ``{settle_path}`` and one more ``FollowPath`` on it:
+    on a settled base inside the goal checker's tolerance it succeeds at once, without a
+    command; a base that settled outside it is driven back, or the controller fails and the
+    tree's recovery takes over. ``NavigateToPose`` never succeeds on the pose the base had when
+    the controller stopped, and a correction is itself re-checked after the next settle. The
+    last round's correction is not re-checked: ``passes`` bounds it.
+
+    Each round's check follows the live goal, as the navigation does: its
+    ``ComputePathToPose`` replans to ``{goal}`` at the navigation's ``RateController`` rate
+    (``PipelineSequence``), so a goal that replaces this one during the rounds is driven to,
+    not a round's path to the old one. A replacement is picked up at the next replan (within
+    one period, as in Nav2's own tree), and one that arrives during the last round is not
+    re-checked after its stop (``passes`` bounds it, as above). Nav2's ``GoalUpdated`` cannot
+    guard the rounds: a ``ReactiveFallback`` halts it on every tick the rounds run, and a
+    halted ``GoalUpdated`` only re-reads the goal (review of #826).
+
+    The rounds plan their own path because the navigation's ``{path}`` can be empty by then:
+    when the controller succeeds while a 1 Hz replan is in flight, ``PipelineSequence`` halts
+    ``ComputePathToPose``, whose ``halt()`` writes an empty path, and a ``FollowPath`` on it
+    aborts with INVALID_PATH on a base already at the goal (1 of 5 drives, Spark aisle t2).
+
+    Args:
+        tree_xml: The tree's XML text (Nav2's stock tree, or ``backup_recovery_tree``'s).
+        settle_s: ``Wait``'s ``wait_duration``.
+        passes: How many settle-and-check rounds (``Repeat num_cycles``).
+
+    Returns:
+        The XML text.
+
+    Raises:
+        ROSConfigError: The tree has no ``NavigateWithReplanning`` sequence with a
+            ``ComputePathToPose`` and a ``FollowPath``.
+    """
+    import xml.etree.ElementTree as ET  # reason: launch-time only
+
+    root = ET.fromstring(tree_xml)
+    parent = navigate = plan = follow = None
+    for el in root.iter():
+        for i, child in enumerate(el):
+            if child.get("name") == "NavigateWithReplanning":
+                parent, navigate, index = el, child, i
+    if navigate is not None:
+        plan = navigate.find(".//ComputePathToPose")
+        follow = navigate.find(".//FollowPath")
+        rate = navigate.find(".//RateController")
+    if parent is None or navigate is None or plan is None or follow is None or rate is None:
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError(
+            "navigate_to_pose tree: no NavigateWithReplanning with a RateController, a "
+            "ComputePathToPose and a FollowPath"
+        )
+    sequence = ET.Element("Sequence", name="NavigateAndSettle")
+    parent.remove(navigate)
+    parent.insert(index, sequence)
+    sequence.append(navigate)
+    repeat = ET.SubElement(sequence, "Repeat", name="SettleRounds", num_cycles=str(passes))
+    settle = ET.SubElement(repeat, "Sequence", name="SettleAndCheck")
+    ET.SubElement(settle, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
+    check = ET.SubElement(settle, "PipelineSequence", name="SettledGoalCheck")
+    replanning = ET.SubElement(check, "RateController", dict(rate.attrib))
+    replanning.set("name", "SettledGoalReplanning")
+    replan = ET.SubElement(replanning, "ComputePathToPose", dict(plan.attrib))
+    replan.set("name", "SettledGoalPath")
+    replan.set("path", "{settle_path}")
+    recheck = ET.SubElement(check, "FollowPath", dict(follow.attrib))
+    recheck.set("name", "SettledGoalFollow")
+    recheck.set("path", "{settle_path}")
+    return ET.tostring(root, encoding="unicode")
+
+
+def _nav_to_pose_tree_text(
+    params: dict[str, Any], description: RobotDescription | None
+) -> tuple[str | None, str]:
+    """The navigate-to-pose tree to write for this base (``None``: Nav2's stock one), and its log.
+
+    The backup-recovery tree when ``nav_to_pose_tree`` sizes one; a differential base's tree also
+    gets ``settle_tree``, unless the params file names its own tree.
+    """
+    navigator = (params.get("bt_navigator") or {}).get("ros__parameters") or {}
+    choice = nav_to_pose_tree(params, description)
+    tree_text: str | None = None
+    if isinstance(choice, str):
+        tree_log = f"nav2: Nav2's stock navigate_to_pose tree ({choice})"
+    else:
+        backup_m, speed = choice
+        tree_text = backup_recovery_tree(_stock_nav_to_pose_tree(), backup_m, speed)
+        tree_log = (
+            f"nav2: backup-recovery navigate_to_pose tree "
+            f"(backup_dist={backup_m:g} m, backup_speed={speed:g} m/s)"
+        )
+    if (
+        description is not None
+        and description.base_kinematics == "differential"
+        and not navigator.get("default_nav_to_pose_bt_xml")
+    ):
+        if tree_text is None:
+            tree_text = Path(_stock_nav_to_pose_tree()).read_text()
+            tree_log = f"nav2: Nav2's navigate_to_pose tree ({choice})"
+        tree_text = settle_tree(tree_text, DOCK_SETTLE_S)
+        tree_log += f" with a settled goal check after {DOCK_SETTLE_S:g} s"
+    return tree_text, tree_log
+
+
+def _temp_file(prefix: str, suffix: str, text: str) -> str:
+    """Write ``text`` to a new temp file (removed on launch shutdown) and return its path."""
+    import tempfile  # reason: launch-time only
+
+    with tempfile.NamedTemporaryFile("w", prefix=prefix, suffix=suffix, delete=False) as out:
+        out.write(text)
+    return out.name
+
+
+def _unlink(paths: list[str]) -> None:
+    """Remove the launch's temp files; one already gone is skipped."""
+    for path in paths:
+        Path(path).unlink(missing_ok=True)
+
+
 def _speed_capped_params_file(
-    params_file: str, max_linear_m_s: float | None, max_angular_rad_s: float | None
+    params_file: str,
+    max_linear_m_s: float | None,
+    max_angular_rad_s: float | None,
+    *,
+    differential: bool = False,
 ) -> str:
-    """Return ``params_file``, or a temp copy with ``_cap_speeds`` applied when a bound is set.
+    """Return ``params_file``, or a temp copy with ``_cap_speeds`` / ``_dock_differential`` applied.
 
     A copy, not ``RewrittenYaml`` keys: Jazzy's ``RewrittenYaml`` cannot set a list element
-    (``velocity_smoother.max_velocity``) and stringifies a whole-list value.
+    (``velocity_smoother.max_velocity``) and stringifies a whole-list value; nor can it tell
+    ``FollowPath.plugin`` from every other ``plugin`` key.
     """
-    if max_linear_m_s is None and max_angular_rad_s is None:
+    if max_linear_m_s is None and max_angular_rad_s is None and not differential:
         return params_file
     import tempfile  # reason: launch-time only
 
     import yaml  # reason: launch-time only
 
     params = yaml.safe_load(Path(params_file).read_text())
-    _cap_speeds(params, max_linear_m_s, max_angular_rad_s)
+    if max_linear_m_s is not None or max_angular_rad_s is not None:
+        _cap_speeds(params, max_linear_m_s, max_angular_rad_s)
+    if differential:
+        _dock_differential(params)
     with tempfile.NamedTemporaryFile(
-        "w", prefix="nav2_speed_capped_", suffix=".yaml", delete=False
+        "w", prefix="nav2_params_", suffix=".yaml", delete=False
     ) as out:
         yaml.safe_dump(params, out)
     return out.name
@@ -337,7 +725,13 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     if not params_file:
         params_file = _params_path_for_backend(slam_backend)
 
+    import yaml  # reason: launch-time only
+    from launch.actions import LogInfo, RegisterEventHandler  # reason: launch-time only
+    from launch.event_handlers import OnShutdown  # reason: launch-time only
+
     rewrites: dict[str, str] = {}
+    description = None
+    temp_files: list[str] = []
     if robot_yaml:
         from openral_core import (
             RobotDescription,  # reason: defer schema import to launch time
@@ -345,12 +739,30 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
 
         description = RobotDescription.from_yaml(robot_yaml)
         rewrites = description.nav2_param_overrides()
-        params_file = _speed_capped_params_file(
+        capped = _speed_capped_params_file(
             params_file,
             description.safety.max_base_linear_speed_m_s,
             description.safety.max_base_angular_speed_rad_s,
+            differential=description.base_kinematics == "differential",
         )
+        if capped != params_file:
+            temp_files.append(capped)
+        params_file = capped
 
+    # The backup-recovery and/or settle tree (``_nav_to_pose_tree_text``), set by full path in
+    # a params copy (``RewrittenYaml`` adds no key). Otherwise the key stays unset and Nav2
+    # loads its stock tree: an empty string would be taken as the tree's file name.
+    params = yaml.safe_load(Path(params_file).read_text()) or {}
+    tree_text, tree_log = _nav_to_pose_tree_text(params, description)
+    if tree_text is not None:
+        tree = _temp_file("nav2_nav_to_pose_", ".xml", tree_text)
+        # A params file may name the key with no children (YAML null).
+        node = params["bt_navigator"] = params.get("bt_navigator") or {}
+        navigator = node["ros__parameters"] = node.get("ros__parameters") or {}
+        navigator["default_nav_to_pose_bt_xml"] = tree
+        params_file = _temp_file("nav2_params_", ".yaml", yaml.safe_dump(params))
+        temp_files += [tree, params_file]
+        tree_log += f": {tree}"
     resolved_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites=rewrites,
@@ -359,6 +771,9 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     from launch_ros.actions import SetParameter  # reason: launch-time only
 
     actions: list[object] = [
+        LogInfo(msg=tree_log),
+        # The temp params copies and tree live as long as the launch.
+        RegisterEventHandler(OnShutdown(on_shutdown=lambda _event, _context: _unlink(temp_files))),
         # `bond_timeout` cannot go in the params file: upstream
         # `navigation_launch.py` hands `lifecycle_manager_navigation` only
         # `{autostart, node_names}` and never the params file, so a
@@ -379,7 +794,7 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
                     }.items(),
                 ),
             ],
-        )
+        ),
     ]
     payload_scan_filter = LaunchConfiguration("payload_scan_filter").perform(context)
     if payload_scan_filter.strip().lower() in ("true", "1", "yes"):

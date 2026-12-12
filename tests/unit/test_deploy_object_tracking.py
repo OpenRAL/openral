@@ -16,7 +16,6 @@ import pytest
 from openral_cli.deploy_sim import resolve_launch_invocation
 from openral_core import DeployScene, RobotDescription
 from openral_core.exceptions import ROSConfigError
-from openral_world_state.object_tracker.session import RELEASE_DWELL_S
 
 _REPO = Path(__file__).resolve().parents[2]
 _PICK_ORANGE = _REPO / "scenes/deploy/isaac_leisaac_pick_orange.yaml"
@@ -65,7 +64,7 @@ def test_a_direct_dispatch_deploy_names_the_queries_from_its_preload_prompt() ->
             "object_tracking": "tracking",
             "grounding_wait_s": 8,
             "enable_reasoner": False,
-            "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16",
+            "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange",
             "preload_prompt": "Grab orange and place into plate",
         },
         # The orange has no seed: without a locator deploy sim refuses to configure.
@@ -131,7 +130,7 @@ def test_tracking_without_a_locator_or_seed_refuses_to_configure() -> None:
         "object_tracking": "tracking",
         "grounding_wait_s": 8,
         "enable_reasoner": False,
-        "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16",
+        "preload_rskill_id": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange",
         "preload_prompt": "Grab orange and place into plate",
     }
     with pytest.raises(ROSConfigError, match="could never ground"):
@@ -209,10 +208,10 @@ def test_on_without_an_exemption_provider_is_refused_at_scene_load(path: Path) -
     with pytest.raises(ROSConfigError, match="ADR-0121"):
         _argv(path, "sim", {"object_tracking": "on"})
     argv = _argv(
-        path, "sim", {"object_tracking": "on", "exemption_provider": "pro_pkg/ContactExemptions"}
+        path, "sim", {"object_tracking": "on", "exemption_provider": "pro_pkg/ContactPhases"}
     )
     assert "object_tracking:=on" in argv
-    assert "exemption_provider:=pro_pkg/ContactExemptions" in argv
+    assert "exemption_provider:=pro_pkg/ContactPhases" in argv
 
 
 @pytest.mark.parametrize(
@@ -242,7 +241,7 @@ def test_the_isaac_twins_commit_a_locator_for_their_unseeded_target(path: Path) 
 def test_deploy_run_refuses_every_tracking_mode(mode: str) -> None:
     """`shadow` was the one real posture; it now maps to `tracking`, which is sim-only."""
     # `on` names a provider so the schema accepts it and the real-HAL refusal is what fires.
-    provider = {"exemption_provider": "pro_pkg/ContactExemptions"} if mode == "on" else {}
+    provider = {"exemption_provider": "pro_pkg/ContactPhases"} if mode == "on" else {}
     with pytest.raises(ROSConfigError, match="sim-only until Safety-WG"):
         _argv(_REAL, "real", {"object_tracking": mode, "grounding_wait_s": 5, **provider})
 
@@ -284,7 +283,7 @@ def test_the_launch_tracks_every_depth_camera_unless_named(object_tracking: obje
     f = object_tracking
     assert f("off", **_OK) == ("off", ())  # type: ignore[operator]
     assert f("tracking", **_OK) == ("tracking", ("top_depth",))  # type: ignore[operator]
-    on = {**_OK, "cameras": "a, b", "exemption_provider": "pro_pkg/ContactExemptions"}
+    on = {**_OK, "cameras": "a, b", "exemption_provider": "pro_pkg/ContactPhases"}
     assert f("on", **on) == ("on", ("a", "b"))  # type: ignore[operator]
 
 
@@ -353,48 +352,6 @@ def test_only_on_makes_the_tracked_objects_the_kernels_grasp_exemption_source(
     assert f("on", grasp_allowance_enabled=True) is True
     with pytest.raises(ROSConfigError, match="grasp_allowance_enabled"):
         f("on", grasp_allowance_enabled=False)
-
-
-def test_only_on_with_k2_lets_a_bound_payloads_measured_cells_stand(launch_module: object) -> None:
-    f = launch_module._payload_own_cells  # type: ignore[attr-defined]
-    for mode in ("off", "tracking"):
-        assert f(mode, tracked_grasp_exemption_enabled=True) is False
-    assert f("on", tracked_grasp_exemption_enabled=True) is True
-    assert f("on", tracked_grasp_exemption_enabled=False) is False
-
-
-def test_only_on_with_workspace_contact_narrows_it_to_explained_cells(
-    launch_module: object,
-) -> None:
-    """K7 rides `on` and needs the workspace rule it narrows; never off/tracking."""
-    f = launch_module._workspace_explained_cells  # type: ignore[attr-defined]
-    for mode in ("off", "tracking"):
-        assert f(mode, workspace_contact_enabled=True) is False
-    assert f("on", workspace_contact_enabled=True) is True
-    assert f("on", workspace_contact_enabled=False) is False
-
-
-@pytest.mark.parametrize(
-    ("robot", "jaws"),
-    [("so101_follower", 1), ("droid_franka_robotiq", 1), ("openarm", 2)],
-)
-def test_tracking_and_on_wire_the_kernels_jaw_open_release(
-    launch_module: object, robot: str, jaws: int
-) -> None:
-    """K5 runs in tracking/on with the tracker's own gap and dwell; never in off."""
-    from openral_core import RobotDescription
-
-    f = launch_module._tracked_release_params  # type: ignore[attr-defined]
-    d = RobotDescription.from_yaml(str(_REPO / "robots" / robot / "robot.yaml"))
-    assert f(d, "off") == {}
-    p = f(d, "tracking")
-    assert len(p["tracked_release_jaw_joints"]) == jaws
-    assert set(p["tracked_release_jaw_open_sign"]) <= {1.0, -1.0}
-    cals = [j.closure_calibration for j in d.joints if j.name in p["tracked_release_jaw_joints"]]
-    assert all(c is not None for c in cals)
-    assert p["tracked_release_gap"] == max(c.stall_gap / 2 for c in cals if c is not None)
-    assert p["tracked_release_dwell_s"] == RELEASE_DWELL_S
-    assert f(d, "on") == p
 
 
 def test_a_fixed_jaw_body_link_is_a_k2_only_extra_contact_link() -> None:

@@ -907,3 +907,54 @@ def test_a_verdict_dropped_by_deactivation_releases_its_hold() -> None:
         executor.shutdown()
     finally:
         rclpy.try_shutdown()
+
+
+def test_a_load_oom_under_an_object_query_cancel_retires_the_skill() -> None:
+    """#777 review: the object query cancels the goal while its policy loads, and the load
+    OOMs. The OOM still retires the skill (the query routing returns early), and a plan
+    decoded against the older palette is refused instead of re-sending the same load."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    from openral_core import ControllerEvidence, ExecuteRskillTool
+    from openral_msgs.action import ExecuteRskill
+    from openral_reasoner import MissionState
+    from rclpy.task import Future
+
+    rclpy.init()
+    reasoner = None
+    try:
+        reasoner = _query_reasoner()
+        mission = MissionState.from_prompt("pick the banana")
+        reasoner._renderer.set_mission(mission)
+        mission.record_attempt(rskill_id=_SKILL)
+        active = mission.active()
+        assert active is not None
+        reasoner._active_dispatch_generation = 4
+        reasoner._active_dispatch_task_id = active.task_id
+        reasoner._active_dispatch_mission_generation = reasoner._mission_generation
+        reasoner._rskill_cancel_reason = "object_query_recovery"
+        wrapped = ExecuteRskill.Impl.GetResultService.Response()
+        wrapped.status = 6  # STATUS_ABORTED
+        wrapped.result.success = False
+        wrapped.result.failure_reason = "ROSGPUMemoryError: CUDA out of memory"
+        wrapped.result.failure_kind = ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+        wrapped.result.evidence_json = ControllerEvidence(
+            controller_name="rskill_runner", state="gpu_out_of_memory"
+        ).model_dump_json()
+        future = Future()
+        future.set_result(wrapped)
+        reasoner._on_execute_rskill_result(
+            ExecuteRskillTool(rskill_id=_SKILL), 4, b"\x00" * 16, future, None
+        )
+        assert _SKILL not in reasoner._palette.execute_rskill_ids
+
+        reasoner._rskill_inflight = False
+        sent = len(reasoner._renderer.executions)
+        reasoner._dispatch_execute_rskill(ExecuteRskillTool(rskill_id=_SKILL), traceparent=None)
+        assert not reasoner._rskill_inflight  # no goal sent
+        [refusal] = reasoner._renderer.executions[sent:]
+        assert refusal.summary.startswith("refused:") and "retired" in refusal.summary
+    finally:
+        if reasoner is not None:
+            reasoner.destroy_node()
+        rclpy.try_shutdown()

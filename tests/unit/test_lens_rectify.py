@@ -38,7 +38,7 @@ cv2 = pytest.importorskip("cv2")
 
 _REPO = Path(__file__).resolve().parents[2]
 _DA3 = RSkillManifest.from_yaml(
-    str(_REPO / "rskills/rskill-da3metric_large-any-metric_depth-bf16/rskill.yaml")
+    str(_REPO / "rskills/rskill-da3metric_large-any-metric_depth/rskill.yaml")
 ).depth_estimator
 assert _DA3 is not None and _DA3.canonical_focal_px is not None
 _DA3_FOCAL = _DA3.canonical_focal_px

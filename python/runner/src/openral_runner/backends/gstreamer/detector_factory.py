@@ -12,6 +12,8 @@ falls back to the legacy ``runtime``-based selection:
   ``ZEROSHOT_HF``) run over a fixed
   vocabulary. No ``onnx_path``; the model loads under the runtime's own
   ``transformers``.
+* ``engine: sam3_hf`` → the in-process Meta SAM 3 text-prompted locator
+  (``Sam3Detector``, ``SAM3_HF``), one forward pass per query label.
 * ``runtime: onnx`` / ``tensorrt`` (or ``engine: rtdetr_onnx``) → an ONNX-backed
   detector (``ObjectsDetector`` CPU tier or
   ``NvmmObjectsDetector`` NVMM tier), built from the
@@ -33,8 +35,18 @@ from pathlib import Path
 from typing import Any
 
 from openral_core.exceptions import ROSConfigError
-from openral_core.schemas import DetectorEngine, DetectorMode, RSkillManifest, RSkillRuntime
-from openral_rskill.quantization_gate import require_pro_for_manifest
+from openral_core.schemas import (
+    DetectorEngine,
+    DetectorMode,
+    QuantizationDtype,
+    RSkillManifest,
+    RSkillRuntime,
+)
+from openral_rskill.quantization_gate import (
+    pro_quantization_installed,
+    require_pro_for_manifest,
+    sidecar_token_for_dtype,
+)
 
 from openral_runner.backends.gstreamer.objects_detector import (
     DetectorTier,
@@ -70,7 +82,7 @@ class DetectorNodeWiring:
     serve_on_demand: bool
 
 
-def detector_node_wiring(mode: DetectorMode) -> DetectorNodeWiring:
+def detector_node_wiring(mode: DetectorMode, *, continuous_leg: str = "auto") -> DetectorNodeWiring:
     """Map a detector's invocation mode to its node wiring.
 
     The two modes are mutually exclusive at the node:
@@ -81,36 +93,56 @@ def detector_node_wiring(mode: DetectorMode) -> DetectorNodeWiring:
       continuously (frames are still cached so the service can answer about the
       current view).
 
+    ``continuous_leg="on"`` also runs the publish leg on an ``on_demand`` locator, so
+    one loaded model serves both jobs (the SAM 3 locator standing in for the SAM 3
+    continuous detector, ``deploy_e2e``): the leg detects the persistent vocabulary
+    (``detect``), while ``locate_in_view`` keeps its one-shot ``detect_with_query``.
+
     Args:
         mode: The manifest's ``DetectorContract.mode``.
+        continuous_leg: ``"auto"`` (the mode decides) or ``"on"``.
 
     Returns:
         The ``DetectorNodeWiring`` policy for ``mode``.
+
+    Raises:
+        ROSConfigError: If ``continuous_leg`` is neither ``"auto"`` nor ``"on"``.
 
     Example:
         >>> detector_node_wiring(DetectorMode.CONTINUOUS).run_continuous_leg
         True
         >>> detector_node_wiring(DetectorMode.ON_DEMAND).serve_on_demand
         True
+        >>> detector_node_wiring(DetectorMode.ON_DEMAND, continuous_leg="on")
+        DetectorNodeWiring(run_continuous_leg=True, serve_on_demand=True)
     """
+    if continuous_leg not in ("auto", "on"):
+        raise ROSConfigError(f"continuous_leg must be 'auto' or 'on', got {continuous_leg!r}")
     if mode is DetectorMode.ON_DEMAND:
-        return DetectorNodeWiring(run_continuous_leg=False, serve_on_demand=True)
+        return DetectorNodeWiring(run_continuous_leg=continuous_leg == "on", serve_on_demand=True)
     return DetectorNodeWiring(run_continuous_leg=True, serve_on_demand=False)
 
 
-def weights_source_from_manifest(manifest: RSkillManifest) -> str:
+def weights_source_from_manifest(
+    manifest: RSkillManifest, dtype: QuantizationDtype | None = None
+) -> str:
     """Resolve the HF repo the model backend should load.
 
-    Used by both the VLM-sidecar (``LocateAnythingDetector``) and the in-process
-    zero-shot (``OmDetTurboDetector``) backends. Prefers ``weights_uri`` — the
-    weights the rSkill actually ships: for an NF4 rSkill that is the
-    self-describing prequantized mirror (loaded directly, ~2.3 GB, no on-the-fly
-    quantize), for a thin wrapper it is the same upstream repo. Falls back to
-    ``source_repo`` (upstream provenance) when ``weights_uri`` is absent or not an
-    ``hf://`` URI (e.g. a ``local://`` ONNX path). Strips only the ``hf://``
-    scheme; immutable ``@revision`` suffixes are preserved for the sidecar.
+    Used by the VLM-sidecar (``LocateAnythingDetector``) and the in-process
+    (``OmDetTurboDetector``, ``Sam3Detector``) backends. Prefers
+    ``manifest.weights_uri_for(dtype)`` — the weights the rSkill ships for the dtype
+    being loaded: the upstream checkpoint at the default dtype, and for an int4
+    variant with its own pack, that self-describing prequantized pack (loaded
+    directly, ~2.3 GB, no on-the-fly quantize). ``dtype=None`` means the manifest's
+    runtime dtype (``pro_default`` under OpenRAL Pro, ADR-0139), the one
+    ``require_pro_for_manifest`` returns. Falls back to ``source_repo`` (upstream
+    provenance) when that URI is absent or not an ``hf://`` URI (e.g. a ``local://``
+    ONNX path). Strips only the ``hf://`` scheme; immutable ``@revision`` suffixes
+    are preserved for the sidecar.
     """
-    weights_uri = manifest.weights_uri
+    if dtype is None:
+        dtype = manifest.quantization.runtime_dtype(pro_installed=pro_quantization_installed())
+    weights_uri = manifest.weights_uri_for(dtype)
     hf_weights = weights_uri if weights_uri and weights_uri.startswith("hf://") else None
     raw = hf_weights or manifest.source_repo or "nvidia/LocateAnything-3B"
     source = raw.removeprefix("hf://")
@@ -155,7 +187,8 @@ def build_manifest_detector(
             f"kind:detector with a detector block (kind={manifest.kind!r})."
         )
     contract = manifest.detector
-    require_pro_for_manifest(manifest)  # ADR-0123: sub-16-bit weights need OpenRAL Pro
+    # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro.
+    dtype = require_pro_for_manifest(manifest)
 
     # Explicit engine selector wins (disambiguates backends that share a
     # runtime: an in-process zero-shot detector is `runtime: pytorch` too).
@@ -168,10 +201,24 @@ def build_manifest_detector(
         zs = OmDetTurboDetector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest),
+            weights_source=weights_source_from_manifest(manifest, dtype),
             score_threshold=contract.score_threshold,
         )
         return zs, DetectorTier.ZEROSHOT_HF
+
+    if contract.engine is DetectorEngine.SAM3_HF:
+        # Lazy import: keeps torch/transformers off the path for ONNX-only runners.
+        from openral_runner.backends.gstreamer.sam3_detector import (  # noqa: PLC0415
+            Sam3Detector,
+        )
+
+        sam3 = Sam3Detector(
+            labels=contract.labels,
+            model_id=manifest.name,
+            weights_source=weights_source_from_manifest(manifest, dtype),
+            score_threshold=contract.score_threshold,
+        )
+        return sam3, DetectorTier.SAM3_HF
 
     if contract.engine is DetectorEngine.OVB_SIDECAR:
         # Lazy import: keeps zmq/numpy/PIL off the path for ONNX-only runners.
@@ -187,7 +234,7 @@ def build_manifest_detector(
         ovb_detector = OpenVisionBananaDetector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest),
+            weights_source=weights_source_from_manifest(manifest, dtype),
             base_pipeline=ovb.base_pipeline_uri.removeprefix("hf://"),
             transformer_subfolder=ovb.transformer_subfolder,
             num_inference_steps=ovb.num_inference_steps,
@@ -206,7 +253,8 @@ def build_manifest_detector(
         vlm_kwargs: dict[str, Any] = {
             "labels": contract.labels,
             "model_id": manifest.name,
-            "weights_source": weights_source_from_manifest(manifest),
+            "weights_source": weights_source_from_manifest(manifest, dtype),
+            "quantization": sidecar_token_for_dtype(dtype, what=f"rSkill {manifest.name!r}"),
         }
         if contract.max_side is not None:
             vlm_kwargs["max_side"] = contract.max_side

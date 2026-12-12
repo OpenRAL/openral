@@ -80,13 +80,14 @@ def test_fixed_arm_manifest() -> None:
     assert actions["prompt"].args_schema["required"] == ["text"]
     skills = sorted(a for a in actions if a.startswith("skill:"))
     assert skills == [
-        "skill:OpenRAL/rskill-molmoact2-multi-so101-nf4",
-        "skill:OpenRAL/rskill-nat_vla-so101-pretrained-bf16",
-        "skill:OpenRAL/rskill-smolvla-so101-eraser_place-bf16",
-        "skill:OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16",
+        "skill:OpenRAL/rskill-molmoact2-multi-so101",
+        "skill:OpenRAL/rskill-moveit-multi-motion",  # the one MoveIt rSkill, every robot
+        "skill:OpenRAL/rskill-nat_vla-so101-pretrained",
+        "skill:OpenRAL/rskill-smolvla-so101-eraser_place",
+        "skill:OpenRAL/rskill-smolvla-so101-leisaac_pick_orange",
     ]
-    assert actions[skills[2]].label == "smolvla-so101-eraser_place-bf16"
-    assert actions[skills[2]].args_schema == {"type": "object", "properties": {}}
+    assert actions[skills[3]].label == "smolvla-so101-eraser_place"
+    assert actions[skills[3]].args_schema == {"type": "object", "properties": {}}
 
 
 def test_mobile_manipulator_manifest() -> None:

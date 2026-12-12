@@ -30,7 +30,7 @@ openral:
   dtype: fp32
 ---
 
-# rskill-act-aloha-aloha_insertion-fp32
+# rskill-act-aloha-aloha_insertion
 
 > **OpenRAL rSkill (custom example)** — ACT (Action Chunking Transformer)
 > finetuned on the ALOHA bimanual **peg-insertion** task, packaged for
@@ -42,11 +42,21 @@ with a `rskill.yaml` manifest that adds capability checking, license
 surfacing, latency budgets, and local registry integration. It does
 **not** copy model weights.
 
-It is the harder sibling of [`rskill-act-aloha-aloha_transfer_cube-fp32`](../act-aloha)
+It is the harder sibling of [`rskill-act-aloha-aloha_transfer_cube`](../act-aloha)
 (cube transfer): one packaging format covering multiple task-specific
 checkpoints from the same paper. The runnable demo is
 `scenes/benchmark/aloha_insertion.yaml`, wired into the top-level
 `just sim-custom` recipe.
+
+## Preview
+
+aloha insertion, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/aloha-insertion_fail_start.jpg) | ![mid](media/aloha-insertion_fail_mid.jpg) | ![end](media/aloha-insertion_fail_end.jpg) |
+
+Full clip: [aloha-insertion_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/aloha-insertion_act_fail/full.mp4)
 
 ## Upstream model
 
@@ -97,7 +107,7 @@ third-person views.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-act-aloha-aloha_insertion-fp32` |
+| `name` | `OpenRAL/rskill-act-aloha-aloha_insertion` |
 | `version` | `0.1.0` |
 | `license` | `mit` |
 | `role` | `s1` |

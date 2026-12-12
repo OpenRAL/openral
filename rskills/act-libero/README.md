@@ -28,12 +28,30 @@ openral:
   dtype: fp32
 ---
 
-# rskill-act-franka_panda-libero-fp32
+# rskill-act-franka_panda-libero
 
 > **OpenRAL rSkill** — Action Chunking Transformer
 > ([Zhao et al., 2023](https://arxiv.org/abs/2304.13705)) fine-tuned on
 > `HuggingFaceVLA/libero`, packaged for the LIBERO Franka-Panda
 > embodiment.
+
+## Preview
+
+libero spatial, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_fail_start.jpg) | ![mid](media/libero-spatial_fail_mid.jpg) | ![end](media/libero-spatial_fail_end.jpg) |
+
+Full clip: [libero-spatial_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/libero-spatial_act_fail/full.mp4)
+
+isaac pick, failure case (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/isaac-pick_fail_start.jpg) | ![mid](media/isaac-pick_fail_mid.jpg) | ![end](media/isaac-pick_fail_end.jpg) |
+
+Full clip: [isaac-pick_fail.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/simulation/isaac-pick_act-libero_fail/full.mp4)
 
 ## Upstream model
 
@@ -64,7 +82,7 @@ openral:
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-act-franka_panda-libero-fp32` |
+| `name` | `OpenRAL/rskill-act-franka_panda-libero` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

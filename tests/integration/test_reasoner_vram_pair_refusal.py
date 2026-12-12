@@ -40,7 +40,7 @@ _LIVE_ROS_REASON = (
 _REPO_ROOT = pathlib.Path(__file__).parent.parent.parent
 _SMOLVLA = _REPO_ROOT / "rskills" / "smolvla-libero" / "rskill.yaml"
 _ROBOMETER = _REPO_ROOT / "rskills" / "robometer-4b" / "rskill.yaml"
-_VLA_ID = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"
+_VLA_ID = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"
 
 
 @pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
@@ -432,8 +432,9 @@ def test_execute_rskill_refused_when_launch_preflight_refused_it() -> None:
 
     The two runtime tiers both miss this case: with a VRAM lifecycle peer configured (the
     object detector, on by default) the live free-VRAM probe is skipped, and the static
-    pair check budgets against the card's TOTAL (8.0 GB here; smolvla + robometer = 7.2 GB
-    with margin fits it). Only ``vram_refused_rskill_ids`` — the launch-time verdict
+    pair check budgets against the card's TOTAL (16.0 GB here; smolvla 1.2 + robometer 9.0
+    at the bf16 defaults (ADR-0139) + 0.5 margin = 10.7 GB fits it). Only
+    ``vram_refused_rskill_ids`` — the launch-time verdict
     against FREE VRAM — refuses it. The id reaches the node as a ROS parameter read at
     configure, the way ``deploy_e2e.launch.py`` sets it.
     """
@@ -462,7 +463,7 @@ def test_execute_rskill_refused_when_launch_preflight_refused_it() -> None:
         )
         reasoner.trigger_configure()
         reasoner._reward_manifest = RSkillManifest.from_yaml(str(_ROBOMETER))
-        reasoner._gpu_total_vram_gb = 8.0  # the pair fits the card's total
+        reasoner._gpu_total_vram_gb = 16.0  # the pair fits the card's total
         reasoner._manifests_by_id[_VLA_ID] = RSkillManifest.from_yaml(str(_SMOLVLA))
 
         refused = reasoner._refuse_unfittable_vla(call, traceparent=None)

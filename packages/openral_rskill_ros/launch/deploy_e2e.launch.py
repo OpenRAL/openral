@@ -87,6 +87,7 @@ from openral_core import (
     DeployRuntime,
     DeployScene,
     Pose6D,
+    ScenePeer,
     UnitIdentity,
     apply_sensor_overlays,
     camera_topic,
@@ -147,7 +148,7 @@ def _resolve_rskills_dir() -> str:
     """The ``rskills/`` tree the reasoner palette and the skill runner are seeded from.
 
     Honours ``$OPENRAL_REPO_ROOT`` through ``openral_rskill.loader.repo_root_override``,
-    the rule the CLI's ``_repo_root_from`` and the loader's in-tree resolution share: the
+    the rule the CLI's ``repo_root_from`` and the loader's in-tree resolution share: the
     deploy preflights (palette deps, the reward VRAM gate) read that checkout's skills,
     and a reasoner seeded from another tree could lack the skill that let the gate pass.
     Only the skill tree moves; ``_REPO_ROOT`` stays this launch's checkout (its ``.venv``
@@ -487,37 +488,66 @@ def _octomap_frames(description: RobotDescription) -> tuple[str, str]:
     return (description.odom_frame if mobile else base_frame), base_frame
 
 
+def _scene_carrier_params(
+    description: RobotDescription, backend_options: Mapping[str, object]
+) -> tuple[list[str], dict[str, object]]:
+    """A sim scene's carriers (#773): kernel ``collision_carrier_links``, self-filter params.
+
+    ``description`` is the robot as ``sim_scene_description`` returned it.
+
+    "Is the base driving" is read from TF under the octree's fixed frame
+    (``_octomap_frames``): ``odom`` on a mobile base, a fixed base's own frame (which never
+    moves, so its parked contents stay mapped).
+    """
+    from openral_core import link_attachment_carrier_links, link_attachment_contents
+
+    contents = link_attachment_contents(backend_options)
+    if contents:
+        contents["carrier_contents_motion_frame"] = _octomap_frames(description)[0]
+    return link_attachment_carrier_links(backend_options), contents
+
+
 #: ADR-0137, hazard-log Entry 103 (Safety-WG, 2026-11-22): one bound for the peer grid. The
 #: kernel refuses a grid received, or describing a world, more than this long ago; the producer
 #: sweeps each peer over this long and publishes nothing from inputs older than it.
 _PEER_BOUND_S = 0.3
 
 
-def _peer_params(peers: list[tuple[str, int, str]]) -> dict[str, object]:
+def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
     """``peer_voxels``' per-peer parameters (ADR-0137), under ``peer_<name>.``.
 
-    Each peer's collision model, lowered from its own manifest as its kernel's is.
+    Each peer's collision model, lowered from its own manifest (looked up from its ``robot_id``)
+    as its kernel's is.
 
     Each is posed in its manifest ``base_frame``; a mobile base with its planar base dofs held
     at zero, as its own kernel holds them.
 
     Example:
-        >>> p = _peer_params([("b", 34, "robots/openarm/robot.yaml")])
+        >>> p = _peer_params([ScenePeer(name="b", robot_id="openarm", domain=34)])
         >>> p["peer_names"], p["peer_domains"], p["peer_b.base_frame"]
         (['b'], [34], 'openarm_base')
     """
     from openral_core import RobotDescription
+    from openral_core.exceptions import ROSConfigError
     from openral_safety.envelope_loader import collision_params_from_description
+    from openral_sim.policies.robots import resolve_robot_manifest
 
     out: dict[str, object] = {
-        "peer_names": [n for n, _, _ in peers],
-        "peer_domains": [d for _, d, _ in peers],
+        "peer_names": [p.name for p in peers],
+        "peer_domains": [p.domain for p in peers],
     }
-    for name, _, manifest in peers:
+    for peer in peers:
+        name = peer.name
         # ponytail: the manifest's capsules, never the MJCF lowering the peer's own kernel may
         # prefer; those are hand-authored to contain the links. Lower the MJCF here too if a
         # robot's manifest geometry ever under-covers its MJCF.
-        description = RobotDescription.from_yaml(manifest)
+        try:
+            manifest = resolve_robot_manifest(peer.robot_id, repo_root=_REPO_ROOT)
+        except Exception as exc:  # reason: any lookup failure names the peer
+            raise ROSConfigError(
+                f"peer {name!r} (robot_id {peer.robot_id!r}): no robot manifest ({exc})"
+            ) from exc
+        description = RobotDescription.from_yaml(str(manifest))
         collision = collision_params_from_description(description)
         params = _posed_model_params(
             description, collision, _collision_base_dofs(description, collision)
@@ -747,9 +777,13 @@ _STATION_PERCEPTION_SERVICE = "/openral/object_tracker/station_perception"
 #: Runner ``starting_pose_tolerance`` (rad) per robot in an Isaac Sim twin, where the arms run
 #: position gains without gravity feed-forward (the stocking policies were trained on that
 #: sag): a ramp to the stocking starting pose settles both elbows (joint4) 0.064-0.065 rad
-#: short of it (q5090, 2026-11-16), past the manifests' 0.05. Sim only: real hardware and
-#: MuJoCo keep the manifest's ``safety.starting_pose_tolerance_rad``.
-_ISAAC_STARTING_POSE_TOLERANCE_RAD = {"openamrobot_v2": 0.08, "openarm_v2": 0.08}
+#: short of it (q5090, 2026-11-16), past the manifests' 0.05, and the shoulders (joint2)
+#: 0.083 rad short of the home pose (aisle, 2026-11-29). The runner's MoveIt moves arrive
+#: within it too (``arrival_tolerance_rad``). Stiffening the twin's drives instead changes
+#: the dynamics the policies were trained on: the restock policy then placed its carton one
+#: slot over (aisle v13B-v22B). Sim only: real hardware and MuJoCo keep the manifest's
+#: ``safety.starting_pose_tolerance_rad``.
+_ISAAC_STARTING_POSE_TOLERANCE_RAD = {"openamrobot_v2": 0.10, "openarm_v2": 0.10}
 
 
 def _runner_starting_pose_tolerance(robot: str, hal_mode: str, scene_backend: str | None) -> float:
@@ -757,7 +791,7 @@ def _runner_starting_pose_tolerance(robot: str, hal_mode: str, scene_backend: st
 
     Example:
         >>> _runner_starting_pose_tolerance("openamrobot_v2", "sim", "isaacsim")
-        0.08
+        0.1
         >>> _runner_starting_pose_tolerance("openamrobot_v2", "real", "isaacsim")
         0.0
         >>> _runner_starting_pose_tolerance("openamrobot_v2", "sim", "mujoco")
@@ -925,6 +959,54 @@ def _self_filter_params(
             camera_topic(c, CameraTopicKind.ROBOT_MASK) for c in robot_mask_cameras
         ]
     return params
+
+
+def _bridge_self_clear_params(
+    collision_params: Mapping[str, object],
+    description: object,
+    joint_states_topic: str,
+    padding_m: float,
+    *,
+    base_dofs: list[int] | None = None,
+    sim_self_filtered: bool = True,
+) -> dict[str, object]:
+    """``octomap_voxel_bridge``'s self-body clear: the robot's own body is never world.
+
+    MoveIt's occupancy-map convention. The self-filter removes the robot's own returns (a
+    sim depth render shows none), so octomap never ray-clears the robot's own volume, and a
+    cell marked there before the arm arrived stays and latches the kernel's world check
+    against the arm itself (q5090 two-robot aisle: ~15 stale cells at the parked left hand).
+    The bridge drops every occupied cell whose centre lies inside the robot's collision
+    primitives ⊕ ``padding_m`` (the self-filter's, ``robot_self_filter_padding_m``), posed
+    from ``joint_states_topic`` with the model the self-filter poses
+    (``_posed_model_params``). It fails closed (a missing or stale joint state clears
+    nothing) and never clears a held payload's cells. Empty (off) for a robot with no
+    collision model. Only in sim, and only where the self-filter runs
+    (``sim_self_filtered``): elsewhere octomap already ray-clears the robot's volume, so the
+    clear could only erase real world cells, and the real-hardware path waits on Safety-WG
+    review and its hazard-log row.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/openarm/robot.yaml")
+        >>> _bridge_self_clear_params({}, d, "/joint_states", 0.02)
+        {}
+        >>> p = _bridge_self_clear_params({"collision_n_links": 1}, d, "/joint_states", 0.02)
+        >>> p["self_clear_enabled"], p["self_clear_padding_m"], p["base_frame"]
+        (True, 0.02, 'openarm_base')
+        >>> _bridge_self_clear_params(
+        ...     {"collision_n_links": 1}, d, "/joint_states", 0.02, sim_self_filtered=False
+        ... )
+        {}
+    """
+    if not sim_self_filtered or int(cast("int", collision_params.get("collision_n_links", 0))) <= 0:
+        return {}
+    return {
+        **_posed_model_params(description, collision_params, base_dofs),
+        "self_clear_enabled": True,
+        "self_clear_padding_m": padding_m,
+        "joint_states_topic": joint_states_topic,
+    }
 
 
 # The octomap bridge's allocation guard (``octree_to_grid.cpp``, ``kMaxCells``): a ball
@@ -1390,7 +1472,7 @@ _ESTIMATED_DEPTH_PORT = 5772
 #: The estimated-depth provider's lifecycle node: a reasoner lifecycle peer.
 _ESTIMATED_DEPTH_PROVIDER = "openral_estimated_depth_provider"
 #: The mono SLAM path's depth skill: DA3-SMALL, which predicts its own camera.
-_SLAM_DEPTH_RSKILL = "rskill-da3_small-any-depth-bf16"
+_SLAM_DEPTH_RSKILL = "rskill-da3_small-any-depth"
 _SLAM_DEPTH_PORT = 5771
 
 
@@ -1402,7 +1484,7 @@ def _depth_rskill_manifest(ref: str) -> str:
 
     Example:
         >>> _depth_rskill_manifest(_SLAM_DEPTH_RSKILL).endswith(
-        ...     "rskills/rskill-da3_small-any-depth-bf16/rskill.yaml"
+        ...     "rskills/rskill-da3_small-any-depth/rskill.yaml"
         ... )
         True
     """
@@ -1459,10 +1541,9 @@ def _optical_mounts(sensors: Sequence[SensorSpec], hal_mode: str) -> dict[str, s
 def _scene_robot_world_pose(scene: DeployScene | None) -> Pose6D | None:
     """Where this robot's map sits in its scene's shared ``world``; ``None`` for one robot.
 
-    ``openral deploy sim`` of a scene with several robots (openral-pro#99) starts each
-    robot's graph with ``$OPENRAL_SCENE_ROBOT``, so ``DeployScene.from_yaml`` reads that
-    robot's own scene (``geometry.scene_for_robot``): its ``base_pose`` is its start in
-    ``world``, where its map's origin is.
+    ``openral deploy fleet`` (OpenRAL Pro) starts each robot's graph with
+    ``$OPENRAL_SCENE_ROBOT`` on a one-robot slice it writes of the shared scene: its
+    ``base_pose`` is its start in ``world``, where its map's origin is.
     """
     from openral_core import SHARED_SCENE_FRAME
     from openral_core.scene_paths import SCENE_ROBOT_ENV
@@ -1472,11 +1553,59 @@ def _scene_robot_world_pose(scene: DeployScene | None) -> Pose6D | None:
     return scene.base_pose if scene.base_pose.frame_id == SHARED_SCENE_FRAME else None
 
 
+def _env_scene_peers() -> list[ScenePeer]:
+    """``$OPENRAL_SCENE_PEERS`` parsed, as ``openral deploy run`` parses it.
+
+    Raises:
+        ROSConfigError: The variable is set but malformed.
+    """
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.scene_paths import SCENE_PEERS_ENV, parse_scene_peers
+
+    try:
+        return parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
+    except ValueError as exc:
+        raise ROSConfigError(str(exc)) from exc
+
+
+def _scene_peers(world_pose: Pose6D | None, hal_mode: str) -> list[ScenePeer]:
+    """``$OPENRAL_SCENE_PEERS``; peers need this robot to have a pose in the shared ``world``.
+
+    A real robot with peers also needs a chrony-disciplined clock (HZ-0137-11), checked here
+    as well as in ``openral deploy run`` so a direct ``ros2 launch`` is checked too.
+
+    Raises:
+        ROSConfigError: ``$OPENRAL_SCENE_PEERS`` is malformed, or peers are listed and the
+            robot has no ``world`` pose, the graph runs
+            under SROS2 (``refuse_peers_under_sros2``, #793), its domain is not distinct from
+            theirs, or (``hal_mode == "real"``) its clock is not synchronised.
+    """
+    from openral_core.clock_sync import chrony_tracking, require_synced_clock
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.scene_paths import (
+        SCENE_PEERS_ENV,
+        refuse_peers_under_sros2,
+        require_peer_domains,
+    )
+
+    peers = _env_scene_peers()
+    if peers and world_pose is None:
+        raise ROSConfigError(
+            f"{SCENE_PEERS_ENV} lists peers, but this robot has no base_pose in the shared "
+            "world frame: a peer's goal could not be placed in its map."
+        )
+    refuse_peers_under_sros2(peers, os.environ)
+    require_peer_domains(peers, os.environ.get("ROS_DOMAIN_ID"))
+    if hal_mode == "real" and peers:
+        require_synced_clock(chrony_tracking())
+    return peers
+
+
 def _world_map_tf_node(world_pose: Pose6D, map_frame: str) -> Node:
     """Static ``world -> map_frame`` TF: the robot's map origin in the scene's shared world.
 
     tf2's parent -> child transform is the child's pose in the parent, so it is the
-    ``base_pose`` itself (``scene_for_robot`` re-expresses goals through its inverse).
+    ``base_pose`` itself (``deploy fleet``'s slice re-expresses goals through its inverse).
     """
     x, y, z = (str(v) for v in world_pose.xyz)
     qx, qy, qz, qw = (str(v) for v in world_pose.quat_xyzw)
@@ -1850,7 +1979,7 @@ def _live_camera_info_topic(spec: SensorSpec, hal_mode: str) -> str:
         >>> arm = RobotDescription.from_yaml("robots/openarm/robot.yaml")
         >>> top = next(s for s in arm.sensors if s.name == "top")
         >>> _live_camera_info_topic(top, "real")
-        '/zed/zed_node/rgb/color/raw/camera_info'
+        '/zed/zed_node/rgb/color/rect/camera_info'
         >>> _live_camera_info_topic(top, "sim")
         '/openral/cameras/top/camera_info'
     """
@@ -2051,79 +2180,12 @@ def _locator_cameras(
     return cameras, infos or [""]
 
 
-def _tracked_release_params(description: object, object_tracking: str) -> dict[str, object]:
-    """The K5 jaw-open release (issue #418) for ``tracking`` / ``on``; ``{}`` otherwise.
-
-    An exemption-provider rule since ADR-0121 step 3: ``_hand_rules_to_provider`` hands these
-    to the provider as ``contact_exemptions.*`` and drops them without one.
-
-    Every calibrated gripper joint (``role: gripper`` with a ``closure_calibration``), its
-    open direction (away from ``closed_position``, which is an end of its
-    ``position_limits``), the release gap the tracker's own monitor uses (half the
-    ``stall_gap``; the largest when hands differ, so the kernel never releases before
-    the tracker) and the shared dwell. Without it the kernel keeps a released payload
-    until the tracker's binding drops off the wire.
-
-    Example:
-        >>> from openral_core import RobotDescription
-        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
-        >>> p = _tracked_release_params(d, "tracking")
-        >>> p["tracked_release_jaw_joints"], p["tracked_release_jaw_open_sign"]
-        (['gripper'], [1.0])
-        >>> _tracked_release_params(d, "off")
-        {}
-    """
-    if object_tracking not in ("tracking", "on"):
-        return {}
-    jaws: list[str] = []
-    signs: list[float] = []
-    gaps: list[float] = []
-    for joint in getattr(description, "joints", []):
-        cal = getattr(joint, "closure_calibration", None)
-        if joint.role != "gripper" or cal is None or joint.position_limits is None:
-            continue
-        lo, hi = joint.position_limits
-        jaws.append(joint.name)
-        closed = float(cal.closed_position)
-        signs.append(1.0 if abs(closed - lo) <= abs(closed - hi) else -1.0)
-        gaps.append(float(cal.stall_gap) / 2.0)
-    if not jaws:
-        return {}
-    return {
-        "tracked_release_jaw_joints": jaws,
-        "tracked_release_jaw_open_sign": signs,
-        "tracked_release_gap": max(gaps),
-        "tracked_release_dwell_s": RELEASE_DWELL_S,
-    }
-
-
-def _payload_own_cells(object_tracking: str, *, tracked_grasp_exemption_enabled: bool) -> bool:
-    """``payload_own_cells_enabled`` (issue #418, hazard OT-10 amendment): ``on`` + K2.
-
-    A provider rule since ADR-0121 step 3 (reaches only ``contact_exemptions.*``).
-
-    "A bound payload's measured cells cannot stop that payload": a relaxation of the
-    payload-vs-voxel check for cells inside the payload's own measured / grown geometry. It
-    rides ``on`` only (the tracker publishes the evidence tags and the tracked set it reads)
-    and needs K2 (the kernel refuses it without), and ``on`` is already sim-only
-    (``_object_tracking``; the kernel refuses it off sim too).
-
-    Example:
-        >>> _payload_own_cells("on", tracked_grasp_exemption_enabled=True)
-        True
-        >>> _payload_own_cells("tracking", tracked_grasp_exemption_enabled=False)
-        False
-    """
-    return object_tracking == "on" and tracked_grasp_exemption_enabled
-
-
 def _tracked_grasp_exemption(object_tracking: str, *, grasp_allowance_enabled: bool) -> bool:
-    """``tracked_grasp_exemption_enabled`` (issue #418 K2): true iff ``on``.
+    """Whether the exemption provider holds the grasp exemption (issue #418 K2): true iff ``on``.
 
-    A provider rule since ADR-0121 step 3 (reaches only ``contact_exemptions.*``; ``on``
-    without a provider is refused by ``_object_tracking``).
-
-    It selects the SOURCE of the grasp-target exemption, never disables a check:
+    Computed here, never a kernel parameter (``on`` without a provider is refused by
+    ``_object_tracking``). It selects the SOURCE of the grasp-target exemption, never disables a
+    check:
     ``off`` keeps the HAL-measured region and ``tracking`` the tracker-measured one
     (``TrackerSession.grasp_region``); ``on`` replaces it with the provider's per-hand
     nearest eligible tracked object (the HAL's grasp target leg stands down in
@@ -2159,30 +2221,102 @@ _FIRST_CHUNK_DEADLINE_S = 120.0
 _FIRST_CHUNK_MARGIN_S = 30.0
 
 
-def _workspace_explained_cells(
-    object_tracking: str, *, workspace_contact_enabled: bool, requested: bool = True
-) -> bool:
-    """``workspace_explained_cells_enabled`` (issue #418 K7): ``on`` + workspace.
+#: The skill runner's ``ExecuteRskill`` action (``/openral/execute_rskill``, fixed for every
+#: robot) status topic: live goals mean a skill is running.
+_EXECUTE_RSKILL_STATUS_TOPIC = "/openral/execute_rskill/_action/status"
 
-    A provider rule since ADR-0121 step 3 (reaches only ``contact_exemptions.*``).
+# Detector callback rate cap by ``DetectorEngine`` (unlisted engines, e.g. RT-DETR ONNX: 5 Hz).
+_DETECTOR_MAX_RATE_HZ = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "sam3_hf": 2.0, "ovb_sidecar": 0.3}
 
-    It narrows workspace contact to cells a tracked object, the declared static geometry or the
-    measured support explains, so it only ever adds stops. It has nothing to narrow without the
-    workspace rule, and the kernel refuses it there. ``on`` is already sim-only
-    (``_object_tracking``). ``requested`` is ``DeployRuntime.workspace_explained_cells``: a
-    scene may keep the workspace rule alone (restock, 2026-10-23 decision).
+
+class _Sam3Sharing(NamedTuple):
+    """How the SAM 3 perception jobs share one model (``_sam3_sharing``)."""
+
+    #: The object tracker's locator also runs the continuous leg; no separate
+    #: ``openral_ros_image_detector`` node, and no VRAM peer the reasoner evicts.
+    merge_detector: bool
+    #: The vision-attachment segmenter runs in the locator's process
+    #: (``sam3_perception_node.py``) on the same SAM 3 backbone.
+    host_segmenter: bool
+
+
+def _sam3_sharing(
+    detector: Mapping[str, Any] | None,
+    locator: Mapping[str, Any] | None,
+    segmenter: Mapping[str, Any] | None,
+    object_tracking: str,
+) -> _Sam3Sharing:
+    """Whether the SAM 3 jobs of one robot fold into the tracker's locator process.
+
+    The arguments are the parsed manifests (``None`` = that leg is off): the continuous
+    detector, the object tracker's locator (``locator_specs[0]``) and the vision-attachment
+    segmenter. The locator stays resident during goals only with tracking on
+    (``_vram_locator_peers``), so nothing folds into it otherwise. Folding needs the same
+    pinned weights (the continuous leg also the same ``score_threshold``): one ``Sam3Model``
+    is then shared by the locator, the continuous leg and (through ``Sam3TrackerModel``'s
+    backbone) the segmenter, where separate processes held three CUDA contexts and OOMed two
+    robots on one 32 GB GPU.
 
     Example:
-        >>> _workspace_explained_cells("on", workspace_contact_enabled=True)
-        True
-        >>> _workspace_explained_cells("on", workspace_contact_enabled=False)
-        False
-        >>> _workspace_explained_cells("tracking", workspace_contact_enabled=True)
-        False
-        >>> _workspace_explained_cells("on", workspace_contact_enabled=True, requested=False)
-        False
+        >>> w = "hf://facebook/sam3@3c879f3"
+        >>> det = {"weights_uri": w, "detector": {"engine": "sam3_hf"}}
+        >>> loc = {"weights_uri": w, "detector": {"engine": "sam3_hf"}}
+        >>> seg = {"weights_uri": w, "segmenter": {"engine": "sam3_hf"}}
+        >>> _sam3_sharing(det, loc, seg, "tracking")
+        _Sam3Sharing(merge_detector=True, host_segmenter=True)
+        >>> _sam3_sharing(det, loc, {"segmenter": {"engine": "sam2_hf"}}, "tracking")
+        _Sam3Sharing(merge_detector=True, host_segmenter=False)
+        >>> _sam3_sharing(det, loc, seg, "off")
+        _Sam3Sharing(merge_detector=False, host_segmenter=False)
+        >>> _sam3_sharing(
+        ...     {"weights_uri": "hf://other", "detector": {"engine": "sam3_hf"}},
+        ...     loc,
+        ...     None,
+        ...     "tracking",
+        ... )
+        _Sam3Sharing(merge_detector=False, host_segmenter=False)
+        >>> strict = {"weights_uri": w, "detector": {"engine": "sam3_hf", "score_threshold": 0.9}}
+        >>> _sam3_sharing(strict, loc, seg, "tracking")
+        _Sam3Sharing(merge_detector=False, host_segmenter=True)
     """
-    return object_tracking == "on" and workspace_contact_enabled and requested
+    if object_tracking == "off" or locator is None:
+        return _Sam3Sharing(merge_detector=False, host_segmenter=False)
+    weights = locator.get("weights_uri")
+    if (locator.get("detector") or {}).get("engine") != "sam3_hf" or not weights:
+        return _Sam3Sharing(merge_detector=False, host_segmenter=False)
+
+    def same(manifest: Mapping[str, Any] | None, block: str) -> bool:
+        return (
+            manifest is not None
+            and (manifest.get(block) or {}).get("engine") == "sam3_hf"
+            and manifest.get("weights_uri") == weights
+        )
+
+    def threshold(manifest: Mapping[str, Any] | None) -> Any:
+        return ((manifest or {}).get("detector") or {}).get("score_threshold")
+
+    return _Sam3Sharing(
+        # The merged leg detects with the locator's floor, so it must be the continuous one's.
+        merge_detector=same(detector, "detector") and threshold(detector) == threshold(locator),
+        host_segmenter=same(segmenter, "segmenter"),
+    )
+
+
+def _write_node_params_file(params_by_node: Mapping[str, Mapping[str, Any]]) -> str:
+    """A ROS params file with one section per node name (``/**/<name>``).
+
+    For a process that hosts several nodes: ``Node(parameters=[{...}])`` would hand every
+    one of them all of the parameters.
+    """
+    import yaml
+
+    fd, path = tempfile.mkstemp(prefix="openral_node_params_", suffix=".yaml")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(
+            {f"/**/{name}": {"ros__parameters": dict(p)} for name, p in params_by_node.items()},
+            fh,
+        )
+    return path
 
 
 def _locate_contrast_labels(locator_specs: list[dict[str, str]]) -> bool:
@@ -2190,7 +2324,9 @@ def _locate_contrast_labels(locator_specs: list[dict[str, str]]) -> bool:
 
     Only a ``zeroshot_hf`` (OmDet) locator names each box with one class of the prompt.
     LocateAnything names an unlabelled box with the whole query, which the tracker's label
-    filter then drops. The tracker uses the first locator (its ``locate_service``).
+    filter then drops. A ``sam3_hf`` locator names boxes per class too but scores each class
+    alone, so contrast labels would only add a forward pass each. The tracker uses the first
+    locator (its ``locate_service``).
     """
     return bool(locator_specs) and locator_specs[0].get("engine") == "zeroshot_hf"
 
@@ -2282,52 +2418,30 @@ def _exemption_provider_kernel_params(
 
 
 #: Open-kernel rule switches a provider takes over (the #349 workspace contact rule and its
-#: brake), and their "off" value. Mirrored by ``tools/kernel_replay_diff.py`` (pinned by
-#: ``tests/unit/test_exemption_provider_launch.py``).
+#: brake), and their "off" value (pinned by ``tests/unit/test_exemption_provider_launch.py``).
 _PROVIDER_MOVED_RULES_OFF: dict[str, object] = {
     "workspace_contact_enabled": False,
     "workspace_contact_brake_enabled": False,
     "workspace_contact_hold_max_consecutive": 0,
 }
-#: Rule params ADR-0121 step 3 removed from the open kernel (K2, the K5 release decision, K7,
-#: OT-10): only an exemption provider reads them, under ``contact_exemptions.``, so they are
-#: never emitted as kernel params. Mirrored by ``tools/kernel_replay_diff.py``.
-_PROVIDER_ONLY_RULES: tuple[str, ...] = (
-    "tracked_grasp_exemption_enabled",
-    "tracked_release_jaw_joints",
-    "tracked_release_jaw_open_sign",
-    "tracked_release_gap",
-    "tracked_release_dwell_s",
-    "workspace_explained_cells_enabled",
-    "payload_own_cells_enabled",
-    "pinch_payload_own_cells_enabled",
-)
 #: Open-kernel inputs that only feed a provider: the kernel refuses
 #: ``tracked_grasp_extra_contact_links`` without one and reads ``static_points_file`` only for
 #: the provider's view. Emitted only with a provider.
 _PROVIDER_INPUTS: tuple[str, ...] = ("tracked_grasp_extra_contact_links", "static_points_file")
-#: Kernel parameter prefixes the provider reads under ``contact_exemptions.``.
-_PROVIDER_MIRRORED_PREFIXES: tuple[str, ...] = (
-    "workspace_contact_",
-    "workspace_explained_",
-    "tracked_grasp_",
-    "tracked_release_",
-    "payload_own_",
-    "pinch_payload_own_",
-)
+#: Kernel parameter prefix the provider reads under ``contact_exemptions.`` (its #349 bounds and
+#: brake).
+_PROVIDER_MIRRORED_PREFIX = "workspace_contact_"
 
 
 def _hand_rules_to_provider(kernel_params: dict[str, object]) -> dict[str, object]:
-    """The provider-only rules go to the exemption provider, or nowhere (ADR-0121 step 3).
+    """The #349 workspace rule goes to the exemption provider, or stays in the kernel (ADR-0121).
 
-    Without a provider the rules the open kernel no longer has (``_PROVIDER_ONLY_RULES``) and
-    the inputs only a provider reads (``_PROVIDER_INPUTS``) are dropped; the box-based rules
-    (ADR-0115 grasp allowance, #349 workspace contact) stay as they are. With one, each rule's
-    parameter is mirrored under ``contact_exemptions.`` for the provider, the #349 in-tree
-    switches are turned off and the provider-only rules leave the kernel's own set, so the
-    provider decides what those rules did, never both at once. The open kernel keeps
-    measuring the hand (``workspace_contact_control_period_s``, ``..._jaw_joints``) and keeps
-    its own release window.
+    Without a provider the inputs only a provider reads (``_PROVIDER_INPUTS``) are dropped and
+    the box-based rules (ADR-0115 grasp allowance, #349 workspace contact) stay as they are.
+    With one, the #349 parameters are mirrored under ``contact_exemptions.`` for the provider and
+    the in-tree switches are turned off, so the provider decides, never both at once. The open
+    kernel keeps measuring the hand (``workspace_contact_control_period_s``, ``..._jaw_joints``)
+    and keeps its own release window.
 
     Example:
         >>> out = _hand_rules_to_provider(
@@ -2336,20 +2450,17 @@ def _hand_rules_to_provider(kernel_params: dict[str, object]) -> dict[str, objec
         >>> out["workspace_contact_enabled"], out["contact_exemptions.workspace_contact_enabled"]
         (False, True)
         >>> _hand_rules_to_provider(
-        ...     {"workspace_contact_enabled": True, "tracked_release_gap": 0.01}
+        ...     {"workspace_contact_enabled": True, "static_points_file": "/tmp/s.txt"}
         ... )
         {'workspace_contact_enabled': True}
     """
     if not kernel_params.get("exemption_provider"):
-        drop = (*_PROVIDER_ONLY_RULES, *_PROVIDER_INPUTS)
-        return {k: v for k, v in kernel_params.items() if k not in drop}
+        return {k: v for k, v in kernel_params.items() if k not in _PROVIDER_INPUTS}
     out = dict(kernel_params)
     for key, value in kernel_params.items():
-        if key.startswith(_PROVIDER_MIRRORED_PREFIXES):
+        if key.startswith(_PROVIDER_MIRRORED_PREFIX):
             out[f"contact_exemptions.{key}"] = value
     out.update(_PROVIDER_MOVED_RULES_OFF)
-    for key in _PROVIDER_ONLY_RULES:
-        out.pop(key, None)
     # An empty list has no ROS parameter type (launch_ros refuses it); the kernel's default for
     # every list parameter here is empty, so leaving one out is its "off".
     return {k: v for k, v in out.items() if not (isinstance(v, list | tuple) and not v)}
@@ -3195,25 +3306,189 @@ def _rsp_urdf_joint_map(
     return urdf_joint_map(description, pathlib.Path(urdf).read_text(encoding="utf-8"))
 
 
-def _palette_reseed_cmd(*, lifecycle_node: str, timeout_s: float = 120.0) -> list[str]:
-    """The ``wait_for_action_and_signal_palette.py`` command for ``/navigate_to_pose``.
+def _palette_reseed_cmd(
+    *, lifecycle_node: str, timeout_s: float = 120.0, action: str = "/navigate_to_pose"
+) -> list[str]:
+    """The ``wait_for_action_and_signal_palette.py`` command for ``action``.
 
     Fires ``/openral/skill_registry_changed`` once the action is advertised (and, when
     ``lifecycle_node`` is given, that node is active), so the reasoner re-seeds its palette
-    with the Nav2 rSkill. ``""`` waits on the action alone (a platform's own Nav2, whose
-    start time OpenRAL does not control: give it a longer ``timeout_s``).
+    with the rSkill that wraps it (Nav2's ``/navigate_to_pose``, MoveIt's ``/move_action``).
+    ``""`` waits on the action alone (a platform's own Nav2, whose start time OpenRAL does
+    not control: give it a longer ``timeout_s``).
     """
     cmd = [
         sys.executable,
         str(_REPO_ROOT / "tools" / "wait_for_action_and_signal_palette.py"),
         "--action",
-        "/navigate_to_pose",
+        action,
         "--timeout-s",
         str(timeout_s),
     ]
     if lifecycle_node:
         cmd += ["--lifecycle-node", lifecycle_node]
     return cmd
+
+
+#: MoveIt's OMPL pipeline for the move home: the Jazzy defaults, plan-only. There is no
+#: start-state fixer in Jazzy (CheckStartStateCollision refuses a colliding start), which is
+#: why ``moveit_scene_node`` drops the voxels the robot itself occupies.
+_MOVEIT_OMPL: dict[str, object] = {
+    "planning_plugins": ["ompl_interface/OMPLPlanner"],
+    "request_adapters": [
+        "default_planning_request_adapters/ResolveConstraintFrames",
+        "default_planning_request_adapters/ValidateWorkspaceBounds",
+        "default_planning_request_adapters/CheckStartStateBounds",
+        "default_planning_request_adapters/CheckStartStateCollision",
+    ],
+    "response_adapters": [
+        "default_planning_response_adapters/AddTimeOptimalParameterization",
+        "default_planning_response_adapters/ValidateSolution",
+    ],
+}
+
+
+#: The one MoveIt rSkill (``rskills/rskill-moveit``), whose ``/move_action`` this launch
+#: provides from the robot's generated model (``_moveit_home_nodes``).
+_MOVEIT_SKILL_ID = "OpenRAL/rskill-moveit-multi-motion"
+
+
+def _moveit_skill_runs_on(description: RobotDescription) -> bool:
+    """Whether rskill-moveit, from the tree the runner dispatches from, runs on this robot.
+
+    The dispatch tree (``_RSKILLS_DIR``, which honours ``OPENRAL_REPO_ROOT``) and the
+    dispatch's own embodiment rule (``rSkill.check_embodiment_tags``): a deploy whose
+    reasoner can send the skill gets its ``move_group``.
+    """
+    from openral_core.exceptions import ROSCapabilityMismatch
+    from openral_rskill.loader import parse_rskill_manifest, rSkill
+
+    path = pathlib.Path(_RSKILLS_DIR) / "rskill-moveit" / "rskill.yaml"
+    if not path.is_file():
+        return False
+    try:
+        rSkill.check_embodiment_tags(parse_rskill_manifest(path), description.capabilities)
+    except ROSCapabilityMismatch:
+        return False
+    return True
+
+
+def _ros_package_found(name: str) -> bool:
+    """Whether ROS package ``name`` is installed (its share directory resolves)."""
+    from ament_index_python.packages import (
+        PackageNotFoundError,
+        get_package_share_directory,
+    )
+
+    try:
+        get_package_share_directory(name)
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+def _moveit_home_nodes(
+    description: RobotDescription,
+    robot_yaml: str,
+    joint_states_topic: str,
+    use_sim_time: bool,
+) -> list[Node]:
+    """``move_group`` on the robot's generated MoveIt model, and the voxel scene feeding it.
+
+    The arms' move home is planned, never ramped (``rskill_runner_node._plan_arms_home``):
+    ``move_group`` (plan-only; the runner replays every waypoint through the kernel) loads
+    ``openral_core.moveit_config``'s model of THIS robot (manifest joint names, the kernel's
+    collision geometry and self-collision exemptions, the ``openral_home`` group), and
+    ``moveit_scene_node`` gives it the kernel's own ``/openral/world_voxels``. Empty, with a
+    warning, when MoveIt is not installed: the move home then fails, it does not ramp.
+
+    Raises:
+        ROSConfigError: The manifest's URDF (else MJCF) cannot be resolved.
+    """
+    from openral_core.assets import AssetRefError
+    from openral_core.exceptions import ROSConfigError
+    from openral_core.moveit_config import (
+        moveit_collision_geometry,
+        moveit_kinematics,
+        moveit_ompl_groups,
+        moveit_planning_params,
+        moveit_source_urdf,
+        moveit_srdf,
+        moveit_urdf,
+    )
+
+    if not _ros_package_found("moveit_ros_move_group"):
+        print(  # reason: launch-time operator notice, before any logger exists
+            "[deploy_e2e] MoveIt (moveit_ros_move_group) is not installed: the arms' move "
+            "home cannot be planned and will fail. Install ros-${ROS_DISTRO}-moveit."
+        )
+        return []
+    try:
+        urdf_text = moveit_source_urdf(description, pathlib.Path(robot_yaml).parent)
+    except AssetRefError as exc:
+        raise ROSConfigError(
+            f"MoveIt: cannot resolve the description of {description.name!r}: {exc}"
+        ) from exc
+    mesh_dir = pathlib.Path(tempfile.mkdtemp(prefix="openral_moveit_"))
+    remap = [("joint_states", joint_states_topic)] if joint_states_topic else []
+    return [
+        Node(
+            package="moveit_ros_move_group",
+            executable="move_group",
+            name="move_group",
+            output="log",
+            parameters=[
+                {
+                    "robot_description": moveit_urdf(description, urdf_text, mesh_dir),
+                    "robot_description_semantic": moveit_srdf(description, urdf_text),
+                    "robot_description_planning": moveit_planning_params(description),
+                    "planning_pipelines": ["ompl"],
+                    "default_planning_pipeline": "ompl",
+                    # KDL IK per arm / camera chain, for end-effector pose and look-at goals.
+                    "robot_description_kinematics": moveit_kinematics(
+                        description, urdf_text, pick_ik=_ros_package_found("pick_ik")
+                    ),
+                    "ompl": {**_MOVEIT_OMPL, **moveit_ompl_groups(description, urdf_text)},
+                    "allow_trajectory_execution": False,
+                    "moveit_manage_controllers": False,
+                    "publish_robot_description_semantic": True,
+                    "use_sim_time": use_sim_time,
+                }
+            ],
+            remappings=remap,
+        ),
+        Node(
+            package="openral_rskill_ros",
+            executable="moveit_scene_node",
+            name="openral_moveit_scene",
+            output="log",
+            parameters=[
+                {
+                    "robot_yaml": robot_yaml,
+                    # The model's own links: a sim scene adds some (a carried tote).
+                    # MoveIt's shapes (a carrier grown by the planning clearance), so the voxels
+                    # inside the model it plans with are the ones dropped.
+                    "geometry_json": json.dumps(
+                        {
+                            "collision_geometry": [
+                                g.model_dump(mode="json")
+                                for g in moveit_collision_geometry(description)
+                            ],
+                            **description.model_dump(mode="json", include={"fixed_attachments"}),
+                        }
+                    ),
+                    "use_sim_time": use_sim_time,
+                }
+            ],
+        ),
+        # The reasoner seeds its palette at configure and drops a wrapped skill whose
+        # action is not yet advertised: re-seed it once /move_action is, so rskill-moveit
+        # (reach, look, home) joins the palette whenever move_group comes up.
+        ExecuteProcess(
+            cmd=_palette_reseed_cmd(lifecycle_node="", timeout_s=600.0, action="/move_action"),
+            output="log",
+        ),
+    ]
 
 
 def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is naturally linear — arg resolution + node construction + autostart wiring in one place is the clearest expression of the boot order
@@ -3293,6 +3568,12 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # ``supported_control_modes``. Default ``"sim"`` matches the launch's
     # digital-twin heritage.
     hal_mode = LaunchConfiguration("hal_mode").perform(context)
+    # Peers under SROS2 are refused before any keystore check (the scope gate's and
+    # `_hand_off_enclaves`'), so a direct `ros2 launch` gets the peer reason, not a keystore
+    # one (#793); `_scene_peers` checks again.
+    from openral_core.scene_paths import refuse_peers_under_sros2
+
+    refuse_peers_under_sros2(_env_scene_peers(), os.environ)
     _require_host_confined_real_graph(hal_mode, os.environ)
     enclave_env = _hand_off_enclaves(context)
     hardware_estop_device = LaunchConfiguration("hardware_estop_device").perform(context)
@@ -3530,17 +3811,13 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     scene_unit: str | None = None
     scene_backend: str | None = None
     world_pose: Pose6D | None = None
-    # The scene's other robots (ADR-0137): name, ROS domain, manifest.
-    scene_peers: list[tuple[str, int, str]] = []
+    carrier_contents: dict[str, object] = {}
+    carrier_links: list[str] = []
     if deploy_config:
         from openral_core import DeployScene
 
         _scene = DeployScene.from_yaml(deploy_config)
         world_pose = _scene_robot_world_pose(_scene)
-        if world_pose is not None:
-            from openral_core.scene_paths import SCENE_PEERS_ENV, parse_scene_peers
-
-            scene_peers = parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
         scene_sensors = list(_scene.sensors)
         scene_drivers = list(_scene.drivers)
         scene_unit = _scene.robot_unit
@@ -3555,6 +3832,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 from openral_core import sim_scene_description
 
                 description = sim_scene_description(description, _scene.scene.backend_options)
+                carrier_links, carrier_contents = _scene_carrier_params(
+                    description, _scene.scene.backend_options
+                )
+    # Checked with or without a deploy_config: a direct `ros2 launch` has peers too.
+    scene_peers = _scene_peers(world_pose, hal_mode)
     # A rate the scene set, forwarded as the runner's `rate_hz` (0 = the manifest's).
     scene_rate_hz = (
         description.control_rate_hz if description.control_rate_hz != manifest_rate_hz else None
@@ -3639,6 +3921,29 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         description, object_tracking, segmenter=bool(vision_attachment_enabled)
     )
     station = _station_mode(description, object_tracking)
+    # One SAM 3 per robot: the continuous detector and the segmenter fold into the tracker's
+    # locator process when all are SAM 3 on the same weights (``_sam3_sharing``). Only a
+    # SAM 3 tracker locator reads anything here: every other graph composes as on master.
+    sam3 = _Sam3Sharing(merge_detector=False, host_segmenter=False)
+    if locator_specs and locator_specs[0]["engine"] == "sam3_hf" and object_tracking != "off":
+        import yaml
+
+        def _read_manifest(path: str) -> dict[str, Any] | None:
+            if not path:
+                return None
+            with pathlib.Path(path).open(encoding="utf-8") as handle:
+                return cast("dict[str, Any]", yaml.safe_load(handle) or {})
+
+        sam3 = _sam3_sharing(
+            _read_manifest(object_detector_manifest if enable_object_detector else ""),
+            _read_manifest(locator_specs[0]["manifest"]),
+            _read_manifest(
+                LaunchConfiguration("vision_attachment_segmenter_manifest").perform(context)
+                if vision_attachment_enabled
+                else ""
+            ),
+            object_tracking,
+        )
     if object_surface_model_json and object_tracking == "off":
         from openral_core.exceptions import ROSConfigError
 
@@ -3682,7 +3987,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # the MJCF, whose links are its body names (SO-100's `gripper_base` is `Fixed_Jaw`):
     # link-name parameters handed to the kernel are translated through it.
     kernel_link_name: dict[str, str] = {}
-    if description.assets.mjcf:
+    if description.assets.mjcf and carrier_links:
+        # The MJCF has no body for a scene carrier: the kernel would refuse
+        # `collision_carrier_links` at configure. Keep the manifest model, which has it.
+        print(
+            f"[deploy_e2e] scene carriers {carrier_links}: keeping the manifest "
+            "self-collision model (the MJCF has no carrier link)",
+            flush=True,
+        )
+    elif description.assets.mjcf:
         try:
             import mujoco
             from openral_core.assets import resolve_asset
@@ -3755,7 +4068,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     kernel_params = {**kernel_params_from_envelope(envelope), **collision_params}
     kernel_params["use_sim_time"] = use_sim_time
     kernel_params["tracked_release_timeout_s"] = tracked_release_timeout_s
-    kernel_params.update(_tracked_release_params(description, object_tracking))
     # The kernel refuses sim-only rules (workspace contact, #349) on anything but sim.
     kernel_params["hal_mode"] = hal_mode
     # Actuated joint order (length n_dof) so the kernel maps /joint_states (named) into q_meas
@@ -3769,6 +4081,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # validated.
     kernel_params["collision_joint_names"] = [j.name for j in description.joints]
     kernel_params["collision_seed_dt_s"] = 0.0
+    if carrier_links:  # a scene carrier holds its contents: checked, but not against the world
+        kernel_params["collision_carrier_links"] = [
+            kernel_link_name.get(n, n) for n in carrier_links
+        ]
     # deploy-sim publishes /joint_states only as fast as the sim steps, which
     # slows to ~3 Hz under heavy VLA inference (the sim advances on the same host
     # the policy runs on). A 200 ms seed deadline would fail-closed on every
@@ -3919,25 +4235,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "grasp-target exemption with no producer measuring its region."
         )
     kernel_params["grasp_allowance_enabled"] = grasp_allowance_enabled
-    # Issue #418 K2, K5, K7 and OT-10 below are exemption-provider rules (ADR-0121 step 3): their
-    # values are computed here and reach only the provider, as `contact_exemptions.*`
-    # (`_hand_rules_to_provider`); without one they are not emitted. K2: `object_tracking: on`
-    # (which needs a provider) makes the tracked objects the grasp exemption's source.
-    kernel_params["tracked_grasp_exemption_enabled"] = _tracked_grasp_exemption(
+    # `object_tracking: on` (which needs a provider) hands the grasp exemption to the provider;
+    # it needs the box-based grasp exemption on (refused here otherwise). A fixed jaw that is a
+    # body link (the SO-101's `gripper`) joins the provider's hands. Omitted when empty (no ROS
+    # parameter type).
+    tracked_hold = _tracked_grasp_exemption(
         object_tracking, grasp_allowance_enabled=grasp_allowance_enabled
     )
-    # Issue #418 OT-10 amendment: with K2 (so only in `on`, only in sim) a bound payload's
-    # measured / grown cells cannot stop that payload.
-    kernel_params["payload_own_cells_enabled"] = _payload_own_cells(
-        object_tracking,
-        tracked_grasp_exemption_enabled=bool(kernel_params["tracked_grasp_exemption_enabled"]),
-    )
-    # ...and an untracked pinch hold's own cells too (the same posture: `on`, K2, sim only;
-    # the object in the hand stopped its own pinch-volume payload).
-    kernel_params["pinch_payload_own_cells_enabled"] = kernel_params["payload_own_cells_enabled"]
-    # A fixed jaw that is a body link (the SO-101's `gripper`), K2 only: the legacy
-    # allowlist above is unchanged. Omitted when empty (no ROS parameter type).
-    if kernel_params["tracked_grasp_exemption_enabled"] and description.fixed_jaw_links():
+    if tracked_hold and description.fixed_jaw_links():
         kernel_params["tracked_grasp_extra_contact_links"] = [
             kernel_link_name.get(link, link) for link in description.fixed_jaw_links()
         ]
@@ -3970,33 +4275,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     kernel_params = _hand_links_in_kernel_naming(kernel_params, kernel_link_name)
     _refuse_tracking_on_a_renamed_kernel(object_tracking, kernel_link_name, description.name)
-    # Issue #418 K7: in `on`, workspace contact is tolerated only on explained cells; the
-    # declared static geometry explains its own cells (the bridge's cells, one centre each).
-    explained_requested = (
-        LaunchConfiguration("workspace_explained_cells").perform(context).lower() != "false"
-    )
-    if object_tracking == "on" and workspace_contact_enabled and not explained_requested:
-        print(
-            "[deploy_e2e] workspace_explained_cells:=false: issue #418 K7 off, workspace "
-            "contact is the workspace rule alone (slow hand links inside workspace_box)",
-            flush=True,
-        )
-    if _workspace_explained_cells(
-        object_tracking,
-        workspace_contact_enabled=workspace_contact_enabled,
-        requested=explained_requested,
-    ):
-        kernel_params["workspace_explained_cells_enabled"] = True
-    # The declared static cells also keep the kernel's payload ownership honest: "a declared
-    # static collider's cell is never the payload". Without them a shelf cell inside the held
-    # box was tolerated as payload with K7 off (Spark R374, `payload_own_armed static_cells=0`).
-    # Only ever removes tolerance, so it follows any consumer, not K7 alone. The kernel reads it
-    # only for the provider's view, so it is dropped without one (`_PROVIDER_INPUTS`).
-    if static_geometry_file and (
-        kernel_params.get("workspace_explained_cells_enabled")
-        or kernel_params["payload_own_cells_enabled"]
-        or kernel_params["pinch_payload_own_cells_enabled"]
-    ):
+    # The declared static cells keep the provider's ownership honest: "a declared static
+    # collider's cell is never the held object's" (Spark R374). Only ever removes tolerance. The
+    # kernel reads it only for the provider's view, so it is dropped without one
+    # (`_PROVIDER_INPUTS`).
+    if static_geometry_file and tracked_hold:
         kernel_params["static_points_file"] = _static_points_file(
             static_geometry_file, _octomap_resolution(hal_mode), kernel_cells=True
         )
@@ -4031,7 +4314,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
 
         raise ROSConfigError(
             "this robot shares its scene with other robots "
-            f"({', '.join(n for n, _, _ in scene_peers)}) but its kernel has no world-voxel "
+            f"({', '.join(p.name for p in scene_peers)}) but its kernel has no world-voxel "
             "check, so it could not check its moves against them (ADR-0137). Enable the octomap "
             "leg and its kernel check for every robot of a several-robot scene."
         )
@@ -4153,7 +4436,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # advisory /openral/reward/active_task has two publishers, and
                 # the reasoner's dispatch watchdog clears it exactly when the
                 # runner dies — which would silence this node's headline case.
-                "arm_status_topic": "/openral/execute_rskill/_action/status",
+                "arm_status_topic": _EXECUTE_RSKILL_STATUS_TOPIC,
                 # Gap between two consecutive chunks is one VLA inference, not
                 # the node's 0.2 s standalone default. Reuses the horizon the
                 # actuation path already applies to this stream
@@ -4235,11 +4518,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # Expose the detector as a lifecycle peer so the reasoner can
         # DEACTIVATE it (freeing the detector's VRAM) before dispatching a
         # co-resident grab policy on a memory-constrained GPU.
-        lifecycle_peer_node_ids.append("openral_ros_image_detector")
         # …and AUTO-free it: the reasoner deactivates the detector before each
         # execute_rskill and reactivates it on completion, so an 8 GB card does
         # not OOM with the detector (~1.3 GB) co-resident with the VLA (~4.5 GB).
-        vram_lifecycle_peers.append("openral_ros_image_detector")
+        # Folded into the resident locator (``sam3.merge_detector``), there is no
+        # such node: the continuous leg shares the locator's model and stays up.
+        if not sam3.merge_detector:
+            lifecycle_peer_node_ids.append("openral_ros_image_detector")
+            vram_lifecycle_peers.append("openral_ros_image_detector")
         # Each on-demand locator is its own lifecycle node, so it is an
         # independent LLM-facing peer (toggle) and VRAM peer (evict before a VLA;
         # LocateAnything is 5 GB so this matters on an 8 GB card).
@@ -4645,12 +4931,29 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # The station's declared place zones: the goal-scope place declaration
                 # names the one the prompt names (`zone:<name>`).
                 "place_zones_json": place_zones_json,
+                # A sim scene's carriers as robot links: the runner's MoveIt goals name
+                # them as MoveIt's model does (a move home's allow_hand_contacts).
+                "scene_links_json": json.dumps(
+                    description.model_dump(
+                        mode="json",
+                        include={
+                            "fixed_attachments",
+                            "collision_geometry",
+                            "allowed_collision_pairs",
+                        },
+                    )
+                )
+                if carrier_links
+                else "",
                 "object_tracking": object_tracking,
                 # Station mode: the perception nodes the runner toggles per skill (empty on a
                 # fixed base / tracking off; launch_ros refuses an empty list, hence [""]).
                 "station_perception_nodes": station_nodes or [""],
                 # ... and the tracker's station switch (empty = none: a fixed base).
                 "station_perception_service": _STATION_PERCEPTION_SERVICE if station else "",
+                # ... and the arms go to the manifest's home_pose (if any) as each manipulation
+                # goal ends, and are checked there before each drive.
+                "home_arms": station,
                 # Issue #418 step 1.4: the runner waits for its TARGET queries to ground
                 # and, under grounding_required, refuses the goal. Checked present above
                 # (`_object_tracking`) whenever tracking is on.
@@ -5518,6 +5821,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                             # A tracked payload's points are dropped whenever the tracker runs.
                             "tracked_clear_enabled": _tracked_clear_enabled(object_tracking),
                             "use_sim_time": use_sim_time,
+                            **carrier_contents,
                         }
                     ],
                     remappings=[
@@ -5590,6 +5894,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             prefix=perception_prefix,
             parameters=[
                 {
+                    # The robot's own body is never world (_bridge_self_clear_params).
+                    **_bridge_self_clear_params(
+                        collision_params,
+                        description,
+                        runtime_joint_states_topic or "/joint_states",
+                        rig.robot_self_filter_padding_m,
+                        base_dofs=base_dofs,
+                        sim_self_filtered=hal_mode == "sim" and bool(self_filter_nodes),
+                    ),
                     "base_frame": octomap_base_frame,
                     "octomap_topic": "/octomap_binary",
                     "output_topic": "/openral/world_voxels",
@@ -5666,6 +5979,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 )
             )
 
+    sam3_locator_params: dict[str, Any] = {}  # locator 0's, when the segmenter joins it
     if enable_object_detector or locator_specs:
         # The perception leg runs when EITHER the continuous detector is on OR an on-demand
         # locator was requested (a lean ``--no-object-detector`` deploy grounds via the locator
@@ -5731,9 +6045,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             # RT-DETR ONNX path is fast, and the OVB diffusion sidecar is slowest
             # (~2 s / query at its 1-step 224 px default on Orin). See DetectorEngine.
             engine: str = (man.get("detector") or {}).get("engine") or ""
-            max_rate_hz = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "ovb_sidecar": 0.3}.get(
-                engine, 5.0
-            )
+            max_rate_hz = _DETECTOR_MAX_RATE_HZ.get(engine, 5.0)
             det_params = {
                 "image_topic": det_image_topic,
                 "sensor_id": det_camera,
@@ -5786,7 +6098,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # The continuous detector node is the VRAM-heavy always-on leg — only
         # create it when explicitly enabled. The on-demand locators below come up
         # regardless (they load per-query and evict), so a lean deploy still grounds.
-        if enable_object_detector:
+        if enable_object_detector and not sam3.merge_detector:
             object_detector = LifecycleNode(
                 package="openral_perception_ros",
                 executable="ros_image_detector_node.py",
@@ -5812,9 +6124,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             _tracked_camera_infos(tracked_cameras, publishing, hal_mode),
         )
         for spec in locator_specs:
-            locator_rate_hz = {"vlm_sidecar": 0.5, "zeroshot_hf": 2.0, "ovb_sidecar": 0.3}.get(
-                spec["engine"], 5.0
-            )
+            locator_rate_hz = _DETECTOR_MAX_RATE_HZ.get(spec["engine"], 5.0)
             locator_params = {
                 "image_topic": det_image_topic,
                 "sensor_id": det_camera,
@@ -5832,6 +6142,22 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 "detector_id": spec["alias"],
                 "use_sim_time": use_sim_time,
             }
+            if spec is locator_specs[0] and sam3.merge_detector:
+                # The tracker's locator also runs the continuous detector's leg on the same
+                # SAM 3: `query` is that leg's vocabulary (the continuous manifest's labels
+                # unless the operator overrode it), locate_in_view stays one-shot.
+                locator_params["continuous_leg"] = "on"
+                locator_params["query"] = object_detector_query or ",".join(
+                    str(label) for label in (man.get("detector") or {}).get("labels") or []
+                )
+                locator_params["max_rate_hz"] = max_rate_hz
+                # Paused while a skill runs, as the reasoner paused the separate detector:
+                # SAM 3 on every TOP frame beside a drive or a policy jitters the sim.
+                locator_params["pause_continuous_on_action_status"] = _EXECUTE_RSKILL_STATUS_TOPIC
+            autostart.append(_poll_autostart(spec["node"], 120.0))
+            if spec is locator_specs[0] and sam3.host_segmenter:
+                sam3_locator_params = locator_params  # launched with the segmenter below
+                continue
             locator_node = LifecycleNode(
                 package="openral_perception_ros",
                 executable="ros_image_detector_node.py",
@@ -5842,7 +6168,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 output="screen",
             )
             extra_nodes.append(locator_node)
-            autostart.append(_poll_autostart(spec["node"], 120.0))
 
     if vision_attachment_enabled:
         # The segmenter the HAL's vision attachment bridge calls at grasp events
@@ -5865,48 +6190,70 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 ),
                 **{c: t for c, t in seg_infos.items() if c != va_camera},
             }
-        segmenter = LifecycleNode(
-            package="openral_perception_ros",
-            executable="segmenter_node.py",
-            name="openral_segmenter",
-            namespace="",
-            parameters=[
-                {
-                    "robot_yaml": robot_yaml,
-                    "manifest_path": LaunchConfiguration(
-                        "vision_attachment_segmenter_manifest"
-                    ).perform(context),
-                    "cameras": [f"{c}={t}" for c, t in seg_cameras.items()],
-                    "camera_infos": [f"{c}={t}" for c, t in seg_infos.items()],
-                    "primary_camera": next(iter(seg_cameras)),
-                    "device": LaunchConfiguration("vision_attachment_segmenter_device").perform(
-                        context
-                    ),
-                    # The HAL drops a reply past this; the segmenter bounds its frame
-                    # wait by it (``segmenter_node.frame_wait_budget_s``).
-                    "request_deadline_s": float(
-                        cast("float", hal_file_params.get("vision_attachment_deadline_s", 0.25))
-                    ),
-                    # The tracker's cameras wait for a trailing RGB frame on the tracker's
-                    # budget, not the HAL's, and accept a frame two 0.1 s ticks off: a 1080p
-                    # BEST_EFFORT stream loses frames under load. A camera the HAL shares too
-                    # (restock's head camera) takes them as well: the HAL still drops a reply past
-                    # its own deadline and re-checks the mask-depth skew itself. *Calibration
-                    # points.*
-                    "camera_request_deadlines": [
-                        f"{c}={_DEPLOY.segmenter_camera_deadline_s}" for c in tracked_cameras
-                    ]
-                    or [""],
-                    "camera_max_frame_skews": [
-                        f"{c}={_DEPLOY.segmenter_max_frame_skew_s}" for c in tracked_cameras
-                    ]
-                    or [""],
-                    "use_sim_time": use_sim_time,
-                }
-            ],
-            additional_env=otel_env,
-            output="screen",
-        )
+        segmenter_params = {
+            "robot_yaml": robot_yaml,
+            "manifest_path": LaunchConfiguration("vision_attachment_segmenter_manifest").perform(
+                context
+            ),
+            "cameras": [f"{c}={t}" for c, t in seg_cameras.items()],
+            "camera_infos": [f"{c}={t}" for c, t in seg_infos.items()],
+            "primary_camera": next(iter(seg_cameras)),
+            "device": LaunchConfiguration("vision_attachment_segmenter_device").perform(context),
+            # The HAL drops a reply past this; the segmenter bounds its frame
+            # wait by it (``segmenter_node.frame_wait_budget_s``).
+            "request_deadline_s": float(
+                cast("float", hal_file_params.get("vision_attachment_deadline_s", 0.25))
+            ),
+            # The tracker's cameras wait for a trailing RGB frame on the tracker's
+            # budget, not the HAL's, and accept a frame two 0.1 s ticks off: a 1080p
+            # BEST_EFFORT stream loses frames under load. A camera the HAL shares too
+            # (restock's head camera) takes them as well: the HAL still drops a reply past
+            # its own deadline and re-checks the mask-depth skew itself. *Calibration
+            # points.*
+            "camera_request_deadlines": [
+                f"{c}={_DEPLOY.segmenter_camera_deadline_s}" for c in tracked_cameras
+            ]
+            or [""],
+            "camera_max_frame_skews": [
+                f"{c}={_DEPLOY.segmenter_max_frame_skew_s}" for c in tracked_cameras
+            ]
+            or [""],
+            "use_sim_time": use_sim_time,
+        }
+        if sam3.host_segmenter:
+            # The tracker's SAM 3 locator and this segmenter in one process, on one SAM 3
+            # (`sam3_perception_node.py`): each node keeps its name, parameters (one params
+            # file section each) and lifecycle; the segmenter's backbone is the locator's.
+            segmenter: Node = Node(
+                package="openral_perception_ros",
+                executable="sam3_perception_node.py",
+                arguments=[
+                    "--detector-node",
+                    locator_specs[0]["node"],
+                    "--segmenter-node",
+                    "openral_segmenter",
+                ],
+                parameters=[
+                    _write_node_params_file(
+                        {
+                            locator_specs[0]["node"]: sam3_locator_params,
+                            "openral_segmenter": segmenter_params,
+                        }
+                    )
+                ],
+                additional_env=otel_env,
+                output="screen",
+            )
+        else:
+            segmenter = LifecycleNode(
+                package="openral_perception_ros",
+                executable="segmenter_node.py",
+                name="openral_segmenter",
+                namespace="",
+                parameters=[segmenter_params],
+                additional_env=otel_env,
+                output="screen",
+            )
         extra_nodes.append(segmenter)
         # Station mode: configured only on a mobile base with tracking on; the runner
         # activates it per manipulation skill (`station_perception_nodes`).
@@ -6333,6 +6680,17 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             )
         )
 
+    if (
+        (station and description.home_pose)
+        or approach_skill_id == _MOVEIT_SKILL_ID
+        or _moveit_skill_runs_on(description)
+    ):
+        # The arms' move home, a MoveIt approach and the reasoner's rskill-moveit goals are
+        # planned by MoveIt around the kernel's voxels: every deploy that may send one.
+        nodes.extend(
+            _moveit_home_nodes(description, robot_yaml, runtime_joint_states_topic, use_sim_time)
+        )
+
     return [*nodes, *autostart]
 
 
@@ -6508,7 +6866,7 @@ def generate_launch_description() -> LaunchDescription:
             default_value="",
             description=(
                 "MoveIt approach rSkill URI (e.g. "
-                "rskills/rskill-moveit-joints) the skill_runner dispatches to "
+                "OpenRAL/rskill-moveit-multi-motion) the skill_runner dispatches to "
                 "plan a collision-free motion to each skill's starting_pose. "
                 "Empty = kernel-checked joint ramp."
             ),
@@ -6985,15 +7343,6 @@ def generate_launch_description() -> LaunchDescription:
                 "Hand lead (push) bound (m) of the workspace contact rule: commanded vs "
                 "measured hand displacement; required when it is enabled "
                 "(DeployRuntime.workspace_contact_max_lead_m)."
-            ),
-        ),
-        DeclareLaunchArgument(
-            "workspace_explained_cells",
-            default_value="true",
-            description=(
-                "Issue #418 K7 (an exemption-provider rule) with object_tracking on: "
-                "workspace contact only on explained cells; false keeps the workspace rule alone "
-                "(DeployRuntime.workspace_explained_cells)."
             ),
         ),
         DeclareLaunchArgument(

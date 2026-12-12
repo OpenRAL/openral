@@ -64,12 +64,6 @@ _MASK = {
     "robot_mask_camera_info_topics",
     "robot_mask_topics",
 }
-_K5 = {
-    "tracked_release_jaw_joints",
-    "tracked_release_jaw_open_sign",
-    "tracked_release_gap",
-    "tracked_release_dwell_s",
-}
 _TRACKING = {
     # The carried object's own cells are cleared by identity (bridge) and its points dropped
     # (self-filter) whenever the tracker runs; `off` leaves a carried payload mapped.
@@ -95,21 +89,20 @@ _TRACKING = {
     },
     _HAL: {"vision_attachment_publish_attachment_state"},
 }
-#: The rules ADR-0121 step 3 removed from the open kernel: provider-only.
-_PROVIDER_ONLY = _K5 | {
+#: Rules that left the open kernel (ADR-0121 step 3) and the deleted provider (openral-pro#115).
+_RETIRED = {
     "tracked_grasp_exemption_enabled",
+    "tracked_release_jaw_joints",
+    "tracked_release_jaw_open_sign",
+    "tracked_release_gap",
+    "tracked_release_dwell_s",
     "payload_own_cells_enabled",
     "pinch_payload_own_cells_enabled",
     "workspace_explained_cells_enabled",
 }
-_PROVIDER = "openral_pro_safety_exemptions/ContactExemptions"
-_ON = {
-    **_TRACKING,
-    _KERNEL: {
-        f"contact_exemptions.{k}" for k in _PROVIDER_ONLY | {"tracked_grasp_extra_contact_links"}
-    }
-    | {"tracked_grasp_extra_contact_links"},
-}
+_PROVIDER = "openral_pro_safety_exemptions/ContactPhases"
+#: `on` adds only the fixed jaw the provider's hands take (no workspace rule, no static cells).
+_ON = {**_TRACKING, _KERNEL: {"tracked_grasp_extra_contact_links"}}
 
 
 def _graph(
@@ -218,13 +211,10 @@ def test_each_mode_switches_only_its_own_consumers(
     assert now[_RUNTIME]["grounding_required"] is True
     va = {e.split("=", 1)[0] for e in now[_SEGMENTER]["cameras"]}
     assert "top" not in va, "only the tracked cameras are cached"
-    for key in _PROVIDER_ONLY:
-        assert key not in now[_KERNEL], f"{key}: provider-only since ADR-0121 step 3"
-    if mode == "on":
-        assert now[_KERNEL]["contact_exemptions.tracked_grasp_exemption_enabled"] is True
-        assert now[_KERNEL]["contact_exemptions.payload_own_cells_enabled"] is True
-        assert now[_KERNEL]["contact_exemptions.tracked_release_jaw_joints"]
-    else:
+    for key in _RETIRED:
+        assert key not in now[_KERNEL], key
+        assert f"contact_exemptions.{key}" not in now[_KERNEL], key
+    if mode != "on":
         assert not [k for k in now[_KERNEL] if k.startswith("contact_exemptions.")]
         assert "tracked_grasp_extra_contact_links" not in now[_KERNEL]
     assert now[_FILTER]["robot_mask_enabled"] is True
@@ -261,12 +251,10 @@ def test_every_mode_arms_the_place_declaration_over_its_producer(tmp_path: Path,
     assert nodes[_RUNTIME]["place_approach_enabled"] is True
 
 
-def test_payload_own_cells_get_the_declared_static_cells_with_k7_off(tmp_path: Path) -> None:
-    """Spark R374: with K7 (`workspace_explained_cells`) off the kernel got no
-    `static_points_file`, so payload ownership (on with `on`) logged `static_cells=0` and
-    tolerated shelf cells inside the held box as payload. The declared static cells follow
-    every consumer: here K7 off, payload-own cells on. Since ADR-0121 step 3 both are provider
-    rules, so this composes `on` with a provider; the kernel takes the cells for its view."""
+def test_on_gives_the_kernel_the_declared_static_cells(tmp_path: Path) -> None:
+    """Spark R374: without `static_points_file` the held object's ownership tolerated shelf
+    cells inside its box. With `on` (so a provider) the kernel takes the declared static cells
+    for the provider's view."""
     geometry = tmp_path / "static.yaml"
     geometry.write_text(
         yaml.safe_dump(
@@ -286,14 +274,9 @@ def test_payload_own_cells_get_the_declared_static_cells_with_k7_off(tmp_path: P
     kernel = _graph(
         tmp_path,
         "on",
-        extra_args={
-            "static_geometry_file": str(geometry),
-            "workspace_explained_cells": "false",
-        },
+        extra_args={"static_geometry_file": str(geometry)},
         provider=_PROVIDER,
     )[_KERNEL]
-    assert kernel.get("contact_exemptions.workspace_explained_cells_enabled", False) is False
-    assert kernel["contact_exemptions.payload_own_cells_enabled"] is True
     cells = Path(kernel["static_points_file"])
     assert cells.name.startswith("openral_static_cells_") and cells.read_text().strip()
 

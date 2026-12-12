@@ -609,7 +609,7 @@ _deploy_runtime_st = st.builds(
 
 _collision_evidence_st = st.builds(
     CollisionEvidence,
-    collision_kind=st.sampled_from(["self", "world"]),
+    collision_kind=st.sampled_from(["self", "world", "peer"]),
     link_a=_name,
     link_b_or_object=_name,
     # -1 is the kernel's REACTIVE (measured-state) sentinel, not a step index.

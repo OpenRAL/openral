@@ -1,0 +1,195 @@
+{
+  "adr": "ADR-0139",
+  "renames": {
+    "OpenRAL/rskill-3d_diffuser_actor-franka_panda-rlbench-fp32": "OpenRAL/rskill-3d_diffuser_actor-franka_panda-rlbench",
+    "OpenRAL/rskill-act-aloha-aloha_transfer_cube-fp32": "OpenRAL/rskill-act-aloha-aloha_transfer_cube",
+    "OpenRAL/rskill-act-aloha-aloha_insertion-fp32": "OpenRAL/rskill-act-aloha-aloha_insertion",
+    "OpenRAL/rskill-act-franka_panda-libero-fp32": "OpenRAL/rskill-act-franka_panda-libero",
+    "OpenRAL/rskill-act-makermods_metal_station-pen_holder-fp32": "OpenRAL/rskill-act-makermods_metal_station-pen_holder",
+    "OpenRAL/rskill-cosmos3-franka_panda-libero-bf16": "OpenRAL/rskill-cosmos3-franka_panda-libero",
+    "OpenRAL/rskill-diffusion-pusht-pusht-fp32": "OpenRAL/rskill-diffusion-pusht-pusht",
+    "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16": "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio",
+    "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16": "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial",
+    "OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement-bf16": "OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement",
+    "OpenRAL/rskill-lingbot_vla-aloha_agilex-robotwin-nf4": "OpenRAL/rskill-lingbot_vla-aloha_agilex-robotwin",
+    "OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin-bf16": "OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin",
+    "OpenRAL/rskill-locateanything_3b-any-general-nf4": "OpenRAL/rskill-locateanything_3b-any-general",
+    "OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4": "OpenRAL/rskill-molmoact2-franka_panda-libero_spatial",
+    "OpenRAL/rskill-molmoact2-multi-so101-nf4": "OpenRAL/rskill-molmoact2-multi-so101",
+    "OpenRAL/rskill-nat_vla-so101-pretrained-bf16": "OpenRAL/rskill-nat_vla-so101-pretrained",
+    "OpenRAL/rskill-omdet_turbo-any-indoor-fp16": "OpenRAL/rskill-omdet_turbo-any-indoor",
+    "OpenRAL/rskill-omdet_turbo-any-locator-fp16": "OpenRAL/rskill-omdet_turbo-any-locator",
+    "OpenRAL/rskill-open_vision_banana_4b-any-refseg-bf16": "OpenRAL/rskill-open_vision_banana_4b-any-refseg",
+    "OpenRAL/rskill-openvla_oft-widowx-simpler_env-nf4": "OpenRAL/rskill-openvla_oft-widowx-simpler_env",
+    "OpenRAL/rskill-pi05-droid_franka_robotiq-droid_jointpos-bf16": "OpenRAL/rskill-pi05-droid_franka_robotiq-droid_jointpos",
+    "OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8": "OpenRAL/rskill-pi05-franka_panda-libero_spatial",
+    "OpenRAL/rskill-pi05-makermods_metal-pick_place-bf16": "OpenRAL/rskill-pi05-makermods_metal-pick_place",
+    "OpenRAL/rskill-qwen35_4b-any-general-nf4": "OpenRAL/rskill-qwen35_4b-any-general",
+    "OpenRAL/rskill-rldx1_ft-gr1-tabletop-nf4": "OpenRAL/rskill-rldx1_ft-gr1-tabletop",
+    "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4": "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial",
+    "OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa-nf4": "OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa",
+    "OpenRAL/rskill-rldx1_ft-widowx-simpler_env-nf4": "OpenRAL/rskill-rldx1_ft-widowx-simpler_env",
+    "OpenRAL/rskill-robometer_4b-any-general-nf4": "OpenRAL/rskill-robometer_4b-any-general",
+    "OpenRAL/rskill-da3_small-any-depth-bf16": "OpenRAL/rskill-da3_small-any-depth",
+    "OpenRAL/rskill-da3metric_large-any-metric_depth-bf16": "OpenRAL/rskill-da3metric_large-any-metric_depth",
+    "OpenRAL/rskill-depth_pro2_s-any-metric_depth-bf16": "OpenRAL/rskill-depth_pro2_s-any-metric_depth",
+    "OpenRAL/rskill-internvla_n1-mobile_base-vln-nf4": "OpenRAL/rskill-internvla_n1-mobile_base-vln",
+    "OpenRAL/rskill-sam2_1-any-grasped_object_mask-bf16": "OpenRAL/rskill-sam2_1-any-grasped_object_mask",
+    "OpenRAL/rskill-smolvla-so101-eraser_place-bf16": "OpenRAL/rskill-smolvla-so101-eraser_place",
+    "OpenRAL/rskill-rtdetr_coco_r18-any-coco-fp32": "OpenRAL/rskill-rtdetr_coco_r18-any-coco",
+    "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco-fp32": "OpenRAL/rskill-rtdetr_v2_r50vd-any-coco",
+    "OpenRAL/rskill-sam3-any-continuous-bf16": "OpenRAL/rskill-sam3-any-continuous",
+    "OpenRAL/rskill-sam3-any-grasped_object_mask-bf16": "OpenRAL/rskill-sam3-any-grasped_object_mask",
+    "OpenRAL/rskill-sam3-any-locator-bf16": "OpenRAL/rskill-sam3-any-locator",
+    "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16": "OpenRAL/rskill-smolvla-franka_panda-libero_spatial",
+    "OpenRAL/rskill-smolvla-franka_panda-maniskill3-bf16": "OpenRAL/rskill-smolvla-franka_panda-maniskill3",
+    "OpenRAL/rskill-smolvla-sawyer-metaworld-bf16": "OpenRAL/rskill-smolvla-sawyer-metaworld",
+    "OpenRAL/rskill-smolvla-aloha_agilex-robotwin-bf16": "OpenRAL/rskill-smolvla-aloha_agilex-robotwin",
+    "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange-bf16": "OpenRAL/rskill-smolvla-so101-leisaac_pick_orange",
+    "OpenRAL/rskill-smolvla-franka_panda-vlabench-bf16": "OpenRAL/rskill-smolvla-franka_panda-vlabench",
+    "OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4": "OpenRAL/rskill-topreward_qwen3vl_4b-any-general",
+    "OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4": "OpenRAL/rskill-xr1-panda_mobile-robocasa",
+    "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4": "OpenRAL/rskill-xr1-panda_mobile-robocasa365",
+    "OpenRAL/rskill-xr1-franka_panda-vlabench-nf4": "OpenRAL/rskill-xr1-franka_panda-vlabench",
+    "OpenRAL/rskill-xvla-franka_panda-libero_spatial-bf16": "OpenRAL/rskill-xvla-franka_panda-libero_spatial"
+  },
+  "retire": {
+    "OpenRAL/rskill-lingbot_vla2-aloha_agilex-robotwin-nf4": "OpenRAL/rskill-lingbot_vla_v2-aloha_agilex-robotwin-bf16"
+  },
+  "quantized": {
+    "OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16": {
+      "dir": "gr00t-n17-b1k-turning-on-radio",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {
+        "behavior": 0.0
+      }
+    },
+    "OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial-bf16": {
+      "dir": "gr00t-n17-libero",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {
+        "libero_spatial": 0.9
+      }
+    },
+    "OpenRAL/rskill-lingbot_vla-aloha_agilex-robotwin-nf4": {
+      "dir": "lingbot-vla-4b-robotwin",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-locateanything_3b-any-general-nf4": {
+      "dir": "locateanything-3b-nf4",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-molmoact2-franka_panda-libero_spatial-nf4": {
+      "dir": "molmoact2-libero-nf4",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-molmoact2-multi-so101-nf4": {
+      "dir": "molmoact2-so101-nf4",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-openvla_oft-widowx-simpler_env-nf4": {
+      "dir": "openvla-oft-simpler-widowx-nf4",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {
+        "simpler_env_widowx": 0.4
+      }
+    },
+    "OpenRAL/rskill-pi05-franka_panda-libero_spatial-int8": {
+      "dir": "pi05-libero-int8",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int8",
+      "benchmarks": {
+        "libero_spatial": 0.5
+      }
+    },
+    "OpenRAL/rskill-qwen35_4b-any-general-nf4": {
+      "dir": "qwen35-4b-nf4",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-rldx1_ft-gr1-tabletop-nf4": {
+      "dir": "rldx1-ft-gr1-nf4",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-rldx1_ft-franka_panda-libero_spatial-nf4": {
+      "dir": "rldx1-ft-libero-nf4",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-rldx1_ft-panda_mobile-robocasa-nf4": {
+      "dir": "rldx1-ft-rc365-nf4",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-rldx1_ft-widowx-simpler_env-nf4": {
+      "dir": "rldx1-ft-simpler-widowx-nf4",
+      "shape": "load_time",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-robometer_4b-any-general-nf4": {
+      "dir": "robometer-4b",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-topreward_qwen3vl_4b-any-general-nf4": {
+      "dir": "topreward-qwen3vl-4b-nf4",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-xr1-panda_mobile-robocasa-nf4": {
+      "dir": "xr1-robocasa",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-xr1-panda_mobile-robocasa365-nf4": {
+      "dir": "xr1-robocasa365",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    },
+    "OpenRAL/rskill-xr1-franka_panda-vlabench-nf4": {
+      "dir": "xr1-vlabench",
+      "shape": "pack",
+      "default": "bf16",
+      "variant": "int4",
+      "benchmarks": {}
+    }
+  }
+}

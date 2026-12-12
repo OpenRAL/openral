@@ -65,8 +65,8 @@ _OUT_OF_DISTRIBUTION = pytest.mark.xfail(
     reason="head_zed's untextured close-up is out of distribution (DA3 1.95x, DP2 2.70x)",
 )
 _SKILLS = (
-    pytest.param("rskill-da3metric_large-any-metric_depth-bf16", marks=_OUT_OF_DISTRIBUTION),
-    pytest.param("rskill-depth_pro2_s-any-metric_depth-bf16", marks=_OUT_OF_DISTRIBUTION),
+    pytest.param("rskill-da3metric_large-any-metric_depth", marks=_OUT_OF_DISTRIBUTION),
+    pytest.param("rskill-depth_pro2_s-any-metric_depth", marks=_OUT_OF_DISTRIBUTION),
 )
 
 

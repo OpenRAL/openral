@@ -8,7 +8,9 @@ that the panda_mobile-tuned config keeps its critical knobs.
 from __future__ import annotations
 
 import ast
+import copy
 import importlib.util
+import math
 import os
 import re
 import shutil
@@ -489,3 +491,245 @@ def test_speed_cap_refuses_a_params_file_without_the_limits_it_must_cap() -> Non
     params: dict[str, Any] = {"controller_server": {"ros__parameters": {"FollowPath": {}}}}
     with pytest.raises(ROSConfigError, match="vx_max"):
         mod._cap_speeds(params, 0.5, 1.0)
+
+
+@pytest.mark.parametrize("config", [_CONFIG_PATH, _VISUAL_CONFIG_PATH], ids=["lidar", "visual"])
+def test_a_differential_base_docks_through_the_rotation_shim(config: Path) -> None:
+    """``base_kinematics: differential`` wraps MPPI in the shim and tightens the goal checker."""
+    mod = _import_launch_module()
+    out_path = mod._speed_capped_params_file(str(config), None, None, differential=True)
+    out = yaml.safe_load(Path(out_path).read_text())["controller_server"]["ros__parameters"]
+    Path(out_path).unlink()
+    follow_path = out["FollowPath"]
+    assert follow_path["plugin"] == "nav2_rotation_shim_controller::RotationShimController"
+    assert follow_path["primary_controller"] == "nav2_mppi_controller::MPPIController"
+    assert follow_path["rotate_to_goal_heading"] is True
+    assert follow_path["GoalAngleCritic"]["threshold_to_consider"] == mod.DIFF_DOCK_XY_TOLERANCE_M
+    assert follow_path["rotate_to_heading_angular_vel"] <= follow_path["wz_max"]
+    assert follow_path["vx_max"] > 0  # MPPI's own params stay under FollowPath for the primary
+    assert out["general_goal_checker"]["xy_goal_tolerance"] == mod.DIFF_DOCK_XY_TOLERANCE_M
+    assert out["general_goal_checker"]["yaw_goal_tolerance"] == mod.DIFF_DOCK_YAW_TOLERANCE_RAD
+    # Accepted only on a stopped base, and the shim slows into the heading.
+    assert out["general_goal_checker"]["plugin"] == "nav2_controller::StoppedGoalChecker"
+    assert out["general_goal_checker"]["rot_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_RAD_S
+    assert out["general_goal_checker"]["trans_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_M_S
+    assert follow_path["max_angular_accel"] == mod.DIFF_DOCK_TURN_ACCEL_RAD_S2
+    # The shim's terminal in-place turn must count as progress.
+    assert out["progress_checker"]["plugin"] == "nav2_controller::PoseProgressChecker"
+    assert out["progress_checker"]["required_movement_angle"] > 0
+
+    # Omni bases keep the base file untouched.
+    assert mod._speed_capped_params_file(str(config), None, None) == str(config)
+
+
+def test_differential_docking_refuses_a_non_mppi_controller() -> None:
+    mod = _import_launch_module()
+    from openral_core.exceptions import ROSConfigError
+
+    server = {
+        "FollowPath": {"plugin": "dwb_core::DWBLocalPlanner", "GoalAngleCritic": {}},
+        "general_goal_checker": {},
+        "progress_checker": {},
+    }
+    with pytest.raises(ROSConfigError, match="MPPI"):
+        mod._dock_differential({"controller_server": {"ros__parameters": server}})
+
+
+def test_differential_docking_caps_the_shim_turn_and_accepts_a_wrapped_mppi() -> None:
+    """The shim never turns faster than ``wz_max``; an already-shimmed MPPI file is accepted."""
+    mod = _import_launch_module()
+    params = yaml.safe_load(_CONFIG_PATH.read_text())
+    mod._cap_speeds(params, None, 0.3)
+    mod._dock_differential(params)
+    mod._dock_differential(params)  # idempotent: the shim-wrapped file is accepted again
+    follow_path = params["controller_server"]["ros__parameters"]["FollowPath"]
+    assert follow_path["rotate_to_heading_angular_vel"] == pytest.approx(0.3)
+
+
+def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
+    """The tree is Nav2's installed stock tree plus one ``ForceSuccess(BackUp)``, before the clear.
+
+    A docked AMR that MPPI leaves stuck must back out on the controller's FIRST failure: the
+    reasoner re-sends a stuck goal after one failure, so the stock round robin never reaches
+    BackUp (aisle t58). Backing up before the clear checks the reverse path on the costmap that
+    still remembers what is behind the base; ``ForceSuccess`` keeps the stock clear-and-retry
+    when the backup fails.
+    """
+    import xml.etree.ElementTree as ET
+
+    mod = _import_launch_module()
+    stock = mod._stock_nav_to_pose_tree()
+    built = ET.fromstring(mod.backup_recovery_tree(stock, 0.095, 0.05))
+    sequence = built.find(".//RecoveryNode[@name='FollowPath']/Sequence")
+    assert sequence is not None
+    assert [el.tag for el in sequence] == [
+        "WouldAControllerRecoveryHelp",
+        "ForceSuccess",
+        "ClearEntireCostmap",
+    ]
+    (backup,) = list(sequence[1])
+    assert backup.tag == "BackUp"
+    assert float(backup.get("backup_dist", "nan")) == pytest.approx(0.095)
+    assert float(backup.get("backup_speed", "nan")) == pytest.approx(0.05)
+    # Nothing else differs from the installed stock tree.
+    sequence.remove(sequence[1])
+    assert ET.tostring(built) == ET.tostring(ET.parse(stock).getroot())
+
+
+def test_the_settle_tree_rechecks_the_goal_after_the_base_stood_still() -> None:
+    """Navigation, then ``Repeat(Wait, replan to the goal while following)``: nothing else."""
+    import xml.etree.ElementTree as ET
+
+    mod = _import_launch_module()
+    stock = mod._stock_nav_to_pose_tree()
+    for base in (Path(stock).read_text(), mod.backup_recovery_tree(stock, 0.095, 0.05)):
+        built = ET.fromstring(mod.settle_tree(base, 1.5, 3))
+        settle = built.find(".//Sequence[@name='NavigateAndSettle']")
+        assert settle is not None
+        navigate, repeat = list(settle)
+        assert navigate.get("name") == "NavigateWithReplanning"
+        # No GoalUpdated guard: a ReactiveFallback halts it on every tick the rounds run.
+        assert built.find(".//Sequence[@name='NavigateAndSettle']//GoalUpdated") is None
+        assert repeat.tag == "Repeat"
+        assert repeat.get("num_cycles") == "3"
+        (round_,) = list(repeat)
+        wait, check = list(round_)
+        assert wait.tag == "Wait"
+        assert float(wait.get("wait_duration", "nan")) == pytest.approx(1.5)
+        # Each round replans to the live {goal} at the navigation's rate while it follows, so a
+        # replaced goal is driven to; its own path, as the navigation's {path} is emptied when
+        # the controller succeeds while a replan is in flight (ComputePathToPose.halt).
+        assert check.tag == "PipelineSequence"
+        replanning, recheck = list(check)
+        rate = navigate.find(".//RateController")
+        assert rate is not None
+        assert replanning.tag == "RateController"
+        assert replanning.get("hz") == rate.get("hz")
+        (replan,) = list(replanning)
+        plan = navigate.find(".//ComputePathToPose")
+        assert plan is not None
+        assert replan.tag == "ComputePathToPose"
+        assert replan.get("goal") == "{goal}"
+        assert replan.get("path") == "{settle_path}"
+        assert {k: v for k, v in replan.attrib.items() if k not in ("name", "path")} == {
+            k: v for k, v in plan.attrib.items() if k != "path"
+        }
+        follow = navigate.find(".//FollowPath")
+        assert follow is not None
+        assert recheck.tag == "FollowPath"
+        assert recheck.get("path") == "{settle_path}"
+        assert {k: v for k, v in recheck.attrib.items() if k not in ("name", "path")} == {
+            k: v for k, v in follow.attrib.items() if k != "path"
+        }
+        # Still the first child of the outer recovery: a failed re-check gets its recovery.
+        recovery = built.find(".//RecoveryNode[@name='NavigateRecovery']")
+        assert recovery is not None
+        assert next(iter(recovery)) is settle
+        # Unwrapped, it is the tree it was built from.
+        recovery.remove(settle)
+        recovery.insert(0, navigate)
+        assert ET.tostring(built) == ET.tostring(ET.fromstring(base))
+    assert 'num_cycles="2"' in mod.settle_tree(Path(stock).read_text(), 1.0)
+
+
+def test_settle_tree_refuses_a_tree_without_the_navigation_sequence() -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    mod = _import_launch_module()
+    with pytest.raises(ROSConfigError, match="NavigateWithReplanning"):
+        mod.settle_tree('<root><BehaviorTree ID="MainTree"><Wait/></BehaviorTree></root>', 1.0)
+
+
+def test_shipped_configs_leave_the_tree_key_unset() -> None:
+    """An empty ``default_nav_to_pose_bt_xml`` is a file name to Nav2: every goal aborts.
+
+    nav2 1.3.14, reproduced: ``Behavior tree threw exception: Empty Tree``. The launch sets the
+    key by full path or not at all.
+    """
+    for name in ("nav2_panda_mobile.yaml", "nav2_visual.yaml"):
+        cfg = yaml.safe_load((_PKG_DIR / "config" / name).read_text())
+        assert "default_nav_to_pose_bt_xml" not in cfg["bt_navigator"]["ros__parameters"]
+
+
+def test_the_tree_choice_per_launch() -> None:
+    """Sized for a base with a footprint polygon; Nav2's stock tree, with the reason, otherwise."""
+    from openral_core import RobotDescription
+
+    mod = _import_launch_module()
+    cfg = yaml.safe_load(_CONFIG_PATH.read_text())
+    amr = RobotDescription.from_yaml(str(_PKG_DIR.parents[1] / "robots/openamrobot_v2/robot.yaml"))
+    backup_m, speed = mod.nav_to_pose_tree(cfg, amr)
+    assert backup_m == pytest.approx(0.095, abs=1e-3)
+    assert speed == pytest.approx(min(0.10, amr.safety.max_base_linear_speed_m_s or 0.10))
+    assert mod.nav_to_pose_tree(cfg, None) == "no robot_yaml"
+    assert "no footprint_polygon" in mod.nav_to_pose_tree(
+        cfg, amr.model_copy(update={"footprint_polygon": None})
+    )
+    circle = [
+        (0.3 * math.cos(k * math.pi / 32), 0.3 * math.sin(k * math.pi / 32)) for k in range(64)
+    ]
+    assert "turns in place" in mod.nav_to_pose_tree(
+        cfg, amr.model_copy(update={"footprint_polygon": circle})
+    )
+    own = copy.deepcopy(cfg)
+    own["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/opt/site/tree.xml"
+    assert "names its own" in mod.nav_to_pose_tree(own, amr)
+    # Padding and resolution come from the params file when it sets them.
+    local = cfg["local_costmap"]["local_costmap"]["ros__parameters"]
+    local.update(footprint_padding=0.0, resolution=0.1)
+    assert mod.nav_to_pose_tree(cfg, amr)[0] == pytest.approx(
+        math.hypot(0.415, 0.19) - 0.415 + 0.1, abs=1e-3
+    )
+
+
+def test_the_backup_distance_clears_an_obstacle_dead_ahead() -> None:
+    """Back off ``circumscribed - front`` of the padded outline, plus one costmap cell: enough
+    to turn in place by an obstacle dead ahead. Not enough for one beside the base."""
+    mod = _import_launch_module()
+    rect = [(0.4, 0.3), (-0.4, 0.3), (-0.4, -0.3), (0.4, -0.3)]
+    # Padded to 0.41 x 0.31: circumscribed hypot(0.41, 0.31), front 0.41, + 0.05.
+    assert mod.backup_distance_m(rect, 0.01, 0.05) == pytest.approx(
+        math.hypot(0.41, 0.31) - 0.41 + 0.05, abs=1e-3
+    )
+    # Origin off-centre towards the back: the front is nearer the turning circle's edge.
+    shifted = [(x - 0.2, y) for x, y in rect]
+    assert mod.backup_distance_m(shifted, 0.0, 0.0) == pytest.approx(
+        math.hypot(0.6, 0.3) - 0.2, abs=1e-3
+    )
+    # A concave outline (a notch in the front): the nearer +x crossing counts.
+    notched = [
+        (0.4, 0.3),
+        (-0.4, 0.3),
+        (-0.4, -0.3),
+        (0.4, -0.3),
+        (0.4, -0.1),
+        (0.2, 0.0),
+        (0.4, 0.1),
+    ]
+    assert mod.backup_distance_m(notched, 0.0, 0.0) == pytest.approx(0.5 - 0.2, abs=1e-3)
+    circle = [
+        (0.3 * math.cos(k * math.pi / 32), 0.3 * math.sin(k * math.pi / 32)) for k in range(64)
+    ]
+    assert mod.backup_distance_m(circle, 0.01, 0.05) is None
+    assert mod.backup_distance_m(None, 0.01, 0.05) is None
+    outside = [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)]  # origin outside the outline
+    assert mod.backup_distance_m(outside, 0.0, 0.0) is None
+
+
+def test_only_a_differential_base_gets_the_settle_tree() -> None:
+    """``settle_tree`` applies to ``base_kinematics: differential`` only, never to a named tree."""
+    from openral_core import RobotDescription
+
+    mod = _import_launch_module()
+    params = yaml.safe_load(_CONFIG_PATH.read_text())
+
+    def tree(robot: str, p: dict[str, Any]) -> str:
+        desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / robot / "robot.yaml"))
+        text, _log = mod._nav_to_pose_tree_text(p, desc)
+        return text or Path(mod._stock_nav_to_pose_tree()).read_text()
+
+    assert "SettleRounds" not in tree("panda_mobile", params)  # omni
+    assert "SettleRounds" in tree("openamrobot_v2", params)  # differential
+    named = yaml.safe_load(_CONFIG_PATH.read_text())
+    named["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/own/tree.xml"
+    assert "SettleRounds" not in tree("openamrobot_v2", named)

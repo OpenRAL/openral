@@ -49,6 +49,15 @@ def _scene_json(**update: Any) -> str:
     ).model_dump_json()
 
 
+def _goal(prompt: str = "") -> Any:
+    """A real goal carrying no grasp declaration of its own (the scene's is used)."""
+    from openral_msgs.action import ExecuteRskill
+
+    goal = ExecuteRskill.Goal()
+    goal.prompt = prompt
+    return goal
+
+
 def _measured_region() -> Any:
     from openral_core import PlaceRegion, Pose6D
 
@@ -135,12 +144,6 @@ def _harness(
         rclpy.shutdown()
 
 
-class _NoGoalDeclaration:
-    """The shape of "this goal carries no grasp declaration of its own"."""
-
-    grasp_declaration_valid = False
-
-
 def test_no_declaration_configured_puts_nothing_on_the_wire() -> None:
     with _harness("") as (executor, runtime, seen):
         _run_goal(executor, runtime.skill_runner_node)
@@ -203,7 +206,7 @@ def test_an_estop_retracts_the_declaration_immediately() -> None:
     with _harness(_scene_json()) as (executor, runtime, seen):
         _spin_for(executor, 0.2)
         runtime.skill_runner_node._arm_grasp_declaration(
-            _NoGoalDeclaration(),
+            _goal(),
             rskill_id="openral/x",
             trace_id="t",
             invocation_id="11111111111111111111111111111111",
@@ -236,7 +239,7 @@ def test_a_dispatch_supplied_region_never_leaves_this_node() -> None:
         _spin_for(executor, 0.2)
         # Scene parameter carrying a region.
         runtime.skill_runner_node._arm_grasp_declaration(
-            _NoGoalDeclaration(),
+            _goal(),
             rskill_id="openral/z",
             trace_id="t3",
             invocation_id="33333333333333333333333333333333",
@@ -641,7 +644,7 @@ def test_tracking_on_without_a_grounding_wait_refuses_to_configure() -> None:
 
 _REPO = Path(__file__).resolve().parents[3]
 _NAV2 = "OpenRAL/rskill-nav2-mobile_base-navigate_to_pose"
-_PI05 = "OpenRAL/rskill-pi05-makermods_metal-pick_place-bf16"
+_PI05 = "OpenRAL/rskill-pi05-makermods_metal-pick_place"
 #: The Isaac shelf aisle deploy's standing queries (`deploy sim` from the graded task).
 _SHELF_AISLE_QUERIES = (
     '[{"label": "stock object", "count": "one", "role": "target"},'
@@ -774,8 +777,8 @@ def test_a_grasping_goal_with_no_declaration_in_force_is_refused_too(scene: str)
 
 
 def test_a_skill_that_grasps_nothing_is_not_asked_for_a_grasp_target() -> None:
-    """A MoveIt look-at actuates the arm and grasps nothing: under tracking it is not refused
-    for naming no object (it then meets the SO-100's manifest gate)."""
+    """A MoveIt motion actuates the arm and grasps nothing: under tracking it is not refused
+    for naming no object (it then fails on its own empty goal, a config error)."""
     from openral_msgs.action import ExecuteRskill
 
     params = {"object_tracking": "tracking", "grounding_wait_s": 0.2}
@@ -787,7 +790,7 @@ def test_a_skill_that_grasps_nothing_is_not_asked_for_a_grasp_target() -> None:
         response = _run_goal(
             executor,
             runtime.skill_runner_node,
-            fill_goal=_named("OpenRAL/rskill-moveit-multi-look_at"),
+            fill_goal=_named("OpenRAL/rskill-moveit-multi-motion"),
         )
     result = response.result
     assert result.failure_kind != ExecuteRskill.Result.FAILURE_PLANNING_ERROR, result.failure_reason
@@ -865,8 +868,8 @@ def test_the_standing_query_preload_path_is_unchanged_for_a_manipulation_skill()
 
 # ── The goal's declaration completed from the scene's (AMR aisle sim, 2026-11-16) ──
 
-_SMOLVLA = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial-bf16"  # max_execution_s 60
-_LINGBOT = "OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement-bf16"  # 420
+_SMOLVLA = "OpenRAL/rskill-smolvla-franka_panda-libero_spatial"  # max_execution_s 60
+_LINGBOT = "OpenRAL/rskill-lingbot_va_a1-galaxea_a1-fruit_placement"  # 420
 _LEFT, _RIGHT = ("openarm_left_ee_link1",), ("openarm_right_ee_link1",)
 
 
@@ -1205,3 +1208,54 @@ def test_a_goal_declaration_outlives_the_pre_execution_wait() -> None:
     assert first.timeout_s == pytest.approx(10.4)
     assert extended.timeout_s > first.timeout_s + 5.0
     assert not seen[-1].active
+
+
+def _workspace_scene() -> tuple[str, str, Any]:
+    """A scene declaration with a task box, one slot beside it, and the zones parameter."""
+    from openral_core import PlaceRegion, PlaceZone, Pose6D
+
+    def box(xyz: tuple[float, float, float], half: tuple[float, float, float]) -> PlaceRegion:
+        pose = Pose6D(xyz=xyz, quat_xyzw=(0.0, 0.0, 0.0, 1.0), frame_id="base")
+        return PlaceRegion(frame_id="base", pose=pose, half_extents=half)
+
+    slot = box((0.25, -0.15, 0.10), (0.05, 0.04, 0.05))
+    zones = [PlaceZone(name="lower_slot_6", aliases=("lower_6",), region=slot)]
+    zones_json = "[" + ",".join(z.model_dump_json() for z in zones) + "]"
+    return _scene_json(workspace_box=box((0.25, 0.05, 0.10), (0.10, 0.10, 0.08))), zones_json, slot
+
+
+def _armed_workspace(scene: str, zones_json: str, prompt: str) -> Any:
+    from openral_core import GraspDeclaration
+
+    with _harness(scene, params={"place_zones_json": zones_json}) as (executor, runtime, seen):
+        _spin_for(executor, 0.2)
+        runtime.skill_runner_node._arm_grasp_declaration(
+            _goal(prompt),
+            rskill_id="openral/x",
+            trace_id="t",
+            invocation_id="44444444444444444444444444444444",
+        )
+        _spin_for(executor, 0.2)
+        assert seen and seen[-1].active
+        return GraspDeclaration.from_idl(seen[-1]).workspace_box
+
+
+def test_the_published_task_box_covers_the_named_slot_by_half_a_hand() -> None:
+    """openral-pro#109: a hand refused 1-16 mm outside the box at a slot beside it. The
+    runner grows the scene's box over the prompt's slot, padded by the hand's half-width."""
+    scene, zones_json, slot = _workspace_scene()
+    box = _armed_workspace(scene, zones_json, "restock box x4 into lower slot 6")
+    assert box is not None
+    pad = 0.0328  # so100_follower's widest hand link
+    assert box.pose.xyz[1] - box.half_extents[1] == pytest.approx(
+        slot.pose.xyz[1] - slot.half_extents[1] - pad
+    )
+    # A prompt naming no slot keeps the scene's box.
+    kept = _armed_workspace(scene, zones_json, "pick up the box")
+    assert kept is not None and kept.half_extents == pytest.approx((0.10, 0.10, 0.08))
+
+
+def test_malformed_place_zones_keep_the_scenes_task_box() -> None:
+    scene, _, _ = _workspace_scene()
+    box = _armed_workspace(scene, '[{"name": "s1"}]', "restock box x4 into lower slot 6")
+    assert box is not None and box.half_extents == pytest.approx((0.10, 0.10, 0.08))

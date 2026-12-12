@@ -4,8 +4,9 @@
 Subscribes one or more camera ``sensor_msgs/Image`` streams, caches each
 camera's latest frame, and serves ``/openral/perception/query_scene``
 (``openral_msgs/srv/QueryScene``): a read-only, on-demand "answer this question
-about camera Y's current view" backed by a ``kind: "vlm"`` rSkill (Qwen3.5-4B
-NF4) running in the out-of-process sidecar (``tools.qwen_vlm_sidecar``).
+about camera Y's current view" backed by a ``kind: "vlm"`` rSkill (Qwen3.5-4B:
+bf16 open, its NF4 int4 variant under OpenRAL Pro, ADR-0139) running in the
+out-of-process sidecar (``tools.qwen_vlm_sidecar``).
 
 Driven by the reasoner's ``query_scene`` tool: the reasoner asks
 open-ended scene-state questions for its replanning ladder — task progress and

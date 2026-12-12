@@ -35,11 +35,29 @@ openral:
   dtype: bf16
 ---
 
-# rskill-smolvla-sawyer-metaworld-bf16
+# rskill-smolvla-sawyer-metaworld
 
 > **OpenRAL rSkill** — SmolVLA (0.45 B) finetuned on the
 > [MetaWorld MT50](https://meta-world.github.io/) benchmark
 > (50 manipulation tasks, Rethink Sawyer arm).
+
+## Preview
+
+metaworld button, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/metaworld-button_success_start.jpg) | ![mid](media/metaworld-button_success_mid.jpg) | ![end](media/metaworld-button_success_end.jpg) |
+
+Full clip: [metaworld-button_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/metaworld-button_smolvla_success/full.mp4)
+
+metaworld door, successful episode (recorded OpenRAL run, shown on [openral.com/rskills](https://openral.com/rskills)).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/metaworld-door_success_start.jpg) | ![mid](media/metaworld-door_success_mid.jpg) | ![end](media/metaworld-door_success_end.jpg) |
+
+Full clip: [metaworld-door_success.mp4](https://huggingface.co/datasets/OpenRAL/website-media/resolve/main/benchmarks/metaworld-door_smolvla_success/full.mp4)
 
 ## Quick start
 
@@ -94,7 +112,7 @@ verified against the lerobot checkpoint — see `docs/reference/vla_compatibilit
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-smolvla-sawyer-metaworld-bf16` |
+| `name` | `OpenRAL/rskill-smolvla-sawyer-metaworld` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

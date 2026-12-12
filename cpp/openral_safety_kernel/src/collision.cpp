@@ -1470,13 +1470,20 @@ void fold_self_pair(CollisionHit& result, double& sweep_min, double d, double ma
   if (exempt) {
     note_workspace_pair(result, d, a, b);
   }
-  // ADR-0121: last, and only when BOTH links are in the kernel's mask.
+  // ADR-0121: last, and only when BOTH links are in the kernel's mask, or one is and the other is
+  // a carrier link (API v6).
   bool provider_exempt = false;
-  if (!exempt && d <= margin && gate != nullptr && provider_relaxable(*gate, a) &&
-      provider_relaxable(*gate, b)) {
+  const auto carrier = [gate](int l) {
+    return gate->carriers != nullptr && l >= 0 && static_cast<std::size_t>(l) < gate->links_n &&
+           gate->carriers[static_cast<std::size_t>(l)] != 0;
+  };
+  if (!exempt && d <= margin && gate != nullptr &&
+      ((provider_relaxable(*gate, a) && (provider_relaxable(*gate, b) || carrier(b))) ||
+       (carrier(a) && provider_relaxable(*gate, b)))) {
     SelfPairQuery q;
     q.link_a = a;
     q.link_b = b;
+    q.carrier_link = provider_relaxable(*gate, a) ? (provider_relaxable(*gate, b) ? -1 : b) : a;
     q.distance = d;
     q.row = gate->row;
     q.row_fk = &scratch;
@@ -2994,12 +3001,10 @@ void carry_attached_contacts(std::uint8_t* contact_mask, std::size_t cells,
   }
 }
 
-CollisionHit check_attached_self_collision(const CollisionModel& model,
-                                           const AttachedModel& attached,
-                                           const CollisionScratch& scratch, double margin,
-                                           const WorkspaceContactRegion* workspace,
-                                           const ProviderGate* gate,
-                                           const WorkspaceContactRegion* narrow_under) noexcept {
+CollisionHit check_attached_self_collision(
+    const CollisionModel& model, const AttachedModel& attached, const CollisionScratch& scratch,
+    double margin, const WorkspaceContactRegion* workspace, const ProviderGate* gate,
+    const WorkspaceContactRegion* narrow_under, const std::uint8_t* carrier_links) noexcept {
   const WorkspaceContactRegion* narrow = narrow_under != nullptr ? narrow_under : workspace;
   CollisionHit result;
   double sweep_min = std::numeric_limits<double>::infinity();
@@ -3078,7 +3083,8 @@ CollisionHit check_attached_self_collision(const CollisionModel& model,
       const Transform prim_xf = compose(obj_xf, prim.pose_in_object);
       for (std::size_t c = 0; c < n_caps; ++c) {
         const int lc = model.capsule_link[c];
-        if (attached_allows_link(attached, obj, lc)) {
+        if (attached_allows_link(attached, obj, lc) ||
+            (carrier_links != nullptr && carrier_links[static_cast<std::size_t>(lc)] != 0)) {
           continue;
         }
         const Transform cap_j =
@@ -3089,7 +3095,8 @@ CollisionHit check_attached_self_collision(const CollisionModel& model,
       }
       for (std::size_t b = 0; b < n_boxes; ++b) {
         const int lb = model.box_link[b];
-        if (attached_allows_link(attached, obj, lb)) {
+        if (attached_allows_link(attached, obj, lb) ||
+            (carrier_links != nullptr && carrier_links[static_cast<std::size_t>(lb)] != 0)) {
           continue;
         }
         const Transform box_j =

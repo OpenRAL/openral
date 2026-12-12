@@ -5,7 +5,7 @@ description: >-
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
-  rskill_id: OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16
+  rskill_id: OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio
   manifest: ./rskill.yaml
   role: s1
   kind: vla
@@ -18,7 +18,7 @@ metadata:
   state_dim: 61
   action_dim: 23
   runtime: pytorch
-  quantization: int4/pytorch
+  quantization: bf16/pytorch
   chunk_size: 16
   n_action_steps: 1
   latency_budget: {per_chunk_ms: 1500.0}
@@ -65,7 +65,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ```python
 from openral_rskill import rSkill
 
-skill = rSkill.from_pretrained("OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio-bf16")
+skill = rSkill.from_pretrained("OpenRAL/rskill-gr00t_n17-r1pro-turning_on_radio")
 # the loader validates embodiment / sensors / runtime / quantization against the target
 # RobotDescription and enforces the weight-license gate before any weights load.
 ```

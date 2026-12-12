@@ -78,6 +78,7 @@ import structlog  # noqa: E402 — after sys.path fixup
 # tool share one canonical token/scope/ignore-patterns surface.
 from openral_cli._hf_publish import IGNORE_PATTERNS as _IGNORE_PATTERNS  # noqa: E402
 from openral_cli._hf_publish import ensure_private as _ensure_private_shared  # noqa: E402
+from openral_cli._hf_publish import refuse_device_bound_artifacts  # noqa: E402
 from openral_cli._hf_publish import resolve_token as _resolve_token_shared  # noqa: E402
 from openral_cli._rskill_doc_validator import (  # noqa: E402
     DocValidationReport,
@@ -231,12 +232,26 @@ def _enforce_repo_name(
         SystemExit: On a non-canonical name without ``--fix-name`` (or when no
             canonical name can be suggested).
     """
-    from openral_core.schemas import expected_repo_name, repo_name_is_canonical
+    from openral_core.schemas import (
+        expected_repo_name,
+        repo_name_has_dtype_segment,
+        repo_name_is_canonical,
+    )
 
     if repo_name_is_canonical(
         manifest.name, kind=manifest.kind, model_family=manifest.model_family
     ):
         log.info("rskill_publisher.name_ok", name=manifest.name)
+        if repo_name_has_dtype_segment(manifest.name):
+            log.warning(
+                "rskill_publisher.name_has_dtype",
+                name=manifest.name,
+                note=(
+                    "ADR-0139 drops the dtype from rSkill ids; the precision is "
+                    "quantization.dtype plus quantization.variants"
+                ),
+                rename_to=expected_repo_name(manifest),
+            )
         return manifest
 
     try:
@@ -261,7 +276,7 @@ def _enforce_repo_name(
     )
     print(
         f"\nrSkill name {manifest.name!r} does not match the required convention "
-        f"rskill-<model>-<robot>-<task>-<quantization> (or rskill-playbook-<name>).\n"
+        f"rskill-<model>-<robot>-<task> (or rskill-playbook-<name>; ADR-0139).\n"
         f"  suggested: {suggested}\n"
         f"The <task> segment is author-chosen (shape ^[a-z0-9][a-z0-9_]*$); the other "
         f"segments must use canonical tokens. Fix the `name:` field (or run with "
@@ -640,6 +655,14 @@ def main() -> None:
 
     # ── Enforce the HF-repo naming convention (CLAUDE.md §3) ────────────────────
     manifest = _enforce_repo_name(skill_dir, manifest, fix_name=args.fix_name)
+
+    # ── No device-compiled artifacts on the Hub (ADR-0139) ─────────────────────
+    try:
+        refuse_device_bound_artifacts(skill_dir)
+    except ROSConfigError as exc:
+        log.error("rskill_publisher.device_bound_artifact", error=str(exc))
+        print(f"\n{exc}")
+        sys.exit(1)
 
     # ── Cross-layer task-space check (TaskSpace-contract Phase 2, warn-only) ────
     _validate_task_space(manifest, skill_dir)

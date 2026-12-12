@@ -34,7 +34,7 @@ base_model:
 - omlab/omdet-turbo-swin-tiny-hf
 ---
 
-# rskill-omdet_turbo-any-indoor-fp16
+# rskill-omdet_turbo-any-indoor
 
 > **OpenRAL rSkill** — OmDet-Turbo (Swin-tiny) packaged as an in-process,
 > Apache-2.0 open-vocabulary object detector run over a **fixed** curated indoor
@@ -47,6 +47,12 @@ base_model:
 This package wraps `hf://omlab/omdet-turbo-swin-tiny-hf` with a `rskill.yaml`
 manifest that adds the fixed-vocabulary detector contract, capability checking,
 license surfacing, and latency budgets. It does **not** copy model weights.
+
+## Preview
+
+![OmDet-Turbo indoor detections on the COCO fixture](media/preview.png)
+
+Real output of this skill's `OmDetTurboDetector` backend over its fixed 266-label vocabulary (no query) on the COCO val2017 test fixture `tests/unit/fixtures/coco_sample.jpg` (640×480), on CUDA with the backend's default fp32 load, score ≥ 0.3. Each box lists its top two labels; "+N" counts further labels returned for the same box.
 
 ## What this skill does
 
@@ -123,7 +129,7 @@ Mirrors `rskill.yaml::sensors_required`.
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-omdet_turbo-any-indoor-fp16` |
+| `name` | `OpenRAL/rskill-omdet_turbo-any-indoor` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` / `kind` | `s1` / `detector` |

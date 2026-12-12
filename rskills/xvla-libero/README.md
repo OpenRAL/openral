@@ -32,12 +32,22 @@ openral:
   dtype: fp32
 ---
 
-# rskill-xvla-franka_panda-libero_spatial-bf16
+# rskill-xvla-franka_panda-libero_spatial
 
 > **OpenRAL rSkill** — xVLA (lerobot ecosystem VLA) finetuned on the
 > [LIBERO](https://libero-project.github.io/) benchmark. Apache-2.0
 > weights; locally **unverified** (TBD checkpoint inspection — see
 > `eval/libero.json`).
+
+## Preview
+
+LIBERO-Spatial task 0 ("pick up the black bowl between the plate and the ramekin and place it on the plate"), one episode (seed 0) in MuJoCo, fp32 on an RTX 5090: success in 76 steps (recorded OpenRAL run, `openral benchmark run`).
+
+| Start | Middle | End |
+| :---: | :---: | :---: |
+| ![start](media/libero-spatial_success_start.jpg) | ![mid](media/libero-spatial_success_mid.jpg) | ![end](media/libero-spatial_success_end.jpg) |
+
+Full clip: [libero-spatial_success.mp4](media/libero-spatial_success.mp4)
 
 ## Quick start
 
@@ -87,7 +97,7 @@ TBD (`eval/libero.json::status: pending`; see
 
 | Field | Value |
 | --- | --- |
-| `name` | `OpenRAL/rskill-xvla-franka_panda-libero_spatial-bf16` |
+| `name` | `OpenRAL/rskill-xvla-franka_panda-libero_spatial` |
 | `version` | `0.1.0` |
 | `license` | `apache-2.0` |
 | `role` | `s1` |

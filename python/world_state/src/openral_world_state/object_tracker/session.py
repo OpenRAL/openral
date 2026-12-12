@@ -84,8 +84,7 @@ from openral_world_state.object_tracker.binding import (
     _fresh_ns,  # reason: same package; the freshness rule a late bind must share
     _pinch_holds,  # reason: same package; the candidate rule a late bind must share
 )
-from openral_world_state.object_tracker.cover import Cell, hand_touches
-from openral_world_state.object_tracker.fit import ContainingFit
+from openral_world_state.object_tracker.cover import Cell
 from openral_world_state.object_tracker.grounding import centre_within, in_scope
 from openral_world_state.object_tracker.pinch import HandModel
 from openral_world_state.object_tracker.release import JawReleaseMonitor, release_track
@@ -133,7 +132,7 @@ _LATE_MAX_NS = round(_L.max_s * _NS)
 #: 15 cm lift before a late ATTACH skipped the late bind at 0.12 and bound the
 #: pinch fallback; restock scene 08 2026-11-01 lifted 21 cm in 1 s while the jaw still crept
 #: closed on the carton, the stall read fired after it and 0.18 bound the pinch fallback; a
-#: wrong late bind is a phantom payload, released by `_check_drop`). *Calibration point.* ...
+#: wrong late bind is a phantom payload until its jaw opens). *Calibration point.* ...
 _LATE_MAX_TRAVEL_M = _L.max_travel_m
 #: ... (the grasp pose: the hold's, or the newest this long before it with the pinch in a box)
 _LATE_LOOKBACK_NS = round(_L.lookback_s * _NS)
@@ -150,8 +149,6 @@ _JUDGE_CLEAR_M = _R.judge_clear_m
 #: object never lifted (the window closed by separation at 7.9 s, the release stayed on the
 #: wire, the jaw met the frozen box at 9.0 s).
 _RELEASE_CLEAR_M = _R.clear_m
-#: Consecutive in-hand fits away from every hand box that read as a drop (`_check_drop`).
-_DROP_FITS = _R.drop_fits
 #: A track a late ATTACH may revive and bind (once it has confirmed).
 _LATE_STATUSES = frozenset(
     {TrackStatus.CONFIRMED, TrackStatus.OCCLUDED, TrackStatus.SPLIT, TrackStatus.LOST}
@@ -479,7 +476,6 @@ class TrackerSession:
             tuple[int, str, tuple[float, float, float], float, dict[str, frozenset[Cell]]] | None
         ) = None
         self._known_at_release: dict[str, frozenset[str]] = {}  # the track ids then
-        self._off_hand: dict[str, int] = {}  # consecutive in-hand fits off every hand box
         self.binders: dict[str, GraspBinder] = {}
         self._stall: dict[str, JawStallDetector] = {}
         for joint in description.joints:
@@ -538,6 +534,8 @@ class TrackerSession:
         self._zone_choice_log: tuple[str, ...] = ()
         self.attachment_changes = 0  # bumped whenever the held set changes
         self._monitors: dict[str, JawReleaseMonitor] = {}
+        # Squeeze shadow, per hand: the newest hold (its attach stamp) and whether it was logged.
+        self._squeeze_hold: dict[str, tuple[int, bool]] = {}
         self._attach_ns: dict[str, int] = {}
         # Per gripper: the tracker's own stalled-jaw read, and the joints whose CURRENT hold it
         # bound (a real ATTACH for that close is then a duplicate, not a second bind).
@@ -720,7 +718,6 @@ class TrackerSession:
             q.prior = None  # a base-frame release column: wrong once the base drives
         self._released.clear()
         self._known_at_release.clear()
-        self._off_hand.clear()
         dropped = [
             t.object_id
             for t in self.tracker.store.all()
@@ -1068,9 +1065,30 @@ class TrackerSession:
                 self._release(joint, stamp_ns, let_go_ns=monitor.opened_ns)
         for joint, detector in self._stall.items():
             jaw = positions.get(joint)
-            if jaw is None or not math.isfinite(jaw) or not detector.update(jaw, stamp_ns):
+            if jaw is None or not math.isfinite(jaw):
                 continue
+            fired = detector.update(jaw, stamp_ns)
             holder = self.binders.get(joint)
+            # Shadow of the squeeze release (openral-pro#109, question 6): logged, not acted on.
+            # Once per hold, even when another rule released first, so the two can be compared.
+            if holder is not None and holder.held is not None:
+                hold = self._attach_ns.get(joint, 0)
+                if self._squeeze_hold.get(joint, (None, True))[0] != hold:  # a new hold
+                    self._squeeze_hold[joint] = (hold, False)
+            let_go = detector.let_go_ns
+            armed = self._squeeze_hold.get(joint)
+            # Only a let-go after the hold began: an idle jaw reads let go from stamp 0.
+            if let_go is not None and armed is not None and not armed[1] and let_go > armed[0]:
+                self._squeeze_hold[joint] = (armed[0], True)  # logged once per hold
+                log.info(
+                    "object_tracker.squeeze_release",
+                    hand=joint,
+                    jaw=jaw,
+                    let_go_ns=let_go,
+                    still_held=holder is not None and holder.held is not None,
+                )
+            if not fired:
+                continue
             if holder is not None and holder.held is not None:
                 # The same hold read again after a chattering command unlatched the detector,
                 # not a new grasp (14 binds and 13 releases ~2 s apart, each rebind
@@ -1283,8 +1301,8 @@ class TrackerSession:
         wrong guess cannot under-cover the real object: the hand travelled at most
         ``_LATE_MAX_TRAVEL_M`` since the hold; exactly one track has a geometry fit within
         ``_LATE_CONFIRM_NS`` of the hold and holds the pinch centre at the hold. An object
-        left on the table is the camera's to catch after the bind (``_check_drop``), not the
-        map's before it. Map confirmation alone does not refresh fit age, except for the goal's
+        left on the table rides as a phantom payload until its jaw opens (one release owner,
+        openral-pro#109). Map confirmation alone does not refresh fit age, except for the goal's
         OCCLUDED target, exactly as the bind itself reads it (``binding._fresh_ns``): under the
         hand the camera cannot refit it (restock bench 2026-10-31, 4 of 4 untracked 6 cm grasps:
         the target occluded, map-confirmed 0.0-0.17 s before the bind, last fit 2.6-11 s old).
@@ -1355,8 +1373,8 @@ class TrackerSession:
         # No map-occupancy check of the carried box (2026-10-22 decision; the
         # self-filter's padding hides a held object and the map clears its old cells late, so
         # a box carried with the hand showed 0 cells while the banana rode in it). A wrong
-        # bind is a phantom payload, more checking not less, which `_check_drop` releases on
-        # the camera's first two in-hand fits away from the hand. Safety-WG review owed.
+        # bind is a phantom payload, more checking not less, until its jaw opens. Safety-WG
+        # review owed.
         if not cands:
             skip(
                 "no_candidate",
@@ -1399,8 +1417,6 @@ class TrackerSession:
         # A declaration can open before the first matching fit; that fit may be
         # minted by an older standing query. Reconcile ownership after every feed.
         self._rekey_live_tracks()
-        for oid, fit in out.bound_fits:
-            self._check_drop(oid, fit, hands)
         self._expire_released()
         self._prune_ambiguous()
         self._check_grounding()
@@ -1427,29 +1443,6 @@ class TrackerSession:
                     update={"pose": binder.object_pose(self.positions)}
                 )
         return out
-
-    def _check_drop(self, oid: str, fit: ContainingFit, hands: Sequence[PlaceRegion]) -> None:
-        """Release a TRACKED binding the camera twice in a row sees away from the hand.
-
-        A jaw that never opens cannot release a payload that slipped out of it (the banana
-        fell beside the bowl, the jaw stayed shut, and the payload rode the hand into the bowl). The
-        measured box meeting no hand box (grown by a cell, ``hand_touches``) on ``_DROP_FITS``
-        consecutive in-hand fits is a drop: released as a jaw opening is. One stray fit never
-        releases. Safety-WG review owed.
-        """
-        if fit.box is None or self.grid is None:
-            return
-        if hand_touches(fit.box, hands, self.grid.resolution):
-            self._off_hand.pop(oid, None)
-            return
-        self._off_hand[oid] = n = self._off_hand.get(oid, 0) + 1
-        if n < _DROP_FITS:
-            return
-        for joint, binder in self.binders.items():
-            if binder.held is not None and binder.held.attachment.object_id == oid:
-                log.info("object_tracker.drop_seen", object_id=oid, hand=joint, fits=n)
-                self._release(joint, self._now_ns)
-        self._off_hand.pop(oid, None)
 
     # -- outputs -----------------------------------------------------------------------
 

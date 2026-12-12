@@ -99,6 +99,10 @@ isolate_globs = [
   # PR touches this file, so its strictness stayed latent until one did — the
   # e2e has always skipped on the GPU-less hosted runner.
   "tests/unit/test_omdet_turbo_detector.py",
+  # Same shape: CPU contract tests plus a real-model e2e needing a local GPU and
+  # access to the gated facebook/sam3 repo.
+  "tests/unit/test_sam3_detector.py",
+  "tests/unit/test_sam3_segmenter.py",
 ]
 
 # Non-code paths (fixtures, manifests, scenes) that no `import openral_*`
@@ -107,12 +111,10 @@ isolate_globs = [
 # pytest targets. CLAUDE.md §1.11 — these fixtures are loaded for real by the
 # listed tests, so a fixture edit must re-run them.
 [extra_triggers]
-# `.yml` is not a source suffix, and heavy-lanes-trigger.yml is deliberately
-# not a full-run glob (it never runs tests) — but its guard tests must run.
-".github/workflows/heavy-lanes-trigger.yml" = [
-  "tests/unit/test_heavy_lanes_trigger.py",
-  "tests/unit/test_lockstep_versions.py",
-]
+# `.yml` is not a source suffix, and dco.yml / quality.yml are deliberately
+# not full-run globs (they run no tests) — but their merge-queue guards must run.
+".github/workflows/dco.yml" = ["tests/unit/test_lockstep_versions.py"]
+".github/workflows/quality.yml" = ["tests/unit/test_lockstep_versions.py"]
 "scenes/**" = ["tests/unit/test_examples_sim_configs_load.py"]
 "scenes/benchmark/aloha*.yaml" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "scenes/benchmark/pusht.yaml" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
@@ -354,6 +356,8 @@ qwen-vlm = [
 ]
 omdet = [
   "tests/unit/test_omdet_turbo_detector.py",
+  "tests/unit/test_sam3_detector.py",
+  "tests/unit/test_sam3_segmenter.py",
 ]
 onnx-export = [
   "tests/unit/test_rtdetr_onnx_detects.py",

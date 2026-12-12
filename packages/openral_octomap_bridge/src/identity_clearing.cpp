@@ -266,53 +266,89 @@ bool identity_keeps(const IdentityKeepOut& keep, const tf2::Vector3& c, double r
   });
 }
 
-std::size_t clear_identity_cells(openral_msgs::msg::OccupancyVoxels& grid,
-                                 const std::vector<IdentityPiece>& pieces,
-                                 const IdentityKeepOut& keep) {
+namespace {
+
+// Visit every occupied cell of `grid` whose centre (base frame) may lie within `span` of
+// `centre` (base frame): `clear(idx, c)` returns whether to clear it. Returns cells cleared.
+// A grid that does not describe itself, or a non-finite centre or span, visits nothing.
+template <typename Clear>
+std::size_t clear_cells_near(openral_msgs::msg::OccupancyVoxels& grid, const tf2::Vector3& centre,
+                             double span, Clear&& clear) {
   const double res = grid.resolution;
   const std::size_t n_cells = static_cast<std::size_t>(grid.size_x) * grid.size_y * grid.size_z;
   const tf2::Quaternion q(grid.orientation.x, grid.orientation.y, grid.orientation.z,
                           grid.orientation.w);
-  if (pieces.empty() || !(res > 0.0) || n_cells == 0 || grid.occupancy.size() != n_cells ||
+  if (!(res > 0.0) || n_cells == 0 || grid.occupancy.size() != n_cells ||
       std::fabs(q.length2() - 1.0) > 1e-6) {
     return 0;
   }
   const tf2::Transform base_from_grid(q, tf2::Vector3(grid.origin.x, grid.origin.y, grid.origin.z));
-  const tf2::Transform grid_from_base = base_from_grid.inverse();
+  const tf2::Vector3 o = base_from_grid.inverse() * centre;
+  if (!std::isfinite(span) || !finite(o)) {
+    return 0;
+  }
   const long size[3] = {static_cast<long>(grid.size_x), static_cast<long>(grid.size_y),
                         static_cast<long>(grid.size_z)};
+  long first[3];
+  long last[3];
+  for (int a = 0; a < 3; ++a) {
+    first[a] = std::max<long>(0, static_cast<long>(std::ceil((o[a] - span) / res - 0.5)));
+    last[a] = std::min<long>(size[a] - 1, static_cast<long>(std::floor((o[a] + span) / res - 0.5)));
+  }
   std::size_t cleared = 0;
-  for (const auto& p : pieces) {
-    const double span = primitive_bounding_radius(p.prim) + 0.5 * res;
-    const tf2::Vector3 o = grid_from_base * p.prim.pose.getOrigin();
-    if (!std::isfinite(span) || !finite(o)) {
-      continue;
-    }
-    long first[3];
-    long last[3];
-    for (int a = 0; a < 3; ++a) {
-      first[a] = std::max<long>(0, static_cast<long>(std::ceil((o[a] - span) / res - 0.5)));
-      last[a] =
-          std::min<long>(size[a] - 1, static_cast<long>(std::floor((o[a] + span) / res - 0.5)));
-    }
-    for (long iz = first[2]; iz <= last[2]; ++iz) {
-      for (long iy = first[1]; iy <= last[1]; ++iy) {
-        for (long ix = first[0]; ix <= last[0]; ++ix) {
-          const auto idx = static_cast<std::size_t>(ix + size[0] * (iy + size[1] * iz));
-          if (grid.occupancy[idx] == 0) {
-            continue;
-          }
-          const tf2::Vector3 c =
-              base_from_grid * tf2::Vector3((static_cast<double>(ix) + 0.5) * res,
-                                            (static_cast<double>(iy) + 0.5) * res,
-                                            (static_cast<double>(iz) + 0.5) * res);
-          if (identity_covers(pieces, c, 0.5 * res) && !identity_keeps(keep, c, res)) {
-            grid.occupancy[idx] = 0;
-            ++cleared;
-          }
+  for (long iz = first[2]; iz <= last[2]; ++iz) {
+    for (long iy = first[1]; iy <= last[1]; ++iy) {
+      for (long ix = first[0]; ix <= last[0]; ++ix) {
+        const auto idx = static_cast<std::size_t>(ix + size[0] * (iy + size[1] * iz));
+        if (grid.occupancy[idx] == 0) {
+          continue;
+        }
+        const tf2::Vector3 c = base_from_grid * tf2::Vector3((static_cast<double>(ix) + 0.5) * res,
+                                                             (static_cast<double>(iy) + 0.5) * res,
+                                                             (static_cast<double>(iz) + 0.5) * res);
+        if (clear(c)) {
+          grid.occupancy[idx] = 0;
+          ++cleared;
         }
       }
     }
+  }
+  return cleared;
+}
+
+}  // namespace
+
+std::size_t clear_identity_cells(openral_msgs::msg::OccupancyVoxels& grid,
+                                 const std::vector<IdentityPiece>& pieces,
+                                 const IdentityKeepOut& keep) {
+  const double res = grid.resolution;
+  std::size_t cleared = 0;
+  for (const auto& p : pieces) {
+    cleared += clear_cells_near(
+        grid, p.prim.pose.getOrigin(), primitive_bounding_radius(p.prim) + 0.5 * res,
+        [&](const tf2::Vector3& c) {
+          return identity_covers(pieces, c, 0.5 * res) && !identity_keeps(keep, c, res);
+        });
+  }
+  return cleared;
+}
+
+std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
+                                  const std::vector<PayloadPrimitive>& body, const SelfMask& mask,
+                                  const std::vector<IdentityPiece>& keep,
+                                  const IdentityKeepOut& keep_out) {
+  if (body.size() != mask.size()) {
+    return 0;  // the mask was not built from these primitives: clear nothing
+  }
+  const double half_cell = 0.5 * grid.resolution;
+  std::size_t cleared = 0;
+  for (std::size_t i = 0; i < body.size(); ++i) {
+    cleared += clear_cells_near(grid, body[i].pose.getOrigin(),
+                                primitive_bounding_radius(body[i]) + mask.padding(i),
+                                [&](const tf2::Vector3& c) {
+                                  return mask.contains(c) && !identity_covers(keep, c, half_cell) &&
+                                         !identity_keeps(keep_out, c, grid.resolution);
+                                });
   }
   return cleared;
 }

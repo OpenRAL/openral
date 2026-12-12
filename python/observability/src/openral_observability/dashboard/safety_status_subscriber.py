@@ -15,6 +15,12 @@ The dashboard's first rclpy subscriber (`estop_publisher.py` is its first
 publisher); same shape — one node, created at launch, spun on a daemon
 thread, inert when rclpy / `openral_msgs` is unavailable. Read-only: no
 publisher, no service client, no authority over the robot.
+
+The same node also watches the ROS graph for the reasoner (``REASONER_NODE``): a
+reasoner that crashes or is killed emits no lifecycle span, so its leaving the graph
+is the only sign the console gets that a prompt would go nowhere
+(``TelemetryStore.record_node_left``). A SIGKILLed node leaves once its DDS
+participant lease expires (20 s measured on Fast-DDS), a clean exit at once.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DIAGNOSTICS_TOPIC",
+    "REASONER_NODE",
     "SAFETY_FAILURE_TOPIC",
     "SAFETY_STATUS_TOPIC",
     "SafetyStatusSubscriber",
@@ -49,6 +56,9 @@ SAFETY_FAILURE_TOPIC = topic_for(FailureSource.SAFETY)
 # The HAL lifecycle node's 1 Hz heartbeat carries its own e-stop latch (``estopped``):
 # a kernel release does not release a HAL that needs a restart, or whose re-arm failed.
 DIAGNOSTICS_TOPIC = "/diagnostics"
+# The reasoner's node name (``ReasonerNode``); the console disables prompting once it leaves.
+REASONER_NODE = "openral_reasoner"
+_GRAPH_POLL_S = 1.0
 
 
 def _guarded(
@@ -96,6 +106,7 @@ class SafetyStatusSubscriber:
         self._executor: Any = None
         self._thread: threading.Thread | None = None
         self._owns_rclpy = False
+        self._reasoner_seen = False  # only a node seen once can be said to have left
         try:
             self._start()
         except ImportError:  # reason: no ROS here; server.py reports the inert subscriber
@@ -143,6 +154,7 @@ class SafetyStatusSubscriber:
             )
         except ImportError:  # reason: no diagnostic_msgs: the kernel's latch alone, as before
             self._diagnostics = None
+        self._node.create_timer(_GRAPH_POLL_S, self._watch_reasoner)
         self._executor = SingleThreadedExecutor()
         self._executor.add_node(self._node)
         self._thread = threading.Thread(
@@ -205,6 +217,18 @@ class SafetyStatusSubscriber:
             values = {kv.key: kv.value for kv in status.values}
             if "estopped" in values:
                 self._store.set_hal_estop(str(status.name), values["estopped"] == "true")
+
+    def _watch_reasoner(self) -> None:
+        """Record the reasoner leaving the graph (runs on the spin thread, 1 Hz)."""
+        try:
+            present = REASONER_NODE in self._node.get_node_names()
+        except Exception as exc:  # reason: a graph-query hiccup must not kill the spin thread
+            _logger.warning("dashboard.graph_query_failed", error=repr(exc))
+            return
+        if self._reasoner_seen and not present:
+            _logger.warning("dashboard.reasoner_left_graph", node=REASONER_NODE)
+            self._store.record_node_left(REASONER_NODE)
+        self._reasoner_seen = present
 
     def close(self) -> None:
         """Tear down the node + executor; shut down rclpy only if we started it."""

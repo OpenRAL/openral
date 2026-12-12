@@ -159,17 +159,40 @@ if ! command -v just >/dev/null 2>&1; then
     uv tool install rust-just || warn "could not install just — \`openral\` itself is unaffected."
 fi
 
+# Add `export PATH="<dir>:$PATH"` to file $2, by default the one a bash login shell (incl.
+# `ssh host bash -lc ...`) reads: ~/.bash_profile, else ~/.bash_login, else ~/.profile. Once per
+# dir and file. Prints the file when it wrote to it.
+add_to_profile() {
+    local dir="$1" f="${2:-}" line
+    if [ -z "$f" ]; then
+        for f in "${HOME}/.bash_profile" "${HOME}/.bash_login" "${HOME}/.profile"; do
+            [ -e "$f" ] && break
+        done
+    fi
+    line="export PATH=\"${dir}:\$PATH\""
+    grep -qsxF "$line" "$f" && return 0
+    printf '\n# openral: PATH\n%s\n' "$line" >> "$f"
+    echo "$f"
+}
+
 # ── 4. PATH guidance ───────────────────────────────────────────────────────────
 
 # `uv tool install` prints its own PATH instructions; we re-emit a compact
 # version here so the user sees them even when uv decided everything was fine.
 TOOL_BIN="$(uv tool dir --bin 2>/dev/null || echo "${HOME}/.local/bin")"
+# Login shells and `ssh host bash -lc` (the Pro fleet launcher), then new terminal tabs:
+# non-login bash reads ~/.bashrc, zsh (macOS's default) ~/.zshrc.
+added="$(add_to_profile "${TOOL_BIN}")"
+case "${SHELL:-}" in
+    *zsh) rc="${HOME}/.zshrc" ;;
+    *) rc="${HOME}/.bashrc" ;;
+esac
+wrote="$(add_to_profile "${TOOL_BIN}" "${rc}")"
+added="${added}${added:+${wrote:+ and }}${wrote}"
+[ -n "${added}" ] && info "added ${TOOL_BIN} to \$PATH in ${added}"
 case ":${PATH}:" in
     *":${TOOL_BIN}:"*) ;;
-    *)
-        warn "${TOOL_BIN} is not on your \$PATH. Add this line to ~/.bashrc / ~/.zshrc:"
-        printf '  export PATH="%s:$PATH"\n' "${TOOL_BIN}"
-        ;;
+    *) warn "${TOOL_BIN} is not on this shell's \$PATH yet: open a new terminal, or run  export PATH=\"${TOOL_BIN}:\$PATH\"" ;;
 esac
 
 # ── 5. Verify ──────────────────────────────────────────────────────────────────

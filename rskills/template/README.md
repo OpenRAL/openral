@@ -137,7 +137,7 @@ sensor or scene camera names; values are the checkpoint's view names.
 
 | Field | Value |
 | --- | --- |
-| `name` | `TEMPLATE_ORG/rskill-TEMPLATE_ID` (rename to the canonical `<owner>/rskill-<model>-<robot>-<task>-<quant>` form; `rskill_publisher.py --fix-name` suggests it) |
+| `name` | `TEMPLATE_ORG/rskill-TEMPLATE_ID` (rename to the canonical `<owner>/rskill-<model>-<robot>-<task>` form; `rskill_publisher.py --fix-name` suggests it) |
 | `version` | `0.1.0` |
 | `license` | <!-- TODO --> |
 | `role` | `s1` |
