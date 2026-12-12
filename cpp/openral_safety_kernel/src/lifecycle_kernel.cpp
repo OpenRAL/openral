@@ -1875,8 +1875,27 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
       };
       const auto trip_str = [&](const WsTrip& t) -> std::string {
-        return t.set ? std::string(t.kind) + " " + name_str(t.a) + " " + name_str(t.b)
-                     : std::string();
+        // The pair's depth and why the workspace did not tolerate it (`workspace_denied`:
+        // 1 not a hand link, 2 speed, 3 lead, 4 cell outside the box; 0 none or a provider
+        // verdict), so a brake names the conjunct it failed.
+        if (!t.set) {
+          return std::string();
+        }
+        std::string out = std::string(t.kind) + " " + name_str(t.a) + " " + name_str(t.b) +
+                          " d=" + std::to_string(t.hit.min_distance) +
+                          " denied=" + std::to_string(t.hit.workspace_denied);
+        const long long sx = voxel_grid_.sx;
+        const long long sxy = sx * voxel_grid_.sy;
+        if (t.b.tag == 'v' && t.b.idx >= 0 && sxy > 0 && t.b.idx < sxy * voxel_grid_.sz) {
+          const long long idx = t.b.idx;
+          const Vec3 c =
+              voxel_center(voxel_grid_, static_cast<int>(idx % sx),
+                           static_cast<int>((idx % sxy) / sx), static_cast<int>(idx / sxy));
+          char buf[64];
+          std::snprintf(buf, sizeof(buf), " cell=(%.3f,%.3f,%.3f)", c.x, c.y, c.z);
+          out += buf;
+        }
+        return out;
       };
       // Report one collision hit. `hit` supplies BOTH identity and distance,
       // so E-stop evidence always describes a single geometry pair:
