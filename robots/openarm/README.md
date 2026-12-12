@@ -139,12 +139,14 @@ kernel could not see a hand swung into the body between the arms. It is a
 `openarm_base` (the URDF's `world -> body_link0 -> *_base_link` chain), and
 the lowering takes its geometry from `openarm.urdf` (collision **and** visual
 meshes, fetched from the pinned `openarm_description` clone). It is lowered as
-three box + hull slabs (`--tight-link openarm_body_link0=3`, sticky on
-re-lower): the foot plate, the 60 mm column and the shoulder block. One hull
-of the whole pedestal has 5.6× the mesh volume and reaches 0.12 m past the
-column, right across the bimanual workspace; the three slabs cut at the
-computed minimum-volume planes (z = 0.07 / 0.61 m) hold the mesh with hull
-overhangs of 38-68 mm. The only new exemptions are the two arm pedestals, which are bolted
+eight box + hull slabs (`--tight-link openarm_body_link0=8`, sticky on
+re-lower). One hull of the whole pedestal has 5.6× the mesh volume and reaches
+0.12 m past the column, right across the bimanual workspace. Three slabs
+(foot plate, 60 mm column, shoulder block) still reached 55 mm past the mesh,
+and a carried carton passing the chest touched that phantom by 1-2 mm with no
+physical contact (restock rs2/rs3/rs5, Spark sp1: each a latched e-stop). Eight
+cut the worst reach to 36 mm and the volume outside the mesh from 3.8 to 2.8 L;
+twelve or sixteen gain nothing more. The only new exemptions are the two arm pedestals, which are bolted
 inside the shoulder block (51 mm overlap, rigid); link1 clears the torso by
 7 mm at rest and link2 by 11.5 mm, and both stay checked. On 1000 seeded
 in-limit poses the kernel now refuses 8.2 % instead of 4.0 %. Of the 42 new
