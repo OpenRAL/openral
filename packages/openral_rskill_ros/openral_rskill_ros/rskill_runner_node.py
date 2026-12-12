@@ -2119,12 +2119,30 @@ if _ROS2_AVAILABLE:
                         )
                     else:
                         # Every refusal before anything is published or switched on.
+                        # A goal judged on the arms being home (``arms_at_home``) grasps
+                        # nothing: it need name no object, and a scene's or deploy's standing
+                        # TARGET query is dropped from its declaration (the contact allowance
+                        # stays). Else the tracker searched for an object the home prompt never
+                        # touches and its unresolved query canceled the goal (aisle m53).
+                        home_goal = self._goal_home_condition is not None
                         grasp = self._grasp_declaration_for(
                             req,
                             rskill_id=rskill_id,
-                            require_queries=tracking and _grasps(manifest),
+                            require_queries=tracking and _grasps(manifest) and not home_goal,
                             budget_s=_resolved_deadline_s(deadline_s, manifest)[0],
                         )
+                        if home_goal and grasp is not None:
+                            from openral_core import ObjectRole
+
+                            grasp = grasp.model_copy(
+                                update={
+                                    "target_queries": tuple(
+                                        q
+                                        for q in grasp.target_queries
+                                        if q.role is not ObjectRole.TARGET
+                                    )
+                                }
+                            )
                     # Station mode: perception on for an arm / gripper skill, off for a
                     # base-only one (before its goal is sent). Before the declarations: the
                     # tracker opens a declaration's queries, and starts their search timers,
