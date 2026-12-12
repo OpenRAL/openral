@@ -412,6 +412,9 @@ _EXECUTE_SKILL_SERVER_PROBE_S: float = 0.1
 #: The skill runner off the graph this long (s) with a goal in flight: the goal is lost
 #: (aisle m26: the runner process died after the drive succeeded, before its result).
 _RUNNER_GONE_S: float = 5.0
+# A query_scene answer not back this long after the question is lost (a service that died
+# mid-call never completes its future): the next query_scene is asked, not refused.
+_QUERY_SCENE_LOST_S: float = 120.0
 _EXECUTE_SKILL_SERVER_RETRY_S: float = 0.25
 _LIFECYCLE_SERVER_PROBE_S: float = 0.1
 # The HAL advertises this topic only once its backend produces a policy state; a
@@ -1187,6 +1190,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # The question awaiting its answer: a tick that asks again before it lands is
         # refused (aisle m19: a heartbeat tick re-asked each question, ~12 s each).
         self._query_scene_pending: str | None = None
+        self._query_scene_asked_at: float = 0.0  # monotonic s of the pending question
         self._clear_hold_pub: Any = None
         # kind: reward rSkills — when true, offer the read-only ``query_task_progress`` tool
         # (ask the Robometer reward monitor for a windowed progress/success
@@ -1329,7 +1333,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # the runner leave, and when the operator wait and the safety latch began.
         self._liveness_goal: tuple[bytes, float] | None = None
         self._runner_gone_since: float | None = None
-        self._operator_wait_since: float | None = None
+        # (what was said to the operator, monotonic s the wait on it started)
+        self._operator_wait_since: tuple[str, float] | None = None
         self._latched_since: float | None = None
         self._prompt_pub: Any = None
         # EmitPromptTool publishers keyed by target topic (beyond the standing
@@ -1693,6 +1698,12 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             "/openral/prompt",
             _QOS_PROMPT,
         )
+        # ClearHoldTool's, made now: one made on first use drops that first message
+        # (VOLATILE, the tracker not yet matched).
+        if self._clear_hold_pub is None and IDLString is not None:
+            self._clear_hold_pub = self.create_publisher(
+                IDLString, "/openral/object_tracker/clear_hold", 10
+            )
 
         # FailureTrigger publisher on /openral/failure/rskill — the
         # reasoner is the consumer of skill outcomes, so failed
@@ -1986,6 +1997,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # onto a deactivated node (the pre-async design could not be
         # mid-tick across a lifecycle transition; this preserves that).
         self._llm_generation += 1
+        self._query_scene_pending = None  # its answer is discarded with the generation
         self._tick_in_flight = False
         self._queued_tick = None
         self._tick_replays = 0
@@ -4644,6 +4656,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         With ``query_scene_by_reasoner`` the reasoner's own model answers instead, on the
         completion camera's latest frame (``_answer_query_scene_self``).
         """
+        lost = time.monotonic() - self._query_scene_asked_at >= _QUERY_SCENE_LOST_S
+        if self._query_scene_pending is not None and lost:
+            self.get_logger().warning(
+                f"dispatch: query_scene answer to {self._query_scene_pending!r} never came "
+                f"back in {_QUERY_SCENE_LOST_S:.0f}s; asking anew"
+            )
+            self._query_scene_pending = None
         if self._query_scene_pending is not None:
             self._note_outcome(
                 "query_scene",
@@ -4655,6 +4674,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         if self._query_scene_by_reasoner:
             self._query_scene_pending = call.question
+            self._query_scene_asked_at = time.monotonic()
             self._answer_query_scene_self(call, traceparent=traceparent)
             return
         try:
@@ -4687,6 +4707,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         req.question = call.question
         req.camera = call.camera
         self._query_scene_pending = call.question
+        self._query_scene_asked_at = time.monotonic()
         future = client.call_async(req)
         future.add_done_callback(
             lambda fut: self._on_query_scene_response(call, fut, traceparent=traceparent),
@@ -5638,7 +5659,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
           result past its budget (patience, else the skill's ``max_execution_s``) plus
           ``inflight_grace_s``, fails as lost (``_fail_inflight_goal``).
         * A question to the operator unanswered for ``operator_reply_timeout_s`` abandons
-          the active task: the mission moves on.
+          the active task: the mission moves on. Only idle time counts: the wait restarts
+          on each new thing said and while a skill runs (the reasoner acting, not waiting).
         * A safety latch nobody reset for ``operator_reply_timeout_s`` ends the mission:
           every remaining task is abandoned as blocked (the reasoner never resets a latch).
         """
@@ -5647,20 +5669,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         reply_s = float(self.get_parameter("operator_reply_timeout_s").value)
         mission = self._renderer.mission
         active = mission.active() if mission is not None else None
-        if self._renderer.awaiting_operator is None:
+        asked = self._renderer.awaiting_operator
+        if asked is None or self._active_rskill_goal is not None:
             self._operator_wait_since = None
         else:
-            if self._operator_wait_since is None:
-                self._operator_wait_since = now
-            since = self._operator_wait_since
+            if self._operator_wait_since is None or self._operator_wait_since[0] != asked:
+                self._operator_wait_since = (asked, now)
+            since = self._operator_wait_since[1]
             if reply_s > 0 and now - since >= reply_s:
-                asked = self._renderer.awaiting_operator
                 self._renderer.awaiting_operator = None
                 self._operator_wait_since = None
                 self.get_logger().warning(
                     f"reasoner.operator_reply_timeout after {reply_s:.0f}s: {asked!r}"
                 )
-                if mission is not None and active is not None and self._active_rskill_goal is None:
+                if mission is not None and active is not None:
                     self._abandon_and_advance(
                         mission,
                         active,
@@ -5681,6 +5703,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self.get_logger().error(f"reasoner.mission_blocked {verdict}")
         while (task := mission.active()) is not None:
             self._abandon_and_advance(mission, task, verdict, traceparent=None, tick=False)
+        self._latched_since = None  # the next mission gets its own full wait
 
     def _check_inflight_goal(self, now: float) -> None:
         """``_check_liveness``'s goal leg: a lost runner, or no result past the budget."""
@@ -5691,8 +5714,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         goal_handle, call, _traceparent = inflight
         goal_id = bytes(goal_handle.goal_id.uuid)
+        # The budget is the skill's, on the graph clock the runner spends it on (sim time
+        # in a sim slower than real time); the runner-gone leg stays on the wall clock.
+        graph_now = self.get_clock().now().nanoseconds * 1e-9
         if self._liveness_goal is None or self._liveness_goal[0] != goal_id:
-            self._liveness_goal = (goal_id, now)
+            self._liveness_goal = (goal_id, graph_now)
             self._runner_gone_since = None
         client = self._execute_rskill_client
         if client is not None and not client.server_is_ready():
@@ -5711,7 +5737,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         budget = patience if patience > 0 else (entry.max_execution_s if entry else None)
         if budget is None:
             return
-        elapsed = now - self._liveness_goal[1]
+        elapsed = graph_now - self._liveness_goal[1]
         if elapsed > budget + float(self.get_parameter("inflight_grace_s").value):
             self._fail_inflight_goal(
                 f"no result {elapsed:.0f}s after dispatch (budget {budget:.0f}s); the goal is lost"
