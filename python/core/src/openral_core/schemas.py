@@ -1026,8 +1026,11 @@ def collision_boxes_aabb(
         ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.2, 0.05]},
         ...     "origin_xyz_rpy": [0.3, 0.0, -0.4, 0.0, 0.0, 0.0],
         ... }
-        >>> [[round(v, 3) for v in side] for side in collision_boxes_aabb([wall])]
-        [[0.2, -0.2, -0.45], [0.4, 0.2, -0.35]]
+        >>> lo, hi = collision_boxes_aabb([wall])
+        >>> tuple(round(v, 3) for v in lo)
+        (0.2, -0.2, -0.45)
+        >>> tuple(round(v, 3) for v in hi)
+        (0.4, 0.2, -0.35)
         >>> sphere = {"shape": {"shape": "sphere", "radius_m": 0.1}}
         >>> collision_boxes_aabb([wall, sphere]) is None
         True
