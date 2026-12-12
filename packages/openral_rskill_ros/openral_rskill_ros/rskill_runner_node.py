@@ -5499,7 +5499,9 @@ if _ROS2_AVAILABLE:
 
             A standing ``payload_world`` refusal (type ``None``: the goal goes on) is reported
             whenever it was received: the kernel publishes only the transition into it, so a
-            second refused tick in a row has no newer message to show.
+            second refused tick in a row has no newer message to show. On a slot group the
+            status does not stand (the other slots of the tick are accepted right after, aisle
+            r13): there each refusal is its own transition and is read as the newest drop.
             """
             status = self._safety_status
             if (
@@ -5513,9 +5515,10 @@ if _ROS2_AVAILABLE:
                 label = drop_reason_label(int(status.drop_reason), type(status))
                 return f"{_SAFETY_STATUS_TOPIC}:{label}", None
             drop = self._last_drop
-            if drop is None or drop[0] < since_monotonic or drop[2] is None:
+            if drop is None or drop[0] < since_monotonic:
                 return None
-            self._explained_drop = (drop[3], drop[1])
+            if drop[2] is not None:  # a refusal the goal outlives explains no failure
+                self._explained_drop = (drop[3], drop[1])
             return drop[1], drop[2]
 
         def _on_safety_failure(self, msg: Any) -> None:  # reason: ROS message untyped

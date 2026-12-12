@@ -866,6 +866,35 @@ def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() 
     assert reason[1] is ROSPerceptionStale, reason
 
 
+def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_while_it_stands() -> None:
+    """The refusal is non-fatal (type ``None``) both ways the kernel shows it: followed at once
+    by the other slot's ``DROP_NONE`` (a slot group, aisle r13: the goal timed out 8 s later),
+    and standing with no newer message (consecutive refused ticks of one slot)."""
+    import time
+
+    from openral_msgs.msg import SafetyStatus
+
+    def _status(code: int) -> SafetyStatus:
+        msg = SafetyStatus()
+        msg.drop_reason = code
+        msg.detail = "payload_world_contact"
+        msg.latched = False
+        return msg
+
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        runner = runtime.skill_runner_node
+        since = time.monotonic()
+        runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
+        runner._on_safety_status(_status(SafetyStatus.DROP_NONE))  # the other arm's slot
+        grouped = runner._safety_drop_reason(since)
+        assert runner._safety_drop_reason(time.monotonic()) is None  # the next tick is its own
+        runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
+        standing = runner._safety_drop_reason(time.monotonic())  # received before this tick
+
+    for reason in (grouped, standing):
+        assert reason is not None and "payload_world" in reason[0] and reason[1] is None, reason
+
+
 def test_a_republished_standing_drop_is_not_a_new_drop() -> None:
     """The kernel republishes its standing status every second: a repeat of a drop that began
     before the tick was published must not end that tick's apply-wait (review of #487)."""
