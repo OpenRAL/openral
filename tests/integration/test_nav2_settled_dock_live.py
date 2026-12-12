@@ -143,9 +143,8 @@ def test_a_goal_that_replaces_this_one_during_a_settle_correction_is_driven_to(
 
     The base coasts off at its first two stops, so the first check drives. B is sent the moment
     the controller takes that check's path (its second ``FollowPath``); the check replans to the
-    live goal (B) at the navigation's rate while it follows, and a changed goal is never held
-    (``GlobalUpdatedGoal``). A check that only planned once would finish its path to A, verify
-    there and report B succeeded at A.
+    live goal (B) at the navigation's rate while it follows. A check that only planned once
+    would finish its path to A, verify there and report B succeeded at A.
     """
     import rclpy
     from action_msgs.msg import GoalStatus

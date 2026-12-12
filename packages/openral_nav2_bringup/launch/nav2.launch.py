@@ -327,19 +327,13 @@ DOCK_SETTLE_S = 1.0
 #: failed verifications the navigation fails into the tree's recovery; it never succeeds.
 DOCK_SETTLE_ATTEMPTS = 3
 #: The verification is a ``FollowPath`` that must succeed at once (wall clock, ms): on a still
-#: base inside the tolerance the controller succeeds before computing any command (tens of ms).
-#: Longer means it is driving a correction, so the attempt fails and the next one starts.
-#: Two rounds that each could correct left a base turning 0.07-0.15 deg after success when the
-#: last round corrected (q5090 #788 rerun, r1/r3 S1).
-DOCK_VERIFY_TIMEOUT_MS = 1000
-#: Within this distance of the goal the 1 Hz replan keeps the current path (bt_navigator's
-#: ``goal_reached_tol``, read by ``GoalReached``). Each new path resets the goal checker's and the
-#: shim's "position reached" latches (``setPlannerPath`` / ``RotationShimController::setPlan``),
-#: so a base inside 3 cm that drifted to 3.1 cm while turning (SLAM jitter is ~1 cm) lost the
-#: in-place turn and MPPI wiggled it +-15-35 deg for minutes (q5090 #788 rerun, r2 S1 and S7).
-DOCK_HOLD_PATH_RADIUS_M = 0.10
-#: ``IsPathValid``'s service timeout (ms) for the held path; a timeout replans (the safe side).
-_HOLD_PATH_CHECK_TIMEOUT_MS = 100
+#: base inside the tolerance the controller succeeds on its first cycle (under 50 ms on the q5090
+#: aisle). Any correction takes longer: the smallest one, a turn just past the 0.5 deg tolerance,
+#: needs 2*sqrt(0.0087 / 0.5) = 0.26 s at ``DIFF_DOCK_TURN_ACCEL_RAD_S2``. 1 s let a 3 deg
+#: correction finish (0.65 s) and the base coast on after the success (live test, 3 stops).
+#: Two rounds that each could correct left a base turning 0.07-0.53 deg after success when the
+#: last round corrected (q5090 #788 rerun).
+DOCK_VERIFY_TIMEOUT_MS = 200
 
 
 def _dock_differential(params: dict[str, Any]) -> None:
@@ -412,10 +406,6 @@ def _dock_differential(params: dict[str, Any]) -> None:
     progress["required_movement_radius"] = 0.05
     progress["required_movement_angle"] = 0.2
     progress["movement_time_allowance"] = 20.0
-    # ``settle_tree`` keeps the path inside this radius (``GoalReached``).
-    node = params["bt_navigator"] = params.get("bt_navigator") or {}
-    navigator = node["ros__parameters"] = node.get("ros__parameters") or {}
-    navigator["goal_reached_tol"] = DOCK_HOLD_PATH_RADIUS_M
 
 
 #: Nav2's costmap defaults, used where the params file does not set them.
@@ -562,28 +552,6 @@ def backup_recovery_tree(stock_xml: str, backup_m: float, speed_m_s: float) -> s
     return ET.tostring(tree.getroot(), encoding="unicode")
 
 
-def _hold_path_near_goal(rate: Any, path_key: str) -> None:
-    """Make the ``RateController`` ``rate`` keep ``path_key`` near the goal instead of replanning.
-
-    Its child (the planning) is wrapped in a ``Fallback``: the current path is kept while the goal
-    is unchanged (``GlobalUpdatedGoal``, which also replans on its first tick), the base is within
-    ``DOCK_HOLD_PATH_RADIUS_M`` of it (``GoalReached``) and the path is still valid
-    (``IsPathValid``: non-empty and collision-free); otherwise it replans as before.
-    """
-    import xml.etree.ElementTree as ET  # reason: launch-time only
-
-    (planning,) = list(rate)
-    rate.remove(planning)
-    hold = ET.SubElement(rate, "Fallback", name="HoldPathNearGoal")
-    keep = ET.SubElement(hold, "Sequence", name="PathStillGood")
-    ET.SubElement(ET.SubElement(keep, "Inverter"), "GlobalUpdatedGoal")
-    ET.SubElement(keep, "GoalReached", goal="{goal}")
-    ET.SubElement(
-        keep, "IsPathValid", path=path_key, server_timeout=str(_HOLD_PATH_CHECK_TIMEOUT_MS)
-    )
-    hold.append(planning)
-
-
 def settle_tree(tree_xml: str, settle_s: float, attempts: int = DOCK_SETTLE_ATTEMPTS) -> str:
     """A navigate-to-pose tree that succeeds only on a base that stands still on the goal.
 
@@ -599,17 +567,11 @@ def settle_tree(tree_xml: str, settle_s: float, attempts: int = DOCK_SETTLE_ATTE
     after a verification that commanded nothing; after ``attempts`` failed ones the navigation
     fails into the tree's recovery. It never succeeds on a pose the base is still leaving.
 
-    Inside ``DOCK_HOLD_PATH_RADIUS_M`` of the goal, the navigation's and the checks' 1 Hz replans
-    keep the current path (``_hold_path_near_goal``): every new path resets the goal checker's
-    and the rotation shim's "position reached" latches, so a base that drifted a few millimetres
-    out of the 3 cm tolerance while turning in place stopped turning and was wiggled back and forth
-    by MPPI, for minutes.
-
-    Each check follows the live goal, as the navigation does: its ``ComputePathToPose`` replans to
-    ``{goal}`` at the navigation's ``RateController`` rate (``PipelineSequence``), and a changed
-    goal is always replanned (``GlobalUpdatedGoal``), so a goal that replaces this one during the
-    checks is driven to, not a check's path to the old one; a replacement during a verification
-    makes it drive, so it fails and the next attempt goes to the new goal. Nav2's ``GoalUpdated``
+    Each check follows the live goal, as the navigation does: its ``ComputePathToPose`` replans
+    to ``{goal}`` at the navigation's ``RateController`` rate (``PipelineSequence``), so a goal
+    that replaces this one during the checks is driven to, not a check's path to the old one; a
+    replacement during a verification makes it drive, so it fails and the next attempt goes to
+    the new goal. Nav2's ``GoalUpdated``
     cannot guard the checks: a ``ReactiveFallback`` halts it on every tick they run, and a halted
     ``GoalUpdated`` only re-reads the goal (review of #826).
 
@@ -657,7 +619,6 @@ def settle_tree(tree_xml: str, settle_s: float, attempts: int = DOCK_SETTLE_ATTE
         replan = ET.SubElement(replanning, "ComputePathToPose", dict(plan.attrib))
         replan.set("name", f"{name}Path")
         replan.set("path", "{settle_path}")
-        _hold_path_near_goal(replanning, "{settle_path}")
         recheck = ET.SubElement(node, "FollowPath", dict(follow.attrib))
         recheck.set("name", f"{name}Follow")
         recheck.set("path", "{settle_path}")
@@ -676,8 +637,6 @@ def settle_tree(tree_xml: str, settle_s: float, attempts: int = DOCK_SETTLE_ATTE
     ET.SubElement(attempt, "Wait", name="StandStill", wait_duration=f"{settle_s:g}")
     verify = ET.SubElement(attempt, "Timeout", name="VerifyStill", msec=str(DOCK_VERIFY_TIMEOUT_MS))
     verify.append(check("StillGoalCheck"))
-    # The navigation's own replan last: ``check`` copies its attributes, not its wrapping.
-    _hold_path_near_goal(rate, plan.get("path", "{path}"))
     return ET.tostring(root, encoding="unicode")
 
 
@@ -712,8 +671,7 @@ def _nav_to_pose_tree_text(
         tree_text = settle_tree(tree_text, DOCK_SETTLE_S)
         tree_log += (
             f" with a settled goal check after {DOCK_SETTLE_S:g} s, verified still"
-            f" (up to {DOCK_SETTLE_ATTEMPTS} attempts), the path held within"
-            f" {DOCK_HOLD_PATH_RADIUS_M:g} m of the goal"
+            f" (up to {DOCK_SETTLE_ATTEMPTS} attempts)"
         )
     return tree_text, tree_log
 

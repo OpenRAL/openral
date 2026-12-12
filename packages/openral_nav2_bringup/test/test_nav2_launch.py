@@ -576,27 +576,8 @@ def test_controller_failure_backs_the_base_up_first_then_clears() -> None:
     assert ET.tostring(built) == ET.tostring(ET.parse(stock).getroot())
 
 
-def _assert_holds_path(rate: Any, path_key: str, planning_tag: str) -> Any:
-    """``rate`` keeps ``path_key`` near an unchanged goal, else runs its planning (returned)."""
-    (hold,) = list(rate)
-    assert hold.tag == "Fallback"
-    keep, planning = list(hold)
-    assert keep.tag == "Sequence"
-    unchanged, near, valid = list(keep)
-    # A changed goal always replans (GlobalUpdatedGoal is also true on its first tick).
-    assert unchanged.tag == "Inverter"
-    assert [c.tag for c in unchanged] == ["GlobalUpdatedGoal"]
-    assert near.tag == "GoalReached"
-    assert near.get("goal") == "{goal}"
-    # A held path must still be non-empty and collision-free.
-    assert valid.tag == "IsPathValid"
-    assert valid.get("path") == path_key
-    assert planning.tag == planning_tag
-    return planning
-
-
 def test_the_settle_tree_verifies_a_still_base_before_success() -> None:
-    """Navigation, then N x (Wait, check, Wait, Timeout(check)); the path held near the goal."""
+    """Navigation, then up to N x (Wait, check, Wait, Timeout(check)): nothing else."""
     import xml.etree.ElementTree as ET
 
     mod = _import_launch_module()
@@ -632,7 +613,8 @@ def test_the_settle_tree_verifies_a_still_base_before_success() -> None:
             replanning, recheck = list(check)
             assert replanning.tag == "RateController"
             assert replanning.get("hz") == rate.get("hz")
-            replan = _assert_holds_path(replanning, "{settle_path}", "ComputePathToPose")
+            (replan,) = list(replanning)
+            assert replan.tag == "ComputePathToPose"
             assert replan.get("goal") == "{goal}"
             assert replan.get("path") == "{settle_path}"
             assert {k: v for k, v in replan.attrib.items() if k not in ("name", "path")} == {
@@ -643,30 +625,16 @@ def test_the_settle_tree_verifies_a_still_base_before_success() -> None:
             assert {k: v for k, v in recheck.attrib.items() if k not in ("name", "path")} == {
                 k: v for k, v in follow.attrib.items() if k != "path"
             }
-        # The navigation's own replan holds its path near the goal too.
-        planning = _assert_holds_path(rate, "{path}", "RecoveryNode")
         # Still the first child of the outer recovery: a failed settle gets its recovery.
         recovery = built.find(".//RecoveryNode[@name='NavigateRecovery']")
         assert recovery is not None
         assert next(iter(recovery)) is settle
         # Unwrapped, it is the tree it was built from.
-        rate.remove(rate[0])
-        rate.append(planning)
         recovery.remove(settle)
         recovery.insert(0, navigate)
         assert ET.tostring(built) == ET.tostring(ET.fromstring(base))
     default = mod.settle_tree(Path(stock).read_text(), 1.0)
     assert f'num_attempts="{mod.DOCK_SETTLE_ATTEMPTS}"' in default
-
-
-def test_differential_docking_sets_the_path_hold_radius() -> None:
-    """``GoalReached`` reads bt_navigator's ``goal_reached_tol``: the hold radius (> 3 cm)."""
-    mod = _import_launch_module()
-    params = yaml.safe_load(_CONFIG_PATH.read_text())
-    mod._dock_differential(params)
-    navigator = params["bt_navigator"]["ros__parameters"]
-    assert navigator["goal_reached_tol"] == pytest.approx(mod.DOCK_HOLD_PATH_RADIUS_M)
-    assert mod.DOCK_HOLD_PATH_RADIUS_M > mod.DIFF_DOCK_XY_TOLERANCE_M
 
 
 def test_settle_tree_refuses_a_tree_without_the_navigation_sequence() -> None:

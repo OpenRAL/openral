@@ -114,7 +114,7 @@ The controller's success still leaves a base that may be moving: a drive ramps
 to a stop after its zero command. So the base's navigate-to-pose tree
 (`settle_tree`) follows the navigation with up to three attempts of: a 1 s `Wait`, a
 check that may correct (a fresh `ComputePathToPose` to the goal and a `FollowPath` on that
-path), another 1 s `Wait`, and a verification, the same check under a 1 s `Timeout`. On a
+path), another 1 s `Wait`, and a verification, the same check under a 200 ms `Timeout`. On a
 still base inside the tolerance the controller succeeds before commanding anything, so the
 verification passes at once; one that has to drive (the base is still moving, or settled
 outside the tolerance) times out and the next attempt corrects. `NavigateToPose`, and so the
@@ -124,15 +124,9 @@ Nav2 empties `{path}` when the controller succeeds while a replan is in flight
 (`ComputePathToPose`'s `halt()`), and a `FollowPath` on an empty path aborts a goal the base
 already reached.
 
-Within 10 cm of the goal (bt_navigator's `goal_reached_tol`) the 1 Hz replans keep the
-current path while the goal is unchanged and the path still valid (`IsPathValid`). Every new
-path resets the goal checker's and the rotation shim's "position reached" latches, so a base
-that drifted a few millimetres past the 3 cm tolerance while turning in place lost the turn
-and MPPI wiggled it ±15–35 deg for minutes (#788 rerun, 2 of 24 docks never finished).
 Each check replans to the live goal at the navigation's 1 Hz while it follows
-(`PipelineSequence` with a `RateController`), and a changed goal always replans
-(`GlobalUpdatedGoal`), so a goal that replaces this one during the checks is driven to, as in
-Nav2's own tree. Nav2's `GoalUpdated` cannot guard the checks: a `ReactiveFallback` halts it
+(`PipelineSequence` with a `RateController`), so a goal that replaces this one during the
+checks is driven to, as in Nav2's own tree. Nav2's `GoalUpdated` cannot guard the checks: a `ReactiveFallback` halts it
 on every tick, and a halted one only re-reads the goal.
 `tests/integration/test_nav2_settled_dock_live.py` runs it against a base
 that coasts 3 deg past its first stop.
