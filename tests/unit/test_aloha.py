@@ -614,6 +614,42 @@ class TestCodeRabbitFindings:
         finally:
             hal.disconnect()
 
+    def test_a_slow_mode_reread_rechecks_freshness(self, transport: SimTransport) -> None:
+        """The re-read's service calls take time; a sample that aged past the limit is refused."""
+        stamps = [time.monotonic()]
+
+        class SlowSeam(SimTorqueSeam):
+            def operating_mode(
+                self, robot_name: str, *, cmd_type: str, name: str, timeout_s: float
+            ) -> str:
+                if reread[0]:
+                    stamps[0] = time.monotonic() - 5.0  # the stream stopped meanwhile
+                return super().operating_mode(
+                    robot_name, cmd_type=cmd_type, name=name, timeout_s=timeout_s
+                )
+
+        reread = [False]
+        hal = AlohaHAL(
+            publish_fn=transport.publish,
+            state_fn=transport.state,
+            stamp_fn=lambda: stamps[0],
+            staleness_limit_s=0.5,
+        )
+        hal.attach_torque_stop(SlowSeam(arms=["follower_left", "follower_right"]))
+        hal.connect()
+        try:
+            hal.read_state()
+            stamps[0] = time.monotonic() - 5.0
+            with pytest.raises(ROSPerceptionStale):
+                hal.read_state()  # voids the mode check
+            stamps[0] = time.monotonic()
+            reread[0] = True
+            with pytest.raises(ROSPerceptionStale, match="after re-reading the modes"):
+                hal.send_action(_zero_action())
+            assert transport.calls == []
+        finally:
+            hal.disconnect()
+
     def test_applied_command_is_the_first_row(self, hal: AlohaHAL) -> None:
         """The tracking watch must judge the row that was sent, not the chunk's goal."""
         rows = [[0.0] * _N_JOINTS, [0.4] * _N_JOINTS]

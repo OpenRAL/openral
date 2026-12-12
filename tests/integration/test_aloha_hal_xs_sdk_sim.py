@@ -304,11 +304,22 @@ def test_aloha_real_mode_drives_xs_sdk_sim(xs_sim: dict[str, subprocess.Popen[by
             )
 
         _until(reached, 3.0, "the sim arms at the first-step targets")
-        time.sleep(0.2)
-        state = hal.read_state()
+
+        def hal_arms() -> dict[str, list[float]]:
+            state = hal.read_state()
+            return {side: [state.position[idx[f"{side}_{j}"]] for j in _ARM] for side in targets}
+
+        def hal_reached() -> bool:  # the HAL's own cache, not the probe's
+            try:
+                got = hal_arms()
+            except ROSPerceptionStale:
+                return False
+            return all(got[s] == pytest.approx(t, abs=1e-6) for s, t in targets.items())
+
+        _until(hal_reached, 3.0, "the HAL read-back at the first-step targets")
+        got = hal_arms()
         for side, tgt in targets.items():
-            got = [state.position[idx[f"{side}_{j}"]] for j in _ARM]
-            assert got == pytest.approx(tgt, abs=1e-6), f"{side} arm read back out of order"
+            assert got[side] == pytest.approx(tgt, abs=1e-6), f"{side} arm read back out of order"
 
         # 4. One arm silent -> stale, and the HAL refuses to command.
         xs_sim[right_ns].terminate()

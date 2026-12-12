@@ -925,6 +925,12 @@ class AlohaHAL(HALBase):
             # The stream went stale and came back: re-read before trusting it.
             log.warning("hal.aloha.modes_reverify", robot=self.description.name)
             self._verify_operating_modes()
+            age = self._stream_age()  # the service calls took time: still fresh?
+            if age > self._staleness_limit_s:
+                raise ROSPerceptionStale(
+                    f"AlohaHAL refuses to command: joint state is {age:.3f} s old after "
+                    f"re-reading the modes (limit {self._staleness_limit_s} s)."
+                )
         span = self._gripper_open - self._gripper_closed
         publish = self._publish_fn
         assert publish is not None  # connect() refuses without one
