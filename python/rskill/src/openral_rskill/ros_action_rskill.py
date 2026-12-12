@@ -31,6 +31,7 @@ schema-level tests and tooling can import this module without an
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from bisect import bisect_right
@@ -768,7 +769,11 @@ class ROSActionRskill(rSkillBase):
             if self._interface_kind == "action":
                 self._node.remove_waitable(self._client)
                 while _RETIRED_ACTION_CLIENTS:
-                    _RETIRED_ACTION_CLIENTS.pop().destroy()
+                    retired = _RETIRED_ACTION_CLIENTS.pop()
+                    # rclpy's destroy() frees the handle, then removes the waitable again,
+                    # which we already did: that second removal raises ValueError.
+                    with contextlib.suppress(ValueError):
+                        retired.destroy()
                 _RETIRED_ACTION_CLIENTS.append(self._client)
             else:
                 self._node.destroy_client(self._client)

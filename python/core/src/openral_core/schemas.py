@@ -3851,11 +3851,20 @@ class RobotDescription(BaseModel):
     def _refuse_old_schema_version(cls, data: object) -> object:
         """Refuse any ``schema_version`` but ``"0.2"``; there is no migration path.
 
+        Also refuses the retired ``home_pose`` key: it was renamed ``arms_down_pose``, and
+        dropped silently the runner would skip lowering the arms before a drive.
+
         Raises:
-            ROSConfigError: ``schema_version`` is not ``"0.2"``.
+            ROSConfigError: ``schema_version`` is not ``"0.2"``, or ``home_pose`` is set.
         """
         if not isinstance(data, Mapping):
             return data
+        if "home_pose" in data:
+            raise ROSConfigError(
+                f"robot manifest {data.get('name')!r}: `home_pose` was renamed "
+                "`arms_down_pose` (where the runner parks the arms before a drive); "
+                "`arms_home_pose` is where a policy's home prompt leaves them. Rename the key."
+            )
         version = str(data.get("schema_version", "0.2"))
         if version != "0.2":
             raise ROSConfigError(

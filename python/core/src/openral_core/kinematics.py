@@ -199,7 +199,11 @@ def link_transform(
 def hand_positions(
     description: RobotDescription, positions: Mapping[str, float]
 ) -> dict[str, NDArray[np.float64]]:
-    """Each hand's mount link (its gripper joints' parent) position in the robot's root frame.
+    """Each hand's position in the robot's root frame, keyed by its mount link.
+
+    The position is the gripper joint's child link origin, not the mount's: a wrist whose
+    last joints share the mount's origin (openarm's joints 6 and 7) turns the hand without
+    moving the mount origin, but it does move the fingers.
 
     Example:
         >>> from openral_core import RobotDescription
@@ -217,11 +221,14 @@ def hand_positions(
     ]
     parent_of = {e.child_link: e.parent_link for e in edges}
     out: dict[str, NDArray[np.float64]] = {}
-    for mount in dict.fromkeys(j.parent_link for j in grippers if j.parent_link not in fingers):
+    for joint in grippers:
+        mount = joint.parent_link
+        if mount in fingers or mount in out:
+            continue
         root = mount
         while root in parent_of:
             root = parent_of[root]
-        out[mount] = link_transform(description, root, mount, positions)[:3, 3]
+        out[mount] = link_transform(description, root, joint.child_link, positions)[:3, 3]
     return out
 
 

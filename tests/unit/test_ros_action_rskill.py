@@ -1358,3 +1358,34 @@ def test_a_waypoint_not_yet_commanded_is_never_taken_as_reached() -> None:
     )
     sent = [_one(skill.step(start)).joint_targets for _ in range(4)]
     assert sent == [[[0.0, 0.0]], [[0.0, 1.0]], [[0.0, 1.0]], [[0.0, 1.0]]]  # waits at the detour
+
+
+def test_a_retired_action_client_is_destroyed_despite_jazzys_second_removal() -> None:
+    """Jazzy's ``ActionClient.destroy`` removes the waitable we already removed: ValueError."""
+    from types import SimpleNamespace
+
+    from openral_rskill import ros_action_rskill as mod
+
+    destroyed: list[str] = []
+
+    class _JazzyClient:
+        def destroy(self) -> None:
+            destroyed.append("handle")
+            raise ValueError("list.remove(x): x not in list")
+
+    removed: list[object] = []
+    fresh = object()
+    fake = SimpleNamespace(
+        _client=fresh,
+        _interface_kind="action",
+        _node=SimpleNamespace(remove_waitable=removed.append),
+    )
+    mod._RETIRED_ACTION_CLIENTS[:] = [_JazzyClient()]
+    try:
+        mod.ROSActionRskill._shutdown_impl(fake)  # type: ignore[arg-type]  # duck-typed self
+        assert destroyed == ["handle"]
+        assert removed == [fresh]
+        assert [fresh] == mod._RETIRED_ACTION_CLIENTS
+        assert fake._client is None
+    finally:
+        mod._RETIRED_ACTION_CLIENTS.clear()

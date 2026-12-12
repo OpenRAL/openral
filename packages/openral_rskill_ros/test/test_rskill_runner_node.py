@@ -1923,6 +1923,35 @@ def test_preload_loads_the_skill_before_the_first_goal_and_rejects_goals_meanwhi
         assert len(built) == 1, "a goal matching the preload key must not reload"
 
 
+def test_a_releasing_runner_preloads_nothing_and_keeps_the_pin_after_eviction() -> None:
+    """``release_rskill_after_goal``: no preload (robots sharing a GPU would each hold a copy),
+    and every unpinned goal for the preload id loads its pinned revision, the first and the
+    one after the eviction alike, never the Hub head."""
+    revisions: list[str] = []
+
+    def _resolver(*_args: Any, **kwargs: Any) -> Any:
+        revisions.append(kwargs.get("revision", ""))
+        return _make_named_skill(kwargs.get("rskill_id", "openral/unknown"))
+
+    params = {
+        "preload_rskill_id": "openral/skill-a",
+        "preload_rskill_revision": "db46511",
+        "release_rskill_after_goal": True,
+    }
+    with _compose_harness(resolver=_resolver, runner_parameters=params) as (
+        executor,
+        runtime,
+        _s,
+        _o,
+    ):
+        node = runtime.skill_runner_node
+        _spin_for(executor, 1.0)
+        assert revisions == [], "nothing loads before the first goal"
+        _run_goal(executor, node, "openral/skill-a")
+        _run_goal(executor, node, "openral/skill-a")
+        assert revisions == ["db46511", "db46511"]
+
+
 def test_preload_hands_a_safety_violation_to_the_executor() -> None:
     """A ``ROSSafetyViolation`` raised while preloading escapes ``spin()`` (CLAUDE.md §5).
 
