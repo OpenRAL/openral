@@ -20,7 +20,10 @@ from openral_reasoner.mission import MissionState
 from openral_reasoner_ros.reasoner_node import ReasonerNode
 
 
-def _node(tasks: list[str], *, reply_s: float = 60.0) -> Any:
+def _node(
+    tasks: list[str], *, reply_s: float = 60.0, graph_clock: dict[str, float] | None = None
+) -> Any:
+    graph = graph_clock if graph_clock is not None else {"t": 0.0}
     mission = MissionState(tasks)
     advanced: list[str] = []
     notes: list[str] = []
@@ -51,6 +54,9 @@ def _node(tasks: list[str], *, reply_s: float = 60.0) -> Any:
         _core=None,
         get_parameter=lambda name: SimpleNamespace(value=params[name]),
         get_logger=lambda: log,
+        get_clock=lambda: SimpleNamespace(
+            now=lambda: SimpleNamespace(nanoseconds=int(graph["t"] * 1e9))
+        ),
         _persist_ladder_state=lambda: None,
         _emit_mission_complete=lambda *_a, **_k: notes.append("mission_complete"),
         _on_tick=lambda **_k: None,
@@ -137,3 +143,96 @@ def test_abandon_task_advances_and_is_refused_mid_skill() -> None:
     node._dispatch_abandon_task(AbandonTaskTool(reason="fell out of reach"), traceparent=None)
     assert node.advanced == ["abandoned by the reasoner: fell out of reach"]
     assert node._renderer.mission.active().text == "b"
+
+
+def test_the_operator_wait_counts_only_idle_time(monkeypatch: Any) -> None:
+    """A statement followed by a skill is not a question left hanging."""
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a", "b"])
+    node._renderer.awaiting_operator = "starting the restock"
+    node._check_liveness()
+    node._active_rskill_goal = (
+        SimpleNamespace(goal_id=SimpleNamespace(uuid=b"g1")),
+        SimpleNamespace(rskill_id="nav", patience_s=0.0),
+        None,
+    )
+    node._palette = SimpleNamespace(skill=lambda _id: None)
+    node._effective_patience_s = lambda _call: 0.0
+    clock["t"] += 120.0
+    node._check_liveness()  # a skill ran the whole time
+    node._active_rskill_goal = None
+    node._check_liveness()
+    clock["t"] += 59.0
+    node._check_liveness()
+    assert node.advanced == []
+    node._renderer.awaiting_operator = "which carton next?"  # a new question: a new wait
+    clock["t"] += 30.0
+    node._check_liveness()
+    assert node.advanced == []
+    clock["t"] += 61.0
+    node._check_liveness()
+    assert len(node.advanced) == 1 and "which carton next?" in node.advanced[0]
+
+
+def test_a_goal_budget_is_spent_on_the_graph_clock(monkeypatch: Any) -> None:
+    """A sim slower than real time does not fail a healthy goal as lost."""
+    wall = {"t": 0.0}
+    graph = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: wall["t"])
+    node = _node(["pick"], graph_clock=graph)
+    lost: list[str] = []
+    node._fail_inflight_goal = lost.append
+    node._active_rskill_goal = (
+        SimpleNamespace(goal_id=SimpleNamespace(uuid=b"g1")),
+        SimpleNamespace(rskill_id="pick"),
+        None,
+    )
+    node._execute_rskill_client = SimpleNamespace(server_is_ready=lambda: True)
+    node._effective_patience_s = lambda _call: 60.0
+    node._palette = SimpleNamespace(skill=lambda _id: None)
+    node._check_liveness()
+    wall["t"] += 1000.0  # the sim at a tenth of real time
+    graph["t"] += 100.0
+    node._check_liveness()
+    assert lost == []
+    graph["t"] += 81.0  # 60 s budget + 120 s grace on the graph clock
+    node._check_liveness()
+    assert len(lost) == 1 and "budget 60s" in lost[0]
+
+
+def test_a_latch_blocks_each_mission_after_its_own_full_wait(monkeypatch: Any) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a"])
+    node._renderer.safety_latched = True
+    node._check_liveness()
+    clock["t"] += 61.0
+    node._check_liveness()
+    assert node._renderer.mission.active() is None
+    node._renderer.mission = MissionState(["next"])
+    clock["t"] += 1.0
+    node._check_liveness()
+    assert node._renderer.mission.active() is not None, "a new mission waits its own budget"
+
+
+def test_a_query_scene_answer_that_never_comes_back_does_not_block_the_next(
+    monkeypatch: Any,
+) -> None:
+    from openral_core import QuerySceneTool
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a"])
+    asked: list[str] = []
+    node._query_scene_pending = "is the carton on the shelf?"
+    node._query_scene_asked_at = 0.0
+    node._query_scene_by_reasoner = True
+    node._answer_query_scene_self = lambda call, **_k: asked.append(call.question)
+    node._dispatch_query_scene = MethodType(ReasonerNode._dispatch_query_scene, node)
+    call = QuerySceneTool(question="where is carton 2?", camera="head")
+    node._dispatch_query_scene(call, traceparent=None)
+    assert asked == [] and "still on its way" in node.notes[-1]
+    clock["t"] += 121.0
+    node._dispatch_query_scene(call, traceparent=None)
+    assert asked == ["where is carton 2?"]
