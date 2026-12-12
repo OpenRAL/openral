@@ -1947,8 +1947,9 @@ if _ROS2_AVAILABLE:
         def _fold_applied_command(self, vision: Any, action: Any) -> None:  # noqa: ANN401  # reason: typed Action is imported only on the ROS path
             """Tell the grasp trigger what the HAL applied for ``action`` (just sent OK).
 
-            An ungrouped action is applied as sent. An ADR-0102 slot is applied only as
-            part of its composed group, once the HAL committed that very
+            An ungrouped action is applied as sent, or as the HAL's ``applied_command``
+            states when it has one (``AlohaHAL`` sends only row 0). An ADR-0102 slot is
+            applied only as part of its composed group, once the HAL committed that very
             ``(runner_session_id, tick_index)`` — then the HAL's ``last_applied_action``
             (the composed full-dof command) is it; a slot that only staged applied nothing
             yet and changes nothing. A committed group whose command the HAL cannot state
@@ -1959,7 +1960,10 @@ if _ROS2_AVAILABLE:
             case is also logged once.
             """
             if int(action.tick_group_size) <= 1:
-                vision.observe_command(action)
+                # A HAL that sends only part of the chunk (AlohaHAL: row 0) states
+                # what it applied; the watchers must judge that, not the last row.
+                applied = getattr(self._hal, "applied_command", None)
+                vision.observe_command(applied(action) if callable(applied) else action)
                 return
             if not hasattr(self._hal, "last_applied_action"):
                 if not self._warned_no_applied_action:

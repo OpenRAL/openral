@@ -415,6 +415,8 @@ class SimTorqueSeam:
             (``arm``: ``position``, ``gripper``: ``current_based_position``);
             pass the bring-up yaml's ``linear_position`` gripper to model a
             rig nobody switched.
+        group_joints: The arm group's joints in command order
+            (``group_joint_names``); stock ViperX order by default.
 
     Example:
         >>> from openral_hal.sim_transport import SimTorqueSeam
@@ -436,6 +438,14 @@ class SimTorqueSeam:
         failing: Sequence[str] = (),
         faults: Mapping[str, Exception] | None = None,
         modes: Mapping[str, str] | None = None,
+        group_joints: Sequence[str] = (
+            "waist",
+            "shoulder",
+            "elbow",
+            "forearm_roll",
+            "wrist_angle",
+            "wrist_rotate",
+        ),
     ) -> None:
         """Every listed arm starts torqued on."""
         self._torque: dict[str, bool] = {arm: True for arm in arms}
@@ -445,6 +455,7 @@ class SimTorqueSeam:
         self._modes = dict(
             modes if modes is not None else {"arm": "position", "gripper": "current_based_position"}
         )
+        self._group_joints = list(group_joints)
 
     def torque_enable(
         self, robot_name: str, *, group: str, enable: bool, timeout_s: float
@@ -467,6 +478,12 @@ class SimTorqueSeam:
         if robot_name not in self._torque or name not in self._modes:
             raise ROSRuntimeError(f"/{robot_name}/get_robot_info has no {cmd_type} {name!r}")
         return self._modes[name]
+
+    def group_joint_names(self, robot_name: str, *, name: str, timeout_s: float) -> list[str]:
+        """Report group *name*'s joints in command order (stock ViperX unless overridden)."""
+        if robot_name not in self._torque or name not in self._modes:
+            raise ROSRuntimeError(f"/{robot_name}/get_robot_info has no group {name!r}")
+        return list(self._group_joints)
 
     def torque(self, robot_name: str) -> bool:
         """Whether *robot_name* is currently torqued on."""

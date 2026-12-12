@@ -145,36 +145,40 @@ def xs_sim(tmp_path: Path) -> Iterator[dict[str, subprocess.Popen[bytes]]]:
     motor.write_text(yaml.safe_dump(_MOTOR_CONFIG))
     modes.write_text(yaml.safe_dump(_MODE_CONFIG))
     tag = f"xs{os.getpid()}"
-    procs = {}
-    logs = []
-    for side in ("left", "right"):
-        ns = f"{tag}_follower_{side}"
-        log = (tmp_path / f"{side}.log").open("wb")
-        logs.append(log)
-        procs[ns] = subprocess.Popen(  # reason: our interpreter + a located upstream script
-            [
-                sys.executable,
-                str(_XS_SDK_SIM),
-                "--ros-args",
-                "-r",
-                f"__ns:=/{ns}",
-                "-p",
-                f"motor_configs:={motor}",
-                "-p",
-                f"mode_configs:={modes}",
-                "-p",
-                f"robot_description:={_urdf()}",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=log,
-        )
+    procs: dict[str, subprocess.Popen[bytes]] = {}
+    logs: list[Any] = []  # reason: binary file handles
     try:
+        for side in ("left", "right"):
+            ns = f"{tag}_follower_{side}"
+            log = (tmp_path / f"{side}.log").open("wb")
+            logs.append(log)
+            procs[ns] = subprocess.Popen(  # reason: our interpreter + a located upstream script
+                [
+                    sys.executable,
+                    str(_XS_SDK_SIM),
+                    "--ros-args",
+                    "-r",
+                    f"__ns:=/{ns}",
+                    "-p",
+                    f"motor_configs:={motor}",
+                    "-p",
+                    f"mode_configs:={modes}",
+                    "-p",
+                    f"robot_description:={_urdf()}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+            )
         yield procs
     finally:
         for p in procs.values():
             p.terminate()
         for p in procs.values():
-            p.wait(timeout=10)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
         for log in logs:
             log.close()
 

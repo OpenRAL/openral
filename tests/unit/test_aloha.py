@@ -319,9 +319,9 @@ class TestSendActionSplit:
             hal.attach_transport(transport.publish, transport.state)
 
     def test_bad_gripper_range_rejected(self) -> None:
-        for bad in ((1.0,), (1.0, 1.0), (0.5, float("nan")), (float("inf"), 1.0)):
+        for bad in ((1.0,), (1.0, 1.0), (0.5, float("nan")), (float("inf"), 1.0), (0.6, "open")):
             with pytest.raises(ROSConfigError, match="closed, open"):
-                AlohaHAL(gripper_cmd_range=bad)
+                AlohaHAL(gripper_cmd_range=bad)  # type: ignore[arg-type]  # reason: the guard under test
 
     def test_gripper_overshoot_is_clamped_to_the_calibrated_stops(
         self, transport: SimTransport
@@ -395,14 +395,14 @@ class TestSendActionSplit:
             publish_fn=transport.publish,
             state_fn=transport.state,
             stamp_fn=lambda: stamps[0],
-            staleness_limit_s=0.05,
+            staleness_limit_s=0.5,  # wide: a descheduled worker must not flip a verdict
         )
         seam = _seam()
         hal.attach_torque_stop(seam)
         hal.connect()
         try:
             hal.read_state()  # fresh
-            stamps[0] = time.monotonic() - 1.0  # the driver went away
+            stamps[0] = time.monotonic() - 5.0  # the driver went away
             with pytest.raises(ROSPerceptionStale):
                 hal.read_state()
             with pytest.raises(ROSPerceptionStale):
@@ -426,13 +426,13 @@ class TestSendActionSplit:
             publish_fn=transport.publish,
             state_fn=transport.state,
             stamp_fn=lambda: stamps[0],
-            staleness_limit_s=0.05,
+            staleness_limit_s=0.5,  # wide: a descheduled worker must not flip a verdict
         )
         hal.attach_torque_stop(_seam())
         hal.connect()
         try:
             hal.read_state()
-            stamps[0] = time.monotonic() - 0.3  # executor stalled 300 ms
+            stamps[0] = time.monotonic() - 1.0  # executor stalled 1 s
             with pytest.raises(ROSPerceptionStale):
                 hal.read_state()
             stamps[0] = time.monotonic()
@@ -534,6 +534,98 @@ class TestSendActionSplit:
 
 
 # ── Safety ────────────────────────────────────────────────────────────────────
+
+
+class TestCodeRabbitFindings:
+    """Guards added for the #555 review threads."""
+
+    def test_a_publish_fault_after_a_partial_send_estops_both_arms(
+        self, transport: SimTransport
+    ) -> None:
+        """Left arm got its target, then a publish failed: torque off both, not a skipped tick."""
+        sent: list[str] = []
+
+        def publish(topic: str, payload: dict[str, object]) -> None:
+            if len(sent) == 2:  # the right arm's joint_group
+                raise RuntimeError("publisher gone")
+            sent.append(topic)
+            transport.publish(topic, payload)
+
+        seam = _seam()
+        hal = AlohaHAL(publish_fn=publish, state_fn=transport.state)
+        hal.attach_torque_stop(seam)
+        hal.connect()
+        with pytest.raises(ROSEStopRequested):
+            hal.send_action(_zero_action())
+        assert not seam.torque("follower_left")
+        assert not seam.torque("follower_right")
+
+    def test_a_publish_fault_before_any_send_is_not_an_estop(self, transport: SimTransport) -> None:
+        def publish(topic: str, payload: dict[str, object]) -> None:
+            raise RuntimeError("publisher gone")
+
+        seam = _seam()
+        hal = AlohaHAL(publish_fn=publish, state_fn=transport.state)
+        hal.attach_torque_stop(seam)
+        hal.connect()
+        try:
+            with pytest.raises(RuntimeError, match="publisher gone"):
+                hal.send_action(_zero_action())
+            assert seam.torque("follower_left")
+        finally:
+            hal.disconnect()
+
+    def test_a_reordered_vendor_arm_group_is_refused(self, transport: SimTransport) -> None:
+        """JointGroupCommand.cmd follows the motor config's order; a swap would cross joints."""
+        hal = AlohaHAL(publish_fn=transport.publish, state_fn=transport.state)
+        order = ("shoulder", "waist", "elbow", "forearm_roll", "wrist_angle", "wrist_rotate")
+        hal.attach_torque_stop(_seam(group_joints=order))
+        with pytest.raises(ROSConfigError, match="in that order"):
+            hal.connect()
+
+    def test_the_mode_hint_names_the_failing_group(self, transport: SimTransport) -> None:
+        hal = AlohaHAL(publish_fn=transport.publish, state_fn=transport.state)
+        modes = {"arm": "pwm", "gripper": "current_based_position"}
+        hal.attach_torque_stop(_seam(modes=modes))
+        with pytest.raises(ROSConfigError) as err:
+            hal.connect()
+        assert "{cmd_type: group, name: arm, mode: position}" in str(err.value)
+        assert "name: gripper" not in str(err.value)
+
+    def test_an_unobserved_gap_rereads_the_modes(self, transport: SimTransport) -> None:
+        """Node inactive (no reads) while xs_sdk relaunched: the stream looks fresh again."""
+        stamps = [time.monotonic()]
+        hal = AlohaHAL(
+            publish_fn=transport.publish,
+            state_fn=transport.state,
+            stamp_fn=lambda: stamps[0],
+            staleness_limit_s=0.05,
+        )
+        seam = _seam()
+        hal.attach_torque_stop(seam)
+        hal.connect()
+        try:
+            time.sleep(0.1)  # nobody read the stream; xs_sdk came back in bring-up modes
+            seam._modes["gripper"] = "linear_position"
+            stamps[0] = time.monotonic()
+            with pytest.raises(ROSConfigError, match="linear_position"):
+                hal.send_action(_zero_action())
+            assert transport.calls == []
+        finally:
+            hal.disconnect()
+
+    def test_applied_command_is_the_first_row(self, hal: AlohaHAL) -> None:
+        """The tracking watch must judge the row that was sent, not the chunk's goal."""
+        rows = [[0.0] * _N_JOINTS, [0.4] * _N_JOINTS]
+        action = Action(
+            control_mode=ControlMode.JOINT_POSITION,
+            horizon=2,
+            joint_targets=rows,
+            stamp_ns=time.time_ns(),
+        )
+        applied = hal.applied_command(action)
+        assert applied.joint_targets == [rows[0]]
+        assert applied.horizon == 1
 
 
 class TestSafety:
@@ -668,12 +760,12 @@ class TestStaleness:
             publish_fn=transport.publish,
             state_fn=transport.state,
             stamp_fn=lambda: stamps[0],
-            staleness_limit_s=0.05,
+            staleness_limit_s=0.5,  # wide: a descheduled worker must not flip a verdict
         )
         hal.attach_torque_stop(_seam())
         hal.connect()
         try:
-            time.sleep(0.1)
+            stamps[0] = time.monotonic() - 5.0
             with pytest.raises(ROSPerceptionStale):
                 hal.read_state()  # the stream stopped: stale
             stamps[0] = time.monotonic() - 0.02

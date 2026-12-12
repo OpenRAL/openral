@@ -219,11 +219,12 @@ def test_aloha_bridge_publishes_xs_sdk_messages_and_merges_state() -> None:
             by_name = dict(zip(_ALOHA_JOINTS, position, strict=True))
             assert by_name["right_waist"] == pytest.approx(1.0)
             # The gripper is the finger position (as upstream get_qpos), not the
-            # motor angle (9.0); its effort is the gripper motor's.
+            # motor angle (9.0), which gripper_motor_positions reports instead.
             assert by_name["left_gripper"] == pytest.approx(0.25)  # (1.25 - 1) / (2 - 1)
             assert by_name["right_gripper"] == pytest.approx(0.75)
-            effort = dict(zip(_ALOHA_JOINTS, transport.state()["effort"], strict=True))  # type: ignore[call-overload]  # reason: raw dict value
-            assert effort["right_gripper"] == pytest.approx(41.0)
+            assert transport.gripper_motor_positions() == {"left": 9.0, "right": 9.0}
+            # xs_sdk effort is motor current (mA), not N·m: reported as not measured.
+            assert transport.state()["effort"] == []
             # Only waist + gripper arrived per side: still infinitely stale.
             assert transport.last_arrival() == 0.0
         finally:
@@ -271,6 +272,76 @@ def test_aloha_bridge_one_silent_arm_is_stale_and_missing() -> None:
             velocity = transport.state()["velocity"]
             assert isinstance(velocity, list)
             assert velocity[6] == pytest.approx(0.5)  # 1 m/s over a 2 m finger span
+        finally:
+            helper.destroy_node()
+            node.destroy_node()
+
+
+@_needs_interbotix
+def test_aloha_bridge_never_freshens_a_joint_without_a_position() -> None:
+    """Names without positions are not a measurement; an omitted joint ages.
+
+    Both arms first send names with an empty ``position`` (nothing is cached), then
+    full frames (fresh), then frames that omit ``shoulder``: the stream still
+    arrives, but ``last_arrival`` stays at the last frame that carried it.
+    """
+    from openral_hal.interbotix_transport import InterbotixXSTransport
+    from rclpy.qos import QoSProfile, QoSReliabilityPolicy
+    from sensor_msgs.msg import JointState as RosJointState
+
+    names = [n.removeprefix("left_") for n in _ALOHA_JOINTS[:7]] + ["left_finger"]
+
+    with _rclpy_session() as rclpy:
+        node = rclpy.create_node("openral_hil_aloha_bridge_positions")
+        helper = rclpy.create_node("openral_hil_aloha_bridge_positions_helper")
+        try:
+            transport = InterbotixXSTransport(
+                node,
+                arm_namespaces=("p_left", "p_right"),
+                joint_names=_ALOHA_JOINTS,
+                gripper_name="gripper",
+                gripper_position_range=(1.0, 3.0),
+            )
+            qos = QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10)
+            pubs = [
+                helper.create_publisher(RosJointState, f"/{ns}/joint_states", qos)
+                for ns in ("p_left", "p_right")
+            ]
+
+            def pump(msg: Any, until: Any) -> None:  # reason: rclpy message + predicate
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not until():
+                    for pub in pubs:
+                        pub.publish(msg)
+                    rclpy.spin_once(node, timeout_sec=0.05)
+
+            empty = RosJointState()
+            empty.name = names
+            sent = [0]
+
+            def count_empty() -> bool:
+                sent[0] += 1
+                return sent[0] > 10
+
+            pump(empty, count_empty)
+            assert transport.missing_joints() == _ALOHA_JOINTS
+            assert transport.last_arrival() == 0.0
+
+            full = RosJointState()
+            full.name = names
+            full.position = [0.1] * 7 + [2.0]
+            pump(full, lambda: transport.last_arrival() > 0.0)
+            for _ in range(60):  # drain full frames still queued (depth 10 per arm)
+                rclpy.spin_once(node, timeout_sec=0.02)
+            partial_from = time.monotonic()
+            assert 0.0 < transport.last_arrival() <= partial_from
+
+            partial = RosJointState()
+            partial.name = [n for n in names if n != "shoulder"]
+            partial.position = [0.2] * 6 + [2.0]
+            later = time.monotonic() + 0.3
+            pump(partial, lambda: time.monotonic() > later)
+            assert transport.last_arrival() <= partial_from  # shoulder never refreshed
         finally:
             helper.destroy_node()
             node.destroy_node()

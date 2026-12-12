@@ -21,11 +21,11 @@ This transport carries the whole ``xs_sdk`` contract ``AlohaHAL`` speaks:
   manifest's 14-joint order. The manifest gripper is read the way upstream
   ``real_env.get_qpos`` reads it: the ``left_finger`` position (metres),
   normalised onto ``[0, 1]`` with ``gripper_position_range``, velocity by
-  the same span; its effort is the gripper motor's. Every effort stays
-  ``xs_sdk`` present current (mA). Names outside the manifest are dropped.
-  ``last_arrival`` is the *older* arm's newest arrival, and ``0.0`` until
-  both arms reported and every manifest joint has arrived, so a silent arm
-  or a missing joint reads stale instead of zero-filled.
+  the same span. Effort is left empty (not measured): ``xs_sdk`` reports
+  present current (mA), not N·m. Names outside the manifest are dropped.
+  ``last_arrival`` is the oldest per-joint arrival, and ``0.0`` until every
+  manifest joint's position has arrived, so a silent arm, a missing joint or
+  one a stream keeps omitting reads stale instead of zero-filled.
 * **Stop** — ``openral_hal.aloha.InterbotixStopSeam``: the torque-off stop,
   plus a read-only ``/<robot_name>/get_robot_info`` probe ``AlohaHAL`` uses
   to confirm each arm's operating modes before its first command.
@@ -79,7 +79,7 @@ class InterbotixXSTransport:
         joint_names: The HAL's 14 joint names in manifest order
             (``left_waist`` … ``right_gripper``).
         gripper_name: The ``xs_sdk`` single motor of each gripper (the HAL's
-            ``gripper_name``); its effort becomes the manifest gripper's.
+            ``gripper_name``); its angle is ``gripper_motor_positions``.
         gripper_position_range: ``(closed, open)`` ``left_finger`` metres the
             gripper read-back is normalised with.
 
@@ -162,9 +162,10 @@ class InterbotixXSTransport:
         self._known = set(self._joint_names)
         self._gripper_name = gripper_name
         self._closed, self._span = bounds[0], bounds[1] - bounds[0]
+        # (position, velocity, arrival) per manifest joint; a joint is stamped only
+        # when a message carries its position, so an omitted joint ages.
         self._latest: dict[str, tuple[float, float, float]] = {}
         self._gripper_motor: dict[str, float] = {}
-        self._side_stamps: dict[str, float] = {}
         self._node = node
         self._srv_type: Any = TorqueEnable  # reason: interbotix_xs_msgs types are ROS-only
         self._info_type: Any = RobotInfo  # reason: interbotix_xs_msgs types are ROS-only
@@ -255,25 +256,30 @@ class InterbotixXSTransport:
         publisher.publish(out)
 
     def state(self) -> dict[str, object]:
-        """Newest merged state in manifest order; an unheard joint reads 0.0."""
+        """Newest merged state in manifest order; an unheard joint reads 0.0.
+
+        ``effort`` is empty (not measured): ``xs_sdk`` reports motor current
+        in mA, not N·m, and no calibrated conversion exists.
+        """
         rows = [self._latest.get(n, (0.0, 0.0, 0.0)) for n in self._joint_names]
         return {
             "name": list(self._joint_names),
             "position": [r[0] for r in rows],
             "velocity": [r[1] for r in rows],
-            "effort": [r[2] for r in rows],
+            "effort": [],
         }
 
     def last_arrival(self) -> float:
-        """Older arm's newest ``time.monotonic()`` arrival.
+        """Oldest per-joint ``time.monotonic()`` arrival across every manifest joint.
 
-        ``0.0`` (infinitely stale) until both arms reported *and* every
-        manifest joint has arrived: ``state`` zero-fills a missing joint, and
-        a fresh-looking state with zeros in it is a command to slew home.
+        ``0.0`` (infinitely stale) until every manifest joint's position has
+        arrived: ``state`` zero-fills a missing joint, and a fresh-looking
+        state with zeros in it is a command to slew home. Per joint, so a
+        stream that keeps arriving but omits a joint still goes stale.
         """
-        if len(self._side_stamps) < len(_SIDES) or self.missing_joints():
+        if self.missing_joints():
             return 0.0
-        return min(self._side_stamps.values())
+        return min(self._latest[n][2] for n in self._joint_names)
 
     def gripper_motor_positions(self) -> dict[str, float]:
         """Newest gripper *motor* angle (radians) per side, keyed ``left`` / ``right``.
@@ -294,32 +300,35 @@ class InterbotixXSTransport:
         """Prefix one arm's ``xs_sdk`` names, read the gripper off the finger, merge."""
         positions = list(msg.position)
         velocities = list(msg.velocity)
-        efforts = list(msg.effort)
 
-        def row(i: int) -> tuple[float, float, float]:
-            return (
-                positions[i] if i < len(positions) else 0.0,
-                velocities[i] if i < len(velocities) else 0.0,
-                efforts[i] if i < len(efforts) else 0.0,
-            )
+        now = time.monotonic()
+
+        def row(i: int) -> tuple[float, float, float] | None:
+            """(position, velocity, now), or ``None`` if the message has no position for it."""
+            if i >= len(positions):
+                return None  # names without positions are not a measurement
+            return (positions[i], velocities[i] if i < len(velocities) else 0.0, now)
 
         raw = [str(n) for n in msg.name]
         for i, name in enumerate(raw):
             joint = f"{side}_{name}"
             if joint in self._known and joint != f"{side}_gripper":  # filled from the finger
-                self._latest[joint] = row(i)
+                r = row(i)
+                if r is not None:
+                    self._latest[joint] = r
+        if self._gripper_name in raw:
+            motor = row(raw.index(self._gripper_name))
+            if motor is not None:
+                self._gripper_motor[side] = motor[0]
         if _FINGER_JOINT in raw:
-            p, v, _ = row(raw.index(_FINGER_JOINT))
-            effort = 0.0
-            if self._gripper_name in raw:
-                motor_angle, _, effort = row(raw.index(self._gripper_name))
-                self._gripper_motor[side] = motor_angle
-            self._latest[f"{side}_gripper"] = (
-                (p - self._closed) / self._span,
-                v / self._span,
-                effort,
-            )
-        self._side_stamps[side] = time.monotonic()
+            finger = row(raw.index(_FINGER_JOINT))
+            if finger is not None:
+                p, v, _ = finger
+                self._latest[f"{side}_gripper"] = (
+                    (p - self._closed) / self._span,
+                    v / self._span,
+                    now,
+                )
 
     def torque_enable(
         self, robot_name: str, *, group: str, enable: bool, timeout_s: float
@@ -381,6 +390,19 @@ class InterbotixXSTransport:
             ROSRuntimeError: If the service is absent, does not answer within
                 ``timeout_s`` (discovery and reply share it), or fails.
         """
+        return str(self._robot_info(robot_name, cmd_type, name, timeout_s).mode)
+
+    def group_joint_names(self, robot_name: str, *, name: str, timeout_s: float) -> list[str]:
+        """The joints of group ``name`` in ``JointGroupCommand.cmd`` order (``get_robot_info``).
+
+        Raises:
+            ROSConfigError: If ``robot_name`` was not declared at wire-up.
+            ROSRuntimeError: As ``operating_mode``.
+        """
+        info = self._robot_info(robot_name, "group", name, timeout_s)
+        return [str(n) for n in info.joint_names]
+
+    def _robot_info(self, robot_name: str, cmd_type: str, name: str, timeout_s: float) -> Any:  # noqa: ANN401  # reason: interbotix_xs_msgs RobotInfo.Response, imported at wire-up
         from openral_core.exceptions import ROSConfigError, ROSRuntimeError  # noqa: PLC0415
 
         client = self._info_clients.get(robot_name)
@@ -407,7 +429,7 @@ class InterbotixXSTransport:
         exc = future.exception()
         if exc is not None:
             raise ROSRuntimeError(f"/{robot_name}/get_robot_info: {exc}") from exc
-        return str(future.result().mode)
+        return future.result()
 
     def close(self) -> None:
         """Destroy the command/state endpoints and the helper node (lifecycle cleanup)."""

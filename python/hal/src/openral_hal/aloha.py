@@ -445,6 +445,9 @@ _DEFAULT_ALOHA_JOINT_STATE_TOPIC: str = "/joint_states"
 # The two follower arms of a real ALOHA run under these namespaces (#250).
 _TORQUE_GROUP_ALL = "all"
 
+# One ViperX arm's joints in xs_sdk's (and the manifest's) order.
+_XS_ARM_JOINTS = ("waist", "shoulder", "elbow", "forearm_roll", "wrist_angle", "wrist_rotate")
+
 
 def _closed_open(name: str, value: Sequence[float]) -> tuple[float, float]:
     """Validate a ``(closed, open)`` calibration pair: two distinct finite values.
@@ -452,16 +455,18 @@ def _closed_open(name: str, value: Sequence[float]) -> tuple[float, float]:
     Raises:
         ROSConfigError: Otherwise.
     """
-    if (
-        isinstance(value, str)
-        or len(value) != 2  # noqa: PLR2004
-        or not all(math.isfinite(float(v)) for v in value)
-        or float(value[0]) == float(value[1])
-    ):
-        raise ROSConfigError(
-            f"AlohaHAL {name} must be two distinct finite values (closed, open); got {value!r}."
-        )
-    return (float(value[0]), float(value[1]))
+    bad = ROSConfigError(
+        f"AlohaHAL {name} must be two distinct finite values (closed, open); got {value!r}."
+    )
+    if isinstance(value, str) or len(value) != 2:  # noqa: PLR2004
+        raise bad
+    try:
+        closed, opened = float(value[0]), float(value[1])
+    except (TypeError, ValueError) as exc:
+        raise bad from exc
+    if not (math.isfinite(closed) and math.isfinite(opened)) or closed == opened:
+        raise bad
+    return (closed, opened)
 
 
 _PublishFn = Callable[[str, dict[str, object]], None]
@@ -490,6 +495,10 @@ class InterbotixStopSeam(Protocol):
         Read-only. Raises ``ROSRuntimeError`` if the service is absent or
         does not answer within ``timeout_s``.
         """
+        ...
+
+    def group_joint_names(self, robot_name: str, *, name: str, timeout_s: float) -> list[str]:
+        """Group ``name``'s joints in ``JointGroupCommand.cmd`` order (``get_robot_info``)."""
         ...
 
 
@@ -703,6 +712,9 @@ class AlohaHAL(HALBase):
         # relaunch comes back in the bring-up modes).
         self._modes_verified: bool = False
         self._stream_was_fresh: bool = False
+        # When the stream was last looked at; a longer gap than the staleness limit
+        # (node inactive, executor stalled) could hide an xs_sdk relaunch.
+        self._last_observed: float = 0.0
 
         self._connected: bool = False
         self._last_state_time: float = 0.0
@@ -917,44 +929,82 @@ class AlohaHAL(HALBase):
         publish = self._publish_fn
         assert publish is not None  # connect() refuses without one
         left_ns, right_ns = self._arm_namespaces  # validated distinct pair
+        payloads: list[tuple[str, dict[str, object]]] = []
         for ns, arm, grip in ((left_ns, step[0:6], step[6]), (right_ns, step[7:13], step[13])):
-            publish(f"/{ns}/commands/joint_group", {"name": self._arm_group, "cmd": list(arm)})
-            publish(
-                f"/{ns}/commands/joint_single",
-                # Clamped: an overshoot past [0, 1] must not drive past the calibrated stops.
-                {
-                    "name": self._gripper_name,
-                    "cmd": self._gripper_closed + min(max(grip, 0.0), 1.0) * span,
-                },
+            payloads.append(
+                (f"/{ns}/commands/joint_group", {"name": self._arm_group, "cmd": list(arm)})
             )
+            # Clamped: an overshoot past [0, 1] must not drive past the calibrated stops.
+            grip_cmd = self._gripper_closed + min(max(grip, 0.0), 1.0) * span
+            payloads.append(
+                (f"/{ns}/commands/joint_single", {"name": self._gripper_name, "cmd": grip_cmd})
+            )
+        for k, (topic, payload) in enumerate(payloads):
+            try:
+                publish(topic, payload)
+            except Exception:  # reason: any fault after a partial send must stop both arms
+                if k == 0:
+                    raise  # nothing left this HAL; the old targets still agree
+                log.critical("hal.aloha.partial_command", robot=self.description.name, topic=topic)
+                # One arm has the new target, the other the old: cut torque on both.
+                # estop() raises ROSEStopRequested (the fault stays its __context__).
+                self.estop()
         log.debug(
             "hal.send_action",
             robot=self.description.name,
             horizon=action.horizon,
         )
 
+    def applied_command(self, action: Action) -> Action:
+        """The command ``send_action`` applies for ``action``: its first row only.
+
+        The lifecycle node folds this, not the chunk, into the tracking watch
+        and grasp trigger, which read the last row as the goal — for ALOHA
+        that row was never sent.
+        """
+        if not action.joint_targets:
+            return action
+        return action.model_copy(
+            update={"joint_targets": [list(action.joint_targets[0])], "horizon": 1}
+        )
+
     def _stream_age(self) -> float:
-        """Age of the newest sample covering both arms; latch a stale-after-fresh stream.
+        """Age of the newest sample covering both arms; void the mode check on a gap.
 
         Nothing received yet (``stamp_fn`` → 0.0) is infinitely stale, never
-        "fresh at connect()". Once a ``stamp_fn`` stream has been fresh, going
-        stale voids the operating-mode check (the lifecycle node polls
-        ``read_state`` on its joint-state timer, so a relaunch is seen).
+        "fresh at connect()". With a ``stamp_fn``, the operating-mode check is
+        voided (re-read before the next command) when a once-fresh stream goes
+        stale, or when nobody looked at the stream for longer than the
+        staleness limit — the lifecycle timer stops while the node is
+        inactive, so an ``xs_sdk`` relaunch in that window is never seen stale.
         """
+        now = time.monotonic()
         if self._stamp_fn is not None:
             last = self._stamp_fn()
-            age = float("inf") if last <= 0.0 else time.monotonic() - last
+            age = float("inf") if last <= 0.0 else now - last
         else:
-            age = time.monotonic() - self._last_state_time
+            age = now - self._last_state_time
+        unobserved = now - self._last_observed > self._staleness_limit_s
+        self._last_observed = now
+        stale_after_fresh = age > self._staleness_limit_s and self._stream_was_fresh
         if age <= self._staleness_limit_s:
             self._stream_was_fresh = True
-        elif self._stamp_fn is not None and self._stream_was_fresh and self._modes_verified:
+        if (
+            self._stamp_fn is not None
+            and self._modes_verified
+            and (stale_after_fresh or unobserved)
+        ):
             self._modes_verified = False
             log.warning(
                 "hal.aloha.modes_unverified",
                 robot=self.description.name,
                 age_s=age,
-                reason="joint-state stream went stale; modes re-read before the next command",
+                reason=(
+                    "joint-state stream went stale"
+                    if stale_after_fresh
+                    else "stream unobserved past the staleness limit"
+                )
+                + "; modes re-read before the next command",
             )
         return age
 
@@ -986,15 +1036,23 @@ class AlohaHAL(HALBase):
                     ns, cmd_type=cmd_type, name=name, timeout_s=self._stop_timeout_s
                 )
                 if got != want:
-                    wrong.append(f"/{ns} {cmd_type} {name!r} is {got!r}, needs {want!r}")
+                    wrong.append(
+                        f"/{ns} {cmd_type} {name!r} is {got!r}, needs {want!r} (`ros2 service "
+                        f"call /{ns}/set_operating_modes interbotix_xs_msgs/srv/OperatingModes "
+                        f'"{{cmd_type: {cmd_type}, name: {name}, mode: {want}}}"`)'
+                    )
+            # JointGroupCommand.cmd follows the vendor group's order, not the manifest's.
+            order = seam.group_joint_names(ns, name=self._arm_group, timeout_s=self._stop_timeout_s)
+            if list(order) != list(_XS_ARM_JOINTS):
+                wrong.append(
+                    f"/{ns} group {self._arm_group!r} joints are {list(order)}, "
+                    f"need {list(_XS_ARM_JOINTS)} in that order (fix the motor config)"
+                )
         if wrong:
             raise ROSConfigError(
                 "AlohaHAL refuses to command: "
                 + "; ".join(wrong)
-                + ". Switch it on the rig (upstream setup_follower_bot, or "
-                "`ros2 service call /<ns>/set_operating_modes "
-                "interbotix_xs_msgs/srv/OperatingModes "
-                '"{cmd_type: single, name: gripper, mode: current_based_position}"`).'
+                + ". Switch it on the rig (upstream setup_follower_bot, or the call shown)."
             )
         log.info(
             "hal.aloha.operating_modes_verified",
@@ -1004,6 +1062,7 @@ class AlohaHAL(HALBase):
             gripper_mode=_GRIPPER_OPERATING_MODE,
         )
         self._modes_verified = True
+        self._last_observed = time.monotonic()
 
     def estop(self) -> None:
         """Trigger an emergency stop: drop the connection, cut torque on every arm, raise.
