@@ -82,3 +82,26 @@ def test_arms_home_pose_is_validated_and_apart_from_arms_down() -> None:
     assert all(float(np.linalg.norm(at_home[k] - at_down[k])) > 0.05 for k in at_down)
     with pytest.raises(ValidationError, match="arms_home_pose names 'nope'"):
         RobotDescription.model_validate(_raw() | {"arms_home_pose": {"nope": 0.0}})
+
+
+def test_a_turned_wrist_is_not_home() -> None:
+    """Openarm's joints 6 and 7 share link7's origin: only the fingers show the turn."""
+    from openral_core.kinematics import hand_positions
+
+    d = RobotDescription.from_yaml(Path("robots/openarm/robot.yaml"))
+    zero = {j.name: 0.0 for j in d.joints}
+    turned = {**zero, "left_joint7": 1.0}
+    gap = np.linalg.norm(
+        hand_positions(d, zero)["openarm_left_link7"]
+        - hand_positions(d, turned)["openarm_left_link7"]
+    )
+    assert gap > 0.05
+
+
+def test_the_retired_home_pose_key_is_refused_not_dropped() -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    raw = _raw()
+    raw["home_pose"] = raw.pop("arms_down_pose")
+    with pytest.raises((ROSConfigError, ValidationError), match="arms_down_pose"):
+        RobotDescription.model_validate(raw)

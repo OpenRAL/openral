@@ -599,13 +599,15 @@ _SAFETY_STATUS_LIVENESS_S = 3.0
 
 def _drop_exception_type(
     code: int, status_cls: Any
-) -> type[Exception]:  # reason: ROS message class is untyped
+) -> type[Exception] | None:  # reason: ROS message class is untyped
     """The exception a timed-out apply-wait raises for a kernel drop ``code``.
 
     A drop because a kernel input was too old or never arrived (``DROP_VOXEL_UNAVAILABLE``,
     ``DROP_ATTACHED_UNAVAILABLE``, ``DROP_STATE_UNAVAILABLE``) is stale perception: the
-    same skill can succeed once the input is fresh again. Anything else (an overflow, an
-    unconfigured envelope) stays a runtime error.
+    same skill can succeed once the input is fresh again. ``DROP_PAYLOAD_WORLD`` is
+    ``None``: a carried payload's world contact refuses that tick only, and the goal goes on
+    (the policy backs the payload off). Anything else (an overflow, an unconfigured
+    envelope) stays a runtime error.
 
     Example:
         >>> class _S:
@@ -615,6 +617,9 @@ def _drop_exception_type(
         'ROSPerceptionStale'
         >>> _drop_exception_type(105, _S).__name__
         'ROSRuntimeError'
+        >>> _S.DROP_PAYLOAD_WORLD = 111
+        >>> _drop_exception_type(111, _S) is None
+        True
     """
     from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
 
@@ -626,6 +631,8 @@ def _drop_exception_type(
             "DROP_STATE_UNAVAILABLE",
         )
     }
+    if code == int(getattr(status_cls, "DROP_PAYLOAD_WORLD", -1)):
+        return None
     return ROSPerceptionStale if code in stale else ROSRuntimeError
 
 
@@ -1016,7 +1023,7 @@ if _ROS2_AVAILABLE:
             self._safety_status_recv_monotonic: float = 0.0
             # Newest NON-latching kernel drop (DROP_* + detail) and when it arrived.
             # (receipt monotonic, label, exception type) of the newest kernel drop.
-            self._last_drop: tuple[float, str, type[Exception], str] | None = None
+            self._last_drop: tuple[float, str, type[Exception] | None, str] | None = None
             # (drop_reason, latched) of the last status received: the kernel republishes the
             # standing status every second, and only a change is a new drop.
             self._last_status_key: tuple[int, bool] | None = None
@@ -1433,7 +1440,8 @@ if _ROS2_AVAILABLE:
                     depth=1,
                 ),
             )
-            self._gravity_off = False
+            # Said, not assumed: a sidecar left off by a runner that died mid-goal is on again.
+            self._switch_gravity_compensation(enabled=True)
 
             # ADR-0097 — the place-phase declaration. This node is the goal
             # lifecycle authority (accept / succeed / abort / cancel / E-stop),
@@ -1627,6 +1635,15 @@ if _ROS2_AVAILABLE:
             if self._heartbeat is not None:
                 self._heartbeat.start()
             preload_id = str(self.get_parameter("preload_rskill_id").value or "")
+            if preload_id and self.get_parameter("release_rskill_after_goal").value:
+                # A runner that frees the GPU after each goal does not hold a policy before the
+                # first either (several robots on one GPU: each would preload its own copy). The
+                # preload stays the pin its goals load at (`_execute_locked`).
+                self.get_logger().info(
+                    f"rskill_runner.preload_skipped: {preload_id!r} loads with its first goal "
+                    "(release_rskill_after_goal)"
+                )
+                preload_id = ""
             if preload_id and self._preload_thread is not None and self._preload_thread.is_alive():
                 # A deactivate/activate cycle mid-load: the running worker
                 # keeps the skill (it re-checks ``_lifecycle_active`` when it
@@ -2012,6 +2029,10 @@ if _ROS2_AVAILABLE:
             req = goal_handle.request
             rskill_id = req.rskill_id
             revision = req.revision
+            if not revision and rskill_id == str(self.get_parameter("preload_rskill_id").value):
+                # An unpinned goal for the preloaded skill keeps the deploy profile's pin after
+                # an eviction (`release_rskill_after_goal`) too, not the Hub head.
+                revision = str(self.get_parameter("preload_rskill_revision").value or "")
             deadline_s = float(req.deadline_s)
             with self._goal_lock:
                 self._active_goal = goal_handle
@@ -2278,9 +2299,12 @@ if _ROS2_AVAILABLE:
                 # joint state stamped at/after this instant.
                 # A policy trained on a twin without gravity feed-forward runs without it,
                 # from its starting pose on (reached as it was in training); on again at
-                # the goal's end (`_home_at_goal_end`), before the move home.
-                if getattr(getattr(skill, "manifest", None), "gravity_compensation", True) is False:
-                    self._switch_gravity_compensation(enabled=False)
+                # the goal's end (`_home_at_goal_end`), before the move home. Every goal says
+                # which it wants: a switch missed earlier never carries into this one.
+                self._switch_gravity_compensation(
+                    enabled=getattr(getattr(skill, "manifest", None), "gravity_compensation", True)
+                    is not False
+                )
                 starting_pose_wall_ns = time.time_ns()
                 self._hal.begin_goal()
                 if self._apply_starting_pose_or_abort(
@@ -4050,7 +4074,8 @@ if _ROS2_AVAILABLE:
                 return False
             if now_ns < self._release_by_ns:
                 return False
-            self._goal_completed_by = "scene"
+            # Not ``_goal_completed_by = "scene"``: nothing was let go, so a partial grade
+            # still in the hand reads failed (``_stamp_task_outcome``, review of #792).
             self.get_logger().warning(
                 f"rskill_runner.placed_release_wait_over rskill={self._active_skill_id}: "
                 f"no release seen in {PLACED_RELEASE_WAIT_S:.0f} s; the goal ends on the "
@@ -5461,7 +5486,9 @@ if _ROS2_AVAILABLE:
                     label,
                 )
 
-        def _safety_drop_reason(self, since_monotonic: float) -> tuple[str, type[Exception]] | None:
+        def _safety_drop_reason(
+            self, since_monotonic: float
+        ) -> tuple[str, type[Exception] | None] | None:
             """The newest non-latching kernel drop received at or after ``since_monotonic``.
 
             Injected into ``ROSPublishingHAL`` as ``drop_reason_getter``: a fail-closed drop
@@ -5469,9 +5496,24 @@ if _ROS2_AVAILABLE:
             and the dropped tick is never applied, so the apply-wait ends there; this names the
             cause and the exception type it raises (``_drop_exception_type``), and records it
             for the goal's ``ControllerEvidence`` (``_attach_failure_evidence``). Non-blocking.
+
+            A standing ``payload_world`` refusal (type ``None``: the goal goes on) is reported
+            whenever it was received: the kernel publishes only the transition into it, so a
+            second refused tick in a row has no newer message to show.
             """
+            status = self._safety_status
+            if (
+                status is not None
+                and not bool(getattr(status, "latched", False))
+                and int(getattr(status, "drop_reason", 0))
+                == int(getattr(type(status), "DROP_PAYLOAD_WORLD", -1))
+            ):
+                # ponytail: the apply-wait ends at once while the refusal stands, so ticks go
+                # out at the policy's rate, not the kernel's; each is refused or accepted alone.
+                label = drop_reason_label(int(status.drop_reason), type(status))
+                return f"{_SAFETY_STATUS_TOPIC}:{label}", None
             drop = self._last_drop
-            if drop is None or drop[0] < since_monotonic:
+            if drop is None or drop[0] < since_monotonic or drop[2] is None:
                 return None
             self._explained_drop = (drop[3], drop[1])
             return drop[1], drop[2]
