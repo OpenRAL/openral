@@ -261,3 +261,16 @@ def test_off_sim_time_a_goal_budget_runs_on_the_monotonic_clock(monkeypatch: Any
     wall["t"] += 181.0
     node._check_liveness()
     assert len(lost) == 1
+
+
+def test_a_late_answer_to_an_expired_question_keeps_the_newer_one_pending() -> None:
+    """Question A expired and B was asked: A's late answer must not open B's gate."""
+    from openral_core import QuerySceneTool
+
+    node = _node(["a"])
+    node._settle_query_scene = MethodType(ReasonerNode._settle_query_scene, node)
+    node._query_scene_pending = "is the carton on the shelf?"  # B
+    node._settle_query_scene(QuerySceneTool(question="where is box x2?"))  # A, late
+    assert node._query_scene_pending == "is the carton on the shelf?"
+    node._settle_query_scene(QuerySceneTool(question="is the carton on the shelf?"))
+    assert node._query_scene_pending is None

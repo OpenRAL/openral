@@ -72,6 +72,9 @@ if TYPE_CHECKING:
 
 #: Action clients out of every wait set, destroyed at the next shutdown (``_shutdown_impl``).
 _RETIRED_ACTION_CLIENTS: list[Any] = []
+#: (node, client, result future) of clients whose wrapped goal was never confirmed ended: kept
+#: in their node's wait set until the future completes, then retired like the rest.
+_UNTERMINATED_ACTION_CLIENTS: list[tuple[Any, Any, Any]] = []
 
 __all__ = [
     "CUMOTION_PIPELINE_ID",
@@ -769,7 +772,9 @@ class ROSActionRskill(rSkillBase):
             pending = self.unterminated_result_future
             if pending is not None and not pending.done():
                 # The runner refuses goals until this future completes (the wrapped goal was
-                # never confirmed ended): the client stays in the wait set so it can.
+                # never confirmed ended): the client stays in the wait set so it can, and is
+                # retired at the first shutdown after it completed.
+                _UNTERMINATED_ACTION_CLIENTS.append((self._node, self._client, pending))
                 return
             if self._interface_kind == "action":
                 self._node.remove_waitable(self._client)
@@ -780,6 +785,11 @@ class ROSActionRskill(rSkillBase):
                     with contextlib.suppress(ValueError):
                         retired.destroy()
                 _RETIRED_ACTION_CLIENTS.append(self._client)
+                for entry in [e for e in _UNTERMINATED_ACTION_CLIENTS if e[2].done()]:
+                    _UNTERMINATED_ACTION_CLIENTS.remove(entry)
+                    with contextlib.suppress(ValueError):
+                        entry[0].remove_waitable(entry[1])
+                    _RETIRED_ACTION_CLIENTS.append(entry[1])
             else:
                 self._node.destroy_client(self._client)
         finally:

@@ -203,8 +203,10 @@ def hand_positions(
 
     The position is the gripper joint's child link origin, not the mount's: a wrist whose
     last joints share the mount's origin (openarm's joints 6 and 7) turns the hand without
-    moving the mount origin, but it does move the fingers. A robot with no gripper joint
-    has its chain tips instead: each actuated joint's child link that no joint moves from.
+    moving the mount origin, but it does move the fingers. The gripper joints are held at 0:
+    a prismatic finger's origin slides with the jaw, and the jaw opening is not where the
+    hand is (aloha, franka, sawyer: 4-5 cm). A robot with no gripper joint has its chain tips
+    instead: each actuated joint's child link that no joint moves from.
 
     Example:
         >>> from openral_core import RobotDescription
@@ -221,6 +223,7 @@ def hand_positions(
         *description.fixed_attachments,
     ]
     parent_of = {e.child_link: e.parent_link for e in edges}
+    positions = {**positions, **{j.name: 0.0 for j in grippers}}
     out: dict[str, NDArray[np.float64]] = {}
     for joint in grippers:
         mount = joint.parent_link

@@ -862,7 +862,7 @@ _Manifest forward kinematics and oriented-box helpers, moved down from `openral_
 - `edge_chain(description, root, link) -> tuple[tuple[edge, origin], ...] | None` (L129) — The `(edge, origin)` chain from `root` down to `link` through `joints`, `mimic_joints` and `fixed_attachments`; `None` off `root`'s subtree.
 - `link_transform(description, root, link, positions) -> NDArray` (L161) — `T_root<-link` at joint positions by name, mimic- and `urdf_curve`-aware (never tf's jaw-fraction-as-radians); `ROSConfigError` off the subtree or on a missing position.
 - `hand_positions(description, positions) -> dict[str, NDArray]` (L199) — Each hand's position (its gripper joint's child link origin, so a wrist turned about the mount's own origin still moves it) in the root frame, keyed by the mount link; `hands_off_pose` compares two of these.
-- `box_gap_lower_bound_m(a, b) -> float` (L246) — Separating-axis (15 axes) lower bound on the distance between two oriented boxes; exact on a face normal, `<= 0` exactly on overlap. Not a kernel mirror (see `14-duplication-watch.md` "Convex distance").
+- `box_gap_lower_bound_m(a, b) -> float` (L249) — Separating-axis (15 axes) lower bound on the distance between two oriented boxes; exact on a face normal, `<= 0` exactly on overlap. Not a kernel mirror (see `14-duplication-watch.md` "Convex distance").
 
 ### `python/core/src/openral_core/moveit_config.py`
 

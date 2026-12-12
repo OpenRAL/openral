@@ -3518,12 +3518,21 @@ TEST(JointRateWindow, ReadsABurstAtTheRateItMovedOverTheWindow) {
   b.push(1'100'000'000, 0.0, window_ns);
   EXPECT_NEAR(b.rate(), 0.2 / 0.1, 1e-6);
   // Old samples leave the window, keeping the one that spans its start.
-  b.push(1'300'000'000, 0.0, window_ns);
+  b.push(1'150'000'000, 0.0, window_ns);
+  b.push(1'200'000'000, 0.0, window_ns);
+  b.push(1'250'000'000, 0.0, window_ns);
   EXPECT_NEAR(b.rate(), 0.0, 1e-9);
-  // Repeated and out-of-order stamps are ignored.
-  b.push(1'300'000'000, 5.0, window_ns);
+  // A repeated stamp is ignored.
+  b.push(1'250'000'000, 5.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.0, 1e-9);
+  // A stamp that goes back starts over: no rate until two new samples, never the old one.
   b.push(1'200'000'000, 5.0, window_ns);
-  EXPECT_NEAR(b.rate(), 0.0, 1e-9);
+  EXPECT_LT(b.rate(), 0.0);
+  b.push(1'210'000'000, 5.01, window_ns);
+  EXPECT_NEAR(b.rate(), 0.01 / 0.01, 1e-6);
+  // So does a gap longer than the window: the motion across it is not averaged over it.
+  b.push(2'210'000'000, 6.0, window_ns);
+  EXPECT_LT(b.rate(), 0.0);
 }
 
 // The refusal takes a payload's voxel contact only: the contact-force gate, a declared place

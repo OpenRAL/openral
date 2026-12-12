@@ -202,6 +202,7 @@ from openral_reasoner.tool_use import (
 )
 from pydantic import TypeAdapter, ValidationError
 from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 from rclpy.qos import (
@@ -415,6 +416,8 @@ _RUNNER_GONE_S: float = 5.0
 # A query_scene answer not back this long after the question is lost (a service that died
 # mid-call never completes its future): the next query_scene is asked, not refused.
 _QUERY_SCENE_LOST_S: float = 120.0
+# The clock of the reasoner's own ticks and liveness checks: never the graph's sim time.
+_STEADY_CLOCK = Clock(clock_type=ClockType.STEADY_TIME)
 _EXECUTE_SKILL_SERVER_RETRY_S: float = 0.25
 _LIFECYCLE_SERVER_PROBE_S: float = 0.1
 # The HAL advertises this topic only once its backend produces a policy state; a
@@ -1973,8 +1976,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self.get_logger().error(f"on_activate: tick_hz must be > 0; got {tick_hz!r}")
             return TransitionCallbackReturn.FAILURE
         self._tick_hz = tick_hz
-        self._tick_timer = self.create_timer(1.0 / tick_hz, self._on_tick)
-        self._liveness_timer = self.create_timer(1.0, self._check_liveness)
+        # On the steady clock, not the node's (sim time in a sim): a /clock that stops (the
+        # sim or its HAL died) must not stop the ticks and the checks that notice it.
+        self._tick_timer = self.create_timer(1.0 / tick_hz, self._on_tick, clock=_STEADY_CLOCK)
+        self._liveness_timer = self.create_timer(1.0, self._check_liveness, clock=_STEADY_CLOCK)
         self._is_active = True
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
@@ -4727,7 +4732,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         try:
             resp = future.result()
         except Exception as exc:  # best-effort; a failed query must not kill the tick
-            self._query_scene_pending = None
+            self._settle_query_scene(call)
             self.get_logger().warning(f"dispatch: query_scene response failed: {exc}")
             self._note_outcome(
                 "query_scene", f"no answer: the call failed ({exc!s:.120})", ok=False
@@ -4791,7 +4796,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 if generation == self._llm_generation:
                     self._publish_scene_answer(call, camera, answer, traceparent)
                 else:  # a lifecycle transition landed first: the answer is stale
-                    self._query_scene_pending = None
+                    self._settle_query_scene(call)
 
             self._post_to_executor(_deliver)
 
@@ -4801,11 +4806,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         else:
             self._vlm_pool.submit(_worker)
 
+    def _settle_query_scene(self, call: QuerySceneTool) -> None:
+        """``call``'s answer is in: the one-at-a-time gate opens, if ``call`` still holds it.
+
+        A question that expired (``_QUERY_SCENE_LOST_S``) and was asked anew holds no gate:
+        its late answer must not open the newer question's.
+        """
+        if self._query_scene_pending == call.question:
+            self._query_scene_pending = None
+
     def _publish_scene_answer(
         self, call: QuerySceneTool, camera: str, answer: str | None, traceparent: str | None
     ) -> None:
         """Re-prompt with a ``query_scene`` answer (``None``: no answer)."""
-        self._query_scene_pending = None
+        self._settle_query_scene(call)
         assert self._prompt_pub is not None
         cam = _camera_label(camera)
         if answer is not None:
@@ -6506,6 +6520,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._dispatch_watchdog = self.create_timer(
                 watchdog_s,
                 lambda: self._on_dispatch_watchdog(call, generation, traceparent),
+                clock=_STEADY_CLOCK,
             )
 
         # Single-resident-skill VRAM eviction — free GPU lifecycle peers (the object detector)
@@ -6562,7 +6577,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self._execute_server_wait_deadline = None
                 self._renderer.set_inflight_skill(None)
 
-        self._execute_server_retry_timer = self.create_timer(_EXECUTE_SKILL_SERVER_RETRY_S, _retry)
+        self._execute_server_retry_timer = self.create_timer(
+            _EXECUTE_SKILL_SERVER_RETRY_S, _retry, clock=_STEADY_CLOCK
+        )
         return True
 
     def _arm_policy_state_watch(self) -> None:

@@ -866,13 +866,14 @@ def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() 
     assert reason[1] is ROSPerceptionStale, reason
 
 
-def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_while_it_stands() -> None:
-    """The refusal is non-fatal (type ``None``) both ways the kernel shows it: followed at once
-    by the other slot's ``DROP_NONE`` (a slot group, aisle r13: the goal timed out 8 s later),
-    and standing with no newer message (consecutive refused ticks of one slot)."""
+def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_in_a_row() -> None:
+    """The refusal is non-fatal (type ``None``) both ways the kernel shows it: its status
+    transition, followed at once by the other slot's ``DROP_NONE`` (a slot group, aisle r13),
+    and, refused again with no transition, the collision report each refused chunk publishes.
+    A status left standing with no report for this tick is no refusal (restock rs1)."""
     import time
 
-    from openral_msgs.msg import SafetyStatus
+    from openral_msgs.msg import FailureTrigger, SafetyStatus
 
     def _status(code: int) -> SafetyStatus:
         msg = SafetyStatus()
@@ -881,6 +882,9 @@ def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_while_it_sta
         msg.latched = False
         return msg
 
+    report = FailureTrigger()
+    report.kind = FailureTrigger.KIND_COLLISION
+    report.evidence_json = '{"kind":"collision","collision_kind":"world"}'
     with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
         runner = runtime.skill_runner_node
         since = time.monotonic()
@@ -889,9 +893,12 @@ def test_a_payload_world_refusal_skips_its_tick_on_a_slot_group_and_while_it_sta
         grouped = runner._safety_drop_reason(since)
         assert runner._safety_drop_reason(time.monotonic()) is None  # the next tick is its own
         runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
-        standing = runner._safety_drop_reason(time.monotonic())  # received before this tick
+        standing_since = time.monotonic()
+        assert runner._safety_drop_reason(standing_since) is None, "standing alone: accepted"
+        runner._on_safety_failure(report)  # refused again: no transition, a report
+        in_a_row = runner._safety_drop_reason(standing_since)
 
-    for reason in (grouped, standing):
+    for reason in (grouped, in_a_row):
         assert reason is not None and "payload_world" in reason[0] and reason[1] is None, reason
 
 

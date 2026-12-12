@@ -104,12 +104,20 @@ class JointRateWindow {
 public:
   static constexpr std::size_t kCapacity = 128;
 
-  void reset() noexcept { size_ = 0, path_ = 0.0; }
+  void reset() noexcept {
+    size_ = 0;
+    path_ = 0.0;
+  }
 
-  /// Fold in one stamped position. Unstamped (0), repeated or out-of-order stamps are ignored.
+  /// Fold in one stamped position. Unstamped (0) and repeated stamps are ignored. A stamp
+  /// that goes back (a restarted clock) or comes more than a window after the last one (a
+  /// paused stream) starts the window over: its old rate says nothing about the motion now.
   void push(std::int64_t stamp_ns, double q, std::int64_t window_ns) noexcept {
-    if (stamp_ns <= 0 || (size_ > 0 && stamp_ns <= t_[at(size_ - 1)])) {
+    if (stamp_ns <= 0 || (size_ > 0 && stamp_ns == t_[at(size_ - 1)])) {
       return;
+    }
+    if (size_ > 0 && (stamp_ns < t_[at(size_ - 1)] || stamp_ns - t_[at(size_ - 1)] > window_ns)) {
+      reset();
     }
     if (size_ == kCapacity) {
       drop_front();

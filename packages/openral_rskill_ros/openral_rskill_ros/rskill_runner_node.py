@@ -5519,11 +5519,13 @@ if _ROS2_AVAILABLE:
             cause and the exception type it raises (``_drop_exception_type``), and records it
             for the goal's ``ControllerEvidence`` (``_attach_failure_evidence``). Non-blocking.
 
-            A standing ``payload_world`` refusal (type ``None``: the goal goes on) is reported
-            whenever it was received: the kernel publishes only the transition into it, so a
-            second refused tick in a row has no newer message to show. On a slot group the
-            status does not stand (the other slots of the tick are accepted right after, aisle
-            r13): there each refusal is its own transition and is read as the newest drop.
+            A ``payload_world`` refusal (type ``None``: the goal goes on) is read per tick: the
+            status names it only on its transition, so a second refused tick in a row is read
+            from the collision report the kernel publishes for every refused chunk, received
+            for this tick while the status still says ``payload_world``. The standing status
+            alone is no refusal: chunks the kernel accepts without a transition (a held arm's
+            brake) leave it standing, and read as refused they went out unpaced (restock rs1:
+            185 ticks skipped after one refusal).
             """
             status = self._safety_status
             if (
@@ -5532,10 +5534,12 @@ if _ROS2_AVAILABLE:
                 and int(getattr(status, "drop_reason", 0))
                 == int(getattr(type(status), "DROP_PAYLOAD_WORLD", -1))
             ):
-                # ponytail: the apply-wait ends at once while the refusal stands, so ticks go
-                # out at the policy's rate, not the kernel's; each is refused or accepted alone.
-                label = drop_reason_label(int(status.drop_reason), type(status))
-                return f"{_SAFETY_STATUS_TOPIC}:{label}", None
+                from openral_msgs.msg import FailureTrigger
+
+                report = self._safety_evidence.get(int(FailureTrigger.KIND_COLLISION))
+                if report is not None and report[0] >= since_monotonic:
+                    label = drop_reason_label(int(status.drop_reason), type(status))
+                    return f"{_SAFETY_STATUS_TOPIC}:{label}", None
             drop = self._last_drop
             if drop is None or drop[0] < since_monotonic:
                 return None

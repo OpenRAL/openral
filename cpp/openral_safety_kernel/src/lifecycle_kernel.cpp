@@ -638,8 +638,9 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
                                                     std::vector<std::string>{});
   this->declare_parameter<double>("workspace_contact_max_speed_mps", 0.0);
   // The window a reported joint velocity is corroborated over by its measured positions
-  // (`JointRateWindow`); 0 = the previous message only.
-  this->declare_parameter<double>("workspace_speed_window_s", 0.1);
+  // (`JointRateWindow`); 0 (default) = the previous message only. Less conservative than 0:
+  // the launch sets it only with the sim-only workspace contact rule. Safety-WG review owed.
+  this->declare_parameter<double>("workspace_speed_window_s", 0.0);
   this->declare_parameter<double>("workspace_contact_max_lead_m", 0.0);
   // The gripper (jaw) joints, from the manifest's `role: gripper` joints: the lead
   // is taken with them at their measured value, so it bounds the ARM's push and
@@ -947,6 +948,16 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   workspace_link_index_.clear();
   workspace_region_ = WorkspaceContactRegion{};
   voxel_grid_.workspace_region = WorkspaceContactRegion{};
+  if (this->get_parameter("payload_world_contact_refuses").as_bool() &&
+      this->get_parameter("hal_mode").as_string() != "sim") {
+    // The launch refuses this too; the kernel does not rely on whoever started it.
+    RCLCPP_ERROR(this->get_logger(),
+                 "payload_world_contact_refuses refused: sim-only until Safety-WG review, "
+                 "hal_mode=%s",
+                 this->get_parameter("hal_mode").as_string().c_str());
+    envelope_loaded_ = false;
+    return CallbackReturn::FAILURE;
+  }
   if (workspace_contact_enabled_ && this->get_parameter("hal_mode").as_string() != "sim") {
     RCLCPP_ERROR(this->get_logger(),
                  "workspace_contact_enabled refused: sim-only until Safety-WG review "
@@ -4531,12 +4542,6 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
   advisory_refusals_ = 0;
   payload_world_refuses_ = this->get_parameter("payload_world_contact_refuses").as_bool();
   payload_world_refusals_ = 0;
-  if (payload_world_refuses_ && this->get_parameter("hal_mode").as_string() != "sim") {
-    // The launch refuses this too; the kernel does not rely on whoever started it.
-    error = "payload_world_contact_refuses is sim-only until Safety-WG review, hal_mode=" +
-            this->get_parameter("hal_mode").as_string();
-    return false;
-  }
   {
     // A negative band is a misconfiguration, and the safe reading is "no
     // band".

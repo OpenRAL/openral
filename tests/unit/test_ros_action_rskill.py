@@ -1406,6 +1406,22 @@ def test_a_client_whose_goal_never_confirmed_ended_stays_in_the_wait_set() -> No
         unterminated_result_future=SimpleNamespace(done=lambda: False),
     )
     before = list(mod._RETIRED_ACTION_CLIENTS)
+    client = fake._client
+    done = {"v": False}
+    fake.unterminated_result_future = SimpleNamespace(done=lambda: done["v"])
     mod.ROSActionRskill._shutdown_impl(fake)  # type: ignore[arg-type]  # duck-typed self
     assert removed == [] and before == mod._RETIRED_ACTION_CLIENTS
     assert fake._client is None
+    # Once its goal ends, the next action shutdown takes it out of the wait set and retires it.
+    done["v"] = True
+    nxt = SimpleNamespace(
+        _client=object(),
+        _interface_kind="action",
+        _node=SimpleNamespace(remove_waitable=removed.append),
+        unterminated_result_future=None,
+    )
+    mod._RETIRED_ACTION_CLIENTS.clear()
+    mod.ROSActionRskill._shutdown_impl(nxt)  # type: ignore[arg-type]  # duck-typed self
+    assert client in removed and client in mod._RETIRED_ACTION_CLIENTS
+    assert not mod._UNTERMINATED_ACTION_CLIENTS
+    mod._RETIRED_ACTION_CLIENTS.clear()

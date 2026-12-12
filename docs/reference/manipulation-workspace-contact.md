@@ -308,7 +308,7 @@ governs alone. A reported joint velocity is capped at the rate its own measured 
 since that joint's previous stamped `JointState` (PhysX reported a wrist at its 10 rad/s limit
 while it sat 6 mrad from its command, a 1.88 m/s "hand"; Spark R262, 2026-10-22); unstamped,
 repeated or out-of-order messages keep the raw reading. With `workspace_speed_window_s` (kernel
-parameter, default 0.1 s; 0 = the previous message only) the cap is the joint's position path over
+parameter, default 0 = the previous message only; the launch sets 0.1 s with this sim-only rule) the cap is the joint's position path over
 that window of header time instead (`JointRateWindow`): a sim slower than real time republishes a
 stale position, then the whole step at once, and over one message interval that step read a still
 wrist as a 2-4 m/s hand, so every contact at the shelf lip lost its allowance (aisle m47-m49). A path

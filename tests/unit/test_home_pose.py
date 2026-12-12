@@ -117,3 +117,18 @@ def test_a_robot_without_a_gripper_is_judged_at_its_chain_tips() -> None:
     assert tips, "no hand and no tip: arms_at_home could never pass"
     moved = hand_positions(d, {**zero, d.joints[1].name: 0.5})
     assert max(np.linalg.norm(moved[k] - tips[k]) for k in tips) > 0.05
+
+
+def test_an_open_jaw_is_not_a_moved_hand() -> None:
+    """A prismatic finger's origin slides with the jaw: it must not count as the hand moving."""
+    from openral_core.kinematics import hand_positions
+
+    for robot in ("franka_panda", "aloha_bimanual", "sawyer"):
+        d = RobotDescription.from_yaml(Path(f"robots/{robot}/robot.yaml"))
+        closed = {j.name: 0.0 for j in d.joints}
+        opened = {
+            **closed,
+            **{j.name: j.position_limits[1] for j in d.joints if j.role == "gripper"},
+        }
+        a, b = hand_positions(d, closed), hand_positions(d, opened)
+        assert max(float(np.linalg.norm(a[k] - b[k])) for k in a) < 1e-9, robot

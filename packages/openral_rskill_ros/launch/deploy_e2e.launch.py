@@ -2566,6 +2566,11 @@ def _workspace_contact_kernel_params(
         # to 2 s of chunks in a row before the latched stop (MoveIt Servo's halt).
         "workspace_contact_hold_max_consecutive": round(2.0 * float(rate_hz)),
         "workspace_contact_control_period_s": 1.0 / float(rate_hz),
+        # A measured joint velocity is corroborated over 0.1 s of its positions, not one
+        # message: a twin slower than real time sends a stale position, then the whole step at
+        # once (aisle m47-m49: a still wrist read 2-4 m/s at the hand). With the sim-only rule
+        # only: off (0) the kernel keeps the stricter one-message check.
+        "workspace_speed_window_s": 0.1,
     }
 
 
