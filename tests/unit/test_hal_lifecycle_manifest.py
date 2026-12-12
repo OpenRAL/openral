@@ -18,7 +18,7 @@ import pytest
 
 pytest.importorskip("rclpy")
 
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
+from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_hal.lifecycle import _ManifestHALLifecycleNode
 from rclpy.parameter import Parameter
 
@@ -234,9 +234,12 @@ def test_real_aloha_gets_its_xs_sdk_transport_before_connect() -> None:
             node._hal = node._create_hal()
             assert isinstance(node._hal, AlohaHAL)
             node._attach_interbotix_transport()
-            node._hal.connect()  # refuses without the attached transport
             assert node._interbotix_transport is not None
-            node._hal.disconnect()
+            # Past the missing-transport refusal, connect() reads the modes over
+            # get_robot_info; no xs_sdk runs here, so it is that read that refuses.
+            # tests/integration/test_aloha_hal_xs_sdk_sim.py covers a live xs_sdk.
+            with pytest.raises(ROSRuntimeError, match="get_robot_info not available"):
+                node._hal.connect()
             node._interbotix_transport.close()
     finally:
         node.destroy_node()
