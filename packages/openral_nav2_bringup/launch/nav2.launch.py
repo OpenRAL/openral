@@ -320,12 +320,20 @@ DIFF_DOCK_STOPPED_RAD_S = 0.02
 #: OpenAMRobot drive's own 1.0 rad/s^2 ramp, so the base can follow the profile with the
 #: command pipeline's latency to spare instead of arriving at speed.
 DIFF_DOCK_TURN_ACCEL_RAD_S2 = 0.5
-#: How long the base stands still after the controller's success before the goal is re-checked
-#: (``settle_tree``): longer than a 0.4 rad/s turn takes to ramp out at 1.0 rad/s^2, plus latency.
+#: How long the base stands still before each settle check (``settle_tree``): longer than a
+#: 0.4 rad/s turn takes to ramp out at 1.0 rad/s^2, plus latency.
 DOCK_SETTLE_S = 1.0
-#: Settle-and-check rounds (``settle_tree``). Two: one round left a corrected base accepted at a
-#: direction reversal (near zero speed, still commanded) to turn on 0.9 deg (q5090 t5).
-DOCK_SETTLE_PASSES = 2
+#: Settle attempts (``settle_tree``): each corrects, stands still, then verifies. After this many
+#: failed verifications the navigation fails into the tree's recovery; it never succeeds.
+DOCK_SETTLE_ATTEMPTS = 3
+#: The verification is a ``FollowPath`` that must succeed at once (wall clock, ms): on a still
+#: base inside the tolerance the controller succeeds on its first cycle (under 50 ms on the q5090
+#: aisle). Any correction takes longer: the smallest one, a turn just past the 0.5 deg tolerance,
+#: needs 2*sqrt(0.0087 / 0.5) = 0.26 s at ``DIFF_DOCK_TURN_ACCEL_RAD_S2``. 1 s let a 3 deg
+#: correction finish (0.65 s) and the base coast on after the success (live test, 3 stops).
+#: Two rounds that each could correct left a base turning 0.07-0.53 deg after success when the
+#: last round corrected (q5090 #788 rerun).
+DOCK_VERIFY_TIMEOUT_MS = 200
 
 
 def _dock_differential(params: dict[str, Any]) -> None:
@@ -544,49 +552,50 @@ def backup_recovery_tree(stock_xml: str, backup_m: float, speed_m_s: float) -> s
     return ET.tostring(tree.getroot(), encoding="unicode")
 
 
-def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES) -> str:
-    """A navigate-to-pose tree that succeeds only once the base has settled on the goal.
+def settle_tree(tree_xml: str, settle_s: float, attempts: int = DOCK_SETTLE_ATTEMPTS) -> str:
+    """A navigate-to-pose tree that succeeds only on a base that stands still on the goal.
 
     The controller's success ends the drive with the base possibly still moving (a drive ramps
     to a stop after the zero command). The navigation sequence ``NavigateWithReplanning`` is
-    followed by ``passes`` rounds (``Repeat``) of a ``Wait`` of ``settle_s``, a fresh
-    ``ComputePathToPose`` to the goal into ``{settle_path}`` and one more ``FollowPath`` on it:
-    on a settled base inside the goal checker's tolerance it succeeds at once, without a
-    command; a base that settled outside it is driven back, or the controller fails and the
-    tree's recovery takes over. ``NavigateToPose`` never succeeds on the pose the base had when
-    the controller stopped, and a correction is itself re-checked after the next settle. The
-    last round's correction is not re-checked: ``passes`` bounds it.
+    followed by up to ``attempts`` (``RetryUntilSuccessful``) of: a ``Wait`` of ``settle_s``, a
+    check that may correct (a fresh ``ComputePathToPose`` to the goal into ``{settle_path}`` and a
+    ``FollowPath`` on it), another ``Wait``, and a verification: the same check under a
+    ``Timeout`` of ``DOCK_VERIFY_TIMEOUT_MS``. On a still base inside the goal checker's tolerance
+    the controller succeeds before computing any command, so the verification passes at once; a
+    base that is still moving, or settled outside the tolerance, makes it drive, the timeout
+    halts it (zero velocity) and the next attempt corrects again. ``NavigateToPose`` succeeds only
+    after a verification that commanded nothing; after ``attempts`` failed ones the navigation
+    fails into the tree's recovery. It never succeeds on a pose the base is still leaving.
 
-    Each round's check follows the live goal, as the navigation does: its
-    ``ComputePathToPose`` replans to ``{goal}`` at the navigation's ``RateController`` rate
-    (``PipelineSequence``), so a goal that replaces this one during the rounds is driven to,
-    not a round's path to the old one. A replacement is picked up at the next replan (within
-    one period, as in Nav2's own tree), and one that arrives during the last round is not
-    re-checked after its stop (``passes`` bounds it, as above). Nav2's ``GoalUpdated`` cannot
-    guard the rounds: a ``ReactiveFallback`` halts it on every tick the rounds run, and a
-    halted ``GoalUpdated`` only re-reads the goal (review of #826).
+    Each check follows the live goal, as the navigation does: its ``ComputePathToPose`` replans
+    to ``{goal}`` at the navigation's ``RateController`` rate (``PipelineSequence``), so a goal
+    that replaces this one during the checks is driven to, not a check's path to the old one; a
+    replacement during a verification makes it drive, so it fails and the next attempt goes to
+    the new goal. Nav2's ``GoalUpdated``
+    cannot guard the checks: a ``ReactiveFallback`` halts it on every tick they run, and a halted
+    ``GoalUpdated`` only re-reads the goal (review of #826).
 
-    The rounds plan their own path because the navigation's ``{path}`` can be empty by then:
+    The checks plan their own path because the navigation's ``{path}`` can be empty by then:
     when the controller succeeds while a 1 Hz replan is in flight, ``PipelineSequence`` halts
     ``ComputePathToPose``, whose ``halt()`` writes an empty path, and a ``FollowPath`` on it
     aborts with INVALID_PATH on a base already at the goal (1 of 5 drives, Spark aisle t2).
 
     Args:
         tree_xml: The tree's XML text (Nav2's stock tree, or ``backup_recovery_tree``'s).
-        settle_s: ``Wait``'s ``wait_duration``.
-        passes: How many settle-and-check rounds (``Repeat num_cycles``).
+        settle_s: Each ``Wait``'s ``wait_duration``.
+        attempts: ``RetryUntilSuccessful num_attempts``.
 
     Returns:
         The XML text.
 
     Raises:
         ROSConfigError: The tree has no ``NavigateWithReplanning`` sequence with a
-            ``ComputePathToPose`` and a ``FollowPath``.
+            ``RateController``, a ``ComputePathToPose`` and a ``FollowPath``.
     """
     import xml.etree.ElementTree as ET  # reason: launch-time only
 
     root = ET.fromstring(tree_xml)
-    parent = navigate = plan = follow = None
+    parent = navigate = plan = follow = rate = None
     for el in root.iter():
         for i, child in enumerate(el):
             if child.get("name") == "NavigateWithReplanning":
@@ -602,22 +611,32 @@ def settle_tree(tree_xml: str, settle_s: float, passes: int = DOCK_SETTLE_PASSES
             "navigate_to_pose tree: no NavigateWithReplanning with a RateController, a "
             "ComputePathToPose and a FollowPath"
         )
+
+    def check(name: str) -> Any:
+        node = ET.Element("PipelineSequence", name=name)
+        replanning = ET.SubElement(node, "RateController", dict(rate.attrib))
+        replanning.set("name", f"{name}Replanning")
+        replan = ET.SubElement(replanning, "ComputePathToPose", dict(plan.attrib))
+        replan.set("name", f"{name}Path")
+        replan.set("path", "{settle_path}")
+        recheck = ET.SubElement(node, "FollowPath", dict(follow.attrib))
+        recheck.set("name", f"{name}Follow")
+        recheck.set("path", "{settle_path}")
+        return node
+
     sequence = ET.Element("Sequence", name="NavigateAndSettle")
     parent.remove(navigate)
     parent.insert(index, sequence)
     sequence.append(navigate)
-    repeat = ET.SubElement(sequence, "Repeat", name="SettleRounds", num_cycles=str(passes))
-    settle = ET.SubElement(repeat, "Sequence", name="SettleAndCheck")
-    ET.SubElement(settle, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
-    check = ET.SubElement(settle, "PipelineSequence", name="SettledGoalCheck")
-    replanning = ET.SubElement(check, "RateController", dict(rate.attrib))
-    replanning.set("name", "SettledGoalReplanning")
-    replan = ET.SubElement(replanning, "ComputePathToPose", dict(plan.attrib))
-    replan.set("name", "SettledGoalPath")
-    replan.set("path", "{settle_path}")
-    recheck = ET.SubElement(check, "FollowPath", dict(follow.attrib))
-    recheck.set("name", "SettledGoalFollow")
-    recheck.set("path", "{settle_path}")
+    retry = ET.SubElement(
+        sequence, "RetryUntilSuccessful", name="SettleAttempts", num_attempts=str(attempts)
+    )
+    attempt = ET.SubElement(retry, "Sequence", name="SettleAndVerify")
+    ET.SubElement(attempt, "Wait", name="Settle", wait_duration=f"{settle_s:g}")
+    attempt.append(check("SettledGoalCheck"))
+    ET.SubElement(attempt, "Wait", name="StandStill", wait_duration=f"{settle_s:g}")
+    verify = ET.SubElement(attempt, "Timeout", name="VerifyStill", msec=str(DOCK_VERIFY_TIMEOUT_MS))
+    verify.append(check("StillGoalCheck"))
     return ET.tostring(root, encoding="unicode")
 
 
@@ -650,7 +669,10 @@ def _nav_to_pose_tree_text(
             tree_text = Path(_stock_nav_to_pose_tree()).read_text()
             tree_log = f"nav2: Nav2's navigate_to_pose tree ({choice})"
         tree_text = settle_tree(tree_text, DOCK_SETTLE_S)
-        tree_log += f" with a settled goal check after {DOCK_SETTLE_S:g} s"
+        tree_log += (
+            f" with a settled goal check after {DOCK_SETTLE_S:g} s, verified still"
+            f" (up to {DOCK_SETTLE_ATTEMPTS} attempts)"
+        )
     return tree_text, tree_log
 
 

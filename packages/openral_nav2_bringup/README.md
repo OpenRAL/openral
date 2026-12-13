@@ -112,19 +112,22 @@ in-place turn is blocked by a nearby obstacle.
 
 The controller's success still leaves a base that may be moving: a drive ramps
 to a stop after its zero command. So the base's navigate-to-pose tree
-(`settle_tree`) follows the navigation with two rounds of a 1 s `Wait`, a fresh
-`ComputePathToPose` to the goal and one more `FollowPath` on that path, so a correction is
-itself re-checked. The round plans its own path because Nav2 empties `{path}` when the
-controller succeeds while a replan is in flight (`ComputePathToPose`'s `halt()`), and a
-`FollowPath` on an empty path aborts a goal the base already reached. On a base that stood still inside the
-tolerance it succeeds at once; a base that settled outside it is driven back,
-or the controller fails into the tree's recovery. `NavigateToPose`, and so the
-navigation rSkill's result to the reasoner, succeeds only after that check.
-Each round replans to the live goal at the navigation's 1 Hz while it follows
+(`settle_tree`) follows the navigation with up to three attempts of: a 1 s `Wait`, a
+check that may correct (a fresh `ComputePathToPose` to the goal and a `FollowPath` on that
+path), another 1 s `Wait`, and a verification, the same check under a 200 ms `Timeout`. On a
+still base inside the tolerance the controller succeeds before commanding anything, so the
+verification passes at once; one that has to drive (the base is still moving, or settled
+outside the tolerance) times out and the next attempt corrects. `NavigateToPose`, and so the
+navigation rSkill's result to the reasoner, succeeds only after a verification that commanded
+nothing; three failed ones fail into the tree's recovery. The check plans its own path because
+Nav2 empties `{path}` when the controller succeeds while a replan is in flight
+(`ComputePathToPose`'s `halt()`), and a `FollowPath` on an empty path aborts a goal the base
+already reached.
+
+Each check replans to the live goal at the navigation's 1 Hz while it follows
 (`PipelineSequence` with a `RateController`), so a goal that replaces this one during the
-rounds is driven to, within one replan period, as in Nav2's own tree; one that arrives in
-the last round is not re-checked after its stop. Nav2's `GoalUpdated` cannot guard the
-rounds: a `ReactiveFallback` halts it on every tick, and a halted one only re-reads the goal.
+checks is driven to, as in Nav2's own tree. Nav2's `GoalUpdated` cannot guard the checks: a `ReactiveFallback` halts it
+on every tick, and a halted one only re-reads the goal.
 `tests/integration/test_nav2_settled_dock_live.py` runs it against a base
 that coasts 3 deg past its first stop.
 
