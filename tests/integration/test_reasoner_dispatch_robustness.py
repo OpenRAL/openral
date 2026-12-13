@@ -698,10 +698,11 @@ def test_a_releasing_runner_skips_the_live_free_vram_probe(
     call = ExecuteRskillTool(rskill_id=_VLA_ID, prompt="pick the teapot", deadline_s=0.0)
     for args, refused in (([], True), (["-p", "runner_releases_rskill:=true"], False)):
         rclpy.init(args=["--ros-args", *args])
+        reasoner = ReasonerNode()
         try:
-            reasoner = ReasonerNode()
             reasoner._manifest_for_rskill = lambda _rskill_id: vla_manifest
             reasoner._publish_skill_failure = lambda **_k: None
             assert reasoner._refuse_unfittable_vla(call, traceparent=None) is refused
         finally:
+            reasoner.destroy_node()
             rclpy.try_shutdown()
