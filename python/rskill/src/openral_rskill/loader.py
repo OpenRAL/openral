@@ -1712,12 +1712,15 @@ def load_rskill_manifest(uri: str) -> RSkillManifest:
             filename="rskill.yaml",
             cache_dir=str(_CACHE_HOME),
         )
-    except ValueError as exc:  # HFValidationError: not a repo id either (a mistyped path)
-        raise ROSConfigError(
-            f"failed to resolve rSkill reference {uri!r}: not a local path "
-            f"and not a Hub repo id: {exc}"
-        ) from exc
     except Exception as exc:  # reason: typed by hub_download_error
+        # HFValidationError: not a repo id either (a mistyped path). A Hub error that is
+        # also a ValueError (BadRequestError; LocalEntryNotFoundError before hub 1.0) is
+        # an OSError, and typed below.
+        if isinstance(exc, ValueError) and not isinstance(exc, OSError):
+            raise ROSConfigError(
+                f"failed to resolve rSkill reference {uri!r}: not a local path "
+                f"and not a Hub repo id: {exc}"
+            ) from exc
         # Missing for good (repo, revision, file, gated) → ROSConfigError; an outage → a
         # ROSRuntimeError, so the skill is not reported broken while the Hub is down.
         raise hub_download_error(exc, uri, "rskill.yaml") from exc

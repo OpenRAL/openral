@@ -1311,3 +1311,22 @@ def test_load_rskill_manifest_calls_a_missing_path_a_config_error(tmp_path: Path
 
     with pytest.raises(ROSConfigError, match="not a Hub repo id"):
         load_rskill_manifest(str(tmp_path / "no" / "such" / "rskill"))
+
+
+def test_load_rskill_manifest_does_not_call_a_hub_value_error_a_bad_reference(
+    tmp_path: Path,
+) -> None:
+    """A Hub error that is also a ``ValueError`` (a 400 here; an unreachable Hub's
+    ``LocalEntryNotFoundError`` before huggingface_hub 1.0) is not "not a Hub repo id"."""
+    import httpx
+    from huggingface_hub.errors import BadRequestError
+    from openral_rskill.loader import load_rskill_manifest
+
+    url = "https://huggingface.co/OpenRAL/zz-unpublished-400/resolve/main/rskill.yaml"
+    bad = BadRequestError(
+        "Bad request", response=httpx.Response(400, request=httpx.Request("HEAD", url))
+    )
+    assert isinstance(bad, ValueError)
+    hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=bad)
+    with _patch_hub(hub), pytest.raises(ROSRuntimeError, match=r"Failed to download rskill\.yaml"):
+        load_rskill_manifest("OpenRAL/zz-unpublished-400")
