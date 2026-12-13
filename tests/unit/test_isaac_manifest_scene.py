@@ -1556,19 +1556,33 @@ def test_a_gravity_pattern_naming_no_urdf_joint_is_refused(_manifest_scene_mod: 
     assert gravity_feed_forward_dofs(None, _amr_urdf_dof_names()) == []
 
 
-@pytest.mark.parametrize("worst", [0.0825, 0.2735, 1.9173])
+@pytest.mark.parametrize("worst", [0.0825, 0.4675])
 def test_a_robot_that_cannot_hold_its_reset_pose_fails_at_spawn(
     _manifest_scene_mod: ModuleType, worst: float
 ) -> None:
-    """Issue #833: a tote embedded in the lift column needed a 1.9173 rad hold correction;
-    healthy scenes need under 0.1 rad."""
+    """Issue #833: a tote embedded in the lift column needed a 0.4675 rad hold correction
+    on an arm joint; healthy scenes need under 0.1 rad."""
     names = _amr_urdf_dof_names()
     correction = [0.01] * len(names)
-    correction[names.index("openarm_left_joint2")] = worst
-    if worst < 0.5:
+    correction[names.index("openarm_left_joint1")] = worst
+    if worst < 0.25:
         _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
         return
-    with pytest.raises(RuntimeError, match=r"'amr_1'.*'openarm_left_joint2'.*1\.9173 rad.*jammed"):
+    with pytest.raises(RuntimeError, match=r"'amr_1'.*'openarm_left_joint1'.*0\.4675.*jammed"):
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+
+
+def test_the_reset_hold_check_skips_dofs_no_position_drive_holds(
+    _manifest_scene_mod: ModuleType,
+) -> None:
+    """The velocity-driven wheels turn freely during the hold passes, so their entry is no
+    hold correction (issue #833's jammed run logged 1.9121 rad on ``right_wheel_joint``)."""
+    names = _amr_urdf_dof_names()
+    correction = [0.01] * len(names)
+    correction[names.index("right_wheel_joint")] = 1.9121
+    wheels = {"left_wheel_joint", "right_wheel_joint"}
+    _manifest_scene_mod.check_reset_hold("amr_1", correction, names, wheels)
+    with pytest.raises(RuntimeError, match=r"'right_wheel_joint'"):
         _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
 
 

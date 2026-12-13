@@ -155,30 +155,43 @@ def gravity_feed_forward_dofs(
     return pairs
 
 
-# Largest hold correction (rad) `_after_warmup` accepts. Healthy scenes measured 0.0039,
-# 0.0136, 0.0795 and 0.0825 rad; issue #833's robot, its tote embedded in its own lift
-# column, needed 1.9173 rad (one more run of unknown health logged 0.2735).
-_MAX_HOLD_CORRECTION_RAD = 0.5
+# Largest hold correction (rad) `_after_warmup` accepts on a held DOF. Healthy OpenAMRobot
+# scenes measured at most 0.0825 rad over about 600 spawns; issue #833's robot, its tote
+# embedded in its own lift column, needed 0.4675 rad on `openarm_left_joint1` (and turned
+# its free wheels 1.9 rad, which the check skips).
+_MAX_HOLD_CORRECTION_RAD = 0.25
 
 
-def check_reset_hold(robot: str, correction: Sequence[float], dof_names: Sequence[str]) -> None:
+def check_reset_hold(
+    robot: str,
+    correction: Sequence[float],
+    dof_names: Sequence[str],
+    not_held: Collection[str] = (),
+) -> None:
     """Refuse a robot whose drives needed more than ``_MAX_HOLD_CORRECTION_RAD`` to hold.
 
     ``correction`` is ``|hold target - reset pose|`` per DOF after ``_after_warmup``.
     Gravity alone moves it by hundredths of a radian; a link shoved by a collider
     (an attached prim overlapping the robot) needs far more, and the arm then
     vibrates through the whole episode with nothing pointing at the cause.
+    ``not_held`` names the DOFs no position drive holds to the target (velocity-driven
+    wheels, mimic followers re-aimed at the measured leader): their entry is no
+    correction and is skipped. A prismatic DOF's entry is in metres.
 
     Example:
-        >>> check_reset_hold("amr", [0.0, 0.08], ["lift", "joint1"])
+        >>> check_reset_hold("amr", [0.0, 0.08, 3.0], ["lift", "joint1", "wheel"], {"wheel"})
     """
-    worst = int(np.argmax(correction))
+    held = [i for i, n in enumerate(dof_names) if n not in not_held]
+    if not held:
+        return
+    worst = max(held, key=lambda i: correction[i])
     if correction[worst] > _MAX_HOLD_CORRECTION_RAD:
         raise RuntimeError(
             f"robot {robot!r} cannot hold its reset pose: joint {dof_names[worst]!r} needed "
-            f"a {correction[worst]:.4f} rad hold correction (bound "
-            f"{_MAX_HOLD_CORRECTION_RAD} rad). It is probably jammed against something at "
-            "spawn, e.g. an attached prim such as a tote overlapping the robot."
+            f"a {correction[worst]:.4f} hold correction (bound {_MAX_HOLD_CORRECTION_RAD}; "
+            "rad, or m for a prismatic joint). It is probably jammed against something at "
+            "spawn, e.g. an attached prim such as a tote overlapping the robot, or its reset "
+            "pose is outside a joint limit."
         )
 
 
@@ -4325,10 +4338,15 @@ class IsaacManifestScene(IsaacSceneBase):
             "under gravity",
             flush=True,
         )
+        names = [str(n) for n in (self._robot.dof_names or [])]
+        not_held = {names[i] for i in self._wheel_idx}
+        if self._spec.get("gripper_followers_track", "target") == "measured":
+            not_held |= {str(f["dof"]) for g in self._grippers for f in g["followers"]}
         check_reset_hold(
             self.name or str(self._spec.get("robot_id", "robot")),
             correction.tolist(),
-            [str(n) for n in (self._robot.dof_names or [])],
+            names,
+            not_held,
         )
 
     def _measured_base_twist(self) -> NDArray[np.float32]:
