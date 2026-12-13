@@ -4475,7 +4475,8 @@ if _ROS2_AVAILABLE:
                     collision, no path) even with the hand allowed the contacts the kernel
                     tolerates by phase (the one retry, after a refused plan), or the skill
                     could not be built.
-                ROSEStopRequested: A safety stop during the replay.
+                ROSEStopRequested: A safety stop during the replay, or one latched while
+                    ``move_group`` was asked about a refused plan's start state.
             """
             from openral_core.exceptions import ROSPlanningError, ROSRuntimeError
 
@@ -4487,16 +4488,14 @@ if _ROS2_AVAILABLE:
                 )
             except ROSPlanningError as exc:
                 cause = exc.__cause__
-                waivable = (
-                    isinstance(cause, ROSRuntimeError)
-                    and not self._approach_actions_sent
-                    and bool(
-                        _START_IN_COLLISION.search(str(cause))
-                        or (_PLAN_FAILURE.search(str(cause)) and self._hand_in_carrier_clearance())
-                    )
-                )
-                # A safety stop during the state check is the cause, not the refused plan.
-                self._raise_if_safety_aborted("checking the home plan's start state")
+                refused = isinstance(cause, ROSRuntimeError) and not self._approach_actions_sent
+                waivable = refused and bool(_START_IN_COLLISION.search(str(cause)))
+                if refused and not waivable and _PLAN_FAILURE.search(str(cause)):
+                    waivable = self._hand_in_carrier_clearance()
+                    # A safety stop during the state check is the cause, not the refused
+                    # plan; the plan's own failure is logged first.
+                    self.get_logger().warning(f"rskill_runner.arms_home_refused {exc!s}")
+                    self._raise_if_safety_aborted("checking the home plan's start state")
                 if not waivable:
                     # It planned and moved (a stall or lapse), or MoveIt failed for another
                     # reason (a timeout, no server, an unconfirmed cancel, a goal in collision,

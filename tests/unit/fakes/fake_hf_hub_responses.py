@@ -13,6 +13,7 @@ rejected token (it ignores a bad token on a public repo).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -90,3 +91,17 @@ def hub_error(name: str) -> Exception:
     except Exception as exc:  # reason: this is the exception under test
         return exc
     raise AssertionError(f"hf_raise_for_status accepted {name!r}")
+
+
+def failing_hub_download(name: str) -> Callable[..., str]:
+    """A stand-in for ``huggingface_hub.hf_hub_download`` that raises ``hub_error(name)``.
+
+    Example:
+        >>> failing_hub_download("unavailable")  # doctest: +ELLIPSIS
+        <function ...>
+    """
+
+    def download(**_kw: object) -> str:
+        raise hub_error(name)
+
+    return download

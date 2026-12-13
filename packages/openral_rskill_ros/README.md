@@ -180,7 +180,12 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   kernel's collision geometry and self-collision exemptions, group `openral_home`) and
   `moveit_scene_node`, which feeds it the kernel's `/openral/world_voxels` minus the cells
   the robot itself occupies. The runner replays the plan through the kernel and waits for
-  arrival. Without MoveIt installed the move fails (`ROSPlanningError`); a failure at a goal's
+  arrival. A plan MoveIt refuses because the hand starts inside a carrier's clearance (a skill
+  stopped mid-pick) is retried once with that clearance waived (`allow_hand_contacts`): on
+  `START_STATE_IN_COLLISION`, or on Jazzy's `FAILURE` (99999) when `move_group`'s
+  `/check_state_validity` (asked once, 2 s) reports only hand-vs-carrier contacts. The
+  approach to a skill's starting pose has no such retry: send the arms home first.
+  Without MoveIt installed the move fails (`ROSPlanningError`); a failure at a goal's
   end is logged, and the goal's own result stands. Before each base-only skill the runner checks the arms are home and moves
   them if not, failing the goal (`ROSRuntimeError`) if they do not arrive. A robot with no home
   pose drives as it is.

@@ -1267,3 +1267,81 @@ def test_offline_and_uncached_is_missing_only_in_offline_mode(
     assert missing_resource_cause(exc) is None
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     assert missing_resource_cause(exc) is exc
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind", "match"),
+    [
+        # Missing for good: the skill retires (ROSConfigError).
+        ("repo_not_found", ROSConfigError, "missing on the Hub: RepositoryNotFoundError"),
+        ("revision_not_found", ROSConfigError, "missing on the Hub: RevisionNotFoundError"),
+        ("entry_not_found", ROSConfigError, r"missing on the Hub: \w*EntryNotFoundError"),
+        ("gated", ROSConfigError, "gated"),
+        # An outage may clear by itself: the skill stays available (ROSRuntimeError).
+        ("unavailable", ROSRuntimeError, r"Failed to download rskill\.yaml"),
+    ],
+)
+def test_load_rskill_manifest_types_a_recorded_hub_reply(
+    tmp_path: Path, reply: str, kind: type[Exception], match: str
+) -> None:
+    """``load_rskill_manifest`` types a Hub failure as ``from_pretrained`` does (#829)."""
+    from openral_rskill.loader import load_rskill_manifest
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=hub_error(reply))
+    with _patch_hub(hub), pytest.raises(kind, match=match):
+        load_rskill_manifest(f"OpenRAL/zz-unpublished-{reply}")
+
+
+def test_load_rskill_manifest_calls_a_hub_timeout_an_outage(tmp_path: Path) -> None:
+    """A read that timed out is a ``ROSRuntimeError``, never a broken skill."""
+    import httpx
+    from openral_rskill.loader import load_rskill_manifest
+
+    timeout = httpx.ReadTimeout("read timed out")
+    hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=timeout)
+    with _patch_hub(hub), pytest.raises(ROSRuntimeError, match="read timed out"):
+        load_rskill_manifest("OpenRAL/zz-unpublished-timeout")
+
+
+def test_load_rskill_manifest_calls_a_missing_path_a_config_error(tmp_path: Path) -> None:
+    """A path that does not exist is not a Hub repo id either: ``ROSConfigError``, no fetch."""
+    from openral_rskill.loader import load_rskill_manifest
+
+    with pytest.raises(ROSConfigError, match="not a Hub repo id"):
+        load_rskill_manifest(str(tmp_path / "no" / "such" / "rskill"))
+
+
+def test_load_rskill_manifest_does_not_call_a_hub_value_error_a_bad_reference(
+    tmp_path: Path,
+) -> None:
+    """A Hub error that is also a ``ValueError`` (a 400 here; an unreachable Hub's
+    ``LocalEntryNotFoundError`` before huggingface_hub 1.0) is not "not a Hub repo id"."""
+    import httpx
+    from huggingface_hub.errors import BadRequestError
+    from openral_rskill.loader import load_rskill_manifest
+
+    url = "https://huggingface.co/OpenRAL/zz-unpublished-400/resolve/main/rskill.yaml"
+    bad = BadRequestError(
+        "Bad request", response=httpx.Response(400, request=httpx.Request("HEAD", url))
+    )
+    assert isinstance(bad, ValueError)
+    hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=bad)
+    with _patch_hub(hub), pytest.raises(ROSRuntimeError, match=r"Failed to download rskill\.yaml"):
+        load_rskill_manifest("OpenRAL/zz-unpublished-400")
+
+
+def test_a_hub_client_without_disabled_repo_error_still_types_a_missing_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """huggingface_hub 0.20 (allowed by the pin) has no ``DisabledRepoError``: a missing
+    ``rskill.yaml`` is still missing for good, not an outage."""
+    from huggingface_hub import errors
+    from openral_rskill.loader import missing_resource_cause
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    missing = hub_error("entry_not_found")
+    monkeypatch.delattr(errors, "DisabledRepoError")
+    assert missing_resource_cause(missing) is missing

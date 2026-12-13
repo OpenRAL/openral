@@ -1542,11 +1542,17 @@ def missing_resource_cause(exc: BaseException) -> BaseException | None:
             from huggingface_hub import utils as hub  # type: ignore[no-redef]  # noqa: PLC0415
 
         offline = bool(constants.HF_HUB_OFFLINE)
-        gone = (
-            hub.RepositoryNotFoundError,
-            hub.RevisionNotFoundError,
-            hub.EntryNotFoundError,
-            hub.DisabledRepoError,
+        # By name: a client the pin allows (0.20) has no DisabledRepoError, and one absent
+        # class must not switch the others off.
+        gone: tuple[type[BaseException], ...] = tuple(
+            cls
+            for name in (
+                "RepositoryNotFoundError",
+                "RevisionNotFoundError",
+                "EntryNotFoundError",
+                "DisabledRepoError",
+            )
+            if (cls := getattr(hub, name, None)) is not None
         )
         have_hub = True
     except Exception:  # reason: no Hub client, or one whose import fails (bad HF_HUB_* env)
@@ -1660,8 +1666,11 @@ def load_rskill_manifest(uri: str) -> RSkillManifest:
         The parsed and validated ``RSkillManifest``.
 
     Raises:
-        ROSConfigError: If the reference cannot be resolved or the manifest
-            fails validation.
+        ROSConfigError: If the reference is neither a local path nor a Hub repo id,
+            the Hub has no such repo, revision or ``rskill.yaml`` (or it is gated),
+            or the manifest fails validation.
+        ROSRuntimeError: The Hub could not be reached or failed (a 5xx, a timeout):
+            it may clear by itself (``hub_download_error``).
     """
     if uri in _RSKILL_MANIFEST_CACHE:
         return _RSKILL_MANIFEST_CACHE[uri]
@@ -1709,14 +1718,18 @@ def load_rskill_manifest(uri: str) -> RSkillManifest:
             filename="rskill.yaml",
             cache_dir=str(_CACHE_HOME),
         )
-    except Exception as exc:
-        gated_err = gated_repo_error(uri, exc)
-        if gated_err is not None:
-            raise gated_err from exc
-        raise ROSConfigError(
-            f"failed to resolve rSkill reference {uri!r}: not a local path "
-            f"and Hub lookup failed: {exc}"
-        ) from exc
+    except Exception as exc:  # reason: typed by hub_download_error
+        # HFValidationError: not a repo id either (a mistyped path). A Hub error that is
+        # also a ValueError (BadRequestError; LocalEntryNotFoundError before hub 1.0) is
+        # an OSError, and typed below.
+        if isinstance(exc, ValueError) and not isinstance(exc, OSError):
+            raise ROSConfigError(
+                f"failed to resolve rSkill reference {uri!r}: not a local path "
+                f"and not a Hub repo id: {exc}"
+            ) from exc
+        # Missing for good (repo, revision, file, gated) → ROSConfigError; an outage → a
+        # ROSRuntimeError, so the skill is not reported broken while the Hub is down.
+        raise hub_download_error(exc, uri, "rskill.yaml") from exc
 
     manifest = parse_rskill_manifest(manifest_path, source=uri)
     _RSKILL_MANIFEST_CACHE[uri] = manifest
@@ -1778,6 +1791,8 @@ def resolve_rskill_to_hf_with_revision(uri: str) -> tuple[str, str | None]:
         ROSConfigError: If the manifest cannot be resolved, has no
             ``weights_uri``, the scheme is unsupported, a ``local://`` target
             doesn't exist, or ``OPENRAL_REQUIRE_SIGNED_SKILLS=1`` is set.
+        ROSRuntimeError: The Hub failed while fetching the manifest
+            (``load_rskill_manifest``).
     """
     manifest = load_rskill_manifest(uri)
     # Every policy adapter (sim, ``behavior serve``) resolves its weights here
