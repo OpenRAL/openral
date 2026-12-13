@@ -49,6 +49,8 @@ def _node(
     node: Any = SimpleNamespace(
         _renderer=renderer,
         _active_rskill_goal=None,
+        _rskill_inflight=False,
+        _query_scene_call=None,
         _active_dispatch_generation=None,
         _execute_rskill_client=None,
         _liveness_goal=None,
@@ -264,13 +266,25 @@ def test_off_sim_time_a_goal_budget_runs_on_the_monotonic_clock(monkeypatch: Any
 
 
 def test_a_late_answer_to_an_expired_question_keeps_the_newer_one_pending() -> None:
-    """Question A expired and B was asked: A's late answer must not open B's gate."""
+    """Question A expired and was asked again, word for word: the first A's late answer must
+    not open the second's gate (the gate is held by the call, not its text)."""
     from openral_core import QuerySceneTool
 
     node = _node(["a"])
     node._settle_query_scene = MethodType(ReasonerNode._settle_query_scene, node)
-    node._query_scene_pending = "is the carton on the shelf?"  # B
-    node._settle_query_scene(QuerySceneTool(question="where is box x2?"))  # A, late
+    first = QuerySceneTool(question="is the carton on the shelf?")
+    second = QuerySceneTool(question="is the carton on the shelf?")
+    node._query_scene_pending, node._query_scene_call = second.question, second
+    node._settle_query_scene(first)  # late
     assert node._query_scene_pending == "is the carton on the shelf?"
-    node._settle_query_scene(QuerySceneTool(question="is the carton on the shelf?"))
-    assert node._query_scene_pending is None
+    node._settle_query_scene(second)
+    assert node._query_scene_pending is None and node._query_scene_call is None
+
+
+def test_abandon_task_is_refused_while_a_dispatch_is_still_being_sent() -> None:
+    """Server discovery or peer eviction: in flight with no goal handle yet. Abandoning then
+    would leave the pending dispatch to go out for the next task."""
+    node = _node(["a", "b"])
+    node._rskill_inflight = True
+    node._dispatch_abandon_task(AbandonTaskTool(reason="stuck"), traceparent=None)
+    assert node.advanced == [] and "still running" in node.notes[-1]

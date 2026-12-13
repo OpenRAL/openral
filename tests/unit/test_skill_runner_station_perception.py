@@ -590,6 +590,9 @@ def test_the_arms_move_to_the_manifests_arms_down_pose_and_wait_for_arrival() ->
     off["m"] = 0.2
     with pytest.raises(ROSPlanningError, match=r"0\.20 m from arms_home_pose"):
         home(goal, "nav", required=False)
+    off["down"] = None  # the distance to the down pose could not be read: not "near it"
+    with pytest.raises(ROSPlanningError, match=r"0\.20 m from arms_home_pose"):
+        home(goal, "nav", required=False)
     off["m"], off["down"] = 0.2, 0.01  # already all but down (a hair off): planned
     home(goal, "nav", required=False)
     assert len(plans) == 3

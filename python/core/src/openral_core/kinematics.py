@@ -225,13 +225,21 @@ def hand_positions(
     parent_of = {e.child_link: e.parent_link for e in edges}
     positions = {**positions, **{j.name: 0.0 for j in grippers}}
     out: dict[str, NDArray[np.float64]] = {}
+
+    def root_of(link: str) -> str:
+        seen = {link}
+        while link in parent_of:
+            link = parent_of[link]
+            if link in seen:  # a manifest whose links name each other as parents
+                raise ROSConfigError(f"robot {description.name!r}: link cycle at {link!r}")
+            seen.add(link)
+        return link
+
     for joint in grippers:
         mount = joint.parent_link
         if mount in fingers or mount in out:
             continue
-        root = mount
-        while root in parent_of:
-            root = parent_of[root]
+        root = root_of(mount)
         out[mount] = link_transform(description, root, joint.child_link, positions)[:3, 3]
     if not grippers:
         moved_from = {j.parent_link for j in description.joints}
@@ -239,10 +247,7 @@ def hand_positions(
             tip = joint.child_link
             if tip in moved_from or tip in out:
                 continue
-            root = tip
-            while root in parent_of:
-                root = parent_of[root]
-            out[tip] = link_transform(description, root, tip, positions)[:3, 3]
+            out[tip] = link_transform(description, root_of(tip), tip, positions)[:3, 3]
     return out
 
 

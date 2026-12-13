@@ -3431,7 +3431,12 @@ void SafetyKernelLifecycleNode::on_joint_state(const sensor_msgs::msg::JointStat
       if (!q_rate_window_.empty()) {
         q_rate_window_[d].push(src_ns, msg->position[i], workspace_speed_window_ns_);
       }
-      const double window_rate = q_rate_window_.empty() ? -1.0 : q_rate_window_[d].rate();
+      // Only for a message the window took (a stamp past the last one): an unstamped or
+      // repeated one is not corroborated by older samples' rate, its raw reading stands.
+      const double window_rate =
+          q_rate_window_.empty() || !rate_window_corroborates(src_ns, q_meas_src_ns_[d])
+              ? -1.0
+              : q_rate_window_[d].rate();
       if (has_v && window_rate >= 0.0) {
         v = std::clamp(v, -window_rate, window_rate);
       } else if (has_v && q_meas_seen_[d] && q_meas_src_ns_[d] > 0 && src_ns > q_meas_src_ns_[d] &&

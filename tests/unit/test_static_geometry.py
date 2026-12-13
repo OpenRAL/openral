@@ -296,7 +296,13 @@ def test_the_launch_thins_map_frame_geometry(launch_module: Any, tmp_path: Path)
     try:
         dense, sparse = np.loadtxt(full), np.loadtxt(thin)
         assert 0 < len(sparse) < len(dense)
-        d = np.min(np.linalg.norm(dense[:, None] - sparse[None], axis=2), axis=1)
+        # In batches: one dense x sparse broadcast is gigabytes on a full cell.
+        d = np.concatenate(
+            [
+                np.min(np.linalg.norm(chunk[:, None] - sparse[None], axis=2), axis=1)
+                for chunk in np.array_split(dense, max(1, len(dense) // 512))
+            ]
+        )
         assert d.max() <= 0.9 * 0.015  # every dense sample within ~0.9 cell of a kept one
     finally:
         full.unlink(missing_ok=True)

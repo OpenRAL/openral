@@ -3535,6 +3535,15 @@ TEST(JointRateWindow, ReadsABurstAtTheRateItMovedOverTheWindow) {
   EXPECT_LT(b.rate(), 0.0);
 }
 
+// An unstamped or repeated joint state is not capped by the window's older rate (a still
+// window would read its 10 rad/s as 0 and grant the contact allowance).
+TEST(JointRateWindow, CorroboratesOnlyAMessageStampedPastTheLast) {
+  static_assert(osk::rate_window_corroborates(1'050'000'000, 1'000'000'000));
+  static_assert(!osk::rate_window_corroborates(0, 1'000'000'000));
+  static_assert(!osk::rate_window_corroborates(1'000'000'000, 1'000'000'000));
+  static_assert(!osk::rate_window_corroborates(900'000'000, 1'000'000'000));
+}
+
 // The refusal takes a payload's voxel contact only: the contact-force gate, a declared place
 // target, an advisory hit, the robot's own links and every non-world kind still latch (or
 // keep their own cap).
@@ -3645,8 +3654,12 @@ TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesWithoutLatchingWhenEnabled
   EXPECT_FALSE(node->fault_latched()) << "a payload's world contact must not latch when enabled";
   EXPECT_EQ(safe_count.load(), 0) << "every chunk carrying the payload into the cell is refused";
   EXPECT_GT(node->chunks_dropped(), 1U);
-  ASSERT_FALSE(evidence_json.empty());
+  EXPECT_FALSE(evidence_json.empty());
   EXPECT_EQ(evidence_field(evidence_json, "link_a"), "attached:sim:obj_main") << evidence_json;
+  // Drain the node's spans before it goes away (`on_cleanup` flushes the span processor).
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");
+  EXPECT_EQ(node->on_deactivate(active), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  EXPECT_EQ(node->on_cleanup(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
 }
 
 TEST_F(LifecycleKernelTest, PreGraspDeclarationIsAnnouncedOnceAndNotAsARejection) {

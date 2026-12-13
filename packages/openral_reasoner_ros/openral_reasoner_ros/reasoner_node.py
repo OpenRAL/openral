@@ -1199,6 +1199,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # The question awaiting its answer: a tick that asks again before it lands is
         # refused (aisle m19: a heartbeat tick re-asked each question, ~12 s each).
         self._query_scene_pending: str | None = None
+        # The call that holds the gate (identity: the same question can be asked again).
+        self._query_scene_call: QuerySceneTool | None = None
         self._query_scene_asked_at: float = 0.0  # monotonic s of the pending question
         self._clear_hold_pub: Any = None
         # kind: reward rSkills — when true, offer the read-only ``query_task_progress`` tool
@@ -2030,6 +2032,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # mid-tick across a lifecycle transition; this preserves that).
         self._llm_generation += 1
         self._query_scene_pending = None  # its answer is discarded with the generation
+        self._query_scene_call = None
         self._tick_in_flight = False
         self._queued_tick = None
         self._tick_replays = 0
@@ -2650,6 +2653,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if is_operator_prompt(source):
             # The operator spoke: whatever the reasoner asked them is answered (#660).
             self._renderer.awaiting_operator = None
+            self._operator_wait_since = None  # the same question asked again waits anew
         record = PromptRecord(
             text=msg.text,
             metadata_json=msg.metadata_json,
@@ -4036,7 +4040,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             result = self._core.finish_tick(prep, call=call, error=error)
             if (
                 task_key is not None
-                and isinstance(result.tool_call, ExecuteRskillTool | DecomposeMissionTool)
+                and isinstance(
+                    result.tool_call, ExecuteRskillTool | DecomposeMissionTool | AbandonTaskTool
+                )
                 and task_key != self._task_key()
             ):
                 self._discard_stale_plan(result.tool_call, task_key)
@@ -4740,6 +4746,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 f"back in {_QUERY_SCENE_LOST_S:.0f}s; asking anew"
             )
             self._query_scene_pending = None
+            self._query_scene_call = None
         if self._query_scene_pending is not None:
             self._note_outcome(
                 "query_scene",
@@ -4751,6 +4758,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         if self._query_scene_by_reasoner:
             self._query_scene_pending = call.question
+            self._query_scene_call = call
             self._query_scene_asked_at = time.monotonic()
             self._answer_query_scene_self(call, traceparent=traceparent)
             return
@@ -4784,6 +4792,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         req.question = call.question
         req.camera = call.camera
         self._query_scene_pending = call.question
+        self._query_scene_call = call
         self._query_scene_asked_at = time.monotonic()
         future = client.call_async(req)
         future.add_done_callback(
@@ -4884,8 +4893,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         A question that expired (``_QUERY_SCENE_LOST_S``) and was asked anew holds no gate:
         its late answer must not open the newer question's.
         """
-        if self._query_scene_pending == call.question:
+        if self._query_scene_call is call:
             self._query_scene_pending = None
+            self._query_scene_call = None
 
     def _publish_scene_answer(
         self, call: QuerySceneTool, camera: str, answer: str | None, traceparent: str | None
@@ -5771,7 +5781,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if mission is None or active is None:
             self._note_outcome("abandon_task", "refused: no active mission task", ok=False)
             return
-        if self._active_rskill_goal is not None:
+        if self._active_rskill_goal is not None or self._rskill_inflight:
+            # In flight covers the dispatch window too (server discovery, peer eviction):
+            # an abandoned task's pending dispatch would still be sent.
             self._note_outcome(
                 "abandon_task",
                 "refused: a skill is still running; wait for its result",
@@ -5801,7 +5813,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         mission = self._renderer.mission
         active = mission.active() if mission is not None else None
         asked = self._renderer.awaiting_operator
-        if asked is None or self._active_rskill_goal is not None:
+        if asked is None or self._active_rskill_goal is not None or self._rskill_inflight:
             self._operator_wait_since = None
         else:
             if self._operator_wait_since is None or self._operator_wait_since[0] != asked:

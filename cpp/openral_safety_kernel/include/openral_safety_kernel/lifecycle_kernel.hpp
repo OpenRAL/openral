@@ -167,6 +167,13 @@ constexpr bool payload_world_refusal_applies(bool enabled, char a_tag, char b_ta
   return enabled && world_kind && a_tag == 'a' && b_tag == 'v' && !advisory;
 }
 
+/// Whether a joint-state message may be corroborated by the rate window: only one the window
+/// took, stamped past the joint's last stamp. An unstamped (0) or repeated message keeps its
+/// raw reading; older samples' rate says nothing about it.
+constexpr bool rate_window_corroborates(std::int64_t src_ns, std::int64_t last_src_ns) {
+  return src_ns > 0 && src_ns > last_src_ns;
+}
+
 inline constexpr double kDefaultStationTranslationM = 0.02;
 inline constexpr double kDefaultStationRotationRad = 0.02;
 inline constexpr double kMaxStationTranslationM = 0.05;

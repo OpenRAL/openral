@@ -15,13 +15,14 @@ from openral_hal.sim_attached import SimAttachedHAL
 
 
 class _Env:
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(self, fail: bool = False, error: Exception | None = None) -> None:
         self.calls: list[bool] = []
         self._fail = fail
+        self._error = error or ROSRuntimeError("sidecar gone")
 
     def set_gravity_compensation(self, enabled: bool) -> dict[str, Any]:
         if self._fail:
-            raise ROSRuntimeError("sidecar gone")
+            raise self._error
         self.calls.append(enabled)
         return {"enabled": enabled, "joints": 14}
 
@@ -52,3 +53,6 @@ def test_a_backend_without_the_switch_or_a_failing_one_never_raises() -> None:
     assert events == []
     _hal(_Env(fail=True), events).set_gravity_compensation(False)
     assert [e for e, _ in events] == ["sim.gravity_compensation_failed"]
+    # A reply timeout is the transport's exception, not a ROSError: contained all the same.
+    _hal(_Env(fail=True, error=TimeoutError("no reply")), events).set_gravity_compensation(True)
+    assert [e for e, _ in events] == ["sim.gravity_compensation_failed"] * 2

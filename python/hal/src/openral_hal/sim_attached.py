@@ -3039,7 +3039,9 @@ class SimAttachedHAL:
             return
         try:
             reply = switch(bool(enabled))
-        except ROSError as exc:  # reason: a dynamics switch must never break actuation
+        except Exception as exc:  # reason: a dynamics switch must never break actuation; a
+            # sidecar reply timeout is the transport's own exception (zmq.Again), not a ROSError,
+            # and raised from this subscription callback it would end the HAL node.
             self._emit_task_success(
                 "sim.gravity_compensation_failed",
                 level="warning",

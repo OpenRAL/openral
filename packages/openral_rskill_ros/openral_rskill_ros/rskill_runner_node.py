@@ -4439,7 +4439,9 @@ if _ROS2_AVAILABLE:
             # kernel stop (aisle m15, m16). The policy's home prompt retreats it first.
             off = self._hands_off_home()
             radius = float(self.get_parameter("arms_home_radius_m").value) if off else 0.0
-            near_down = off is not None and (self._hands_off_home(home) or 0.0) <= radius
+            # An unreadable distance to the down pose is not "near it".
+            down = self._hands_off_home(home) if off is not None else None
+            near_down = down is not None and down <= radius
             if off is not None and off > radius and not near_down:
                 from openral_core.exceptions import ROSPlanningError
 
@@ -5380,7 +5382,10 @@ if _ROS2_AVAILABLE:
                 else:  # a command with no position to hold: hold the last one sent instead
                     if self._held is None:
                         self._held = self._hold_actions()
-                    actions = self._held
+                    if len(self._held) == len(self._last_sent):
+                        actions = self._held
+                    # else not holdable either (a Cartesian arm command names no joints): the
+                    # policy's actions go out whole, never a slot group short of a slot.
             else:
                 self._held = None
                 self._last_sent = actions
