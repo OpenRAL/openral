@@ -218,3 +218,32 @@ def test_idle_stepper_yields_under_active_action_stream(
         "idle-hold window — suppression should be the hold predicate, not a "
         "wedged stepper"
     )
+
+
+def test_a_refused_reset_stops_the_wired_idle_stepper_without_disabling_it(
+    wired_bridge_and_hal: tuple[Any, Any],
+) -> None:
+    """A reset the scene refused (the Isaac reset-hold guard, openral#840) disconnects the
+    HAL: the idle tick no longer steps the scene nor reads its state, and the timer stays
+    armed, so idle stepping resumes once a reconnect resets the scene cleanly."""
+    from openral_core.exceptions import ROSRuntimeError
+
+    from tests.integration.fakes.refusing_sidecar import refusing_resets
+
+    bridge, hal = wired_bridge_and_hal
+    reads: list[int] = []
+    bridge._on_step = lambda: reads.append(len(hal.read_state().position))
+    bridge._idle_step_tick()
+    assert len(reads) == 1
+
+    refusal = RuntimeError("robot 'a' cannot hold its reset pose")
+    with refusing_resets(hal._env, refusal), pytest.raises(ROSRuntimeError, match="hold"):
+        hal.reset_episode()
+    for _ in range(3):
+        bridge._idle_step_tick()
+    assert len(reads) == 1, "the idle tick read a HAL a refused reset disconnected"
+    assert bridge._idle_timer is not None, "the idle stepper was disabled, not paused"
+
+    hal.connect()
+    bridge._idle_step_tick()
+    assert len(reads) == 2

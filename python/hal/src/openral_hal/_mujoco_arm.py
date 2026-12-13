@@ -294,8 +294,9 @@ class MujocoArmHAL(SimAttachedHAL):
         manifest joint — the key a real HAL reporting such a gripper uses (the Galaxea
         A1's ``gripper_position_normalized``). No I/O: reads the in-process ``MjData``.
         A twin without one reports what the lifecycle node reports for a HAL with no
-        ``health``.
+        ``health``. A refused reset raises, as ``SimAttachedHAL.health``.
         """
+        super().health()
         return HALHealthReport(
             message="hal ready",
             fields={

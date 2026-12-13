@@ -415,6 +415,12 @@ class _SharedWorldSim(_FakeSim):
         super().__init__(joint_positions)
         self.shared = shared
         self.actions: list[NDArray[np.float32]] = []
+        self.refuse_resets = False  # the sidecar's reset-hold guard refuses (openral#840)
+
+    def reset(self, seed: int | None = None) -> dict[str, Any]:
+        if self.refuse_resets:
+            raise RuntimeError("robot 'a' cannot hold its reset pose")
+        return super().reset(seed)
 
     def estop_hold_action(self, obs: dict[str, Any] | None) -> NDArray[np.float32] | None:
         if not self.shared or obs is None:
@@ -443,6 +449,22 @@ def test_a_latched_robot_of_a_shared_world_keeps_stepping_its_stop() -> None:
         np.testing.assert_array_equal(env.actions[-1], np.full(env.action_dim, 0.25))
     finally:
         hal.disconnect()
+
+
+def test_a_latched_robot_whose_reset_was_refused_steps_nothing() -> None:
+    """A refused reset left its scene to nobody: the e-stop hold does not step it either."""
+    description = _franka_description()
+    env = _SharedWorldSim([0.0] * len(description.joints), shared=True)
+    hal = SimAttachedHAL(env, description)
+    hal.connect()
+    env.refuse_resets = True
+    with pytest.raises(ROSRuntimeError, match="cannot hold its reset pose"):
+        hal.reset_episode()
+    hal.estop()
+    before = env.steps
+    assert hal.step_estop_hold() is False
+    assert hal.idle_step() is False
+    assert env.steps == before
 
 
 def test_a_latched_robot_alone_in_its_world_still_freezes() -> None:
