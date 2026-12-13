@@ -566,7 +566,9 @@ def test_unresolved_grounded_query_cancels_and_blocks_at_budget_without_handoff(
         )
 
         def ended() -> bool:
-            return any(e.rskill_id == skill for e in reasoner._renderer.executions)
+            # At the budget the mission-complete prompt follows the record: wait for it too.
+            done = any(e.rskill_id == skill for e in reasoner._renderer.executions)
+            return done and (not blocked or bool(prompts))
 
         assert _wait(ended, frame, 25.0), [e.summary for e in reasoner._renderer.executions]
         elapsed = time.monotonic() - t0
@@ -659,9 +661,20 @@ def _query_reasoner() -> Any:  # reason: ReasonerNode imports only with ROS sour
         palette=ToolPalette(execute_rskill_ids=frozenset({_SKILL})),
         tick_hz=0.2,
     )
+    _LIVE_NODES.append(reasoner)
     reasoner.trigger_configure()
     reasoner.trigger_activate()
     return reasoner
+
+
+_LIVE_NODES: list[Any] = []
+
+
+def _shutdown(rclpy: Any) -> None:  # reason: rclpy imports only with ROS sourced
+    """Destroy the reasoners these tests built (worker pools, inbox guard), then rclpy."""
+    while _LIVE_NODES:
+        _LIVE_NODES.pop().destroy_node()
+    rclpy.try_shutdown()
 
 
 _INVOCATION = "ab" * 16
@@ -735,7 +748,7 @@ def test_a_replaced_tasks_object_query_does_not_tell_the_new_goal_to_stop() -> N
         assert reasoner._rskill_cancel_reason == "object_query_old_task"
         assert reasoner._object_query_blocked_task_id is None
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 @pytest.mark.parametrize(
@@ -802,7 +815,7 @@ def test_a_pending_reward_verdict_counts_against_the_object_query_budget(
         assert active.failures == failures_after
         assert (reasoner._object_query_blocked_task_id == active.task_id) is blocked_after
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 @pytest.mark.parametrize(
@@ -856,7 +869,7 @@ def test_a_goal_that_succeeds_before_the_object_query_cancel_lands_is_a_success(
         assert not reasoner._object_query_recovery_pending
         assert reasoner._object_query_blocked_task_id is None
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 def test_a_verdict_dropped_by_deactivation_releases_its_hold() -> None:
@@ -912,7 +925,7 @@ def test_a_verdict_dropped_by_deactivation_releases_its_hold() -> None:
         assert reasoner._object_query_blocked_task_id is None
         executor.shutdown()
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 def test_a_failed_verdict_under_an_object_query_block_abandons_the_task() -> None:
@@ -963,7 +976,7 @@ def test_a_failed_verdict_under_an_object_query_block_abandons_the_task() -> Non
         assert reasoner._object_query_blocked_task_id is None
         assert active.task_id not in reasoner._subdivide_offered
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 def test_a_retry_verdict_under_an_object_query_block_lifts_it() -> None:
@@ -1011,7 +1024,7 @@ def test_a_retry_verdict_under_an_object_query_block_lifts_it() -> None:
         assert active.status == "active"
         assert reasoner._object_query_blocked_task_id is None, "kept: the mission idles"
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 def test_a_block_whose_predicted_failure_was_never_counted_is_lifted() -> None:
@@ -1040,7 +1053,7 @@ def test_a_block_whose_predicted_failure_was_never_counted_is_lifted() -> None:
         assert active.status == "active"
         assert active.failures == 2
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 @pytest.mark.parametrize(("failures", "abandoned"), [(3, True), (2, False)])
@@ -1070,6 +1083,7 @@ def test_a_restored_object_query_block_is_settled_on_configure(
         node.set_parameters(
             [Parameter("ladder_state_path", Parameter.Type.STRING, str(state_path))]
         )
+        _LIVE_NODES.append(node)
         node.trigger_configure()
         return node
 
@@ -1090,7 +1104,7 @@ def test_a_restored_object_query_block_is_settled_on_configure(
         assert (task.status == "abandoned") is abandoned, f"status={task.status}"
         assert after._object_query_blocked_task_id is None
     finally:
-        rclpy.try_shutdown()
+        _shutdown(rclpy)
 
 
 def test_a_load_oom_under_an_object_query_cancel_retires_the_skill() -> None:

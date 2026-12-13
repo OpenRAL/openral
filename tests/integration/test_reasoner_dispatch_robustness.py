@@ -415,10 +415,11 @@ def test_a_preloaded_policy_is_resident_before_the_first_dispatch() -> None:
 
 
 def test_a_failed_preload_is_not_resident_and_cleanup_keeps_a_good_one() -> None:
-    """A lifecycle cleanup keeps the runner's preload resident (the runner still holds it).
-    Once the runner's heartbeat reports that preload failed, it is no longer assumed: the
-    first dispatch pays a cold load the free-VRAM probe must judge, and a later cleanup
-    does not bring the assumption back."""
+    """A lifecycle cleanup keeps what the runner holds: its preload, or the policy a later
+    goal replaced it with. Once the runner's heartbeat reports that preload failed, it is no
+    longer assumed: the first dispatch pays a cold load the free-VRAM probe must judge, and a
+    later cleanup does not bring the assumption back. A report that arrives after a goal for
+    the skill was accepted clears nothing: that goal made it resident."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("diagnostic_msgs")
     from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
@@ -438,9 +439,11 @@ def test_a_failed_preload_is_not_resident_and_cleanup_keeps_a_good_one() -> None
     try:
         reasoner = ReasonerNode(client=FakeToolUseClient(responses=[WaitTool()]))
         reasoner.trigger_configure()
+        assert reasoner._resident_vla_id == _VLA_ID
         reasoner._resident_vla_id = "openral/rskill-notreal-other-vla"  # a later dispatch
         reasoner.trigger_cleanup()
-        assert reasoner._resident_vla_id == _VLA_ID
+        assert reasoner._resident_vla_id == "openral/rskill-notreal-other-vla"
+        reasoner._resident_vla_id = _VLA_ID
         reasoner.trigger_configure()
         # A healthy beat, another node's report and another skill's failure change nothing.
         reasoner._on_runner_diagnostics(_beat("openral_rskill_runner:openarm", ""))
@@ -451,7 +454,14 @@ def test_a_failed_preload_is_not_resident_and_cleanup_keeps_a_good_one() -> None
         assert reasoner._resident_vla_id is None
         reasoner.trigger_cleanup()
         assert reasoner._resident_vla_id is None
+        reasoner.destroy_node()
+        # The failure report lands after a goal for the skill was accepted.
+        reasoner = ReasonerNode(client=FakeToolUseClient(responses=[WaitTool()]))
+        reasoner._resident_by_dispatch = True
+        reasoner._on_runner_diagnostics(_beat("openral_rskill_runner:openarm", _VLA_ID))
+        assert reasoner._resident_vla_id == _VLA_ID
     finally:
+        reasoner.destroy_node()
         rclpy.try_shutdown()
 
 

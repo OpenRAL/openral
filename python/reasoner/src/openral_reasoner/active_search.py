@@ -256,8 +256,8 @@ def object_query_step(
             f"Recovery budget is {budget}. Stop this task; automatic dispatch remains "
             "blocked until a new operator goal."
             if failures is None
-            else f"Recovery budget is {budget}. Stop this task: it is abandoned and the "
-            "mission moves on to its next task."
+            else f"Recovery budget is {budget}. Stop this task: at this budget it is abandoned "
+            "and the mission moves on to its next task."
         )
     return ObjectQueryStep(
         rung=rung,
