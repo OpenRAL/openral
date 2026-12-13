@@ -111,7 +111,8 @@ def test_object_query_recovery_carries_reason_workspace_and_bounded_observations
     assert "handoff_prompt" not in step.model_dump()
     blocked = object_query_step(evidence, failures=3, max_attempts=3)
     assert blocked.rung == "blocked"
-    assert "new operator goal" in blocked.reflection
+    assert "abandoned and the mission moves on" in blocked.reflection
+    assert "new operator goal" in object_query_step(evidence, failures=None).reflection
 
 
 def test_unavailable_observation_recovery_states_visibility_is_unknown() -> None:
