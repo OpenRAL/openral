@@ -57,7 +57,15 @@ def _launch_module() -> object:
     return mod
 
 
-def test_a_base_that_coasts_off_the_goal_is_corrected_before_success(tmp_path: Path) -> None:
+@pytest.mark.parametrize("coast_stops", [1, 3])
+def test_a_base_that_coasts_off_the_goal_is_corrected_before_success(
+    tmp_path: Path, coast_stops: int
+) -> None:
+    """The base coasts off at its first ``coast_stops`` stops; it succeeds only once it stays.
+
+    Three stops: it also coasts after the first two corrections, so a fixed number of
+    correct-and-check rounds (#826's two) succeeded on a base still turning (#788 rerun).
+    """
     mod = _launch_module()
     xy_tol = mod.DIFF_DOCK_XY_TOLERANCE_M  # type: ignore[attr-defined]  # reason: launch module
     yaw_tol = mod.DIFF_DOCK_YAW_TOLERANCE_RAD  # type: ignore[attr-defined]  # reason: launch module
@@ -84,6 +92,8 @@ def test_a_base_that_coasts_off_the_goal_is_corrected_before_success(tmp_path: P
         str(pose_file),
         "--coast-rad",
         str(_COAST_RAD),
+        "--coast-stops",
+        str(coast_stops),
     ]
     x, y, yaw = _GOAL
     with _process(base, tmp_path / "base.log"), _launch(launch, log):
@@ -125,16 +135,16 @@ def _goal_yaml(x: float, y: float, yaw: float) -> str:
     )
 
 
-def test_a_goal_that_replaces_this_one_during_the_last_round_is_driven_to(
+def test_a_goal_that_replaces_this_one_during_a_settle_correction_is_driven_to(
     tmp_path: Path,
 ) -> None:
-    """Review of #826: goal B, sent while goal A's last settle round is driving the base back
-    onto A, ends at B, never SUCCEEDED with the base at A.
+    """Review of #826: goal B, sent while a settle check is driving the base back onto goal A,
+    ends at B, never SUCCEEDED with the base at A.
 
-    The base coasts off at its first two stops, so both rounds drive. B is sent the moment the
-    controller takes the last round's path (its third ``FollowPath``); the round replans to the
-    live goal (B) at the navigation's rate while it follows. A round that only planned once
-    would finish its path to A, end the rounds and report B succeeded at A.
+    The base coasts off at its first two stops, so the first check drives. B is sent the moment
+    the controller takes that check's path (its second ``FollowPath``); the check replans to the
+    live goal (B) at the navigation's rate while it follows. A check that only planned once
+    would finish its path to A, verify there and report B succeeded at A.
     """
     import rclpy
     from action_msgs.msg import GoalStatus
@@ -145,7 +155,7 @@ def test_a_goal_that_replaces_this_one_during_the_last_round_is_driven_to(
     mod = _launch_module()
     xy_tol = mod.DIFF_DOCK_XY_TOLERANCE_M  # type: ignore[attr-defined]  # reason: launch module
     yaw_tol = mod.DIFF_DOCK_YAW_TOLERANCE_RAD  # type: ignore[attr-defined]  # reason: launch module
-    passes = mod.DOCK_SETTLE_PASSES  # type: ignore[attr-defined]  # reason: launch module
+    coast_stops = 2  # the navigation's stop and the first check's
     ros2 = shutil.which("ros2")
     assert ros2 is not None, "ros2 is not on PATH; source the ROS setup first"
     pose_file = tmp_path / "pose.json"
@@ -160,7 +170,7 @@ def test_a_goal_that_replaces_this_one_during_the_last_round_is_driven_to(
         f"params_file:={_PARAMS}",
         f"robot_yaml:={_AMR}",
     ]
-    # A long coast: the last round's correction outlasts one replan period.
+    # A long coast: the check's correction outlasts one replan period.
     coast = math.radians(_REPLACED_COAST_DEG)
     base = [
         sys.executable,
@@ -170,7 +180,7 @@ def test_a_goal_that_replaces_this_one_during_the_last_round_is_driven_to(
         "--coast-rad",
         str(coast),
         "--coast-stops",
-        str(passes),
+        str(coast_stops),
     ]
     goal_b = (0.3, 0.0, math.radians(-30.0))
 
@@ -205,7 +215,7 @@ def test_a_goal_that_replaces_this_one_during_the_last_round_is_driven_to(
             assert client.wait_for_server(timeout_sec=30.0), "no /navigate_to_pose"
             assert wait(client.send_goal_async(goal(*_GOAL)), 10.0).accepted
             deadline = time.monotonic() + 90.0
-            while log.read_text(errors="replace").count(_FOLLOW_STARTED) < 1 + passes:
+            while log.read_text(errors="replace").count(_FOLLOW_STARTED) < 2:
                 assert time.monotonic() < deadline, log.read_text(errors="replace")[-4000:]
                 time.sleep(0.02)
             replaced = wait(client.send_goal_async(goal(*goal_b)), 10.0)

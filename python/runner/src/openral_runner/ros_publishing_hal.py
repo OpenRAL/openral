@@ -160,7 +160,9 @@ class ROSPublishingHAL:
             drop instead of running out its timeout (Spark ``bkB_on_rs_08``, 2026-11-02: an
             advisory place refusal stalled the goal 8 s). It raises that type
             (``ROSPerceptionStale`` for a stale kernel input) with the reason appended, so the
-            goal's ``failure_kind`` and ``failure_reason`` name the typed cause. Non-blocking.
+            goal's ``failure_kind`` and ``failure_reason`` name the typed cause. A ``None``
+            type is a refusal the goal outlives (``payload_world``): the tick is skipped, the
+            arm keeps its last accepted command and the skill's next tick is sent. Non-blocking.
         action_applied_timeout_s: Maximum time to wait for the HAL's
             application acknowledgement for an active tick.
         joint_state_staleness_limit_s: Maximum age of the last received
@@ -182,7 +184,7 @@ class ROSPublishingHAL:
         candidate_action_topic: str = "/openral/candidate_action",
         action_applied_topic: str = "/openral/action_applied",
         safety_abort_getter: Callable[[], str | None] = lambda: None,
-        drop_reason_getter: Callable[[float], tuple[str, type[Exception]] | None] = (
+        drop_reason_getter: Callable[[float], tuple[str, type[Exception] | None] | None] = (
             lambda _since: None
         ),
         action_applied_timeout_s: float = 5.0,
@@ -400,6 +402,9 @@ class ROSPublishingHAL:
                 dropped = self._drop_reason_getter(published_at)
                 if dropped is not None:
                     reason, exc_type = dropped
+                    if exc_type is None:
+                        log.warning("ros_publishing_hal.tick_refused", tick=tick, reason=reason)
+                        return
                     raise exc_type(
                         f"ROSPublishingHAL: {tick_label} {tick} was not applied "
                         f"(kernel dropped it: {reason})"

@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -1555,6 +1556,73 @@ def test_a_gravity_pattern_naming_no_urdf_joint_is_refused(_manifest_scene_mod: 
     assert gravity_feed_forward_dofs(None, _amr_urdf_dof_names()) == []
 
 
+def test_a_skill_switches_the_gravity_feed_forward_off_and_on(_manifest_scene_mod: object) -> None:
+    """Off zeroes the feed-forward at once and skips it each step; on resumes it.
+
+    The restock policy was trained without it (aisle, 2026-12-06): the runner switches it off
+    for those goals and on for MoveIt's moves, which otherwise stall ~0.1 rad short.
+    """
+    from types import SimpleNamespace
+
+    efforts: list[list[float]] = []
+    robot = SimpleNamespace(
+        set_joint_efforts=lambda tau, joint_indices: efforts.append([float(t) for t in tau]),
+        _articulation_view=SimpleNamespace(
+            _physics_view=SimpleNamespace(
+                get_gravity_compensation_forces=lambda: np.array([[3.0, -2.0]], dtype=np.float32)
+            )
+        ),
+    )
+    scene = SimpleNamespace(
+        _robot=robot,
+        _gravity_on=True,
+        _gravity_idx=np.array([0, 1], dtype=np.int64),
+        _gravity_k=np.ones(2, dtype=np.float32),
+        _gravity_col_offset=0,
+        _gravity_cap=np.full(2, 10.0, dtype=np.float32),
+    )
+    cls = _manifest_scene_mod.IsaacManifestScene  # type: ignore[attr-defined]
+    cls._compensate_gravity(scene)
+    assert efforts == [[3.0, -2.0]]
+    assert cls.set_gravity_compensation(scene, False) == {"enabled": False, "joints": 2}
+    assert efforts[-1] == [0.0, 0.0]
+    cls._compensate_gravity(scene)
+    assert len(efforts) == 2  # off: no feed-forward this step
+    assert cls.set_gravity_compensation(scene, True) == {"enabled": True, "joints": 2}
+    cls._compensate_gravity(scene)
+    assert efforts[-1] == [3.0, -2.0]
+
+
+@pytest.mark.parametrize("worst", [0.0825, 0.4675])
+def test_a_robot_that_cannot_hold_its_reset_pose_fails_at_spawn(
+    _manifest_scene_mod: ModuleType, worst: float
+) -> None:
+    """Issue #833: a tote embedded in the lift column needed a 0.4675 rad hold correction
+    on an arm joint; healthy scenes need under 0.1 rad."""
+    names = _amr_urdf_dof_names()
+    correction = [0.01] * len(names)
+    correction[names.index("openarm_left_joint1")] = worst
+    if worst < 0.25:
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+        return
+    with pytest.raises(RuntimeError, match=r"'amr_1'.*'openarm_left_joint1'.*0\.4675.*jammed"):
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+
+
+def test_the_reset_hold_check_skips_dofs_no_position_drive_holds(
+    _manifest_scene_mod: ModuleType,
+) -> None:
+    """The velocity-driven wheels turn freely during the hold passes, so their entry is no
+    hold correction (issue #833's jammed run logged 1.9121 rad on ``right_wheel_joint``)."""
+    names = _amr_urdf_dof_names()
+    correction = [0.01] * len(names)
+    correction[names.index("right_wheel_joint")] = 1.9121
+    wheels = {"left_wheel_joint", "right_wheel_joint"}
+    _manifest_scene_mod.check_reset_hold("amr_1", correction, names, wheels)
+    with pytest.raises(RuntimeError, match=r"'right_wheel_joint'"):
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+
+
 def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(
     _manifest_scene_mod: object,
 ) -> None:
@@ -1577,6 +1645,68 @@ def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(
     assert lo == pytest.approx([-0.14, -0.20, -0.07]) and hi == pytest.approx([0.14, 0.20, 0.07])
     carton_in_tote = [0.044, 0.094, 0.0]  # the stock carton, in the tote's frame
     assert all(a <= c <= b for a, c, b in zip(lo, carton_in_tote, hi, strict=True))
+
+
+# A tote on lift_carriage_link whose collision boxes centre at (0.37, 0, -0.355).
+_TOTE_CENTER = [0.37, 0.0, -0.355]
+_TOTE_BOUNDS = (np.array([-0.15, -0.2, -0.075]), np.array([0.15, 0.2, 0.075]))
+_FLT_MAX = float(np.finfo(np.float32).max)
+
+
+def _tote_at(x: float) -> npt.NDArray[np.float64]:
+    pose = np.eye(4)
+    pose[:3, 3] = (x, 0.0, -0.355)
+    return pose
+
+
+def test_a_link_attachment_where_its_collision_says_has_no_offset(_manifest_scene_mod: Any) -> None:
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37), _TOTE_BOUNDS, _TOTE_CENTER
+    )
+    assert offset == pytest.approx(0.0, abs=1e-9)
+    assert not _manifest_scene_mod.attachment_pose_refused(offset)
+
+
+def test_a_link_attachment_left_behind_by_a_moved_spawn_is_refused(
+    _manifest_scene_mod: Any,
+) -> None:
+    """#834: the spawn moved 0.423 m, the tote did not, and PhysX threw the robot out."""
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37 + 0.423), _TOTE_BOUNDS, _TOTE_CENTER
+    )
+    assert offset == pytest.approx(0.423)
+    assert _manifest_scene_mod.attachment_pose_refused(offset)
+
+
+def test_the_prim_bounds_are_rotated_into_the_link_frame(_manifest_scene_mod: Any) -> None:
+    # Bounds off the prim's origin: yawed 90 degrees, their centre (0.1, 0, 0) lands on +y.
+    pose = np.eye(4)
+    pose[:2, :2] = [[0.0, -1.0], [1.0, 0.0]]
+    bounds = (np.array([0.0, -0.1, -0.1]), np.array([0.2, 0.1, 0.1]))
+    offset_m = _manifest_scene_mod.attachment_pose_offset_m
+    assert offset_m(pose, bounds, [0.0, 0.1, 0.0]) == pytest.approx(0.0, abs=1e-9)
+    assert offset_m(pose, bounds, [0.1, 0.0, 0.0]) == pytest.approx(math.sqrt(0.02))
+
+
+def test_a_nan_offset_is_refused(_manifest_scene_mod: Any) -> None:
+    # A NaN origin passes LinkCollisionGeometry, and NaN > tolerance is False.
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37), _TOTE_BOUNDS, [math.nan, 0.0, -0.355]
+    )
+    assert math.isnan(offset)
+    assert _manifest_scene_mod.attachment_pose_refused(offset)
+
+
+def test_a_link_attachment_without_a_collision_center_or_bounds_is_not_checked(
+    _manifest_scene_mod: Any,
+) -> None:
+    offset_m = _manifest_scene_mod.attachment_pose_offset_m
+    assert offset_m(_tote_at(5.0), _TOTE_BOUNDS, None) is None
+    # prim_own_bounds of a prim with no default/render geometry: USD's empty GfRange3d.
+    empty = (np.full(3, _FLT_MAX), np.full(3, -_FLT_MAX))
+    assert offset_m(_tote_at(5.0), empty, _TOTE_CENTER) is None
+    assert offset_m(_tote_at(5.0), (np.full(3, math.inf), np.zeros(3)), _TOTE_CENTER) is None
+    assert not _manifest_scene_mod.attachment_pose_refused(None)
 
 
 # ── several robots in one stage (openral-pro#99) ──────────────────────────────

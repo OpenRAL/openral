@@ -543,6 +543,9 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // can't clear the band in three attempts isn't grazing the receptacle;
   // the fourth refusal latches.
   this->declare_parameter<std::int64_t>("place_advisory_max_consecutive", 3);
+  // A carried payload touching the world refuses the chunk, never latches: the e-stop is
+  // for the robot's own links. Off (false) keeps every world contact a latched stop.
+  this->declare_parameter<bool>("payload_world_contact_refuses", false);
 
   // Distance-graded velocity scaling (#188). Width of the band ABOVE each
   // check's own gate margin where an accepted chunk is slowed, not passed at
@@ -634,6 +637,10 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   this->declare_parameter<std::vector<std::string>>("workspace_contact_links",
                                                     std::vector<std::string>{});
   this->declare_parameter<double>("workspace_contact_max_speed_mps", 0.0);
+  // The window a reported joint velocity is corroborated over by its measured positions
+  // (`JointRateWindow`); 0 (default) = the previous message only. Less conservative than 0:
+  // the launch sets it only with the sim-only workspace contact rule. Safety-WG review owed.
+  this->declare_parameter<double>("workspace_speed_window_s", 0.0);
   this->declare_parameter<double>("workspace_contact_max_lead_m", 0.0);
   // The gripper (jaw) joints, from the manifest's `role: gripper` joints: the lead
   // is taken with them at their measured value, so it bounds the ARM's push and
@@ -941,6 +948,16 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   workspace_link_index_.clear();
   workspace_region_ = WorkspaceContactRegion{};
   voxel_grid_.workspace_region = WorkspaceContactRegion{};
+  if (this->get_parameter("payload_world_contact_refuses").as_bool() &&
+      this->get_parameter("hal_mode").as_string() != "sim") {
+    // The launch refuses this too; the kernel does not rely on whoever started it.
+    RCLCPP_ERROR(this->get_logger(),
+                 "payload_world_contact_refuses refused: sim-only until Safety-WG review, "
+                 "hal_mode=%s",
+                 this->get_parameter("hal_mode").as_string().c_str());
+    envelope_loaded_ = false;
+    return CallbackReturn::FAILURE;
+  }
   if (workspace_contact_enabled_ && this->get_parameter("hal_mode").as_string() != "sim") {
     RCLCPP_ERROR(this->get_logger(),
                  "workspace_contact_enabled refused: sim-only until Safety-WG review "
@@ -1074,6 +1091,13 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   dq_meas_seen_.assign(ndof, 0);
   dq_meas_stamp_ns_.assign(ndof, 0);
   q_meas_src_ns_.assign(ndof, 0);
+  {
+    const double window_s = this->get_parameter("workspace_speed_window_s").as_double();
+    // A negative or non-finite window is a misconfiguration: read as 0, the narrower check.
+    workspace_speed_window_ns_ =
+        std::isfinite(window_s) && window_s > 0.0 ? static_cast<std::int64_t>(window_s * 1e9) : 0;
+    q_rate_window_.assign(workspace_speed_window_ns_ > 0 ? ndof : 0, JointRateWindow{});
+  }
   q_check_.assign(ndof, 0.0);
   q_fk_.assign(ndof, 0.0);
   ws_trip_q_.assign(ndof, 0.0);
@@ -1851,8 +1875,27 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
       };
       const auto trip_str = [&](const WsTrip& t) -> std::string {
-        return t.set ? std::string(t.kind) + " " + name_str(t.a) + " " + name_str(t.b)
-                     : std::string();
+        // The pair's depth and why the workspace did not tolerate it (`workspace_denied`:
+        // 1 not a hand link, 2 speed, 3 lead, 4 cell outside the box; 0 none or a provider
+        // verdict), so a brake names the conjunct it failed.
+        if (!t.set) {
+          return std::string();
+        }
+        std::string out = std::string(t.kind) + " " + name_str(t.a) + " " + name_str(t.b) +
+                          " d=" + std::to_string(t.hit.min_distance) +
+                          " denied=" + std::to_string(t.hit.workspace_denied);
+        const long long sx = voxel_grid_.sx;
+        const long long sxy = sx * voxel_grid_.sy;
+        if (t.b.tag == 'v' && t.b.idx >= 0 && sxy > 0 && t.b.idx < sxy * voxel_grid_.sz) {
+          const long long idx = t.b.idx;
+          const Vec3 c =
+              voxel_center(voxel_grid_, static_cast<int>(idx % sx),
+                           static_cast<int>((idx % sxy) / sx), static_cast<int>(idx / sxy));
+          char buf[64];
+          std::snprintf(buf, sizeof(buf), " cell=(%.3f,%.3f,%.3f)", c.x, c.y, c.z);
+          out += buf;
+        }
+        return out;
       };
       // Report one collision hit. `hit` supplies BOTH identity and distance,
       // so E-stop evidence always describes a single geometry pair:
@@ -1903,6 +1946,29 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // is set only for an attached payload inside its live declaration,
         // within one voxel of the approach allowance; refusals are capped;
         // every other check here reaches report with advisory == false.
+        // A carried payload touching the world: the chunk is refused, the arm keeps its last
+        // accepted command, nothing latches. The robot's own links (world, self, peer) and the
+        // payload against the robot or a peer still stop below. Only a voxel contact ('v'):
+        // the contact-force gate ('f') and a declared place target ('p') keep their own
+        // verdicts, and an advisory hit keeps the advisory band's cap below.
+        if (payload_world_refusal_applies(payload_world_refuses_, na.tag, nb.tag, hit.advisory,
+                                          std::strcmp(kind, "world") == 0)) {
+          ++payload_world_refusals_;
+          last_drop_reason_ = "payload_world_contact";
+          publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
+          set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD,
+                            "payload_world_contact", msg->rskill_id, msg->trace_id);
+          RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+                               "safety.payload_world_contact a=%s b=%s step=%d min_distance_m=%g "
+                               "consecutive=%llu (action refused, no latch)",
+                               a.c_str(), b.c_str(), step, hit.min_distance,
+                               static_cast<unsigned long long>(payload_world_refusals_));
+          span->SetAttribute("safety.severity", "advisory");
+          span->SetAttribute("safety.drop_reason", "payload_world_contact");
+          span->SetAttribute("safety.violation_value", hit.min_distance);
+          span->End();
+          return;
+        }
         if (hit.advisory && advisory_refusals_ < place_advisory_max_consecutive_) {
           ++advisory_refusals_;
           last_drop_reason_ = "collision_advisory";
@@ -3272,6 +3338,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // counts toward the cap; a skill that alternates progress with the odd
     // in-receptacle graze is making progress, not shoving.
     advisory_refusals_ = 0;
+    payload_world_refusals_ = 0;
     span->SetAttribute("safety.severity", "info");
     span->End();
     return;
@@ -3355,8 +3422,25 @@ void SafetyKernelLifecycleNode::on_joint_state(const sensor_msgs::msg::JointStat
       // "hand" that stopped the grasp). Unstamped, repeated or out-of-order messages are
       // not corroborated: the raw reading stands. Feeds only the #349 workspace speed.
       // Safety-WG review owed.
-      if (has_v && q_meas_seen_[d] && q_meas_src_ns_[d] > 0 && src_ns > q_meas_src_ns_[d] &&
-          std::isfinite(msg->position[i])) {
+      //
+      // With `workspace_speed_window_s` the rate is the position's path over that window of
+      // source time instead (`JointRateWindow`): a sim slower than real time republishes a
+      // stale position, then the whole step at once, so the previous message alone read a
+      // still wrist as 2-4 m/s at the hand and every contact lost its allowance (aisle
+      // m47-m49). Until the window holds two samples, the previous message stands.
+      if (!q_rate_window_.empty()) {
+        q_rate_window_[d].push(src_ns, msg->position[i], workspace_speed_window_ns_);
+      }
+      // Only for a message the window took (a stamp past the last one): an unstamped or
+      // repeated one is not corroborated by older samples' rate, its raw reading stands.
+      const double window_rate =
+          q_rate_window_.empty() || !rate_window_corroborates(src_ns, q_meas_src_ns_[d])
+              ? -1.0
+              : q_rate_window_[d].rate();
+      if (has_v && window_rate >= 0.0) {
+        v = std::clamp(v, -window_rate, window_rate);
+      } else if (has_v && q_meas_seen_[d] && q_meas_src_ns_[d] > 0 && src_ns > q_meas_src_ns_[d] &&
+                 std::isfinite(msg->position[i])) {
         const double rate = std::abs(msg->position[i] - q_meas_[d]) /
                             (static_cast<double>(src_ns - q_meas_src_ns_[d]) * 1e-9);
         v = std::clamp(v, -rate, rate);
@@ -4480,6 +4564,8 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
         advisory_cap > 0 ? static_cast<std::uint64_t>(advisory_cap) : 0U;
   }
   advisory_refusals_ = 0;
+  payload_world_refuses_ = this->get_parameter("payload_world_contact_refuses").as_bool();
+  payload_world_refusals_ = 0;
   {
     // A negative band is a misconfiguration, and the safe reading is "no
     // band".

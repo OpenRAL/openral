@@ -215,7 +215,7 @@ scene:
 
 **Keep Isaac open.** Kit boots in 10 to 15 s. `--keep-sim-open` (`backend_options.keep_alive`) leaves the sidecar up so the next run of the same scene adopts it.
 
-**Objects.** `backend_options.objects` spawns props; `dynamic` is required on every entry. `stage_objects: [{name, prim}]` names rigid bodies the environment USD already holds. `link_attachments: [{prim, link}]` makes a USD prim ride a robot link (a tote on a lift), and `carries` holds named objects in it while the robot drives. With `collision` (box/capsule/sphere primitives in `link`'s frame) the prim is also a link of the robot for the safety kernel and the octomap self-filter (#773, sim only: the kernel refuses carrier links outside `hal_mode: sim`); `contents_above_m` (box collision only) drops what it carries from the octomap cloud while the base drives. See `openral_core.sim_scene_description` and `link_attachment_contents`. A dynamic object without physics gets a rigid body and convex-hull colliders; `world.reset()` returns every object to its declared pose.
+**Objects.** `backend_options.objects` spawns props; `dynamic` is required on every entry. `stage_objects: [{name, prim}]` names rigid bodies the environment USD already holds. `link_attachments: [{prim, link}]` makes a USD prim ride a robot link (a tote on a lift), and `carries` holds named objects in it while the robot drives. With `collision` (box/capsule/sphere primitives in `link`'s frame) the prim is also a link of the robot for the safety kernel and the octomap self-filter (#773, sim only: the kernel refuses carrier links outside `hal_mode: sim`); `contents_above_m` (box collision only) drops what it carries from the octomap cloud while the base drives. With all-box `collision`, the Isaac sidecar refuses at load a prim whose bounds centre sits over `_ATTACHMENT_POSE_TOLERANCE_M` (`tools/isaac_manifest_scene.py`) from the boxes' centre: a robot's `base_pose` moved without its attached prim (or the reverse) would put the prim inside the robot (#834); move both together. See `openral_core.sim_scene_description` and `link_attachment_contents`. A dynamic object without physics gets a rigid body and convex-hull colliders; `world.reset()` returns every object to its declared pose.
 
 ```yaml
 backend_options:
@@ -251,6 +251,8 @@ scene:
 ```
 
 Under `deploy sim` the scene is task-less. The HAL follows `/openral/reward/active_task`, where the rSkill runner publishes each goal's prompt; a prompt with no entry is not graded. Each grade change logs `sim.placement_grade`, and the goal's end logs `sim.placement_grade_final`. A deploy run never terminates on the grade ([telemetry](telemetry.md)).
+
+The arms' `gravity_compensation` feed-forward can be switched per skill while the scene runs. A skill whose manifest sets `gravity_compensation: false` (a policy trained on a twin whose arms sag under gravity) has the rSkill runner publish `/openral/sim/gravity_compensation` off from its starting pose to its goal's end, and on again before the move home. The HAL forwards it to the sidecar's `set_gravity_compensation` and logs `sim.gravity_compensation`.
 
 **Evidence.** Every Isaac step carries `info["robot_contacts"]`, which `openral sim run` folds into each episode's `contact_stats` in `summary.json` (links, steps, `max_penetration_m`, `max_impulse_ns`). Each `sim.estop_ground_truth_snapshot` log line lists the PhysX contact pairs of a safety-kernel stop's physics step. PhysX has no shape-to-shape distance, so there are no near-miss probes beyond the contact-offset band.
 

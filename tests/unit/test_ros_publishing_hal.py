@@ -406,6 +406,27 @@ def test_a_kernel_drop_ends_the_apply_wait_with_its_typed_reason() -> None:
     assert seen == [published]
 
 
+def test_a_refusal_the_goal_outlives_skips_the_tick() -> None:
+    """``payload_world``: the tick is refused, the arm holds, the skill's next tick goes out."""
+
+    class _StubNode:
+        pass
+
+    hal = ROSPublishingHAL(
+        node=_StubNode(),
+        description=_so100_like_description(),
+        action_applied_timeout_s=30.0,
+        drop_reason_getter=lambda _since: ("/openral/safety_status:payload_world", None),
+    )
+    action = Action(
+        control_mode=ControlMode.JOINT_POSITION, joint_targets=[[0.0] * 6], tick_index=75
+    )
+    hal._tick_published_at = time.monotonic()
+    t0 = time.monotonic()
+    hal._wait_for_group_applied(action)  # returns: no raise
+    assert time.monotonic() - t0 < 1.0, "not the 30 s timeout"
+
+
 def test_with_no_drop_reported_the_apply_wait_times_out_as_a_runtime_error() -> None:
     class _StubNode:
         pass

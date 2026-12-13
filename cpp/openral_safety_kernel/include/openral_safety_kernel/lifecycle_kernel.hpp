@@ -13,10 +13,14 @@
 #include "openral_safety_kernel/otel.hpp"
 #include "openral_safety_kernel/validator.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <string>
@@ -88,6 +92,88 @@ inline constexpr double kMaxRegionMeasurementAgeS = 2.0 * kMaxWorldVoxelDeadline
 /// armed at, else the last trip's. Tunable per robot, never off: the caps keep
 /// the rule armed (configure refuses anything not in (0, cap]). The shipped
 /// launch files pass no `station_motion_*` parameter: deployments run these.
+/// One joint's measured position path over a sliding window of source (header) time: the
+/// rate a reported velocity is corroborated by (#349 workspace speed). The rate is the path
+/// length the position travelled across the window divided by the time it spans, so a joint
+/// whose positions arrive in bursts (a sim slower than real time republishing a stale
+/// position, then the whole step at once: aisle m47-m49) reads the speed it moved at over the
+/// window, not the burst over one message interval; a back-and-forth inside the window still
+/// counts in full. Fixed capacity, no allocation: at a high joint-state rate the oldest
+/// samples drop and the window shortens, which only reads the rate over fewer samples.
+class JointRateWindow {
+public:
+  static constexpr std::size_t kCapacity = 128;
+
+  void reset() noexcept {
+    size_ = 0;
+    path_ = 0.0;
+  }
+
+  /// Fold in one stamped position. Unstamped (0) and repeated stamps are ignored. A stamp
+  /// that goes back (a restarted clock) or comes more than a window after the last one (a
+  /// paused stream) starts the window over: its old rate says nothing about the motion now.
+  void push(std::int64_t stamp_ns, double q, std::int64_t window_ns) noexcept {
+    if (stamp_ns <= 0 || (size_ > 0 && stamp_ns == t_[at(size_ - 1)])) {
+      return;
+    }
+    if (size_ > 0 && (stamp_ns < t_[at(size_ - 1)] || stamp_ns - t_[at(size_ - 1)] > window_ns)) {
+      reset();
+    }
+    if (size_ == kCapacity) {
+      drop_front();
+    }
+    if (size_ > 0) {
+      path_ += std::abs(q - q_[at(size_ - 1)]);
+    }
+    t_[at(size_)] = stamp_ns;
+    q_[at(size_)] = q;
+    ++size_;
+    // Keep the newest sample at or before the window's start, so the span reaches it.
+    while (size_ >= 2 && t_[at(1)] <= stamp_ns - window_ns) {
+      drop_front();
+    }
+  }
+
+  /// Path length per second over the window; negative when fewer than two samples span it.
+  [[nodiscard]] double rate() const noexcept {
+    if (size_ < 2) {
+      return -1.0;
+    }
+    const auto span_ns = t_[at(size_ - 1)] - t_[at(0)];
+    return span_ns > 0 ? path_ / (static_cast<double>(span_ns) * 1e-9) : -1.0;
+  }
+
+private:
+  [[nodiscard]] std::size_t at(std::size_t k) const noexcept { return (head_ + k) % kCapacity; }
+  void drop_front() noexcept {
+    path_ -= std::abs(q_[at(1)] - q_[at(0)]);
+    path_ = std::max(path_, 0.0);
+    head_ = at(1);
+    --size_;
+  }
+  std::array<std::int64_t, kCapacity> t_{};
+  std::array<double, kCapacity> q_{};
+  std::size_t head_{0};
+  std::size_t size_{0};
+  double path_{0.0};
+};
+
+/// Whether `payload_world_contact_refuses` answers a reported hit with a refusal instead of
+/// a latch: only an attached payload ('a') against a world voxel ('v'), outside the advisory
+/// band. The contact-force gate ('f') and a declared place target ('p') keep their own
+/// verdicts, and an advisory hit keeps the advisory band's cap.
+constexpr bool payload_world_refusal_applies(bool enabled, char a_tag, char b_tag, bool advisory,
+                                             bool world_kind) {
+  return enabled && world_kind && a_tag == 'a' && b_tag == 'v' && !advisory;
+}
+
+/// Whether a joint-state message may be corroborated by the rate window: only one the window
+/// took, stamped past the joint's last stamp. An unstamped (0) or repeated message keeps its
+/// raw reading; older samples' rate says nothing about it.
+constexpr bool rate_window_corroborates(std::int64_t src_ns, std::int64_t last_src_ns) {
+  return src_ns > 0 && src_ns > last_src_ns;
+}
+
 inline constexpr double kDefaultStationTranslationM = 0.02;
 inline constexpr double kDefaultStationRotationRad = 0.02;
 inline constexpr double kMaxStationTranslationM = 0.05;
@@ -1018,6 +1104,10 @@ private:
   std::vector<std::uint8_t> dq_meas_seen_;
   std::vector<std::int64_t> dq_meas_stamp_ns_;
   std::vector<std::int64_t> q_meas_src_ns_;  ///< per-dof header stamp of q_meas_ (0 = none)
+  /// Per-dof measured position path over `workspace_speed_window_s` (`JointRateWindow`);
+  /// empty when the window is 0 (each velocity corroborated by its previous message only).
+  std::vector<JointRateWindow> q_rate_window_;
+  std::int64_t workspace_speed_window_ns_{0};
   // Issue #373 external-torque observer (collision tier). Off unless the launch
   // emits `force_observer_enabled` with a model; ceilings are per dof, 0 =
   // that joint is not monitored. All buffers sized at configure.
@@ -1102,6 +1192,11 @@ private:
   /// other stop, so a robot cannot sit in the band shoving a shelf forever.
   std::uint64_t advisory_refusals_{0};
   std::uint64_t place_advisory_max_consecutive_{0};
+  /// `payload_world_contact_refuses`: a carried payload's world contact refuses the chunk
+  /// without latching (the robot's own links still latch). Consecutive count, for the log;
+  /// reset by any accepted chunk.
+  bool payload_world_refuses_{false};
+  std::uint64_t payload_world_refusals_{0};
 
   /// Distance-graded velocity scaling (issue #188 — "Path A").
   ///

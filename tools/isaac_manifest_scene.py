@@ -47,7 +47,11 @@ Robot-spec contract (built by ``openral_sim.backends.isaac_sim._build_robot_spec
                                        # optional; openral_sim...isaac_sim.IsaacCameraMount
       "initial_joint_positions": {manifest_joint: value},  # optional start pose
       "stage_objects": [{"name", "prim"}],  # rigid bodies inside the environment USD
-      "link_attachments": [{"prim", "link"}],  # environment prims a robot link carries
+      "link_attachments": [{"prim", "link", "carries", "collision_center"}],
+                                       # environment prims a robot link carries; with
+                                       # collision_center (its all-box collision's centre,
+                                       # link frame) a prim whose bounds centre is over
+                                       # _ATTACHMENT_POSE_TOLERANCE_M from it is refused
       "strip_xform_colliders": bool,     # drop CollisionAPI from Xform prims of the stage
       "dome_light": {"intensity", "color"} | null,  # for a stage that ships no lights
       "joint_effort_limits": {joint_regex: Nm},  # drive maxForce caps, fullmatch on joint name
@@ -149,6 +153,46 @@ def gravity_feed_forward_dofs(
         if k is not None:
             pairs.append((i, k))
     return pairs
+
+
+# Largest hold correction (rad) `_after_warmup` accepts on a held DOF. Healthy OpenAMRobot
+# scenes measured at most 0.0825 rad over about 600 spawns; issue #833's robot, its tote
+# embedded in its own lift column, needed 0.4675 rad on `openarm_left_joint1` (and turned
+# its free wheels 1.9 rad, which the check skips).
+_MAX_HOLD_CORRECTION_RAD = 0.25
+
+
+def check_reset_hold(
+    robot: str,
+    correction: Sequence[float],
+    dof_names: Sequence[str],
+    not_held: Collection[str] = (),
+) -> None:
+    """Refuse a robot whose drives needed more than ``_MAX_HOLD_CORRECTION_RAD`` to hold.
+
+    ``correction`` is ``|hold target - reset pose|`` per DOF after ``_after_warmup``.
+    Gravity alone moves it by hundredths of a radian; a link shoved by a collider
+    (an attached prim overlapping the robot) needs far more, and the arm then
+    vibrates through the whole episode with nothing pointing at the cause.
+    ``not_held`` names the DOFs no position drive holds to the target (velocity-driven
+    wheels, mimic followers re-aimed at the measured leader): their entry is no
+    correction and is skipped. A prismatic DOF's entry is in metres.
+
+    Example:
+        >>> check_reset_hold("amr", [0.0, 0.08, 3.0], ["lift", "joint1", "wheel"], {"wheel"})
+    """
+    held = [i for i, n in enumerate(dof_names) if n not in not_held]
+    if not held:
+        return
+    worst = max(held, key=lambda i: correction[i])
+    if correction[worst] > _MAX_HOLD_CORRECTION_RAD:
+        raise RuntimeError(
+            f"robot {robot!r} cannot hold its reset pose: joint {dof_names[worst]!r} needed "
+            f"a {correction[worst]:.4f} hold correction (bound {_MAX_HOLD_CORRECTION_RAD}; "
+            "rad, or m for a prismatic joint). It is probably jammed against something at "
+            "spawn, e.g. an attached prim such as a tote overlapping the robot, or its reset "
+            "pose is outside a joint limit."
+        )
 
 
 # Coulomb friction of the robot's finger colliders. The URDF importer authors no physics
@@ -934,6 +978,57 @@ def attachment_local_pose(
         [2.3, 0.0, 0.5]
     """
     return np.asarray(parent_from_world @ world_from_link @ link_from_prim, dtype=np.float64)
+
+
+# How far a link attachment's bounds centre may sit from its declared collision boxes' (#834).
+# Measured in Isaac 6.1 (2026-12-12): the stock aisle totes sit 0.003 m off (one- and two-robot
+# scenes, five prims); the #834 scene's misplaced tote sits 0.423 m off.
+_ATTACHMENT_POSE_TOLERANCE_M = 0.05
+
+
+def attachment_pose_offset_m(
+    link_from_prim: NDArray[np.float64],
+    local_bounds: tuple[NDArray[np.float64], NDArray[np.float64]],
+    collision_center: Sequence[float] | None,
+) -> float | None:
+    """Distance from a link attachment's authored place to where its ``collision`` says it sits.
+
+    Both are centres of axis-aligned boxes in the link frame: the prim's own-frame
+    ``local_bounds`` moved by ``link_from_prim``, and ``collision_center``, its declared
+    collision boxes' (``openral_core.collision_boxes_aabb``, sent by ``_environment_spec``).
+    ``None`` with no centre (no collision, or not all boxes) or no geometry bounds (an empty
+    prim's ``GfRange3d`` is inverted, min +FLT_MAX and max -FLT_MAX).
+
+    Example:
+        >>> import numpy as np
+        >>> tote = np.eye(4)
+        >>> tote[:3, 3] = (0.3, 0.0, -0.4)
+        >>> bounds = (np.full(3, -0.1), np.full(3, 0.1))
+        >>> round(attachment_pose_offset_m(tote, bounds, [0.3, 0.0, -0.4]), 6)
+        0.0
+        >>> attachment_pose_offset_m(tote, bounds, None) is None
+        True
+    """
+    lo, hi = (np.asarray(b, dtype=np.float64) for b in local_bounds)
+    if collision_center is None or not np.all(np.isfinite(np.r_[lo, hi])) or np.any(lo > hi):
+        return None
+    m = np.asarray(link_from_prim, dtype=np.float64)
+    corners = np.array(np.meshgrid(*zip(lo, hi, strict=True))).reshape(3, -1)
+    moved = m[:3, :3] @ corners + m[:3, 3:4]
+    centre = (moved.min(axis=1) + moved.max(axis=1)) / 2.0
+    return float(np.linalg.norm(centre - np.asarray(collision_center, dtype=np.float64)))
+
+
+def attachment_pose_refused(offset_m: float | None) -> bool:
+    """Whether ``attachment_pose_offset_m``'s answer refuses the prim: NaN refuses too.
+
+    Example:
+        >>> attachment_pose_refused(None), attachment_pose_refused(0.01)
+        (False, False)
+        >>> attachment_pose_refused(0.4), attachment_pose_refused(float("nan"))
+        (True, True)
+    """
+    return offset_m is not None and not offset_m <= _ATTACHMENT_POSE_TOLERANCE_M
 
 
 @dataclass
@@ -2427,6 +2522,8 @@ class IsaacManifestScene(IsaacSceneBase):
         self._gravity_k: NDArray[np.float32] = np.zeros(0, dtype=np.float32)
         self._gravity_col_offset = 0
         self._gravity_cap: NDArray[np.float32] = np.zeros(0, dtype=np.float32)
+        # `set_gravity_compensation`: the feed-forward is on unless a skill switched it off.
+        self._gravity_on = True
         self._arm_dof_idx: list[int] = []
         # Commanded joint targets (full DOF vector). A NaN action slot keeps its
         # entry here, so holding never re-targets wherever gravity has dragged
@@ -2936,7 +3033,10 @@ class IsaacManifestScene(IsaacSceneBase):
 
         Raises:
             RuntimeError: the prim is missing, is an instance proxy (it cannot be authored
-                on), or the link is not in the imported robot.
+                on), the link is not in the imported robot, or the prim's bounds centre is
+                over ``_ATTACHMENT_POSE_TOLERANCE_M`` from its declared ``collision`` boxes'
+                (``attachment_pose_offset_m``; #834: a spawn moved without its tote put the
+                tote inside the lift and PhysX threw the robot out of the scene).
         """
         from isaacsim.core.utils.stage import get_current_stage
         from pxr import UsdGeom, UsdPhysics
@@ -2973,6 +3073,17 @@ class IsaacManifestScene(IsaacSceneBase):
             ).T
             UsdPhysics.RigidBodyAPI.Apply(prim).CreateKinematicEnabledAttr(True)
             lo, hi = prim_own_bounds(prim)
+            link_from_prim = np.asarray(
+                np.linalg.inv(world_from_link) @ world_from_prim, dtype=np.float64
+            )
+            offset = attachment_pose_offset_m(link_from_prim, (lo, hi), att.get("collision_center"))
+            if attachment_pose_refused(offset):
+                raise RuntimeError(
+                    f"link attachment {path} sits {offset:.3f} m from where its collision "
+                    f"boxes put it on {link!r} (tolerance {_ATTACHMENT_POSE_TOLERANCE_M} m): "
+                    "the robot's spawn (base_pose) was likely moved without moving this prim, "
+                    "or the prim without the robot; move both together or regenerate the scene"
+                )
             xform = UsdGeom.Xformable(prim)
             xform.ClearXformOpOrder()
             self._attachments.append(
@@ -2981,9 +3092,7 @@ class IsaacManifestScene(IsaacSceneBase):
                     link=link,
                     xform_op=xform.AddTransformOp(opSuffix="attachment"),
                     parent_from_world=np.asarray(np.linalg.inv(parent), dtype=np.float64),
-                    link_from_prim=np.asarray(
-                        np.linalg.inv(world_from_link) @ world_from_prim, dtype=np.float64
-                    ),
+                    link_from_prim=link_from_prim,
                     root_from_link=np.asarray(
                         np.linalg.inv(world_from_root) @ world_from_link, dtype=np.float64
                     ),
@@ -2993,7 +3102,8 @@ class IsaacManifestScene(IsaacSceneBase):
             )
             print(
                 f"[isaac_manifest_scene] {path} rides {link} (kinematic), at "
-                f"{np.round(world_from_prim[:3, 3], 4).tolist()}",
+                f"{np.round(world_from_prim[:3, 3], 4).tolist()}"
+                + ("" if offset is None else f", {offset:.3f} m from its collision boxes"),
                 flush=True,
             )
         for att in self._attachments:
@@ -3872,7 +3982,7 @@ class IsaacManifestScene(IsaacSceneBase):
         drive just as the controller's feed-forward sums with its PD term. Each joint's
         feed-forward is clipped to its drive's effort cap.
         """
-        if not self._gravity_idx.size:
+        if not self._gravity_idx.size or not self._gravity_on:
             return
         view = getattr(getattr(self._robot, "_articulation_view", None), "_physics_view", None)
         forces = None if view is None else view.get_gravity_compensation_forces()
@@ -3884,6 +3994,22 @@ class IsaacManifestScene(IsaacSceneBase):
         # reach twice the cap. Clamp the sum if a task ever saturates a joint.
         tau = np.clip(tau, -self._gravity_cap, self._gravity_cap)
         self._robot.set_joint_efforts(tau, joint_indices=self._gravity_idx)
+
+    def set_gravity_compensation(self, enabled: bool) -> dict[str, Any]:
+        """Switch the ``gravity_compensation`` feed-forward on or off while the scene runs.
+
+        The sidecar ``set_gravity_compensation`` endpoint: the rSkill runner switches it off
+        for a skill whose policy was trained on a twin without it (its manifest's
+        ``gravity_compensation: false``) and on again when that goal ends. Off, the
+        feed-forward efforts are zeroed at once, so the arm rests gravity torque / kp below
+        its command as in training. A no-op without configured joints (``joints: 0``).
+        """
+        self._gravity_on = bool(enabled)
+        if not self._gravity_on and self._gravity_idx.size:
+            self._robot.set_joint_efforts(
+                np.zeros(self._gravity_idx.size, dtype=np.float32), joint_indices=self._gravity_idx
+            )
+        return {"enabled": self._gravity_on, "joints": int(self._gravity_idx.size)}
 
     def _before_substep(self) -> None:
         """With ``gripper_followers_track: "measured"``, re-target every mimic follower.
@@ -4223,11 +4349,22 @@ class IsaacManifestScene(IsaacSceneBase):
                 for robot in self._robots():  # the world steps for every robot sharing it
                     robot._compensate_gravity()
                 self._world.step(render=False)
+        correction = np.abs(self._target - pose)
         print(
             "[isaac_manifest_scene] hold target raised by up to "
-            f"{float(np.abs(self._target - pose).max()):.4f} rad to hold the reset pose "
+            f"{float(correction.max()):.4f} rad to hold the reset pose "
             "under gravity",
             flush=True,
+        )
+        names = [str(n) for n in (self._robot.dof_names or [])]
+        not_held = {names[i] for i in self._wheel_idx}
+        if self._spec.get("gripper_followers_track", "target") == "measured":
+            not_held |= {str(f["dof"]) for g in self._grippers for f in g["followers"]}
+        check_reset_hold(
+            self.name or str(self._spec.get("robot_id", "robot")),
+            correction.tolist(),
+            names,
+            not_held,
         )
 
     def _measured_base_twist(self) -> NDArray[np.float32]:

@@ -546,7 +546,7 @@ calibration had to run an offline mesh check to drop a HOME candidate. The torso
 `world -> body_link0 -> *_base_link` chain), lowered from `openarm.urdf`'s collision **and**
 visual meshes by the same fitter.
 
-**Why three slabs, not one hull.** The torso is a 250 × 190 × 70 mm foot plate, a 60 mm square
+**Why slabs, not one hull.** The torso is a 250 × 190 × 70 mm foot plate, a 60 mm square
 column and a ~150 × 160 × 170 mm shoulder block. Measured on the collision mesh
 (`body_link0_symp.stl`, 4.47 L):
 
@@ -558,10 +558,18 @@ column and a ~150 × 160 × 170 mm shoulder block. Measured on the collision mes
 | **three slabs, min-volume cuts z = 0.07 / 0.61** | **7.9 L (1.8×)** | 72 / 44 / 320 | ≈ 50 mm each |
 
 One hull stands 0.12 m off the column across the bimanual workspace and is over the 320-vertex
-cap besides. `--tight-link openarm_body_link0=3` cuts at the two grid planes that minimise the
+cap besides. `--tight-link openarm_body_link0=N` cuts at the grid planes that minimise the
 pieces' total hull volume (`urdf_lowering._split_tight_pieces`); the count is sticky through the
-manifest's entry count, the planes are recomputed from the mesh. As committed (collision + visual
-union, box frame):
+manifest's entry count, the planes are recomputed from the mesh.
+
+**As committed: eight slabs** (`--tight-link openarm_body_link0=8`). Three slabs still reached
+55 mm past the mesh, and a carried carton passing the chest touched that phantom by 1-2 mm with
+no physical contact (restock rs2/rs3/rs5, Spark sp1: each a latched e-stop). Eight cut the worst
+reach to 36 mm and the volume outside the mesh from 3.8 to 2.8 L; twelve or sixteen gain nothing
+more. The per-slab table and the rest-pose gaps below were measured on the three-slab cut and
+are not re-measured for eight; `tests/unit/test_collision_geometry_zero_pose.py` and the fleet
+drift guards pass on the eight-slab manifest. The three-slab cut (collision + visual union, box
+frame):
 
 | slab | box (m) | box vol | hull vertices | hull overhang past the mesh |
 |---|---|---:|---:|---:|

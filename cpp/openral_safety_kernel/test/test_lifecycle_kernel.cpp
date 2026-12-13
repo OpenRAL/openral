@@ -3496,6 +3496,172 @@ TEST_F(LifecycleKernelTest, PlaceDeclarationBackstopExpiresTheAllowancePerCandid
 // because no payload was attached yet), the severity claimed a fault where there
 // is none, and a standing state was re-announced at the heartbeat rate instead
 // of on its transition.
+// payload_world_contact_refuses: the carried payload's world contact (the stop above, with
+// the declaration long expired) refuses each chunk and never latches; the e-stop stays for
+// the robot's own links.
+// A sim slower than real time republishes a stale position, then the whole step at once
+// (aisle m47-m49): over the previous message alone that step read 10x its real rate.
+TEST(JointRateWindow, ReadsABurstAtTheRateItMovedOverTheWindow) {
+  osk::JointRateWindow w;
+  const std::int64_t window_ns = 100'000'000;  // 0.1 s
+  EXPECT_LT(w.rate(), 0.0) << "no rate before two samples";
+  std::int64_t t = 1'000'000'000;
+  for (int k = 0; k < 9; ++k, t += 10'000'000) {
+    w.push(t, 0.0, window_ns);  // stale: the same position, new stamps
+  }
+  w.push(t, 0.05, window_ns);  // the step that accrued over ~0.1 s arrives at once
+  EXPECT_NEAR(w.rate(), 0.05 / 0.09, 1e-6) << "0.05 rad over the 90 ms window, not over 10 ms";
+  // A back-and-forth inside the window counts in full: its path, not its net displacement.
+  osk::JointRateWindow b;
+  b.push(1'000'000'000, 0.0, window_ns);
+  b.push(1'050'000'000, 0.1, window_ns);
+  b.push(1'100'000'000, 0.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.2 / 0.1, 1e-6);
+  // Old samples leave the window, keeping the one that spans its start.
+  b.push(1'150'000'000, 0.0, window_ns);
+  b.push(1'200'000'000, 0.0, window_ns);
+  b.push(1'250'000'000, 0.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.0, 1e-9);
+  // A repeated stamp is ignored.
+  b.push(1'250'000'000, 5.0, window_ns);
+  EXPECT_NEAR(b.rate(), 0.0, 1e-9);
+  // A stamp that goes back starts over: no rate until two new samples, never the old one.
+  b.push(1'200'000'000, 5.0, window_ns);
+  EXPECT_LT(b.rate(), 0.0);
+  b.push(1'210'000'000, 5.01, window_ns);
+  EXPECT_NEAR(b.rate(), 0.01 / 0.01, 1e-6);
+  // So does a gap longer than the window: the motion across it is not averaged over it.
+  b.push(2'210'000'000, 6.0, window_ns);
+  EXPECT_LT(b.rate(), 0.0);
+}
+
+// An unstamped or repeated joint state is not capped by the window's older rate (a still
+// window would read its 10 rad/s as 0 and grant the contact allowance).
+TEST(JointRateWindow, CorroboratesOnlyAMessageStampedPastTheLast) {
+  static_assert(osk::rate_window_corroborates(1'050'000'000, 1'000'000'000));
+  static_assert(!osk::rate_window_corroborates(0, 1'000'000'000));
+  static_assert(!osk::rate_window_corroborates(1'000'000'000, 1'000'000'000));
+  static_assert(!osk::rate_window_corroborates(900'000'000, 1'000'000'000));
+}
+
+// The refusal takes a payload's voxel contact only: the contact-force gate, a declared place
+// target, an advisory hit, the robot's own links and every non-world kind still latch (or
+// keep their own cap).
+TEST(PayloadWorldRefusal, AppliesOnlyToAPayloadsVoxelContact) {
+  using osk::payload_world_refusal_applies;
+  EXPECT_TRUE(payload_world_refusal_applies(true, 'a', 'v', false, true));
+  EXPECT_FALSE(payload_world_refusal_applies(false, 'a', 'v', false, true)) << "flag off";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'f', false, true)) << "force gate";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'p', false, true)) << "place target";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'v', true, true)) << "advisory band";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'l', 'v', false, true)) << "a robot link";
+  EXPECT_FALSE(payload_world_refusal_applies(true, 'a', 'v', false, false)) << "self or peer";
+}
+
+// The flag is sim-only: a kernel on real hardware refuses to configure with it, whoever
+// launched it.
+TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesIsRefusedOffSim) {
+  rclcpp::NodeOptions opts;
+  auto params = place_declaration_params();
+  params.emplace_back("payload_world_contact_refuses", true);
+  params.emplace_back("hal_mode", std::string("real"));
+  opts.parameter_overrides(params);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_payload_world_real", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  EXPECT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::FAILURE);
+}
+
+TEST_F(LifecycleKernelTest, PayloadWorldContactRefusesWithoutLatchingWhenEnabled) {
+  rclcpp::NodeOptions opts;
+  auto params = place_declaration_params();
+  params.emplace_back("payload_world_contact_refuses", true);
+  params.emplace_back("hal_mode", std::string("sim"));  // the flag is sim-only
+  opts.parameter_overrides(params);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_payload_world", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  ASSERT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  ASSERT_EQ(node->on_activate(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+
+  rclcpp::Node helper("payload_world_helper");
+  rclcpp::QoS chunk_qos(rclcpp::KeepLast(1));
+  chunk_qos.reliable();
+  auto cand_pub = helper.create_publisher<openral_msgs::msg::ActionChunk>(
+      "/openral/candidate_action", chunk_qos);
+  rclcpp::QoS js_qos(rclcpp::KeepLast(1));
+  js_qos.best_effort();
+  auto js_pub = helper.create_publisher<sensor_msgs::msg::JointState>("/joint_states", js_qos);
+  rclcpp::QoS voxel_qos(rclcpp::KeepLast(1));
+  voxel_qos.reliable();
+  auto voxel_pub = helper.create_publisher<openral_msgs::msg::OccupancyVoxels>(
+      "/openral/world_voxels", voxel_qos);
+  rclcpp::QoS ws_qos(rclcpp::KeepLast(1));
+  ws_qos.reliable();
+  auto ws_pub = helper.create_publisher<openral_msgs::msg::WorldStateStamped>(
+      "/openral/world_state_fast", ws_qos);
+  std::atomic<int> safe_count{0};
+  auto safe_sub = helper.create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", chunk_qos,
+      [&safe_count](const openral_msgs::msg::ActionChunk::SharedPtr) { ++safe_count; });
+  std::string evidence_json;
+  rclcpp::QoS failure_qos(rclcpp::KeepLast(10));
+  failure_qos.reliable();
+  auto failure_sub = helper.create_subscription<openral_msgs::msg::FailureTrigger>(
+      "/openral/failure/safety", failure_qos,
+      [&evidence_json](const openral_msgs::msg::FailureTrigger::SharedPtr msg) {
+        if (evidence_json.empty()) {
+          evidence_json = msg->evidence_json;
+        }
+      });
+
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+
+  auto vox = declared_target_voxels();
+  sensor_msgs::msg::JointState js;
+  js.name = {"j0"};
+  js.position = {0.0};
+  const auto chunk = declared_carry_chunk();
+  // Stamped well in the past: the declaration has lapsed, so nothing allows the payload's
+  // contact with the declared cell.
+  const std::int64_t declaration_stamp_ns = node->now().nanoseconds() - 10'000'000'000LL;
+  const double timeout_s = 1.5;
+  const auto beat = [&] {
+    vox.source_stamp = helper.now();
+    voxel_pub->publish(vox);
+    js_pub->publish(js);
+    exec.spin_some(std::chrono::milliseconds(5));
+    ws_pub->publish(declared_carry_state(node->now().nanoseconds(), declaration_stamp_ns, timeout_s,
+                                         true, 1, 0.10, 0.0, "pinch_fallback",
+                                         "ambiguous:trk3,trk4"));
+    exec.spin_some(std::chrono::milliseconds(5));
+  };
+  const auto warm_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < warm_deadline) {
+    beat();
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+  while (std::chrono::steady_clock::now() < deadline) {
+    beat();
+    cand_pub->publish(chunk);
+    exec.spin_some(std::chrono::milliseconds(10));
+  }
+  const auto evidence_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  while (evidence_json.empty() && std::chrono::steady_clock::now() < evidence_deadline) {
+    exec.spin_some(std::chrono::milliseconds(10));
+  }
+  EXPECT_FALSE(node->fault_latched()) << "a payload's world contact must not latch when enabled";
+  EXPECT_EQ(safe_count.load(), 0) << "every chunk carrying the payload into the cell is refused";
+  EXPECT_GT(node->chunks_dropped(), 1U);
+  EXPECT_FALSE(evidence_json.empty());
+  EXPECT_EQ(evidence_field(evidence_json, "link_a"), "attached:sim:obj_main") << evidence_json;
+  // Drain the node's spans before it goes away (`on_cleanup` flushes the span processor).
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");
+  EXPECT_EQ(node->on_deactivate(active), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  EXPECT_EQ(node->on_cleanup(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+}
+
 TEST_F(LifecycleKernelTest, PreGraspDeclarationIsAnnouncedOnceAndNotAsARejection) {
   rclcpp::NodeOptions opts;
   opts.parameter_overrides(place_declaration_params());

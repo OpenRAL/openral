@@ -153,4 +153,5 @@ def test_the_openarm_torso_is_no_longer_a_gap() -> None:
     robot = RobotDescription.from_yaml(str(_REPO / "robots" / "openarm" / "robot.yaml"))
     assert any(a.child_link == "openarm_body_link0" for a in robot.fixed_attachments)
     assert "openarm_body_link0" not in KNOWN_GAPS["openarm"]
-    assert sum(g.link_name == "openarm_body_link0" for g in robot.collision_geometry) == 3
+    # Eight slabs (`--tight-link openarm_body_link0=8`): three reached 55 mm past the mesh.
+    assert sum(g.link_name == "openarm_body_link0" for g in robot.collision_geometry) == 8

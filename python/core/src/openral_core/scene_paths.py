@@ -177,6 +177,7 @@ _T = TypeVar("_T")
 #: The ``runtime`` fields naming a file beside the scene (the CLI's ``_scene_path``).
 _RUNTIME_FILES = (
     "static_geometry_file",
+    "map_static_geometry_file",
     "object_detector_onnx",
     "object_detector_manifest",
     "reward_monitor_manifest",

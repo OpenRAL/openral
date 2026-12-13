@@ -37,7 +37,7 @@ GraspDeclaration grasp_declaration
 bool success_condition_valid
 SuccessCondition success_condition
 
-# Optional (additive, default off): move the arms to the robot manifest's home_pose before
+# Optional (additive, default off): move the arms to the robot manifest's arms_down_pose before
 # the skill starts. Refused (FAILURE_CONFIG_ERROR) on a robot that declares none.
 bool start_from_home
 ---

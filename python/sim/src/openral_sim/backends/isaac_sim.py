@@ -89,6 +89,7 @@ from openral_core import (
     SensorSpec,
     TaskSpec,
     check_urdf_curve,
+    collision_boxes_aabb,
     scale_intrinsics_to,
     sim_scene_description,
 )
@@ -654,6 +655,17 @@ class _IsaacSimSidecar(SidecarSimRollout):
         """
         return self._client.call("set_task", {"instruction": instruction})
 
+    def set_gravity_compensation(self, enabled: bool) -> dict[str, Any]:
+        """Switch the arms' ``gravity_compensation`` feed-forward on or off at runtime.
+
+        The sidecar ``set_gravity_compensation`` endpoint
+        (``IsaacManifestScene.set_gravity_compensation``); ``SimAttachedHAL`` forwards the
+        rSkill runner's ``/openral/sim/gravity_compensation`` here. The reply:
+        ``enabled`` and ``joints`` (how many joints the scene compensates; 0 = none
+        configured, the switch changes nothing).
+        """
+        return self._client.call("set_gravity_compensation", {"enabled": bool(enabled)})
+
     def set_object_position(self, name: str, xyz: tuple[float, float, float]) -> dict[str, Any]:
         """Teleport scene object ``name`` (``objects`` / ``stage_objects``) to world ``xyz``.
 
@@ -1071,7 +1083,9 @@ class IsaacLinkAttachment(BaseModel):
     #: The prim's collision primitives in ``link``'s frame (``LinkCollisionGeometry``
     #: entries without ``link_name``). Set, the prim is a rigid link of the robot for the
     #: kernel and the octomap self-filter (``openral_core.sim_scene_description``), so it
-    #: leaves no trail in the world map while it rides the robot.
+    #: leaves no trail in the world map while it rides the robot. When all are boxes, the
+    #: sidecar refuses a prim whose bounds centre is over ``_ATTACHMENT_POSE_TOLERANCE_M``
+    #: (``tools/isaac_manifest_scene.py``) from theirs (a spawn moved without it, #834).
     collision: list[dict[str, Any]] = Field(default_factory=list)
     #: Set with ``collision``: the carried objects sit in the prim's bounding box raised by
     #: this much, and the octomap self-filter drops that box's points while the base drives
@@ -2950,9 +2964,12 @@ def _environment_spec(opts: IsaacSimOptions) -> dict[str, Any]:
     )
     for attachment in spec["link_attachments"]:
         attachment.pop("robot", None)  # which robot carries it is decided here, not by the sidecar
-        # The carrier's kernel/self-filter geometry: openral_core.sim_scene_description's.
-        attachment.pop("collision", None)
         attachment.pop("contents_above_m", None)
+        # The carrier's kernel/self-filter geometry: openral_core.sim_scene_description's.
+        # The sidecar gets only its box centre, to check the prim is authored there (#834).
+        aabb = collision_boxes_aabb(attachment.pop("collision", None))
+        if aabb is not None:
+            attachment["collision_center"] = [(a + b) / 2 for a, b in zip(*aabb, strict=True)]
     return spec
 
 

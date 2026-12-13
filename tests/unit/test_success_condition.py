@@ -123,6 +123,7 @@ def judged(condition: SuccessCondition, *sets: TrackedObjectSet | None) -> TaskO
 def test_the_scene_fixtures_declare_their_tasks_by_prompt(
     cube: SuccessCondition, oranges: SuccessCondition
 ) -> None:
+    assert cube.region is not None and oranges.region is not None
     assert (cube.object_label, cube.region.frame_id, cube.region.pose.xyz) == (
         "cube",
         "base_link",
@@ -279,6 +280,7 @@ def test_two_tracks_of_one_object_count_once(oranges: SuccessCondition) -> None:
 
 
 def test_a_condition_that_names_no_volume_is_refused(cube: SuccessCondition) -> None:
+    assert cube.region is not None
     from openral_core import AttachedCollisionPrimitive, BoxShape
 
     box = AttachedCollisionPrimitive(
@@ -315,6 +317,7 @@ def test_a_scene_refuses_a_condition_for_a_blank_prompt(cube: SuccessCondition) 
 
 
 def test_the_condition_round_trips_the_ros_message(oranges: SuccessCondition) -> None:
+    assert oranges.region is not None
     msgs = pytest.importorskip("openral_msgs.msg")
     msg = msgs.SuccessCondition()
     oranges.fill_idl(msg)
@@ -342,3 +345,15 @@ def test_the_reasoner_phrase_names_verdict_source_and_reason(cube: SuccessCondit
     assert task_outcome_text(undeclared.model_dump_json()) == ""
     assert task_outcome_text("") == ""
     assert task_outcome_text("not json") == "task_outcome=unknown (unreadable task_outcome_json)"
+
+
+def test_arms_at_home_takes_no_object_predicate(cube: SuccessCondition) -> None:
+    """The home predicate stands alone; the object one needs its label and region."""
+    home = SuccessCondition(arms_at_home=True, end_on_success=True)
+    assert home.object_label is None and home.region is None
+    with pytest.raises(ValueError, match="takes no object_label"):
+        SuccessCondition(arms_at_home=True, object_label="cube")
+    with pytest.raises(ValueError, match="needs object_label and region"):
+        SuccessCondition(object_label="cube")
+    with pytest.raises(ValueError, match="arms_at_home is the runner's"):
+        SuccessJudge(home)

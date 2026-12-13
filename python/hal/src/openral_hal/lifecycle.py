@@ -123,6 +123,10 @@ class _AtomicParameterUpdateFuture(Protocol):
 #: ``{"prompt", "grade", "score", "require_released"}``.
 PLACEMENT_GRADE_TOPIC = "/openral/sim/placement_grade"
 
+#: The rSkill runner's switch of a twin's arm gravity feed-forward: ``std_msgs/Bool``,
+#: ``False`` while a skill trained without it runs (manifest ``gravity_compensation``).
+GRAVITY_COMPENSATION_TOPIC = "/openral/sim/gravity_compensation"
+
 
 def joint_state_republish_stamp_ns(
     node_now_ns: int,
@@ -983,6 +987,14 @@ if _ROS2_AVAILABLE:
                 {"robot": robot_name, "estopped": "false", **extras},
             )
 
+        def on_configure_pre_connect(self) -> None:
+            """Subclass extension point between building the HAL and ``connect()``.
+
+            For wiring a HAL refuses to connect without (the manifest node's
+            real Interbotix transport). May raise ``ROSConfigError`` /
+            ``ROSRuntimeError``, which fail the configure. Default: no-op.
+            """
+
         def on_configure_post_hal(self) -> TransitionCallbackReturn:
             """Subclass extension point after the base wires HAL + heartbeat.
 
@@ -1137,6 +1149,30 @@ if _ROS2_AVAILABLE:
         @log_lifecycle_errors
         def on_configure(self, state: object) -> TransitionCallbackReturn:
             """Construct + connect the HAL, wire the heartbeat, then run post-hook."""
+            result = TransitionCallbackReturn.FAILURE
+            try:
+                result = self._configure_hal()
+                return result
+            finally:
+                # A failed configure gets no on_cleanup, and log_lifecycle_errors
+                # turns an untyped raise into FAILURE too: whichever way it
+                # failed, release the Interbotix transport (and the HAL it
+                # drives) so a retry does not stack a second one on the graph.
+                if result != TransitionCallbackReturn.SUCCESS:
+                    self._release_interbotix_transport()
+
+        def _release_interbotix_transport(self) -> None:
+            """Close the Interbotix transport and disconnect the HAL it was attached to."""
+            transport = self._interbotix_transport
+            if transport is None:
+                return
+            self._interbotix_transport = None
+            if self._hal is not None:
+                self._hal.disconnect()
+            transport.close()
+
+        def _configure_hal(self) -> TransitionCallbackReturn:
+            """``on_configure``'s body; split out so every failure path releases the transport."""
             from openral_core.exceptions import ROSConfigError, ROSRuntimeError
             from openral_observability import DiagnosticsHeartbeat
 
@@ -1148,6 +1184,7 @@ if _ROS2_AVAILABLE:
                 attach_ros_node = getattr(self._hal, "attach_ros_node", None)
                 if callable(attach_ros_node):
                     attach_ros_node(self)
+                self.on_configure_pre_connect()
                 self._hal.connect()
             except (ROSConfigError, ROSRuntimeError) as exc:
                 self.get_logger().error(f"HAL connect failed: {exc}")
@@ -1914,8 +1951,9 @@ if _ROS2_AVAILABLE:
         def _fold_applied_command(self, vision: Any, action: Any) -> None:  # noqa: ANN401  # reason: typed Action is imported only on the ROS path
             """Tell the grasp trigger what the HAL applied for ``action`` (just sent OK).
 
-            An ungrouped action is applied as sent. An ADR-0102 slot is applied only as
-            part of its composed group, once the HAL committed that very
+            An ungrouped action is applied as sent, or as the HAL's ``applied_command``
+            states when it has one (``AlohaHAL`` sends only row 0). An ADR-0102 slot is
+            applied only as part of its composed group, once the HAL committed that very
             ``(runner_session_id, tick_index)`` — then the HAL's ``last_applied_action``
             (the composed full-dof command) is it; a slot that only staged applied nothing
             yet and changes nothing. A committed group whose command the HAL cannot state
@@ -1926,7 +1964,10 @@ if _ROS2_AVAILABLE:
             case is also logged once.
             """
             if int(action.tick_group_size) <= 1:
-                vision.observe_command(action)
+                # A HAL that sends only part of the chunk (AlohaHAL: row 0) states
+                # what it applied; the watchers must judge that, not the last row.
+                applied = getattr(self._hal, "applied_command", None)
+                vision.observe_command(applied(action) if callable(applied) else action)
                 return
             if not hasattr(self._hal, "last_applied_action"):
                 if not self._warned_no_applied_action:
@@ -2429,6 +2470,7 @@ if _ROS2_AVAILABLE:
         # listener is on the HAL (it outlives a cleanup, so it is added once).
         _placement_grade_pub: Any = None
         _placement_grade_listening: bool = False
+        _gravity_compensation_sub: Any = None  # `_subscribe_gravity_compensation`
 
         def __init__(
             self,
@@ -2728,6 +2770,10 @@ if _ROS2_AVAILABLE:
             robot_yaml = self.get_parameter("robot_yaml").get_parameter_value().string_value
             return {"mode": hal_mode, "robot_yaml": robot_yaml}
 
+        def on_configure_pre_connect(self) -> None:
+            """Wire a real Interbotix HAL's ``xs_sdk`` transport (its ``connect()`` needs it)."""
+            self._attach_interbotix_transport()
+
         def on_configure_post_hal(self) -> TransitionCallbackReturn:
             """Open ``/openral/<robot>/reset_to_pose`` iff the HAL supports it.
 
@@ -2740,9 +2786,9 @@ if _ROS2_AVAILABLE:
             """
             assert self._hal is not None
             self._attach_ros_control_transport()
-            self._attach_interbotix_transport()
             self._open_reset_episode_service()
             self._subscribe_active_task()
+            self._subscribe_gravity_compensation()
             if not callable(getattr(self._hal, "reset_to_pose", None)):
                 return TransitionCallbackReturn.SUCCESS
             from pathlib import Path
@@ -2801,6 +2847,32 @@ if _ROS2_AVAILABLE:
                 Trigger, topic, self._handle_reset_episode
             )
             self.get_logger().info(f"reset_episode service ready at {topic}")
+
+        def _subscribe_gravity_compensation(self) -> None:
+            """Feed ``/openral/sim/gravity_compensation`` to the HAL iff it can switch it.
+
+            Reflection, like ``_subscribe_active_task``: a sim-attached HAL exposes
+            ``set_gravity_compensation`` (an Isaac twin's arm gravity feed-forward). The
+            rSkill runner publishes ``False`` for a goal whose skill was trained without
+            it and ``True`` at that goal's end. RELIABLE / TRANSIENT_LOCAL / KEEP_LAST 1
+            on both ends: a HAL that (re)activates late still reads the current switch.
+            """
+            switch = getattr(self._hal, "set_gravity_compensation", None)
+            if not callable(switch):
+                return
+            from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+            from std_msgs.msg import Bool
+
+            self._gravity_compensation_sub = self.create_subscription(
+                Bool,
+                GRAVITY_COMPENSATION_TOPIC,
+                lambda msg: switch(bool(msg.data)),
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    depth=1,
+                ),
+            )
 
         def _subscribe_active_task(self) -> None:
             """Feed ``/openral/reward/active_task`` to the HAL iff it grades goals.
@@ -3004,13 +3076,15 @@ if _ROS2_AVAILABLE:
             )
 
         def _attach_interbotix_transport(self) -> None:
-            """Give a real Interbotix-XS HAL (ALOHA) its torque-off stop seam.
+            """Wire a real Interbotix-XS HAL (ALOHA) to its ``xs_sdk`` transport.
 
             The ALOHA's real HAL is not ros2_control (issue #250), so the
-            transport above never touches it; what a real ALOHA does expose is
-            ``xs_sdk``'s per-arm ``torque_enable`` service, and cutting torque is
-            its downstream stop. Wired under ``hal_mode:=real`` for any HAL that
-            is structurally ``InterbotixStoppable``.
+            ros2_control transport never touches it. ``InterbotixXSTransport``
+            carries the whole ``xs_sdk`` contract: command payloads, the merged
+            per-namespace joint states, and the per-arm ``torque_enable``
+            stop. Wired under ``hal_mode:=real`` for any HAL that is
+            structurally ``InterbotixStoppable``, before ``connect()``, which
+            refuses without it.
             """
             from openral_hal.aloha import InterbotixStoppable
 
@@ -3024,11 +3098,21 @@ if _ROS2_AVAILABLE:
             from openral_hal.interbotix_transport import InterbotixXSTransport
 
             arms = hal.arm_namespaces()
-            transport = InterbotixXSTransport(self, arm_namespaces=arms)
-            hal.attach_torque_stop(transport)
+            transport = InterbotixXSTransport(
+                self,
+                arm_namespaces=arms,
+                joint_names=hal.joint_names(),
+                gripper_name=hal.gripper_name,
+                gripper_position_range=hal.gripper_position_range,
+            )
+            # Stored first, so a failed attach still leaves it for the release path.
             self._interbotix_transport = transport
+            hal.attach_transport(transport.publish, transport.state, transport.last_arrival)
+            hal.attach_torque_stop(transport)
             self.get_logger().info(
-                f"Interbotix torque-stop attached: /openral/estop cuts torque on {arms} "
+                f"Interbotix xs_sdk transport attached: commands on "
+                f"/<ns>/commands/joint_group|joint_single, state from /<ns>/joint_states, "
+                f"/openral/estop cuts torque — for {arms} "
                 f"(recovery: {getattr(hal, 'estop_recovery', 'undeclared')})."
             )
 
@@ -3461,6 +3545,9 @@ if _ROS2_AVAILABLE:
             if self._active_task_sub is not None:
                 self.destroy_subscription(self._active_task_sub)
                 self._active_task_sub = None
+            if self._gravity_compensation_sub is not None:
+                self.destroy_subscription(self._gravity_compensation_sub)
+                self._gravity_compensation_sub = None
             if self._placement_grade_pub is not None:
                 self.destroy_publisher(self._placement_grade_pub)
                 self._placement_grade_pub = None

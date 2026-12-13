@@ -207,7 +207,7 @@ The reasoner also maintains a self-written **`MEMORY.md`** — a persistent sema
 
 | `target` | Fields | Planned as |
 |---|---|---|
-| `named_pose` | `named_pose: "home"` | the robot's declared `home_pose`, in the `openral_home` group |
+| `named_pose` | `named_pose: "home"` | the robot's declared `arms_down_pose`, in the `openral_home` group |
 | `joints` | `joints: {name: value}`, `arm` (optional when the robot has one end effector, or the joints are all home-pose joints) | a joint-space goal |
 | `pose` | `pose: {position, orientation_rpy \| orientation_xyzw, frame_id}`, `arm` | the end effector's tip link at that pose |
 | `look_at` | `camera`, `look_at: {target_xyz \| direction, frame_id}` | aiming that camera, in the group named after it |

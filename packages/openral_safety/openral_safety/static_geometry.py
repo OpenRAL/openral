@@ -120,6 +120,8 @@ def surface_points(
             raise ROSConfigError(f"static mesh {path}: vertices/triangles must be (N, 3).")
         if tris.size and (tris.min() < 0 or tris.max() >= len(verts)):
             raise ROSConfigError(f"static mesh {path}: a triangle indexes past the vertices.")
+        pose = homogeneous_from_quat_xyz(entry.xyz, entry.quat_xyzw)
+        verts = verts @ pose[:3, :3].T + pose[:3, 3]
         chunks.extend(_triangle_points(verts[t], spacing_m) for t in tris)
     if not chunks:
         return np.zeros((0, 3))
