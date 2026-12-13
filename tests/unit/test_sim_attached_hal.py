@@ -1673,29 +1673,50 @@ def test_release_env_closes_only_a_keep_alive_backend_once() -> None:
     assert plain_closes == []
 
 
-def test_a_refused_reset_episode_stops_idle_stepping_until_a_reconnect() -> None:
+def test_a_refused_reset_episode_stops_idle_stepping_until_a_reconnect(
+    cap: _CaptureProcessor,
+) -> None:
     """A reset the scene refused (the Isaac reset-hold guard, openral#840) leaves a scene
-    nobody vouched for: the HAL disconnects, so the idle timer no longer steps it."""
-    env = FakeSimEnv(action_dim=11)
+    nobody vouched for: the HAL disconnects as ``disconnect`` does, so the idle timer no
+    longer steps it, the session closes with its final verdict, and the heartbeat errs."""
+    env = _success_env(task_success_value=False)
     hal = SimAttachedHAL(env, _two_dof_description())
     hal.connect()
+    assert hal.health().message == "hal ready"
     assert hal.idle_step(0.05)
     steps = env.step_calls
 
-    def refuse(seed: int | None = None) -> dict[str, object]:
-        raise RuntimeError("robot 'a' cannot hold its reset pose")
-
-    real_reset = env.reset
-    env.reset = refuse  # type: ignore[method-assign]  # reason: the sidecar refuses this reset
+    env.reset_error = RuntimeError("robot 'a' cannot hold its reset pose")
     with pytest.raises(ROSRuntimeError, match="cannot hold its reset pose"):
         hal.reset_episode()
+    assert len(cap.named("sim.task_success_final")) == 1
     assert not hal.idle_step(0.05)
     assert env.step_calls == steps
-    with pytest.raises(ROSRuntimeError):
-        hal.reset_episode()  # no retry on the refused scene: a reconnect resets it
-    env.reset = real_reset  # type: ignore[method-assign]  # reason: the scene loads again
+    with pytest.raises(ROSRuntimeError, match="reset was refused"):
+        hal.health()
+    resets = list(env.reset_calls)
+    with pytest.raises(ROSRuntimeError, match="not connected, the last reset was refused"):
+        hal.reset_episode()
+    assert env.reset_calls == resets, "a retry reached the refused scene"
+
+    env.reset_error = None  # the scene loads again
     hal.connect()
     assert hal.idle_step(0.05)
+    assert hal.health().message == "hal ready"
+    assert hal.reset_episode() == 1, "the refused attempt did not use up its seed"
+
+
+def test_a_typed_reset_refusal_disconnects_and_keeps_its_type() -> None:
+    """A typed refusal (a twin's MJCF that does not load) is not rewrapped."""
+    env = FakeSimEnv(action_dim=11)
+    hal = SimAttachedHAL(env, _two_dof_description())
+    hal.connect()
+    env.reset_error = ROSConfigError("twin MJCF does not load")
+    with pytest.raises(ROSConfigError, match="does not load"):
+        hal.reset_episode()
+    assert not hal.idle_step(0.05)
+    with pytest.raises(ROSRuntimeError, match="ROSConfigError: twin MJCF does not load"):
+        hal.health()
 
 
 def test_reset_episode_without_a_base_seed_counts_from_zero() -> None:

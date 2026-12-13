@@ -72,6 +72,7 @@ from openral_hal._slot_group import (
 )
 from openral_hal.mobile_base_bridge import describes_mobile_base
 from openral_hal.mujoco_twin import joint_actuator_effort
+from openral_hal.protocol import HALHealthReport
 
 log = structlog.get_logger(__name__)
 
@@ -605,6 +606,8 @@ class SimAttachedHAL:
         self._episode_index = 0
         self._env_action_dim: int | None = env_action_dim
         self._connected: bool = False
+        # Why the last env.reset was refused, until a reset succeeds (``health``).
+        self._reset_refusal: str | None = None
         self._estop_latched: bool = False
         self._last_state_ns: int = 0
         # Monotonic timestamp (added by the 2026-06-04 idle-stepper amendment)
@@ -838,14 +841,14 @@ class SimAttachedHAL:
         try:
             with self._env_lock:
                 obs = self._env.reset(seed=seed)
-        except ROSError:
+        except ROSError as exc:
             # A refused reset leaves the scene in a state nobody vouched for (the Isaac
             # reset-hold guard refuses a robot jammed at spawn): disconnect, so neither
             # idle_step nor a command steps it until a reconnect resets it cleanly.
-            self._connected = False
+            self._refuse_reset(exc)
             raise  # a typed refusal (a twin's MJCF that does not load) keeps its type
         except Exception as exc:
-            self._connected = False
+            self._refuse_reset(exc)
             raise ROSRuntimeError(
                 f"{type(self).__name__}.{caller}: env.reset failed: {exc}"
             ) from exc
@@ -855,6 +858,7 @@ class SimAttachedHAL:
         self._keep_depth_frames(self._last_obs)
         self._last_state_ns = time.time_ns()
         self._connected = True
+        self._reset_refusal = None
         # A half-staged tick never outlives a reset; the watermark is cleared by
         # ``disconnect`` / ``reset_episode`` only (a stop is not a renumbering).
         self._stager.discard()
@@ -878,6 +882,25 @@ class SimAttachedHAL:
         self._task_success_first_ns = None
         self._task_success_transitions = 0
         self._step_count = 0
+
+    def _refuse_reset(self, exc: BaseException) -> None:
+        """Disconnect after a refused ``env.reset``, closing the session as ``disconnect`` does."""
+        self.disconnect()  # the session's final verdict lines, and a fresh tick numbering
+        self._reset_refusal = f"{type(exc).__name__}: {exc}"
+
+    def health(self) -> HALHealthReport:
+        """Diagnostics for the lifecycle heartbeat; a refused reset reports an error.
+
+        Raises:
+            ROSRuntimeError: The last ``env.reset`` was refused, so the HAL is
+                disconnected until the deploy is restarted.
+        """
+        if self._reset_refusal is not None:
+            raise ROSRuntimeError(
+                f"disconnected: the last reset was refused ({self._reset_refusal}); "
+                "restart the deploy to recover"
+            )
+        return HALHealthReport(message="hal ready", fields={})
 
     def _require_connected(self, operation: str) -> None:
         """Refuse ``operation`` before ``connect`` / after ``disconnect``.
@@ -1875,6 +1898,8 @@ class SimAttachedHAL:
         ``estop_hold_action`` keeps every joint target and stops the base; ``False``
         (freeze) when the backend offers none, as for a world of its own.
         """
+        if not self._connected:
+            return False  # a refused reset left this scene to nobody (``_reset_env``)
         hold_getter = getattr(self._env, "estop_hold_action", None)
         hold = hold_getter(self._last_obs) if callable(hold_getter) else None
         if hold is None or self._env_action_dim is None:
@@ -2951,13 +2976,19 @@ class SimAttachedHAL:
             ROSError: ``env.reset`` raised a typed refusal (e.g. ``ROSConfigError`` for a
                 twin's MJCF that does not load); it keeps its type.
 
-        A refused reset disconnects the HAL: nothing steps the scene until ``connect``.
-
+        A refused reset disconnects the HAL: nothing steps the scene until ``connect``,
+        and its seed is tried again by the next episode. Restart the deploy to recover: a
+        lifecycle cleanup + configure would build a second env without closing this one.
         """
+        if self._reset_refusal is not None:
+            raise ROSRuntimeError(
+                f"{type(self).__name__}.reset_episode: not connected, the last reset was "
+                f"refused ({self._reset_refusal}); restart the deploy to recover"
+            )
         self._require_connected("reset_episode")
-        self._episode_index += 1
-        seed = (self._reset_seed or 0) + self._episode_index
+        seed = (self._reset_seed or 0) + self._episode_index + 1
         self._reset_env(seed, "reset_episode")
+        self._episode_index += 1
         self._stager.reset()  # a new episode restarts the tick numbering
         return seed
 

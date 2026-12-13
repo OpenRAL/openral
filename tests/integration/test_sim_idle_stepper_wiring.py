@@ -228,26 +228,22 @@ def test_a_refused_reset_stops_the_wired_idle_stepper_without_disabling_it(
     armed, so idle stepping resumes once a reconnect resets the scene cleanly."""
     from openral_core.exceptions import ROSRuntimeError
 
+    from tests.integration.fakes.refusing_sidecar import refusing_resets
+
     bridge, hal = wired_bridge_and_hal
     reads: list[int] = []
     bridge._on_step = lambda: reads.append(len(hal.read_state().position))
     bridge._idle_step_tick()
     assert len(reads) == 1
 
-    real_reset = hal._env.reset
-
-    def _refuse(*args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("robot 'a' cannot hold its reset pose")
-
-    hal._env.reset = _refuse  # the sidecar refuses this reset (hal is Any here)
-    with pytest.raises(ROSRuntimeError, match="cannot hold its reset pose"):
+    refusal = RuntimeError("robot 'a' cannot hold its reset pose")
+    with refusing_resets(hal._env, refusal), pytest.raises(ROSRuntimeError, match="hold"):
         hal.reset_episode()
     for _ in range(3):
         bridge._idle_step_tick()
     assert len(reads) == 1, "the idle tick read a HAL a refused reset disconnected"
     assert bridge._idle_timer is not None, "the idle stepper was disabled, not paused"
 
-    hal._env.reset = real_reset
     hal.connect()
     bridge._idle_step_tick()
     assert len(reads) == 2

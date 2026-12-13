@@ -125,10 +125,15 @@ class FakeSimEnv:
     # the in-tree ``tabletop_push`` scene, for tests that don't care which.
     scene: SceneSpec = field(default_factory=_default_scene)
     task: TaskSpec = field(default_factory=_default_task)
+    # When set, ``reset`` raises it (after recording the seed) — models a scene that
+    # refuses a reset, as the Isaac sidecar's reset-hold guard refuses a jammed robot.
+    reset_error: Exception | None = None
 
     def reset(self, seed: int | None = None) -> dict[str, Any]:
-        """Reset stub — returns an empty Observation-shaped dict."""
+        """Reset stub — returns an empty Observation-shaped dict (raises ``reset_error``)."""
         self.reset_calls.append(seed)
+        if self.reset_error is not None:
+            raise self.reset_error
         # Model the backend rewinding its physics clock to 0 on reset.
         self._sim_time_ns = 0
         obs: dict[str, Any] = {"images": {}, "state": np.zeros(0, dtype=np.float32), "task": ""}
