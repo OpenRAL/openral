@@ -1673,6 +1673,31 @@ def test_release_env_closes_only_a_keep_alive_backend_once() -> None:
     assert plain_closes == []
 
 
+def test_a_refused_reset_episode_stops_idle_stepping_until_a_reconnect() -> None:
+    """A reset the scene refused (the Isaac reset-hold guard, openral#840) leaves a scene
+    nobody vouched for: the HAL disconnects, so the idle timer no longer steps it."""
+    env = FakeSimEnv(action_dim=11)
+    hal = SimAttachedHAL(env, _two_dof_description())
+    hal.connect()
+    assert hal.idle_step(0.05)
+    steps = env.step_calls
+
+    def refuse(seed: int | None = None) -> dict[str, object]:
+        raise RuntimeError("robot 'a' cannot hold its reset pose")
+
+    real_reset = env.reset
+    env.reset = refuse  # type: ignore[method-assign]  # reason: the sidecar refuses this reset
+    with pytest.raises(ROSRuntimeError, match="cannot hold its reset pose"):
+        hal.reset_episode()
+    assert not hal.idle_step(0.05)
+    assert env.step_calls == steps
+    with pytest.raises(ROSRuntimeError):
+        hal.reset_episode()  # no retry on the refused scene: a reconnect resets it
+    env.reset = real_reset  # type: ignore[method-assign]  # reason: the scene loads again
+    hal.connect()
+    assert hal.idle_step(0.05)
+
+
 def test_reset_episode_without_a_base_seed_counts_from_zero() -> None:
     env = FakeSimEnv(action_dim=11)
     hal = SimAttachedHAL(env, _two_dof_description())

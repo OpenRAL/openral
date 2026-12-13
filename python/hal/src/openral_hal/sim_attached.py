@@ -839,8 +839,13 @@ class SimAttachedHAL:
             with self._env_lock:
                 obs = self._env.reset(seed=seed)
         except ROSError:
+            # A refused reset leaves the scene in a state nobody vouched for (the Isaac
+            # reset-hold guard refuses a robot jammed at spawn): disconnect, so neither
+            # idle_step nor a command steps it until a reconnect resets it cleanly.
+            self._connected = False
             raise  # a typed refusal (a twin's MJCF that does not load) keeps its type
         except Exception as exc:
+            self._connected = False
             raise ROSRuntimeError(
                 f"{type(self).__name__}.{caller}: env.reset failed: {exc}"
             ) from exc
@@ -2945,6 +2950,8 @@ class SimAttachedHAL:
             ROSRuntimeError: Not connected, or ``env.reset`` raised an untyped error.
             ROSError: ``env.reset`` raised a typed refusal (e.g. ``ROSConfigError`` for a
                 twin's MJCF that does not load); it keeps its type.
+
+        A refused reset disconnects the HAL: nothing steps the scene until ``connect``.
 
         """
         self._require_connected("reset_episode")

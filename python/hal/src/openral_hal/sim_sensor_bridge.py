@@ -3767,7 +3767,7 @@ class SimSensorBridge:
             # latches every camera STALE. Bare MuJoCo arms also run this during
             # active skills: send_action() advances one physics tick, not one
             # wall-time slice.
-            idle_step(wall_dt_s=1.0 / max(self._camera_rate_hz, 1.0))
+            stepped = idle_step(wall_dt_s=1.0 / max(self._camera_rate_hz, 1.0))
         except Exception as exc:  # reason: contain a per-tick crash-loop; warn once + disable
             self._node.get_logger().warning(
                 f"SimSensorBridge: idle stepper disabled after error: {exc}. "
@@ -3781,8 +3781,9 @@ class SimSensorBridge:
                 self._idle_timer = None
             return
         # The env advanced; refresh the proprio snapshot so the
-        # control group's odom/joint_state publishers stay fresh while idle.
-        if self._on_step is not None:
+        # control group's odom/joint_state publishers stay fresh while idle. Not after
+        # a suppressed step: a HAL a refused reset disconnected has no state to read.
+        if stepped and self._on_step is not None:
             self._on_step()
 
     # -- 2-D LiDAR / LaserScan --
