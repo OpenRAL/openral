@@ -155,6 +155,46 @@ def gravity_feed_forward_dofs(
     return pairs
 
 
+# Largest hold correction (rad) `_after_warmup` accepts on a held DOF. Healthy OpenAMRobot
+# scenes measured at most 0.0825 rad over about 600 spawns; issue #833's robot, its tote
+# embedded in its own lift column, needed 0.4675 rad on `openarm_left_joint1` (and turned
+# its free wheels 1.9 rad, which the check skips).
+_MAX_HOLD_CORRECTION_RAD = 0.25
+
+
+def check_reset_hold(
+    robot: str,
+    correction: Sequence[float],
+    dof_names: Sequence[str],
+    not_held: Collection[str] = (),
+) -> None:
+    """Refuse a robot whose drives needed more than ``_MAX_HOLD_CORRECTION_RAD`` to hold.
+
+    ``correction`` is ``|hold target - reset pose|`` per DOF after ``_after_warmup``.
+    Gravity alone moves it by hundredths of a radian; a link shoved by a collider
+    (an attached prim overlapping the robot) needs far more, and the arm then
+    vibrates through the whole episode with nothing pointing at the cause.
+    ``not_held`` names the DOFs no position drive holds to the target (velocity-driven
+    wheels, mimic followers re-aimed at the measured leader): their entry is no
+    correction and is skipped. A prismatic DOF's entry is in metres.
+
+    Example:
+        >>> check_reset_hold("amr", [0.0, 0.08, 3.0], ["lift", "joint1", "wheel"], {"wheel"})
+    """
+    held = [i for i, n in enumerate(dof_names) if n not in not_held]
+    if not held:
+        return
+    worst = max(held, key=lambda i: correction[i])
+    if correction[worst] > _MAX_HOLD_CORRECTION_RAD:
+        raise RuntimeError(
+            f"robot {robot!r} cannot hold its reset pose: joint {dof_names[worst]!r} needed "
+            f"a {correction[worst]:.4f} hold correction (bound {_MAX_HOLD_CORRECTION_RAD}; "
+            "rad, or m for a prismatic joint). It is probably jammed against something at "
+            "spawn, e.g. an attached prim such as a tote overlapping the robot, or its reset "
+            "pose is outside a joint limit."
+        )
+
+
 # Coulomb friction of the robot's finger colliders. The URDF importer authors no physics
 # material, so the fingers get PhysX's default (~0.5) and a lifted object slips out of a
 # closed, stalled jaw (Isaac i58/i59: jaw squeezing at its 7 Nm effort cap, can sliding).
@@ -4309,11 +4349,22 @@ class IsaacManifestScene(IsaacSceneBase):
                 for robot in self._robots():  # the world steps for every robot sharing it
                     robot._compensate_gravity()
                 self._world.step(render=False)
+        correction = np.abs(self._target - pose)
         print(
             "[isaac_manifest_scene] hold target raised by up to "
-            f"{float(np.abs(self._target - pose).max()):.4f} rad to hold the reset pose "
+            f"{float(correction.max()):.4f} rad to hold the reset pose "
             "under gravity",
             flush=True,
+        )
+        names = [str(n) for n in (self._robot.dof_names or [])]
+        not_held = {names[i] for i in self._wheel_idx}
+        if self._spec.get("gripper_followers_track", "target") == "measured":
+            not_held |= {str(f["dof"]) for g in self._grippers for f in g["followers"]}
+        check_reset_hold(
+            self.name or str(self._spec.get("robot_id", "robot")),
+            correction.tolist(),
+            names,
+            not_held,
         )
 
     def _measured_base_twist(self) -> NDArray[np.float32]:

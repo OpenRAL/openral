@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -1590,6 +1591,36 @@ def test_a_skill_switches_the_gravity_feed_forward_off_and_on(_manifest_scene_mo
     assert cls.set_gravity_compensation(scene, True) == {"enabled": True, "joints": 2}
     cls._compensate_gravity(scene)
     assert efforts[-1] == [3.0, -2.0]
+
+
+@pytest.mark.parametrize("worst", [0.0825, 0.4675])
+def test_a_robot_that_cannot_hold_its_reset_pose_fails_at_spawn(
+    _manifest_scene_mod: ModuleType, worst: float
+) -> None:
+    """Issue #833: a tote embedded in the lift column needed a 0.4675 rad hold correction
+    on an arm joint; healthy scenes need under 0.1 rad."""
+    names = _amr_urdf_dof_names()
+    correction = [0.01] * len(names)
+    correction[names.index("openarm_left_joint1")] = worst
+    if worst < 0.25:
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+        return
+    with pytest.raises(RuntimeError, match=r"'amr_1'.*'openarm_left_joint1'.*0\.4675.*jammed"):
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
+
+
+def test_the_reset_hold_check_skips_dofs_no_position_drive_holds(
+    _manifest_scene_mod: ModuleType,
+) -> None:
+    """The velocity-driven wheels turn freely during the hold passes, so their entry is no
+    hold correction (issue #833's jammed run logged 1.9121 rad on ``right_wheel_joint``)."""
+    names = _amr_urdf_dof_names()
+    correction = [0.01] * len(names)
+    correction[names.index("right_wheel_joint")] = 1.9121
+    wheels = {"left_wheel_joint", "right_wheel_joint"}
+    _manifest_scene_mod.check_reset_hold("amr_1", correction, names, wheels)
+    with pytest.raises(RuntimeError, match=r"'right_wheel_joint'"):
+        _manifest_scene_mod.check_reset_hold("amr_1", correction, names)
 
 
 def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(
