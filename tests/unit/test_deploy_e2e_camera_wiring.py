@@ -340,3 +340,52 @@ def test_a_releasing_runner_gives_the_reasoner_no_residency(
             params.update(p)
     assert params.get("preloaded_rskill_id") is None
     assert params.get("runner_releases_rskill") is True
+
+
+def test_a_hal_that_never_activates_ends_the_graph(
+    launch_module: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A HAL whose configure was refused (the Isaac reset-hold guard, openral#840) ends the
+    graph: left up half-started, a fleet launcher never learned the robot was gone."""
+    from launch.actions import ExecuteProcess, RegisterEventHandler, Shutdown
+    from launch.events.process import ProcessExited
+
+    actions, context = _compose_actions(
+        launch_module,
+        monkeypatch,
+        robot_yaml=str(REPO_ROOT / "robots/widowx/robot.yaml"),
+        hal_node_name="openral_hal_widowx",
+    )
+
+    def cmd(action: ExecuteProcess) -> str:
+        return " ".join("".join(s.perform(context) for s in part) for part in action.cmd)
+
+    (hal_autostart,) = [
+        a
+        for a in actions
+        if type(a) is ExecuteProcess  # a launch_ros Node subclasses it
+        and "lifecycle_autostart.py" in cmd(a)
+        and "--node /openral_hal_" in cmd(a)
+    ]
+    handlers = [a.event_handler for a in actions if isinstance(a, RegisterEventHandler)]
+
+    def on_exit(returncode: int) -> list[object]:
+        event = ProcessExited(
+            action=hal_autostart,
+            name="lifecycle_autostart",
+            cmd=["lifecycle_autostart.py"],
+            cwd=None,
+            env=None,
+            pid=1,
+            returncode=returncode,
+        )
+        out: list[object] = []
+        for h in handlers:
+            # launch keeps the callback private; handle() would also need launch_ros locals
+            run = getattr(h, "_OnActionEventBase__on_event", None)
+            if h.matches(event) and run is not None:
+                out += run(event, context) or []
+        return out
+
+    assert any(isinstance(e, Shutdown) for e in on_exit(1)), "a refused HAL left the graph up"
+    assert not any(isinstance(e, Shutdown) for e in on_exit(0))

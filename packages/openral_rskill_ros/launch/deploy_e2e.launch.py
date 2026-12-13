@@ -5416,6 +5416,21 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         output="log",
     )
     autostart.append(hal_autostart)
+    # A HAL that never reaches ACTIVE (its configure refused, e.g. the Isaac reset-hold
+    # guard refusing a robot jammed at spawn) ends the graph: left up, it ran half-started
+    # with the error only in its log, and a fleet launcher saw nothing wrong.
+    autostart.append(
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=hal_autostart,
+                on_exit=_shutdown_unless_clean(
+                    "the HAL autostart",
+                    "The HAL never reached ACTIVE (its error is above), so this graph "
+                    "has no robot to command and is shutting down.",
+                ),
+            )
+        )
+    )
 
     # robot_state_publisher: when robot.yaml carries an ``assets.urdf`` ref, launch
     # ``robot_state_publisher`` so the per-link arm + sensor TF chain lands on ``/tf``
