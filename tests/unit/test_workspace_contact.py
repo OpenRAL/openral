@@ -249,6 +249,7 @@ def test_the_launch_derives_the_kernel_params_from_the_manifest(launch_module: A
         "workspace_contact_brake_enabled": True,
         "workspace_contact_hold_max_consecutive": round(2.0 * robot.control_rate_hz),
         "workspace_contact_control_period_s": pytest.approx(1.0 / robot.control_rate_hz),
+        "workspace_speed_window_s": 0.1,  # with the sim-only rule only; the kernel's default is 0
     }
     two = derive(
         robot,

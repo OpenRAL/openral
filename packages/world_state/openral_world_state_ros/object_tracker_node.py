@@ -723,6 +723,7 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
     from rclpy.time import Time
     from sensor_msgs.msg import CameraInfo, Image, JointState
     from std_msgs.msg import Bool as BoolMsg
+    from std_msgs.msg import String as StringMsg
 
     sensor_qos = QoSProfile(
         reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -1004,6 +1005,11 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 ),
                 self.create_subscription(
                     GraspEventMsg, "/openral/grasp_events", self._on_grasp_event, events_qos
+                ),
+                # The reasoner's stale-hold exit (``clear_hold`` tool): an object id to drop
+                # if its hold is unconfirmed (``TrackerSession.clear_unconfirmed_hold``).
+                self.create_subscription(
+                    StringMsg, "/openral/object_tracker/clear_hold", self._on_clear_hold, events_qos
                 ),
                 self.create_subscription(
                     ActionChunkMsg, "/openral/safe_action", self._on_safe_action, events_qos
@@ -1305,6 +1311,15 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 hold=float(msg.hold_position),
                 stamp_ns=_stamp_ns(msg.stamp),
             )
+            self._publish_tracked()
+            self._publish_attachment()
+
+        def _on_clear_hold(self, msg: Any) -> None:
+            if self.session is None:
+                return
+            object_id = str(msg.data)
+            outcome = self.session.clear_unconfirmed_hold(object_id, self.session.now_ns)
+            self.get_logger().warning(f"object_tracker.clear_hold {object_id}: {outcome}")
             self._publish_tracked()
             self._publish_attachment()
 

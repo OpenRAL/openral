@@ -34,6 +34,7 @@ __all__ = [
     "bounding_half_extents",
     "box_gap_lower_bound_m",
     "edge_chain",
+    "hand_positions",
     "joint_motion",
     "link_transform",
     "transform_from_xyz_rpy",
@@ -193,6 +194,61 @@ def link_transform(
         u = joints[driver].urdf_value(float(positions[driver]))
         t = t @ joint_motion(edge, edge.value_at(u) if isinstance(edge, MimicJoint) else u)
     return t
+
+
+def hand_positions(
+    description: RobotDescription, positions: Mapping[str, float]
+) -> dict[str, NDArray[np.float64]]:
+    """Each hand's position in the robot's root frame, keyed by its mount link.
+
+    The position is the gripper joint's child link origin, not the mount's: a wrist whose
+    last joints share the mount's origin (openarm's joints 6 and 7) turns the hand without
+    moving the mount origin, but it does move the fingers. The gripper joints are held at 0:
+    a prismatic finger's origin slides with the jaw, and the jaw opening is not where the
+    hand is (aloha, franka, sawyer: 4-5 cm). A robot with no gripper joint has its chain tips
+    instead: each actuated joint's child link that no joint moves from.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> zero = {j.name: 0.0 for j in d.joints}
+        >>> list(hand_positions(d, zero))
+        ['gripper']
+    """
+    grippers = [j for j in description.joints if j.role == "gripper"]
+    fingers = {j.child_link for j in grippers}
+    edges: list[Edge] = [
+        *description.joints,
+        *description.mimic_joints,
+        *description.fixed_attachments,
+    ]
+    parent_of = {e.child_link: e.parent_link for e in edges}
+    positions = {**positions, **{j.name: 0.0 for j in grippers}}
+    out: dict[str, NDArray[np.float64]] = {}
+
+    def root_of(link: str) -> str:
+        seen = {link}
+        while link in parent_of:
+            link = parent_of[link]
+            if link in seen:  # a manifest whose links name each other as parents
+                raise ROSConfigError(f"robot {description.name!r}: link cycle at {link!r}")
+            seen.add(link)
+        return link
+
+    for joint in grippers:
+        mount = joint.parent_link
+        if mount in fingers or mount in out:
+            continue
+        root = root_of(mount)
+        out[mount] = link_transform(description, root, joint.child_link, positions)[:3, 3]
+    if not grippers:
+        moved_from = {j.parent_link for j in description.joints}
+        for joint in description.joints:
+            tip = joint.child_link
+            if tip in moved_from or tip in out:
+                continue
+            out[tip] = link_transform(description, root_of(tip), tip, positions)[:3, 3]
+    return out
 
 
 def box_gap_lower_bound_m(a: Box, b: Box) -> float:

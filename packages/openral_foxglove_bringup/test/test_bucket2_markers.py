@@ -531,6 +531,18 @@ class TestStaticGeometryMarkers:
         ]
         assert [m.id for m in array.markers[1:]] == [1, 2]
 
+    def test_a_posed_mesh_is_drawn_at_its_pose(self, tmp_path: Path) -> None:
+        """One mesh file serves every rack: each is drawn where its entry puts it."""
+        import yaml
+
+        _msgs()
+        path = self._cell(tmp_path)
+        raw = yaml.safe_load(path.read_text())
+        raw["static_geometry"][1]["xyz"] = [1.5, 0.0, 0.2]
+        path.write_text(yaml.safe_dump(raw))
+        shelf = _b2.static_geometry_markers(str(path), _BASE).markers[2]
+        assert (shelf.pose.position.x, shelf.pose.position.z) == pytest.approx((1.5, 0.2))
+
     def test_a_missing_mesh_is_refused(self, tmp_path: Path) -> None:
         from openral_core import ROSConfigError
 

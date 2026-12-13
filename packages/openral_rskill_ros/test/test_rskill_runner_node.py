@@ -866,6 +866,47 @@ def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() 
     assert reason[1] is ROSPerceptionStale, reason
 
 
+def test_a_payload_world_refusal_skips_only_its_own_tick() -> None:
+    """The refusal is non-fatal (type ``None``) on its status transition, followed at once by
+    the other slot's ``DROP_NONE`` (a slot group, aisle r13). Neither the status left standing
+    nor a collision report says a later tick was refused: those ticks wait for their ack
+    (restock rs1/rs4/rs6: read as refused, they flooded the HAL and the sim stopped)."""
+    import time
+
+    from openral_msgs.msg import FailureTrigger, SafetyStatus
+
+    def _status(code: int) -> SafetyStatus:
+        msg = SafetyStatus()
+        msg.drop_reason = code
+        msg.detail = "payload_world_contact"
+        msg.latched = False
+        return msg
+
+    report = FailureTrigger()
+    report.kind = FailureTrigger.KIND_COLLISION
+    report.evidence_json = '{"kind":"collision","collision_kind":"world"}'
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        runner = runtime.skill_runner_node
+        since = time.monotonic()
+        runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
+        runner._on_safety_status(_status(SafetyStatus.DROP_NONE))  # the other arm's slot
+        grouped = runner._safety_drop_reason(since)
+        runner._on_safety_status(_status(SafetyStatus.DROP_PAYLOAD_WORLD))
+        later = time.monotonic()
+        runner._on_safety_failure(report)  # a held arm's brake report, status standing
+        standing = runner._safety_drop_reason(later)
+
+    assert grouped is not None and "payload_world" in grouped[0] and grouped[1] is None
+    assert standing is None
+
+
+def test_the_safety_status_subscription_keeps_every_transition() -> None:
+    """A slot group's refused slot and the next slot's DROP_NONE arrive back to back: at
+    depth 1 the drop was overwritten before the callback ran (aisle m56)."""
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        assert runtime.skill_runner_node._safety_status_sub.qos_profile.depth >= 8
+
+
 def test_a_republished_standing_drop_is_not_a_new_drop() -> None:
     """The kernel republishes its standing status every second: a repeat of a drop that began
     before the tick was published must not end that tick's apply-wait (review of #487)."""
@@ -1921,6 +1962,35 @@ def test_preload_loads_the_skill_before_the_first_goal_and_rejects_goals_meanwhi
         # Same key → resident skill reused; no second resolve.
         _run_goal(executor, node, "openral/skill-a")
         assert len(built) == 1, "a goal matching the preload key must not reload"
+
+
+def test_a_releasing_runner_preloads_nothing_and_keeps_the_pin_after_eviction() -> None:
+    """``release_rskill_after_goal``: no preload (robots sharing a GPU would each hold a copy),
+    and every unpinned goal for the preload id loads its pinned revision, the first and the
+    one after the eviction alike, never the Hub head."""
+    revisions: list[str] = []
+
+    def _resolver(*_args: Any, **kwargs: Any) -> Any:
+        revisions.append(kwargs.get("revision", ""))
+        return _make_named_skill(kwargs.get("rskill_id", "openral/unknown"))
+
+    params = {
+        "preload_rskill_id": "openral/skill-a",
+        "preload_rskill_revision": "db46511",
+        "release_rskill_after_goal": True,
+    }
+    with _compose_harness(resolver=_resolver, runner_parameters=params) as (
+        executor,
+        runtime,
+        _s,
+        _o,
+    ):
+        node = runtime.skill_runner_node
+        _spin_for(executor, 1.0)
+        assert revisions == [], "nothing loads before the first goal"
+        _run_goal(executor, node, "openral/skill-a")
+        _run_goal(executor, node, "openral/skill-a")
+        assert revisions == ["db46511", "db46511"]
 
 
 def test_preload_hands_a_safety_violation_to_the_executor() -> None:

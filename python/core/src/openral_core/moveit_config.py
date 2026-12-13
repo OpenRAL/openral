@@ -11,7 +11,7 @@ package per robot:
   HAL and the runner use;
 - the kernel's own ``collision_geometry`` as the only collision shapes, and
   ``allowed_collision_pairs`` as the only self-collision exemptions;
-- one planning group, ``openral_home``: the joints ``home_pose`` names, grippers excluded.
+- one planning group, ``openral_home``: the joints ``arms_down_pose`` names, grippers excluded.
 
 No files: the launch passes both strings as ``robot_description`` and
 ``robot_description_semantic``.
@@ -81,11 +81,11 @@ def moveit_ompl_groups(desc: RobotDescription, urdf_text: str) -> dict[str, dict
 
 
 def home_group_joints(desc: RobotDescription) -> list[str]:
-    """The joints a move home plans: those ``home_pose`` names, grippers excluded.
+    """The joints a move home plans: those ``arms_down_pose`` names, grippers excluded.
 
     In manifest order. Empty when the robot declares no home pose.
     """
-    home = desc.home_pose or {}
+    home = desc.arms_down_pose or {}
     return [j.name for j in desc.joints if j.name in home and j.role != "gripper"]
 
 
@@ -991,7 +991,7 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
         >>> from types import SimpleNamespace as NS
         >>> desc = NS(
         ...     name="r",
-        ...     home_pose={"j1": 0.0, "jaw": 0.5},
+        ...     arms_down_pose={"j1": 0.0, "jaw": 0.5},
         ...     joints=[
         ...         NS(name="j1", role="arm", parent_link="base", child_link="l1"),
         ...         NS(name="jaw", role="gripper", parent_link="l1", child_link="l2"),
@@ -1016,7 +1016,7 @@ def moveit_srdf(desc: RobotDescription, urdf_text: str) -> str:
     chains = moveit_groups(desc, urdf_text)
     if not home_joints and not chains:
         raise ROSConfigError(
-            f"robot {desc.name!r} has nothing for MoveIt to plan: no home_pose, no arm, "
+            f"robot {desc.name!r} has nothing for MoveIt to plan: no arms_down_pose, no arm, "
             "no moving camera"
         )
     robot = ET.Element("robot", name=ET.fromstring(urdf_text).attrib.get("name", desc.name))

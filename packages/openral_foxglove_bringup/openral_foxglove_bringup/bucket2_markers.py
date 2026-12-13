@@ -650,7 +650,7 @@ def static_geometry_markers(path: str, frame: str) -> Any:
             "static_geometry",
             frame,
             Marker.TRIANGLE_LIST,
-            _pose_of(np.eye(4)),
+            _pose_of(homogeneous_from_quat_xyz(entry.xyz, entry.quat_xyzw)),  # the mesh's own pose
             (1, 1, 1),
             STATIC_RGBA,
         )

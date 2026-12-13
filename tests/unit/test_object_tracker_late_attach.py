@@ -586,3 +586,18 @@ def test_a_map_frame_place_zone_is_re_expressed_in_the_grid_frame_at_the_grids_s
         (0.0, 0.0, 0.0), (math.sin(tilt / 2), 0.0, 0.0, math.cos(tilt / 2))
     )
     assert s.place_region() is None, "a tilted base: no region"
+
+
+def test_an_unconfirmed_hold_can_be_cleared_but_a_tracked_one_cannot() -> None:
+    """The reasoner's stale-hold exit (aisle m19): only a stand-in payload is dropped."""
+    s, binder, _, _ = _run("so101_follower", lift_m=0.05, follows=True, provisional=True)
+    assert binder.held is not None and binder.held.outcome is BindOutcome.PROVISIONAL
+    oid = binder.held.attachment.object_id
+    assert s.clear_unconfirmed_hold("pinch:nobody@0", 10**12) == "not held"
+    assert s.clear_unconfirmed_hold(oid, 10**12) == "released"
+    assert binder.held is None
+    s, binder, _, _ = _run("droid_franka_robotiq", lift_m=0.05, follows=True)
+    assert binder.held is not None and binder.held.outcome is BindOutcome.TRACKED
+    oid = binder.held.attachment.object_id
+    assert s.clear_unconfirmed_hold(oid, 10**12).startswith("refused")
+    assert binder.held is not None
