@@ -152,8 +152,9 @@ station perception on, declarations armed, grounding wait, skill load, starting 
 - **Merge.** The goal's own grasp declaration is completed from the scene's
   (`merge_grasp_declarations`): the goal keeps `target_id`, queries and `search_box`; the
   scene fills `search_box`, `workspace_box` and `contact_links` the goal leaves unset, and only
-  when the goal names the scene's hand; a scene TARGET query's `locate_region` (the box its
-  class is looked for in) fills the goal's query of the same label. Declaration `timeout_s` is the largest of the goal's,
+  when the goal names the scene's hand; a scene query's `locate_region` (the box its
+  class is looked for in) fills every goal query its label or a synonym names, target and
+  context alike. Declaration `timeout_s` is the largest of the goal's,
   the scene's and the execution budget + 10 s, capped at 120 s.
 - **Several stations.** When a prompt matches one slot declared at several map-frame stations,
   the place declaration names all of them (`zone:<a>|<b>|...`) and the tracker keeps the one

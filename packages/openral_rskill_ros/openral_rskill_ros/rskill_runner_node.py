@@ -335,9 +335,9 @@ def merge_grasp_declarations(
     before the goal's own budget; past the cap the runner still ends the goal before the
     declaration lapses (``declaration_expiry_miss``).
 
-    A scene TARGET query's ``locate_region`` (where its object is looked for) fills the goal's
-    query of the same label when that carries none, under the same two conditions as the
-    boxes.
+    A scene query's ``locate_region`` (where its class is looked for) fills every goal
+    query named by its label or a synonym that carries none, TARGET and CONTEXT alike
+    (``GraspDeclaration.locate_regions``), under the same two conditions as the boxes.
 
     When the scene's merged ``search_box`` is not sim ground truth (``evidence_ref``
     ``sim:``), it also seeds the TARGET queries that carry no seed (``deploy sim``'s rule
@@ -380,6 +380,13 @@ def merge_grasp_declarations(
         >>> d, src = merge_grasp_declarations(goal, scene, budget_s=0.4)
         >>> d.target_queries[0].locate_region == tote, src["target_queries"]
         (True, 'goal+scene_locate_region')
+        >>> where = where.model_copy(update={"synonyms": ("carton",)})
+        >>> scene = scene.model_copy(update={"target_queries": (where,)})
+        >>> near = ObjectQuery(label="carton", count="all", role="context")
+        >>> both = goal.model_copy(update={"target_queries": (*goal.target_queries, near)})
+        >>> d, _ = merge_grasp_declarations(both, scene, budget_s=0.4)
+        >>> [q.locate_region == tote for q in d.target_queries]
+        [True, True]
     """
     from openral_core import GraspDeclaration as _Grasp
     from openral_core import ObjectRole
@@ -405,19 +412,13 @@ def merge_grasp_declarations(
                     sources[name] = "scene"
                 elif getattr(goal, name) is not None:
                     sources[name] = "goal"
-            # Where the scene says its object is looked for (`ObjectQuery.locate_region`)
-            # holds for the goal's query of the same label: the goal names the object, the
-            # scene knows the cell.
-            regions = {
-                q.label.strip().casefold(): q.locate_region
-                for q in scene.target_queries
-                if q.role is ObjectRole.TARGET and q.locate_region is not None
-            }
+            # Where the scene says a class is looked for (`ObjectQuery.locate_region`) holds
+            # for the goal's queries of that class, TARGET and CONTEXT alike: the goal names
+            # the object, the scene knows the cell.
+            regions = scene.locate_regions()
             queries = tuple(
                 q.model_copy(update={"locate_region": regions[q.label.strip().casefold()]})
-                if q.role is ObjectRole.TARGET
-                and q.locate_region is None
-                and q.label.strip().casefold() in regions
+                if q.locate_region is None and q.label.strip().casefold() in regions
                 else q
                 for q in goal.target_queries
             )
@@ -435,7 +436,7 @@ def merge_grasp_declarations(
             else q
             for q in update.get("target_queries", goal.target_queries)
         )
-        sources["target_queries"] = "goal+scene_seed"
+        sources["target_queries"] = sources["target_queries"].replace("goal", "goal+scene_seed", 1)
     return goal.model_copy(update=update), sources
 
 

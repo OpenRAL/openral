@@ -590,3 +590,30 @@ def test_a_place_zone_names_itself_once(aliases: tuple[str, ...]) -> None:
     (zone,) = [z for z in _shelf_zones_in("openarm_base") if z["name"] == "upper_slot_2"]
     with pytest.raises(ValidationError, match="name and aliases repeat"):
         PlaceZone.model_validate({**zone, "aliases": list(aliases)})
+
+
+def test_a_scene_locate_region_rides_the_standing_queries_it_names() -> None:
+    """A scene query's ``locate_region`` crops every standing query its label or a synonym
+    names, whatever that query's role; a class it does not name keeps the workspace crop
+    (Spark x4v2: the standing queries made 178 of 404 requests, none cropped)."""
+    from openral_core import ObjectQuery, ObjectRole, PlaceRegion, Pose6D
+
+    scene = _tracking_pick_orange()
+    decl = scene.grasp_declaration
+    assert decl is not None
+    frame = decl.contact_links[0]
+    bowl = PlaceRegion(
+        frame_id=frame,
+        pose=Pose6D(xyz=(0.2, 0.0, 0.05), quat_xyzw=(0, 0, 0, 1), frame_id=frame),
+        half_extents=(0.1, 0.1, 0.05),
+    )
+    where = ObjectQuery(
+        label="citrus", count="all", role=ObjectRole.CONTEXT, synonyms=("Orange",),
+        locate_region=bowl,
+    )  # fmt: skip
+    scene = scene.model_copy(
+        update={"grasp_declaration": decl.model_copy(update={"target_queries": (where,)})}
+    )
+    by_label = {q["label"]: q for q in _queries(scene)}
+    assert PlaceRegion.model_validate(by_label["orange"]["locate_region"]) == bowl
+    assert "locate_region" not in by_label["plate"]

@@ -863,6 +863,15 @@ def _object_queries_json(deploy_scene: DeployScene | None, prompt: str | None) -
         for c in context
         if all(q.label != c for q in queries)
     )
+    # Where the scene says a class is looked for holds for the standing queries too: they
+    # search through every goal (Spark x4v2: 178 of 404 requests were theirs).
+    regions = decl.locate_regions() if decl is not None else {}
+    queries = tuple(
+        q.model_copy(update={"locate_region": regions[q.label.strip().casefold()]})
+        if q.locate_region is None and q.label.strip().casefold() in regions
+        else q
+        for q in queries
+    )
     return json.dumps(
         [q.model_dump(mode="json", exclude_none=True) for q in queries], separators=(",", ":")
     )

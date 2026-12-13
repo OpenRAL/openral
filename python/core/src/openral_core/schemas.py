@@ -5688,6 +5688,44 @@ class GraspDeclaration(BaseModel):
                 )
         return self
 
+    def locate_regions(self) -> dict[str, PlaceRegion]:
+        """Each query name (label or synonym, case-folded) to its ``locate_region``.
+
+        What a scene's declaration says about where a class is looked for, for every
+        query of that class whatever its role or who opened it (the goal's own queries,
+        the deploy's standing ones). The first query naming a class wins.
+
+        Example:
+            >>> box = PlaceRegion(
+            ...     frame_id="b",
+            ...     pose=Pose6D(xyz=(0, 0, 0), quat_xyzw=(0, 0, 0, 1), frame_id="b"),
+            ...     half_extents=(0.2, 0.2, 0.1),
+            ... )
+            >>> q = ObjectQuery(
+            ...     label="Box",
+            ...     count="one",
+            ...     role="target",
+            ...     synonyms=("carton",),
+            ...     locate_region=box,
+            ... )
+            >>> d = GraspDeclaration(
+            ...     target_id="obj:box",
+            ...     contact_links=("f",),
+            ...     active=True,
+            ...     stamp_ns=0,
+            ...     timeout_s=1.0,
+            ...     target_queries=(q,),
+            ... )
+            >>> sorted(d.locate_regions())
+            ['box', 'carton']
+        """
+        out: dict[str, PlaceRegion] = {}
+        for q in self.target_queries:
+            if q.locate_region is not None:
+                for name in (q.label, *q.synonyms):
+                    out.setdefault(name.strip().casefold(), q.locate_region)
+        return out
+
     def _check_workspace_boxes(self) -> None:
         """``workspace_box`` / ``workspace_region``: an oriented box within the workspace caps."""
         for name in ("workspace_box", "workspace_region"):
