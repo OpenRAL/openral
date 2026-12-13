@@ -1542,11 +1542,17 @@ def missing_resource_cause(exc: BaseException) -> BaseException | None:
             from huggingface_hub import utils as hub  # type: ignore[no-redef]  # noqa: PLC0415
 
         offline = bool(constants.HF_HUB_OFFLINE)
-        gone = (
-            hub.RepositoryNotFoundError,
-            hub.RevisionNotFoundError,
-            hub.EntryNotFoundError,
-            hub.DisabledRepoError,
+        # By name: a client the pin allows (0.20) has no DisabledRepoError, and one absent
+        # class must not switch the others off.
+        gone: tuple[type[BaseException], ...] = tuple(
+            cls
+            for name in (
+                "RepositoryNotFoundError",
+                "RevisionNotFoundError",
+                "EntryNotFoundError",
+                "DisabledRepoError",
+            )
+            if (cls := getattr(hub, name, None)) is not None
         )
         have_hub = True
     except Exception:  # reason: no Hub client, or one whose import fails (bad HF_HUB_* env)

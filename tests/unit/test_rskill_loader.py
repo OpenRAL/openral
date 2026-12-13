@@ -1330,3 +1330,18 @@ def test_load_rskill_manifest_does_not_call_a_hub_value_error_a_bad_reference(
     hub = _FakeHub(tmp_path / "unused.yaml", tmp_path, download_error=bad)
     with _patch_hub(hub), pytest.raises(ROSRuntimeError, match=r"Failed to download rskill\.yaml"):
         load_rskill_manifest("OpenRAL/zz-unpublished-400")
+
+
+def test_a_hub_client_without_disabled_repo_error_still_types_a_missing_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """huggingface_hub 0.20 (allowed by the pin) has no ``DisabledRepoError``: a missing
+    ``rskill.yaml`` is still missing for good, not an outage."""
+    from huggingface_hub import errors
+    from openral_rskill.loader import missing_resource_cause
+
+    from tests.unit.fakes.fake_hf_hub_responses import hub_error
+
+    missing = hub_error("entry_not_found")
+    monkeypatch.delattr(errors, "DisabledRepoError")
+    assert missing_resource_cause(missing) is missing
