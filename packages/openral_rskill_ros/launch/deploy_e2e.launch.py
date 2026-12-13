@@ -57,9 +57,11 @@ from launch.actions import (
     EmitEvent,
     ExecuteProcess,
     GroupAction,
+    LogInfo,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
+    Shutdown,
     TimerAction,
 )
 from launch.event_handlers import OnProcessExit, OnProcessStart
@@ -5185,20 +5187,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     autostart.append(deadman_autostart)
 
-    def _end_graph(
-        context: LaunchContext, what: str, returncode: object, why: str
-    ) -> list[LaunchDescriptionEntity]:
-        """End the graph because ``what`` exited, with exit code 1.
-
-        Raises, so launch logs the FATAL line at ERROR, shuts every process down and exits 1
-        (a ``Shutdown`` action exits 0, and a caller reading the exit code saw a clean run).
-        Nothing once the graph is already shutting down: a process that shutdown stopped is
-        not its cause.
-        """
-        if context.is_shutdown:
-            return []
-        raise RuntimeError(f"FATAL: {what} exited {returncode}. {why}")
-
     def _shutdown_unless_clean(
         what: str,
         why: str = (
@@ -5206,13 +5194,16 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "of running unprotected (CLAUDE.md section 3)."
         ),
     ) -> object:
-        """OnProcessExit callback: a non-zero exit of ``what`` ends the graph (``_end_graph``)."""
+        """OnProcessExit callback: a non-zero exit of ``what`` ends the graph."""
 
-        def _on_exit(event: object, context: LaunchContext) -> list[LaunchDescriptionEntity]:
+        def _on_exit(event: object, _context: object) -> list[LaunchDescriptionEntity]:
             returncode = getattr(event, "returncode", None)
             if returncode == 0:
                 return []
-            return _end_graph(context, what, returncode, why)
+            return [
+                LogInfo(msg=f"FATAL: {what} exited {returncode}. {why}"),
+                Shutdown(reason=f"{what} exited {returncode}"),
+            ]
 
         return _on_exit
 
@@ -5293,12 +5284,17 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         )
 
         def _shutdown_on_recorder_exit(
-            event: object, context: LaunchContext
+            event: object, _context: object
         ) -> list[LaunchDescriptionEntity]:
             # Any exit, clean or not: a recorder SIGINT'd on its own also returns 0, and the
             # graph must not keep moving without it.
             returncode = getattr(event, "returncode", None)
-            return _end_graph(context, "the compliance recorder node", returncode, no_recorder)
+            return [
+                LogInfo(
+                    msg=f"FATAL: the compliance recorder node exited {returncode}. {no_recorder}"
+                ),
+                Shutdown(reason=f"the compliance recorder node exited {returncode}"),
+            ]
 
         autostart.append(
             RegisterEventHandler(
@@ -5429,14 +5425,36 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         # launcher saw nothing wrong. Sim only: on a real robot the vendor bringup in this
         # graph may be holding the arm, and ending it is a Safety-WG decision.
         no_robot = "This graph has no robot to command, so it is shutting down."
+
+        def _end_graph(
+            context: LaunchContext, what: str, returncode: object, why: str
+        ) -> list[LaunchDescriptionEntity]:
+            """End the graph because ``what`` exited, with exit code 1.
+
+            Raises, so launch logs the FATAL line at ERROR, shuts every process down and exits 1
+            (a ``Shutdown`` action exits 0, and a fleet launcher or script reading the exit code
+            saw a clean run). The E-stop and recorder gates above keep their ``Shutdown``.
+            Nothing once the graph is already shutting down: a process that shutdown stopped is
+            not its cause.
+            """
+            if context.is_shutdown:
+                return []
+            raise RuntimeError(f"FATAL: {what} exited {returncode}. {why}")
+
         autostart.append(
             RegisterEventHandler(
                 OnProcessExit(
                     target_action=hal_autostart,
-                    on_exit=_shutdown_unless_clean(
-                        "the HAL autostart",
-                        f"The HAL never reached ACTIVE (the autostart's and the HAL's errors "
-                        f"are above). {no_robot}",
+                    on_exit=lambda event, context: (
+                        []
+                        if event.returncode == 0
+                        else _end_graph(
+                            context,
+                            "the HAL autostart",
+                            event.returncode,
+                            "The HAL never reached ACTIVE (the autostart's and the HAL's "
+                            f"errors are above). {no_robot}",
+                        )
                     ),
                 )
             )
@@ -5446,7 +5464,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 OnProcessExit(
                     target_action=hal,
                     on_exit=lambda event, context: _end_graph(
-                        context, "the HAL node", getattr(event, "returncode", None), no_robot
+                        context, "the HAL node", event.returncode, no_robot
                     ),
                 )
             )
