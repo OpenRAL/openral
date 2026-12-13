@@ -149,7 +149,7 @@ cut the worst reach to 36 mm and the volume outside the mesh from 3.8 to 2.8 L;
 twelve or sixteen gain nothing more. The only new exemptions are the two arm pedestals, which are bolted
 inside the shoulder block (51 mm overlap, rigid); link1 clears the torso by
 7 mm at rest and link2 by 11.5 mm, and both stay checked. On 1000 seeded
-in-limit poses the kernel now refuses 8.2 % instead of 4.0 %. Of the 42 new
+in-limit poses the kernel refused 8.2 % instead of 4.0 % (measured with three slabs). Of the 42 new
 refusals, 29 put an arm vertex inside the real torso mesh (poses the old model
 accepted) and 13 are slab false stops (review §11.1).
 

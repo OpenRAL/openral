@@ -1616,6 +1616,68 @@ def test_a_tote_away_from_its_parents_origin_still_contains_its_cartons(
     assert all(a <= c <= b for a, c, b in zip(lo, carton_in_tote, hi, strict=True))
 
 
+# A tote on lift_carriage_link whose collision boxes centre at (0.37, 0, -0.355).
+_TOTE_CENTER = [0.37, 0.0, -0.355]
+_TOTE_BOUNDS = (np.array([-0.15, -0.2, -0.075]), np.array([0.15, 0.2, 0.075]))
+_FLT_MAX = float(np.finfo(np.float32).max)
+
+
+def _tote_at(x: float) -> npt.NDArray[np.float64]:
+    pose = np.eye(4)
+    pose[:3, 3] = (x, 0.0, -0.355)
+    return pose
+
+
+def test_a_link_attachment_where_its_collision_says_has_no_offset(_manifest_scene_mod: Any) -> None:
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37), _TOTE_BOUNDS, _TOTE_CENTER
+    )
+    assert offset == pytest.approx(0.0, abs=1e-9)
+    assert not _manifest_scene_mod.attachment_pose_refused(offset)
+
+
+def test_a_link_attachment_left_behind_by_a_moved_spawn_is_refused(
+    _manifest_scene_mod: Any,
+) -> None:
+    """#834: the spawn moved 0.423 m, the tote did not, and PhysX threw the robot out."""
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37 + 0.423), _TOTE_BOUNDS, _TOTE_CENTER
+    )
+    assert offset == pytest.approx(0.423)
+    assert _manifest_scene_mod.attachment_pose_refused(offset)
+
+
+def test_the_prim_bounds_are_rotated_into_the_link_frame(_manifest_scene_mod: Any) -> None:
+    # Bounds off the prim's origin: yawed 90 degrees, their centre (0.1, 0, 0) lands on +y.
+    pose = np.eye(4)
+    pose[:2, :2] = [[0.0, -1.0], [1.0, 0.0]]
+    bounds = (np.array([0.0, -0.1, -0.1]), np.array([0.2, 0.1, 0.1]))
+    offset_m = _manifest_scene_mod.attachment_pose_offset_m
+    assert offset_m(pose, bounds, [0.0, 0.1, 0.0]) == pytest.approx(0.0, abs=1e-9)
+    assert offset_m(pose, bounds, [0.1, 0.0, 0.0]) == pytest.approx(math.sqrt(0.02))
+
+
+def test_a_nan_offset_is_refused(_manifest_scene_mod: Any) -> None:
+    # A NaN origin passes LinkCollisionGeometry, and NaN > tolerance is False.
+    offset = _manifest_scene_mod.attachment_pose_offset_m(
+        _tote_at(0.37), _TOTE_BOUNDS, [math.nan, 0.0, -0.355]
+    )
+    assert math.isnan(offset)
+    assert _manifest_scene_mod.attachment_pose_refused(offset)
+
+
+def test_a_link_attachment_without_a_collision_center_or_bounds_is_not_checked(
+    _manifest_scene_mod: Any,
+) -> None:
+    offset_m = _manifest_scene_mod.attachment_pose_offset_m
+    assert offset_m(_tote_at(5.0), _TOTE_BOUNDS, None) is None
+    # prim_own_bounds of a prim with no default/render geometry: USD's empty GfRange3d.
+    empty = (np.full(3, _FLT_MAX), np.full(3, -_FLT_MAX))
+    assert offset_m(_tote_at(5.0), empty, _TOTE_CENTER) is None
+    assert offset_m(_tote_at(5.0), (np.full(3, math.inf), np.zeros(3)), _TOTE_CENTER) is None
+    assert not _manifest_scene_mod.attachment_pose_refused(None)
+
+
 # ── several robots in one stage (openral-pro#99) ──────────────────────────────
 
 

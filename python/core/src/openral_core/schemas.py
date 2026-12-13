@@ -1013,6 +1013,55 @@ def link_attachment_carrier_links(backend_options: Mapping[str, object] | None) 
     ]
 
 
+def collision_boxes_aabb(
+    collision: Iterable[Mapping[str, object]] | None,
+) -> tuple[list[float], list[float]] | None:
+    """``(lo, hi)`` of the axis-aligned box around box collision primitives in their link frame.
+
+    Each entry is a ``LinkCollisionGeometry`` without ``link_name`` (URDF rpy). ``None``
+    with no entries or any non-box one: the box would not bound the geometry.
+
+    Example:
+        >>> wall = {
+        ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.2, 0.05]},
+        ...     "origin_xyz_rpy": [0.3, 0.0, -0.4, 0.0, 0.0, 0.0],
+        ... }
+        >>> lo, hi = collision_boxes_aabb([wall])
+        >>> tuple(round(v, 3) for v in lo)
+        (0.2, -0.2, -0.45)
+        >>> tuple(round(v, 3) for v in hi)
+        (0.4, 0.2, -0.35)
+        >>> sphere = {"shape": {"shape": "sphere", "radius_m": 0.1}}
+        >>> collision_boxes_aabb([wall, sphere]) is None
+        True
+    """
+    corners: list[tuple[float, ...]] = []
+    for c in collision or []:
+        geom = LinkCollisionGeometry.model_validate({**dict(c), "link_name": "carrier"})
+        if not isinstance(geom.shape, BoxShape):
+            return None
+        x, y, z, roll, pitch, yaw = geom.origin_xyz_rpy
+        cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        rot = (
+            (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+            (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+            (-sp, cp * sr, cp * cr),
+        )
+        for corner in itertools.product(*((-h, h) for h in geom.shape.half_extents_m)):
+            corners.append(
+                tuple(
+                    o + sum(r * v for r, v in zip(row, corner, strict=True))
+                    for o, row in zip((x, y, z), rot, strict=True)
+                )
+            )
+    if not corners:
+        return None
+    return [min(c[i] for c in corners) for i in range(3)], [
+        max(c[i] for c in corners) for i in range(3)
+    ]
+
+
 def link_attachment_contents(backend_options: Mapping[str, object] | None) -> dict[str, object]:
     """``robot_self_filter`` params for the contents of this robot's carriers, or ``{}``.
 
@@ -1026,7 +1075,7 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
 
     Raises:
         ROSConfigError: ``contents_above_m`` is not a finite number >= 0, or its entry
-            has no box ``collision``.
+            ``collision`` is empty or not all boxes (``collision_boxes_aabb``).
 
     Example:
         >>> wall = {
@@ -1059,34 +1108,13 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
                 f"link_attachments {entry.get('prim')!r}: contents_above_m must be a finite "
                 f"number >= 0, got {above!r}"
             )
-        corners: list[tuple[float, float, float]] = []
-        for c in entry.get("collision") or []:
-            geom = LinkCollisionGeometry.model_validate({**dict(c), "link_name": "carrier"})
-            if not isinstance(geom.shape, BoxShape):
-                raise ROSConfigError(
-                    f"link_attachments {entry['prim']!r}: contents_above_m needs box collision"
-                )
-            x, y, z, roll, pitch, yaw = geom.origin_xyz_rpy
-            cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
-            cy, sy = math.cos(yaw), math.sin(yaw)
-            rot = (
-                (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
-                (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
-                (-sp, cp * sr, cp * cr),
-            )
-            for corner in itertools.product(*((-h, h) for h in geom.shape.half_extents_m)):
-                corners.append(
-                    tuple(
-                        o + sum(r * v for r, v in zip(row, corner, strict=True))
-                        for o, row in zip((x, y, z), rot, strict=True)
-                    )  # type: ignore[arg-type]  # reason: a 3-tuple by construction
-                )
-        if not corners:
+        aabb = collision_boxes_aabb(entry.get("collision"))
+        if aabb is None:
             raise ROSConfigError(
-                f"link_attachments {entry['prim']!r}: contents_above_m needs collision boxes"
+                f"link_attachments {entry['prim']!r}: contents_above_m needs collision, "
+                "all of it boxes"
             )
-        lo = [min(c[i] for c in corners) for i in range(3)]
-        hi = [max(c[i] for c in corners) for i in range(3)]
+        lo, hi = aabb
         hi[2] += float(above)
         links.append(str(entry["prim"]).replace("/", "_"))
         boxes.extend([(a + b) / 2 for a, b in zip(lo, hi, strict=True)] + [0.0, 0.0, 0.0])
@@ -3714,6 +3742,10 @@ class RobotDescription(BaseModel):
         ... )
         >>> assert desc.name == "smoke_robot"
     """
+
+    # An unknown key is refused, not dropped: a misspelled or unsupported field would
+    # otherwise validate and silently do nothing.
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     embodiment_kind: EmbodimentKind
