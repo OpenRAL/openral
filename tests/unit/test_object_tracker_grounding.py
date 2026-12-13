@@ -585,6 +585,35 @@ def test_a_fixed_frame_seed_searches_where_it_was_re_expressed_or_in_the_workspa
     assert roi(box("map", 0.05)) == workspace, "an unresolved scope keeps the workspace crop"
 
 
+def test_a_querys_locate_region_crops_its_own_locate_and_no_other() -> None:
+    """``ObjectQuery.locate_region`` (the tote the targets start in) is that query's crop,
+    tighter than the workspace; a query without one keeps the workspace crop, and a region in
+    another frame than the grid's crops nothing (the workspace crop stands)."""
+    from openral_core import PlaceRegion, Pose6D
+
+    x, y = _RIG.centre_xy
+
+    def box(frame: str, half: float) -> PlaceRegion:
+        p = Pose6D(xyz=(x, y, _RIG.support_z + 0.05), quat_xyzw=(0, 0, 0, 1), frame_id=frame)
+        return PlaceRegion(frame_id=frame, pose=p, half_extents=(half, half, 0.08))
+
+    depth, _ = render([_BANANA], _RIG)
+    frame = CameraFrame(_RIG.name, 1, depth, _RIG.k, _RIG.t, np.zeros(depth.shape, np.uint8))
+
+    def roi(region: PlaceRegion | None) -> tuple[float, float, float, float] | None:
+        tr = ObjectTracker(_RIG.frame, TrackerParams(search_start_s=5.0, search_max_s=60.0))
+        query = _QUERY.model_copy(update={"locate_region": region})
+        tr.open_query("g", "q0", query, "obj:banana@0", stamp_ns=0)
+        tr.search_region = box(_RIG.frame, 0.15)
+        (req,) = tr.feed(frame, grid=None, grid_stamp_ns=1, wall_s=0.0).requests
+        return req.roi_norm_xyxy
+
+    tote, workspace = roi(box(_RIG.frame, 0.05)), roi(None)
+    assert tote is not None and workspace is not None
+    assert tote[2] - tote[0] < workspace[2] - workspace[0], "the tote's tighter crop"
+    assert roi(box("map", 0.05)) == workspace, "an off-frame region keeps the workspace crop"
+
+
 def test_a_locate_asks_for_the_label_and_its_synonyms() -> None:
     """``ObjectQuery.synonyms`` ride the locate as one comma-separated class list (OmDet
     splits on commas), the label first; without synonyms the prompt is the label."""

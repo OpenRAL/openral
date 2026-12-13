@@ -634,6 +634,8 @@ class ObjectTracker:
         #: Where queried objects are expected (the grasp declaration's workspace box, set
         #: by the session); a locate is cropped to it when its query has no seed.
         self.search_region: PlaceRegion | None = None
+        # Labels whose `ObjectQuery.locate_region` was in another frame (warned once each).
+        self._off_frame_regions: set[str] = set()
         self._research_logged: dict[tuple[str, str], int] = {}
         # Tracks minted from a prompt box scored under LOW_PROMPT_SCORE, until they confirm.
         self._low_score: dict[str, float] = {}
@@ -1020,6 +1022,27 @@ class ObjectTracker:
         return replace(
             req, box_xyxy=None, point_uv=point, within_xyxy=req.box_xyxy, negative_uv=negatives
         )
+
+    def _query_region(self, query: ObjectQuery) -> PlaceRegion | None:
+        """Where ``query``'s class is looked for: its ``locate_region``, else ``search_region``.
+
+        A ``locate_region`` in another frame than the grid's crops nothing here (the tracker
+        has no tf2): the workspace crop stands, said once per label.
+        """
+        region = query.locate_region
+        if region is None:
+            return self.search_region
+        if region.frame_id != self.store.frame_id:
+            if query.label not in self._off_frame_regions:
+                self._off_frame_regions.add(query.label)
+                log.warning(
+                    "object_tracker.locate_region_off_frame",
+                    label=query.label,
+                    region_frame=region.frame_id,
+                    grid_frame=self.store.frame_id,
+                )
+            return self.search_region
+        return region
 
     def _locate_roi(
         self, region: PlaceRegion | None, frame: CameraFrame
@@ -2925,7 +2948,7 @@ class ObjectTracker:
                 seed = w if w is not None and w.frame_id == self.store.frame_id else None
             base = TrackerRequest(
                 "locate_in_view", cam, stamp, prio, q_served, q.query.label, q.key,
-                roi_norm_xyxy=self._locate_roi(seed or self.search_region, frame),
+                roi_norm_xyxy=self._locate_roi(seed or self._query_region(q.query), frame),
                 min_score=self.params.locate_min_score,
                 prompt=", ".join((q.query.label, *q.query.synonyms)),
             )  # fmt: skip

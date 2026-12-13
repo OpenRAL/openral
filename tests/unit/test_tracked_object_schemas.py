@@ -287,6 +287,22 @@ def test_fuzz_object_query(
     _round_trip(query)
 
 
+def test_an_older_object_query_message_decodes_with_no_locate_region() -> None:
+    """Additive (CLAUDE.md §1.6): a message definition from before ``locate_region`` reads
+    ``None``, and filling such a message drops the region without raising. The round trip
+    through the built message is ``test_idl_round_trip_through_built_messages``."""
+    from types import SimpleNamespace
+
+    query = ObjectQuery(
+        label="box", count="one", role=ObjectRole.TARGET, locate_region=_scene_box()
+    )
+    _round_trip(query)
+    old = SimpleNamespace(seed=SimpleNamespace())
+    query.fill_idl(old)
+    assert not hasattr(old, "locate_region_valid")
+    assert ObjectQuery.from_idl(old) == query.model_copy(update={"locate_region": None})
+
+
 def test_idl_round_trip_through_built_messages() -> None:
     msgs = pytest.importorskip("openral_msgs.msg", reason="openral_msgs not built/sourced")
     if not hasattr(msgs, "TrackedObjectSet"):
@@ -315,6 +331,8 @@ def test_idl_round_trip_through_built_messages() -> None:
     query = ObjectQuery(
         label="orange", count="all", role=ObjectRole.TARGET, seed=_scene_box(),
         synonyms=("mandarin", "citrus fruit"),
+        # A sourced openral_msgs built before the field existed carries none of it.
+        locate_region=_scene_box() if hasattr(msgs.ObjectQuery(), "locate_region_valid") else None,
     )  # fmt: skip
     grasp = GraspDeclaration(
         target_id="obj:orange_1",

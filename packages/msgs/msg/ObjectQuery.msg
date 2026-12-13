@@ -17,3 +17,8 @@ string[] synonyms
 # Optional search hint; seeds prompts only. `seed.geometry[]` MUST be empty.
 bool seed_valid
 PlaceRegion seed
+# Optional box (the voxel grid's base frame) the class is looked for in: the tracker crops
+# its locator to it; nothing else reads it. `locate_region.geometry[]` MUST be empty.
+# Additive: an older producer's message decodes as "none".
+bool locate_region_valid
+PlaceRegion locate_region

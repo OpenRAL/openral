@@ -4979,6 +4979,11 @@ class ObjectQuery(BaseModel):
             declaration's one seeded TARGET query (a recalled memory node, issue #631) it
             also scopes the query in ``tracking``: only a track centred in it, re-expressed
             through tf2, is an instance; no tf2 and none is. Never kernel geometry.
+        locate_region: Optional box (the voxel grid's base frame) the class is looked for in:
+            the tracker crops its locator to it and nothing else reads it (a tote the
+            targets start in, so the same class on a shelf behind is no candidate). It
+            scopes no track and seeds no prompt; ``geometry`` must be empty. ``None``: the
+            declaration's workspace crop. Additive: an older producer decodes as ``None``.
         min_instances: CONFIRMED instances that make the query ``RESOLVED``; at most
             ``TrackedObjectSet.MAX_OBJECTS``, the most the tracker can hold.
         synonyms: Other names for the same class, sent with ``label`` to an
@@ -4998,6 +5003,7 @@ class ObjectQuery(BaseModel):
     role: ObjectRole
     hand: str | None = None
     seed: PlaceRegion | None = None
+    locate_region: PlaceRegion | None = None
     min_instances: int = Field(default=1, ge=1)
     synonyms: tuple[Annotated[str, Field(min_length=1)], ...] = ()
 
@@ -5005,6 +5011,10 @@ class ObjectQuery(BaseModel):
     def _validate_query(self) -> ObjectQuery:
         if self.seed is not None and self.seed.geometry:
             raise ValueError("ObjectQuery.seed.geometry must be empty; a seed is a search hint.")
+        if self.locate_region is not None and self.locate_region.geometry:
+            raise ValueError(
+                "ObjectQuery.locate_region.geometry must be empty; it only crops the locator."
+            )
         if self.count == "one" and self.min_instances != 1:
             raise ValueError("ObjectQuery with count='one' resolves on exactly one instance.")
         if self.min_instances > TrackedObjectSet.MAX_OBJECTS:
@@ -5025,6 +5035,11 @@ class ObjectQuery(BaseModel):
             role=ObjectRole(str(msg.role)),  # type: ignore[attr-defined]
             hand=str(msg.hand) or None,  # type: ignore[attr-defined]
             seed=PlaceRegion.from_idl(msg.seed) if bool(msg.seed_valid) else None,  # type: ignore[attr-defined]
+            locate_region=(
+                PlaceRegion.from_idl(msg.locate_region)  # type: ignore[attr-defined]
+                if bool(getattr(msg, "locate_region_valid", False))
+                else None
+            ),
             min_instances=int(msg.min_instances),  # type: ignore[attr-defined]
             synonyms=tuple(str(s) for s in getattr(msg, "synonyms", ())),
         )
@@ -5040,6 +5055,11 @@ class ObjectQuery(BaseModel):
         msg.seed_valid = self.seed is not None  # type: ignore[attr-defined]
         if self.seed is not None:
             self.seed.fill_idl(msg.seed)  # type: ignore[attr-defined]
+        # An older message definition has no such field: nothing to fill, nothing lost there.
+        if hasattr(msg, "locate_region_valid"):
+            msg.locate_region_valid = self.locate_region is not None
+            if self.locate_region is not None:
+                self.locate_region.fill_idl(msg.locate_region)  # type: ignore[attr-defined]
 
 
 class PlaceDeclaration(BaseModel):
