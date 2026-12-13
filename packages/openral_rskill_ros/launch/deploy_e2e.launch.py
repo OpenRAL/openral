@@ -5413,9 +5413,62 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             # (_after_hal_active), which needs an ACTIVE HAL and its odom TF.
             "--required",
         ],
-        output="log",
+        # On screen: why the HAL never reached ACTIVE (a transition that timed out, a
+        # service that never appeared) is printed by the autostart, not the HAL.
+        output="screen",
     )
     autostart.append(hal_autostart)
+    if hal_mode == "sim":
+        # A sim HAL that never reaches ACTIVE (its configure refused, e.g. the Isaac
+        # reset-hold guard refusing a robot jammed at spawn), or whose node dies, ends the
+        # graph: left up, it ran half-started with the error only in its log, and a fleet
+        # launcher saw nothing wrong. Sim only: on a real robot the vendor bringup in this
+        # graph may be holding the arm, and ending it is a Safety-WG decision.
+        no_robot = "This graph has no robot to command, so it is shutting down."
+
+        def _end_graph(
+            context: LaunchContext, what: str, returncode: object, why: str
+        ) -> list[LaunchDescriptionEntity]:
+            """End the graph because ``what`` exited, with exit code 1.
+
+            Raises, so launch logs the FATAL line at ERROR, shuts every process down and exits 1
+            (a ``Shutdown`` action exits 0, and a fleet launcher or script reading the exit code
+            saw a clean run). The E-stop and recorder gates above keep their ``Shutdown``.
+            Nothing once the graph is already shutting down: a process that shutdown stopped is
+            not its cause.
+            """
+            if context.is_shutdown:
+                return []
+            raise RuntimeError(f"FATAL: {what} exited {returncode}. {why}")
+
+        autostart.append(
+            RegisterEventHandler(
+                OnProcessExit(
+                    target_action=hal_autostart,
+                    on_exit=lambda event, context: (
+                        []
+                        if event.returncode == 0
+                        else _end_graph(
+                            context,
+                            "the HAL autostart",
+                            event.returncode,
+                            "The HAL never reached ACTIVE (the autostart's and the HAL's "
+                            f"errors are above). {no_robot}",
+                        )
+                    ),
+                )
+            )
+        )
+        autostart.append(
+            RegisterEventHandler(
+                OnProcessExit(
+                    target_action=hal,
+                    on_exit=lambda event, context: _end_graph(
+                        context, "the HAL node", event.returncode, no_robot
+                    ),
+                )
+            )
+        )
 
     # robot_state_publisher: when robot.yaml carries an ``assets.urdf`` ref, launch
     # ``robot_state_publisher`` so the per-link arm + sensor TF chain lands on ``/tf``

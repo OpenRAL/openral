@@ -226,6 +226,24 @@ def test_drive_transition_polls_grace_window_before_success() -> None:
     )  # must not raise — second poll returns "inactive"
 
 
+def test_a_confirmed_activate_reports_active_when_the_state_read_times_out() -> None:
+    """The exit code follows the state the transition was confirmed in: a busy HAL whose
+    get_state read timed out ("") right after ACTIVATE answered success is still ACTIVE,
+    and a non-zero exit would now end its whole deploy graph."""
+    mod = _load_tool()
+    _patch_runtime(mod)
+    state = mod._drive_transition(
+        node=object(),
+        target_node="/openral_hal_openamrobot",
+        change_state_client=_FakeChangeStateClient(_FakeChangeStateResult(success=True)),
+        get_state_client=_FakeGetStateClient([""]),
+        transition_id=3,
+        transition_label="activate",
+        transition_timeout_s=30.0,
+    )
+    assert state == "active"
+
+
 def test_drive_transition_raises_on_genuine_failure() -> None:
     """A response failure with a never-advancing state raises after the grace poll."""
     mod = _load_tool()
