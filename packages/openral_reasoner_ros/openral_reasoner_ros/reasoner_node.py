@@ -1451,6 +1451,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         )
         self._preload_failed = False
         self._resident_vla_id: str | None = self._preloaded_rskill_id
+        # Whether an accepted goal (not the launch-time preload) made it resident.
+        self._resident_by_dispatch = False
         # monotonic() of the last operator-visible feedback WARNING (throttle).
         self._last_feedback_warn_s: float = -float("inf")
         # Crash-safe ladder persistence (`ladder_state_path` param): the
@@ -2092,8 +2094,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._active_dispatch_mission_generation = None
         self._active_dispatch_generation = None
         self._cancel_dispatch_watchdog()
-        # The runner keeps its preload across our lifecycle; a reported failure does not.
-        self._resident_vla_id = None if self._preload_failed else self._preloaded_rskill_id
+        # The runner keeps what it holds across our lifecycle (its preload, or the policy a
+        # later goal replaced it with): `_resident_vla_id` stands.
         self._tick_in_flight = False
         self._queued_tick = None
         self._tick_replays = 0
@@ -2510,7 +2512,12 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 for kv in status.values
             ):
                 self._preload_failed = True
-                if self._resident_vla_id == self._preloaded_rskill_id:
+                # Only the residency assumed from the preload: a goal accepted since made
+                # the skill resident on its own.
+                if (
+                    self._resident_vla_id == self._preloaded_rskill_id
+                    and not self._resident_by_dispatch
+                ):
                     self._resident_vla_id = None
                 self.get_logger().warning(
                     f"dispatch: the runner's preload of {self._preloaded_rskill_id!r} failed; "
@@ -7214,6 +7221,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # skill whose own residency is why free VRAM is low.
         if not self.get_parameter("runner_releases_rskill").value:
             self._resident_vla_id = call.rskill_id
+            self._resident_by_dispatch = True
         # VLM-adjudicated completion §2 — remember the in-flight goal so a reward-watcher wake can
         # cancel it. Cleared on the terminal result. The busy gate in
         # _dispatch_execute_rskill prevents a second dispatch overwriting it.
