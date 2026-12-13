@@ -57,11 +57,9 @@ from launch.actions import (
     EmitEvent,
     ExecuteProcess,
     GroupAction,
-    LogInfo,
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
-    Shutdown,
     TimerAction,
 )
 from launch.event_handlers import OnProcessExit, OnProcessStart
@@ -5187,6 +5185,20 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     autostart.append(deadman_autostart)
 
+    def _end_graph(
+        context: LaunchContext, what: str, returncode: object, why: str
+    ) -> list[LaunchDescriptionEntity]:
+        """End the graph because ``what`` exited, with exit code 1.
+
+        Raises, so launch logs the FATAL line at ERROR, shuts every process down and exits 1
+        (a ``Shutdown`` action exits 0, and a caller reading the exit code saw a clean run).
+        Nothing once the graph is already shutting down: a process that shutdown stopped is
+        not its cause.
+        """
+        if context.is_shutdown:
+            return []
+        raise RuntimeError(f"FATAL: {what} exited {returncode}. {why}")
+
     def _shutdown_unless_clean(
         what: str,
         why: str = (
@@ -5194,16 +5206,13 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "of running unprotected (CLAUDE.md section 3)."
         ),
     ) -> object:
-        """OnProcessExit callback: a non-zero exit of ``what`` ends the graph."""
+        """OnProcessExit callback: a non-zero exit of ``what`` ends the graph (``_end_graph``)."""
 
-        def _on_exit(event: object, _context: object) -> list[LaunchDescriptionEntity]:
+        def _on_exit(event: object, context: LaunchContext) -> list[LaunchDescriptionEntity]:
             returncode = getattr(event, "returncode", None)
             if returncode == 0:
                 return []
-            return [
-                LogInfo(msg=f"FATAL: {what} exited {returncode}. {why}"),
-                Shutdown(reason=f"{what} exited {returncode}"),
-            ]
+            return _end_graph(context, what, returncode, why)
 
         return _on_exit
 
@@ -5284,17 +5293,12 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         )
 
         def _shutdown_on_recorder_exit(
-            event: object, _context: object
+            event: object, context: LaunchContext
         ) -> list[LaunchDescriptionEntity]:
             # Any exit, clean or not: a recorder SIGINT'd on its own also returns 0, and the
             # graph must not keep moving without it.
             returncode = getattr(event, "returncode", None)
-            return [
-                LogInfo(
-                    msg=f"FATAL: the compliance recorder node exited {returncode}. {no_recorder}"
-                ),
-                Shutdown(reason=f"the compliance recorder node exited {returncode}"),
-            ]
+            return _end_graph(context, "the compliance recorder node", returncode, no_recorder)
 
         autostart.append(
             RegisterEventHandler(
@@ -5413,24 +5417,40 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             # (_after_hal_active), which needs an ACTIVE HAL and its odom TF.
             "--required",
         ],
-        output="log",
+        # On screen: why the HAL never reached ACTIVE (a transition that timed out, a
+        # service that never appeared) is printed by the autostart, not the HAL.
+        output="screen",
     )
     autostart.append(hal_autostart)
-    # A HAL that never reaches ACTIVE (its configure refused, e.g. the Isaac reset-hold
-    # guard refusing a robot jammed at spawn) ends the graph: left up, it ran half-started
-    # with the error only in its log, and a fleet launcher saw nothing wrong.
-    autostart.append(
-        RegisterEventHandler(
-            OnProcessExit(
-                target_action=hal_autostart,
-                on_exit=_shutdown_unless_clean(
-                    "the HAL autostart",
-                    "The HAL never reached ACTIVE (its error is above), so this graph "
-                    "has no robot to command and is shutting down.",
-                ),
+    if hal_mode == "sim":
+        # A sim HAL that never reaches ACTIVE (its configure refused, e.g. the Isaac
+        # reset-hold guard refusing a robot jammed at spawn), or whose node dies, ends the
+        # graph: left up, it ran half-started with the error only in its log, and a fleet
+        # launcher saw nothing wrong. Sim only: on a real robot the vendor bringup in this
+        # graph may be holding the arm, and ending it is a Safety-WG decision.
+        no_robot = "This graph has no robot to command, so it is shutting down."
+        autostart.append(
+            RegisterEventHandler(
+                OnProcessExit(
+                    target_action=hal_autostart,
+                    on_exit=_shutdown_unless_clean(
+                        "the HAL autostart",
+                        f"The HAL never reached ACTIVE (the autostart's and the HAL's errors "
+                        f"are above). {no_robot}",
+                    ),
+                )
             )
         )
-    )
+        autostart.append(
+            RegisterEventHandler(
+                OnProcessExit(
+                    target_action=hal,
+                    on_exit=lambda event, context: _end_graph(
+                        context, "the HAL node", getattr(event, "returncode", None), no_robot
+                    ),
+                )
+            )
+        )
 
     # robot_state_publisher: when robot.yaml carries an ``assets.urdf`` ref, launch
     # ``robot_state_publisher`` so the per-link arm + sensor TF chain lands on ``/tf``

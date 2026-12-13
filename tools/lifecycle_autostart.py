@@ -47,6 +47,8 @@ _STATE_TO_TRANSITION = {
 # The FSM states that mean a transition landed. ACTIVATE starts from ``inactive``, so
 # ``inactive`` is not evidence that it advanced.
 _GOAL_STATES = {"configure": {"inactive", "active"}, "activate": {"active"}}
+# The state a transition that answered success=True lands in.
+_CONFIRMED_STATE = {"configure": "inactive", "activate": "active"}
 # Slice of the change_state wait between get_state reads: a dropped reply (Jazzy
 # ``failed to send response (timeout)``) is noticed within this, not after the budget.
 _POLL_SLICE_S = 2.0
@@ -92,7 +94,8 @@ def _drive_transition(
     transition_id: int,
     transition_label: str,
     transition_timeout_s: float,
-) -> None:
+) -> str:
+    """Drive one transition; return the state it was confirmed in (raise if it was not)."""
     req = ChangeState.Request()
     req.transition.id = transition_id
     # Send the label as well. rclpy's lifecycle server resolves a labelled
@@ -122,8 +125,8 @@ def _drive_transition(
         )
         if future.done() or remaining <= _POLL_SLICE_S:
             break
-        if _read_state(node, target_node, get_state_client) in goal:
-            return
+        if (state := _read_state(node, target_node, get_state_client)) in goal:
+            return state
     resp = future.result()
     # Post-call state is the source of truth, not ``resp.success``: Jazzy's
     # first CONFIGURE returns ``success=false`` even though the FSM
@@ -134,9 +137,9 @@ def _drive_transition(
     while True:
         post_state = _read_state(node, target_node, get_state_client)
         if post_state in goal:
-            return
+            return post_state
         if resp is not None and resp.success:
-            return
+            return _CONFIRMED_STATE[transition_label]
         if time.monotonic() >= grace_deadline:
             break
         rclpy.spin_once(node, timeout_sec=0.2)
@@ -223,7 +226,9 @@ def main() -> int:
                 break
             if current == "inactive" and label == "configure":
                 continue  # already configured; only need activate
-            _drive_transition(
+            # The state the transition was confirmed in, not one more read: a single read
+            # that timed out on a busy node returned "" and failed a HAL that was ACTIVE.
+            current = _drive_transition(
                 node,
                 args.node,
                 change_state_client,
@@ -232,7 +237,6 @@ def main() -> int:
                 label,
                 args.transition_timeout_s,
             )
-            current = _read_state(node, args.node, get_state_client)
         print(
             f"lifecycle-autostart: {args.node} reached state={current!r} (target={args.target!r})"
         )

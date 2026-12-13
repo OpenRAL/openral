@@ -342,18 +342,39 @@ def test_a_releasing_runner_gives_the_reasoner_no_residency(
     assert params.get("runner_releases_rskill") is True
 
 
-def test_a_hal_that_never_activates_ends_the_graph(
+def _fire_exit(actions: list[object], context: object, target: object, returncode: int) -> int:
+    """Run every handler registered for ``target``'s exit; return how many matched."""
+    from launch.actions import RegisterEventHandler
+    from launch.events.process import ProcessExited
+
+    event = ProcessExited(
+        action=target, name="p", cmd=["p"], cwd=None, env=None, pid=1, returncode=returncode
+    )
+    ran = 0
+    for h in (a.event_handler for a in actions if isinstance(a, RegisterEventHandler)):
+        if h.matches(event):
+            # launch keeps the callback private; handle() would also need launch_ros locals
+            run = h._OnActionEventBase__on_event
+            assert run is not None, "launch renamed OnProcessExit's callback"
+            assert not run(event, context)  # a fatal exit raises, a clean one does nothing
+            ran += 1
+    return ran
+
+
+def test_a_sim_hal_that_never_activates_or_dies_ends_the_graph_non_zero(
     launch_module: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A HAL whose configure was refused (the Isaac reset-hold guard, openral#840) ends the
-    graph: left up half-started, a fleet launcher never learned the robot was gone."""
-    from launch.actions import ExecuteProcess, RegisterEventHandler, Shutdown
-    from launch.events.process import ProcessExited
+    """A sim HAL whose configure was refused (the Isaac reset-hold guard, openral#840), or
+    whose node dies, ends the graph by raising: launch logs the FATAL line at ERROR, shuts
+    down and exits 1, so a fleet launcher or script reading the exit code sees a failure.
+    Once the graph is already shutting down, a process it stopped is not blamed."""
+    from launch.actions import ExecuteProcess
 
     actions, context = _compose_actions(
         launch_module,
         monkeypatch,
         robot_yaml=str(REPO_ROOT / "robots/widowx/robot.yaml"),
+        hal_mode="sim",
         hal_node_name="openral_hal_widowx",
     )
 
@@ -367,25 +388,47 @@ def test_a_hal_that_never_activates_ends_the_graph(
         and "lifecycle_autostart.py" in cmd(a)
         and "--node /openral_hal_" in cmd(a)
     ]
-    handlers = [a.event_handler for a in actions if isinstance(a, RegisterEventHandler)]
+    (hal,) = [a for a in actions if getattr(a, "_Node__node_name", None) == "openral_hal_widowx"]
 
-    def on_exit(returncode: int) -> list[object]:
-        event = ProcessExited(
-            action=hal_autostart,
-            name="lifecycle_autostart",
-            cmd=["lifecycle_autostart.py"],
-            cwd=None,
-            env=None,
-            pid=1,
-            returncode=returncode,
-        )
-        out: list[object] = []
-        for h in handlers:
-            # launch keeps the callback private; handle() would also need launch_ros locals
-            run = getattr(h, "_OnActionEventBase__on_event", None)
-            if h.matches(event) and run is not None:
-                out += run(event, context) or []
-        return out
+    assert _fire_exit(actions, context, hal_autostart, 0) == 1
+    with pytest.raises(RuntimeError, match="FATAL: the HAL autostart exited 1"):
+        _fire_exit(actions, context, hal_autostart, 1)
+    with pytest.raises(RuntimeError, match="FATAL: the HAL node exited -11"):
+        _fire_exit(actions, context, hal, -11)
+    context._set_is_shutdown(True)  # type: ignore[attr-defined]  # reason: launch's own setter
+    assert _fire_exit(actions, context, hal_autostart, -2) == 1  # matched, blamed nothing
+    assert _fire_exit(actions, context, hal, -2) == 1
 
-    assert any(isinstance(e, Shutdown) for e in on_exit(1)), "a refused HAL left the graph up"
-    assert not any(isinstance(e, Shutdown) for e in on_exit(0))
+
+def test_a_real_hal_that_never_activates_leaves_the_graph_to_the_operator(
+    launch_module: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On a real robot the vendor bringup in the graph may be holding the arm: ending it on
+    a failed HAL configure is a Safety-WG decision, so nothing watches the HAL there."""
+    import yaml
+    from launch.actions import ExecuteProcess
+
+    manifest = yaml.safe_load((REPO_ROOT / "robots/makermods_metal/robot.yaml").read_text())
+    top = next(s for s in manifest["sensors"] if s["name"] == "top")
+    top["deploy_binding"] = {"backend": "ros2_image", "backend_params": {"topic": "/top/image"}}
+    robot_yaml = tmp_path / "robot.yaml"
+    robot_yaml.write_text(yaml.safe_dump(manifest))
+    actions, context = _compose_actions(
+        launch_module,
+        monkeypatch,
+        robot_yaml=str(robot_yaml),
+        hal_mode="real",
+        hal_node_name="openral_hal_makermods_metal",
+    )
+
+    def cmd(action: ExecuteProcess) -> str:
+        return " ".join("".join(s.perform(context) for s in part) for part in action.cmd)
+
+    (hal_autostart,) = [
+        a
+        for a in actions
+        if type(a) is ExecuteProcess
+        and "lifecycle_autostart.py" in cmd(a)
+        and "--node /openral_hal_" in cmd(a)
+    ]
+    assert _fire_exit(actions, context, hal_autostart, 1) == 0
