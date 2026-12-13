@@ -971,10 +971,15 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     # MoveIt 2.12 reports a start in collision on a plan-only goal as FAILURE (99999), the
     # message Spark's aisle t1 logged: the retry follows move_group's own validity check,
     # and only when that names the hand against a carrier and nothing else.
-    jazzy = (
-        "wrapped server returned status=STATUS_ABORTED result{error_code=99999 "
-        "trajectory_start.is_diff=False planning_time=0}"
-    )
+    # The line is ROSActionRskill's own summary of the real MoveGroup result, so a change
+    # to that format cannot leave the runner's match behind.
+    from moveit_msgs.action import MoveGroup
+    from openral_rskill.ros_action_rskill import _summarize_wrapped_outcome
+
+    aborted = MoveGroup.Result()
+    aborted.error_code.val = 99999
+    jazzy = "wrapped server returned " + _summarize_wrapped_outcome("STATUS_ABORTED", aborted, {})
+    assert runner._PLAN_FAILURE.search(jazzy), jazzy
     outcome["run"] = ROSRuntimeError(jazzy)
     # Not waived: a valid start, a contact beyond the hand (the forearm in the Tote), or
     # one that is not with a carrier (the two hands), whatever move_group answers.
@@ -1000,14 +1005,20 @@ def test_the_move_home_is_planned_by_moveit_in_the_home_group_and_never_falls_ba
     # The runner asks for the monitored state (an empty diff) in the home group.
     assert fake.requests[-1].robot_state.is_diff is True
     assert fake.requests[-1].group_name == "openral_home"
-    fake.answer(valid=True)
-    # An e-stop during the state check is the goal's failure, not the refused plan.
+    # An e-stop during the state check is the goal's failure, not the refused plan: no
+    # retry, though move_group still answers the hand in the Tote.
     latch["reason"] = "estop"
     built.clear()
     with pytest.raises(ROSEStopRequested, match="start state"):
         plan(goal, cancellable=False)
     assert [_json.loads(b).get("allow_hand_contacts") for b in built] == [None]
+    # A stop latched over a plan refused for another reason is not blamed on a state check
+    # that never ran: the planning failure stands.
+    outcome["run"] = ROSRuntimeError("MoveGroup action server /move_action not available")
+    with pytest.raises(ROSPlanningError, match="not available"):
+        plan(goal, cancellable=False)
     latch["reason"] = None
+    fake.answer(valid=True)
     # The retry plans out of the carrier: the move home succeeds.
     calls = iter([ROSRuntimeError("wrapped trajectory is empty (error_code=-10, ...)"), True])
 

@@ -90,7 +90,13 @@ so a move that starts with the hand in it (a skill stopped mid-pick) can plan ou
 is still checked against the carrier's exact shapes, and the kernel checks every waypoint. Otherwise
 a plan keeps every link `MOVEIT_CLEARANCE_M` (2.5 cm) from the world's voxels and from what
 the robot carries. The runner's move home asks for it only when MoveIt refuses the plain
-plan.
+plan for its start: `START_STATE_IN_COLLISION` (-10), or MoveIt 2.12's plan-only `FAILURE`
+(99999) when `move_group`'s `/check_state_validity` then reports the current state invalid
+with every contact between a hand link and a carrier. Any other refusal (no server, a
+timeout, a goal in collision, a forearm in the tote, no answer from the service in 2 s) is
+not retried. A caller's own goal may not set it through the runner, and the runner's
+approach to a skill's starting pose never does: a hand left in a carrier is cleared by the
+move home (`start_from_home`, or the skill's home prompt).
 
 ## How it works
 
