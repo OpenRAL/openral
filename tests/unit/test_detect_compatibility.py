@@ -187,12 +187,9 @@ class TestManifestLoadFailureCarriesThrough:
 
         from openral_detect import check_single_rskill
 
-        from tests.unit.fakes.fake_hf_hub_responses import hub_error
+        from tests.unit.fakes.fake_hf_hub_responses import failing_hub_download
 
-        def outage(**_kw: object) -> str:
-            raise hub_error("unavailable")
-
-        with patch("huggingface_hub.hf_hub_download", new=outage):
+        with patch("huggingface_hub.hf_hub_download", new=failing_hub_download("unavailable")):
             report = check_single_rskill("OpenRAL/zz-unpublished-outage", so100_robot)
         row = report.rows[0]
         assert row.compatible is False
