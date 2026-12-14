@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import statistics
 import sys
 import threading
@@ -134,7 +135,9 @@ _ANY_VALUE_DECODERS: dict[str, Any] = {
     "string_value": lambda av: av.string_value,
     "bool_value": lambda av: av.bool_value,
     "int_value": lambda av: av.int_value,
-    "double_value": lambda av: av.double_value,
+    # JSON has no token for inf/NaN: one such attribute held in the snapshot 500s
+    # /api/state (Starlette serializes with allow_nan=False) until it is evicted.
+    "double_value": lambda av: av.double_value if math.isfinite(av.double_value) else None,
     "bytes_value": lambda av: av.bytes_value,
 }
 

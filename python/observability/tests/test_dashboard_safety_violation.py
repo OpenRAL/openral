@@ -17,6 +17,7 @@ Real protobuf spans, no mocks (CLAUDE.md §1.11).
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 
@@ -92,6 +93,26 @@ def test_violation_populates_persistent_slot(
     assert lv["drop_reason"] == "collision"
     assert lv["violation_value"] == -0.0841
     assert lv["rskill_id"] == "OpenRAL/rskill-smolvla-so101-eraser_place"
+
+
+def test_non_finite_violation_value_keeps_the_snapshot_serializable(
+    _wrap: Callable[..., list[ResourceSpans]], _safety_span: Callable[..., Span]
+) -> None:
+    """A stop with no measured distance (the contact-force gate) must not break /api/state.
+
+    Starlette's ``JSONResponse`` serializes with ``allow_nan=False``; one ``inf`` attribute
+    in the persistent slot or the protected error lane made every ``/api/state`` a 500.
+    """
+    store = TelemetryStore()
+    attrs = {
+        **_VIOLATION_ATTRS,
+        "safety.violation_value": float("inf"),
+        "safety.sweep_min_distance_m": float("nan"),
+    }
+    store.ingest_spans(_wrap(_safety_span(attrs)))
+    snap = store.snapshot()
+    assert snap["topics"]["safety"]["last_violation"]["violation_value"] is None
+    json.dumps(snap, allow_nan=False)
 
 
 def test_violation_emits_error_event_and_counter(
