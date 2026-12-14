@@ -318,6 +318,19 @@ base pose, is missing, older than `max_input_age_s`, or stamped further ahead th
 nothing is published, and the kernel's receipt deadline refuses every chunk. A peer is never
 assumed gone. The launch refuses a several-robot scene whose kernel has no world-voxel check.
 
+What a grid holds: each peer from where it was **measured**, through where its velocities put
+it now, to where they put it `sweep_horizon_s` on. Each joint and each base pose (the peer's and
+this robot's own) is taken at its own stamp and stepped along its measured velocity. The measured
+pose is always in the grid (#848): a velocity that is wrong (a simulator reporting speed on an
+idle joint, a stale `dq`, a base pose that jumped) can add cells, and never takes away the cells
+the peer was measured in. A peer that is really moving also keeps the cells it has just left, for
+as long as its inputs are old (up to `max_input_age_s`). Motion too fast to step through in
+`kPeerMaxSweepPoses` poses, on either stretch, publishes nothing.
+
+Not covered: every input is stepped together, from all measured to all extrapolated. If only some
+of a peer's velocities are wrong (one joint really moving, another reporting speed it does not
+have), the peer's real pose is off that line and some of its cells can still be missing.
+
 | Param | Default | Meaning |
 |---|---|---|
 | `peer_names`, `peer_domains` | `[]` | Parallel lists; empty or unequal lengths publish nothing. |
@@ -327,7 +340,9 @@ assumed gone. The launch refuses a several-robot scene whose kernel has no world
 | `pad_m` | `0.02` | Padding on each peer primitive. |
 | `publish_period_s` | `0.05` | Publish period. |
 
-Tested by `test_peer_grid`.
+Tested by `test_peer_grid`, on the real OpenArm collision model by `test_self_filter`
+(`PeerGridRealData`), and as the running node with its peer on a second ROS domain by
+`test_peer_voxels_node`.
 
 ## The frame contract (ADR-0095)
 

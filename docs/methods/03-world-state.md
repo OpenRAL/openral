@@ -468,6 +468,20 @@ _C++ (Layer 2), header-only. When the bridge may still republish the last octree
 - `octree_is_fresh(age_s, max_age_s) -> bool` — May an octree received `age_s` ago (receipt time, the node's clock — the one the kernel times voxel freshness on) still be published? False for an unusable bound and for a negative or non-finite age, so a map of unknown age is never republished; past the bound the bridge goes silent and the kernel's `world_voxel_deadline_ms` drops with `DROP_VOXEL_UNAVAILABLE`.
 - `OccupancyVoxels.source_stamp` (set by the bridge node in `src/octomap_voxel_bridge.hpp`) — The octree's own stamp, which `octomap_server` takes from the capture stamp of the cloud it inserted, carried into every grid built from it. `header.stamp` is production time (fresh on every republish) and cannot say how old the WORLD is; this can, and the kernel's `world_voxel_data_age_budget_ms` budgets it (an unset value reads as stale). The bridge logs `world_voxels data age N ms at publish` every 5 s.
 
+### `packages/openral_octomap_bridge/include/openral_octomap_bridge/peer_grid.hpp`
+_C++ (Layer 2). The other robots of a scene as the kernel's peer grid (`/openral/peer_voxels`, ADR-0137); the `peer_voxels` node (`src/peer_voxels.hpp`) is its only caller. Adds occupancy, never clears any; gtested by `test_peer_grid`, `test_self_filter` (`PeerGridRealData`) and `test_peer_voxels_node`._
+
+- `struct PeerGrid` — The base-frame grid around a coverage ball: `origin`, `resolution`, `n` cells per axis, `occupancy` (x fastest, `OccupancyVoxels`' layout).
+- `peer_cells_per_axis(radius_m, resolution_m) -> int` — Cells per axis; the launch's `_world_voxel_max_cells` is this cubed.
+- `empty_peer_grid(centre, radius_m, resolution_m) -> PeerGrid` — An empty grid around `centre`.
+- `rasterize_primitives(primitives, pad_m, grid) -> bool` — Marks every cell whose centre is within half a cell diagonal plus `pad_m` of a primitive; false, marking nothing more, on a non-finite primitive.
+- `class PeerJoints` — One peer's measured joints, each dof on its own stamp: `update(dof, position, velocity, stamp_ns)`, `complete(required)`, `oldest_ns` / `newest_ns`, `q()` (as measured), `q_at(t_ns)` (each dof extrapolated along its velocity), `dq()`.
+- `within_age(age_s, max_age_s) -> bool` — A stamp is usable within the bound either way (a stamp from the future never ages).
+- `struct PlanarTwist`, `advance_planar(world_from_base, twist, t)`, `planar_twist(before, after, dt)` — A base's planar motion in `world`, applied and measured.
+- `peer_swept_primitives(model, q, dq, base_dofs, world_from_own_base, own_twist, world_from_peer_base, peer_twist, horizon_s, out) -> bool` — The peer's primitives in this robot's base frame at `q + dq t` over the horizon, from the pose given; false with `out` empty past `kPeerMaxSweepPoses` poses or on a non-finite motion.
+- `peer_swept_primitives_since_measured(model, q_measured, q_now, dq, base_dofs, world_from_own_base, own_twist, own_age_s, world_from_peer_base, peer_twist, peer_age_s, horizon_s, out) -> bool` — What the producer publishes (#848): the lead-in from every input as measured to where it is extrapolated now, then `peer_swept_primitives` from there, so the measured pose is always in `out`. Only adds primitives; each stretch has its own pose cap.
+- `kPeerJointStepRad = 0.02`, `kPeerBaseStepM = 0.01`, `kPeerMaxSweepPoses = 100` — Step sizes between two poses and the pose cap per stretch.
+
 ### `packages/openral_octomap_bridge/include/openral_octomap_bridge/octree_to_grid.hpp`
 _C++ (Layer 2). OctoMap → dense base-frame grid lowering, ROS-graph-free._
 

@@ -292,6 +292,9 @@ overflowing, late (`peer_voxel_deadline_ms`), stale or from the future beyond
 `peer_voxel_data_age_budget_ms` (either sign), or in another frame than the world grid drops the
 chunk (`peer_voxel_unavailable|overflow|stale|from_future|frame`, non-latching). Configure refuses
 the deadline or budget outside the world grid's caps. Evidence names the cell `peer_voxel_<n>`.
+The producer (`peer_voxels`, `openral_octomap_bridge`) fills the grid with each peer from its
+measured pose through its extrapolated pose to the end of the sweep, so a wrong reported velocity
+cannot move a peer out of the cells it was measured in (#848).
 
 ### Distance-graded velocity scaling — off by default
 

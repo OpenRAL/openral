@@ -9,6 +9,8 @@
 // Over the sweep horizon the peer is posed again along its measured joint velocity
 // and base motion, so its cells still hold where it can be by the time the kernel
 // refuses the grid as stale.
+// The sweep starts at the pose as measured, not at the pose extrapolated to now: a
+// wrong velocity may add cells, never take away the ones the peer was measured in (#848).
 //
 // Rasterizing is conservative: a cell is occupied when its centre lies within
 // half a cell diagonal plus `pad_m` of a primitive. It adds occupancy; it never
@@ -109,7 +111,8 @@ tf2::Transform advance_planar(const tf2::Transform& world_from_base, const Plana
 PlanarTwist planar_twist(const tf2::Transform& before, const tf2::Transform& after,
                          double dt) noexcept;
 
-/// The peer's primitives in this robot's base frame over `horizon_s`: at each step
+/// The peer's primitives in this robot's base frame over `horizon_s`, from the pose
+/// given (the producer calls `peer_swept_primitives_since_measured`): at each step
 /// `t` the peer is posed at `q + dq t` on its base advanced by `peer_twist`, seen
 /// from this robot's base advanced by `own_twist` (both move; what the kernel needs
 /// is where the peer is relative to this robot's base at the same instant).
@@ -126,9 +129,34 @@ bool peer_swept_primitives(const SelfModel& model, const std::vector<double>& q,
                            const PlanarTwist& peer_twist, double horizon_s,
                            std::vector<PayloadPrimitive>& out);
 
+/// What the producer publishes for one peer: `peer_swept_primitives` from `now`, plus
+/// the lead-in from every input as it was MEASURED to where it is extrapolated at
+/// `now`, so the measured pose is always in `out` (#848). An extrapolation is only as
+/// good as the velocity behind it: a phantom or stale velocity moves the sweep's start
+/// off the peer, and without the lead-in the cells the peer really occupies are left
+/// out of the grid. `q_measured` is each dof at its own stamp and `q_now` the same
+/// dofs extrapolated to `now` (`PeerJoints::q` / `q_at`); each `world_from_*_base` is
+/// the pose as measured, `*_age_s` before `now`, and is advanced along its twist here.
+/// The lead-in is stepped as finely as the sweep and has a cap of its own, so `out`
+/// holds at most `2 * kPeerMaxSweepPoses - 1` poses. Returns false, with `out` empty,
+/// when either stretch is over its cap or not finite. Only ever adds primitives to
+/// what `peer_swept_primitives` returns from the extrapolated pose.
+///
+/// Not covered: the lead-in moves every input together, from all measured to all
+/// extrapolated. A peer whose inputs are part right and part wrong (one joint really
+/// moving while another reports a phantom velocity) is at a pose off that line, and
+/// some of its cells can still be missing.
+bool peer_swept_primitives_since_measured(
+    const SelfModel& model, const std::vector<double>& q_measured, const std::vector<double>& q_now,
+    const std::vector<double>& dq, const std::vector<std::size_t>& base_dofs,
+    const tf2::Transform& world_from_own_base, const PlanarTwist& own_twist, double own_age_s,
+    const tf2::Transform& world_from_peer_base, const PlanarTwist& peer_twist, double peer_age_s,
+    double horizon_s, std::vector<PayloadPrimitive>& out);
+
 inline constexpr double kPeerJointStepRad = 0.02;
 inline constexpr double kPeerBaseStepM = 0.01;
-/// 2 rad/s, or 1 m/s of base travel, over 0.3 s is 30 poses.
+/// Per stretch (the sweep, and the lead-in to it). 2 rad/s, or 1 m/s of base travel,
+/// over 0.3 s is 30 poses.
 inline constexpr int kPeerMaxSweepPoses = 100;
 
 }  // namespace openral_octomap_bridge
