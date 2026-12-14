@@ -321,8 +321,13 @@ it now, to where they put it `sweep_horizon_s` on. Each joint and each base pose
 this robot's own) is taken at its own stamp and stepped along its measured velocity. The measured
 pose is always in the grid (#848): a velocity that is wrong (a simulator reporting speed on an
 idle joint, a stale `dq`, a base pose that jumped) can add cells, and never takes away the cells
-the peer was measured in. Motion too fast to step through in `kPeerMaxSweepPoses` poses, on
-either stretch, publishes nothing.
+the peer was measured in. A peer that is really moving also keeps the cells it has just left, for
+as long as its inputs are old (up to `max_input_age_s`). Motion too fast to step through in
+`kPeerMaxSweepPoses` poses, on either stretch, publishes nothing.
+
+Not covered: every input is stepped together, from all measured to all extrapolated. If only some
+of a peer's velocities are wrong (one joint really moving, another reporting speed it does not
+have), the peer's real pose is off that line and some of its cells can still be missing.
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -333,8 +338,9 @@ either stretch, publishes nothing.
 | `pad_m` | `0.02` | Padding on each peer primitive. |
 | `publish_period_s` | `0.05` | Publish period. |
 
-Tested by `test_peer_grid`, and on the real OpenArm collision model by
-`test_self_filter` (`PeerGridRealData`).
+Tested by `test_peer_grid`, on the real OpenArm collision model by `test_self_filter`
+(`PeerGridRealData`), and as the running node with its peer on a second ROS domain by
+`test_peer_voxels_node`.
 
 ## The frame contract (ADR-0095)
 

@@ -146,6 +146,12 @@ if(BUILD_TESTING)
   target_link_libraries(test_bridge_self_body_clearing octree_to_grid)
   ament_target_dependencies(test_bridge_self_body_clearing
     rclcpp octomap_msgs tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
+  # The real peer producer, with its peer on a second ROS domain in the same process.
+  ament_add_gtest(test_peer_voxels_node test/test_peer_voxels_node.cpp TIMEOUT 60)
+  target_include_directories(test_peer_voxels_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_peer_voxels_node octree_to_grid)
+  ament_target_dependencies(test_peer_voxels_node
+    rclcpp tf2 tf2_ros tf2_geometry_msgs geometry_msgs sensor_msgs openral_msgs)
 endif()
 
 ament_package()

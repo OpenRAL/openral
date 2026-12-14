@@ -251,8 +251,9 @@ private:
     }
   }
 
-  // `world_from_base` now and its planar motion over the last `kTwistWindowS`. A
-  // static-only chain (a fixed arm) is stamped 0: it never ages and does not move.
+  // `world_from_base` as last measured and its planar motion over the `kTwistWindowS`
+  // before that. A static-only chain (a fixed arm) is stamped 0: it never ages and does
+  // not move.
   enum class Pose { kOk, kMissing, kStale, kNoHistory };
   // `world_from_base` is returned as measured, `age_s` before `now`: the sweep advances
   // it along `twist`, so every input is posed at the same instant, and keeps the
@@ -330,7 +331,8 @@ private:
         if (!peer->joints->complete(peer->required)) {
           return refuse("not every joint measured yet", peer->name);
         }
-        // At `now`: each joint from its own stamp, as each base pose below.
+        // As measured, and at `now`: each joint extrapolated from its own stamp. The
+        // base poses below stay as measured; the sweep advances them by their age.
         q_measured = peer->joints->q();
         q = peer->joints->q_at(now.nanoseconds());
         dq = peer->joints->dq();

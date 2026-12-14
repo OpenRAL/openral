@@ -137,9 +137,15 @@ bool peer_swept_primitives(const SelfModel& model, const std::vector<double>& q,
 /// out of the grid. `q_measured` is each dof at its own stamp and `q_now` the same
 /// dofs extrapolated to `now` (`PeerJoints::q` / `q_at`); each `world_from_*_base` is
 /// the pose as measured, `*_age_s` before `now`, and is advanced along its twist here.
-/// The lead-in is stepped as finely as the sweep and counts against the same cap.
-/// Returns false, with `out` empty, as `peer_swept_primitives` does. Only ever adds
-/// primitives to what that returns.
+/// The lead-in is stepped as finely as the sweep and has a cap of its own, so `out`
+/// holds at most `2 * kPeerMaxSweepPoses - 1` poses. Returns false, with `out` empty,
+/// when either stretch is over its cap or not finite. Only ever adds primitives to
+/// what `peer_swept_primitives` returns from the extrapolated pose.
+///
+/// Not covered: the lead-in moves every input together, from all measured to all
+/// extrapolated. A peer whose inputs are part right and part wrong (one joint really
+/// moving while another reports a phantom velocity) is at a pose off that line, and
+/// some of its cells can still be missing.
 bool peer_swept_primitives_since_measured(
     const SelfModel& model, const std::vector<double>& q_measured, const std::vector<double>& q_now,
     const std::vector<double>& dq, const std::vector<std::size_t>& base_dofs,
@@ -149,7 +155,8 @@ bool peer_swept_primitives_since_measured(
 
 inline constexpr double kPeerJointStepRad = 0.02;
 inline constexpr double kPeerBaseStepM = 0.01;
-/// 2 rad/s, or 1 m/s of base travel, over 0.3 s is 30 poses.
+/// Per stretch (the sweep, and the lead-in to it). 2 rad/s, or 1 m/s of base travel,
+/// over 0.3 s is 30 poses.
 inline constexpr int kPeerMaxSweepPoses = 100;
 
 }  // namespace openral_octomap_bridge
