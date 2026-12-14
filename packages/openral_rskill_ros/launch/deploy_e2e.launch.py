@@ -4246,6 +4246,18 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 f"hal_mode={hal_mode!r}."
             )
         kernel_params = {**kernel_params, "payload_world_contact_refuses": True}
+    # Contact escape (#847): a PROPOSAL the Safety-WG has not decided. Sim only, and only
+    # through this env var: no scene or manifest field can turn it on. The kernel's own
+    # defaults and caps apply (cpp/openral_safety_kernel/README.md, "Contact escape").
+    if os.environ.get("OPENRAL_CONTACT_ESCAPE") == "1":
+        if hal_mode != "sim":
+            from openral_core.exceptions import ROSConfigError
+
+            raise ROSConfigError(
+                "OPENRAL_CONTACT_ESCAPE=1 (kernel contact escape, #847) is sim-only until a "
+                f"Safety-WG decision; refused on hal_mode={hal_mode!r}."
+            )
+        kernel_params = {**kernel_params, "contact_escape_enabled": True}
     # Grasp-target exemption (real pick-and-place design §2.1; ADR draft in
     # docs/reference/real-pick-place-adr-drafts.md). The allowlist is ALWAYS the manifest's
     # gripper links — every `role: gripper` jaw and its mimic follower jaw — on or off, so

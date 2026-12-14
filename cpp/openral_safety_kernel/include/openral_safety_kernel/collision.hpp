@@ -1242,9 +1242,12 @@ void forward_kinematics(const CollisionModel& model, const double* qpos, std::si
 ///
 /// ADR-0121: a pair still about to trip whose two links are both in `gate`'s mask is offered to its
 /// provider (`ExemptionProvider::self_pair`) last; `nullptr` = no provider.
+///
+/// `only_link >= 0` checks only the pairs that link is part of (#847: one link's own
+/// self clearance, read from `sweep_min_distance`); `-1` = every pair, today's check.
 CollisionHit check_self_collision(const CollisionModel& model, const CollisionScratch& scratch,
                                   double margin, const WorkspaceContactRegion* workspace = nullptr,
-                                  const ProviderGate* gate = nullptr) noexcept;
+                                  const ProviderGate* gate = nullptr, int only_link = -1) noexcept;
 
 /// Maximum joint count the allocation-free Jacobian step supports (stack scratch
 /// is sized to this). Covers every in-tree robot (humanoids ~30 dof) with

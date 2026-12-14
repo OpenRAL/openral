@@ -70,6 +70,40 @@ inline constexpr double kDefaultPeerVoxelDeadlineMs = 300.0;
 inline constexpr double kDefaultPeerVoxelDataAgeBudgetMs = 300.0;
 inline constexpr double kDefaultWorldVoxelDataAgeBudgetMs = 1500.0;
 
+/// Contact escape (#847; a PROPOSAL, default off, not Safety-WG approved). After an operator
+/// `/openral/estop_reset` of a latch caused by a self or peer contact of the robot's own
+/// links, a bounded number of joint-position chunks may pass the self and peer checks while
+/// every link in contact keeps or gains clearance and nothing new comes into contact. Each
+/// bound has a conservative default and a hard cap: configure refuses a value outside its
+/// range, so no setting turns the rule into "admit anything".
+///
+/// Seconds after the reset during which the escape stays armed.
+inline constexpr double kDefaultContactEscapeWindowS = 10.0;
+inline constexpr double kMaxContactEscapeWindowS = 30.0;
+/// Escape chunks admitted per reset.
+inline constexpr std::int64_t kDefaultContactEscapeMaxChunks = 3;
+inline constexpr std::int64_t kMaxContactEscapeMaxChunks = 10;
+/// Rows in one escape chunk.
+inline constexpr std::int64_t kDefaultContactEscapeMaxRows = 64;
+inline constexpr std::int64_t kMaxContactEscapeMaxRows = 256;
+/// Upper bound on any link point's displacement between consecutive rows (the measured pose
+/// to row 0 included). The speed cap: the kernel does not know the HAL's row period, so the
+/// bound is per row (5 mm a row at 30 Hz is 0.15 m/s).
+inline constexpr double kDefaultContactEscapeMaxStepM = 0.005;
+inline constexpr double kMaxContactEscapeMaxStepM = 0.02;
+/// Sum of those per-row bounds over one armed escape.
+inline constexpr double kDefaultContactEscapeMaxTravelM = 0.10;
+inline constexpr double kMaxContactEscapeMaxTravelM = 0.30;
+/// Clearance every contacting link must gain over a chunk unless it ends clear. Floored: a
+/// gain below the floor is noise, not motion away.
+inline constexpr double kDefaultContactEscapeMinGainM = 0.001;
+inline constexpr double kMinContactEscapeMinGainM = 0.0005;
+inline constexpr double kMaxContactEscapeMinGainM = 0.01;
+/// Clearances are tracked up to this far past the margin; beyond it a link reads "clear".
+inline constexpr double kContactEscapeBandM = 0.01;
+/// Row-over-row slack for "non-decreasing" (floating-point noise only).
+inline constexpr double kContactEscapeToleranceM = 1e-9;
+
 /// Cap on `grasp_region_max_age_s` / `place_region_max_age_s` — how old a
 /// producer-measured region's `stamp_ns` may be and still exempt anything. A
 /// region is measured from the voxel grid, so it may never be trusted for
@@ -209,6 +243,10 @@ public:
   // ── Inspection helpers (for tests only) ────────────────────────────────────
 
   bool fault_latched() const noexcept { return fault_latch_; }
+  /// #847: an operator reset armed a contact escape that has not ended yet, and the chunks
+  /// admitted under one since configure.
+  bool contact_escape_armed() const noexcept { return escape_armed_; }
+  std::uint64_t contact_escape_admitted() const noexcept { return escape_admitted_total_; }
   std::uint64_t chunks_passed() const noexcept { return chunks_passed_; }
   std::uint64_t chunks_dropped() const noexcept { return chunks_dropped_; }
   /// Accepted chunks republished at a reduced rate by the #188 band. A subset
@@ -1178,6 +1216,59 @@ private:
 
   // Runtime parameters.
   double estop_reset_cooldown_s_{kDefaultEstopResetCooldownSec};
+
+  // Contact escape (#847, proposal; see `kDefaultContactEscapeWindowS`). All state is
+  // pre-sized at configure; the verdict allocates nothing.
+  bool contact_escape_enabled_{false};
+  double contact_escape_window_s_{kDefaultContactEscapeWindowS};
+  std::uint64_t contact_escape_max_chunks_{0};
+  std::uint64_t contact_escape_max_rows_{0};
+  double contact_escape_max_step_m_{kDefaultContactEscapeMaxStepM};
+  double contact_escape_max_travel_m_{kDefaultContactEscapeMaxTravelM};
+  double contact_escape_min_gain_m_{kDefaultContactEscapeMinGainM};
+  /// The live latch came from a self or peer contact of the robot's own links (never world,
+  /// never a payload, never another fault): the only latch whose reset arms an escape.
+  bool escape_latch_ok_{false};
+  bool escape_armed_{false};
+  /// This candidate qualified: its self and peer phases are answered by the escape verdict.
+  bool escape_admitting_{false};
+  rclcpp::Time escape_armed_at_{0, 0, RCL_ROS_TIME};
+  std::uint64_t escape_chunks_{0};      ///< chunks that qualified under the armed escape
+  double escape_travel_m_{0.0};         ///< their summed per-row displacement bounds
+  std::uint64_t escape_drops_seen_{0};  ///< `chunks_dropped_` when armed / last seen
+  std::uint64_t escape_admitted_total_{0};
+  /// Per link: smallest self-pair distance and smallest peer-cell distance, capped at the
+  /// margin plus `kContactEscapeBandM` (+inf where the check is off or skips the link).
+  std::vector<double> escape_c0_self_;  ///< at the measured pose
+  std::vector<double> escape_c0_peer_;
+  std::vector<double> escape_prev_self_;  ///< at the previous row
+  std::vector<double> escape_prev_peer_;
+  std::vector<double> escape_row_self_;  ///< at the row being judged
+  std::vector<double> escape_row_peer_;
+  std::vector<Transform> escape_prev_xf_;  ///< link frames at the previous row
+  std::vector<double> escape_reach_;       ///< `link_geometry_reach` per link
+  std::vector<std::uint8_t>
+      escape_mask_;  ///< all-ones "unchecked" mask, one link cleared at a time
+  /// The qualifying chunk's evidence, for the admitted log: the deepest contacting link, its
+  /// kind, its clearance at the measured pose and at the last row, the largest row step.
+  int escape_deep_link_{-1};
+  bool escape_deep_peer_{false};
+  double escape_deep_before_m_{0.0};
+  double escape_deep_after_m_{0.0};
+  double escape_step_m_{0.0};
+  int escape_contact_links_{0};
+
+  /// Why this joint-position chunk does not qualify for the armed escape; `nullptr` when it
+  /// does (then its budget is already charged). "clear": the measured pose is in no contact.
+  const char* contact_escape_verdict(const openral_msgs::msg::ActionChunk& msg, bool slot_row,
+                                     bool tick_partner);
+  void escape_fk(const double* q) noexcept;
+  /// The FK'd configuration touches a world voxel (no exemption, no provider).
+  bool escape_world_touch() noexcept;
+  void escape_clearances(std::vector<double>& self, std::vector<double>& peer) noexcept;
+  /// The FK'd configuration against the previous row (`chain`) or the measured pose.
+  const char* escape_row_verdict(bool chain) noexcept;
+  void end_contact_escape(const char* why);
 
   // Latch + counters.
   bool fault_latch_{false};

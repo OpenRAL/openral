@@ -10979,8 +10979,8 @@ TEST_F(LifecycleKernelTest, ACarriedPayloadInAPeerCellStops) {
 // One rig for a self and a peer contact. `finger_a` is the GraspRig finger (a 10 mm sphere
 // 50 mm out on j0). Self: a 5 mm `tote` sphere at j0 = 0 (contact while j0 <= 0.3011) and a
 // 5 mm `post` sphere at j0 = 0.9 (contact from j0 >= 0.5989). Peer: the rig's 25 mm cell at
-// j0 = 0 on the peer grid (contact while j0 <= 0.4668). `finger_b` (j1) is 0.5 m up, never
-// near anything: the other arm.
+// j0 = 0 on the peer grid (contact while j0 <= 0.4668). `finger_b` (j1) is the other arm,
+// 0.5 m up, with its own 5 mm `post_b` at j1 = 0.9 (contact from j1 >= 0.5989).
 //
 // These pin the kernel as it is with `contact_escape_enabled` off (the default): once a link
 // is in contact, every chunk with a row still in contact is refused and latches, a reset
@@ -11004,44 +11004,36 @@ std::vector<rclcpp::Parameter> escape_rig_params(bool self, bool peer) {
   set("joint_position_max", rclcpp::ParameterValue(Reals{3.14, 3.14}));
   set("joint_velocity_max", rclcpp::ParameterValue(Reals{3.15, 3.15}));
   set("joint_torque_max", rclcpp::ParameterValue(Reals{5.0, 5.0}));
-  // base (fixed root); finger_a (j0); tote, post (fixed); finger_b (j1, 0.5 m up).
-  set("collision_n_links", rclcpp::ParameterValue(std::int64_t{5}));
-  set("collision_parent", rclcpp::ParameterValue(Ints{-1, 0, 0, 0, 0}));
-  set("collision_joint_kind", rclcpp::ParameterValue(Ints{0, 1, 0, 0, 1}));
-  set("collision_dof_index", rclcpp::ParameterValue(Ints{-1, 0, -1, -1, 1}));
-  Reals origins(30, 0.0);
+  // base (fixed root); finger_a (j0); tote, post (fixed); finger_b (j1) and post_b, 0.5 m up.
+  set("collision_n_links", rclcpp::ParameterValue(std::int64_t{6}));
+  set("collision_parent", rclcpp::ParameterValue(Ints{-1, 0, 0, 0, 0, 0}));
+  set("collision_joint_kind", rclcpp::ParameterValue(Ints{0, 1, 0, 0, 1, 0}));
+  set("collision_dof_index", rclcpp::ParameterValue(Ints{-1, 0, -1, -1, 1, -1}));
+  Reals origins(36, 0.0);
   origins[4 * 6 + 2] = 0.5;
+  origins[5 * 6 + 2] = 0.5;
   set("collision_origin_xyzrpy", rclcpp::ParameterValue(origins));
-  set("collision_axis", rclcpp::ParameterValue(Reals{0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1}));
-  set("collision_capsule_link", rclcpp::ParameterValue(Ints{1, 2, 3, 4}));
-  set("collision_capsule_radius", rclcpp::ParameterValue(Reals{0.01, 0.005, 0.005, 0.01}));
-  set("collision_capsule_half_length", rclcpp::ParameterValue(Reals{0.0, 0.0, 0.0, 0.0}));
-  set("collision_capsule_origin_xyzrpy", rclcpp::ParameterValue(Reals{0.05,
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0,  //
-                                                                      0.05,
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0,  //
-                                                                      0.05 * std::cos(kEscapePostQ),
-                                                                      0.05 * std::sin(kEscapePostQ),
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0,  //
-                                                                      0.05,
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0,
-                                                                      0}));
+  Reals axes;
+  for (int l = 0; l < 6; ++l) {
+    axes.insert(axes.end(), {0.0, 0.0, 1.0});
+  }
+  set("collision_axis", rclcpp::ParameterValue(axes));
+  set("collision_capsule_link", rclcpp::ParameterValue(Ints{1, 2, 3, 4, 5}));
+  set("collision_capsule_radius", rclcpp::ParameterValue(Reals{0.01, 0.005, 0.005, 0.01, 0.005}));
+  set("collision_capsule_half_length", rclcpp::ParameterValue(Reals(5, 0.0)));
+  // One sphere each, in its link's frame: the fingers and the tote 50 mm out on x, the posts
+  // 50 mm out at `kEscapePostQ`.
+  Reals spheres(30, 0.0);
+  for (const int k : {0, 1, 3}) {
+    spheres[static_cast<std::size_t>(k) * 6] = 0.05;
+  }
+  for (const int k : {2, 4}) {
+    spheres[static_cast<std::size_t>(k) * 6] = 0.05 * std::cos(kEscapePostQ);
+    spheres[static_cast<std::size_t>(k) * 6 + 1] = 0.05 * std::sin(kEscapePostQ);
+  }
+  set("collision_capsule_origin_xyzrpy", rclcpp::ParameterValue(spheres));
   set("collision_link_names", rclcpp::ParameterValue(std::vector<std::string>{
-                                  "base", "finger_a", "tote", "post", "finger_b"}));
+                                  "base", "finger_a", "tote", "post", "finger_b", "post_b"}));
   set("collision_joint_names", rclcpp::ParameterValue(std::vector<std::string>{"j0", "j1"}));
   set("self_collision_enabled", rclcpp::ParameterValue(self));
   set("self_collision_margin_m", rclcpp::ParameterValue(0.0));
@@ -11050,15 +11042,16 @@ std::vector<rclcpp::Parameter> escape_rig_params(bool self, bool peer) {
   return p;
 }
 
-// A full-row JOINT_POSITION chunk: one row per `j0` value, j1 held at 0.
-openral_msgs::msg::ActionChunk escape_chunk(const std::vector<double>& j0_rows) {
+// A full-row JOINT_POSITION chunk: one row per `j0` value, j1 from `j1_rows` (0 when empty).
+openral_msgs::msg::ActionChunk escape_chunk(const std::vector<double>& j0_rows,
+                                            const std::vector<double>& j1_rows = {}) {
   openral_msgs::msg::ActionChunk c;
   c.control_mode = 0;  // JOINT_POSITION
   c.horizon = static_cast<std::uint16_t>(j0_rows.size());
   c.n_dof = 2;
-  for (const double q : j0_rows) {
-    c.flat.push_back(q);
-    c.flat.push_back(0.0);
+  for (std::size_t s = 0; s < j0_rows.size(); ++s) {
+    c.flat.push_back(j0_rows[s]);
+    c.flat.push_back(s < j1_rows.size() ? j1_rows[s] : 0.0);
   }
   c.rskill_id = "recover";
   return c;
@@ -11158,4 +11151,243 @@ TEST_F(LifecycleKernelTest, InContactTheOtherArmAndABaseTwistAreRefusedToo) {
     EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, base_twist_chunk(0.1)));
     EXPECT_TRUE(rig.node->fault_latched());
   }
+}
+
+// ── Contact escape (#847, proposal, default off) ────────────────────────────
+//
+// `contact_escape_enabled`: an operator reset of a self or peer latch arms one bounded
+// escape. A joint-position chunk passes the self and peer checks only while every link in
+// contact keeps or gains clearance, nothing new comes into contact, and it is slow and
+// short. Anything else ends the escape and gets the verdict pinned above.
+
+namespace {
+
+std::vector<rclcpp::Parameter> escape_on(bool self) {
+  return with_param(escape_rig_params(self, !self), "contact_escape_enabled",
+                    rclcpp::ParameterValue(true));
+}
+
+}  // namespace
+
+TEST_F(LifecycleKernelTest, AnArmedEscapeMovesTheArmClearAndThenTheNormalCheckTakesOver) {
+  for (const bool self : {false, true}) {
+    SCOPED_TRACE(self ? "self" : "peer");
+    LogCapture logs;
+    EscapeRig rig(self ? "kernel_escape_self" : "kernel_escape_peer", self, escape_on(self));
+    rig.latch_and_reset();
+    ASSERT_TRUE(rig.node->contact_escape_armed()) << logs.joined();
+    // Chunk 1: every row gains clearance, the last is still in contact.
+    const auto rows = gaining_rows(self);
+    EXPECT_TRUE(rig.send_once(nullptr, rig.start_q, escape_chunk(rows))) << logs.joined();
+    EXPECT_FALSE(rig.node->fault_latched());
+    EXPECT_EQ(rig.node->contact_escape_admitted(), 1U);
+    EXPECT_EQ(logs.count("safety.contact_escape_admitted"), 1U) << logs.joined();
+    EXPECT_GE(logs.count(self ? "kind=self link=" : "kind=peer link=finger_a"), 1U)
+        << logs.joined();
+    // Chunk 2, from where chunk 1 ended: out of the contact.
+    const double mid = rows.back();
+    EXPECT_TRUE(rig.send_once(nullptr, mid, escape_chunk({mid + 0.04, mid + 0.08})))
+        << logs.joined();
+    EXPECT_EQ(rig.node->contact_escape_admitted(), 2U);
+    // The measured pose is clear: the escape is over and the normal check judges the chunk.
+    const double clear_q = mid + 0.08;
+    EXPECT_TRUE(rig.send_once(nullptr, clear_q, escape_chunk({clear_q})));
+    EXPECT_FALSE(rig.node->contact_escape_armed());
+    EXPECT_EQ(rig.node->contact_escape_admitted(), 2U);
+    EXPECT_EQ(logs.count("safety.contact_escape_ended reason=clear"), 1U) << logs.joined();
+    // Back into the contact from a clear pose: refused and latched, as without the rule.
+    EXPECT_FALSE(rig.offer_chunk(nullptr, clear_q, escape_chunk({rig.start_q})));
+    EXPECT_TRUE(rig.node->fault_latched());
+  }
+}
+
+TEST_F(LifecycleKernelTest, WithoutAnOperatorResetNoEscapeIsArmed) {
+  for (const bool self : {false, true}) {
+    SCOPED_TRACE(self ? "self" : "peer");
+    EscapeRig rig(self ? "kernel_escape_noreset_self" : "kernel_escape_noreset_peer", self,
+                  escape_on(self));
+    rig.start();
+    rig.warm(nullptr, rig.start_q, 200);
+    EXPECT_FALSE(rig.node->contact_escape_armed());
+    EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk(gaining_rows(self))));
+    EXPECT_TRUE(rig.node->fault_latched()) << "enabled is not armed: only a reset arms";
+    EXPECT_EQ(rig.node->contact_escape_admitted(), 0U);
+  }
+}
+
+TEST_F(LifecycleKernelTest, AnArmedEscapeStillRefusesAndLatchesWhatDoesNotQualify) {
+  struct Case {
+    const char* name;
+    bool self;
+    std::vector<double> rows;
+    const char* reason;
+  };
+  const std::vector<Case> cases = {
+      {"deeper_peer", false, {kEscapePeerQ - 0.02}, "deepening"},
+      {"deeper_self", true, {kEscapeSelfQ - 0.02}, "deepening"},
+      // Away, then back toward the contact on the last row.
+      {"back_peer", false, {0.34, 0.38, 0.36}, "deepening"},
+      // Holding the pose gains nothing.
+      {"hold_peer", false, {kEscapePeerQ}, "no_gain"},
+      {"hold_self", true, {kEscapeSelfQ}, "no_gain"},
+      // One row straight to the edge of the contact: 9 mm of link travel in a row.
+      {"fast_peer", false, {0.45}, "too_fast"},
+      // Out of the tote and on toward the post: the finger's clearance falls again.
+      {"into_post_self", true, {0.27, 0.34, 0.41, 0.48, 0.55, 0.62}, "deepening"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    LogCapture logs;
+    EscapeRig rig(std::string("kernel_escape_refuse_") + c.name, c.self, escape_on(c.self));
+    rig.latch_and_reset();
+    ASSERT_TRUE(rig.node->contact_escape_armed());
+    EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(c.rows))) << logs.joined();
+    EXPECT_TRUE(rig.node->fault_latched()) << logs.joined();
+    EXPECT_FALSE(rig.node->contact_escape_armed());
+    EXPECT_EQ(rig.node->contact_escape_admitted(), 0U);
+    EXPECT_EQ(logs.count(std::string("safety.contact_escape_ended reason=") + c.reason), 1U)
+        << logs.joined();
+  }
+}
+
+TEST_F(LifecycleKernelTest, AnEscapeMayNotBringALinkThatWasClearIntoContact) {
+  // finger_a leaves the tote while the other arm swings into its own post on the last row.
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_new_contact", /*self=*/true, escape_on(true));
+  rig.latch_and_reset();
+  const auto chunk = escape_chunk({0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28},
+                                  {0.08, 0.16, 0.24, 0.32, 0.40, 0.48, 0.56, 0.64});
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, chunk)) << logs.joined();
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.contact_escape_ended reason=new_contact"), 1U) << logs.joined();
+  EXPECT_EQ(rig.node->contact_escape_admitted(), 0U);
+}
+
+TEST_F(LifecycleKernelTest, AWorldContactIsNeverEscaped) {
+  // Latched by the world grid: the reset arms nothing.
+  {
+    EscapeRig rig("kernel_escape_world_latch", /*self=*/false, escape_on(false));
+    rig.voxels = *rig.peer_voxels;  // the same cell, seen by the cameras
+    rig.peer_voxels = empty_like(rig.voxels);
+    rig.latch_and_reset();
+    EXPECT_FALSE(rig.node->contact_escape_armed());
+    EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+    EXPECT_TRUE(rig.node->fault_latched());
+  }
+  // Latched by the peer grid, then the world grid shows the cell too: armed, not used.
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_world_touch", /*self=*/false, escape_on(false));
+  rig.latch_and_reset();
+  ASSERT_TRUE(rig.node->contact_escape_armed());
+  rig.voxels = *rig.peer_voxels;
+  rig.peer_voxels = empty_like(rig.voxels);
+  rig.warm(nullptr, rig.start_q, 100);
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.contact_escape_ended reason=world_contact"), 1U) << logs.joined();
+}
+
+TEST_F(LifecycleKernelTest, AnEscapeIsBoundedInChunksAndTime) {
+  {
+    LogCapture logs;
+    EscapeRig rig("kernel_escape_one_chunk", /*self=*/false,
+                  with_param(escape_on(false), "contact_escape_max_chunks",
+                             rclcpp::ParameterValue(std::int64_t{1})));
+    rig.latch_and_reset();
+    ASSERT_TRUE(rig.send_once(nullptr, rig.start_q, escape_chunk({0.33}))) << logs.joined();
+    EXPECT_FALSE(rig.send_once(nullptr, 0.33, escape_chunk({0.36}))) << "the budget is one chunk";
+    EXPECT_TRUE(rig.node->fault_latched());
+    EXPECT_EQ(logs.count("safety.contact_escape_ended reason=chunk_budget"), 1U) << logs.joined();
+  }
+  LogCapture logs;
+  EscapeRig rig(
+      "kernel_escape_window", /*self=*/false,
+      with_param(escape_on(false), "contact_escape_window_s", rclcpp::ParameterValue(0.2)));
+  rig.latch_and_reset();
+  rig.warm(nullptr, rig.start_q, 400);
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.contact_escape_ended reason=window_expired"), 1U) << logs.joined();
+}
+
+TEST_F(LifecycleKernelTest, ARefusedChunkEndsTheEscapeAndOnlyPositionChunksUseIt) {
+  // A base twist is checked at the measured pose as always: refused, and the escape is over.
+  EscapeRig rig("kernel_escape_twist", /*self=*/false, escape_on(false));
+  rig.latch_and_reset();
+  ASSERT_TRUE(rig.node->contact_escape_armed());
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, base_twist_chunk(0.1)));
+  EXPECT_TRUE(rig.node->fault_latched());
+  rig.spin_for(100);
+  ASSERT_TRUE(rig.reset()) << "a second operator reset arms a second escape";
+  EXPECT_TRUE(rig.node->contact_escape_armed());
+  EXPECT_TRUE(rig.send_once(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+}
+
+TEST_F(LifecycleKernelTest, EscapeBoundsAreCappedAndHoldAtTheirMaxima) {
+  const auto with = [](const char* name, const rclcpp::ParameterValue& v) {
+    return with_param(escape_on(false), name, v);
+  };
+  using PV = rclcpp::ParameterValue;
+  const std::vector<std::pair<const char*, PV>> refused = {
+      {"contact_escape_window_s", PV(osk::kMaxContactEscapeWindowS + 1.0)},
+      {"contact_escape_window_s", PV(0.0)},
+      {"contact_escape_window_s", PV(std::numeric_limits<double>::infinity())},
+      {"contact_escape_max_chunks", PV(osk::kMaxContactEscapeMaxChunks + 1)},
+      {"contact_escape_max_chunks", PV(std::int64_t{0})},
+      {"contact_escape_max_rows", PV(osk::kMaxContactEscapeMaxRows + 1)},
+      {"contact_escape_max_rows", PV(std::int64_t{-1})},
+      {"contact_escape_max_step_m", PV(osk::kMaxContactEscapeMaxStepM * 1.01)},
+      {"contact_escape_max_step_m", PV(std::numeric_limits<double>::quiet_NaN())},
+      {"contact_escape_max_travel_m", PV(osk::kMaxContactEscapeMaxTravelM * 1.01)},
+      {"contact_escape_min_gain_m", PV(osk::kMinContactEscapeMinGainM * 0.5)},
+      {"contact_escape_min_gain_m", PV(0.0)},
+  };
+  int i = 0;
+  for (const auto& [name, value] : refused) {
+    GraspRig rig("kernel_escape_cap_" + std::to_string(i++), with(name, value));
+    EXPECT_FALSE(rig.configure()) << name;
+  }
+  {
+    // Nothing to escape from: neither a self nor a peer check.
+    GraspRig rig("kernel_escape_cap_nothing",
+                 with_param(escape_rig_params(false, false), "contact_escape_enabled", PV(true)));
+    EXPECT_FALSE(rig.configure());
+  }
+  // Every bound at its loosest: a 45 mm row (to the far side of the cell, still in contact),
+  // a deeper row and a held pose are still refused.
+  auto loosest = escape_on(false);
+  loosest = with_param(loosest, "contact_escape_window_s", PV(osk::kMaxContactEscapeWindowS));
+  loosest = with_param(loosest, "contact_escape_max_chunks", PV(osk::kMaxContactEscapeMaxChunks));
+  loosest = with_param(loosest, "contact_escape_max_rows", PV(osk::kMaxContactEscapeMaxRows));
+  loosest = with_param(loosest, "contact_escape_max_step_m", PV(osk::kMaxContactEscapeMaxStepM));
+  loosest =
+      with_param(loosest, "contact_escape_max_travel_m", PV(osk::kMaxContactEscapeMaxTravelM));
+  loosest = with_param(loosest, "contact_escape_min_gain_m", PV(osk::kMinContactEscapeMinGainM));
+  const std::vector<std::pair<std::vector<double>, const char*>> still_refused = {
+      {{-0.45}, "too_fast"},
+      {{kEscapePeerQ - 0.02}, "deepening"},
+      {{kEscapePeerQ}, "no_gain"},
+  };
+  for (const auto& [rows, reason] : still_refused) {
+    SCOPED_TRACE(reason);
+    LogCapture logs;
+    EscapeRig rig(std::string("kernel_escape_max_") + reason, /*self=*/false, loosest);
+    rig.latch_and_reset();
+    EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(rows)));
+    EXPECT_TRUE(rig.node->fault_latched());
+    EXPECT_EQ(logs.count(std::string("safety.contact_escape_ended reason=") + reason), 1U)
+        << logs.joined();
+  }
+  // The chunk budget at its cap is still a budget: chunk 11 is refused.
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_max_chunks", /*self=*/false, loosest);
+  rig.latch_and_reset();
+  double q = rig.start_q;
+  for (std::int64_t n = 0; n < osk::kMaxContactEscapeMaxChunks; ++n) {
+    ASSERT_TRUE(rig.send_once(nullptr, q, escape_chunk({q + 0.012}))) << n << logs.joined();
+    q += 0.012;
+  }
+  EXPECT_FALSE(rig.send_once(nullptr, q, escape_chunk({q + 0.012})));
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.contact_escape_ended reason=chunk_budget"), 1U) << logs.joined();
 }

@@ -143,9 +143,11 @@ lowered from the manifest by the launch and not listed):
 | `force_observer_enabled`, `joint_external_torque_max` | `false`, empty | External-torque tier |
 | `hal_mode` | `real` | `sim` or `real`; a provider loads only on `sim` |
 | `exemption_provider`, `exemption_provider_links` | empty | Pluginlib class and relaxable-link mask |
+| `contact_escape_enabled` and `contact_escape_*` | `false` | Bounded escape from a self or peer contact after an operator reset (#847, **proposal, not Safety-WG approved**); see [Contact escape](#contact-escape-847--default-off-proposal) |
 
 `deploy_e2e.launch.py` reads `OPENRAL_COLLISION_SCALE_PROXIMITY_M` / `_K` / `_MIN` so the velocity
 band can be swept without a rebuild. The shipped launches do not pass `station_motion_*`.
+`OPENRAL_CONTACT_ESCAPE=1` sets `contact_escape_enabled` on `hal_mode: sim` only (refused on real); no scene or manifest field does.
 
 **World-voxel freshness is capped in the kernel, not only in the schema.** With
 `world_voxel_enabled`, `on_configure` returns FAILURE for a deadline or data-age budget outside
@@ -192,10 +194,68 @@ An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Reco
 `ros2 service call /openral/estop_reset std_srvs/srv/Trigger`. The service refuses until
 `estop_reset_cooldown_s` has passed since the last estop publish. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
-path that bypasses E-stop.
+path that bypasses E-stop. The one opt-in that admits motion from a pose in contact is the bounded
+[contact escape](#contact-escape-847--default-off-proposal) below.
 
 Non-latching drops (unavailable inputs, advisory refusal) publish a `FailureTrigger` but no
 E-stop; motion resumes when a fresh input lands.
+
+### Contact escape (#847) — default off, proposal
+
+**Status: a proposal for the Safety-WG, not an approved rule.** It is less conservative than the
+default kernel and stays off unless `contact_escape_enabled` is set.
+
+Without it, an arm whose links are already in contact cannot move: a joint-position chunk is
+refused while any row is still in contact, the refusal latches, and after a reset the next chunk
+latches again. Only a restart recovers.
+
+With it, an operator `/openral/estop_reset` that clears a latch caused by a **self or peer contact
+between the robot's own links** arms one escape. While armed, a joint-position chunk is admitted
+past the self and peer checks only if all of this holds; every other check (envelope, world
+voxels, force) runs unchanged:
+
+- The measured pose has a self or peer contact, and no world contact (measured with no exemption
+  and no provider). A world contact is never escaped.
+- Nothing is carried (no attached payload).
+- No link that was clear at the measured pose comes within its margin on any row.
+- Every link in contact at the measured pose keeps or gains clearance on every row, and by the
+  last row is clear or has gained at least `contact_escape_min_gain_m`. Clearance is keyed by
+  link (its nearest checked self pair, its nearest peer cell), not by cell index.
+- No point of any link moves more than `contact_escape_max_step_m` between consecutive rows, the
+  measured pose to row 0 included. This is the speed cap: the kernel does not know the HAL's row
+  period, so the bound is per row (5 mm a row at 30 Hz is 0.15 m/s).
+- The chunk has at most `contact_escape_max_rows` rows, the armed escape has admitted fewer than
+  `contact_escape_max_chunks` chunks and moved less than `contact_escape_max_travel_m` in total,
+  and `contact_escape_window_s` has not passed since the reset.
+- A slot chunk is also judged as published and at its tick partner's targets, like the normal
+  check.
+
+The escape ends, and the chunk gets the normal verdict (which for a row in contact is the latch),
+on the first chunk that does not qualify, on any dropped chunk, when the measured pose is clear,
+or when the window or a budget runs out. A new escape needs a new latch and a new operator reset.
+Velocity, Cartesian and base-twist chunks are never escaped: the base stays locked until the arm
+is clear.
+
+| Parameter | Default | Refused outside |
+|---|---|---|
+| `contact_escape_enabled` | `false` | needs `self_collision_enabled` or `peer_voxel_enabled` |
+| `contact_escape_window_s` | `10` | (0, 30] |
+| `contact_escape_max_chunks` | `3` | [1, 10] |
+| `contact_escape_max_rows` | `64` | [1, 256] |
+| `contact_escape_max_step_m` | `0.005` | (0, 0.02] |
+| `contact_escape_max_travel_m` | `0.10` | (0, 0.30] |
+| `contact_escape_min_gain_m` | `0.001` | [0.0005, 0.01] |
+
+Never silent: `safety.contact_escape_armed` at the reset, a `safety.contact_escape_admitted` WARN
+per admitted chunk (the deepest link, its kind, clearance before and after, the step and travel),
+`safety.contact_escape_ended reason=...` when it ends, span attributes `safety.contact_escape*`,
+the `/openral/safety_status` detail, and the `contact_escape` key on `/diagnostics`.
+
+Known limits: the rule is only as trustworthy as the grid and the collision model it measures
+against (a misplaced or phantom-velocity peer grid, #833/#848); two links that are each already
+in contact with something else can gain a shallower contact with each other unseen; a link deep
+inside a cell reads a saturated distance and shows no gain, so it is refused; and a geometric
+escape can still snag physically.
 
 ## Checks
 
