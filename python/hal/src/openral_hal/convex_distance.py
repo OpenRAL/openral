@@ -64,6 +64,7 @@ path calls it.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -86,8 +87,9 @@ _DUALITY_TOL_M: Final[float] = 1e-9
 _OVERLAP_TOL_M: Final[float] = 1e-12
 # Refuse an exact penetration depth beyond this many SAT axes rather than
 # spend unbounded time or silently subsample the axis set. Counted over
-# UNIQUE hull edges: a closed triangle hull lists every edge twice, so this is
-# the same pair set the former 8M cap over raw face-edge lists admitted.
+# UNIQUE hull edges: a closed triangle hull lists every edge twice, so for mesh
+# hulls this is the pair set the former 8M cap over raw face-edge lists
+# admitted (open face lists, e.g. a box's, dedupe less and meet it sooner).
 _MAX_SAT_AXES: Final[int] = 2_000_000
 # Axes projected per block, so a large axis set never materialises a
 # (vertices x axes) matrix: 2388x888 raw edges once allocated ~7 GB and took
@@ -557,6 +559,8 @@ def _sat_penetration_depth(
             # minimum projection is the face buried in ``b`` and ``b``'s
             # maximum is the plane it is buried under.
             axis = block[k] if b_past_a[k] <= a_past_b[k] else -block[k]
+    if not math.isfinite(best):
+        return None  # a non-finite core (diverged sim) is "not measured", never -inf
     depth = -best
     heights = a @ axis
     deepest = a[np.isclose(heights, heights.min(), rtol=0.0, atol=1e-12)]

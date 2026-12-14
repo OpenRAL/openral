@@ -289,15 +289,18 @@ def test_a_large_hull_overlap_is_measured_in_bounded_memory() -> None:
     here: each undirected edge is one axis source, the projection peak stays
     small, and the depth is unchanged.
     """
+    import os
     import tracemalloc
+    from pathlib import Path
 
     from openral_hal.convex_distance import _sat_axes, geom_convex_bracket
 
     descriptions = pytest.importorskip("robot_descriptions.loaders.mujoco")
-    try:
-        model = descriptions.load_robot_description("so_arm100_mj_description")
-    except Exception as exc:  # reason: description fetch is a network dependency
-        pytest.skip(f"so_arm100_mj_description unavailable: {exc}")
+    # A unit test must not clone menagerie (~90 s cold); CI pre-warms this cache.
+    cache = Path(os.environ.get("ROBOT_DESCRIPTIONS_CACHE", "~/.cache/robot_descriptions"))
+    if not (cache.expanduser() / "mujoco_menagerie" / "trs_so_arm100").is_dir():
+        pytest.skip("mujoco_menagerie is not in the robot_descriptions cache")
+    model = descriptions.load_robot_description("so_arm100_mj_description")
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
 
