@@ -145,8 +145,12 @@ def test_a_peer_without_a_manifest_collision_model_gets_no_tote_only_grid() -> N
     peers = [ScenePeer(name="b", robot_id="widowx", domain=34)]
     bare = mod._peer_params(peers)
     assert "peer_b.collision_box_link" not in bare
-    tote = {**_tote("ToteB", "b"), "link": "wx250s/gripper_link"}
+    tote = {**_tote("ToteB", "b"), "link": "gripper_link"}
     assert mod._peer_params(peers, {"link_attachments": [tote]}) == bare
+    # A bad entry is refused all the same: the peer having no model is no excuse to skip it.
+    bad = {**_tote("ToteB", "b"), "link": "no_such_link"}
+    with pytest.raises(ROSConfigError, match=r"peer 'b' \(robot_id 'widowx'\).*no_such_link"):
+        mod._peer_params(peers, {"link_attachments": [bad]})
 
 
 def test_a_bad_peer_carrier_names_the_peer() -> None:

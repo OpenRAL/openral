@@ -154,10 +154,14 @@ def test_a_carrier_keeps_every_modelled_link(launch_module: Any, robot: str) -> 
         )
     else:
         # The no-carrier model is the MJCF's and the carrier one the manifest's, which name
-        # links differently (SO-100's `gripper_base` is the MJCF's `Fixed_Jaw`): never
-        # fewer modelled links.
-        assert len(robot_links) >= len(before), (
-            f"{robot}: {len(before)} links with geometry, {len(robot_links)} with a carrier"
+        # links differently (SO-100's `gripper_base` is the MJCF's `Fixed_Jaw`). The model
+        # selected is the manifest's: every link its collision_geometry covers has it.
+        from openral_safety.envelope_loader import collision_params_from_description
+
+        expected = _geometry_links(collision_params_from_description(m.description))
+        assert expected, f"{robot} keeps the manifest model, which has geometry of its own"
+        assert expected <= robot_links, (
+            f"{robot}: {sorted(expected - robot_links)} lost their geometry with a carrier"
         )
 
 
@@ -195,16 +199,20 @@ def test_a_manifest_without_geometry_keeps_its_mjcf_arm(
         for a, b in zip(pairs[::2], pairs[1::2], strict=True)
         if n in (a, b)
     }
-    assert carrying in allowed
-    kind = list(params["collision_joint_kind"])
-    parent = list(params["collision_parent"])
-    moving = {
-        name
-        for i, name in enumerate(names[:n])
-        if name not in allowed and i != parent[n] and kind[i] != 0
-    }
-    assert moving, "some arm link moves against the carrier and is checked against it"
-    assert allowed.isdisjoint(moving)
+    # Worked out here from the bare model alone: two links are rigid with each other when
+    # walking up through fixed joints (kind 0) ends on the same link.
+    bare_kind = list(bare["collision_joint_kind"])
+    bare_parent = list(bare["collision_parent"])
+
+    def anchor(i: int) -> int:
+        while bare_kind[i] == 0 and bare_parent[i] >= 0:
+            i = bare_parent[i]
+        return i
+
+    at = names.index(carrying)
+    rigid = {names[i] for i in range(n) if anchor(i) == anchor(at)}
+    assert allowed == rigid, "exactly the links rigid with the carrying body, no other"
+    assert set(names[:n]) - rigid, "some arm link moves against the carrier and is checked"
     # Every pair the arm had is still there: nothing the MJCF model checked is now allowed.
     bare_pairs = list(bare["collision_allowed_pairs"])
     assert pairs[: len(bare_pairs)] == bare_pairs
@@ -287,3 +295,78 @@ def test_the_ee_link_of_a_manifest_model_is_not_its_carrier(launch_module: Any, 
     assert not names, "a robot with manifest geometry keeps the manifest model"
     assert _ee_name(params, []) == CARRIER, "unskipped, the carrier is the deepest link"
     assert _ee_name(params, [CARRIER]) == ee
+
+
+# ── A model whose only primitives no joint moves is not an arm model ────────
+#
+# The MJCF model is adopted when it has one primitive anywhere. With a primitive on a fixed
+# pedestal alone, the carrier would be appended to a model that checks no moving link.
+
+
+def _two_link_model(primitive_on: int, dof_index: list[int]) -> dict[str, Any]:
+    """base (fixed) -> arm (revolute): one capsule on link ``primitive_on``."""
+    return {
+        "collision_n_links": 2,
+        "collision_parent": [-1, 0],
+        "collision_joint_kind": [0, 1],
+        "collision_dof_index": dof_index,
+        "collision_link_names": ["pedestal", "arm"],
+        "collision_capsule_link": [primitive_on],
+        "collision_capsule_radius": [0.05],
+        "collision_capsule_half_length": [0.2],
+        "collision_capsule_origin_xyzrpy": [0.0] * 6,
+    }
+
+
+def test_a_model_with_primitives_on_no_moving_link_refuses_a_carrier(launch_module: Any) -> None:
+    refuse = launch_module._refuse_a_carrier_beside_no_moving_geometry
+    # The arm link (set by joint column 0) carries the primitive: an arm model.
+    refuse(_two_link_model(1, [-1, 0]), (), [CARRIER], "twolink")
+    # Only the fixed pedestal does: nothing that moves would be checked.
+    with pytest.raises(ROSConfigError, match=r"twolink.*Carrier.*pedestal"):
+        refuse(_two_link_model(0, [-1, 0]), (), [CARRIER], "twolink")
+    # A link only a base dof moves is held at zero by the kernel: it does not count either.
+    with pytest.raises(ROSConfigError, match=r"twolink.*Carrier"):
+        refuse(_two_link_model(1, [-1, 0]), (0,), [CARRIER], "twolink")
+
+
+# ── Workcell allowed pairs are written in the manifest's link names ─────────
+
+
+def test_workcell_pairs_resolve_in_the_mjcf_model(launch_module: Any) -> None:
+    """`[Carrier, upper_arm_link]` composed against the manifest model before; the MJCF
+    model names that link `wx250s/upper_arm_link`."""
+    pytest.importorskip("mujoco")
+    from openral_safety.envelope_loader import merge_extra_allowed_pairs
+
+    m = _models(launch_module, "widowx", "gripper_link")
+    assert not isinstance(m.carried, ROSConfigError), m.carried
+    params, _, kernel_link_name = m.carried
+    names = list(params["collision_link_names"])
+    pairs = launch_module._pairs_in_kernel_naming(
+        [(CARRIER, "upper_arm_link"), ("wx250s/wrist_link", "shoulder_link")],
+        params,
+        kernel_link_name,
+    )
+    assert pairs == [
+        (CARRIER, "wx250s/upper_arm_link"),
+        ("wx250s/wrist_link", "wx250s/shoulder_link"),  # a name the model has is kept
+    ]
+    merged = list(merge_extra_allowed_pairs(params, pairs)["collision_allowed_pairs"])
+    added = {
+        frozenset((names[a], names[b])) for a, b in zip(merged[::2], merged[1::2], strict=True)
+    } - {
+        frozenset((names[a], names[b]))
+        for a, b in zip(
+            params["collision_allowed_pairs"][::2],
+            params["collision_allowed_pairs"][1::2],
+            strict=True,
+        )
+    }
+    assert frozenset((CARRIER, "wx250s/upper_arm_link")) in added
+    # An unknown name is still refused, by the merge.
+    unknown = launch_module._pairs_in_kernel_naming(
+        [(CARRIER, "no_such_link")], params, kernel_link_name
+    )
+    with pytest.raises(ROSConfigError, match="no_such_link"):
+        merge_extra_allowed_pairs(params, unknown)

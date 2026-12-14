@@ -79,8 +79,13 @@ def _plain(value: object) -> object:
     return yaml.safe_load(str(value))
 
 
-def _kernel_and_filter(tmp_path: Path, *, carrier: bool) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The composed safety kernel's and robot self-filter's parameters, as plain values."""
+def _kernel_and_filter(
+    tmp_path: Path, *, carrier: bool, allowed_pairs: list[list[str]] | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The composed safety kernel's and robot self-filter's parameters, as plain values.
+
+    ``allowed_pairs`` is the scene's ``extra_allowed_collision_pairs``.
+    """
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
     from launch_ros.actions import Node
@@ -90,6 +95,8 @@ def _kernel_and_filter(tmp_path: Path, *, carrier: bool) -> tuple[dict[str, Any]
         raw["scene"].setdefault("backend_options", {})["link_attachments"] = [
             {"prim": _CARRIER, "link": "gripper_link", "collision": [_FLOOR]}
         ]
+    if allowed_pairs:
+        raw["extra_allowed_collision_pairs"] = allowed_pairs
     scene = tmp_path / f"widowx_{'tray' if carrier else 'bare'}.yaml"
     scene.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
@@ -115,6 +122,10 @@ def _kernel_and_filter(tmp_path: Path, *, carrier: bool) -> tuple[dict[str, Any]
     cfg["enable_object_detector"] = "false"
     cfg["enable_dashboard"] = "false"
     cfg["deploy_config"] = str(scene)
+    # As `openral deploy sim` hands the scene's safety block and allowed pairs over.
+    from openral_core import DeployScene
+
+    cfg["workcell_json"] = DeployScene.from_yaml(str(scene)).model_dump_json(exclude_unset=True)
 
     found: dict[str, dict[str, Any]] = {}
     for entity in module.compose_runtime_graph(ctx):
@@ -146,6 +157,26 @@ def test_the_composed_kernel_keeps_the_mjcf_arm_beside_the_carrier(tmp_path: Pat
     assert _ee_link(kernel) == _ee_link(bare) != _CARRIER
     # The self-filter poses the same model, so it drops the tray's returns too.
     assert self_filter["collision_link_names"] == names
+
+
+def test_a_workcell_pair_in_manifest_names_resolves_in_the_mjcf_model(tmp_path: Path) -> None:
+    """The scene writes ``[Tray, upper_arm_link]``; the kernel's link is the MJCF body."""
+    kernel, _ = _kernel_and_filter(tmp_path, carrier=True)
+    paired, _ = _kernel_and_filter(
+        tmp_path, carrier=True, allowed_pairs=[[_CARRIER, "upper_arm_link"]]
+    )
+    names = paired["collision_link_names"]
+
+    def pairs(params: dict[str, Any]) -> set[frozenset[str]]:
+        flat = params["collision_allowed_pairs"]
+        return {frozenset((names[a], names[b])) for a, b in zip(flat[::2], flat[1::2], strict=True)}
+
+    assert pairs(paired) - pairs(kernel) == {frozenset((_CARRIER, "wx250s/upper_arm_link"))}
+    # A link neither the manifest nor the model has is still refused.
+    from openral_core.exceptions import ROSConfigError
+
+    with pytest.raises(ROSConfigError, match="no_such_link"):
+        _kernel_and_filter(tmp_path, carrier=True, allowed_pairs=[[_CARRIER, "no_such_link"]])
 
 
 def test_the_real_kernel_configures_on_the_composed_model(tmp_path: Path) -> None:

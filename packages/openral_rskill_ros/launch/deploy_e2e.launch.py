@@ -592,11 +592,14 @@ def _peer_params(
             for a in (attachments if isinstance(attachments, list) else [])
             if isinstance(a, Mapping) and a.get("collision") and a.get("robot") == name
         ]
-        if carriers and description.collision_geometry:
+        if carriers:
+            # Lowered, so a bad entry is refused, even for a peer it is not added to.
             try:
-                description = sim_scene_description(description, {"link_attachments": carriers})
+                carried = sim_scene_description(description, {"link_attachments": carriers})
             except ROSConfigError as exc:
                 raise ROSConfigError(f"peer {name!r} (robot_id {peer.robot_id!r}): {exc}") from exc
+            if description.collision_geometry:
+                description = carried
         collision = collision_params_from_description(description)
         params = _posed_model_params(
             description, collision, _collision_base_dofs(description, collision)
@@ -1406,6 +1409,13 @@ def _kernel_collision_model(
                 "collision_geometry (`openral collision lower`) or drop `collision` from the "
                 "link_attachments entry."
             )
+        base = set(description.base_joints or [])
+        _refuse_a_carrier_beside_no_moving_geometry(
+            collision_params,
+            [i for i, j in enumerate(description.joints) if j.name in base],
+            carrier_links,
+            description.name,
+        )
         collision_params = _mjcf_model_with_carriers(
             collision_params, manifest_params, carrier_links, kernel_link_name, description.name
         )
@@ -1415,6 +1425,95 @@ def _kernel_collision_model(
             flush=True,
         )
     return collision_params, curve_robot, kernel_link_name
+
+
+def _links_a_joint_moves(params: Mapping[str, object], base_dofs: Sequence[int] = ()) -> set[int]:
+    """The links the arm moves: it, or a link above it, is set by a joint column.
+
+    A column in ``base_dofs`` does not count: the kernel holds the planar base at zero, so
+    a link only the base moves is static in the model.
+
+    Example:
+        >>> model = {"collision_parent": [-1, 0, 1, 0], "collision_dof_index": [-1, 0, -1, -1]}
+        >>> sorted(_links_a_joint_moves(model))
+        [1, 2]
+        >>> sorted(_links_a_joint_moves(model, base_dofs=[0]))
+        []
+    """
+    parent = [int(v) for v in cast("list[int]", params.get("collision_parent", []))]
+    dof = [int(v) for v in cast("list[int]", params.get("collision_dof_index", []))]
+    moved: set[int] = set()
+    for link in range(len(parent)):
+        at = link
+        for _ in range(len(parent)):  # a chain is at most every link long
+            if at < 0:
+                break
+            if at < len(dof) and dof[at] >= 0 and dof[at] not in base_dofs:
+                moved.add(link)
+                break
+            at = parent[at]
+    return moved
+
+
+def _refuse_a_carrier_beside_no_moving_geometry(
+    params: Mapping[str, object], base_dofs: Sequence[int], carrier_links: Sequence[str], robot: str
+) -> None:
+    """Refuse a carrier on a model that has primitives, but none on a link a joint moves.
+
+    An MJCF model is adopted when it has one primitive anywhere. With primitives on a fixed
+    pedestal alone it is no arm model: no moving link would be checked against the carrier,
+    the world or a peer (``_links_a_joint_moves`` says what moves).
+
+    Raises:
+        ROSConfigError: No link with a primitive is moved by a joint.
+    """
+    from openral_core.exceptions import ROSConfigError
+
+    names = [str(n) for n in cast("list[str]", params.get("collision_link_names", []))]
+    with_geometry = {
+        int(i)
+        for key, links in params.items()
+        if key.startswith("collision_") and key.endswith("_link") and isinstance(links, list)
+        for i in links
+    }
+    if with_geometry & _links_a_joint_moves(params, base_dofs):
+        return
+    static = sorted(names[i] for i in with_geometry if i < len(names))
+    raise ROSConfigError(
+        f"{robot}: scene carrier(s) {list(carrier_links)} cannot be appended to the MJCF kernel "
+        f"model: its only collision primitives are on links no arm joint moves ({static}), so "
+        "no moving link would be checked against the carrier, the world or a peer. Give the "
+        "manifest collision_geometry (`openral collision lower`) or drop `collision` from the "
+        "link_attachments entry."
+    )
+
+
+def _pairs_in_kernel_naming(
+    pairs: Sequence[tuple[str, str]],
+    collision_params: Mapping[str, object],
+    kernel_link_name: Mapping[str, str],
+) -> list[tuple[str, str]]:
+    """Workcell allowed pairs, written in the manifest's link names, in the kernel model's.
+
+    A name the model has is kept (a scene carrier, or a pair already written in the model's
+    naming); any other is translated through ``kernel_link_name`` (identity unless the model
+    is the MJCF's). An unknown name passes through, for ``merge_extra_allowed_pairs`` to
+    refuse.
+
+    Example:
+        >>> _pairs_in_kernel_naming(
+        ...     [("Tray", "upper_arm_link")],
+        ...     {"collision_link_names": ["wx250s/upper_arm_link", "Tray"]},
+        ...     {"upper_arm_link": "wx250s/upper_arm_link"},
+        ... )
+        [('Tray', 'wx250s/upper_arm_link')]
+    """
+    names = set(cast("list[str]", collision_params.get("collision_link_names", [])))
+
+    def resolve(link: str) -> str:
+        return link if link in names else kernel_link_name.get(link, link)
+
+    return [(resolve(a), resolve(b)) for a, b in pairs]
 
 
 def _links_rigid_with(link: int, parent: Sequence[int], joint_kind: Sequence[int]) -> list[int]:
@@ -4364,12 +4463,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     collision_params = with_joint_curves(collision_params, curve_robot)
     if workcell is not None and workcell.extra_allowed_collision_pairs:
         before = list(cast("list[object]", collision_params.get("collision_allowed_pairs", [])))
-        collision_params = merge_extra_allowed_pairs(
-            collision_params, workcell.extra_allowed_collision_pairs
+        # Written in the manifest's link names; an MJCF model names its links after bodies.
+        extra_pairs = _pairs_in_kernel_naming(
+            workcell.extra_allowed_collision_pairs, collision_params, kernel_link_name
         )
+        collision_params = merge_extra_allowed_pairs(collision_params, extra_pairs)
         after = list(cast("list[object]", collision_params.get("collision_allowed_pairs", [])))
         if len(after) > len(before):
-            for a, b in workcell.extra_allowed_collision_pairs:
+            for a, b in extra_pairs:
                 print(f"[deploy_e2e] ACM +pair {a}<->{b} (deploy override)", flush=True)
     kernel_params = {**kernel_params_from_envelope(envelope), **collision_params}
     kernel_params["use_sim_time"] = use_sim_time
