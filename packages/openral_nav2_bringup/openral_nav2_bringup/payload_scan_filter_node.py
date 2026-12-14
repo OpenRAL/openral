@@ -44,9 +44,10 @@ peer's arm can reach. The peer's pose is read from the peer's own ROS domain (it
 ``world -> base`` TF), as ``peer_voxels`` reads it. Failure direction, again MORE obstacles: a
 peer pose older than ``peer_pose_max_age_s`` keeps its last zone (and warns); a peer never heard,
 or this robot's own ``world`` pose missing, has no zone to place and warns on every throttle
-period. A base inside a zone when it first sees the peer, or when the peer drives up, gets the
-zone held ``peer_zone_clearance_m`` off its own chassis (``held_zone_radius``) so it can drive
-out; the zone never gives way to the base's own motion. Zones go in BEFORE the payload and self
+period. A base inside a zone when it first sees the peer (robots spawned close) gets the zone
+held ``peer_zone_clearance_m`` off its own chassis (``held_zone_radius``) so it can drive out.
+After that the zone never gives way: not to the base's own motion, and not to a peer pose that
+moved, which a standing peer's SLAM does by itself. Zones go in BEFORE the payload and self
 halves drop beams, so a dropped beam stays dropped. Only the arc facing the lidar is marked (a
 scan has one return per beam): the base cannot cross it, but a goal inside a zone is not refused
 up front, Nav2 just never reaches it.
@@ -347,9 +348,6 @@ class PeerZone(BaseModel):
 
 
 _PEER_ZONES = TypeAdapter(list[PeerZone])
-#: A peer has moved, and its zone may give way to it, once its base is this far from where
-#: the zone last gave way. Above localisation jitter, below a step of the base.
-_PEER_MOVED_M = 0.05
 _PEER_WARN_PERIOD_NS = 5_000_000_000
 
 
@@ -396,17 +394,17 @@ def held_zone_radius(
     the zone is held ``keep_clear_m`` off the base instead: every direction away from the
     peer is free, and the peer side is a wall just past the chassis.
 
-    The wall never retreats before this base's own motion: with ``may_shrink`` false (the
-    peer has not moved since the zone last gave way) a radius already ``held_m`` only grows
-    back, as the base drives out, until it is ``radius_m`` again. Otherwise a base could
-    walk the wall in front of itself all the way to the peer.
+    The wall never retreats before this base's own motion: with ``may_shrink`` false a
+    radius already ``held_m`` only grows back, as the base drives out, until it is
+    ``radius_m`` again. Otherwise a base could walk the wall in front of itself all the way
+    to the peer. The node sets ``may_shrink`` on a zone's first placement only.
 
     Args:
         radius_m: The peer's keep-out radius.
         distance_m: This robot's lidar to the peer's base.
         keep_clear_m: The chassis outline's reach from the lidar, plus a clearance.
         held_m: The radius returned for the previous scan; ``None`` on the first.
-        may_shrink: Whether the zone may give way now: its first placement, or the peer moved.
+        may_shrink: Whether the zone may give way now (the node: on its first placement).
 
     Example:
         >>> held_zone_radius(0.9, 2.0, 0.6)
@@ -541,7 +539,6 @@ def main(args: Any = None) -> None:
             "xyz": None,  # last known base position in `world`
             "stamp_ns": 0,
             "held_m": None,  # the zone's radius as last held (`held_zone_radius`)
-            "anchor": None,  # where the peer stood when the zone last gave way
             "warned_ns": {},
         }
 
@@ -683,6 +680,7 @@ def main(args: Any = None) -> None:
                 )
             # The outline's reach from the lidar; refined once `base_frame <- scan_frame`
             # resolves, and kept across a later TF gap.
+            self._base_from_scan_last: Any = None
             self._chassis_reach_m = max(
                 (math.hypot(x, y) for x, y in self._self_polygon or []), default=0.0
             )
@@ -759,24 +757,28 @@ def main(args: Any = None) -> None:
                         f"pose is {age_s:.1f} s old; keeping its keep-out zone where it was "
                         "last seen",
                     )
-                x, y, _ = peer["xyz"]
                 centre = scan_from_world @ np.array([*peer["xyz"], 1.0])
                 distance = math.hypot(float(centre[0]), float(centre[1]))
-                # The zone gives way only to what this base did not do: its first sight of
-                # the peer (spawned inside), or the peer having moved.
-                anchor = peer["anchor"]
-                may_shrink = (
-                    anchor is None or math.hypot(x - anchor[0], y - anchor[1]) > _PEER_MOVED_M
-                )
-                if may_shrink:
-                    peer["anchor"] = (x, y)
+                # The zone gives way once only: at this base's first sight of the peer (robots
+                # spawned close). Never to a peer pose that moved: a peer standing still has a
+                # SLAM pose that wanders by centimetres, more as this base drives past its
+                # lidar, and giving way to that opened the zone to this base's own approach
+                # (#854, Isaac, 2026-12-14: held 0.72 m, then 0.00 m, parked at 0.85 m).
                 peer["held_m"] = held_zone_radius(
                     zone.radius_m,
                     distance,
                     keep_clear,
                     held_m=peer["held_m"],
-                    may_shrink=may_shrink,
+                    may_shrink=peer["held_m"] is None,
                 )
+                if self._zone_overlaps_chassis(centre, peer["held_m"]):
+                    self._warn_peer(
+                        peer,
+                        "overlap",
+                        f"its keep-out zone overlaps this chassis ({distance:.2f} m from the "
+                        f"lidar, zone at {peer['held_m']:.2f} m): Nav2 plans nothing from here "
+                        "until the peer, or its reported pose, has moved away",
+                    )
                 if peer["held_m"] < zone.radius_m - 0.01:  # held by a centimetre or more
                     self._warn_peer(
                         peer,
@@ -788,6 +790,20 @@ def main(args: Any = None) -> None:
                 circles.append((float(centre[0]), float(centre[1]), peer["held_m"]))
             return circles
 
+        def _zone_overlaps_chassis(self, centre_in_scan: Any, radius_m: float) -> bool:
+            """Whether a zone of ``radius_m`` about ``centre_in_scan`` cuts the chassis outline.
+
+            The outline grown by the radius (mitred, so a slight superset) contains the
+            centre. ``False`` until ``base_frame <- scan_frame`` has resolved once.
+            """
+            if self._base_from_scan_last is None or self._self_polygon is None or radius_m <= 0.0:
+                return False
+            in_base = self._base_from_scan_last @ centre_in_scan
+            inside = points_in_convex_polygon(
+                [[float(in_base[0]), float(in_base[1])]], self._self_polygon, margin_m=radius_m
+            )
+            return bool(inside[0])
+
         def _add_peer_zones(self, msg: LaserScan, base_from_scan: Any) -> None:
             """Add every peer's keep-out zone to ``msg`` as returns, before any beam is dropped.
 
@@ -795,6 +811,7 @@ def main(args: Any = None) -> None:
             return on it would have Nav2 raytrace through space the lidar cannot see.
             """
             if base_from_scan is not None and self._self_polygon is not None:
+                self._base_from_scan_last = base_from_scan
                 lidar = (float(base_from_scan[0][3]), float(base_from_scan[1][3]))
                 self._chassis_reach_m = max(
                     math.hypot(x - lidar[0], y - lidar[1]) for x, y in self._self_polygon

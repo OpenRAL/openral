@@ -127,10 +127,6 @@ def test_the_zone_never_gives_way_to_the_bases_own_approach() -> None:
     for distance, expected in ((1.0, 0.44), (1.3, 0.74), (1.6, 0.898), (1.2, 0.898)):
         held = held_zone_radius(0.898, distance, keep_clear, held_m=held, may_shrink=False)
         assert held == pytest.approx(expected), distance
-    # The peer drove up (it moved): the zone gives way again.
-    assert held_zone_radius(0.898, 0.9, keep_clear, held_m=0.898, may_shrink=True) == pytest.approx(
-        0.34
-    )
 
 
 def test_a_beam_stopped_short_of_its_range_gets_no_zone_return() -> None:

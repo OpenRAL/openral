@@ -103,8 +103,10 @@ base: about 1.19 m centre to centre side by side, 1.31 m nose-on.
 | Peer pose older than `peer_pose_max_age_s` (1 s) | The zone stays where the peer was last seen; a warning every 5 s. A peer is never assumed gone |
 | Peer never heard, or this robot has no `world` pose | No zone can be placed; a warning every 5 s |
 | The peer drives away | The zone moves with it and the scan clears the old one, as it clears any obstacle that left |
-| This base is inside a zone when it first sees the peer, or the peer drives up | The zone is held `peer_zone_clearance_m` (0.1 m) past this chassis's reach (`held_zone_radius`), so the base can drive out, and grows back as it does; a warning every 5 s |
+| This base is inside a zone when it first sees the peer (spawned close) | The zone is held `peer_zone_clearance_m` (0.1 m) past this chassis's reach (`held_zone_radius`), so the base can drive out, and grows back as it does; a warning every 5 s |
 | This base drives toward a peer | The zone stays where it is: it never gives way to the base's own motion |
+| The peer's reported pose moves | The zone moves with it and never gives way. A standing peer's SLAM pose wanders by itself, more when another robot drives past its lidar; giving way to that opened the zone in Isaac (#854) |
+| A zone comes to overlap this chassis after that (the peer drove up, or its pose drifted) | Nav2 plans nothing from there; a warning every 5 s until the peer, or its reported pose, has moved away |
 | A goal inside a zone | Not refused up front. Only the arc facing the lidar is marked (one return per beam), and the planner's 0.5 m goal tolerance may aim at a cell behind it; the base cannot cross the arc, so the goal is never reached and fails through Nav2's recovery |
 | A peer whose manifest has no collision model | The deploy launch refuses to start: its reach cannot be measured |
 | `peer_zones` without `robot_yaml` | Refused: the zone is held off the manifest's chassis outline |

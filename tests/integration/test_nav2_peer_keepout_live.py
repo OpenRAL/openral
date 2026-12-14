@@ -91,9 +91,10 @@ def _goal(x: float, y: float, yaw: float, *, timeout_s: float) -> str:
     )
 
 
-def _peer(pose_file: Path, log: Path) -> Any:
+def _peer(pose_file: Path, log: Path, *, wander_m: float = 0.0) -> Any:
     argv = [sys.executable, str(_FAKES / "fake_peer_tf.py")]
     argv += ["--domain", str(_PEER_DOMAIN), "--pose-file", str(pose_file)]
+    argv += ["--wander-m", str(wander_m)]
     return _process(argv, log)
 
 
@@ -114,6 +115,7 @@ def _rig(tmp_path: Path, zones: str, peer_xy: tuple[float, float]) -> Iterator[d
     launch += ["payload_scan_filter:=false", f"params_file:={_PARAMS}", f"robot_yaml:={_AMR}"]
     base = [sys.executable, str(_FAKES / "fake_diff_base.py"), "--pose-file", str(files["pose"])]
     base += ["--scan-range", str(_WALL_M), "--raw-scan-only", "--world-frame", "world"]
+    base += ["--amr-lidar"]  # the scan frame Isaac's OpenAMRobot has: 0.33 m ahead, yaw pi
     scan_filter = [sys.executable, str(_SCAN_FILTER_NODE), "--ros-args"]
     # Single-quoted: the `-p` value is YAML, and bare JSON would parse as a list, not a string.
     scan_filter += ["-p", f"robot_yaml:={_AMR}", "-p", f"peer_zones:='{zones}'"]
@@ -180,6 +182,36 @@ def test_a_goal_inside_a_peers_zone_is_not_reached_until_the_peer_leaves(tmp_pat
     assert math.hypot(arrived["x"] - goal_x, arrived["y"]) < 0.05, arrived
 
 
+def test_a_peer_whose_pose_estimate_wanders_does_not_open_its_zone(tmp_path: Path) -> None:
+    """The Isaac failure of #854 (q5090, 2026-12-14): the zone gave way to a peer that never moved.
+
+    Robot a stood still, but its SLAM pose wandered by more than 5 cm as robot b drove up, which
+    the filter took for "the peer drove up to this base" and let the zone give way: b's log
+    read ``zone held at 0.72 m`` then ``0.00 m``, and b parked 0.85 m from a. Here the peer
+    stands 2.2 m ahead and reports a pose swinging 10 cm either side; the base walks up in
+    three goals and must still stop outside the zone.
+    """
+    zones, radius = _peer_zones()
+    peer_x, goal_x, wander = 2.2, 1.4, 0.1
+
+    with (
+        _rig(tmp_path, zones, (peer_x, 0.0)) as files,
+        _peer(files["peer_pose"], tmp_path / "peer.log", wander_m=wander),
+    ):
+        _zone_in_scan()
+        for step_x in (0.75, 1.1):
+            _goal(step_x, 0.0, 0.0, timeout_s=30.0)
+        refused = _goal(goal_x, 0.0, 0.0, timeout_s=60.0)
+        blocked = json.loads(files["pose"].read_text())
+    nav_log = files["nav2"].read_text(errors="replace")
+
+    assert "SUCCEEDED" not in refused, f"{refused}\n{nav_log[-4000:]}"
+    gap = math.hypot(blocked["x"] - peer_x, blocked["y"]) - _NOSE_M
+    # The zone rides the reported pose, so the wall itself swings by `wander`.
+    assert gap >= radius - wander - 0.05, (gap, radius, blocked)
+    assert "zone held at" not in files["filter"].read_text(errors="replace")
+
+
 def test_a_base_that_starts_inside_a_peers_zone_can_drive_out(tmp_path: Path) -> None:
     """Robots spawned 0.80 m apart: this one is inside the peer's zone and must not be stuck.
 
@@ -196,9 +228,7 @@ def test_a_base_that_starts_inside_a_peers_zone_can_drive_out(tmp_path: Path) ->
         arrived = json.loads(files["pose"].read_text())
     nav_log = files["nav2"].read_text(errors="replace")
 
-    assert "this base is inside its keep-out zone (0.8" in files["filter"].read_text(
-        errors="replace"
-    )
+    assert "this base is inside its keep-out zone" in files["filter"].read_text(errors="replace")
     assert "SUCCEEDED" in result, f"{result}\n{nav_log[-4000:]}"
     assert math.hypot(arrived["x"] - goal[0], arrived["y"] - goal[1]) < 0.05, arrived
     assert math.hypot(arrived["x"] - peer[0], arrived["y"] - peer[1]) - _HALF_WIDTH_M > radius

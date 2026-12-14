@@ -3,15 +3,20 @@
 A process-boundary double (CLAUDE.md §1.11) for another robot of the scene, as this robot's
 graph sees it: a ``world -> <base-frame>`` TF on the peer's ``ROS_DOMAIN_ID``, at 20 Hz. The
 pose is re-read from ``--pose-file`` (``{"x", "y"}``) on every tick, so a test moves the peer
-by rewriting the file and takes it off the air by ending this process.
+by rewriting the file and takes it off the air by ending this process. ``--wander-m W`` makes
+the reported pose swing ``W`` metres either side of the file's along x, every 4 s: a peer that
+stands still while its localisation does not (a SLAM pose dragged by a robot driving past).
 
 usage: python fake_peer_tf.py --domain D --pose-file <path> [--base-frame F] [--world-frame F]
+           [--wander-m W]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import time
 
 import rclpy
 from geometry_msgs.msg import TransformStamped
@@ -24,6 +29,7 @@ def main() -> None:
     ap.add_argument("--pose-file", required=True)
     ap.add_argument("--base-frame", default="base_footprint")
     ap.add_argument("--world-frame", default="world")
+    ap.add_argument("--wander-m", type=float, default=0.0)
     args = ap.parse_args()
 
     rclpy.init(domain_id=args.domain)
@@ -40,7 +46,9 @@ def main() -> None:
         t = TransformStamped()
         t.header.stamp = node.get_clock().now().to_msg()
         t.header.frame_id, t.child_frame_id = args.world_frame, args.base_frame
-        t.transform.translation.x, t.transform.translation.y = float(pose["x"]), float(pose["y"])
+        wander = args.wander_m * math.sin(2.0 * math.pi * time.monotonic() / 4.0)
+        t.transform.translation.x = float(pose["x"]) + wander
+        t.transform.translation.y = float(pose["y"])
         t.transform.rotation.w = 1.0
         tf.sendTransform(t)
 

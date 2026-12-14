@@ -12,10 +12,12 @@ writes ``{"t", "x", "y", "yaw", "coasted"}`` to ``--pose-file``.
 ``--scan-range R`` makes every beam return at ``R`` metres (walls that ride with the base: past
 the costmaps' ``obstacle_max_range`` they mark nothing and still clear), and ``--raw-scan-only``
 publishes ``/scan`` alone, for a test that runs the real scan filter. ``--world-frame F`` adds a
-static ``F -> map``: the scene frame a robot with peers has.
+static ``F -> map``: the scene frame a robot with peers has. ``--amr-lidar`` scans as the
+OpenAMRobot 2.0 does in Isaac: frame ``base_scan``, 0.33 m ahead of the base and turned by yaw
+pi (its ``lidar_joint``), 0.05-40 m.
 
 usage: python fake_diff_base.py --pose-file <path> [--coast-rad R] [--coast-stops N]
-           [--scan-range R] [--raw-scan-only] [--world-frame F]
+           [--scan-range R] [--raw-scan-only] [--world-frame F] [--amr-lidar]
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ def main() -> None:
     ap.add_argument("--scan-range", type=float, default=math.inf)
     ap.add_argument("--raw-scan-only", action="store_true")
     ap.add_argument("--world-frame", default="")
+    ap.add_argument("--amr-lidar", action="store_true")
     args = ap.parse_args()
 
     rclpy.init()
@@ -95,6 +98,8 @@ def main() -> None:
     frames = [tfm("map", "odom", 0.0, 0.0, 0.0)]
     if args.world_frame:
         frames.append(tfm(args.world_frame, "map", 0.0, 0.0, 0.0))
+    if args.amr_lidar:
+        frames.append(tfm("base_link", "base_scan", 0.33, 0.0, math.pi))
     static.sendTransform(frames)
     grid = OccupancyGrid()
     grid.header.frame_id = "map"
@@ -139,9 +144,9 @@ def main() -> None:
     def scan() -> None:
         msg = LaserScan()
         msg.header.stamp = node.get_clock().now().to_msg()
-        msg.header.frame_id = "base_link"
+        msg.header.frame_id = "base_scan" if args.amr_lidar else "base_link"
         msg.angle_min, msg.angle_max, msg.angle_increment = -math.pi, math.pi, math.pi / 180
-        msg.range_min, msg.range_max = 0.1, 10.0
+        msg.range_min, msg.range_max = (0.05, 40.0) if args.amr_lidar else (0.1, 10.0)
         msg.ranges = [args.scan_range] * 360
         for pub in scan_pubs:
             pub.publish(msg)
