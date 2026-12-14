@@ -11088,7 +11088,18 @@ TEST_F(LifecycleKernelTest, APeerRelabelDoesNotTurnAPayloadWorldRefusalIntoALatc
 // in the same fields a world cell uses.
 TEST_F(LifecycleKernelTest, APeerStopSaysWhereItsCellIs) {
   GraspRig rig("kernel_peer_cell_centre", peer_params());
-  rig.peer_voxels = rig.voxels;
+  // The peer grid on its own lattice, as on a robot: two 50 mm cells from (0.03, -0.025,
+  // -0.025), the first (x 0.03..0.08) holding the finger at 0.05. The world grid stays the
+  // 25 mm cell from (0.0375, -0.0125, -0.0125), centred on (0.05, 0, 0), and is empty: the
+  // numbers below are the peer grid's alone.
+  auto peer = grasp_target_voxels();
+  peer.resolution = 0.05;
+  peer.size_x = 2;
+  peer.origin.x = 0.03;
+  peer.origin.y = -0.025;
+  peer.origin.z = -0.025;
+  peer.occupancy = {1, 0};
+  rig.peer_voxels = peer;
   rig.voxels = empty_like(rig.voxels);
   rig.start();
   rig.warm(nullptr, 0.0, 200);
@@ -11097,16 +11108,20 @@ TEST_F(LifecycleKernelTest, APeerStopSaysWhereItsCellIs) {
   rig.spin_for(200);
   const std::string& evidence = rig.collision_evidence;
   EXPECT_EQ(evidence_field(evidence, "link_b_or_object"), "peer_voxel_0") << evidence;
-  const auto at = evidence.find(R"("world_cell_center_m":[)");
-  ASSERT_NE(at, std::string::npos) << evidence;
+  const auto triple = [&evidence](const char* key, double& x, double& y, double& z) {
+    const auto at = evidence.find(std::string("\"") + key + "\":[");
+    return at != std::string::npos && std::sscanf(evidence.c_str() + at + std::strlen(key) + 4,
+                                                  "%lf,%lf,%lf", &x, &y, &z) == 3;
+  };
   double x = 0.0;
   double y = 0.0;
   double z = 0.0;
-  ASSERT_EQ(
-      std::sscanf(evidence.c_str() + at, R"("world_cell_center_m":[%lf,%lf,%lf])", &x, &y, &z), 3)
-      << evidence;
-  EXPECT_NEAR(x, 0.05, 1e-9);  // grasp_target_voxels: one 25 mm cell centred on (0.05, 0, 0)
+  ASSERT_TRUE(triple("world_cell_center_m", x, y, z)) << evidence;
+  EXPECT_NEAR(x, 0.055, 1e-9) << "the 50 mm peer cell's centre, not the world cell's 0.05";
   EXPECT_NEAR(y, 0.0, 1e-9);
   EXPECT_NEAR(z, 0.0, 1e-9);
-  EXPECT_NE(evidence.find(R"("world_grid_origin_m":[)"), std::string::npos) << evidence;
+  ASSERT_TRUE(triple("world_grid_origin_m", x, y, z)) << evidence;
+  EXPECT_NEAR(x, 0.03, 1e-9) << "the peer grid's origin, not the world grid's 0.0375";
+  EXPECT_NEAR(y, -0.025, 1e-9);
+  EXPECT_NEAR(z, -0.025, 1e-9);
 }
