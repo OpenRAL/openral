@@ -11163,8 +11163,18 @@ TEST_F(LifecycleKernelTest, InContactTheOtherArmAndABaseTwistAreRefusedToo) {
 namespace {
 
 std::vector<rclcpp::Parameter> escape_on(bool self) {
-  return with_param(escape_rig_params(self, !self), "contact_escape_enabled",
-                    rclcpp::ParameterValue(true));
+  return with_param(with_param(escape_rig_params(self, !self), "contact_escape_enabled",
+                               rclcpp::ParameterValue(true)),
+                    "hal_mode", rclcpp::ParameterValue(std::string{"sim"}));
+}
+
+// One arm's slot of a staged tick group (the HAL composes the group by name).
+openral_msgs::msg::ActionChunk escape_slot(const char* joint, const std::vector<double>& j0_rows,
+                                           const std::vector<double>& j1_rows) {
+  auto c = escape_chunk(j0_rows, j1_rows);
+  c.joint_names = {joint};
+  c.tick_group_size = 2;
+  return c;
 }
 
 }  // namespace
@@ -11390,4 +11400,119 @@ TEST_F(LifecycleKernelTest, EscapeBoundsAreCappedAndHoldAtTheirMaxima) {
   EXPECT_FALSE(rig.send_once(nullptr, q, escape_chunk({q + 0.012})));
   EXPECT_TRUE(rig.node->fault_latched());
   EXPECT_EQ(logs.count("safety.contact_escape_ended reason=chunk_budget"), 1U) << logs.joined();
+}
+
+TEST_F(LifecycleKernelTest, TheEscapeIsSimOnlyInTheKernelItself) {
+  for (const char* mode : {"real", "", "SIM"}) {
+    GraspRig rig(
+        std::string("kernel_escape_hal_") + (mode[0] == '\0' ? "empty" : mode),
+        with_param(escape_on(false), "hal_mode", rclcpp::ParameterValue(std::string{mode})));
+    EXPECT_FALSE(rig.configure()) << "hal_mode=" << mode;
+  }
+}
+
+TEST_F(LifecycleKernelTest, AnOutsideEStopOnTopOfAContactLatchArmsNothing) {
+  // The kernel hears its own /openral/estop for the contact it latched; one from anyone
+  // else (a pendant, the deadman), even while already latched, is never escaped.
+  EscapeRig rig("kernel_escape_outside_estop", /*self=*/false, escape_on(false));
+  rig.start();
+  rig.warm(nullptr, rig.start_q, 200);
+  ASSERT_FALSE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk({rig.start_q})));
+  ASSERT_TRUE(rig.node->fault_latched());
+  rig.spin_for(100);  // the kernel's own publication is heard
+  auto estop = rig.helper().create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  for (int i = 0; i < 20; ++i) {
+    estop->publish(std_msgs::msg::Empty{});
+    rig.spin_for(10);
+  }
+  ASSERT_TRUE(rig.reset());
+  EXPECT_FALSE(rig.node->contact_escape_armed());
+  EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+  EXPECT_TRUE(rig.node->fault_latched());
+}
+
+TEST_F(LifecycleKernelTest, ADroppedChunkEndsTheEscape) {
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_dropped", /*self=*/false, escape_on(false));
+  rig.latch_and_reset();
+  ASSERT_TRUE(rig.node->contact_escape_armed());
+  rig.peer_age_s = 1.0;  // a stale peer grid: dropped, not latched
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+  ASSERT_FALSE(rig.node->fault_latched()) << logs.joined();
+  rig.peer_age_s = 0.0;
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(gaining_rows(false))))
+      << "the escape ended with the dropped chunk; " << logs.joined();
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.contact_escape_ended reason=chunk_refused"), 1U) << logs.joined();
+  EXPECT_EQ(rig.node->contact_escape_admitted(), 0U);
+}
+
+TEST_F(LifecycleKernelTest, TheOtherArmsSlotPassesWhileThisArmEscapes) {
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_slots", /*self=*/true,
+                with_param(escape_on(true), "contact_escape_max_chunks",
+                           rclcpp::ParameterValue(std::int64_t{1})));
+  rig.latch_and_reset();
+  // finger_b's slot: finger_a stays in the tote, nothing to gain, no chunk charged.
+  EXPECT_TRUE(rig.send_once(nullptr, rig.start_q, escape_slot("j1", {0.0, 0.0}, {0.05, 0.10})))
+      << logs.joined();
+  EXPECT_TRUE(rig.node->contact_escape_armed());
+  // finger_a's slot gains: the one chunk of the budget.
+  EXPECT_TRUE(rig.send_once(nullptr, rig.start_q, escape_slot("j0", gaining_rows(true), {})))
+      << logs.joined();
+  EXPECT_EQ(rig.node->contact_escape_admitted(), 2U);
+  EXPECT_GE(logs.count("chunk=1/1"), 1U) << logs.joined();
+}
+
+TEST_F(LifecycleKernelTest, AnUngroupedSlotOrABaseMoveIsNotEscaped) {
+  {
+    // Executed as published by some HALs, zero padding included.
+    LogCapture logs;
+    EscapeRig rig("kernel_escape_ungrouped", /*self=*/true, escape_on(true));
+    rig.latch_and_reset();
+    auto slot = escape_slot("j0", gaining_rows(true), {});
+    slot.tick_group_size = 1;
+    EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, slot));
+    EXPECT_TRUE(rig.node->fault_latched());
+    EXPECT_EQ(logs.count("safety.contact_escape_ended reason=ungrouped_slot"), 1U) << logs.joined();
+  }
+  // j1 is a base dof here: FK holds it at zero, so a row that moves it would read as still.
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_base", /*self=*/false,
+                with_param(escape_on(false), "collision_base_dofs",
+                           rclcpp::ParameterValue(std::vector<std::int64_t>{1})));
+  rig.latch_and_reset();
+  ASSERT_TRUE(rig.node->contact_escape_armed()) << logs.joined();
+  EXPECT_FALSE(rig.send_once(nullptr, rig.start_q,
+                             escape_chunk(gaining_rows(false), {0.05, 0.10, 0.15, 0.20})));
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_EQ(logs.count("safety.contact_escape_ended reason=base_motion"), 1U) << logs.joined();
+}
+
+TEST_F(LifecycleKernelTest, ALinkWithABoxMustEndTheChunkClear) {
+  // finger_a also carries a box (inside its sphere, so the contact range is unchanged). A
+  // box's depth in contact is a bound, not a measurement: "gained 7 mm, still in contact"
+  // is not accepted for it; ending clear is.
+  using PV = rclcpp::ParameterValue;
+  auto params =
+      with_param(escape_on(false), "collision_box_link", PV(std::vector<std::int64_t>{1}));
+  params = with_param(params, "collision_box_half_extents",
+                      PV(std::vector<double>{0.005, 0.005, 0.005}));
+  params = with_param(params, "collision_box_origin_xyzrpy",
+                      PV(std::vector<double>{0.05, 0, 0, 0, 0, 0}));
+  {
+    LogCapture logs;
+    EscapeRig rig("kernel_escape_boxed_partial", /*self=*/false, params);
+    rig.latch_and_reset();
+    EXPECT_FALSE(rig.send_once(nullptr, rig.start_q, escape_chunk(gaining_rows(false))));
+    EXPECT_TRUE(rig.node->fault_latched());
+    EXPECT_EQ(logs.count("safety.contact_escape_ended reason=boxed_link_not_clear"), 1U)
+        << logs.joined();
+  }
+  LogCapture logs;
+  EscapeRig rig("kernel_escape_boxed_clear", /*self=*/false, params);
+  rig.latch_and_reset();
+  EXPECT_TRUE(rig.send_once(nullptr, rig.start_q, escape_chunk({0.34, 0.38, 0.42, 0.46, 0.50})))
+      << logs.joined();
+  EXPECT_EQ(rig.node->contact_escape_admitted(), 1U);
 }

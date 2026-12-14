@@ -1176,8 +1176,14 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
     escape_prev_xf_.assign(n, Transform{});
     escape_mask_.assign(n, 1);
     escape_reach_.assign(n, 0.0);
+    escape_boxed_.assign(n, 0);
     for (std::size_t l = 0; l < n; ++l) {
       escape_reach_[l] = link_geometry_reach(collision_model_, static_cast<int>(l));
+    }
+    for (const int l : collision_model_.box_link) {
+      if (l >= 0 && static_cast<std::size_t>(l) < n) {
+        escape_boxed_[static_cast<std::size_t>(l)] = 1;
+      }
     }
   }
   peer_unchecked_links_.assign(collision_model_.n_links, 0);
@@ -2036,6 +2042,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         set_safety_status(true, openral_msgs::msg::SafetyStatus::KIND_COLLISION, kind,
                           msg->rskill_id, msg->trace_id);
         std_msgs::msg::Empty estop_msg;
+        ++escape_own_estops_;  // #847: heard back in on_external_estop
         estop_pub_->publish(estop_msg);
         // `place_allowance_active` is disclosure, never justification: the stop
         // happened, and the distance quoted is the pair's true one. It says the
@@ -3404,12 +3411,6 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       span->SetAttribute("safety.contact_escape_clearance_before_m", escape_deep_before_m_);
       span->SetAttribute("safety.contact_escape_clearance_after_m", escape_deep_after_m_);
       span->SetAttribute("safety.contact_escape_chunk", static_cast<int64_t>(escape_chunks_));
-      status_msg_.detail = std::string("contact_escape_admitted kind=") + kind + " link=" + link +
-                           " chunk=" + std::to_string(escape_chunks_) + "/" +
-                           std::to_string(contact_escape_max_chunks_);
-      status_msg_.rskill_id = msg->rskill_id;
-      status_msg_.trace_id = msg->trace_id;
-      publish_safety_status_now();
     }
     // An accepted chunk is what "the payload backed off" looks like from here,
     // so the advisory run (#176) starts again. Only an unbroken run of refusals
@@ -3437,6 +3438,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
   set_safety_status(true, violation_kind_constant(v.kind), v.field, msg->rskill_id, msg->trace_id);
 
   std_msgs::msg::Empty estop_msg;
+  ++escape_own_estops_;  // #847: heard back in on_external_estop
   estop_pub_->publish(estop_msg);
 
   RCLCPP_ERROR(this->get_logger(),
@@ -4017,6 +4019,7 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
                     "external joint torque over joint_external_torque_max", envelope_.rskill_id,
                     kNoCorrelationId);
   std_msgs::msg::Empty estop_msg;
+  ++escape_own_estops_;  // #847: heard back in on_external_estop
   estop_pub_->publish(estop_msg);
   RCLCPP_ERROR(this->get_logger(),
                "safety.force_limit joint=%s external_torque_nm=%g limit_nm=%g rskill_id=%s",
@@ -4024,11 +4027,15 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
 }
 
 void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/) {
+  // #847: an E-stop from anyone else is never a contact the kernel may escape, latched or
+  // not. The kernel hears its own publications here too; each is counted when sent.
+  if (escape_own_estops_ > 0) {
+    --escape_own_estops_;
+  } else {
+    escape_latch_ok_ = false;
+  }
   if (!fault_latch_) {
     fault_latch_ = true;
-    // #847: an E-stop from outside is not a contact the kernel may escape. Only here: the
-    // kernel also hears its own /openral/estop publication for a collision it just latched.
-    escape_latch_ok_ = false;
     last_estop_at_ = std::chrono::steady_clock::now();
     last_drop_reason_ = "external_estop";
     clear_workspace_commands(ResetReason::kExternalEstop);
@@ -4069,8 +4076,12 @@ void SafetyKernelLifecycleNode::on_estop_reset(
   clear_workspace_commands(ResetReason::kEstopReset);
   // #847 (proposal, default off): this reset is the only thing that arms a contact escape,
   // and only when the latch it clears came from a self or peer contact of the robot's links.
+  if (escape_armed_) {
+    end_contact_escape("superseded");
+  }
   escape_armed_ = contact_escape_enabled_ && escape_latch_ok_;
   escape_latch_ok_ = false;
+  escape_own_estops_ = 0;  // any echo is long delivered: the cooldown has passed
   if (escape_armed_) {
     escape_armed_at_ = this->now();
     escape_chunks_ = 0;
@@ -4107,11 +4118,6 @@ void SafetyKernelLifecycleNode::end_contact_escape(const char* why) {
               static_cast<unsigned long long>(escape_chunks_),
               static_cast<unsigned long long>(contact_escape_max_chunks_), escape_travel_m_,
               contact_escape_max_travel_m_);
-  if (!status_msg_.latched &&
-      status_msg_.drop_reason == openral_msgs::msg::SafetyStatus::DROP_NONE) {
-    status_msg_.detail = std::string("contact_escape_ended reason=") + why;
-    publish_safety_status_now();
-  }
 }
 
 void SafetyKernelLifecycleNode::escape_fk(const double* q) noexcept {
@@ -4145,23 +4151,25 @@ bool SafetyKernelLifecycleNode::escape_world_touch() noexcept {
 void SafetyKernelLifecycleNode::escape_clearances(std::vector<double>& self,
                                                   std::vector<double>& peer) noexcept {
   const double inf = std::numeric_limits<double>::infinity();
+  // Above the margin the narrow phase hands back lower bounds: sound for "clear", useless
+  // for ranking rows. So above the margin is one value.
+  const auto reading = [inf](double d, double margin) { return d > margin ? inf : d; };
   for (std::size_t l = 0; l < escape_mask_.size(); ++l) {
     self[l] = inf;
     peer[l] = inf;
     if (self_collision_enabled_) {
-      self[l] = std::min(self_collision_margin_m_ + kContactEscapeBandM,
-                         check_self_collision(collision_model_, collision_scratch_,
-                                              self_collision_margin_m_, nullptr, nullptr,
-                                              static_cast<int>(l))
-                             .sweep_min_distance);
+      self[l] = reading(check_self_collision(collision_model_, collision_scratch_,
+                                             self_collision_margin_m_, nullptr, nullptr,
+                                             static_cast<int>(l))
+                            .sweep_min_distance,
+                        self_collision_margin_m_);
     }
     if (peer_voxel_enabled_ && peer_unchecked_links_[l] == 0) {
       escape_mask_[l] = 0;
-      peer[l] = std::min(world_voxel_margin_m_ + kContactEscapeBandM,
-                         check_voxel_collision(collision_model_, collision_scratch_, peer_grid_,
-                                               world_voxel_margin_m_, kContactEscapeBandM,
-                                               escape_mask_.data())
-                             .sweep_min_distance);
+      peer[l] = reading(check_voxel_collision(collision_model_, collision_scratch_, peer_grid_,
+                                              world_voxel_margin_m_, 0.0, escape_mask_.data())
+                            .sweep_min_distance,
+                        world_voxel_margin_m_);
       escape_mask_[l] = 1;
     }
   }
@@ -4196,19 +4204,8 @@ SafetyKernelLifecycleNode::contact_escape_verdict(const openral_msgs::msg::Actio
                                                   bool slot_row, bool tick_partner) {
   const std::size_t ndof = q_fk_.size();
   const std::size_t n_links = escape_mask_.size();
-  // Negated comparisons throughout, so a clock that ran backwards or a NaN fails closed.
-  const double elapsed_s = (this->now() - escape_armed_at_).seconds();
-  if (!(elapsed_s >= 0.0 && elapsed_s <= contact_escape_window_s_)) {
-    return "window_expired";
-  }
-  if (escape_chunks_ >= contact_escape_max_chunks_) {
-    return "chunk_budget";
-  }
   if (!measured_state_fresh()) {
     return "state_unavailable";
-  }
-  if (attached_collision_enabled_ && attached_model_.n_objects > 0) {
-    return "payload_attached";
   }
   if (msg.horizon == 0 || msg.horizon > contact_escape_max_rows_ ||
       msg.flat.size() < static_cast<std::size_t>(msg.horizon) * ndof || n_links == 0) {
@@ -4239,7 +4236,20 @@ SafetyKernelLifecycleNode::contact_escape_verdict(const openral_msgs::msg::Actio
     }
   }
   if (escape_contact_links_ == 0) {
-    return "clear";
+    return "clear";  // before the budgets: an escape that worked ends as "clear"
+  }
+  // Negated comparisons throughout, so a clock that ran backwards or a NaN fails closed.
+  const double elapsed_s = (this->now() - escape_armed_at_).seconds();
+  if (!(elapsed_s >= 0.0 && elapsed_s <= contact_escape_window_s_)) {
+    return "window_expired";
+  }
+  if (attached_collision_enabled_ && attached_model_.n_objects > 0) {
+    return "payload_attached";
+  }
+  // An ungrouped slot chunk is executed as published by some HALs, zero padding included:
+  // a jump of the uncommanded joints that the per-row bound below never sees.
+  if (slot_row && msg.tick_group_size <= 1) {
+    return "ungrouped_slot";
   }
   std::copy(escape_c0_self_.begin(), escape_c0_self_.end(), escape_prev_self_.begin());
   std::copy(escape_c0_peer_.begin(), escape_c0_peer_.end(), escape_prev_peer_.begin());
@@ -4247,6 +4257,7 @@ SafetyKernelLifecycleNode::contact_escape_verdict(const openral_msgs::msg::Actio
             escape_prev_xf_.begin());
   double travel = 0.0;
   double max_step = 0.0;
+  bool contact_moved = false;  // a link in contact was moved by some row
   for (std::uint16_t s = 0; s < msg.horizon; ++s) {
     const double* row = msg.flat.data() + static_cast<std::size_t>(s) * ndof;
     // The configuration the normal check composes: commanded joints from the row, the rest
@@ -4254,12 +4265,23 @@ SafetyKernelLifecycleNode::contact_escape_verdict(const openral_msgs::msg::Actio
     for (std::size_t d = 0; d < ndof; ++d) {
       q_check_[d] = !slot_row || slot_commanded_[d] != 0 ? row[d] : q_meas_[d];
     }
+    // FK holds the base dofs at zero, so a row that moves the base would read as no motion
+    // and no clearance change. The base stays where it is until the arm is clear.
+    for (const int d : collision_base_dofs_) {
+      const auto i = static_cast<std::size_t>(d);
+      if (!(std::abs(q_check_[i] - q_meas_[i]) <= kContactEscapeToleranceM)) {
+        return "base_motion";
+      }
+    }
     escape_fk(q_check_.data());
     double step = 0.0;
     for (std::size_t l = 0; l < n_links; ++l) {
-      step = std::max(step,
-                      link_displacement_bound(escape_prev_xf_[l], collision_scratch_.link_world[l],
-                                              escape_reach_[l]));
+      const double moved = link_displacement_bound(
+          escape_prev_xf_[l], collision_scratch_.link_world[l], escape_reach_[l]);
+      step = std::max(step, moved);
+      const bool in_contact = escape_c0_self_[l] <= self_collision_margin_m_ ||
+                              escape_c0_peer_[l] <= world_voxel_margin_m_;
+      contact_moved = contact_moved || (in_contact && !(moved <= kContactEscapeToleranceM));
     }
     if (!(step <= contact_escape_max_step_m_)) {
       return "too_fast";
@@ -4276,15 +4298,9 @@ SafetyKernelLifecycleNode::contact_escape_verdict(const openral_msgs::msg::Actio
     std::copy(escape_row_peer_.begin(), escape_row_peer_.end(), escape_prev_peer_.begin());
     std::copy(collision_scratch_.link_world.begin(), collision_scratch_.link_world.end(),
               escape_prev_xf_.begin());
-    // The other configurations the normal check judges a slot row at: as published (an
-    // ungrouped slot executes the zero padding), and at this tick's other committed targets.
-    // Each against the measured pose: no new contact, nothing deeper.
-    if (slot_row && msg.tick_group_size <= 1) {
-      escape_fk(row);
-      if (const char* why = escape_row_verdict(/*chain=*/false)) {
-        return why;
-      }
-    }
+    // Also at this tick's other committed targets, like the normal check: against the
+    // measured pose, no new contact and nothing deeper. Those targets were themselves
+    // judged, and their motion charged, when their own slot was.
     if (tick_partner) {
       for (std::size_t d = 0; d < ndof; ++d) {
         if (slot_commanded_[d] == 0 && tick_target_set_[d] != 0) {
@@ -4297,18 +4313,33 @@ SafetyKernelLifecycleNode::contact_escape_verdict(const openral_msgs::msg::Actio
       }
     }
   }
-  // Over the chunk: every contacting link ends clear or has gained the floor.
-  for (std::size_t l = 0; l < n_links; ++l) {
-    for (const bool is_peer : {false, true}) {
-      const double margin = is_peer ? world_voxel_margin_m_ : self_collision_margin_m_;
-      const double c0 = is_peer ? escape_c0_peer_[l] : escape_c0_self_[l];
-      const double last = is_peer ? escape_prev_peer_[l] : escape_prev_self_[l];
-      if (c0 <= margin && !(last > margin) && !(last >= c0 + contact_escape_min_gain_m_)) {
-        return "no_gain";
+  // The other arm's slot: it moved no link in contact, so there is nothing to gain. Charged
+  // travel, not a chunk.
+  const bool resting = slot_row && !contact_moved;
+  if (!resting) {
+    if (escape_chunks_ >= contact_escape_max_chunks_) {
+      return "chunk_budget";
+    }
+    // Over the chunk: every contacting link ends clear, or has gained the floor. A link
+    // with a box must end clear: its depth in contact is a bound, not a measurement.
+    for (std::size_t l = 0; l < n_links; ++l) {
+      for (const bool is_peer : {false, true}) {
+        const double margin = is_peer ? world_voxel_margin_m_ : self_collision_margin_m_;
+        const double c0 = is_peer ? escape_c0_peer_[l] : escape_c0_self_[l];
+        const double last = is_peer ? escape_prev_peer_[l] : escape_prev_self_[l];
+        if (!(c0 <= margin) || last > margin) {
+          continue;
+        }
+        if (escape_boxed_[l] != 0) {
+          return "boxed_link_not_clear";
+        }
+        if (!(last >= c0 + contact_escape_min_gain_m_)) {
+          return "no_gain";
+        }
       }
     }
+    ++escape_chunks_;
   }
-  ++escape_chunks_;
   escape_travel_m_ += travel;
   escape_step_m_ = max_step;
   const auto deep = static_cast<std::size_t>(escape_deep_link_);
@@ -4339,6 +4370,12 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
   // visible without grepping for every scaling event.
   add_kv("scaled", std::to_string(chunks_scaled_));
   add_kv("last_drop_reason", last_drop_reason_.empty() ? "-" : last_drop_reason_);
+  if (escape_armed_) {
+    const double armed_s = (this->now() - escape_armed_at_).seconds();
+    if (!(armed_s >= 0.0 && armed_s <= contact_escape_window_s_)) {
+      end_contact_escape("window_expired");
+    }
+  }
   add_kv("contact_escape", !contact_escape_enabled_ ? "off" : escape_armed_ ? "armed" : "idle");
   add_kv("contact_escape_admitted", std::to_string(escape_admitted_total_));
   add_kv("envelope_loaded", envelope_loaded_ ? "true" : "false");
@@ -4876,7 +4913,14 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
   escape_latch_ok_ = false;
   escape_admitting_ = false;
   escape_admitted_total_ = 0;
+  escape_own_estops_ = 0;
   if (contact_escape_enabled_) {
+    if (this->get_parameter("hal_mode").as_string() != "sim") {
+      // The launch refuses this too; the kernel does not rely on whoever started it.
+      error = "contact_escape_enabled is sim-only until a Safety-WG decision (#847), hal_mode=" +
+              this->get_parameter("hal_mode").as_string();
+      return false;
+    }
     if (!self_collision_enabled_ && !peer_voxel_enabled_) {
       error = "contact_escape_enabled needs self_collision_enabled or peer_voxel_enabled: it "
               "only ever answers a self or a peer contact";
@@ -4914,6 +4958,14 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
                  kMaxContactEscapeMinGainM, contact_escape_min_gain_m_)) {
       return false;
     }
+    RCLCPP_WARN(
+        this->get_logger(),
+        "safety.contact_escape_enabled (#847 PROPOSAL, not Safety-WG approved): an "
+        "operator reset of a self or peer latch arms a bounded escape. window_s=%g "
+        "max_chunks=%llu max_rows=%llu max_step_m=%g max_travel_m=%g min_gain_m=%g",
+        contact_escape_window_s_, static_cast<unsigned long long>(contact_escape_max_chunks_),
+        static_cast<unsigned long long>(contact_escape_max_rows_), contact_escape_max_step_m_,
+        contact_escape_max_travel_m_, contact_escape_min_gain_m_);
   }
 
   // Attached-payload config (ADR-0092). Pre-size the fixed-capacity attached

@@ -99,8 +99,6 @@ inline constexpr double kMaxContactEscapeMaxTravelM = 0.30;
 inline constexpr double kDefaultContactEscapeMinGainM = 0.001;
 inline constexpr double kMinContactEscapeMinGainM = 0.0005;
 inline constexpr double kMaxContactEscapeMinGainM = 0.01;
-/// Clearances are tracked up to this far past the margin; beyond it a link reads "clear".
-inline constexpr double kContactEscapeBandM = 0.01;
 /// Row-over-row slack for "non-decreasing" (floating-point noise only).
 inline constexpr double kContactEscapeToleranceM = 1e-9;
 
@@ -1237,8 +1235,10 @@ private:
   double escape_travel_m_{0.0};         ///< their summed per-row displacement bounds
   std::uint64_t escape_drops_seen_{0};  ///< `chunks_dropped_` when armed / last seen
   std::uint64_t escape_admitted_total_{0};
-  /// Per link: smallest self-pair distance and smallest peer-cell distance, capped at the
-  /// margin plus `kContactEscapeBandM` (+inf where the check is off or skips the link).
+  /// Per link: smallest self-pair distance and smallest peer-cell distance. Any reading
+  /// above the margin is stored as +inf, one "clear" value: above the margin the narrow
+  /// phase returns lower bounds (a DOP bound, a GJK early exit) that are sound for "clear"
+  /// but do not rank rows. +inf too where the check is off or skips the link.
   std::vector<double> escape_c0_self_;  ///< at the measured pose
   std::vector<double> escape_c0_peer_;
   std::vector<double> escape_prev_self_;  ///< at the previous row
@@ -1249,6 +1249,13 @@ private:
   std::vector<double> escape_reach_;       ///< `link_geometry_reach` per link
   std::vector<std::uint8_t>
       escape_mask_;  ///< all-ones "unchecked" mask, one link cleared at a time
+  /// Per link: it carries a box (an OBB, with or without a hull). Its depth while in contact
+  /// is a bound, not a measurement (SAT, the box bound when hulls overlap), so "gained
+  /// clearance" cannot be trusted for it: such a link must END the chunk clear.
+  std::vector<std::uint8_t> escape_boxed_;
+  /// The kernel's own /openral/estop publications not yet heard back on its subscription,
+  /// so one from anyone else is told apart from the echo.
+  std::uint32_t escape_own_estops_{0};
   /// The qualifying chunk's evidence, for the admitted log: the deepest contacting link, its
   /// kind, its clearance at the measured pose and at the last row, the largest row step.
   int escape_deep_link_{-1};
@@ -1260,6 +1267,8 @@ private:
 
   /// Why this joint-position chunk does not qualify for the armed escape; `nullptr` when it
   /// does (then its budget is already charged). "clear": the measured pose is in no contact.
+  /// A slot chunk that moves no contacting link qualifies without gaining anything and is
+  /// charged travel only: the other arm may move while this one rests in contact.
   const char* contact_escape_verdict(const openral_msgs::msg::ActionChunk& msg, bool slot_row,
                                      bool tick_partner);
   void escape_fk(const double* q) noexcept;

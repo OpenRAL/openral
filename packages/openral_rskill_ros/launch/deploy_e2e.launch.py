@@ -265,6 +265,34 @@ def _cpuset_prefix(env: str) -> str:
     return f"taskset -c {raw} "
 
 
+def _contact_escape_kernel_params(hal_mode: str) -> dict[str, object]:
+    """Kernel params for the contact escape (#847), from ``OPENRAL_CONTACT_ESCAPE``.
+
+    A PROPOSAL the Safety-WG has not decided: sim only, and only through this env var, so
+    no scene or manifest field can turn it on. Unset (or anything but ``1``) returns ``{}``,
+    the kernel exactly as it ships. The kernel's own defaults and caps apply, and it refuses
+    the flag off sim too (``cpp/openral_safety_kernel/README.md``, "Contact escape").
+
+    Raises:
+        ROSConfigError: ``OPENRAL_CONTACT_ESCAPE=1`` on a ``hal_mode`` other than ``sim``.
+    """
+    if os.environ.get("OPENRAL_CONTACT_ESCAPE") != "1":
+        return {}
+    if hal_mode != "sim":
+        from openral_core.exceptions import ROSConfigError
+
+        raise ROSConfigError(
+            "OPENRAL_CONTACT_ESCAPE=1 (kernel contact escape, #847) is sim-only until a "
+            f"Safety-WG decision; refused on hal_mode={hal_mode!r}."
+        )
+    print(
+        "[deploy_e2e] OPENRAL_CONTACT_ESCAPE=1: the safety kernel runs with "
+        "contact_escape_enabled (#847 proposal, sim only).",
+        flush=True,
+    )
+    return {"contact_escape_enabled": True}
+
+
 def _collision_scale_params() -> dict[str, float]:
     """Kernel overrides for distance-graded velocity scaling (#188), if asked.
 
@@ -4246,18 +4274,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 f"hal_mode={hal_mode!r}."
             )
         kernel_params = {**kernel_params, "payload_world_contact_refuses": True}
-    # Contact escape (#847): a PROPOSAL the Safety-WG has not decided. Sim only, and only
-    # through this env var: no scene or manifest field can turn it on. The kernel's own
-    # defaults and caps apply (cpp/openral_safety_kernel/README.md, "Contact escape").
-    if os.environ.get("OPENRAL_CONTACT_ESCAPE") == "1":
-        if hal_mode != "sim":
-            from openral_core.exceptions import ROSConfigError
-
-            raise ROSConfigError(
-                "OPENRAL_CONTACT_ESCAPE=1 (kernel contact escape, #847) is sim-only until a "
-                f"Safety-WG decision; refused on hal_mode={hal_mode!r}."
-            )
-        kernel_params = {**kernel_params, "contact_escape_enabled": True}
+    kernel_params = {**kernel_params, **_contact_escape_kernel_params(hal_mode)}
     # Grasp-target exemption (real pick-and-place design §2.1; ADR draft in
     # docs/reference/real-pick-place-adr-drafts.md). The allowlist is ALWAYS the manifest's
     # gripper links — every `role: gripper` jaw and its mimic follower jaw — on or off, so

@@ -1235,7 +1235,7 @@ CollisionHit check_self_collision(const CollisionModel& model, const CollisionSc
       if (li == lj) {
         continue;  // capsules on the same link never self-collide
       }
-      if (is_allowed(model, li, lj) || skipped(li, lj)) {
+      if (skipped(li, lj) || is_allowed(model, li, lj)) {
         continue;
       }
       const Transform cap_j =
@@ -1258,7 +1258,7 @@ CollisionHit check_self_collision(const CollisionModel& model, const CollisionSc
         compose(scratch.link_world[static_cast<std::size_t>(lb)], model.boxes[bi].origin);
     for (std::size_t cj = 0; cj < n_caps; ++cj) {
       const int lc = model.capsule_link[cj];
-      if (lb == lc || is_allowed(model, lb, lc) || skipped(lb, lc)) {
+      if (lb == lc || skipped(lb, lc) || is_allowed(model, lb, lc)) {
         continue;
       }
       const Transform cap_j =
@@ -1270,7 +1270,7 @@ CollisionHit check_self_collision(const CollisionModel& model, const CollisionSc
     }
     for (std::size_t bj = bi + 1; bj < n_boxes; ++bj) {
       const int lb2 = model.box_link[bj];
-      if (lb == lb2 || is_allowed(model, lb, lb2) || skipped(lb, lb2)) {
+      if (lb == lb2 || skipped(lb, lb2) || is_allowed(model, lb, lb2)) {
         continue;
       }
       const Transform box_j =

@@ -203,32 +203,42 @@ E-stop; motion resumes when a fresh input lands.
 ### Contact escape (#847) — default off, proposal
 
 **Status: a proposal for the Safety-WG, not an approved rule.** It is less conservative than the
-default kernel and stays off unless `contact_escape_enabled` is set.
+default kernel. It stays off unless `contact_escape_enabled` is set, and configure refuses it on
+any `hal_mode` but `sim`.
 
 Without it, an arm whose links are already in contact cannot move: a joint-position chunk is
 refused while any row is still in contact, the refusal latches, and after a reset the next chunk
 latches again. Only a restart recovers.
 
 With it, an operator `/openral/estop_reset` that clears a latch caused by a **self or peer contact
-between the robot's own links** arms one escape. While armed, a joint-position chunk is admitted
+between the robot's own links** arms one escape. An `/openral/estop` from anyone else, before or
+after that latch, means the reset arms nothing. While armed, a joint-position chunk is admitted
 past the self and peer checks only if all of this holds; every other check (envelope, world
 voxels, force) runs unchanged:
 
 - The measured pose has a self or peer contact, and no world contact (measured with no exemption
   and no provider). A world contact is never escaped.
 - Nothing is carried (no attached payload).
+- No row moves a base dof. FK holds the base at zero, so base motion would read as none.
 - No link that was clear at the measured pose comes within its margin on any row.
-- Every link in contact at the measured pose keeps or gains clearance on every row, and by the
-  last row is clear or has gained at least `contact_escape_min_gain_m`. Clearance is keyed by
-  link (its nearest checked self pair, its nearest peer cell), not by cell index.
+- Every link in contact at the measured pose keeps or gains clearance on every row. By the last
+  row it is clear, or, for a link made only of capsules, has gained at least
+  `contact_escape_min_gain_m`. A link that carries a box must end the chunk clear: a box's depth
+  in contact is a bound (SAT, or the box bound when hulls overlap), not a measurement.
+- Clearance is keyed by link (its nearest checked self pair, its nearest peer cell), not by cell
+  index. Every reading above the margin counts as one value, "clear": above the margin the narrow
+  phase returns lower bounds that do not rank rows.
 - No point of any link moves more than `contact_escape_max_step_m` between consecutive rows, the
   measured pose to row 0 included. This is the speed cap: the kernel does not know the HAL's row
   period, so the bound is per row (5 mm a row at 30 Hz is 0.15 m/s).
 - The chunk has at most `contact_escape_max_rows` rows, the armed escape has admitted fewer than
   `contact_escape_max_chunks` chunks and moved less than `contact_escape_max_travel_m` in total,
   and `contact_escape_window_s` has not passed since the reset.
-- A slot chunk is also judged as published and at its tick partner's targets, like the normal
-  check.
+- A slot chunk must belong to a staged tick group (`tick_group_size > 1`). An ungrouped slot is
+  executed as published by some HALs, zero padding included, which the per-row bound would not
+  see. A grouped slot is also judged at its tick partner's committed targets.
+- A slot chunk that moves no link in contact (the other arm's slot) has nothing to gain: it
+  passes under the same no-new-contact test, charged travel but not a chunk.
 
 The escape ends, and the chunk gets the normal verdict (which for a row in contact is the latch),
 on the first chunk that does not qualify, on any dropped chunk, when the measured pose is clear,
@@ -238,7 +248,7 @@ is clear.
 
 | Parameter | Default | Refused outside |
 |---|---|---|
-| `contact_escape_enabled` | `false` | needs `self_collision_enabled` or `peer_voxel_enabled` |
+| `contact_escape_enabled` | `false` | needs `hal_mode: sim`, and `self_collision_enabled` or `peer_voxel_enabled` |
 | `contact_escape_window_s` | `10` | (0, 30] |
 | `contact_escape_max_chunks` | `3` | [1, 10] |
 | `contact_escape_max_rows` | `64` | [1, 256] |
@@ -246,16 +256,24 @@ is clear.
 | `contact_escape_max_travel_m` | `0.10` | (0, 0.30] |
 | `contact_escape_min_gain_m` | `0.001` | [0.0005, 0.01] |
 
-Never silent: `safety.contact_escape_armed` at the reset, a `safety.contact_escape_admitted` WARN
-per admitted chunk (the deepest link, its kind, clearance before and after, the step and travel),
+Never silent: a `safety.contact_escape_enabled` WARN with the bounds at configure,
+`safety.contact_escape_armed` at the reset, a `safety.contact_escape_admitted` WARN per admitted
+chunk (the deepest link, its kind, clearance before and after, the step and travel),
 `safety.contact_escape_ended reason=...` when it ends, span attributes `safety.contact_escape*`,
-the `/openral/safety_status` detail, and the `contact_escape` key on `/diagnostics`.
+and the `contact_escape` (`off`, `idle`, `armed`) and `contact_escape_admitted` keys on
+`/diagnostics`. `/openral/safety_status` is not changed by an admitted chunk: it has no code for
+one.
 
-Known limits: the rule is only as trustworthy as the grid and the collision model it measures
-against (a misplaced or phantom-velocity peer grid, #833/#848); two links that are each already
-in contact with something else can gain a shallower contact with each other unseen; a link deep
-inside a cell reads a saturated distance and shows no gain, so it is refused; and a geometric
-escape can still snag physically.
+Known limits:
+
+- The rule is only as trustworthy as the grid and the collision model it measures against (a
+  misplaced or phantom-velocity peer grid, #833/#848).
+- Two links that are each already in contact with something else can gain a shallower contact
+  with each other unseen.
+- A capsule deep inside a cell reads a saturated distance, shows no gain and is refused.
+- An escape chunk costs one self sweep and one peer sweep per link per row. The cost on a real
+  model is not measured yet.
+- A geometric escape can still snag physically.
 
 ## Checks
 
