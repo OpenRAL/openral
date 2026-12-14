@@ -254,16 +254,19 @@ private:
   // `world_from_base` now and its planar motion over the last `kTwistWindowS`. A
   // static-only chain (a fixed arm) is stamped 0: it never ages and does not move.
   enum class Pose { kOk, kMissing, kStale, kNoHistory };
-  // `world_from_base` is returned advanced along `twist` from its own stamp to `now`,
-  // so every input of a sweep sample is posed at the same instant.
+  // `world_from_base` is returned as measured, `age_s` before `now`: the sweep advances
+  // it along `twist`, so every input is posed at the same instant, and keeps the
+  // measured pose in the grid too (#848).
   Pose base_pose(tf2_ros::Buffer& buffer, const std::string& base, const rclcpp::Time& now,
-                 tf2::Transform& world_from_base, PlanarTwist& twist, rclcpp::Time& oldest) {
+                 tf2::Transform& world_from_base, PlanarTwist& twist, double& age_s,
+                 rclcpp::Time& oldest) {
     rclcpp::Time stamp;
     if (!lookup(buffer, world_frame_, base, rclcpp::Time(0, 0, RCL_ROS_TIME), world_from_base,
                 stamp)) {
       return Pose::kMissing;
     }
     twist = {};
+    age_s = 0.0;
     if (stamp.nanoseconds() == 0) {
       return Pose::kOk;
     }
@@ -278,7 +281,7 @@ private:
       return Pose::kNoHistory;
     }
     twist = planar_twist(before, world_from_base, kTwistWindowS);
-    world_from_base = advance_planar(world_from_base, twist, (now - stamp).seconds());
+    age_s = (now - stamp).seconds();
     return Pose::kOk;
   }
 
@@ -309,12 +312,15 @@ private:
     rclcpp::Time oldest = now;
     tf2::Transform world_from_own;
     PlanarTwist own_twist;
-    const Pose own = base_pose(*tf_buffer_, base_frame_, now, world_from_own, own_twist, oldest);
+    double own_age_s = 0.0;
+    const Pose own =
+        base_pose(*tf_buffer_, base_frame_, now, world_from_own, own_twist, own_age_s, oldest);
     if (own != Pose::kOk) {
       return refuse(pose_problem(own), base_frame_);
     }
     std::fill(grid_.occupancy.begin(), grid_.occupancy.end(), std::uint8_t{0});
     for (auto& peer : peers_) {
+      std::vector<double> q_measured;
       std::vector<double> q;
       std::vector<double> dq;
       std::int64_t js_oldest = 0;
@@ -325,6 +331,7 @@ private:
           return refuse("not every joint measured yet", peer->name);
         }
         // At `now`: each joint from its own stamp, as each base pose below.
+        q_measured = peer->joints->q();
         q = peer->joints->q_at(now.nanoseconds());
         dq = peer->joints->dq();
         js_oldest = peer->joints->oldest_ns(peer->required);
@@ -338,13 +345,15 @@ private:
       oldest = std::min(oldest, rclcpp::Time(js_oldest, RCL_ROS_TIME));
       tf2::Transform world_from_peer;
       PlanarTwist peer_twist;
-      const Pose pose =
-          base_pose(*peer->tf_buffer, peer->base_frame, now, world_from_peer, peer_twist, oldest);
+      double peer_age_s = 0.0;
+      const Pose pose = base_pose(*peer->tf_buffer, peer->base_frame, now, world_from_peer,
+                                  peer_twist, peer_age_s, oldest);
       if (pose != Pose::kOk) {
         return refuse(pose_problem(pose), peer->name);
       }
-      if (!peer_swept_primitives(peer->model, q, dq, peer->base_dofs, world_from_own, own_twist,
-                                 world_from_peer, peer_twist, horizon_s_, prims_)) {
+      if (!peer_swept_primitives_since_measured(
+              peer->model, q_measured, q, dq, peer->base_dofs, world_from_own, own_twist, own_age_s,
+              world_from_peer, peer_twist, peer_age_s, horizon_s_, prims_)) {
         return refuse("moving too fast to sweep", peer->name);
       }
       if (!rasterize_primitives(prims_, pad_m_, grid_)) {

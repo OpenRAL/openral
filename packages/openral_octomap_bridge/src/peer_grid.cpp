@@ -169,14 +169,21 @@ PlanarTwist planar_twist(const tf2::Transform& before, const tf2::Transform& aft
   return {d.x() / dt, d.y() / dt, std::remainder(yaw_of(after) - yaw_of(before), 2.0 * M_PI) / dt};
 }
 
-bool peer_swept_primitives(const SelfModel& model, const std::vector<double>& q,
-                           const std::vector<double>& dq, const std::vector<std::size_t>& base_dofs,
-                           const tf2::Transform& world_from_own_base, const PlanarTwist& own_twist,
-                           const tf2::Transform& world_from_peer_base,
-                           const PlanarTwist& peer_twist, double horizon_s,
-                           std::vector<PayloadPrimitive>& out) {
-  out.clear();
-  const double h = std::max(horizon_s, 0.0);
+namespace {
+
+PlanarTwist scaled(const PlanarTwist& twist, double k) noexcept {
+  return {twist.vx * k, twist.vy * k, twist.wz * k};
+}
+
+// Appends the sweep's poses to `out`: `q + dq t` on the two bases advanced by their
+// twists, t from 0 to `h`. `lead_in` leaves the last pose out (the sweep that follows
+// starts there) and appends nothing when nothing moves. False, appending nothing, on a
+// non-finite motion or one that needs more than `kPeerMaxSweepPoses` poses.
+bool append_sweep(const SelfModel& model, const std::vector<double>& q,
+                  const std::vector<double>& dq, const std::vector<std::size_t>& base_dofs,
+                  const tf2::Transform& world_from_own_base, const PlanarTwist& own_twist,
+                  const tf2::Transform& world_from_peer_base, const PlanarTwist& peer_twist,
+                  double h, bool lead_in, std::vector<PayloadPrimitive>& out) {
   // The poses the sweep needs. A NaN (`std::max` would quietly skip it) or a step count
   // past the cap withholds the grid.
   double steps = 0.0;
@@ -201,10 +208,13 @@ bool peer_swept_primitives(const SelfModel& model, const std::vector<double>& q,
   if (!usable || steps > static_cast<double>(kPeerMaxSweepPoses - 1)) {
     return false;
   }
+  if (lead_in && steps == 0.0) {
+    return true;
+  }
   const int n = std::max(1, static_cast<int>(std::ceil(steps)));
   std::vector<double> qk(q.size());
   std::vector<tf2::Transform> link_world;
-  for (int k = 0; k <= n; ++k) {
+  for (int k = 0; k <= (lead_in ? n - 1 : n); ++k) {
     const double t = h * k / n;
     for (std::size_t i = 0; i < q.size(); ++i) {
       const double v = i < dq.size() ? dq[i] : 0.0;
@@ -220,6 +230,47 @@ bool peer_swept_primitives(const SelfModel& model, const std::vector<double>& q,
                           advance_planar(world_from_own_base, own_twist, t).inverse() *
                               advance_planar(world_from_peer_base, peer_twist, t),
                           out);
+  }
+  return true;
+}
+
+}  // namespace
+
+bool peer_swept_primitives(const SelfModel& model, const std::vector<double>& q,
+                           const std::vector<double>& dq, const std::vector<std::size_t>& base_dofs,
+                           const tf2::Transform& world_from_own_base, const PlanarTwist& own_twist,
+                           const tf2::Transform& world_from_peer_base,
+                           const PlanarTwist& peer_twist, double horizon_s,
+                           std::vector<PayloadPrimitive>& out) {
+  out.clear();
+  return append_sweep(model, q, dq, base_dofs, world_from_own_base, own_twist, world_from_peer_base,
+                      peer_twist, std::max(horizon_s, 0.0), false, out);
+}
+
+bool peer_swept_primitives_since_measured(
+    const SelfModel& model, const std::vector<double>& q_measured, const std::vector<double>& q_now,
+    const std::vector<double>& dq, const std::vector<std::size_t>& base_dofs,
+    const tf2::Transform& world_from_own_base, const PlanarTwist& own_twist, double own_age_s,
+    const tf2::Transform& world_from_peer_base, const PlanarTwist& peer_twist, double peer_age_s,
+    double horizon_s, std::vector<PayloadPrimitive>& out) {
+  out.clear();
+  if (q_now.size() != q_measured.size()) {
+    return false;
+  }
+  // The lead-in as a unit-time sweep: each input from its measurement to `now`.
+  std::vector<double> delta(q_measured.size());
+  for (std::size_t i = 0; i < delta.size(); ++i) {
+    delta[i] = q_now[i] - q_measured[i];
+  }
+  if (!append_sweep(model, q_measured, delta, base_dofs, world_from_own_base,
+                    scaled(own_twist, own_age_s), world_from_peer_base,
+                    scaled(peer_twist, peer_age_s), 1.0, true, out) ||
+      !append_sweep(model, q_now, dq, base_dofs,
+                    advance_planar(world_from_own_base, own_twist, own_age_s), own_twist,
+                    advance_planar(world_from_peer_base, peer_twist, peer_age_s), peer_twist,
+                    std::max(horizon_s, 0.0), false, out)) {
+    out.clear();
+    return false;
   }
   return true;
 }

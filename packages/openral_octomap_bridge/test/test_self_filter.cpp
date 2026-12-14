@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -31,6 +32,7 @@
 
 #include <openral_msgs/msg/attached_collision_primitive.hpp>
 
+#include "openral_octomap_bridge/peer_grid.hpp"
 #include "openral_octomap_bridge/self_filter.hpp"
 
 namespace bridge = openral_octomap_bridge;
@@ -1299,6 +1301,95 @@ TEST(SelfFilterRealData, DelayedMatchingJointStateRemovesTheFingerReturnsExtrapo
   ASSERT_TRUE(real_frame_mask(model, fx, fx["bracketed_history"], bracketed));
   EXPECT_EQ(kept(bracketed, raw), 0U);
   EXPECT_EQ(kept(bracketed, leaked), 0U);
+}
+
+TEST(PeerGridRealData, AnOpenArmPeerWithPhantomVelocitiesKeepsEveryCellOfItsMeasuredPose) {
+  // #848, on the real OpenArm collision model as `peer_voxels` poses it (boxes, no tight
+  // hulls): a peer 0.9 m beside this robot, standing still, whose revolute joints each
+  // report 6 rad/s (Isaac reported 7 to 10 rad/s on idle joints in #793; 6 is the most the
+  // 0.3 s sweep takes before it withholds the grid) and whose base pose carries 0.5 m/s it
+  // does not have, all measured 0.25 s ago. Every cell the peer occupies as measured must
+  // be in the grid the producer publishes.
+  const auto manifest = repo_root() / "robots" / "openarm" / "robot.yaml";
+  if (!std::filesystem::exists(manifest)) {
+    GTEST_SKIP() << "no " << manifest << " (not a source checkout)";
+  }
+  const YAML::Node robot = YAML::LoadFile(manifest.string());
+  auto params = manifest_model(robot);
+  params.box_hull.clear();
+  params.hull_dop_lo.clear();
+  params.hull_dop_hi.clear();
+  params.hull_vertex_first.clear();
+  params.hull_vertex_count.clear();
+  params.hull_vertices.clear();
+  bridge::SelfModel model;
+  std::string error;
+  ASSERT_TRUE(bridge::build_self_model(params, model, error)) << error;
+
+  const std::size_t n_dof = robot["joints"].size();
+  ASSERT_GE(n_dof, model.required_dof);
+  const std::int64_t measured_ns = 1'000'000'000;
+  const std::int64_t now_ns = 1'250'000'000;
+  const double age_s = 0.25;
+  const double horizon_s = 0.3;
+  std::vector<int> dof(n_dof);
+  std::vector<double> q0(n_dof, 0.0);
+  std::vector<double> phantom(n_dof, 0.0);
+  for (std::size_t d = 0; d < n_dof; ++d) {
+    dof[d] = static_cast<int>(d);
+    if (robot["joints"][d]["joint_type"].as<std::string>() == "revolute") {
+      phantom[d] = 6.0;
+    }
+  }
+  bridge::PeerJoints joints(n_dof);
+  joints.update(dof, q0, phantom, measured_ns);
+  const auto q_now = joints.q_at(now_ns);
+
+  const tf2::Transform own = tf2::Transform::getIdentity();
+  const tf2::Transform peer(tf2::Quaternion::getIdentity(), tf2::Vector3(0.0, 0.9, 0.0));
+  const bridge::PlanarTwist peer_twist{0.0, 0.5, 0.0};  // away from this robot
+  const auto grid_of = [](const std::vector<bridge::PayloadPrimitive>& prims) {
+    auto g = bridge::empty_peer_grid(tf2::Vector3(0.0, 0.0, 0.5), 1.05, 0.025);
+    EXPECT_TRUE(bridge::rasterize_primitives(prims, 0.02, g));
+    return g;
+  };
+  const auto covered = [](const bridge::PeerGrid& of, const bridge::PeerGrid& by) {
+    int n = 0;
+    for (std::size_t i = 0; i < of.occupancy.size(); ++i) {
+      n += (of.occupancy[i] != 0 && by.occupancy[i] != 0) ? 1 : 0;
+    }
+    return n;
+  };
+
+  std::vector<bridge::PayloadPrimitive> prims;
+  // Where the peer is: its measured pose, standing still.
+  ASSERT_TRUE(bridge::peer_swept_primitives(model, q0, std::vector<double>(n_dof, 0.0), {}, own, {},
+                                            peer, {}, 0.0, prims));
+  const auto measured = grid_of(prims);
+  const int measured_cells = covered(measured, measured);
+  ASSERT_GT(measured_cells, 1000) << "the peer reaches into this robot's grid";
+
+  // The sweep from the extrapolated pose alone, as the producer built it before #848.
+  ASSERT_TRUE(bridge::peer_swept_primitives(model, q_now, joints.dq(), {}, own, {},
+                                            bridge::advance_planar(peer, peer_twist, age_s),
+                                            peer_twist, horizon_s, prims));
+  const auto from_now = grid_of(prims);
+  const int before = covered(measured, from_now);
+  EXPECT_LT(before, measured_cells) << "the extrapolated sweep alone is not enough";
+
+  ASSERT_TRUE(bridge::peer_swept_primitives_since_measured(model, joints.q(), q_now, joints.dq(),
+                                                           {}, own, {}, 0.0, peer, peer_twist,
+                                                           age_s, horizon_s, prims));
+  const auto published = grid_of(prims);
+  RecordProperty("measured_pose_cells", measured_cells);
+  RecordProperty("covered_from_extrapolated_pose_only", before);
+  RecordProperty("covered_since_measured", covered(measured, published));
+  std::printf("#848 openarm peer: measured-pose cells %d, covered before %d, after %d\n",
+              measured_cells, before, covered(measured, published));
+  EXPECT_EQ(covered(measured, published), measured_cells)
+      << "a cell the peer occupies as measured is missing from its grid";
+  EXPECT_EQ(covered(from_now, published), covered(from_now, from_now))
+      << "the lead-in only ever adds cells";
 }
 
 TEST(SelfFilterRobotMask, AReturnSeenThroughTheRobotEnvelopeIsNotRobot) {

@@ -153,6 +153,79 @@ TEST(PeerGrid, ThisRobotsOwnTravelIsSweptToo) {
   EXPECT_TRUE(occupied(g, tf2::Vector3(0.2, 0.0, 0.0))) << "where it will be, relative to us";
 }
 
+TEST(PeerGrid, APhantomJointVelocityNeverMovesThePeerOutOfItsMeasuredCells) {
+  // #848: the joint stands at 0 rad and reports 4.5 rad/s (a phantom velocity, as an idle
+  // Isaac joint did in #793), measured 0.25 s ago. Extrapolated to now it is at 1.125 rad,
+  // and the sweep from there runs on to 2.475 rad: the sphere's real place is not in it.
+  const auto model = arm();
+  ob::PeerJoints j(1);
+  j.update({0}, {0.0}, {4.5}, 1'000'000'000);
+  const auto q_now = j.q_at(1'250'000'000);
+  const auto id = tf2::Transform::getIdentity();
+  std::vector<ob::PayloadPrimitive> prims;
+  ASSERT_TRUE(ob::peer_swept_primitives(model, q_now, j.dq(), {}, id, {}, id, {}, 0.3, prims));
+  auto from_now = ob::empty_peer_grid(tf2::Vector3(0, 0, 0), 1.0, 0.025);
+  ASSERT_TRUE(ob::rasterize_primitives(prims, 0.0, from_now));
+  EXPECT_FALSE(occupied(from_now, tf2::Vector3(0.5, 0.0, 0.0)))
+      << "the sweep from the extrapolated pose alone leaves the measured pose out";
+
+  ASSERT_TRUE(ob::peer_swept_primitives_since_measured(model, j.q(), q_now, j.dq(), {}, id, {}, 0.0,
+                                                       id, {}, 0.0, 0.3, prims));
+  auto g = ob::empty_peer_grid(tf2::Vector3(0, 0, 0), 1.0, 0.025);
+  ASSERT_TRUE(ob::rasterize_primitives(prims, 0.0, g));
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5, 0.0, 0.0))) << "where it was measured";
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5 * std::cos(0.6), 0.5 * std::sin(0.6), 0.0)))
+      << "between the measurement and now";
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5 * std::cos(2.475), 0.5 * std::sin(2.475), 0.0)))
+      << "the end of the sweep, as before";
+  for (std::size_t i = 0; i < g.occupancy.size(); ++i) {
+    ASSERT_TRUE(g.occupancy[i] != 0 || from_now.occupancy[i] == 0) << "a cell was dropped: " << i;
+  }
+}
+
+TEST(PeerGrid, APhantomBaseTwistNeverMovesEitherRobotOutOfItsMeasuredPose) {
+  const auto model = arm();
+  const auto id = tf2::Transform::getIdentity();
+  std::vector<ob::PayloadPrimitive> prims;
+  // The peer's base pose, measured 0.25 s ago, with a twist of 1 m/s along +y it does not have.
+  ASSERT_TRUE(ob::peer_swept_primitives_since_measured(model, {0.0}, {0.0}, {0.0}, {}, id, {}, 0.0,
+                                                       id, {0.0, 1.0, 0.0}, 0.25, 0.3, prims));
+  auto g = ob::empty_peer_grid(tf2::Vector3(0, 0, 0), 1.0, 0.025);
+  ASSERT_TRUE(ob::rasterize_primitives(prims, 0.0, g));
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5, 0.0, 0.0))) << "where its base was measured";
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5, 0.55, 0.0))) << "the end of the sweep";
+  // This robot's own base pose, the same way: the peer stays where it was measured from.
+  ASSERT_TRUE(ob::peer_swept_primitives_since_measured(
+      model, {0.0}, {0.0}, {0.0}, {}, id, {0.0, 1.0, 0.0}, 0.25, id, {}, 0.0, 0.3, prims));
+  g = ob::empty_peer_grid(tf2::Vector3(0, 0, 0), 1.0, 0.025);
+  ASSERT_TRUE(ob::rasterize_primitives(prims, 0.0, g));
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5, 0.0, 0.0)));
+  EXPECT_TRUE(occupied(g, tf2::Vector3(0.5, -0.55, 0.0)));
+}
+
+TEST(PeerGrid, APeerAtRestIsPosedAsBeforeAndAGarbageLeadInWithholdsTheGrid) {
+  const auto model = arm();
+  const auto id = tf2::Transform::getIdentity();
+  std::vector<ob::PayloadPrimitive> before;
+  std::vector<ob::PayloadPrimitive> prims;
+  ASSERT_TRUE(ob::peer_swept_primitives(model, {0.3}, {0.0}, {}, id, {}, id, {}, 0.3, before));
+  ASSERT_TRUE(ob::peer_swept_primitives_since_measured(model, {0.3}, {0.3}, {0.0}, {}, id, {}, 0.2,
+                                                       id, {}, 0.2, 0.3, prims));
+  EXPECT_EQ(prims.size(), before.size()) << "nothing moved: no lead-in poses";
+  // A jump between the measured and the extrapolated pose too large to step through.
+  EXPECT_FALSE(ob::peer_swept_primitives_since_measured(model, {0.0}, {100.0}, {0.0}, {}, id, {},
+                                                        0.0, id, {}, 0.0, 0.3, prims));
+  EXPECT_TRUE(prims.empty());
+  EXPECT_FALSE(ob::peer_swept_primitives_since_measured(model, {0.0}, {NAN}, {0.0}, {}, id, {}, 0.0,
+                                                        id, {}, 0.0, 0.3, prims));
+  EXPECT_FALSE(ob::peer_swept_primitives_since_measured(model, {0.0}, {0.0}, {0.0}, {}, id, {}, 0.0,
+                                                        id, {0.0, 1.0, 0.0}, NAN, 0.3, prims));
+  EXPECT_FALSE(ob::peer_swept_primitives_since_measured(model, {0.0}, {0.0, 0.0}, {0.0}, {}, id, {},
+                                                        0.0, id, {}, 0.0, 0.3, prims))
+      << "the two poses name different dofs";
+  EXPECT_TRUE(prims.empty());
+}
+
 TEST(PeerGrid, AGarbageVelocityWithholdsTheGridInsteadOfUnderSweeping) {
   const auto model = arm();
   std::vector<ob::PayloadPrimitive> prims;
