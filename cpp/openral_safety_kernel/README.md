@@ -580,8 +580,8 @@ One OTel `safety.check` span per candidate chunk over OTLP/HTTP (the dashboard i
 | `safety.kernel` | `"cpp"` |
 | `safety.severity` | `"info"` (pass), `"warn"` (latched / unconfigured), `"violation"` |
 | `safety.drop_reason` | `estop_latched`, `envelope_unconfigured`, `force`, `workspace`, `controller`, `collision`, `collision_advisory`, or an input-unavailable reason (`state_unavailable`, `slot_joints_unmapped`, `voxel_unavailable`, `voxel_overflow`, `voxel_stale`, `peer_voxel_*`, `attached_unavailable`, `attached_overflow`) |
-| `safety.violation_{reason,joint,value,limit}` | on `violation` |
-| `safety.sweep_min_distance_m` | collision stops only |
+| `safety.violation_{reason,joint,value,limit}` | on `violation`; a collision's `value` is omitted when no distance was measured (contact-force gate) |
+| `safety.sweep_min_distance_m` | collision stops only, omitted when no distance was measured |
 | `rskill.id` | `ActionChunk.rskill_id` |
 
 A violation also fires an `openral.event.safety_violation` event.

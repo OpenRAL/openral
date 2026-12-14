@@ -23,6 +23,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -3574,10 +3575,10 @@ TEST_F(LifecycleKernelTest, AContactForceGateStopPublishesParseableEvidence) {
   EXPECT_EQ(evidence_field(evidence_json, "link_a"), "attached:sim:obj_main") << evidence_json;
   EXPECT_EQ(evidence_field(evidence_json, "link_b_or_object"), "force:sim:cab_1_left_group_main")
       << "this must be the force gate's stop, not a geometric one: " << evidence_json;
-  // JSON has no token for a non-finite number. The stream prints them as `inf` / `nan`
-  // (with a sign), and no key or identifier in this evidence contains either.
-  EXPECT_EQ(evidence_json.find("inf"), std::string::npos) << evidence_json;
-  EXPECT_EQ(evidence_json.find("nan"), std::string::npos) << evidence_json;
+  // JSON has no token for a non-finite number. The stream prints them as a bare `inf` /
+  // `nan` (with a sign) where a value starts; a quoted identifier never matches this.
+  EXPECT_FALSE(std::regex_search(evidence_json, std::regex(R"([:,\[]-?(inf|nan))")))
+      << evidence_json;
   EXPECT_EQ(evidence_field(evidence_json, "min_distance_m"), "-1.7976931348623157e+308")
       << "no pair was measured: the distance is the not-evaluated sentinel, which round-trips "
          "to Python's -sys.float_info.max: "

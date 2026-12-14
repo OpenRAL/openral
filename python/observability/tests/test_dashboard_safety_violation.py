@@ -23,6 +23,7 @@ from collections.abc import Callable
 
 import pytest
 from openral_observability.dashboard import TelemetryStore
+from openral_observability.dashboard import store as store_module
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.resource.v1.resource_pb2 import Resource
 from opentelemetry.proto.trace.v1.trace_pb2 import (
@@ -113,6 +114,19 @@ def test_non_finite_violation_value_keeps_the_snapshot_serializable(
     snap = store.snapshot()
     assert snap["topics"]["safety"]["last_violation"]["violation_value"] is None
     json.dumps(snap, allow_nan=False)
+
+
+def test_non_finite_polygon_coordinate_is_malformed_not_a_crash() -> None:
+    """A NaN coordinate decodes to None; the footprint falls back, ingest does not raise."""
+    nan = AnyValue(double_value=float("nan"))
+    flat = [store_module._attr_value(AnyValue(double_value=v)) for v in (0.0, 0.0, 1.0, 0.0)]
+    flat += [store_module._attr_value(nan), 1.0]
+    assert store_module._reshape_xy_pairs(flat) is None
+    assert store_module._reshape_xy_pairs([0.0, 0.0, 1.0, 0.0, 1.0, 1.0]) == [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+    ]
 
 
 def test_violation_emits_error_event_and_counter(

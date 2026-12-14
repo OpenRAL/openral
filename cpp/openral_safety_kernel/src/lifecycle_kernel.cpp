@@ -72,6 +72,15 @@ bool occupancy_grid_usable(const openral_msgs::msg::OccupancyVoxels& msg,
          is_unit_quaternion(msg.orientation);
 }
 
+/// A distance span attribute, omitted when nothing was measured (the contact-force
+/// gate's +infinity): a non-finite number reaches OTLP consumers that JSON cannot carry.
+template <typename SpanPtr>
+void set_distance_attribute(const SpanPtr& span, const char* key, double value) {
+  if (std::isfinite(value)) {
+    span->SetAttribute(key, value);
+  }
+}
+
 /// Every rotation entry and translation component finite. A wire pose with a
 /// non-finite translation or quaternion component decodes to NaN entries here,
 /// and NaN geometry yields NaN distances, which a `d <= margin` reads as clear.
@@ -1965,7 +1974,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                                static_cast<unsigned long long>(payload_world_refusals_));
           span->SetAttribute("safety.severity", "advisory");
           span->SetAttribute("safety.drop_reason", "payload_world_contact");
-          span->SetAttribute("safety.violation_value", hit.min_distance);
+          set_distance_attribute(span, "safety.violation_value", hit.min_distance);
           span->End();
           return;
         }
@@ -1987,8 +1996,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                       static_cast<unsigned long long>(place_advisory_max_consecutive_));
           span->SetAttribute("safety.severity", "advisory");
           span->SetAttribute("safety.drop_reason", "collision_advisory");
-          span->SetAttribute("safety.violation_value", hit.min_distance);
-          span->SetAttribute("safety.sweep_min_distance_m", hit.sweep_min_distance);
+          set_distance_attribute(span, "safety.violation_value", hit.min_distance);
+          set_distance_attribute(span, "safety.sweep_min_distance_m", hit.sweep_min_distance);
           span->SetAttribute("safety.place_allowance_active", hit.place_allowance_active);
           span->SetAttribute("safety.advisory_consecutive",
                              static_cast<int64_t>(advisory_refusals_));
@@ -2050,14 +2059,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         span->SetAttribute("safety.severity", "violation");
         span->SetAttribute("safety.drop_reason", "collision");
         span->SetAttribute("safety.collision_mode", static_cast<int64_t>(view.control_mode));
-        // Omitted when nothing was measured (the contact-force gate's +infinity): a
-        // non-finite attribute reaches the dashboard as a number JSON cannot carry.
-        if (std::isfinite(hit.min_distance)) {
-          span->SetAttribute("safety.violation_value", hit.min_distance);
-        }
-        if (std::isfinite(hit.sweep_min_distance)) {
-          span->SetAttribute("safety.sweep_min_distance_m", hit.sweep_min_distance);
-        }
+        set_distance_attribute(span, "safety.violation_value", hit.min_distance);
+        set_distance_attribute(span, "safety.sweep_min_distance_m", hit.sweep_min_distance);
         span->SetAttribute("safety.place_allowance_active", hit.place_allowance_active);
         // Disclosure, never a gate: the reported depth is the OBB's bound
         // rather than a measurement of the hulls the evidence names. An
@@ -2993,7 +2996,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                         workspace_target_.c_str(), msg->rskill_id.c_str());
             span->SetAttribute("safety.severity", "advisory");
             span->SetAttribute("safety.drop_reason", "workspace_hold_exhausted");
-            span->SetAttribute("safety.violation_value", t.hit.min_distance);
+            set_distance_attribute(span, "safety.violation_value", t.hit.min_distance);
             span->End();
             return;
           }

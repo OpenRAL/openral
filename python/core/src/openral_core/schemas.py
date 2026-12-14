@@ -15609,7 +15609,10 @@ class CollisionEvidence(_FailureEvidenceBase):
             common case for Cartesian control modes, whose reactive
             measured-state check is the guaranteed floor.
         min_distance_m: Signed minimum distance at detection, in metres
-            (negative means interpenetration).
+            (negative means interpenetration). ``-sys.float_info.max`` (the C++
+            kernel's ``lowest()``) means no distance was evaluated: a pair the
+            kernel could not evaluate, or the contact-force gate, which has no
+            geometric pair. Never a depth.
         joint_positions_rad: The configuration the kernel ran forward
             kinematics on for ``horizon_step`` — the exact vector handed to
             ``forward_kinematics``, in the envelope's dof order, with mobile-base

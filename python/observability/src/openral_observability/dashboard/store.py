@@ -214,6 +214,9 @@ def _reshape_xy_pairs(flat: object) -> list[list[float]] | None:
     """
     if not isinstance(flat, list) or len(flat) < _MIN_POLYGON_FLOATS or len(flat) % 2 != 0:
         return None
+    # A non-finite coordinate decodes to None (`_attr_value`): malformed, not a crash.
+    if not all(isinstance(v, (int, float)) for v in flat):
+        return None
     return [[float(flat[i]), float(flat[i + 1])] for i in range(0, len(flat), 2)]
 
 
