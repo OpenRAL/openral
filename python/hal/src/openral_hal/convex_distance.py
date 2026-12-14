@@ -85,8 +85,14 @@ _DUALITY_TOL_M: Final[float] = 1e-9
 # it would report is arbitrary. Overlap is SAT's branch, not GJK's.
 _OVERLAP_TOL_M: Final[float] = 1e-12
 # Refuse an exact penetration depth beyond this many SAT axes rather than
-# spend unbounded time or silently subsample the axis set.
-_MAX_SAT_AXES: Final[int] = 8_000_000
+# spend unbounded time or silently subsample the axis set. Counted over
+# UNIQUE hull edges: a closed triangle hull lists every edge twice, so this is
+# the same pair set the former 8M cap over raw face-edge lists admitted.
+_MAX_SAT_AXES: Final[int] = 2_000_000
+# Axes projected per block, so a large axis set never materialises a
+# (vertices x axes) matrix: 2388x888 raw edges once allocated ~7 GB and took
+# 10-40 s on one so100 pair, inside the HAL's E-stop snapshot callback.
+_SAT_AXIS_BLOCK: Final[int] = 4096
 
 
 @dataclass(frozen=True)
@@ -475,7 +481,11 @@ def separating_axis_bound(points_a: Any, points_b: Any, direction: Any) -> float
 
 
 def _sat_axes(body: ConvexBody) -> tuple[Any, Any] | None:
-    """``(face normals, edge directions)`` of a body's core polytope."""
+    """``(face normals, edge directions)`` of a body's core polytope.
+
+    Each undirected edge appears once: the two faces sharing it would list it
+    twice, and an edge-edge cross product is the same SAT axis either way.
+    """
     import numpy as np
 
     core = np.asarray(body.core, dtype=np.float64)
@@ -489,6 +499,7 @@ def _sat_axes(body: ConvexBody) -> tuple[Any, Any] | None:
     tri = core[faces]
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     pairs = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    pairs = np.unique(np.sort(pairs, axis=1), axis=0)
     edges = core[pairs[:, 1]] - core[pairs[:, 0]]
     return normals, edges
 
@@ -530,17 +541,23 @@ def _sat_penetration_depth(
     axes = axes[keep] / norms[keep][:, None]
     a = np.asarray(body_a.core, dtype=np.float64)
     b = np.asarray(body_b.core, dtype=np.float64)
-    proj_a = a @ axes.T
-    proj_b = b @ axes.T
-    a_past_b = proj_a.max(axis=0) - proj_b.min(axis=0)
-    b_past_a = proj_b.max(axis=0) - proj_a.min(axis=0)
-    overlap = np.minimum(a_past_b, b_past_a)
-    k = int(np.argmin(overlap))
-    depth = -float(overlap[k])
-    # Orient the axis so ``a`` sits on its positive side: then ``a``'s minimum
-    # projection is the face buried in ``b`` and ``b``'s maximum is the plane
-    # it is buried under.
-    axis = axes[k] if b_past_a[k] <= a_past_b[k] else -axes[k]
+    best = float("inf")
+    axis = axes[0]
+    for start in range(0, len(axes), _SAT_AXIS_BLOCK):
+        block = axes[start : start + _SAT_AXIS_BLOCK]
+        proj_a = a @ block.T
+        proj_b = b @ block.T
+        a_past_b = proj_a.max(axis=0) - proj_b.min(axis=0)
+        b_past_a = proj_b.max(axis=0) - proj_a.min(axis=0)
+        overlap = np.minimum(a_past_b, b_past_a)
+        k = int(np.argmin(overlap))
+        if float(overlap[k]) < best:
+            best = float(overlap[k])
+            # Orient the axis so ``a`` sits on its positive side: then ``a``'s
+            # minimum projection is the face buried in ``b`` and ``b``'s
+            # maximum is the plane it is buried under.
+            axis = block[k] if b_past_a[k] <= a_past_b[k] else -block[k]
+    depth = -best
     heights = a @ axis
     deepest = a[np.isclose(heights, heights.min(), rtol=0.0, atol=1e-12)]
     p_a = deepest.mean(axis=0)

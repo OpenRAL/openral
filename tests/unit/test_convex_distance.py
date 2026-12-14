@@ -277,6 +277,61 @@ def test_the_bound_holds_for_every_direction_not_just_the_witness(
         assert bound <= result.distance_m + 1e-12
 
 
+def test_a_large_hull_overlap_is_measured_in_bounded_memory() -> None:
+    """The so100's base vs ``Rotation_Pitch`` hulls (#856): exact, and cheap enough.
+
+    At the arm's reset pose these two mesh hulls (400 and 150 vertices) overlap
+    by 33.8 mm, so the E-stop ground-truth snapshot takes the SAT branch on
+    them. Listing every hull edge once per adjacent face, then projecting all
+    2388 x 888 edge-pair axes at once, allocated ~7 GB and took 10-40 s inside
+    the HAL's single-threaded executor, so ``/openral/estop_cleared`` queued
+    behind a diagnostics record and the live E-stop test timed out. Pinned
+    here: each undirected edge is one axis source, the projection peak stays
+    small, and the depth is unchanged.
+    """
+    import tracemalloc
+
+    from openral_hal.convex_distance import _sat_axes, geom_convex_bracket
+
+    descriptions = pytest.importorskip("robot_descriptions.loaders.mujoco")
+    try:
+        model = descriptions.load_robot_description("so_arm100_mj_description")
+    except Exception as exc:  # reason: description fetch is a network dependency
+        pytest.skip(f"so_arm100_mj_description unavailable: {exc}")
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+
+    def mesh_geom(body: str) -> int:
+        body_id = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body))
+        return next(
+            g
+            for g in range(model.ngeom)
+            if int(model.geom_bodyid[g]) == body_id
+            and int(model.geom_type[g]) == int(mujoco.mjtGeom.mjGEOM_MESH)
+            and (model.geom_contype[g] or model.geom_conaffinity[g])
+        )
+
+    base, pitch = mesh_geom("Base"), mesh_geom("Rotation_Pitch")
+    for geom in (base, pitch):
+        bracket = geom_convex_bracket(model, data, geom)
+        assert bracket is not None and bracket[1].faces is not None
+        axes = _sat_axes(bracket[1])
+        assert axes is not None
+        # A closed triangle hull has 3F/2 undirected edges.
+        assert len(axes[1]) == 3 * len(bracket[1].faces) // 2
+
+    tracemalloc.start()
+    try:
+        result = convex_geom_distance(model, data, base, pitch)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert result.method == "sat" and result.certified, result.uncertified_reason
+    assert result.distance_m == pytest.approx(-0.033803, abs=1e-6)
+    assert peak < 512 * 1024 * 1024, f"SAT peak {peak / 2**20:.0f} MiB"
+
+
 def test_the_mesh_hull_is_the_hull_mujoco_itself_collides() -> None:
     """The panda meshes, read through MuJoCo's own compiled hull graph.
 
