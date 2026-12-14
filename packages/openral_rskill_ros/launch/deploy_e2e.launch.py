@@ -545,9 +545,15 @@ def _peer_params(
     as its kernel's is.
 
     ``backend_options`` is the sim scene's (``None`` on a real deploy): a ``link_attachments``
-    entry with ``collision`` that rides a peer (its ``robot`` is the peer's name, or unset)
-    becomes a link of that peer, as ``sim_scene_description`` makes it one in the peer's own
-    graph, so its carrier (an AMR's tote) is swept into the grid too (#793). Only adds links.
+    entry with ``collision`` whose ``robot`` is the peer's name becomes a link of that peer, as
+    ``sim_scene_description`` makes it one in the peer's own graph, so its carrier (an AMR's
+    tote) is swept into the grid too (#793). Only adds links: an entry naming no robot is this
+    robot's (two robots never carry one prim), and a peer whose manifest has no collision
+    geometry keeps none, so ``peer_voxels`` still publishes nothing for it and the kernel
+    refuses, rather than a grid holding only its tote.
+
+    Raises:
+        ROSConfigError: A peer with no manifest, or a carrier entry its robot refuses.
 
     Each is posed in its manifest ``base_frame``; a mobile base with its planar base dofs held
     at zero, as its own kernel holds them.
@@ -584,10 +590,13 @@ def _peer_params(
         carriers = [
             {k: v for k, v in a.items() if k != "robot"}
             for a in (attachments if isinstance(attachments, list) else [])
-            if isinstance(a, Mapping) and a.get("collision") and a.get("robot") in (None, name)
+            if isinstance(a, Mapping) and a.get("collision") and a.get("robot") == name
         ]
-        if carriers:
-            description = sim_scene_description(description, {"link_attachments": carriers})
+        if carriers and description.collision_geometry:
+            try:
+                description = sim_scene_description(description, {"link_attachments": carriers})
+            except ROSConfigError as exc:
+                raise ROSConfigError(f"peer {name!r} (robot_id {peer.robot_id!r}): {exc}") from exc
         collision = collision_params_from_description(description)
         params = _posed_model_params(
             description, collision, _collision_base_dofs(description, collision)
