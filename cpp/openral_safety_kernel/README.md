@@ -586,6 +586,7 @@ One OTel `safety.check` span per candidate chunk over OTLP/HTTP (the dashboard i
 | `safety.drop_reason` | `estop_latched`, `envelope_unconfigured`, `force`, `workspace`, `controller`, `collision`, `collision_advisory`, or an input-unavailable reason (`state_unavailable`, `slot_joints_unmapped`, `voxel_unavailable`, `voxel_overflow`, `voxel_stale`, `peer_voxel_*`, `attached_unavailable`, `attached_overflow`) |
 | `safety.violation_{reason,joint,value,limit}` | on `violation` |
 | `safety.sweep_min_distance_m` | collision stops only |
+| `safety.collision_phase` | latched collision stops only: the check that tripped (`self`, `world`, `peer`). Differs from the reported kind when a world-phase stop is reported as `peer` (#793) |
 | `rskill.id` | `ActionChunk.rskill_id` |
 
 A violation also fires an `openral.event.safety_violation` event.

@@ -409,6 +409,12 @@ def _reflect_on_safety_stop(evidence_json: str) -> str:
 
 def _reflect_on_collision(evidence: CollisionEvidence) -> str:
     """Strategy hint for a kernel collision stop: a carried stand-in, the robot, the world."""
+    where = (
+        ""
+        if evidence.world_cell_center_m is None
+        else f"; its {_COLLISION_BASE_FRAME_KEYS['world_cell_center_m']}[<frame>] is a "
+        "point in the bracketed robot frame, not a map position"
+    )
     # Peer first (#767): an unmeasured stand-in against another robot still needs the
     # wait-for-the-robot guidance, not only the re-grasp one.
     if evidence.collision_kind == "peer":
@@ -420,10 +426,10 @@ def _reflect_on_collision(evidence: CollisionEvidence) -> str:
         )
         return (
             "the safety kernel stopped a collision with another robot of this workcell (see "
-            f"evidence: which link, against which peer cell){stand_in} — the stop stays latched "
-            "until an operator resets it, so no goal runs before that; then wait for the other "
-            "robot to move away or ask the operator, repeating the same motion beside it will "
-            "stop again."
+            f"evidence: which link, against which peer cell{where}){stand_in} — the stop stays "
+            "latched until an operator resets it, so no goal runs before that; then wait for "
+            "the other robot to move away or ask the operator, repeating the same motion "
+            "beside it will stop again."
         )
     if evidence.payload_evidence_kind in _UNMEASURED_PAYLOAD_KINDS:
         return (
@@ -441,12 +447,6 @@ def _reflect_on_collision(evidence: CollisionEvidence) -> str:
             "then change the approach or start pose, the commanded arm configuration hits "
             "the robot itself and repeating it will stop again."
         )
-    where = (
-        ""
-        if evidence.world_cell_center_m is None
-        else f"; its {_COLLISION_BASE_FRAME_KEYS['world_cell_center_m']}[<frame>] is a "
-        "point in the bracketed robot frame, not a map position"
-    )
     return (
         f"the safety kernel stopped a collision (see evidence: which link, against what{where}) "
         "— the stop stays latched until an operator resets it, so no goal runs before "

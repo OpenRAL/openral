@@ -534,7 +534,9 @@ def test_a_peer_stop_says_where_its_cell_is_in_either_grid() -> None:
         )
         decoded = CollisionEvidence.model_validate_json(wire)
         assert decoded.world_cell_center_m == (0.41, 0.62, 0.9)
-        assert "another robot of this workcell" in _reflect_on_collision(decoded)
+        hint = _reflect_on_collision(decoded)
+        assert "another robot of this workcell" in hint
+        assert "not a map position" in hint  # the cell is in the robot's base frame
 
 
 def test_a_provider_stop_still_decodes_with_its_exemption_source() -> None:

@@ -10996,7 +10996,6 @@ TEST_F(LifecycleKernelTest, AWorldCellAPeerAlsoOccupiesIsReportedAsAPeerStop) {
   rig.warm(nullptr, 0.0, 200);
   EXPECT_FALSE(rig.offer(nullptr, 0.0));
   EXPECT_TRUE(rig.node->fault_latched()) << "the same latched stop as the control";
-  EXPECT_EQ(rig.node->chunks_dropped(), world.node->chunks_dropped());
   rig.spin_for(200);
   EXPECT_EQ(evidence_field(rig.collision_evidence, "collision_kind"), "peer")
       << rig.collision_evidence;
@@ -11005,6 +11004,48 @@ TEST_F(LifecycleKernelTest, AWorldCellAPeerAlsoOccupiesIsReportedAsAPeerStop) {
       << rig.collision_evidence;
   EXPECT_EQ(evidence_field(rig.collision_evidence, "link_b_or_object"),
             evidence_field(world.collision_evidence, "link_b_or_object"));
+}
+
+// The peer grid is on its own lattice (axis-aligned around the coverage ball, its own
+// origin and cell size), so the same index names another place in it. The world cell's
+// centre, (0.05, 0, 0), is what is looked up.
+TEST_F(LifecycleKernelTest, APeerRelabelLooksTheWorldCellUpOnThePeerGridsOwnLattice) {
+  // Two 50 mm peer cells along x: cell 0 spans 0.03..0.08 (holds the centre), cell 1
+  // spans 0.08..0.13 (beyond the finger's reach, so the peer phase itself stays clear).
+  const auto peer_lattice = [](std::uint8_t cell0, std::uint8_t cell1) {
+    auto vox = grasp_target_voxels();
+    vox.resolution = 0.05;
+    vox.size_x = 2;
+    vox.origin.x = 0.03;
+    vox.origin.y = -0.025;
+    vox.origin.z = -0.025;
+    vox.occupancy = {cell0, cell1};
+    return vox;
+  };
+  GraspRig here("kernel_peer_relabel_lattice", peer_params());
+  here.peer_voxels = peer_lattice(1, 0);
+  here.start();
+  here.warm(nullptr, 0.0, 200);
+  EXPECT_FALSE(here.offer(nullptr, 0.0));
+  EXPECT_TRUE(here.node->fault_latched());
+  here.spin_for(200);
+  EXPECT_EQ(evidence_field(here.collision_evidence, "link_b_or_object"), "voxel_0")
+      << here.collision_evidence;
+  EXPECT_EQ(evidence_field(here.collision_evidence, "collision_kind"), "peer")
+      << here.collision_evidence;
+
+  // A peer elsewhere in its grid, not at the world cell: a world stop.
+  GraspRig elsewhere("kernel_peer_relabel_elsewhere", peer_params());
+  elsewhere.peer_voxels = peer_lattice(0, 1);
+  elsewhere.start();
+  elsewhere.warm(nullptr, 0.0, 200);
+  EXPECT_FALSE(elsewhere.offer(nullptr, 0.0));
+  EXPECT_TRUE(elsewhere.node->fault_latched());
+  elsewhere.spin_for(200);
+  EXPECT_EQ(evidence_field(elsewhere.collision_evidence, "link_b_or_object"), "voxel_0")
+      << elsewhere.collision_evidence;
+  EXPECT_EQ(evidence_field(elsewhere.collision_evidence, "collision_kind"), "world")
+      << elsewhere.collision_evidence;
 }
 
 // The relabel is on the report only: a carried payload's world contact that

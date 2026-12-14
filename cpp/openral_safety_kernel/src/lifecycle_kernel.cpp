@@ -1874,21 +1874,25 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           return link_name(n.idx);
         }
       };
-      // #793: does the peer grid hold the place of world cell `idx`? The grids are on
+      // #793: the kind a trip is REPORTED as. A peer the cameras see is in the octomap too,
+      // and the world phase runs before the peer phase, so its stop read "world". When the
+      // peer grid also holds the tripped world cell, the report says "peer". The grids are on
       // different lattices, so the world cell's centre is looked up in the peer grid, which
-      // was checked fresh and in the world grid's frame before any phase ran. Report-only.
-      const auto world_cell_in_peer_grid = [this](int idx) -> bool {
+      // was checked fresh and in the world grid's frame before any phase ran. Report-only:
+      // no decision reads this, so what stops, refuses or latches is unchanged.
+      const auto reported_kind = [this](const char* kind, WsName nb) -> const char* {
         const long long sx = voxel_grid_.sx;
         const long long sxy = sx * voxel_grid_.sy;
-        if (!peer_voxel_enabled_ || peer_grid_.occupancy == nullptr || idx < 0 || sxy <= 0 ||
-            idx >= sxy * voxel_grid_.sz) {
-          return false;
+        if (std::strcmp(kind, "world") != 0 || nb.tag != 'v' || !peer_voxel_enabled_ ||
+            peer_grid_.occupancy == nullptr || nb.idx < 0 || sxy <= 0 ||
+            nb.idx >= sxy * voxel_grid_.sz) {
+          return kind;
         }
         const Vec3 c =
-            voxel_center(voxel_grid_, static_cast<int>(idx % sx),
-                         static_cast<int>((idx % sxy) / sx), static_cast<int>(idx / sxy));
+            voxel_center(voxel_grid_, static_cast<int>(nb.idx % sx),
+                         static_cast<int>((nb.idx % sxy) / sx), static_cast<int>(nb.idx / sxy));
         const long cell = grid_cell_of(peer_grid_, inverse_rigid(peer_grid_.pose), c);
-        return cell >= 0 && peer_grid_.occupancy[cell] != 0;
+        return cell >= 0 && peer_grid_.occupancy[cell] != 0 ? "peer" : kind;
       };
       const auto trip_str = [&](const WsTrip& t) -> std::string {
         // The pair's depth and why the workspace did not tolerate it (`workspace_denied`:
@@ -1953,14 +1957,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
         const std::string a = name_str(na);
         const std::string b = name_str(nb);
-        // #793: a peer the cameras see is in the octomap too, and the world phase runs before
-        // the peer phase, so its stop read "world". When the peer grid also holds the tripped
-        // world cell, the REPORT says "peer". Only the report: every decision below still
-        // reads `kind`, so what stops, refuses or latches is unchanged.
-        const char* reported = kind;
-        if (std::strcmp(kind, "world") == 0 && nb.tag == 'v' && world_cell_in_peer_grid(nb.idx)) {
-          reported = "peer";
-        }
+        // #793: the label only; every decision below still reads `kind`.
+        const char* reported = reported_kind(kind, nb);
         ++chunks_dropped_;
         // Advisory band (#176): a declared payload's own receptacle contact is
         // refused, not latched — chunk dropped, skill may retry, instead of an
@@ -2083,6 +2081,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // not read it as the hull depth (#191/#202, 2026-09-04 battery).
         span->SetAttribute("safety.depth_is_box_bound", hit.depth_is_box_bound);
         span->AddEvent(otel::kSafetyViolationEventName, {{"safety.kind", reported}});
+        // The check that tripped, when the label above was derived (#793).
+        span->SetAttribute("safety.collision_phase", kind);
         span->End();
       };
 
@@ -2999,8 +2999,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             voxel_grid_.workspace_region.hand_speed_mps = t.hand_speed_mps;
             voxel_grid_.workspace_region.hand_lead_m = t.hand_lead_m;
             ws_speed_measured_row_ = t.speed_measured;
-            publish_collision_failure(*msg, t.kind, name_str(t.a), name_str(t.b), t.step, t.hit,
-                                      ws_trip_q_);
+            publish_collision_failure(*msg, reported_kind(t.kind, t.b), name_str(t.a),
+                                      name_str(t.b), t.step, t.hit, ws_trip_q_);
             set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_WORKSPACE_HOLD_EXHAUSTED,
                               "workspace_hold_exhausted", msg->rskill_id, msg->trace_id);
             RCLCPP_WARN(this->get_logger(),
