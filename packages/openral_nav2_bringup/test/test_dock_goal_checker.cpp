@@ -100,24 +100,78 @@ TEST_F(DockGoalCheckerTest, UpstreamLosesTheLatchOnAReplanToTheSameGoal) {
   EXPECT_FALSE(upstream.isGoalReached(pose(0.035, 0.0), goal_, still_));
 }
 
+/// The xy tolerance the checker reports, which RotationShimController turns by.
+double reported(Checker& checker) {
+  geometry_msgs::msg::Pose tolerance;
+  geometry_msgs::msg::Twist velocity;
+  EXPECT_TRUE(checker.getTolerances(tolerance, velocity));
+  EXPECT_DOUBLE_EQ(tolerance.position.x, tolerance.position.y);
+  return tolerance.position.x;
+}
+
 TEST_F(DockGoalCheckerTest, TheLatchSurvivesAReplanToAnUnchangedGoal) {
   Checker checker;
   EXPECT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
   checker.reset();
-  EXPECT_TRUE(checker.check(pose(0.035, 0.0)));
+  // Mid-turn at 3.5 cm: still latched, so the shim keeps turning...
+  EXPECT_FALSE(checker.check(pose(0.035, 0.0, 0.2)));
+  EXPECT_DOUBLE_EQ(reported(checker), kXyTol + kMargin);
+  // ...and a turn that ends inside the tolerance is the dock.
+  checker.reset();
+  EXPECT_TRUE(checker.check(pose(0.028, 0.0)));
+}
+
+TEST_F(DockGoalCheckerTest, ADockIsNeverAcceptedOutsideTheTolerance) {
+  // On the heading and stopped, latched, anywhere between the tolerance and the latch's limit.
+  for (double out = 0.0301; out < kXyTol + kMargin; out += 0.002) {
+    Checker checker;
+    ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
+    EXPECT_FALSE(checker.check(pose(out, 0.0))) << out;
+    EXPECT_FALSE(checker.check(pose(out, 0.0))) << out;
+  }
+}
+
+TEST_F(DockGoalCheckerTest, ATurnThatEndsOutsideIsCorrectedFromCloserIn) {
+  Checker checker;
+  ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
+  // The turn carries the base 0.9 cm out: on the heading and stopped at 3.8 cm. Not the dock:
+  // the latch goes, so the path follower corrects the position...
+  EXPECT_FALSE(checker.check(pose(0.038, 0.0)));
+  // ...and it is set again only 1.25 x 0.9 cm inside the tolerance, where the shim starts its
+  // turn.
+  const double closer = kXyTol - 1.25 * 0.009;
+  EXPECT_NEAR(reported(checker), closer, 1e-9);
+  EXPECT_FALSE(checker.check(pose(0.025, 0.0, 0.3)));
+  EXPECT_NEAR(reported(checker), closer, 1e-9);
+  EXPECT_FALSE(checker.check(pose(0.018, 0.0, 0.3)));
+  EXPECT_DOUBLE_EQ(reported(checker), kXyTol + kMargin);
+  // The same turn now ends at 2.7 cm.
+  EXPECT_TRUE(checker.check(pose(0.027, 0.0)));
+}
+
+TEST_F(DockGoalCheckerTest, TheLatchIsNeverSetUnderItsMinimumRadius) {
+  Checker checker;
+  ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
+  EXPECT_FALSE(checker.check(pose(0.049, 0.0)));  // moved 2 cm: 3 - 2.5 < 1 cm, the minimum
+  EXPECT_DOUBLE_EQ(reported(checker), 0.01);
+  ASSERT_FALSE(checker.check(pose(0.009, 0.0, 0.3)));
+  EXPECT_FALSE(checker.check(pose(0.049, 0.0)));  // moved 4 cm
+  EXPECT_DOUBLE_EQ(reported(checker), 0.01);
 }
 
 TEST_F(DockGoalCheckerTest, TheDockEndsUnderOneHertzReplansAtTheEdge) {
   Checker checker;
   ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
-  // 20 Hz checks and a replan every second while the base turns in, sitting at 3.4 cm.
+  // 20 Hz checks and a replan every second while the base turns in: out at 3.4 cm mid-turn,
+  // back at 2.9 cm as the heading arrives.
   bool reached = false;
   int checks = 0;
   for (; checks < 100 && !reached; ++checks) {
     if (checks % 20 == 0) {
       checker.reset();
     }
-    reached = checker.check(pose(0.034, 0.0, std::max(0.0, 0.3 - 0.005 * checks)));
+    const double yaw = std::max(0.0, 0.3 - 0.005 * checks);
+    reached = checker.check(pose(yaw > 0.05 ? 0.034 : 0.029, 0.0, yaw));
   }
   EXPECT_TRUE(reached);
   EXPECT_NEAR(checks, 60, 2);  // when the heading arrives, three replans in
@@ -128,16 +182,13 @@ TEST_F(DockGoalCheckerTest, ALocalizationStepOfTheGoalKeepsTheLatchAndTheBudget)
   // the base turning 3.4 cm from it and never arriving: still latched, and still bounded.
   Checker checker;
   ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
-  geometry_msgs::msg::Pose tolerance;
-  geometry_msgs::msg::Twist velocity;
   bool failed = false;
   int checks = 0;
   for (; checks < 500 && !failed; ++checks) {
     const double step = (checks / 4) % 2 ? 0.012 : 0.0;
     try {
       EXPECT_FALSE(checker.check(pose(0.034 + step, 0.0, 0.3), pose(step, 0.0)));
-      checker.getTolerances(tolerance, velocity);
-      EXPECT_DOUBLE_EQ(tolerance.position.x, kXyTol + kMargin);
+      EXPECT_DOUBLE_EQ(reported(checker), kXyTol + kMargin);
     } catch (const nav2_core::FailedToMakeProgress&) {
       failed = true;
     }
@@ -148,14 +199,9 @@ TEST_F(DockGoalCheckerTest, ALocalizationStepOfTheGoalKeepsTheLatchAndTheBudget)
 
 TEST_F(DockGoalCheckerTest, TheShimIsToldTheWiderToleranceOnlyWhileLatched) {
   Checker checker;
-  geometry_msgs::msg::Pose tolerance;
-  geometry_msgs::msg::Twist velocity;
-  ASSERT_TRUE(checker.getTolerances(tolerance, velocity));
-  EXPECT_DOUBLE_EQ(tolerance.position.x, kXyTol);
+  EXPECT_DOUBLE_EQ(reported(checker), kXyTol);
   ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
-  ASSERT_TRUE(checker.getTolerances(tolerance, velocity));
-  EXPECT_DOUBLE_EQ(tolerance.position.x, kXyTol + kMargin);
-  EXPECT_DOUBLE_EQ(tolerance.position.y, kXyTol + kMargin);
+  EXPECT_DOUBLE_EQ(reported(checker), kXyTol + kMargin);
 }
 
 TEST_F(DockGoalCheckerTest, AChangedGoalResetsTheLatch) {
@@ -170,24 +216,30 @@ TEST_F(DockGoalCheckerTest, AChangedGoalResetsTheLatch) {
 TEST_F(DockGoalCheckerTest, ABaseCarriedPastTheMarginLosesTheLatch) {
   Checker checker;
   ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
-  EXPECT_FALSE(checker.check(pose(0.06, 0.0)));
-  // Back inside the margin but not the tolerance: it has to reach the tolerance again.
-  EXPECT_FALSE(checker.check(pose(0.04, 0.0)));
-  EXPECT_TRUE(checker.check(pose(0.02, 0.0)));
+  EXPECT_FALSE(checker.check(pose(0.06, 0.0, 0.3)));  // mid-turn, 6 cm out
+  EXPECT_DOUBLE_EQ(reported(checker), 0.01);
+  // Back inside the tolerance is not enough: it was carried 3.1 cm.
+  EXPECT_FALSE(checker.check(pose(0.02, 0.0)));
+  EXPECT_TRUE(checker.check(pose(0.009, 0.0)));
 }
 
 TEST_F(DockGoalCheckerTest, TheLatchLastsThroughTheSettleWaitsButNotToALaterNavigation) {
   Checker checker;
   ASSERT_FALSE(checker.check(pose(0.029, 0.0, 0.3)));
-  ASSERT_TRUE(checker.check(pose(0.035, 0.0)));
-  // The settle tree's next FollowPath, after its 1 s wait: the same dock.
+  ASSERT_FALSE(checker.check(pose(0.036, 0.0)));  // the turn carried it out: corrected...
+  ASSERT_FALSE(checker.check(pose(0.02, 0.0, 0.3)));
+  ASSERT_TRUE(checker.check(pose(0.027, 0.0)));  // ...and docked
+  // The settle tree's next FollowPath, after its 1 s wait: the same dock, still latched.
   checker.advance(1.0);
   checker.reset();
-  EXPECT_TRUE(checker.check(pose(0.045, 0.0)));
-  // The same goal sent again later, the base 4.5 cm off: the position is checked afresh.
+  EXPECT_DOUBLE_EQ(reported(checker), kXyTol + kMargin);
+  EXPECT_TRUE(checker.check(pose(0.027, 0.0)));
+  // The same goal sent again later: a dock of its own, checked at the tolerance again.
   checker.advance(5.0);
   checker.reset();
-  EXPECT_FALSE(checker.check(pose(0.045, 0.0)));
+  EXPECT_FALSE(checker.check(pose(0.035, 0.0)));
+  EXPECT_DOUBLE_EQ(reported(checker), kXyTol);
+  EXPECT_TRUE(checker.check(pose(0.029, 0.0)));
 }
 
 TEST_F(DockGoalCheckerTest, AMovingBaseIsNotOnTheGoal) {
@@ -261,6 +313,11 @@ TEST_F(DockGoalCheckerTest, RefusesParametersThatRemoveTheBound) {
   EXPECT_THROW(checker.initialize(node(0.10, 0.0), "dock", nullptr), std::invalid_argument);
   // A radius the latched base can sit outside of never starts the budget.
   EXPECT_THROW(checker.initialize(node(0.04), "dock", nullptr), std::invalid_argument);
+  rclcpp::NodeOptions no_minimum;
+  no_minimum.parameter_overrides(
+      {{"dock.min_latch_radius", 0.0}, {"dock.xy_goal_tolerance", kXyTol}});
+  auto unbounded = std::make_shared<rclcpp_lifecycle::LifecycleNode>("dock_no_minimum", no_minimum);
+  EXPECT_THROW(checker.initialize(unbounded, "dock", nullptr), std::invalid_argument);
   rclcpp::NodeOptions stateless;
   stateless.parameter_overrides({{"dock.stateful", false}, {"dock.xy_goal_tolerance", kXyTol}});
   auto parent = std::make_shared<rclcpp_lifecycle::LifecycleNode>("dock_stateless", stateless);

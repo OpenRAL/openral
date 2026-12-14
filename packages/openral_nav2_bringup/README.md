@@ -118,24 +118,29 @@ at 1 Hz, so a base that reached the 3 cm tolerance and was then carried just
 past it by its own in-place turn lost the turn once a second and was handed
 back to MPPI, which cannot strafe it in: 2 of 24 docks were still turning after
 240 s, with no result. `DockGoalChecker` (`src/dock_goal_checker.cpp`) changes
-two things:
+three things:
 
-- **The latch survives a replan to an unchanged goal.** It is dropped when the
-  base is more than 2 cm past the tolerance (`latch_release_margin`, the
-  distance the in-place turn moves the base), when the goal moves more than
-  3 cm between two checks (`goal_changed_xy`), or after 3 s without a check
-  (`latch_idle_expiry`: the settle checks of one navigation keep it, a later
-  navigation to the same pose checks the position again). The goal reaches the
-  checker in `odom`, so it steps with every `map -> odom` correction; that is
-  why only a step the size of the tolerance counts as another goal. While
-  latched the checker reports the tolerance plus the margin, which is where the
-  shim reads its own position tolerance on every cycle, so the shim's checker
-  latches again right after each replan and the turn continues. A dock is
-  therefore accepted up to 5 cm out in Nav2's frame once it has been inside
-  3 cm, which the stateful upstream checker already allowed between two
-  replans. The shim's own reset cannot be changed from a parameter; removing it
-  needs an upstream change.
-- **The final approach has a budget.** A dock not reached 20 s
+- **The turn is not interrupted by a replan.** "Position reached" survives a
+  replan to an unchanged goal. While it is set the checker reports the
+  tolerance plus 2 cm (`latch_release_margin`, the distance the in-place turn
+  moves the base), which is where the shim reads its own position tolerance on
+  every cycle, so the shim's checker latches again right after each replan and
+  the turn continues. The shim's own reset cannot be changed from a parameter;
+  removing it needs an upstream change.
+- **A dock is accepted only inside the 3 cm tolerance.** The latch never widens
+  what is accepted: success needs the base inside the tolerance, on the heading
+  and stopped, as upstream does. A turn that ends outside the tolerance (or
+  carries the base past the margin) releases the latch, so MPPI corrects the
+  position; the latch is then set again only within the tolerance less 1.25
+  times how far the base moved while it was set (never under 1 cm,
+  `min_latch_radius`), so the next turn ends inside instead of repeating. The
+  checker reports that smaller radius while unlatched, which is where the shim
+  starts its turn. All of it is forgotten when the goal moves more than 3 cm
+  between two checks (`goal_changed_xy`; the goal reaches the checker in
+  `odom`, so it steps with every `map -> odom` correction) or after 3 s without
+  a check (`latch_idle_expiry`: the settle checks of one navigation keep it, a
+  later navigation to the same pose starts afresh).
+- **The final approach has a budget.** A dock not reached 30 s
   (`final_approach_budget`, Nav2's clock) after the base first came within
   10 cm of the goal (`final_approach_radius`) fails its `FollowPath` with
   `FAILED_TO_MAKE_PROGRESS`; the controller server stops the base and logs
@@ -145,9 +150,10 @@ two things:
   starts again for a `FollowPath` that starts more than 0.5 s after the last
   check (the settle checks, a retry after a recovery) and for a goal moved or
   turned; a replan or a pause inside one `FollowPath` does not restart it. The
-  tree's retry counts bound how many budgets one navigation gets. 20 s is the
-  progress checker's own allowance; the longest in-place turn takes 8.7 s. A
-  base whose manifest caps the turn lower gets two of its own longest turns
+  tree's retry counts bound how many budgets one navigation gets. 30 s leaves
+  room for two corrected turns: a dock with one took 13.5 s against the fake
+  base, and one without took 0.4-7.0 s on the q5090 aisle. A base whose
+  manifest caps the turn lower gets three of its own longest turns
   (`dock_final_approach_budget_s`). Each dock logs
   `dock: final approach took … s`, to set the budget from measurement.
 
@@ -155,7 +161,7 @@ The plugin is built only where `nav2_controller` is installed. The launch
 refuses a differential base (`ROSConfigError`) when the built package does not
 export it, and the plugin refuses parameters that would remove the bound
 (`stateful: false`, a budget of zero, a radius inside the latch's release
-limit). A real base that runs its own Nav2 needs this package built into that
+limit, no minimum latch radius). A real base that runs its own Nav2 needs this package built into that
 Nav2's workspace to load the plugin.
 
 `test/test_dock_goal_checker.cpp` (gtest, `colcon test --packages-select
@@ -163,7 +169,8 @@ openral_nav2_bringup`) checks the plugin next to upstream's `StoppedGoalChecker`
 `tests/integration/test_nav2_dock_edge_live.py` runs both cases on the real Nav2
 servers against a base whose in-place turn moves `base_footprint`. With
 upstream's checker that live dock had no result within its 50 s limit in one of
-two runs; with `DockGoalChecker` it succeeds, the final approach taking about 5 s.
+two runs; with `DockGoalChecker` the first turn ends outside the tolerance, is
+corrected once, and the dock succeeds inside 3 cm.
 
 The controller's success still leaves a base that may be moving: a drive ramps
 to a stop after its zero command. So the base's navigate-to-pose tree

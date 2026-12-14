@@ -4,8 +4,10 @@
 ``fakes/fake_diff_base.py`` with ``--pivot-offset-m``: ``base_footprint`` sits ahead of the point
 the base turns about, so the in-place turn to the goal heading moves the pose Nav2 sees by a
 few centimetres, as on the OpenAMRobot. A base that reached the xy tolerance is carried past it
-by its own turn; Nav2's stock checkers then drop "position reached" at the next replan and hand
-the base back to MPPI. ``DockGoalChecker`` keeps it, and bounds what is left.
+by its own turn; Nav2's stock checkers then drop "position reached" at the next replan, mid-turn,
+and hand the base back to MPPI. ``DockGoalChecker`` lets the turn finish, has a turn that ended
+outside the tolerance corrected from closer in, accepts the dock only inside the tolerance, and
+bounds what is left.
 
 Real components (CLAUDE.md §1.11): the repo's launch file, shipped params, manifest and goal
 checker plugin, and the installed Nav2 binaries; the base is a process-boundary double.
@@ -42,9 +44,10 @@ pytestmark = pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
 
 _GOAL = (0.6, 0.0, math.radians(90.0))
 #: The 90 deg turn at the goal moves base_footprint by sqrt(2) * this, 1.7 cm: a base that
-#: stopped at the 3 cm tolerance ends at most 4.4 cm out, past the tolerance and inside the
-#: latch's 5 cm release limit however slowly it arrived.
+#: stopped just inside the 3 cm tolerance ends 3 to 4.4 cm out, inside the latch's 5 cm limit.
 _PIVOT_OFFSET_M = 0.012
+#: DockGoalChecker's log line for a turn that ended outside the tolerance.
+_TURN_ENDED_OUTSIDE = "the turn ended outside the tolerance"
 #: ...and by 8.5 cm with this one: past the latch's release limit, a dock that cannot hold.
 _UNDOCKABLE_PIVOT_OFFSET_M = 0.06
 #: DockGoalChecker's failure, as controller_server logs it.
@@ -102,7 +105,7 @@ def _dock(
 
 
 def test_a_dock_carried_to_the_edge_of_the_tolerance_by_its_own_turn_ends(tmp_path: Path) -> None:
-    """The goal succeeds in bounded time, on a stopped base inside the latch's release limit.
+    """The goal succeeds in bounded time, on a stopped base inside the xy tolerance.
 
     With Nav2's ``StoppedGoalChecker`` this goal has no result in that time: the controller
     never reaches the goal and never fails (run on this test, 2026-12-14).
@@ -122,10 +125,12 @@ def test_a_dock_carried_to_the_edge_of_the_tolerance_by_its_own_turn_ends(tmp_pa
     assert "SUCCEEDED" in goal, f"{goal}\n{nav_log[-4000:]}"
     assert _OVER_BUDGET not in nav_log, nav_log[-4000:]
     assert "Failed to make progress" not in nav_log, nav_log[-4000:]
-    # The turn did carry the base past the tolerance: without that the test proved nothing.
-    assert math.hypot(at_result["x"] - x, at_result["y"] - y) > xy_tol, at_result
+    # Whether the first turn ends outside the tolerance depends on how deep the base coasted in
+    # (it did in 5 of 6 runs, 2026-12-14): then it is corrected once, never over and over.
+    assert nav_log.count(_TURN_ENDED_OUTSIDE) <= 2, nav_log[-4000:]
+    # Accepted inside the tolerance itself (the fake base's map frame is its odom frame).
     for pose in (at_result, later):
-        assert math.hypot(pose["x"] - x, pose["y"] - y) <= xy_tol + margin, pose
+        assert math.hypot(pose["x"] - x, pose["y"] - y) <= xy_tol + 1e-4, pose
         yaw_err = abs(math.atan2(math.sin(pose["yaw"] - yaw), math.cos(pose["yaw"] - yaw)))
         assert yaw_err <= yaw_tol, (math.degrees(yaw_err), pose)
     assert abs(later["yaw"] - at_result["yaw"]) < math.radians(0.1)

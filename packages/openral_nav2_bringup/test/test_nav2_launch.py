@@ -524,10 +524,11 @@ def test_a_differential_base_docks_through_the_rotation_shim(config: Path) -> No
     assert goal["final_approach_radius"] >= (
         mod.DIFF_DOCK_XY_TOLERANCE_M + mod.DIFF_DOCK_LATCH_RELEASE_MARGIN_M
     )
-    # A slower turn gets a longer budget: two of its own half turns.
+    assert goal["min_latch_radius"] == mod.DIFF_DOCK_MIN_LATCH_RADIUS_M
+    # A slower turn gets a longer budget: three of its own half turns.
     assert mod.dock_final_approach_budget_s(0.4, 0.5) == mod.DIFF_DOCK_FINAL_APPROACH_BUDGET_S
     slow = mod.dock_final_approach_budget_s(0.15, 0.5)
-    assert slow == pytest.approx(2 * (math.pi / 0.15 + 0.15 / 0.5))
+    assert slow == pytest.approx(3 * (math.pi / 0.15 + 0.15 / 0.5))
     pkg = Path(__file__).resolve().parents[1]
     assert f'type="{goal["plugin"]}"' in (pkg / "dock_goal_checker_plugin.xml").read_text()
     assert "dock_goal_checker_plugin.xml" in (pkg / "CMakeLists.txt").read_text()

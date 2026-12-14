@@ -314,10 +314,10 @@ def _cap_speeds(
 #: At 3 cm 2 of 24 docks still hung that way (#846, q5090 master ``aa9279c25``), so the goal
 #: checker is ``DockGoalChecker``: the position latch survives the replan, see below.
 DIFF_DOCK_XY_TOLERANCE_M = 0.03
-#: Once inside the xy tolerance the base keeps "position reached" (``DockGoalChecker``, and
-#: through its tolerances the shim) until it is this much further out: the ~2 cm the in-place
-#: turn itself moves the base. So a dock is accepted up to 5 cm out in Nav2's frame, as a
-#: stateful checker already accepted it between two replans.
+#: Once inside the xy tolerance the base keeps "position reached" for its turn
+#: (``DockGoalChecker``, and through its tolerances the shim) until it is this much further out:
+#: the ~2 cm the in-place turn itself moves the base. The dock is still accepted only inside
+#: the tolerance.
 DIFF_DOCK_LATCH_RELEASE_MARGIN_M = 0.02
 #: The latch ends after this long without a goal check (``DockGoalChecker.latch_idle_expiry``):
 #: longer than the settle tree's waits between its FollowPaths, so one navigation keeps it and
@@ -326,12 +326,16 @@ DIFF_DOCK_LATCH_IDLE_EXPIRY_S = 3.0
 #: A dock not reached this long (s, Nav2's clock) after the base first came within
 #: ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of the goal fails its FollowPath with
 #: FAILED_TO_MAKE_PROGRESS (``DockGoalChecker``) into the tree's recovery, instead of hanging
-#: (#846: two docks still turning at 240 s). 20 s = the progress checker's
-#: ``movement_time_allowance``; the longest in-place turn (180 deg at 0.4 rad/s, ramped at
-#: 0.5 rad/s^2) takes 8.7 s. A base that turns slower gets two of its own longest turns
-#: (``dock_final_approach_budget_s``). Not yet measured on the aisle: ``DockGoalChecker`` logs
-#: each dock's final-approach time.
-DIFF_DOCK_FINAL_APPROACH_BUDGET_S = 20.0
+#: (#846: two docks still turning at 240 s). 30 s: a dock whose first turn ended outside the
+#: tolerance and was corrected once took 13.5 s (live, fake base with a pivot offset), so there
+#: is room for a second correction; the longest in-place turn (180 deg at 0.4 rad/s, ramped at
+#: 0.5 rad/s^2) takes 8.7 s. A base that turns slower gets three of its own longest turns
+#: (``dock_final_approach_budget_s``). On the q5090 aisle a dock without a correction took
+#: 0.4-7.0 s (24 docks, 2026-12-14); ``DockGoalChecker`` logs each dock's time.
+DIFF_DOCK_FINAL_APPROACH_BUDGET_S = 30.0
+#: The latch is never set closer than this (``DockGoalChecker.min_latch_radius``): a
+#: differential base cannot strafe, and at 1 cm of tolerance it could not get in (q5090 t3).
+DIFF_DOCK_MIN_LATCH_RADIUS_M = 0.01
 DIFF_DOCK_FINAL_APPROACH_RADIUS_M = 0.10
 DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
 #: The base counts as stopped below these (``DockGoalChecker``): measured odometry twist.
@@ -360,18 +364,19 @@ DOCK_VERIFY_TIMEOUT_MS = 200
 def dock_final_approach_budget_s(turn_rad_s: float, accel_rad_s2: float) -> float:
     """The final-approach budget for a base whose in-place turn is this fast.
 
-    ``DIFF_DOCK_FINAL_APPROACH_BUDGET_S``, or two half turns (onto the last path, then to the
-    goal heading) when the base needs longer: a turn of pi at ``turn_rad_s``, ramped up and down
-    at ``accel_rad_s2``, takes ``pi / turn_rad_s + turn_rad_s / accel_rad_s2``.
+    ``DIFF_DOCK_FINAL_APPROACH_BUDGET_S``, or three half turns (to the goal heading, back onto
+    the path for a correction, to the heading again) when the base needs longer: a turn of pi
+    at ``turn_rad_s``, ramped up and down at ``accel_rad_s2``, takes
+    ``pi / turn_rad_s + turn_rad_s / accel_rad_s2``.
 
     Example:
         >>> dock_final_approach_budget_s(0.4, 0.5)
-        20.0
+        30.0
         >>> round(dock_final_approach_budget_s(0.15, 0.5), 1)
-        42.5
+        63.7
     """
     half_turn_s = math.pi / turn_rad_s + turn_rad_s / accel_rad_s2
-    return max(DIFF_DOCK_FINAL_APPROACH_BUDGET_S, 2.0 * half_turn_s)
+    return max(DIFF_DOCK_FINAL_APPROACH_BUDGET_S, 3.0 * half_turn_s)
 
 
 def _dock_differential(params: dict[str, Any]) -> None:
@@ -391,10 +396,12 @@ def _dock_differential(params: dict[str, Any]) -> None:
     ``settle_tree`` re-checks the goal once the base has stood still.
 
     ``DockGoalChecker`` keeps "position reached" across the tree's 1 Hz replan to an unchanged
-    goal (upstream's checker and the shim both drop it on every new path, which handed a base at
-    the edge of the xy tolerance back to MPPI once a second), and fails a ``FollowPath`` whose
-    goal is not reached ``dock_final_approach_budget_s`` after the base came within
-    ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of it (#846).
+    goal, so the turn is not interrupted (upstream's checker and the shim both drop it on every
+    new path, which handed a base at the edge of the xy tolerance back to MPPI once a second).
+    It accepts the dock only inside ``DIFF_DOCK_XY_TOLERANCE_M``: a turn that ends outside is
+    corrected by the path follower, the latch set closer in next time. And it fails a
+    ``FollowPath`` whose goal is not reached ``dock_final_approach_budget_s`` after the base came
+    within ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of it (#846).
 
 
     Raises:
@@ -446,6 +453,7 @@ def _dock_differential(params: dict[str, Any]) -> None:
     goal["stateful"] = True  # the latch is the point; the plugin refuses false
     goal["latch_release_margin"] = DIFF_DOCK_LATCH_RELEASE_MARGIN_M
     goal["latch_idle_expiry"] = DIFF_DOCK_LATCH_IDLE_EXPIRY_S
+    goal["min_latch_radius"] = DIFF_DOCK_MIN_LATCH_RADIUS_M
     # The goal arrives in odom and steps with every map -> odom correction: only a step the
     # size of the tolerance is another goal.
     goal["goal_changed_xy"] = DIFF_DOCK_XY_TOLERANCE_M
