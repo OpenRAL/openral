@@ -151,11 +151,12 @@ def test_keepout_zone_is_the_peers_planar_arm_reach() -> None:
     assert zone["radius_m"] > desc.footprint_radius
 
 
-def test_a_peer_with_no_moving_link_has_no_keepout_zone() -> None:
-    """A peer whose collision model has no moving link (``pusht_2d``) reaches nowhere."""
+def test_a_peer_whose_reach_cannot_be_measured_is_refused() -> None:
+    """No collision model (``widowx``), no measurable reach: refused, never a missing zone."""
     mod = _launch_module()
     assert mod._peer_keepout_zones([]) == ""
-    assert mod._peer_keepout_zones([ScenePeer(name="b", robot_id="pusht_2d", domain=34)]) == ""
+    with pytest.raises(ROSConfigError, match=r"peer 'b'.*widowx.*no collision model"):
+        mod._peer_keepout_zones([ScenePeer(name="b", robot_id="widowx", domain=34)])
     with pytest.raises(ROSConfigError, match=r"peer 'b'.*nosuchrobot"):
         mod._peer_keepout_zones([ScenePeer(name="b", robot_id="nosuchrobot", domain=34)])
 

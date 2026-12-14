@@ -179,8 +179,11 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             "peer_world_frame",
-            default_value="world",
-            description="The frame the robots of a scene share; peer poses are read in it.",
+            default_value="",
+            description=(
+                "The frame the robots of a scene share, where peer poses are read. Empty: "
+                "`openral_core.SHARED_SCENE_FRAME`."
+            ),
         ),
         DeclareLaunchArgument(
             "cmd_vel_relay",
@@ -208,7 +211,7 @@ def _payload_scan_filter_nodes(
     slam_backend: str,
     use_sim_time: object,
     peer_zones: str = "",
-    peer_world_frame: str = "world",
+    peer_world_frame: str = "",
 ) -> list[object]:
     """The scan filter that rides with Nav2.
 
@@ -229,7 +232,7 @@ def _payload_scan_filter_nodes(
 
     Raises:
         ROSConfigError: ``peer_zones`` is set on the ``visual`` backend, where no node
-            would apply it.
+            would apply it, or without ``robot_yaml`` (a zone is held off the chassis outline).
     """
     from launch_ros.actions import Node  # reason: launch-time only
     from launch_ros.parameter_descriptions import ParameterValue
@@ -245,10 +248,15 @@ def _payload_scan_filter_nodes(
             )
         return nodes
     params: dict[str, object] = {"use_sim_time": use_sim_time}
+    if peer_zones.strip() and not robot_yaml:
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError("peer_zones needs robot_yaml: a zone is held off the chassis")
     if peer_zones.strip():
         # A str ParameterValue: launch_ros would YAML-parse a bare JSON string into a list.
         params["peer_zones"] = ParameterValue(peer_zones, value_type=str)
-        params["world_frame"] = peer_world_frame
+        if peer_world_frame:  # else the node's default, the shared scene frame
+            params["world_frame"] = peer_world_frame
     if robot_yaml:
         params["robot_yaml"] = robot_yaml
     nodes.append(

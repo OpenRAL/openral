@@ -36,7 +36,7 @@ cuVSLAM + nvblox `/map` for visual.
 | `robot_yaml` | `""` | Rewrites the params with `RobotDescription.nav2_param_overrides()` (footprint, radius, inflation, motion model), clamps Nav2's velocity limits to the manifest's `max_base_*` bounds, docks a differential base through the rotation shim (below), sizes the backup-recovery tree (below; without `robot_yaml` Nav2's stock tree runs), and enables the scan filter's self half |
 | `payload_scan_filter` | `true` | Run `payload_scan_filter_node` (lidar backend only) |
 | `peer_zones` | `""` | Keep-out circles around the scene's peer robots (below); filled by the deploy launch. Refused without the scan filter |
-| `peer_world_frame` | `world` | The frame the scene's robots share, where peer poses are read |
+| `peer_world_frame` | `""` | The frame the scene's robots share, where peer poses are read; empty is `openral_core.SHARED_SCENE_FRAME` (`world`) |
 | `cmd_vel_relay` | `false` | Run `twist_to_action_relay_node.py` (see below) |
 | `use_sim_time` / `autostart` / `use_composition` | `true` / `true` / `False` | Passed to Nav2 |
 
@@ -93,8 +93,9 @@ a `peer_zones` list, one circle per peer:
 
 The scan filter adds each circle to the scan: a beam that enters one returns where it
 enters (`add_zone_returns`). Nav2 needs no extra layer or plugin: the costmaps mark,
-inflate and clear the zone, and the collision monitor slows for it, exactly as for a pillar
-the lidar sees. An OpenAMRobot therefore stops with its chassis outside 0.898 m of a peer's
+inflate and clear the zone exactly as for a pillar the lidar sees. (The collision monitor
+reads the same scan, but its only polygon ships disabled.) Zones are added before the
+payload and self halves drop beams, so a dropped beam stays dropped. An OpenAMRobot therefore stops with its chassis outside 0.898 m of a peer's
 base: about 1.19 m centre to centre side by side, 1.31 m nose-on.
 
 | Case | What happens |
@@ -102,7 +103,11 @@ base: about 1.19 m centre to centre side by side, 1.31 m nose-on.
 | Peer pose older than `peer_pose_max_age_s` (1 s) | The zone stays where the peer was last seen; a warning every 5 s. A peer is never assumed gone |
 | Peer never heard, or this robot has no `world` pose | No zone can be placed; a warning every 5 s |
 | The peer drives away | The zone moves with it and the scan clears the old one, as it clears any obstacle that left |
-| This base is already inside a zone (spawned close, or the peer drove up) | The zone is held `peer_zone_clearance_m` (0.1 m) past this chassis (`held_zone_radius`): the base can drive out, not further in; a warning every 5 s |
+| This base is inside a zone when it first sees the peer, or the peer drives up | The zone is held `peer_zone_clearance_m` (0.1 m) past this chassis's reach (`held_zone_radius`), so the base can drive out, and grows back as it does; a warning every 5 s |
+| This base drives toward a peer | The zone stays where it is: it never gives way to the base's own motion |
+| A goal inside a zone | Not refused up front. Only the arc facing the lidar is marked (one return per beam), and the planner's 0.5 m goal tolerance may aim at a cell behind it; the base cannot cross the arc, so the goal is never reached and fails through Nav2's recovery |
+| A peer whose manifest has no collision model | The deploy launch refuses to start: its reach cannot be measured |
+| `peer_zones` without `robot_yaml` | Refused: the zone is held off the manifest's chassis outline |
 | `visual` profile (no scan) | The deploy launch warns that no zone is kept; `nav2.launch.py` refuses `peer_zones` there |
 
 Limits: a zone is seen like any obstacle, so only inside the costmaps' `obstacle_max_range`
@@ -110,7 +115,8 @@ Limits: a zone is seen like any obstacle, so only inside the costmaps' `obstacle
 behind it; on a bearing with no return at all (open space past the sensor's range) a mark
 stays until one passes, as for any obstacle. On `deploy run` the platform's own Nav2 drives
 a real OpenAMRobot (ADR-0127) and does not read this scan, so real robots get no zone from
-this package. `tests/integration/test_nav2_peer_keepout_live.py` runs it against real Nav2.
+this package. Each peer costs one rclpy TF listener on the peer's domain; a real peer's
+high-rate `/tf` has not been measured against the scan callback. `tests/integration/test_nav2_peer_keepout_live.py` runs it against real Nav2.
 
 ## The Nav2 and safety-kernel boundary
 

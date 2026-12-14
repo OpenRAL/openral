@@ -566,6 +566,10 @@ def _peer_keepout_zones(peers: list[ScenePeer]) -> str:
     (a bare base) has no circle. Scene carriers and carried objects are not in a manifest's
     model, so they are not covered.
 
+    Raises:
+        ROSConfigError: A peer's manifest has no collision model (or no manifest is known):
+            its reach cannot be measured, and a peer is never left without a zone silently.
+
     Example:
         >>> import json
         >>> zones = json.loads(
@@ -576,12 +580,18 @@ def _peer_keepout_zones(peers: list[ScenePeer]) -> str:
         >>> 0.85 < zones[0]["radius_m"] < 0.95
         True
     """
+    from openral_core.exceptions import ROSConfigError
     from openral_safety.envelope_loader import collision_params_from_description
 
     zones: list[dict[str, object]] = []
     for peer in peers:
         description = _peer_description(peer)
         collision = collision_params_from_description(description)
+        if int(cast("int", collision.get("collision_n_links", 0))) <= 0:
+            raise ROSConfigError(
+                f"peer {peer.name!r} (robot_id {peer.robot_id!r}): its manifest has no "
+                "collision model, so Nav2's keep-out zone around it cannot be sized (#768)"
+            )
         reach = _ReachModel(
             collision,
             [j.position_limits for j in description.joints],
@@ -3144,7 +3154,7 @@ def _build_nav2_include(
     use_sim_time: bool,
     slam_backend: str = "lidar",
     peer_zones: str = "",
-    peer_world_frame: str = "world",
+    peer_world_frame: str = "",
 ) -> object:
     """Construct the IncludeLaunchDescription for upstream Nav2.
 
@@ -5885,7 +5895,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     use_sim_time=use_sim_time,
                     slam_backend=slam_backend,
                     peer_zones=peer_zones,
-                    peer_world_frame=world_pose.frame_id if world_pose else "world",
+                    peer_world_frame=world_pose.frame_id if world_pose else "",
                 ),
             )
         )

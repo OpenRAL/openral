@@ -229,7 +229,7 @@ def test_peer_zones_reach_the_scan_filter_or_the_launch_refuses() -> None:
     zones = '[{"name": "b", "domain": 34, "base_frame": "base_footprint", "radius_m": 0.898}]'
 
     (node,) = mod._payload_scan_filter_nodes(
-        robot_yaml="",
+        robot_yaml="robots/openamrobot_v2/robot.yaml",
         slam_backend="lidar",
         use_sim_time=True,
         peer_zones=zones,
@@ -251,6 +251,11 @@ def test_peer_zones_reach_the_scan_filter_or_the_launch_refuses() -> None:
     with pytest.raises(ROSConfigError, match="visual Nav2 profile has no scan"):
         mod._payload_scan_filter_nodes(
             robot_yaml="", slam_backend="visual", use_sim_time=True, peer_zones=zones
+        )
+    # The zone is held off the chassis outline, which only the manifest gives.
+    with pytest.raises(ROSConfigError, match="peer_zones needs robot_yaml"):
+        mod._payload_scan_filter_nodes(
+            robot_yaml="", slam_backend="lidar", use_sim_time=True, peer_zones=zones
         )
 
 

@@ -158,7 +158,11 @@ def test_a_goal_inside_a_peers_zone_is_not_reached_until_the_peer_leaves(tmp_pat
         # The peer is off the air from here on: the goal below runs against a zone whose
         # pose is stale, and it must still be there.
         _wait_for(files["filter"], "keeping its keep-out zone where it was last seen", 20.0)
-        refused = _goal(goal_x, 0.0, 0.0, timeout_s=75.0)
+        # Walked up in steps: a zone that gave way to the base's own approach (its radius
+        # recomputed from the live distance) let three short goals park it at the peer.
+        for step_x in (0.75, 1.1):
+            _goal(step_x, 0.0, 0.0, timeout_s=30.0)
+        refused = _goal(goal_x, 0.0, 0.0, timeout_s=60.0)
         blocked = json.loads(files["pose"].read_text())
 
         # The peer comes back 10 m away: its zone follows it, and the scan clears the old one.
@@ -192,7 +196,9 @@ def test_a_base_that_starts_inside_a_peers_zone_can_drive_out(tmp_path: Path) ->
         arrived = json.loads(files["pose"].read_text())
     nav_log = files["nav2"].read_text(errors="replace")
 
-    assert "inside peer 'b'" in files["filter"].read_text(errors="replace")
+    assert "this base is inside its keep-out zone (0.8" in files["filter"].read_text(
+        errors="replace"
+    )
     assert "SUCCEEDED" in result, f"{result}\n{nav_log[-4000:]}"
     assert math.hypot(arrived["x"] - goal[0], arrived["y"] - goal[1]) < 0.05, arrived
     assert math.hypot(arrived["x"] - peer[0], arrived["y"] - peer[1]) - _HALF_WIDTH_M > radius

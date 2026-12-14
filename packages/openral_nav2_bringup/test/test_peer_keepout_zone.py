@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from openral_core.exceptions import ROSConfigError
 from openral_nav2_bringup.payload_scan_filter_node import (
     add_zone_returns,
     held_zone_radius,
@@ -106,6 +107,40 @@ def test_a_base_inside_the_zone_gets_it_held_off_its_chassis() -> None:
     assert held_zone_radius(0.898, 0.3, keep_clear) == 0.0
 
 
+def test_the_zone_never_gives_way_to_the_bases_own_approach() -> None:
+    """Driving up to a peer that stands still leaves the wall where it is (review of #854).
+
+    Recomputing the held radius from the live distance kept the wall a constant 0.56 m
+    ahead of the base all the way in: three short goals parked it at 0.80 m again.
+    """
+    keep_clear = 0.46 + 0.1
+    held: float | None = None
+    for i, distance in enumerate((3.0, 1.5, 1.35, 1.1, 0.8, 0.6)):
+        held = held_zone_radius(0.898, distance, keep_clear, held_m=held, may_shrink=i == 0)
+        assert held == pytest.approx(0.898), distance
+
+    # Spawned inside, the zone gives way once, then only grows back as the base drives out.
+    held = held_zone_radius(0.898, 0.8, keep_clear, held_m=None, may_shrink=True)
+    assert held == pytest.approx(0.24)
+    held = held_zone_radius(0.898, 0.7, keep_clear, held_m=held, may_shrink=False)
+    assert held == pytest.approx(0.24), "a step toward the peer must not move the wall"
+    for distance, expected in ((1.0, 0.44), (1.3, 0.74), (1.6, 0.898), (1.2, 0.898)):
+        held = held_zone_radius(0.898, distance, keep_clear, held_m=held, may_shrink=False)
+        assert held == pytest.approx(expected), distance
+    # The peer drove up (it moved): the zone gives way again.
+    assert held_zone_radius(0.898, 0.9, keep_clear, held_m=0.898, may_shrink=True) == pytest.approx(
+        0.34
+    )
+
+
+def test_a_beam_stopped_short_of_its_range_gets_no_zone_return() -> None:
+    """A finite reading under ``range_min`` is something too close to range, not "no return"."""
+    ranges = [0.02] * _N_BEAMS  # under range_min (0.05)
+    assert _add(ranges, [_ZONE]) == ranges
+    out = _add([math.nan] * _N_BEAMS, [_ZONE])
+    assert any(math.isfinite(r) for r in out), "a beam with no reading at all takes the zone"
+
+
 def test_peer_zones_parameter() -> None:
     zone = '{"name": "b", "domain": 34, "base_frame": "base_footprint", "radius_m": 0.898}'
     assert parse_peer_zones("") == []
@@ -118,5 +153,5 @@ def test_peer_zones_parameter() -> None:
         zone.replace("0.898", "-1").join("[]"),
         zone.replace("34", "999").join("[]"),
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ROSConfigError, match="peer_zones"):
             parse_peer_zones(bad)
