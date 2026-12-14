@@ -1026,6 +1026,20 @@ def test_a_measured_base_twist_is_odoms_over_the_command() -> None:
         _ = hal.base_twist
 
 
+def test_an_estop_drops_the_measured_base_twist_of_a_frozen_scene() -> None:
+    """#849: a scene that freezes under the e-stop latch (a sidecar of its own) never steps
+    to refresh its last measured twist, so the latch drops it: the frozen base reads still."""
+    model, data = _build_planar_base_mjcf()
+    env = FakeSimEnv(action_dim=11, handles=(model, data))
+    hal = SimAttachedHAL(env, _two_dof_description(), body_twist_dt_s=0.05)
+    hal.connect()
+    hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.3, 0, 0, 0, 0, 0.1]}
+    assert hal.base_twist == pytest.approx((0.3, 0.0, 0.0, 0.0, 0.0, 0.1))
+    hal.estop()
+    assert hal.idle_step() is False  # frozen: nothing re-measures the base
+    assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
 def test_idle_step_clears_base_twist_for_odom() -> None:
     """An idle HOLD step stops the base, so ``base_twist`` must read zero after it.
 

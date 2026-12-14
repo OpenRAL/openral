@@ -4249,8 +4249,8 @@ class IsaacManifestScene(IsaacSceneBase):
         """
         before = self._base_pose
         self._base_pose = kinematic_base_step(before, vx, vy, wyaw, self._base_dt)
-        self._place_robot()
         self._kinematic_twist = planar_body_twist(before, self._base_pose, self._base_dt)
+        self._place_robot()
 
     def _world_pose(self) -> tuple[float, float, float, float]:
         """World ``(x, y, z, yaw)`` of the robot root (``_planar_world``), plus the mount height."""

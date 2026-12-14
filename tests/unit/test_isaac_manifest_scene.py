@@ -424,8 +424,8 @@ def test_kinematic_base_odom_twist_is_the_motion_not_the_command(
     wrap); a step that leaves it still reads zero, whatever was commanded before it.
     """
     mod = _manifest_scene_mod
-    step = mod.kinematic_base_step  # type: ignore[attr-defined]
-    measure = mod.planar_body_twist  # type: ignore[attr-defined]
+    step = mod.kinematic_base_step  # type: ignore[attr-defined]  # reason: fixture-loaded module
+    measure = mod.planar_body_twist  # type: ignore[attr-defined]  # reason: fixture-loaded module
     assert panda_mobile.action_spec is not None
     hz = panda_mobile.action_spec.control_freq_hz
     assert hz is not None

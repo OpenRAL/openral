@@ -256,8 +256,9 @@ class MobileBaseBridge:
         msg.pose.pose.orientation.z = qz
         msg.pose.pose.orientation.w = qw
         # Twist in the child (base_link) frame per REP-105 (``bt`` resolved above
-        # from the snapshot or the HAL): the HAL's ``base_twist``, measured where the
-        # backend measures it (the Isaac bases, the MuJoCo AMR twin), else the
+        # from the snapshot or the HAL): the HAL's ``base_twist`` — a backend's own
+        # held setpoint (``read_base_twist``: the G1 WBC command, the AMR twin's wheel
+        # measurement), else a measured ``obs["base_twist"]`` (the Isaac bases), else the
         # latched command its exact Euler integration follows; absent → zero.
         msg.twist.twist.linear.x = float(bt[0])
         msg.twist.twist.linear.y = float(bt[1])

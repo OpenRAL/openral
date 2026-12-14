@@ -2423,12 +2423,17 @@ class SimAttachedHAL:
         """Latch e-stop: commands are dropped (logged once) and idle does not step.
 
         The latch survives a reconnect; only ``reset_estop`` clears it. The base stops
-        and a half-staged slot group is dropped (the watermark is kept).
+        and a half-staged slot group is dropped (the watermark is kept). So is the last
+        measured base twist (``base_twist``): a scene that freezes while latched (a sidecar
+        of its own) never steps to refresh it, and a frozen base is still; one that keeps
+        stepping its hold measures it again on the next step (#849).
         """
         self._estop_latched = True
         self._latched_drop_logged = False
         self._held_twist = None
         self._latch_twist(None)  # /odom: the base is stopped
+        if self._last_obs is not None:
+            self._last_obs.pop("base_twist", None)
         self._stager.discard()
 
     # ── Helpers exposed to the lifecycle node ──────────────────────────
@@ -2825,12 +2830,11 @@ class SimAttachedHAL:
 
     @property
     def base_twist(self) -> tuple[float, float, float, float, float, float]:
-        """Last commanded base body twist ``(vx, vy, vz, wx, wy, wz)``.
+        """The base body twist ``(vx, vy, vz, wx, wy, wz)`` ``/odom`` publishes.
 
-        In the ``base_link`` frame. The base advances by exact Euler
-        integration of this command, so it is the base's velocity — the
-        panda_mobile lifecycle node publishes it as the ``/odom`` twist.
-        Zeroed once a non-BODY_TWIST action is sent or an idle HOLD step runs.
+        In the ``base_link`` frame. By default the last commanded twist: the MuJoCo
+        planar base advances by exact Euler integration of it, so it is the base's
+        velocity. Zeroed once a non-BODY_TWIST action is sent or an idle HOLD step runs.
         A backend that holds its own velocity setpoint (``read_base_twist()``: the
         G1 GR00T WBC command, which arm actions leave standing) reports it instead, as does
         one whose observation measures it (``obs["base_twist"]``: the Isaac wheel-driven base,
