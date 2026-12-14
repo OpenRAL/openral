@@ -10973,3 +10973,99 @@ TEST_F(LifecycleKernelTest, ACarriedPayloadInAPeerCellStops) {
   EXPECT_NE(rig.collision_evidence.find(R"("collision_kind":"peer")"), std::string::npos)
       << rig.collision_evidence;
 }
+
+// #793 item 1: a peer the cameras see is in the octomap too, and the world phase runs
+// first. The stop is the world phase's, unchanged; only its report says "peer" when the
+// peer grid also holds the cell, so the reasoner is told to wait for the robot, not to
+// clear an obstacle.
+TEST_F(LifecycleKernelTest, AWorldCellAPeerAlsoOccupiesIsReportedAsAPeerStop) {
+  // Control: the same world cell with no peer in it stays a world stop.
+  GraspRig world("kernel_peer_relabel_control", peer_params());
+  world.peer_voxels = empty_like(world.voxels);
+  world.start();
+  world.warm(nullptr, 0.0, 200);
+  EXPECT_FALSE(world.offer(nullptr, 0.0));
+  EXPECT_TRUE(world.node->fault_latched());
+  world.spin_for(200);  // the failure report
+  EXPECT_EQ(evidence_field(world.collision_evidence, "collision_kind"), "world")
+      << world.collision_evidence;
+
+  GraspRig rig("kernel_peer_relabel", peer_params());
+  rig.peer_voxels = rig.voxels;
+  rig.start();
+  rig.warm(nullptr, 0.0, 200);
+  EXPECT_FALSE(rig.offer(nullptr, 0.0));
+  EXPECT_TRUE(rig.node->fault_latched()) << "the same latched stop as the control";
+  EXPECT_EQ(rig.node->chunks_dropped(), world.node->chunks_dropped());
+  rig.spin_for(200);
+  EXPECT_EQ(evidence_field(rig.collision_evidence, "collision_kind"), "peer")
+      << rig.collision_evidence;
+  // Still the world phase's hit: the cell is named in the world grid, as in the control.
+  EXPECT_EQ(evidence_field(rig.collision_evidence, "link_b_or_object"), "voxel_0")
+      << rig.collision_evidence;
+  EXPECT_EQ(evidence_field(rig.collision_evidence, "link_b_or_object"),
+            evidence_field(world.collision_evidence, "link_b_or_object"));
+}
+
+// The relabel is on the report only: a carried payload's world contact that
+// `payload_world_contact_refuses` refuses without latching is still refused without
+// latching when a peer holds the cell. (Relabelling before that decision would have
+// turned the refusal into a latch: "self or peer" never takes the refusal.)
+TEST_F(LifecycleKernelTest, APeerRelabelDoesNotTurnAPayloadWorldRefusalIntoALatch) {
+  for (const bool peer_in_cell : {false, true}) {
+    auto params = place_declaration_params();
+    params.emplace_back("payload_world_contact_refuses", true);
+    params.emplace_back("hal_mode", std::string("sim"));  // the flag is sim-only
+    params.emplace_back("peer_voxel_enabled", true);
+    GraspRig rig(peer_in_cell ? "kernel_peer_relabel_payload" : "kernel_peer_relabel_payload_ctl",
+                 params);
+    rig.voxels = declared_target_voxels();
+    rig.peer_voxels = peer_in_cell ? rig.voxels : empty_like(rig.voxels);
+    rig.start();
+    // Stamped well in the past: the declaration has lapsed, nothing allows the contact.
+    const std::int64_t stamp_ns = rig.now_ns() - 10'000'000'000LL;
+    rig.state_fn = [stamp_ns](std::int64_t now_ns) {
+      return declared_carry_state(now_ns, stamp_ns, 1.5, true, 1, 0.10, 0.0, "pinch_fallback",
+                                  "ambiguous:trk3,trk4");
+    };
+    rig.warm(nullptr, 0.0, 300);
+    EXPECT_FALSE(rig.offer_chunk(nullptr, 0.0, declared_carry_chunk(), 600)) << peer_in_cell;
+    EXPECT_FALSE(rig.node->fault_latched())
+        << "refused, never latched, with or without a peer in the cell: " << peer_in_cell;
+    EXPECT_GT(rig.node->chunks_dropped(), 1U);
+    rig.spin_for(200);
+    EXPECT_EQ(evidence_field(rig.collision_evidence, "link_a"), "attached:sim:obj_main")
+        << rig.collision_evidence;
+    EXPECT_EQ(evidence_field(rig.collision_evidence, "collision_kind"),
+              peer_in_cell ? "peer" : "world")
+        << rig.collision_evidence;
+  }
+}
+
+// #793 item 1 (smaller gap): a peer stop named only `peer_voxel_<n>`, an index into a grid
+// the kernel does not republish. Its evidence now says where that cell is, in base_frame,
+// in the same fields a world cell uses.
+TEST_F(LifecycleKernelTest, APeerStopSaysWhereItsCellIs) {
+  GraspRig rig("kernel_peer_cell_centre", peer_params());
+  rig.peer_voxels = rig.voxels;
+  rig.voxels = empty_like(rig.voxels);
+  rig.start();
+  rig.warm(nullptr, 0.0, 200);
+  EXPECT_FALSE(rig.offer(nullptr, 0.0));
+  EXPECT_TRUE(rig.node->fault_latched());
+  rig.spin_for(200);
+  const std::string& evidence = rig.collision_evidence;
+  EXPECT_EQ(evidence_field(evidence, "link_b_or_object"), "peer_voxel_0") << evidence;
+  const auto at = evidence.find(R"("world_cell_center_m":[)");
+  ASSERT_NE(at, std::string::npos) << evidence;
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  ASSERT_EQ(
+      std::sscanf(evidence.c_str() + at, R"("world_cell_center_m":[%lf,%lf,%lf])", &x, &y, &z), 3)
+      << evidence;
+  EXPECT_NEAR(x, 0.05, 1e-9);  // grasp_target_voxels: one 25 mm cell centred on (0.05, 0, 0)
+  EXPECT_NEAR(y, 0.0, 1e-9);
+  EXPECT_NEAR(z, 0.0, 1e-9);
+  EXPECT_NE(evidence.find(R"("world_grid_origin_m":[)"), std::string::npos) << evidence;
+}

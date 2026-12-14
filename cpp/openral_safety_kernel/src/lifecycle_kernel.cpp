@@ -1874,6 +1874,22 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           return link_name(n.idx);
         }
       };
+      // #793: does the peer grid hold the place of world cell `idx`? The grids are on
+      // different lattices, so the world cell's centre is looked up in the peer grid, which
+      // was checked fresh and in the world grid's frame before any phase ran. Report-only.
+      const auto world_cell_in_peer_grid = [this](int idx) -> bool {
+        const long long sx = voxel_grid_.sx;
+        const long long sxy = sx * voxel_grid_.sy;
+        if (!peer_voxel_enabled_ || peer_grid_.occupancy == nullptr || idx < 0 || sxy <= 0 ||
+            idx >= sxy * voxel_grid_.sz) {
+          return false;
+        }
+        const Vec3 c =
+            voxel_center(voxel_grid_, static_cast<int>(idx % sx),
+                         static_cast<int>((idx % sxy) / sx), static_cast<int>(idx / sxy));
+        const long cell = grid_cell_of(peer_grid_, inverse_rigid(peer_grid_.pose), c);
+        return cell >= 0 && peer_grid_.occupancy[cell] != 0;
+      };
       const auto trip_str = [&](const WsTrip& t) -> std::string {
         // The pair's depth and why the workspace did not tolerate it (`workspace_denied`:
         // 1 not a hand link, 2 speed, 3 lead, 4 cell outside the box; 0 none or a provider
@@ -1937,6 +1953,14 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
         const std::string a = name_str(na);
         const std::string b = name_str(nb);
+        // #793: a peer the cameras see is in the octomap too, and the world phase runs before
+        // the peer phase, so its stop read "world". When the peer grid also holds the tripped
+        // world cell, the REPORT says "peer". Only the report: every decision below still
+        // reads `kind`, so what stops, refuses or latches is unchanged.
+        const char* reported = kind;
+        if (std::strcmp(kind, "world") == 0 && nb.tag == 'v' && world_cell_in_peer_grid(nb.idx)) {
+          reported = "peer";
+        }
         ++chunks_dropped_;
         // Advisory band (#176): a declared payload's own receptacle contact is
         // refused, not latched — chunk dropped, skill may retry, instead of an
@@ -1955,7 +1979,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                                           std::strcmp(kind, "world") == 0)) {
           ++payload_world_refusals_;
           last_drop_reason_ = "payload_world_contact";
-          publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
+          publish_collision_failure(*msg, reported, a, b, step, hit, q_fk_);
           set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_PAYLOAD_WORLD,
                             "payload_world_contact", msg->rskill_id, msg->trace_id);
           RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
@@ -1972,7 +1996,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (hit.advisory && advisory_refusals_ < place_advisory_max_consecutive_) {
           ++advisory_refusals_;
           last_drop_reason_ = "collision_advisory";
-          publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
+          publish_collision_failure(*msg, reported, a, b, step, hit, q_fk_);
           // Typed and non-latching on the status topic like every other drop: a runner waiting
           // for this chunk's application learns it was refused instead of timing out on it.
           set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_PLACE_ADVISORY,
@@ -1981,8 +2005,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                       "safety.collision_advisory kind=%s a=%s b=%s step=%d min_distance_m=%g "
                       "sweep_min_distance_m=%g place_target=%s consecutive=%llu/%llu "
                       "(action refused, no latch)",
-                      kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
-                      place_declaration_target_.c_str(),
+                      reported, a.c_str(), b.c_str(), step, hit.min_distance,
+                      hit.sweep_min_distance, place_declaration_target_.c_str(),
                       static_cast<unsigned long long>(advisory_refusals_),
                       static_cast<unsigned long long>(place_advisory_max_consecutive_));
           span->SetAttribute("safety.severity", "advisory");
@@ -1998,8 +2022,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         last_drop_reason_ = "collision";
         fault_latch_ = true;
         last_estop_at_ = std::chrono::steady_clock::now();
-        publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
-        set_safety_status(true, openral_msgs::msg::SafetyStatus::KIND_COLLISION, kind,
+        publish_collision_failure(*msg, reported, a, b, step, hit, q_fk_);
+        set_safety_status(true, openral_msgs::msg::SafetyStatus::KIND_COLLISION, reported,
                           msg->rskill_id, msg->trace_id);
         std_msgs::msg::Empty estop_msg;
         estop_pub_->publish(estop_msg);
@@ -2026,7 +2050,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             "workspace_gate_active=%d hand_speed_mps=%g "
             "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s "
             "task_box_live=%d",
-            kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
+            reported, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
             static_cast<unsigned>(view.control_mode), msg->rskill_id.c_str(),
             static_cast<int>(hit.place_allowance_active),
             hit.place_allowance_active ? place_declaration_target_.c_str() : "",
@@ -2058,7 +2082,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // adjudicator that subtracts this number from a mesh-level probe must
         // not read it as the hull depth (#191/#202, 2026-09-04 battery).
         span->SetAttribute("safety.depth_is_box_bound", hit.depth_is_box_bound);
-        span->AddEvent(otel::kSafetyViolationEventName, {{"safety.kind", kind}});
+        span->AddEvent(otel::kSafetyViolationEventName, {{"safety.kind", reported}});
         span->End();
       };
 
@@ -2549,8 +2573,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // contact exemption applies: a peer cell trips wherever it is.
         // Reported as kind "peer" (#767): a stop against another robot reads apart from a
         // world stop on /openral/safety_status and in the evidence; the check is unchanged.
-        // Known limit: a peer the cameras see can trip the world-octomap phase above first and
-        // is then still reported "world"; checking world hits against the peer grid is a follow-up.
+        // A peer the cameras see can trip the world-octomap phase above first: `report` then
+        // says "peer" when this grid also holds that world cell (#793); the phase order stays.
         if (peer_voxel_enabled_) {
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
@@ -5064,19 +5088,23 @@ void SafetyKernelLifecycleNode::publish_collision_failure(
   // two grids inside one `/clock` tick, which quantises every stamp in the
   // graph; the origin is exact. Disclosure only: nothing here gates, and the
   // value is the grid the check above actually ran against.
-  if (link_b.rfind("voxel_", 0) == 0) {
-    oss << R"(,"world_grid_origin_m":[)" << voxel_grid_.pose.t.x << ',' << voxel_grid_.pose.t.y
-        << ',' << voxel_grid_.pose.t.z << ']';
+  // A peer cell (`peer_voxel_<n>`, #793) is located the same way, in the peer grid: the
+  // field names say "world" for the frame the cell is in, not for which grid tripped.
+  const bool peer_cell = link_b.rfind("peer_voxel_", 0) == 0;
+  if (peer_cell || link_b.rfind("voxel_", 0) == 0) {
+    const VoxelGrid& grid = peer_cell ? peer_grid_ : voxel_grid_;
+    oss << R"(,"world_grid_origin_m":[)" << grid.pose.t.x << ',' << grid.pose.t.y << ','
+        << grid.pose.t.z << ']';
     // WHERE that cell is, in base_frame. The grid's dimensions are not in the evidence,
     // so the index alone cannot be decoded: a stop read "hit voxel_467357" and gave the
     // reasoner and an operator no place to look.
-    const long long sx = voxel_grid_.sx;
-    const long long sxy = sx * voxel_grid_.sy;
-    const char* digits = link_b.c_str() + 6;
+    const long long sx = grid.sx;
+    const long long sxy = sx * grid.sy;
+    const char* digits = link_b.c_str() + (peer_cell ? 11 : 6);
     char* end = nullptr;
     const long long idx = std::strtoll(digits, &end, 10);
-    if (end != digits && *end == '\0' && idx >= 0 && idx < sxy * voxel_grid_.sz) {
-      const Vec3 c = voxel_center(voxel_grid_, static_cast<int>(idx % sx),
+    if (end != digits && *end == '\0' && idx >= 0 && idx < sxy * grid.sz) {
+      const Vec3 c = voxel_center(grid, static_cast<int>(idx % sx),
                                   static_cast<int>((idx % sxy) / sx), static_cast<int>(idx / sxy));
       oss << R"(,"world_cell_center_m":[)" << c.x << ',' << c.y << ',' << c.z << ']';
     }

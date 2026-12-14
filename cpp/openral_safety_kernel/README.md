@@ -291,7 +291,14 @@ only by base dofs) are skipped; base clearance is Nav2's. The grid is never assu
 overflowing, late (`peer_voxel_deadline_ms`), stale or from the future beyond
 `peer_voxel_data_age_budget_ms` (either sign), or in another frame than the world grid drops the
 chunk (`peer_voxel_unavailable|overflow|stale|from_future|frame`, non-latching). Configure refuses
-the deadline or budget outside the world grid's caps. Evidence names the cell `peer_voxel_<n>`.
+the deadline or budget outside the world grid's caps. Evidence names the cell `peer_voxel_<n>`
+and gives its base-frame centre (`world_cell_center_m`, with the peer grid's origin in
+`world_grid_origin_m`).
+
+A peer the cameras see is in the octomap too, and the world phase runs first, so that stop is the
+world phase's. Its report says `collision_kind: "peer"` when the peer grid also holds the tripped
+world cell (the cell's centre looked up in the peer grid; the cell stays named `voxel_<n>`). Only
+the label changes: the phase order and what stops, refuses or latches do not (#793).
 
 ### Distance-graded velocity scaling — off by default
 

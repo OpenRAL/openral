@@ -15596,7 +15596,10 @@ class CollisionEvidence(_FailureEvidenceBase):
         kind: Discriminator (always ``"collision"``).
         collision_kind: ``"self"`` (link vs link), ``"world"`` (link vs
             obstacle) or ``"peer"`` (link vs another robot of the scene, its
-            ``/openral/peer_voxels`` grid, ADR-0137).
+            ``/openral/peer_voxels`` grid, ADR-0137). Also ``"peer"`` when the
+            world-octomap check tripped on a cell the peer grid holds too (a peer
+            the cameras see, issue #793): ``link_b_or_object`` is then the world
+            cell, ``voxel_<n>``, not ``peer_voxel_<n>``.
         link_a: Robot link whose collision volume tripped the check.
         link_b_or_object: The other robot link (self-collision) or the world
             object / occupancy region (world-collision).
@@ -15657,7 +15660,8 @@ class CollisionEvidence(_FailureEvidenceBase):
             ``payload_evidence_kind``, when present and bounded.
         world_grid_origin_m: Base-frame position of voxel ``(0,0,0)``'s minimum
             corner in the occupancy grid **this check ran against**, when the
-            other party is a world voxel; ``None`` otherwise and on any
+            other party is a world voxel or a peer cell (``peer_voxel_<n>``: the
+            peer grid's origin); ``None`` otherwise and on any
             producer that predates the field. The kernel names its cell only
             as ``voxel_<n>``, an index into a grid it does not republish, so a
             consumer has to pair that index with a grid of its own — and the
@@ -15666,10 +15670,11 @@ class CollisionEvidence(_FailureEvidenceBase):
             names a different cell. Matching on a stamp cannot separate two
             grids inside one clock tick (`/clock` quantises every stamp in the
             graph to the tick); matching on this origin is exact.
-        world_cell_center_m: Base-frame centre of that world voxel, when the other
-            party is one; ``None`` otherwise and on any producer that predates the
-            field. The grid's dimensions are not in the evidence, so without it the
-            index names no place a reasoner or an operator can look at.
+        world_cell_center_m: Base-frame centre of that world voxel or peer cell, when
+            the other party is one; ``None`` otherwise and on any producer that predates
+            the field (a peer cell: before issue #793). The grid's dimensions are not in
+            the evidence, so without it the index names no place a reasoner or an operator
+            can look at.
     """
 
     #: Sentinel ``horizon_step`` for a reactive (measured-state) collision.

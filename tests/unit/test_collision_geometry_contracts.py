@@ -519,6 +519,24 @@ def test_a_world_voxel_stop_says_where_the_cell_is() -> None:
     assert older.workspace_declaration_live is None
 
 
+def test_a_peer_stop_says_where_its_cell_is_in_either_grid() -> None:
+    """#793: a peer the cameras see trips the world phase, reported as `peer` on the world
+    cell (`voxel_<n>`); a peer-phase stop names `peer_voxel_<n>`. Both carry the cell's
+    base-frame centre, and the reasoner gets the wait-for-the-robot hint for both."""
+    from openral_core import CollisionEvidence
+    from openral_reasoner.context import _reflect_on_collision
+
+    for other in ("voxel_467357", "peer_voxel_303044"):
+        wire = (
+            '{"kind":"collision","collision_kind":"peer","link_a":"openarm_left_link5",'
+            f'"link_b_or_object":"{other}","horizon_step":0,"min_distance_m":-0.042,'
+            '"world_grid_origin_m":[-1.05,-1.05,-0.55],"world_cell_center_m":[0.41,0.62,0.9]}'
+        )
+        decoded = CollisionEvidence.model_validate_json(wire)
+        assert decoded.world_cell_center_m == (0.41, 0.62, 0.9)
+        assert "another robot of this workcell" in _reflect_on_collision(decoded)
+
+
 def test_a_provider_stop_still_decodes_with_its_exemption_source() -> None:
     """Spark r4 (02d54f9d7): the kernel added grasp_exemption_source / _provider and the HAL's
     extra-forbidding decode dropped every provider stop's evidence (pro review)."""
