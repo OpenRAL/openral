@@ -536,11 +536,18 @@ def _scene_carrier_params(
 _PEER_BOUND_S = 0.3
 
 
-def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
+def _peer_params(
+    peers: list[ScenePeer], backend_options: Mapping[str, object] | None = None
+) -> dict[str, object]:
     """``peer_voxels``' per-peer parameters (ADR-0137), under ``peer_<name>.``.
 
     Each peer's collision model, lowered from its own manifest (looked up from its ``robot_id``)
     as its kernel's is.
+
+    ``backend_options`` is the sim scene's (``None`` on a real deploy): a ``link_attachments``
+    entry with ``collision`` that rides a peer (its ``robot`` is the peer's name, or unset)
+    becomes a link of that peer, as ``sim_scene_description`` makes it one in the peer's own
+    graph, so its carrier (an AMR's tote) is swept into the grid too (#793). Only adds links.
 
     Each is posed in its manifest ``base_frame``; a mobile base with its planar base dofs held
     at zero, as its own kernel holds them.
@@ -550,7 +557,7 @@ def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
         >>> p["peer_names"], p["peer_domains"], p["peer_b.base_frame"]
         (['b'], [34], 'openarm_base')
     """
-    from openral_core import RobotDescription
+    from openral_core import RobotDescription, sim_scene_description
     from openral_core.exceptions import ROSConfigError
     from openral_safety.envelope_loader import collision_params_from_description
     from openral_sim.policies.robots import resolve_robot_manifest
@@ -571,6 +578,16 @@ def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
                 f"peer {name!r} (robot_id {peer.robot_id!r}): no robot manifest ({exc})"
             ) from exc
         description = RobotDescription.from_yaml(str(manifest))
+        attachments = (backend_options or {}).get("link_attachments")
+        # The peer's entries with `robot` dropped: the lowering filters on this graph's
+        # `$OPENRAL_SCENE_ROBOT`, which is never the peer.
+        carriers = [
+            {k: v for k, v in a.items() if k != "robot"}
+            for a in (attachments if isinstance(attachments, list) else [])
+            if isinstance(a, Mapping) and a.get("collision") and a.get("robot") in (None, name)
+        ]
+        if carriers:
+            description = sim_scene_description(description, {"link_attachments": carriers})
         collision = collision_params_from_description(description)
         params = _posed_model_params(
             description, collision, _collision_base_dofs(description, collision)
@@ -3848,6 +3865,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     carrier_links: list[str] = []
     reasoner_notes = ""
     operator_reply_timeout_s: float | None = None
+    # The sim scene's options, for each peer's carriers (`_peer_params`); None on a real deploy.
+    peer_backend_options: Mapping[str, object] | None = None
     if deploy_config:
         from openral_core import DeployScene
 
@@ -3869,6 +3888,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 from openral_core import sim_scene_description
 
                 description = sim_scene_description(description, _scene.scene.backend_options)
+                peer_backend_options = _scene.scene.backend_options
                 carrier_links, carrier_contents = _scene_carrier_params(
                     description, _scene.scene.backend_options
                 )
@@ -6105,7 +6125,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                             "use_sim_time": use_sim_time,
                             "sweep_horizon_s": _PEER_BOUND_S,
                             "max_input_age_s": _PEER_BOUND_S,
-                            **_peer_params(scene_peers),
+                            **_peer_params(scene_peers, peer_backend_options),
                         }
                     ],
                     additional_env=otel_env,

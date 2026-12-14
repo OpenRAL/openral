@@ -309,7 +309,9 @@ Publishes every other robot of the scene, from its own geometry, as `/openral/pe
 ROS domain: the node joins each peer's domain with a context of its own and reads only that
 peer's `/joint_states` and `/tf` (`world -> map -> odom -> base`); it never publishes there.
 The launch lowers each peer's collision model from its manifest as parameters under
-`peer_<name>.`, from `OPENRAL_SCENE_PEERS`.
+`peer_<name>.`, from `OPENRAL_SCENE_PEERS`. In a sim scene, a `link_attachments` entry with
+`collision` that rides a peer (an AMR's tote) is a link of that peer here too, as it is in the
+peer's own graph, so its carrier is in the grid (#793).
 
 Fail closed: while any peer's joints (each on its own stamp) or base pose, or this robot's own
 base pose, is missing, older than `max_input_age_s`, or stamped further ahead than that,
