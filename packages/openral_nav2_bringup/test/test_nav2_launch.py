@@ -510,7 +510,16 @@ def test_a_differential_base_docks_through_the_rotation_shim(config: Path) -> No
     assert out["general_goal_checker"]["xy_goal_tolerance"] == mod.DIFF_DOCK_XY_TOLERANCE_M
     assert out["general_goal_checker"]["yaw_goal_tolerance"] == mod.DIFF_DOCK_YAW_TOLERANCE_RAD
     # Accepted only on a stopped base, and the shim slows into the heading.
-    assert out["general_goal_checker"]["plugin"] == "nav2_controller::StoppedGoalChecker"
+    # ...by the checker that keeps its position latch across a replan and bounds the final
+    # approach (#846), which this package must build and export to pluginlib.
+    goal = out["general_goal_checker"]
+    assert goal["plugin"] == "openral_nav2_bringup::DockGoalChecker"
+    assert goal["latch_release_margin"] == mod.DIFF_DOCK_LATCH_RELEASE_MARGIN_M
+    assert goal["final_approach_radius"] == mod.DIFF_DOCK_FINAL_APPROACH_RADIUS_M
+    assert 0 < goal["final_approach_budget"] == mod.DIFF_DOCK_FINAL_APPROACH_BUDGET_S
+    pkg = Path(__file__).resolve().parents[1]
+    assert f'type="{goal["plugin"]}"' in (pkg / "dock_goal_checker_plugin.xml").read_text()
+    assert "dock_goal_checker_plugin.xml" in (pkg / "CMakeLists.txt").read_text()
     assert out["general_goal_checker"]["rot_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_RAD_S
     assert out["general_goal_checker"]["trans_stopped_velocity"] == mod.DIFF_DOCK_STOPPED_M_S
     assert follow_path["max_angular_accel"] == mod.DIFF_DOCK_TURN_ACCEL_RAD_S2

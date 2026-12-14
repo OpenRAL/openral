@@ -325,6 +325,10 @@ ISOLATED_TARGETS=(
     # not reported arrived -- the settle tree re-checks it and the controller turns
     # it back. Real launch and Nav2 servers against fakes/fake_diff_base.py.
     tests/integration/test_nav2_settled_dock_live.py
+    # Issue #846: a dock carried to the edge of the xy tolerance by its own in-place
+    # turn ends under the tree's 1 Hz replans (DockGoalChecker, built by this image),
+    # and one that cannot hold fails its FollowPath within the final-approach budget.
+    tests/integration/test_nav2_dock_edge_live.py
     # Nav2's side of issue #108: a filtered scan keeps a carried payload out
     # of the cost grid, and a self-return inside the robot's own footprint is
     # dropped while a real obstacle at the same bearing survives -- only a

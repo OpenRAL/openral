@@ -104,11 +104,53 @@ base file's `vx`) and 0.3 rad/s.
 position with `GoalAngleCritic` off, then the shim turns in place to the goal
 heading, slowing into it at 0.5 rad/s² (half the AMR drive's own 1.0 rad/s²
 ramp, so the base follows the profile despite the command latency). The goal
-checker is a `StoppedGoalChecker` at 3 cm / 0.5 deg that also needs the
-measured odometry twist under 0.01 m/s and 0.02 rad/s, and a
-`PoseProgressChecker` counts the turn as progress. `GoalAngleCritic` stays on
-only inside the 3 cm tolerance, so MPPI still steers the heading if the shim's
-in-place turn is blocked by a nearby obstacle.
+checker is this package's `DockGoalChecker` (a `StoppedGoalChecker`) at 3 cm /
+0.5 deg that also needs the measured odometry twist under 0.01 m/s and
+0.02 rad/s, and a `PoseProgressChecker` counts the turn as progress.
+`GoalAngleCritic` stays on only inside the 3 cm tolerance, so MPPI still steers
+the heading if the shim's in-place turn is blocked by a nearby obstacle.
+
+**A dock ends: it succeeds, or it fails in a stated time (#846).** Nav2 Jazzy
+drops "position reached" on every new path, in the controller server
+(`setPlannerPath` resets the goal checker) and in `RotationShimController`
+(`setPlan` resets its own position checker). The navigate-to-pose tree replans
+at 1 Hz, so a base that reached the 3 cm tolerance and was then carried just
+past it by its own in-place turn lost the turn once a second and was handed
+back to MPPI, which cannot strafe it in: 2 of 24 docks were still turning after
+240 s, with no result. `DockGoalChecker` (`src/dock_goal_checker.cpp`) changes
+two things:
+
+- **The latch survives a replan to an unchanged goal.** It is dropped only when
+  the goal moves more than 1 cm (`goal_changed_xy`) or the base is more than
+  2 cm past the tolerance (`latch_release_margin`, the distance the in-place
+  turn moves the base). While latched it reports the tolerance plus that
+  margin, which is where the shim reads its own position tolerance on every
+  cycle, so the shim's checker latches again right after each replan and the
+  turn continues. A dock is therefore accepted up to 5 cm out in Nav2's frame
+  once it has been inside 3 cm, which the stateful upstream checker already
+  allowed between two replans. The shim's own reset cannot be changed from a
+  parameter; removing it needs an upstream change.
+- **The final approach has a budget.** A `FollowPath` that has not ended 20 s
+  (`final_approach_budget`, Nav2's clock) after the base first came within
+  10 cm of the goal (`final_approach_radius`) fails with
+  `FAILED_TO_MAKE_PROGRESS`; the controller server stops the base and logs
+  `dock final approach over budget`. The tree's recovery then runs (back up,
+  clear, retry), and when its retries run out `NavigateToPose` aborts, which
+  the navigation rSkill reports to the reasoner as a failed drive. The budget
+  is per `FollowPath`: the settle checks each get their own, and the tree's
+  retry counts bound how many there are. 20 s is the progress checker's own
+  allowance; the longest in-place turn takes 8.7 s. Each dock logs
+  `dock: final approach took … s`, to set the budget from measurement.
+
+A real base that runs its own Nav2 needs this package built into that Nav2's
+workspace to load the plugin.
+
+`test/test_dock_goal_checker.cpp` (gtest, `colcon test --packages-select
+openral_nav2_bringup`) checks the plugin next to upstream's `StoppedGoalChecker`;
+`tests/integration/test_nav2_dock_edge_live.py` runs both cases on the real Nav2
+servers against a base whose in-place turn moves `base_footprint`. With
+upstream's checker that live dock had no result after 120 s (116 replans); with
+`DockGoalChecker` it succeeds in about 10 s.
 
 The controller's success still leaves a base that may be moving: a drive ramps
 to a stop after its zero command. So the base's navigate-to-pose tree

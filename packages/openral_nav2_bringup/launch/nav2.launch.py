@@ -305,15 +305,30 @@ def _cap_speeds(
 #: 7-13 cm along the aisle and 2.4-2.6 deg off; the shim with a 3 cm / 0.02 rad tolerance (#774)
 #: 1.3-6.3 cm and 1.1-3.5 deg, the base still turning at the shim's 0.4 rad/s when the goal was
 #: accepted, then coasting 4-5 deg on its drive's 1.0 rad/s^2 ramp. Now the goal is accepted only
-#: on a stopped base (``StoppedGoalChecker``) inside these tolerances, re-checked after a settle.
+#: on a stopped base (``DockGoalChecker``) inside these tolerances, re-checked after a settle.
 #: The xy tolerance stays #774's 3 cm, by measurement (q5090 t3, t4): the in-place turn to the
 #: heading itself moves the base ~2 cm (it does not turn about base_footprint), and the shim
 #: drops its position latch on every 1 Hz replan. At 1 cm and at 2 cm a base left just outside
 #: laterally (a differential base cannot strafe) swung +-15-50 deg for minutes between turning
 #: onto the few-cm path and back to the heading. The rest of the true-pose error is SLAM (#782).
+#: At 3 cm 2 of 24 docks still hung that way (#846, q5090 master ``aa9279c25``), so the goal
+#: checker is ``DockGoalChecker``: the position latch survives the replan, see below.
 DIFF_DOCK_XY_TOLERANCE_M = 0.03
+#: Once inside the xy tolerance the base keeps "position reached" (``DockGoalChecker``, and
+#: through its tolerances the shim) until it is this much further out: the ~2 cm the in-place
+#: turn itself moves the base. So a dock is accepted up to 5 cm out in Nav2's frame, as a
+#: stateful checker already accepted it between two replans.
+DIFF_DOCK_LATCH_RELEASE_MARGIN_M = 0.02
+#: A FollowPath that has not ended this long (s, Nav2's clock) after the base first came within
+#: ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of the goal fails with FAILED_TO_MAKE_PROGRESS
+#: (``DockGoalChecker``) into the tree's recovery, instead of hanging (#846: two docks still
+#: turning at 240 s). 20 s = the progress checker's ``movement_time_allowance``; the longest
+#: in-place turn (180 deg at 0.4 rad/s, ramped at 0.5 rad/s^2) takes 8.7 s. Not yet measured on
+#: the aisle: ``DockGoalChecker`` logs each dock's final-approach time.
+DIFF_DOCK_FINAL_APPROACH_BUDGET_S = 20.0
+DIFF_DOCK_FINAL_APPROACH_RADIUS_M = 0.10
 DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
-#: The base counts as stopped below these (``StoppedGoalChecker``): measured odometry twist.
+#: The base counts as stopped below these (``DockGoalChecker``): measured odometry twist.
 DIFF_DOCK_STOPPED_M_S = 0.01
 DIFF_DOCK_STOPPED_RAD_S = 0.02
 #: The shim's turn deceleration (rad/s^2): it slows as sqrt(2 * a * remaining angle). Half the
@@ -347,10 +362,16 @@ def _dock_differential(params: dict[str, Any]) -> None:
     ``RotationShimController`` (wrapping MPPI, same ``FollowPath`` params) turns in place to the
     goal heading at the end (``rotate_to_goal_heading``) and onto the path at the start, slowing
     down into the heading (``DIFF_DOCK_TURN_ACCEL_RAD_S2``). The goal checker tightens to
-    ``DIFF_DOCK_*`` and accepts only a stopped base (``StoppedGoalChecker`` on the measured
-    odometry twist); the progress checker allows the slow final approach and counts the in-place
-    turn as progress (``PoseProgressChecker``). ``settle_tree`` re-checks the goal once the base
-    has stood still.
+    ``DIFF_DOCK_*`` and accepts only a stopped base (``DockGoalChecker``, this package's
+    ``StoppedGoalChecker`` on the measured odometry twist); the progress checker allows the slow
+    final approach and counts the in-place turn as progress (``PoseProgressChecker``).
+    ``settle_tree`` re-checks the goal once the base has stood still.
+
+    ``DockGoalChecker`` keeps "position reached" across the tree's 1 Hz replan to an unchanged
+    goal (upstream's checker and the shim both drop it on every new path, which handed a base at
+    the edge of the xy tolerance back to MPPI once a second), and fails a ``FollowPath`` still
+    running ``DIFF_DOCK_FINAL_APPROACH_BUDGET_S`` after the base came within
+    ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of the goal (#846).
 
 
     Raises:
@@ -396,7 +417,12 @@ def _dock_differential(params: dict[str, Any]) -> None:
     # If the shim's in-place turn is blocked (rotational collision), it falls back to MPPI, which
     # then still steers the heading.
     goal_angle["threshold_to_consider"] = DIFF_DOCK_XY_TOLERANCE_M
-    goal["plugin"] = "nav2_controller::StoppedGoalChecker"
+    # StoppedGoalChecker whose position latch survives the tree's 1 Hz replan, and whose final
+    # approach is bounded (src/dock_goal_checker.cpp, #846).
+    goal["plugin"] = "openral_nav2_bringup::DockGoalChecker"
+    goal["latch_release_margin"] = DIFF_DOCK_LATCH_RELEASE_MARGIN_M
+    goal["final_approach_radius"] = DIFF_DOCK_FINAL_APPROACH_RADIUS_M
+    goal["final_approach_budget"] = DIFF_DOCK_FINAL_APPROACH_BUDGET_S
     goal["xy_goal_tolerance"] = DIFF_DOCK_XY_TOLERANCE_M
     goal["yaw_goal_tolerance"] = DIFF_DOCK_YAW_TOLERANCE_RAD
     goal["trans_stopped_velocity"] = DIFF_DOCK_STOPPED_M_S

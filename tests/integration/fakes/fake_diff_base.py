@@ -6,10 +6,14 @@ do) and publishes ``/odom`` (measured twist), ``odom -> base_link`` / ``base_foo
 static ``map -> odom``, an empty ``/map`` and an empty scan. ``--coast-rad`` makes the first stop
 (the first ``--coast-stops``) coast that far past where the command went to zero (a drive
 running on after its zero command),
-so a test can check what Nav2 reports for a base that settles off its goal. Every tick it
-writes ``{"t", "x", "y", "yaw", "coasted"}`` to ``--pose-file``.
+so a test can check what Nav2 reports for a base that settles off its goal.
+``--pivot-offset-m`` puts ``base_footprint`` that far ahead of the point the base turns about
+(the OpenAMRobot does not turn about ``base_footprint``), so an in-place turn moves the pose
+Nav2 sees. Every tick it writes ``{"t", "x", "y", "yaw", "coasted"}`` (that pose) to
+``--pose-file``.
 
 usage: python fake_diff_base.py --pose-file <path> [--coast-rad R] [--coast-stops N]
+           [--pivot-offset-m D]
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ def main() -> None:
     ap.add_argument("--pose-file", required=True)
     ap.add_argument("--coast-rad", type=float, default=0.0)
     ap.add_argument("--coast-stops", type=int, default=1)
+    ap.add_argument("--pivot-offset-m", type=float, default=0.0)
     args = ap.parse_args()
 
     rclpy.init()
@@ -107,7 +112,9 @@ def main() -> None:
         state["x"] += state["v"] * math.cos(state["yaw"]) * dt
         state["y"] += state["v"] * math.sin(state["yaw"]) * dt
         state["yaw"] = math.atan2(math.sin(state["yaw"] + w * dt), math.cos(state["yaw"] + w * dt))
-        x, y, yaw = state["x"], state["y"], state["yaw"]
+        yaw = state["yaw"]
+        x = state["x"] + args.pivot_offset_m * (math.cos(yaw) - 1.0)
+        y = state["y"] + args.pivot_offset_m * math.sin(yaw)
         tf.sendTransform([tfm("odom", f, x, y, yaw) for f in ("base_link", "base_footprint")])
         odom = Odometry()
         odom.header.stamp = node.get_clock().now().to_msg()

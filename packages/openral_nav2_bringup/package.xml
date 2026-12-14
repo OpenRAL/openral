@@ -20,6 +20,16 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
+  <!-- DockGoalChecker (src/dock_goal_checker.cpp) subclasses nav2_controller's
+       StoppedGoalChecker; controller_server loads it through pluginlib. -->
+  <depend>geometry_msgs</depend>
+  <depend>nav2_controller</depend>
+  <depend>nav2_core</depend>
+  <depend>nav2_util</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_lifecycle</depend>
+
   <!-- The upstream Nav2 stack is the workhorse this package wraps.
        Declared as an exec_depend so `rosdep install` picks it up but it
        isn't required to BUILD this bringup wrapper. -->
@@ -35,13 +45,13 @@
   <!-- The payload scan filter: reads the attachment set (openral_msgs) and the live attach-link
        TF, projects the carried geometry, and publishes a filtered sensor_msgs/LaserScan. -->
   <exec_depend>openral_msgs</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>python3-pytest</test_depend>
 

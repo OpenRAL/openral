@@ -1,0 +1,8 @@
+<library path="openral_nav2_dock_goal_checker">
+  <class type="openral_nav2_bringup::DockGoalChecker" base_class_type="nav2_core::GoalChecker">
+    <description>
+      StoppedGoalChecker for a dock: the position latch survives a replan to an unchanged goal,
+      and a final approach over its time budget fails with FAILED_TO_MAKE_PROGRESS (issue #846).
+    </description>
+  </class>
+</library>
