@@ -16,7 +16,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from openral_core import RobotDescription, sim_scene_description
@@ -81,50 +81,84 @@ def _primitives(params: dict[str, Any], link: str) -> list[tuple[object, ...]]:
     return sorted(out, key=repr)
 
 
-def _models(mod: Any, robot: str, link: str | None = None) -> tuple[Any, Any, str]:
-    """``(no-carrier model, with-carrier model or the refusal, carrying link)``."""
+class _Models(NamedTuple):
+    """One robot's kernel model without a carrier, and with one on ``link``."""
+
+    description: RobotDescription
+    link: str
+    bare: dict[str, Any]
+    bare_is_mjcf: bool
+    #: ``(collision_params, curve_robot, kernel_link_name)``, or the launch's refusal.
+    carried: Any
+
+
+def _twin_resolves(description: RobotDescription, manifest_dir: Path) -> bool:
+    """Whether the MJCF the manifest declares loads here (an ``rd:`` twin needs its cache)."""
+    if description.assets.mjcf is None:
+        return False
+    try:
+        import mujoco
+        from openral_core.assets import resolve_asset
+
+        path = resolve_asset(description.assets.mjcf, "mjcf", manifest_dir=manifest_dir)
+        mujoco.MjModel.from_xml_path(str(path))
+    except Exception:  # reason: any failure to load is "does not resolve here"
+        return False
+    return True
+
+
+def _models(mod: Any, robot: str, link: str | None = None) -> _Models:
     manifest = REPO_ROOT / "robots" / robot / "robot.yaml"
     description = RobotDescription.from_yaml(str(manifest))
+    if description.assets.mjcf and not _twin_resolves(description, manifest.parent):
+        # Without its twin the launch falls back to the manifest model: not the model a
+        # deploy of this robot runs, so nothing here would be measuring the right thing.
+        pytest.skip(f"{robot} declares an MJCF twin ({description.assets.mjcf}) that does not load")
     if link is None:
         if not description.joints:
             pytest.skip(f"{robot} has no joint, so no link to carry a carrier")
         link = description.joints[0].child_link
-    bare, _, _ = mod._kernel_collision_model(description, manifest.parent, 0.0)
+    bare, _, bare_names = mod._kernel_collision_model(description, manifest.parent, 0.0)
     carried = sim_scene_description(
         description,
         {"link_attachments": [{"prim": CARRIER, "link": link, "collision": [FLOOR]}]},
     )
+    result: Any
     try:
-        model = mod._kernel_collision_model(carried, manifest.parent, 0.0, [CARRIER])
+        result = mod._kernel_collision_model(carried, manifest.parent, 0.0, [CARRIER])
     except ROSConfigError as exc:
-        return bare, exc, link
-    return bare, model, link
+        result = exc
+    return _Models(description, link, bare, bool(bare_names), result)
 
 
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_a_carrier_keeps_every_modelled_link(launch_module: Any, robot: str) -> None:
     """With a carrier, the kernel's model keeps the links the no-carrier model checks."""
-    bare, result, _ = _models(launch_module, robot)
-    before = _geometry_links(bare)
+    m = _models(launch_module, robot)
+    before = _geometry_links(m.bare)
     if not before:
         # No arm model to keep: the carrier alone is not a model, the launch refuses.
-        assert isinstance(result, ROSConfigError), "a carrier-only kernel model"
-        assert robot in str(result) or RobotDescription.from_yaml(
-            str(REPO_ROOT / "robots" / robot / "robot.yaml")
-        ).name in str(result)
-        assert CARRIER in str(result)
+        assert isinstance(m.carried, ROSConfigError), "a carrier-only kernel model"
+        assert m.description.name in str(m.carried) and CARRIER in str(m.carried)
         return
-    assert not isinstance(result, ROSConfigError), result
-    params, _, _ = result
+    assert not isinstance(m.carried, ROSConfigError), m.carried
+    params, _, carried_names = m.carried
     after = _geometry_links(params)
     assert CARRIER in after, "the carrier is a link with its primitive"
     assert {p[0] for p in _primitives(params, CARRIER)} == {"box"}
     robot_links = after - {CARRIER}
-    # The MJCF and the manifest name links differently (SO-100's `gripper_base` is the
-    # MJCF's `Fixed_Jaw`): the same names where the model is the same, never fewer links.
-    assert before <= robot_links or len(robot_links) >= len(before), (
-        f"{robot}: {sorted(before - robot_links)} lost their geometry with a carrier"
-    )
+    if m.bare_is_mjcf == bool(carried_names):
+        # One model, one naming: every link that had geometry still has it.
+        assert before <= robot_links, (
+            f"{robot}: {sorted(before - robot_links)} lost their geometry with a carrier"
+        )
+    else:
+        # The no-carrier model is the MJCF's and the carrier one the manifest's, which name
+        # links differently (SO-100's `gripper_base` is the MJCF's `Fixed_Jaw`): never
+        # fewer modelled links.
+        assert len(robot_links) >= len(before), (
+            f"{robot}: {len(before)} links with geometry, {len(robot_links)} with a carrier"
+        )
 
 
 @pytest.mark.parametrize(("robot", "link"), [("sawyer", "right_l6"), ("widowx", "gripper_link")])
@@ -133,11 +167,11 @@ def test_a_manifest_without_geometry_keeps_its_mjcf_arm(
 ) -> None:
     """Sawyer and WidowX: the MJCF arm, unchanged, plus the carrier, checked against it."""
     pytest.importorskip("mujoco")
-    bare, result, _ = _models(launch_module, robot, link)
-    if not _geometry_links(bare):
-        pytest.skip(f"{robot}'s MJCF twin does not resolve here")
-    assert not isinstance(result, ROSConfigError), result
-    params, _, kernel_link_name = result
+    m = _models(launch_module, robot, link)
+    bare = m.bare
+    assert _geometry_links(bare), f"{robot}'s kernel model is its MJCF arm"
+    assert not isinstance(m.carried, ROSConfigError), m.carried
+    params, _, kernel_link_name = m.carried
     names = list(params["collision_link_names"])
     # The arm: every link the MJCF model has, in place, with identical primitives.
     n = int(bare["collision_n_links"])
@@ -176,13 +210,80 @@ def test_a_manifest_without_geometry_keeps_its_mjcf_arm(
     assert pairs[: len(bare_pairs)] == bare_pairs
 
 
-def test_a_carrier_on_a_link_with_no_mjcf_body_refuses_the_launch(launch_module: Any) -> None:
-    """Sawyer's `right_finger_pair` is a manifest stand-in: the MJCF has no such body, so
-    there is no frame to place the carrier's collision in."""
+@pytest.mark.parametrize(
+    ("robot", "link", "why"),
+    [
+        # No MJCF body at all: there is no frame to place the carrier's collision in.
+        ("sawyer", "right_finger_pair", "has no body"),
+        # A stand-in for two fingers that maps to the LEFT finger's body: the carrier would
+        # ride one finger, at an offset written for another frame.
+        ("widowx", "finger_pair", "stand-in"),
+    ],
+)
+def test_a_carrier_on_a_link_the_mjcf_does_not_model_refuses_the_launch(
+    launch_module: Any, robot: str, link: str, why: str
+) -> None:
     pytest.importorskip("mujoco")
-    bare, result, _ = _models(launch_module, "sawyer", "right_finger_pair")
-    if not _geometry_links(bare):
-        pytest.skip("sawyer's MJCF twin does not resolve here")
-    assert isinstance(result, ROSConfigError)
-    assert "sawyer" in str(result) and CARRIER in str(result)
-    assert "right_finger_pair" in str(result)
+    m = _models(launch_module, robot, link)
+    assert isinstance(m.carried, ROSConfigError), m.carried
+    message = str(m.carried)
+    assert m.description.name in message and CARRIER in message and link in message
+    assert why in message
+
+
+def test_a_carrier_only_model_says_whether_the_robot_declares_an_mjcf(
+    launch_module: Any,
+) -> None:
+    """The refusal names what is missing: no MJCF at all, or one that lowered no model."""
+    none = _models(launch_module, "pusht_2d")
+    assert none.description.assets.mjcf is None
+    assert isinstance(none.carried, ROSConfigError)
+    assert "declares no MJCF" in str(none.carried)
+    assert "see above" not in str(none.carried)
+
+
+# ── The predictive-Cartesian EE link is never a carrier ─────────────────────
+#
+# `ee_link_index_from_collision_params` picks the deepest link. A carrier is a fixed
+# child one level below the link it rides, so on the last link of an arm it won the
+# contest: the kernel's Cartesian look-ahead would have steered a tote, not the wrist.
+
+
+def _ee_name(params: dict[str, Any], skip: list[str]) -> str:
+    from openral_safety.envelope_loader import ee_link_index_from_collision_params
+
+    index = ee_link_index_from_collision_params(params, skip_links=skip)
+    return str(params["collision_link_names"][index]) if index >= 0 else ""
+
+
+def test_the_ee_link_of_an_mjcf_model_is_not_its_carrier(launch_module: Any) -> None:
+    pytest.importorskip("mujoco")
+    m = _models(launch_module, "sawyer", "right_l6")
+    assert not isinstance(m.carried, ROSConfigError), m.carried
+    params = m.carried[0]
+    assert _ee_name(m.bare, []) == "right_l6", "the no-carrier EE this test rides on"
+    assert _ee_name(params, []) == CARRIER, "unskipped, the carrier is the deepest link"
+    assert _ee_name(params, [CARRIER]) == "right_l6"
+    # No carrier: unchanged, whatever is named.
+    assert _ee_name(m.bare, [CARRIER]) == _ee_name(m.bare, [])
+
+
+@pytest.mark.parametrize("robot", ["openamrobot_v2", "openarm"])
+def test_the_ee_link_of_a_manifest_model_is_not_its_carrier(launch_module: Any, robot: str) -> None:
+    """A carrier on the very link the kernel steers: the EE stays that link."""
+    manifest = REPO_ROOT / "robots" / robot / "robot.yaml"
+    description = RobotDescription.from_yaml(str(manifest))
+    # The model a carrier scene gets is the manifest's; its no-carrier EE is the link to ride.
+    from openral_safety.envelope_loader import collision_params_from_description
+
+    ee = _ee_name(collision_params_from_description(description), [])
+    assert ee, f"{robot} has a manifest collision model"
+    carried = sim_scene_description(
+        description, {"link_attachments": [{"prim": CARRIER, "link": ee, "collision": [FLOOR]}]}
+    )
+    params, _, names = launch_module._kernel_collision_model(
+        carried, manifest.parent, 0.0, [CARRIER]
+    )
+    assert not names, "a robot with manifest geometry keeps the manifest model"
+    assert _ee_name(params, []) == CARRIER, "unskipped, the carrier is the deepest link"
+    assert _ee_name(params, [CARRIER]) == ee

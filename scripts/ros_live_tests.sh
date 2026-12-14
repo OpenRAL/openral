@@ -258,11 +258,16 @@ ISOLATED_TARGETS=(
     packages/openral_reasoner_ros/test/test_reasoner_node.py
     packages/openral_reasoner_ros/test/test_reasoner_node_sigint_shape.py
     packages/openral_rskill_ros/test/test_deploy_e2e_autostart.py
+    # #793: a scene carrier on a robot modelled from its MJCF. Composes the real
+    # launch and configures the real kernel node on the composed parameters.
+    packages/openral_rskill_ros/test/test_deploy_e2e_carrier_mjcf_model.py
     packages/openral_rskill_ros/test/test_deploy_e2e_clock_domain.py
     packages/openral_rskill_ros/test/test_deploy_e2e_detector_available.py
     packages/openral_rskill_ros/test/test_deploy_e2e_estop_sources.py
     packages/openral_rskill_ros/test/test_deploy_e2e_joint_states_topic.py
     packages/openral_rskill_ros/test/test_deploy_e2e_octomap_frames.py
+    # #793: a peer's scene carrier reaches the composed peer_voxels node.
+    packages/openral_rskill_ros/test/test_deploy_e2e_peer_carrier.py
     packages/openral_rskill_ros/test/test_deploy_e2e_prompt_router_autostart.py
     packages/openral_rskill_ros/test/test_deploy_e2e_scene_sensor_mounts.py
     packages/openral_rskill_ros/test/test_deploy_e2e_visual_slam.py
@@ -373,6 +378,9 @@ ISOLATED_TARGETS=(
     tests/unit/test_hal_lifecycle_manifest.py
     tests/unit/test_hal_lifecycle_shutdown_verdict.py
     tests/unit/test_hal_policy_state_publisher.py
+    # #793: loads the launch file, so it skips without ROS `launch`. Every manifest in
+    # robots/ keeps its modelled links beside a scene carrier.
+    tests/unit/test_kernel_model_with_scene_carrier.py
     tests/unit/test_lifecycle_autostart.py
     tests/unit/test_lifecycle_error_logging.py
     tests/unit/test_refuse_unavailable_transitions.py
@@ -387,6 +395,8 @@ ISOLATED_TARGETS=(
     tests/unit/test_resolution_ab_pairing.py
     tests/unit/test_ros2_image_sensor_reader.py
     tests/unit/test_safety_supervisor_per_mode.py
+    # Its _peer_params tests load the launch file too: they ran on no CI surface.
+    tests/unit/test_scene_peers.py
     tests/unit/test_skill_runner_deadline.py
     tests/unit/test_skill_runner_import_errors.py
     tests/unit/test_skill_runner_representation_dispatch.py

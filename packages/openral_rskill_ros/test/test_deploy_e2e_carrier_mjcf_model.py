@@ -2,17 +2,22 @@
 
 WidowX's manifest has no collision geometry: its kernel model is lowered from the MJCF
 twin. With a scene carrier the composed safety kernel gets that arm model plus the
-carrier, named in ``collision_carrier_links``, and the robot self-filter is handed the
-same model. Before, the kernel got the carrier alone.
+carrier, named in ``collision_carrier_links``, the robot self-filter is handed the same
+model, the predictive-Cartesian EE link stays the arm's, and the real
+``safety_kernel_node`` configures and activates on those parameters. Before, the kernel
+got the carrier alone.
 
 Per CLAUDE.md §1.11: the real ``widowx_twin`` scene (plus the carrier, in a copy), the
-real manifest and MJCF, a real ``LaunchContext`` and ``compose_runtime_graph``. No mocks.
+real manifest and MJCF, a real ``LaunchContext`` and ``compose_runtime_graph``, the real
+kernel binary. No mocks.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +37,29 @@ pytestmark = pytest.mark.skipif(
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _LAUNCH_FILE = _REPO_ROOT / "packages" / "openral_rskill_ros" / "launch" / "deploy_e2e.launch.py"
+_ROBOT = _REPO_ROOT / "robots" / "widowx" / "robot.yaml"
 _SCENE = _REPO_ROOT / "scenes" / "deploy" / "widowx_twin.yaml"
+_CARRIER = "Tray"
 _FLOOR = {
     "shape": {"shape": "box", "half_extents_m": [0.06, 0.06, 0.005]},
     "origin_xyz_rpy": [0.0, 0.0, 0.1, 0.0, 0.0, 0.0],
 }
+
+
+@pytest.fixture(autouse=True)
+def _twin_loads() -> None:
+    """WidowX's twin is an ``rd:`` description: without it the launch has no arm model."""
+    import mujoco
+    from openral_core import RobotDescription
+    from openral_core.assets import resolve_asset
+
+    description = RobotDescription.from_yaml(str(_ROBOT))
+    assert description.assets.mjcf is not None, "WidowX's kernel model is its MJCF twin"
+    try:
+        path = resolve_asset(description.assets.mjcf, "mjcf", manifest_dir=_ROBOT.parent)
+        mujoco.MjModel.from_xml_path(str(path))
+    except Exception as exc:  # reason: any failure to load is "not available here"
+        pytest.skip(f"the WidowX MJCF twin ({description.assets.mjcf}) does not load: {exc!r}")
 
 
 def _text(subs: object) -> str:
@@ -45,37 +68,29 @@ def _text(subs: object) -> str:
     return str(subs)
 
 
-def _params(graph: list[object], executable: str) -> dict[str, Any]:
-    from launch_ros.actions import Node
-
-    for entity in graph:
-        if isinstance(entity, Node) and getattr(entity, "_Node__node_executable", None) == (
-            executable
-        ):
-            return {
-                _text(key): value
-                for params in getattr(entity, "_Node__parameters", None) or ()
-                if isinstance(params, dict)
-                for key, value in params.items()
-            }
-    raise AssertionError(f"{executable} not in the composed graph")
+def _plain(value: object) -> object:
+    """A launch_ros-normalised parameter value as the plain value a node receives."""
+    if isinstance(value, int | float | bool):
+        return value
+    if isinstance(value, list | tuple):
+        if value and hasattr(value[0], "text"):  # one value, as substitutions
+            return yaml.safe_load(_text(value))
+        return [_plain(v) for v in value]
+    return yaml.safe_load(str(value))
 
 
-def _strings(value: object) -> list[str]:
-    """A string-array parameter: launch_ros normalises each element to its YAML text."""
-    assert isinstance(value, list | tuple)
-    return [yaml.safe_load(_text(v)) for v in value]
-
-
-def test_the_composed_kernel_keeps_the_mjcf_arm_beside_the_carrier(tmp_path: Path) -> None:
+def _kernel_and_filter(tmp_path: Path, *, carrier: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The composed safety kernel's and robot self-filter's parameters, as plain values."""
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
+    from launch_ros.actions import Node
 
     raw = yaml.safe_load(_SCENE.read_text(encoding="utf-8"))
-    raw["scene"].setdefault("backend_options", {})["link_attachments"] = [
-        {"prim": "Tray", "link": "gripper_link", "collision": [_FLOOR]}
-    ]
-    scene = tmp_path / "widowx_tray.yaml"
+    if carrier:
+        raw["scene"].setdefault("backend_options", {})["link_attachments"] = [
+            {"prim": _CARRIER, "link": "gripper_link", "collision": [_FLOOR]}
+        ]
+    scene = tmp_path / f"widowx_{'tray' if carrier else 'bare'}.yaml"
     scene.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
     spec = importlib.util.spec_from_file_location("deploy_e2e_launch_carrier_mjcf", _LAUNCH_FILE)
@@ -84,7 +99,7 @@ def test_the_composed_kernel_keeps_the_mjcf_arm_beside_the_carrier(tmp_path: Pat
     spec.loader.exec_module(module)
     ctx = LaunchContext()
     cfg = ctx.launch_configurations
-    cfg["robot_yaml"] = str(_REPO_ROOT / "robots" / "widowx" / "robot.yaml")
+    cfg["robot_yaml"] = str(_ROBOT)
     cfg["hal_package"] = "openral_hal_node"
     cfg["hal_executable"] = "lifecycle_node.py"
     cfg["hal_node_name"] = "openral_hal_test"
@@ -100,16 +115,76 @@ def test_the_composed_kernel_keeps_the_mjcf_arm_beside_the_carrier(tmp_path: Pat
     cfg["enable_object_detector"] = "false"
     cfg["enable_dashboard"] = "false"
     cfg["deploy_config"] = str(scene)
-    graph = list(module.compose_runtime_graph(ctx))
 
-    kernel = _params(graph, "safety_kernel_node")
-    names = _strings(kernel["collision_link_names"])
-    assert _strings(kernel["collision_carrier_links"]) == ["Tray"]
-    assert names[-1] == "Tray"
-    assert "wx250s/upper_arm_link" in names and "wx250s/gripper_link" in names
-    # The arm's capsules are still there: more primitives than the tray's one box.
-    assert len(kernel["collision_capsule_link"]) >= 2
+    found: dict[str, dict[str, Any]] = {}
+    for entity in module.compose_runtime_graph(ctx):
+        executable = getattr(entity, "_Node__node_executable", None)
+        if isinstance(entity, Node) and executable in ("safety_kernel_node", "robot_self_filter"):
+            found[executable] = {
+                _text(key): _plain(value)
+                for params in getattr(entity, "_Node__parameters", None) or ()
+                if isinstance(params, dict)
+                for key, value in params.items()
+            }
+    return found["safety_kernel_node"], found["robot_self_filter"]
+
+
+def _ee_link(kernel: dict[str, Any]) -> str:
+    return str(kernel["collision_link_names"][kernel["collision_ee_link_index"]])
+
+
+def test_the_composed_kernel_keeps_the_mjcf_arm_beside_the_carrier(tmp_path: Path) -> None:
+    bare, _ = _kernel_and_filter(tmp_path, carrier=False)
+    kernel, self_filter = _kernel_and_filter(tmp_path, carrier=True)
+    names = kernel["collision_link_names"]
+    assert kernel["collision_carrier_links"] == [_CARRIER]
+    # The arm, link for link, then the carrier.
+    assert names == [*bare["collision_link_names"], _CARRIER]
+    assert kernel["collision_capsule_link"] == bare["collision_capsule_link"]
     assert len(kernel["collision_box_link"]) == 1
+    # The look-ahead still steers the arm's own link, never the carrier below it.
+    assert _ee_link(kernel) == _ee_link(bare) != _CARRIER
     # The self-filter poses the same model, so it drops the tray's returns too.
-    self_filter = _params(graph, "robot_self_filter")
-    assert _strings(self_filter["collision_link_names"]) == names
+    assert self_filter["collision_link_names"] == names
+
+
+def test_the_real_kernel_configures_on_the_composed_model(tmp_path: Path) -> None:
+    """``safety_kernel_node`` reaches ACTIVE on the composed arm-plus-carrier parameters."""
+    rclpy = pytest.importorskip("rclpy")
+    ament_index = pytest.importorskip("ament_index_python.packages")
+    try:
+        ament_index.get_package_prefix("openral_safety_kernel")
+    except ament_index.PackageNotFoundError:
+        pytest.skip("openral_safety_kernel is not built here (colcon overlay not sourced)")
+    from tests.sim.safety._kernel_subprocess import (
+        activate_kernel_node,
+        isolated_domain_id,
+        start_kernel,
+        terminate_kernel,
+    )
+
+    kernel, _ = _kernel_and_filter(tmp_path, carrier=True)
+    kernel["use_sim_time"] = False  # no /clock here; the lifecycle does not need one
+    node_name = f"safety_kernel_carrier_{uuid.uuid4().hex[:8]}"
+    log = tmp_path / "kernel.log"
+    proc = start_kernel(
+        kernel,
+        node_name,
+        isolated_domain_id(),
+        log_path=log,
+        params_file=tmp_path / "kernel.yaml",
+    )
+    try:
+        time.sleep(1.5)
+        rclpy.init()
+        try:
+            helper = rclpy.create_node("carrier_model_helper")
+            active = activate_kernel_node(node_name, helper)
+            helper.destroy_node()
+        finally:
+            rclpy.shutdown()
+    finally:
+        terminate_kernel(proc)
+    output = log.read_text(encoding="utf-8", errors="replace")
+    assert active, f"the kernel refused the composed model:\n{output[-3000:]}"
+    assert f"carrier link {_CARRIER}" in output, output[-3000:]
