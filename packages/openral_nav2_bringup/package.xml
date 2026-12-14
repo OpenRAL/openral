@@ -22,6 +22,7 @@
 
   <!-- DockGoalChecker (src/dock_goal_checker.cpp) subclasses nav2_controller's
        StoppedGoalChecker; controller_server loads it through pluginlib. -->
+  <depend>angles</depend>
   <depend>geometry_msgs</depend>
   <depend>nav2_controller</depend>
   <depend>nav2_core</depend>
@@ -29,6 +30,7 @@
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_lifecycle</depend>
+  <depend>tf2</depend>
 
   <!-- The upstream Nav2 stack is the workhorse this package wraps.
        Declared as an exec_depend so `rosdep install` picks it up but it

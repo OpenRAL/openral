@@ -516,7 +516,18 @@ def test_a_differential_base_docks_through_the_rotation_shim(config: Path) -> No
     assert goal["plugin"] == "openral_nav2_bringup::DockGoalChecker"
     assert goal["latch_release_margin"] == mod.DIFF_DOCK_LATCH_RELEASE_MARGIN_M
     assert goal["final_approach_radius"] == mod.DIFF_DOCK_FINAL_APPROACH_RADIUS_M
-    assert 0 < goal["final_approach_budget"] == mod.DIFF_DOCK_FINAL_APPROACH_BUDGET_S
+    assert goal["final_approach_budget"] == mod.DIFF_DOCK_FINAL_APPROACH_BUDGET_S
+    assert goal["stateful"] is True
+    assert goal["latch_idle_expiry"] > 2 * mod.DOCK_SETTLE_S  # one navigation keeps the latch
+    assert goal["goal_changed_xy"] == mod.DIFF_DOCK_XY_TOLERANCE_M
+    # The plugin refuses a radius the latched base can sit outside of.
+    assert goal["final_approach_radius"] >= (
+        mod.DIFF_DOCK_XY_TOLERANCE_M + mod.DIFF_DOCK_LATCH_RELEASE_MARGIN_M
+    )
+    # A slower turn gets a longer budget: two of its own half turns.
+    assert mod.dock_final_approach_budget_s(0.4, 0.5) == mod.DIFF_DOCK_FINAL_APPROACH_BUDGET_S
+    slow = mod.dock_final_approach_budget_s(0.15, 0.5)
+    assert slow == pytest.approx(2 * (math.pi / 0.15 + 0.15 / 0.5))
     pkg = Path(__file__).resolve().parents[1]
     assert f'type="{goal["plugin"]}"' in (pkg / "dock_goal_checker_plugin.xml").read_text()
     assert "dock_goal_checker_plugin.xml" in (pkg / "CMakeLists.txt").read_text()
@@ -747,3 +758,15 @@ def test_only_a_differential_base_gets_the_settle_tree() -> None:
     named = yaml.safe_load(_CONFIG_PATH.read_text())
     named["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"] = "/own/tree.xml"
     assert "SettleAttempts" not in tree("openamrobot_v2", named)
+
+
+def test_a_differential_launch_refuses_an_overlay_without_the_dock_goal_checker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An overlay built without the plugin (no nav2_controller, or built before #846) is refused."""
+    from openral_core.exceptions import ROSConfigError
+
+    mod = _import_launch_module()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))  # an ament prefix with no packages
+    with pytest.raises(ROSConfigError, match="DockGoalChecker"):
+        mod._require_dock_goal_checker()

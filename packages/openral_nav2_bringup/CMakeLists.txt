@@ -15,12 +15,14 @@ find_package(nav2_controller QUIET)
 if(nav2_controller_FOUND)
   set(CMAKE_CXX_STANDARD 17)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  find_package(angles REQUIRED)
   find_package(geometry_msgs REQUIRED)
   find_package(nav2_core REQUIRED)
   find_package(nav2_util REQUIRED)
   find_package(pluginlib REQUIRED)
   find_package(rclcpp REQUIRED)
   find_package(rclcpp_lifecycle REQUIRED)
+  find_package(tf2 REQUIRED)
 
   add_library(openral_nav2_dock_goal_checker SHARED src/dock_goal_checker.cpp)
   target_compile_options(openral_nav2_dock_goal_checker PRIVATE
@@ -30,7 +32,8 @@ if(nav2_controller_FOUND)
     $<INSTALL_INTERFACE:include>
   )
   ament_target_dependencies(openral_nav2_dock_goal_checker PUBLIC
-    geometry_msgs nav2_controller nav2_core nav2_util pluginlib rclcpp rclcpp_lifecycle)
+    angles geometry_msgs nav2_controller nav2_core nav2_util pluginlib rclcpp rclcpp_lifecycle
+    tf2)
   pluginlib_export_plugin_description_file(nav2_core dock_goal_checker_plugin.xml)
   install(TARGETS openral_nav2_dock_goal_checker LIBRARY DESTINATION lib)
   install(DIRECTORY include/ DESTINATION include)

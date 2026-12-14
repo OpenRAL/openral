@@ -319,12 +319,18 @@ DIFF_DOCK_XY_TOLERANCE_M = 0.03
 #: turn itself moves the base. So a dock is accepted up to 5 cm out in Nav2's frame, as a
 #: stateful checker already accepted it between two replans.
 DIFF_DOCK_LATCH_RELEASE_MARGIN_M = 0.02
-#: A FollowPath that has not ended this long (s, Nav2's clock) after the base first came within
-#: ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of the goal fails with FAILED_TO_MAKE_PROGRESS
-#: (``DockGoalChecker``) into the tree's recovery, instead of hanging (#846: two docks still
-#: turning at 240 s). 20 s = the progress checker's ``movement_time_allowance``; the longest
-#: in-place turn (180 deg at 0.4 rad/s, ramped at 0.5 rad/s^2) takes 8.7 s. Not yet measured on
-#: the aisle: ``DockGoalChecker`` logs each dock's final-approach time.
+#: The latch ends after this long without a goal check (``DockGoalChecker.latch_idle_expiry``):
+#: longer than the settle tree's waits between its FollowPaths, so one navigation keeps it and
+#: a later navigation to the same pose checks the position again.
+DIFF_DOCK_LATCH_IDLE_EXPIRY_S = 3.0
+#: A dock not reached this long (s, Nav2's clock) after the base first came within
+#: ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of the goal fails its FollowPath with
+#: FAILED_TO_MAKE_PROGRESS (``DockGoalChecker``) into the tree's recovery, instead of hanging
+#: (#846: two docks still turning at 240 s). 20 s = the progress checker's
+#: ``movement_time_allowance``; the longest in-place turn (180 deg at 0.4 rad/s, ramped at
+#: 0.5 rad/s^2) takes 8.7 s. A base that turns slower gets two of its own longest turns
+#: (``dock_final_approach_budget_s``). Not yet measured on the aisle: ``DockGoalChecker`` logs
+#: each dock's final-approach time.
 DIFF_DOCK_FINAL_APPROACH_BUDGET_S = 20.0
 DIFF_DOCK_FINAL_APPROACH_RADIUS_M = 0.10
 DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
@@ -351,6 +357,23 @@ DOCK_SETTLE_ATTEMPTS = 3
 DOCK_VERIFY_TIMEOUT_MS = 200
 
 
+def dock_final_approach_budget_s(turn_rad_s: float, accel_rad_s2: float) -> float:
+    """The final-approach budget for a base whose in-place turn is this fast.
+
+    ``DIFF_DOCK_FINAL_APPROACH_BUDGET_S``, or two half turns (onto the last path, then to the
+    goal heading) when the base needs longer: a turn of pi at ``turn_rad_s``, ramped up and down
+    at ``accel_rad_s2``, takes ``pi / turn_rad_s + turn_rad_s / accel_rad_s2``.
+
+    Example:
+        >>> dock_final_approach_budget_s(0.4, 0.5)
+        20.0
+        >>> round(dock_final_approach_budget_s(0.15, 0.5), 1)
+        42.5
+    """
+    half_turn_s = math.pi / turn_rad_s + turn_rad_s / accel_rad_s2
+    return max(DIFF_DOCK_FINAL_APPROACH_BUDGET_S, 2.0 * half_turn_s)
+
+
 def _dock_differential(params: dict[str, Any]) -> None:
     """Make a differential base finish on the goal pose (in place), not merely near it.
 
@@ -369,9 +392,9 @@ def _dock_differential(params: dict[str, Any]) -> None:
 
     ``DockGoalChecker`` keeps "position reached" across the tree's 1 Hz replan to an unchanged
     goal (upstream's checker and the shim both drop it on every new path, which handed a base at
-    the edge of the xy tolerance back to MPPI once a second), and fails a ``FollowPath`` still
-    running ``DIFF_DOCK_FINAL_APPROACH_BUDGET_S`` after the base came within
-    ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of the goal (#846).
+    the edge of the xy tolerance back to MPPI once a second), and fails a ``FollowPath`` whose
+    goal is not reached ``dock_final_approach_budget_s`` after the base came within
+    ``DIFF_DOCK_FINAL_APPROACH_RADIUS_M`` of it (#846).
 
 
     Raises:
@@ -420,9 +443,16 @@ def _dock_differential(params: dict[str, Any]) -> None:
     # StoppedGoalChecker whose position latch survives the tree's 1 Hz replan, and whose final
     # approach is bounded (src/dock_goal_checker.cpp, #846).
     goal["plugin"] = "openral_nav2_bringup::DockGoalChecker"
+    goal["stateful"] = True  # the latch is the point; the plugin refuses false
     goal["latch_release_margin"] = DIFF_DOCK_LATCH_RELEASE_MARGIN_M
+    goal["latch_idle_expiry"] = DIFF_DOCK_LATCH_IDLE_EXPIRY_S
+    # The goal arrives in odom and steps with every map -> odom correction: only a step the
+    # size of the tolerance is another goal.
+    goal["goal_changed_xy"] = DIFF_DOCK_XY_TOLERANCE_M
     goal["final_approach_radius"] = DIFF_DOCK_FINAL_APPROACH_RADIUS_M
-    goal["final_approach_budget"] = DIFF_DOCK_FINAL_APPROACH_BUDGET_S
+    goal["final_approach_budget"] = dock_final_approach_budget_s(
+        follow_path["rotate_to_heading_angular_vel"], DIFF_DOCK_TURN_ACCEL_RAD_S2
+    )
     goal["xy_goal_tolerance"] = DIFF_DOCK_XY_TOLERANCE_M
     goal["yaw_goal_tolerance"] = DIFF_DOCK_YAW_TOLERANCE_RAD
     goal["trans_stopped_velocity"] = DIFF_DOCK_STOPPED_M_S
@@ -748,6 +778,28 @@ def _speed_capped_params_file(
     return out.name
 
 
+def _require_dock_goal_checker() -> None:
+    """Refuse the launch when this package's overlay was built without ``DockGoalChecker``.
+
+    The plugin is skipped where ``nav2_controller`` is missing at build time, and an overlay
+    built before the plugin existed has none either. controller_server would then fail to
+    configure with the cause only in its own log, and Nav2 would never activate.
+
+    Raises:
+        ROSConfigError: ``openral_nav2_bringup`` exports no ``nav2_core`` plugin.
+    """
+    from ament_index_python import has_resource  # reason: launch-time only
+
+    if not has_resource("nav2_core__pluginlib__plugin", "openral_nav2_bringup"):
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError(
+            "nav2.launch: a differential base docks with openral_nav2_bringup::DockGoalChecker, "
+            "which this openral_nav2_bringup overlay does not export. Rebuild the package with "
+            "nav2_controller installed (`just ros2-build`)."
+        )
+
+
 def _nav2_include_with_robot_overrides(context: object) -> list[object]:
     """Rewrite the base Nav2 params with per-robot overrides, then include.
 
@@ -787,6 +839,8 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
 
         description = RobotDescription.from_yaml(robot_yaml)
         rewrites = description.nav2_param_overrides()
+        if description.base_kinematics == "differential":
+            _require_dock_goal_checker()
         capped = _speed_capped_params_file(
             params_file,
             description.safety.max_base_linear_speed_m_s,

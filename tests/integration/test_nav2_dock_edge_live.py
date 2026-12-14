@@ -41,9 +41,10 @@ from tests.integration.test_nav2_settled_dock_live import (
 pytestmark = pytest.mark.skipif(not _LIVE_ROS, reason=_LIVE_ROS_REASON)
 
 _GOAL = (0.6, 0.0, math.radians(90.0))
-#: The 90 deg turn at the goal moves base_footprint by sqrt(2) * this: 2.8 cm, the size of the
-#: xy tolerance itself, so a base that stopped inside it is carried to its edge or past it.
-_PIVOT_OFFSET_M = 0.02
+#: The 90 deg turn at the goal moves base_footprint by sqrt(2) * this, 1.7 cm: a base that
+#: stopped at the 3 cm tolerance ends at most 4.4 cm out, past the tolerance and inside the
+#: latch's 5 cm release limit however slowly it arrived.
+_PIVOT_OFFSET_M = 0.012
 #: ...and by 8.5 cm with this one: past the latch's release limit, a dock that cannot hold.
 _UNDOCKABLE_PIVOT_OFFSET_M = 0.06
 #: DockGoalChecker's failure, as controller_server logs it.
@@ -103,15 +104,16 @@ def _dock(
 def test_a_dock_carried_to_the_edge_of_the_tolerance_by_its_own_turn_ends(tmp_path: Path) -> None:
     """The goal succeeds in bounded time, on a stopped base inside the latch's release limit.
 
-    With Nav2's ``StoppedGoalChecker`` this goal has no result after 120 s: 116 replans, the
-    controller never reaches the goal and never fails (run on this test, 2026-12-14).
+    With Nav2's ``StoppedGoalChecker`` this goal has no result in that time: the controller
+    never reaches the goal and never fails (run on this test, 2026-12-14).
     """
     mod = _launch_module()
     xy_tol = mod.DIFF_DOCK_XY_TOLERANCE_M  # type: ignore[attr-defined]  # reason: launch module
     margin = mod.DIFF_DOCK_LATCH_RELEASE_MARGIN_M  # type: ignore[attr-defined]  # reason: launch module
     yaw_tol = mod.DIFF_DOCK_YAW_TOLERANCE_RAD  # type: ignore[attr-defined]  # reason: launch module
     budget_s = mod.DIFF_DOCK_FINAL_APPROACH_BUDGET_S  # type: ignore[attr-defined]  # reason: launch module
-    assert math.sqrt(2.0) * _PIVOT_OFFSET_M > 0.9 * xy_tol  # the turn reaches the edge
+    # Worst arrival: stopped at the tolerance, straight behind the goal.
+    assert math.hypot(xy_tol + _PIVOT_OFFSET_M, _PIVOT_OFFSET_M) < xy_tol + margin
 
     # The drive is 0.6 m and one turn; the rest is the final approach, inside its budget.
     goal, nav_log, at_result, later = _dock(tmp_path, _PIVOT_OFFSET_M, 30.0 + budget_s)
@@ -120,8 +122,10 @@ def test_a_dock_carried_to_the_edge_of_the_tolerance_by_its_own_turn_ends(tmp_pa
     assert "SUCCEEDED" in goal, f"{goal}\n{nav_log[-4000:]}"
     assert _OVER_BUDGET not in nav_log, nav_log[-4000:]
     assert "Failed to make progress" not in nav_log, nav_log[-4000:]
+    # The turn did carry the base past the tolerance: without that the test proved nothing.
+    assert math.hypot(at_result["x"] - x, at_result["y"] - y) > xy_tol, at_result
     for pose in (at_result, later):
-        assert math.hypot(pose["x"] - x, pose["y"] - y) <= xy_tol + margin + 0.005, pose
+        assert math.hypot(pose["x"] - x, pose["y"] - y) <= xy_tol + margin, pose
         yaw_err = abs(math.atan2(math.sin(pose["yaw"] - yaw), math.cos(pose["yaw"] - yaw)))
         assert yaw_err <= yaw_tol, (math.degrees(yaw_err), pose)
     assert abs(later["yaw"] - at_result["yaw"]) < math.radians(0.1)
