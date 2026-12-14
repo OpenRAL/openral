@@ -111,6 +111,55 @@ def test_peer_params_unknown_robot_id() -> None:
         mod._peer_params([ScenePeer(name="b", robot_id="nosuchrobot", domain=34)])
 
 
+def test_keepout_zone_is_the_peers_planar_arm_reach() -> None:
+    """#768: Nav2's circle around a peer contains everything the peer's arms can reach.
+
+    Checked on the real OpenAMRobot 2.0 manifest against an independent sample of the same
+    kinematics: no sampled configuration puts a moving primitive outside the circle, the
+    arms-down pose (0.53 m) is well inside it, and it is the reach, not a padded guess.
+    """
+    import numpy as np
+    from openral_core import RobotDescription
+    from openral_safety.envelope_loader import collision_params_from_description
+
+    mod = _launch_module()
+    peer = ScenePeer(name="b", robot_id="openamrobot_v2", domain=34)
+    (zone,) = json.loads(mod._peer_keepout_zones([peer]))
+    assert zone["name"] == "b" and zone["domain"] == 34 and zone["base_frame"] == "base_footprint"
+
+    desc = RobotDescription.from_yaml(str(mod._REPO_ROOT / "robots/openamrobot_v2/robot.yaml"))
+    collision = collision_params_from_description(desc)
+    limits = [j.position_limits for j in desc.joints]
+    model = mod._ReachModel(collision, limits, mod._collision_base_dofs(desc, collision))
+
+    def planar(q: Any) -> float:
+        points, radii = model.extremes(q)
+        return float((np.hypot(points[..., 0], points[..., 1]) + radii).max())
+
+    rng = np.random.default_rng(768)
+    sampled = planar(rng.uniform(model.limits[:, 0], model.limits[:, 1], (20000, len(limits))))
+    assert sampled <= zone["radius_m"]
+    assert zone["radius_m"] - sampled < 0.05, "the zone is the measured reach, not padding"
+
+    names = [j.name for j in desc.joints]
+    arms_down = np.zeros((1, len(names)))
+    assert desc.arms_down_pose is not None
+    for joint, value in desc.arms_down_pose.items():
+        arms_down[0, names.index(joint)] = value
+    assert 0.5 < planar(arms_down) < zone["radius_m"] - 0.3
+    # Past the chassis: the zone adds something the lidar's view of the peer's base does not.
+    assert zone["radius_m"] > desc.footprint_radius
+
+
+def test_a_peer_with_no_moving_link_has_no_keepout_zone() -> None:
+    """A peer whose collision model has no moving link (``pusht_2d``) reaches nowhere."""
+    mod = _launch_module()
+    assert mod._peer_keepout_zones([]) == ""
+    assert mod._peer_keepout_zones([ScenePeer(name="b", robot_id="pusht_2d", domain=34)]) == ""
+    with pytest.raises(ROSConfigError, match=r"peer 'b'.*nosuchrobot"):
+        mod._peer_keepout_zones([ScenePeer(name="b", robot_id="nosuchrobot", domain=34)])
+
+
 P = [
     ScenePeer(name="b", robot_id="openarm", domain=34),
     ScenePeer(name="c", robot_id="openarm", domain=38),

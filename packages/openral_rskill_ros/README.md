@@ -38,7 +38,9 @@ tracker, segmenter, octomap bridge, SLAM, Nav2, reward monitor, dashboard, Foxgl
 switched by launch arguments. A scene that lists peer robots (`OPENRAL_SCENE_PEERS`, ADR-0137)
 also gets a `peer_voxels` node; the launch fails if the kernel has no world-voxel check to
 receive it, and while `ROS_SECURITY_ENABLE=true` (the SROS2 keystore does not cover the peer
-domains, #793).
+domains, #793). With Nav2 on the lidar profile, the same peers become keep-out zones of their
+arm reach in the scan Nav2 reads (`peer_zones`, #768; see
+[`openral_nav2_bringup`](../openral_nav2_bringup/README.md)).
 
 The launch loads `robot.yaml`, calls `openral_safety.envelope_loader.compute_intersection`
 and passes each field to the safety kernel as a ROS parameter. No envelope file is written;

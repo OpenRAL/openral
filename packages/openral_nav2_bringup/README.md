@@ -8,7 +8,8 @@ and an optional `cmd_vel` relay).
 
 ```
 lidar profile:  /scan ─▶ payload scan filter ─▶ /openral/nav2/scan ─▶ Nav2 (obstacle_layer)
-                /openral/world_state_fast ─┘
+                /openral/world_state_fast ─┤
+                peers' world -> base TF ───┘   (each read on the peer's own ROS domain)
 visual profile: /map ───────────────────────────────────────────────▶ Nav2 (static_layer)
                                                           └──/navigate_to_pose──▶ /cmd_vel
 ```
@@ -34,6 +35,8 @@ cuVSLAM + nvblox `/map` for visual.
 | `params_file` | `""` | Explicit Nav2 params file; empty selects by `slam_backend` |
 | `robot_yaml` | `""` | Rewrites the params with `RobotDescription.nav2_param_overrides()` (footprint, radius, inflation, motion model), clamps Nav2's velocity limits to the manifest's `max_base_*` bounds, docks a differential base through the rotation shim (below), sizes the backup-recovery tree (below; without `robot_yaml` Nav2's stock tree runs), and enables the scan filter's self half |
 | `payload_scan_filter` | `true` | Run `payload_scan_filter_node` (lidar backend only) |
+| `peer_zones` | `""` | Keep-out circles around the scene's peer robots (below); filled by the deploy launch. Refused without the scan filter |
+| `peer_world_frame` | `world` | The frame the scene's robots share, where peer poses are read |
 | `cmd_vel_relay` | `false` | Run `twist_to_action_relay_node.py` (see below) |
 | `use_sim_time` / `autostart` / `use_composition` | `true` / `true` / `False` | Passed to Nav2 |
 
@@ -66,6 +69,48 @@ MPPI's `CostCritic` runs with `consider_footprint: true`, so it scores the real
 chassis outline rather than the centre cell. `inflation_radius` is derived from
 the circumscribed radius of the footprint polygon plus 0.05 m (0.48 m for panda),
 which keeps the critic's cheap collision gate active.
+
+## Peers: the base stays out of a neighbour's arm reach
+
+A robot sees a peer only as lidar returns from its chassis: the arms are above the scan
+plane, and at rest an OpenAMRobot's hands hang 0.53 m from its base centre, past its 0.29 m
+half-width. Two of them parked 0.80 m apart had their resting arms inside each other's
+safety-kernel peer margin, and each latched an e-stop on its first arm move (#768,
+hazard-log Entry 107). The kernel's peer check is unchanged; this keeps the bases from
+getting there.
+
+With peers in the scene (`$OPENRAL_SCENE_PEERS`), the deploy launch hands `nav2.launch.py`
+a `peer_zones` list, one circle per peer:
+
+- **Centre:** the peer's `base_frame`, read live from the peer's own `world -> base` TF on
+  the peer's ROS domain (as `peer_voxels` reads it; this node publishes nothing there).
+- **Radius:** the peer's arm reach in the floor plane, measured from its manifest: the
+  farthest any moving collision primitive gets from the base origin over the joint limits
+  (`deploy_e2e.launch.py::_peer_keepout_zones`, the world map's coverage measure).
+  0.898 m for `openamrobot_v2`, 0.937 m for `panda_mobile`. A fixed size per robot type: it
+  does not follow the arm's live pose (Nav2 stays base-only, and a zone that breathed with
+  the arms would make navigation jitter), and it does not cover a tote or a carried object.
+
+The scan filter adds each circle to the scan: a beam that enters one returns where it
+enters (`add_zone_returns`). Nav2 needs no extra layer or plugin: the costmaps mark,
+inflate and clear the zone, and the collision monitor slows for it, exactly as for a pillar
+the lidar sees. An OpenAMRobot therefore stops with its chassis outside 0.898 m of a peer's
+base: about 1.19 m centre to centre side by side, 1.31 m nose-on.
+
+| Case | What happens |
+|---|---|
+| Peer pose older than `peer_pose_max_age_s` (1 s) | The zone stays where the peer was last seen; a warning every 5 s. A peer is never assumed gone |
+| Peer never heard, or this robot has no `world` pose | No zone can be placed; a warning every 5 s |
+| The peer drives away | The zone moves with it and the scan clears the old one, as it clears any obstacle that left |
+| This base is already inside a zone (spawned close, or the peer drove up) | The zone is held `peer_zone_clearance_m` (0.1 m) past this chassis (`held_zone_radius`): the base can drive out, not further in; a warning every 5 s |
+| `visual` profile (no scan) | The deploy launch warns that no zone is kept; `nav2.launch.py` refuses `peer_zones` there |
+
+Limits: a zone is seen like any obstacle, so only inside the costmaps' `obstacle_max_range`
+(2.5 m) and only from the side the base is on. It is cleared by beams with a real return
+behind it; on a bearing with no return at all (open space past the sensor's range) a mark
+stays until one passes, as for any obstacle. On `deploy run` the platform's own Nav2 drives
+a real OpenAMRobot (ADR-0127) and does not read this scan, so real robots get no zone from
+this package. `tests/integration/test_nav2_peer_keepout_live.py` runs it against real Nav2.
 
 ## The Nav2 and safety-kernel boundary
 

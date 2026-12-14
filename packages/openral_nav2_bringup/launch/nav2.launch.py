@@ -167,6 +167,22 @@ def generate_launch_description() -> LaunchDescription:
             ),
         ),
         DeclareLaunchArgument(
+            "peer_zones",
+            default_value="",
+            description=(
+                "Keep-out zones around the scene's peer robots (#768): a JSON list of "
+                '`{"name", "domain", "base_frame", "radius_m"}`, one per peer, each a circle '
+                "of that peer's arm reach about its base, which the scan filter adds to the "
+                "scan Nav2 reads. `openral deploy` fills it from `$OPENRAL_SCENE_PEERS` and "
+                "each peer's manifest. Needs the scan filter (lidar backend)."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "peer_world_frame",
+            default_value="world",
+            description="The frame the robots of a scene share; peer poses are read in it.",
+        ),
+        DeclareLaunchArgument(
             "cmd_vel_relay",
             default_value="false",
             description=(
@@ -187,7 +203,12 @@ def generate_launch_description() -> LaunchDescription:
 
 
 def _payload_scan_filter_nodes(
-    *, robot_yaml: str, slam_backend: str, use_sim_time: object
+    *,
+    robot_yaml: str,
+    slam_backend: str,
+    use_sim_time: object,
+    peer_zones: str = "",
+    peer_world_frame: str = "world",
 ) -> list[object]:
     """The scan filter that rides with Nav2.
 
@@ -202,13 +223,32 @@ def _payload_scan_filter_nodes(
 
     ``robot_yaml`` is optional: without it only the payload half runs (the node warns). Skipped on
     the ``visual`` backend, which has no ``/scan``.
+
+    ``peer_zones`` (the launch arg's JSON) makes the node add each peer's keep-out circle to
+    the scan (#768).
+
+    Raises:
+        ROSConfigError: ``peer_zones`` is set on the ``visual`` backend, where no node
+            would apply it.
     """
     from launch_ros.actions import Node  # reason: launch-time only
+    from launch_ros.parameter_descriptions import ParameterValue
 
     nodes: list[object] = []
     if slam_backend.strip().lower() == "visual":
+        if peer_zones.strip():
+            from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+            raise ROSConfigError(
+                "peer_zones is set, but the visual Nav2 profile has no scan to add the "
+                "peers' keep-out zones to"
+            )
         return nodes
     params: dict[str, object] = {"use_sim_time": use_sim_time}
+    if peer_zones.strip():
+        # A str ParameterValue: launch_ros would YAML-parse a bare JSON string into a list.
+        params["peer_zones"] = ParameterValue(peer_zones, value_type=str)
+        params["world_frame"] = peer_world_frame
     if robot_yaml:
         params["robot_yaml"] = robot_yaml
     nodes.append(
@@ -819,6 +859,7 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
         ),
     ]
     payload_scan_filter = LaunchConfiguration("payload_scan_filter").perform(context)
+    peer_zones = LaunchConfiguration("peer_zones").perform(context)
     if payload_scan_filter.strip().lower() in ("true", "1", "yes"):
         use_sim_time = LaunchConfiguration("use_sim_time").perform(context)
         actions.extend(
@@ -826,7 +867,16 @@ def _nav2_include_with_robot_overrides(context: object) -> list[object]:
                 robot_yaml=robot_yaml,
                 slam_backend=slam_backend,
                 use_sim_time=use_sim_time.strip().lower() in ("true", "1", "yes"),
+                peer_zones=peer_zones,
+                peer_world_frame=LaunchConfiguration("peer_world_frame").perform(context),
             )
+        )
+    elif peer_zones.strip():
+        from openral_core.exceptions import ROSConfigError  # reason: launch-time only
+
+        raise ROSConfigError(
+            "peer_zones is set with payload_scan_filter:=false: nothing would add the "
+            "peers' keep-out zones to the scan"
         )
     cmd_vel_relay = LaunchConfiguration("cmd_vel_relay").perform(context)
     if cmd_vel_relay.strip().lower() in ("true", "1", "yes"):

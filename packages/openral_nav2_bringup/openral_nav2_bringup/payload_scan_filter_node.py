@@ -35,12 +35,25 @@ Does not synthesize ``range_max`` for a dropped beam: Nav2 raytraces the whole r
 ``raytrace_max_range`` (3.0 m shipped), permanently erasing real obstacles marked from other poses
 on a permanently occluded bearing (measured in ``tests/integration/test_nav2_scan_filter_live.py``:
 a real obstacle 0.25 m past the chassis edge deleted by one such beam).
+
+Peer keep-out (#768, hazard-log Entry 107): the one place this node ADDS returns. With
+``peer_zones`` set, each peer robot of the scene is a circle of its arm reach about its base, and
+a beam that enters a circle returns at the circle (``add_zone_returns``): Nav2 then marks, inflates
+and clears the zone exactly as it does a pillar the lidar sees, so the base never parks where a
+peer's arm can reach. The peer's pose is read from the peer's own ROS domain (its
+``world -> base`` TF), as ``peer_voxels`` reads it. Failure direction, again MORE obstacles: a
+peer pose older than ``peer_pose_max_age_s`` keeps its last zone (and warns); a peer never heard,
+or this robot's own ``world`` pose missing, has no zone to place and warns on every throttle
+period. A base already inside a zone gets the zone held ``peer_zone_clearance_m`` off its own
+chassis (``held_zone_radius``): it can drive out, not further in.
 """
 
 from __future__ import annotations
 
 import math
 from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from openral_nav2_bringup._footprint_geometry import (
     _MIN_POLYGON_VERTICES,
@@ -55,8 +68,12 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 __all__ = [
     "DEFAULT_OUTPUT_TOPIC",
+    "PeerZone",
+    "add_zone_returns",
     "filter_scan_ranges",
+    "held_zone_radius",
     "main",
+    "parse_peer_zones",
     "points_in_convex_polygon",
     "points_in_primitive",
 ]
@@ -306,13 +323,139 @@ def filter_scan_ranges(
     return [float(v) for v in out]
 
 
+class PeerZone(BaseModel):
+    """One peer robot's keep-out circle, as ``deploy_e2e.launch.py`` hands it to this node.
+
+    Example:
+        >>> PeerZone(name="b", domain=34, base_frame="base_footprint", radius_m=0.9).radius_m
+        0.9
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    #: The peer graph's ``ROS_DOMAIN_ID``, where its TF is read.
+    domain: int = Field(ge=0, le=232)
+    #: The peer's manifest ``base_frame``: the circle's centre.
+    base_frame: str = Field(min_length=1)
+    #: The peer's planar arm reach about ``base_frame``, metres.
+    radius_m: float = Field(gt=0.0, lt=10.0)
+
+
+_PEER_ZONES = TypeAdapter(list[PeerZone])
+
+
+def parse_peer_zones(value: str) -> list[PeerZone]:
+    """The ``peer_zones`` parameter (a JSON list of ``PeerZone``); empty for ``""``.
+
+    Raises:
+        ValueError: The value is not a JSON list of valid ``PeerZone`` objects, or names a
+            peer twice. The node then refuses to start: a zone it cannot read is not skipped.
+
+    Example:
+        >>> parse_peer_zones("")
+        []
+        >>> zones = '[{"name": "b", "domain": 34, "base_frame": "base", "radius_m": 0.9}]'
+        >>> parse_peer_zones(zones)[0].domain
+        34
+    """
+    if not value.strip():
+        return []
+    zones = _PEER_ZONES.validate_json(value)
+    names = [z.name for z in zones]
+    if len(set(names)) != len(names):
+        raise ValueError(f"peer_zones names a peer twice: {names}")
+    return zones
+
+
+def held_zone_radius(radius_m: float, distance_m: float, keep_clear_m: float) -> float:
+    """A peer zone's radius as seen from ``distance_m`` away: never closer than ``keep_clear_m``.
+
+    Outside the zone this is ``radius_m``. A base already inside it (robots spawned close, or
+    a peer that drove up) would otherwise stand in lethal cost, where Nav2 plans nothing, so
+    the zone is held ``keep_clear_m`` off the base instead: every direction away from the
+    peer is free, and the peer side is a wall just past the chassis.
+
+    Example:
+        >>> held_zone_radius(0.9, 2.0, 0.6)
+        0.9
+        >>> round(held_zone_radius(0.9, 1.0, 0.6), 3)
+        0.4
+        >>> held_zone_radius(0.9, 0.5, 0.6)
+        0.0
+    """
+    return max(0.0, min(float(radius_m), float(distance_m) - float(keep_clear_m)))
+
+
+def add_zone_returns(
+    ranges: Sequence[float],
+    *,
+    angle_min: float,
+    angle_increment: float,
+    range_min: float,
+    range_max: float,
+    zones: Sequence[tuple[float, float, float]],
+) -> list[float]:
+    """Shorten every beam that enters a keep-out circle to where it enters.
+
+    Args:
+        ranges: The scan's ranges, metres.
+        angle_min: ``LaserScan.angle_min``, radians.
+        angle_increment: ``LaserScan.angle_increment``, radians.
+        range_min: ``LaserScan.range_min``, metres.
+        range_max: ``LaserScan.range_max``, metres.
+        zones: ``(x, y, radius)`` per circle, in the scan frame's plane. A circle that
+            contains the scan origin adds nothing (the caller holds it off the base with
+            ``held_zone_radius`` first).
+
+    Returns:
+        A new range list, same length. A beam keeps its own reading when that is a valid
+        return nearer than the circle; a "no return" beam (``inf``, out of range) that
+        enters a circle becomes a return at the circle.
+
+    Example:
+        >>> out = add_zone_returns(
+        ...     [math.inf, 1.0, 5.0],
+        ...     angle_min=0.0,
+        ...     angle_increment=0.0,
+        ...     range_min=0.05,
+        ...     range_max=12.0,
+        ...     zones=[(3.0, 0.0, 1.0)],
+        ... )
+        >>> [round(v, 3) for v in out]
+        [2.0, 1.0, 2.0]
+    """
+    import numpy as np
+
+    out = np.asarray(ranges, dtype=np.float64).copy()
+    if out.size == 0:
+        return []
+    angles = float(angle_min) + float(angle_increment) * np.arange(out.size, dtype=np.float64)
+    ux, uy = np.cos(angles), np.sin(angles)
+    for cx, cy, radius in zones:
+        origin_sq = cx * cx + cy * cy - radius * radius
+        if not (radius > 0.0 and origin_sq > 0.0):  # no zone, or the lidar is inside it
+            continue
+        along = cx * ux + cy * uy
+        disc = along * along - origin_sq
+        entry = along - np.sqrt(np.maximum(disc, 0.0))
+        hit = (disc >= 0.0) & (entry >= float(range_min)) & (entry <= float(range_max))
+        own_nearer = np.isfinite(out) & (out >= float(range_min)) & (out <= entry)
+        replace = hit & ~own_nearer
+        out[replace] = entry[replace]
+    return [float(v) for v in out]
+
+
 def main(args: Any = None) -> None:
     """Entry point for ``ros2 run openral_nav2_bringup payload_scan_filter_node.py``."""
+    import contextlib
+    import threading
+
     import rclpy
     from openral_core.geometry import homogeneous_from_quat_xyz
     from openral_msgs.msg import WorldStateStamped
     from rclpy.duration import Duration
-    from rclpy.executors import ExternalShutdownException
+    from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.node import Node
     from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
     from rclpy.time import Time
@@ -324,6 +467,39 @@ def main(args: Any = None) -> None:
         return homogeneous_from_quat_xyz(
             (float(p.x), float(p.y), float(p.z)), (float(q.x), float(q.y), float(q.z), float(q.w))
         )
+
+    def _spin_reader(executor: SingleThreadedExecutor) -> None:
+        """Spin a peer-domain reader until its context is shut down (this process ending)."""
+        with contextlib.suppress(ExternalShutdownException):
+            executor.spin()
+
+    def _join_peer(zone: PeerZone) -> dict[str, Any]:
+        """A TF reader on the peer's ROS domain, in a context of its own; it publishes nothing.
+
+        Each peer's graph is on its own domain, so its ``world -> base`` TF is read there, as
+        ``peer_voxels`` reads it (ADR-0137).
+        """
+        context = rclpy.Context()
+        rclpy.init(args=[], context=context, domain_id=zone.domain)
+        reader = rclpy.create_node(
+            f"openral_nav2_peer_pose_{zone.name}",
+            context=context,
+            use_global_arguments=False,
+            start_parameter_services=False,
+        )
+        buffer = Buffer()
+        listener = TransformListener(buffer, reader, spin_thread=False)
+        executor = SingleThreadedExecutor(context=context)
+        executor.add_node(reader)
+        threading.Thread(target=_spin_reader, args=(executor,), daemon=True).start()
+        return {
+            "zone": zone,
+            "context": context,
+            "buffer": buffer,
+            "listener": listener,
+            "xyz": None,  # last known base position in `world`
+            "stamp_ns": 0,
+        }
 
     class PayloadScanFilterNode(Node):  # type: ignore[misc]  # reason: rclpy.node.Node is untyped
         """Republishes ``/scan`` with the payload's and the robot's returns removed."""
@@ -396,6 +572,8 @@ def main(args: Any = None) -> None:
             self._tf_buffer = Buffer()
             self._tf_listener = TransformListener(self._tf_buffer, self)
 
+            self._init_peer_zones()
+
             sensor_qos = QoSProfile(
                 history=QoSHistoryPolicy.KEEP_LAST,
                 depth=5,
@@ -426,7 +604,122 @@ def main(args: Any = None) -> None:
                 if self._self_polygon is not None
                 else "self-filter OFF"
             )
-            self.get_logger().info(f"payload_scan_filter: {in_topic} -> {out_topic}, {self_desc}")
+            peer_desc = (
+                "; peer keep-out "
+                + ", ".join(
+                    f"{p['zone'].name} r={p['zone'].radius_m:.3f} m (domain {p['zone'].domain})"
+                    for p in self._peers
+                )
+                if self._peers
+                else ""
+            )
+            self.get_logger().info(
+                f"payload_scan_filter: {in_topic} -> {out_topic}, {self_desc}{peer_desc}"
+            )
+
+        def _init_peer_zones(self) -> None:
+            """Peer keep-out zones (#768): the parameters, and a TF reader per peer domain."""
+            zones = self.declare_parameter("peer_zones", "").get_parameter_value().string_value
+            self._world_frame = (
+                self.declare_parameter("world_frame", "world").get_parameter_value().string_value
+            )
+            max_age_s = self.declare_parameter("peer_pose_max_age_s", 1.0)
+            self._peer_max_age_ns = int(max_age_s.get_parameter_value().double_value * 1e9)
+            clearance = self.declare_parameter("peer_zone_clearance_m", 0.1)
+            self._peer_clearance_m = clearance.get_parameter_value().double_value
+            self._peers = [_join_peer(zone) for zone in parse_peer_zones(zones)]
+
+        def _peer_circles(
+            self, scan_frame: str, keep_clear_m: float
+        ) -> list[tuple[float, float, float]]:
+            """Each peer's keep-out circle ``(x, y, radius)`` in the scan frame.
+
+            A peer whose pose went stale keeps its last one. A peer never heard, or a scan
+            this robot cannot place in ``world``, yields no circle, and says so.
+            """
+            import numpy as np
+
+            log = self.get_logger()
+            now_ns = self.get_clock().now().nanoseconds
+            try:
+                tf = self._tf_buffer.lookup_transform(
+                    scan_frame, self._world_frame, Time(), timeout=self._tf_timeout
+                )
+            except TransformException as exc:
+                log.warning(
+                    f"peer keep-out NOT applied: cannot place {self._world_frame!r} in "
+                    f"{scan_frame!r} ({exc})",
+                    throttle_duration_sec=5.0,
+                )
+                return []
+            t, q = tf.transform.translation, tf.transform.rotation
+            scan_from_world = homogeneous_from_quat_xyz(
+                (float(t.x), float(t.y), float(t.z)),
+                (float(q.x), float(q.y), float(q.z), float(q.w)),
+            )
+            circles: list[tuple[float, float, float]] = []
+            for peer in self._peers:
+                zone: PeerZone = peer["zone"]
+                try:
+                    pose = peer["buffer"].lookup_transform(
+                        self._world_frame, zone.base_frame, Time()
+                    )
+                    p = pose.transform.translation
+                    peer["xyz"] = (float(p.x), float(p.y), float(p.z))
+                    peer["stamp_ns"] = Time.from_msg(pose.header.stamp).nanoseconds
+                except TransformException as exc:
+                    if peer["xyz"] is None:
+                        log.warning(
+                            f"peer {zone.name!r}: NO keep-out zone, its pose was never received "
+                            f"on domain {zone.domain} ({exc})",
+                            throttle_duration_sec=5.0,
+                        )
+                        continue
+                # A stamp of 0 is an all-static chain (a fixed peer): it does not age.
+                age_ns = now_ns - peer["stamp_ns"]
+                if peer["stamp_ns"] and age_ns > self._peer_max_age_ns:
+                    log.warning(
+                        f"peer {zone.name!r}: pose is {age_ns / 1e9:.1f} s old; keeping its "
+                        "keep-out zone where it was last seen",
+                        throttle_duration_sec=5.0,
+                    )
+                centre = scan_from_world @ np.array([*peer["xyz"], 1.0])
+                distance = math.hypot(float(centre[0]), float(centre[1]))
+                radius = held_zone_radius(zone.radius_m, distance, keep_clear_m)
+                if radius < zone.radius_m:
+                    log.warning(
+                        f"inside peer {zone.name!r}'s keep-out zone ({distance:.2f} m from it, "
+                        f"zone {zone.radius_m:.2f} m): zone held at {radius:.2f} m so the base "
+                        "can drive out",
+                        throttle_duration_sec=5.0,
+                    )
+                circles.append((float(centre[0]), float(centre[1]), radius))
+            return circles
+
+        def _publish(self, msg: LaserScan, base_from_scan: Any) -> None:
+            """Publish ``msg`` with every peer's keep-out zone added as returns."""
+            if self._peers:
+                # Hold a zone off this chassis: its outline's reach from the lidar, when known.
+                keep_clear = self._peer_clearance_m
+                if self._self_polygon is not None and base_from_scan is not None:
+                    lidar = (float(base_from_scan[0][3]), float(base_from_scan[1][3]))
+                    keep_clear += max(
+                        math.hypot(x - lidar[0], y - lidar[1]) for x, y in self._self_polygon
+                    )
+                msg.ranges = add_zone_returns(
+                    list(msg.ranges),
+                    angle_min=float(msg.angle_min),
+                    angle_increment=float(msg.angle_increment),
+                    range_min=float(msg.range_min),
+                    range_max=float(msg.range_max),
+                    zones=self._peer_circles(msg.header.frame_id, keep_clear),
+                )
+            self._pub.publish(msg)
+
+        def destroy_node(self) -> None:
+            for peer in self._peers:
+                peer["context"].try_shutdown()
+            super().destroy_node()
 
         def _on_world_state(self, msg: WorldStateStamped) -> None:
             self._state = msg
@@ -542,7 +835,7 @@ def main(args: Any = None) -> None:
                 return
 
             if not placements and self_polygon is None:
-                self._pub.publish(msg)
+                self._publish(msg, base_from_scan)
                 return
 
             try:
@@ -564,10 +857,10 @@ def main(args: Any = None) -> None:
                 if not self._warned_passthrough:
                     self._warned_passthrough = True
                     self.get_logger().warning(f"republishing /scan unfiltered: {exc}")
-                self._pub.publish(msg)
+                self._publish(msg, base_from_scan)
                 return
             msg.ranges = [float(r) for r in ranges]
-            self._pub.publish(msg)
+            self._publish(msg, base_from_scan)
 
     rclpy.init(args=args)
     node = PayloadScanFilterNode()

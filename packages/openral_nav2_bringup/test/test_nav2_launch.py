@@ -216,6 +216,44 @@ def test_scan_filter_rides_with_nav2_only_where_there_is_a_scan() -> None:
     )
 
 
+def test_peer_zones_reach_the_scan_filter_or_the_launch_refuses() -> None:
+    """#768: the peers' keep-out zones go to the scan filter as one string parameter.
+
+    Where no scan filter runs (the `visual` backend) nothing could apply them, so the
+    launch refuses instead of starting a Nav2 that would park inside a peer's arm reach.
+    """
+    from launch_ros.parameter_descriptions import ParameterValue
+    from openral_core.exceptions import ROSConfigError
+
+    mod = _import_launch_module()
+    zones = '[{"name": "b", "domain": 34, "base_frame": "base_footprint", "radius_m": 0.898}]'
+
+    (node,) = mod._payload_scan_filter_nodes(
+        robot_yaml="",
+        slam_backend="lidar",
+        use_sim_time=True,
+        peer_zones=zones,
+        peer_world_frame="world",
+    )
+    (params,) = node._Node__parameters
+    by_name = {key[0].text: value for key, value in params.items()}
+    # launch_ros would YAML-parse a bare JSON string into a list of dicts and refuse it.
+    assert isinstance(by_name["peer_zones"], ParameterValue)
+    assert by_name["peer_zones"].value_type is str
+    assert by_name["world_frame"][0].text.split() == ["world", "..."]  # launch_ros's YAML dump
+
+    (plain,) = mod._payload_scan_filter_nodes(
+        robot_yaml="", slam_backend="lidar", use_sim_time=True
+    )
+    (plain_params,) = plain._Node__parameters
+    assert "peer_zones" not in {key[0].text for key in plain_params}
+
+    with pytest.raises(ROSConfigError, match="visual Nav2 profile has no scan"):
+        mod._payload_scan_filter_nodes(
+            robot_yaml="", slam_backend="visual", use_sim_time=True, peer_zones=zones
+        )
+
+
 def _launch_referenced_executables() -> set[str]:
     """Every ``executable=`` this package's launch files ask of *this* package.
 

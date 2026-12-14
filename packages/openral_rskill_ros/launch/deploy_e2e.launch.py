@@ -536,6 +536,77 @@ def _scene_carrier_params(
 _PEER_BOUND_S = 0.3
 
 
+def _peer_description(peer: ScenePeer) -> RobotDescription:
+    """A peer's manifest, looked up from its ``robot_id``.
+
+    Raises:
+        ROSConfigError: No manifest is known for that ``robot_id``.
+    """
+    from openral_core import RobotDescription
+    from openral_core.exceptions import ROSConfigError
+    from openral_sim.policies.robots import resolve_robot_manifest
+
+    try:
+        manifest = resolve_robot_manifest(peer.robot_id, repo_root=_REPO_ROOT)
+    except Exception as exc:  # reason: any lookup failure names the peer
+        raise ROSConfigError(
+            f"peer {peer.name!r} (robot_id {peer.robot_id!r}): no robot manifest ({exc})"
+        ) from exc
+    return RobotDescription.from_yaml(str(manifest))
+
+
+def _peer_keepout_zones(peers: list[ScenePeer]) -> str:
+    """Nav2's keep-out circle per peer (#768), as ``nav2.launch.py``'s ``peer_zones`` JSON.
+
+    A peer's radius is its arm reach in the floor plane: the farthest any of its MOVING
+    collision primitives gets from its ``base_frame`` origin over its joint limits, measured
+    on the model its own kernel checks (``_ReachModel``, the world map's coverage measure).
+    A base that stays out of that circle cannot be reached by the peer's arms, whatever
+    they do; the peer's chassis is the lidar's own business. A peer with no moving link
+    (a bare base) has no circle. Scene carriers and carried objects are not in a manifest's
+    model, so they are not covered.
+
+    Example:
+        >>> import json
+        >>> zones = json.loads(
+        ...     _peer_keepout_zones([ScenePeer(name="b", robot_id="openamrobot_v2", domain=34)])
+        ... )
+        >>> zones[0]["name"], zones[0]["domain"], zones[0]["base_frame"]
+        ('b', 34, 'base_footprint')
+        >>> 0.85 < zones[0]["radius_m"] < 0.95
+        True
+    """
+    from openral_safety.envelope_loader import collision_params_from_description
+
+    zones: list[dict[str, object]] = []
+    for peer in peers:
+        description = _peer_description(peer)
+        collision = collision_params_from_description(description)
+        reach = _ReachModel(
+            collision,
+            [j.position_limits for j in description.joints],
+            _collision_base_dofs(description, collision),
+        ).maximise(
+            lambda p, r: (np.hypot(p[..., 0], p[..., 1]) + r).max(axis=1), seed=_COVERAGE_SEED
+        )
+        if not reach > 0.0:
+            print(
+                f"[deploy_e2e] peer {peer.name!r} ({peer.robot_id}) has no moving collision "
+                "link: no Nav2 keep-out zone around it (its chassis is seen by the lidar).",
+                flush=True,
+            )
+            continue
+        zones.append(
+            {
+                "name": peer.name,
+                "domain": peer.domain,
+                "base_frame": description.base_frame,
+                "radius_m": math.ceil(reach * 1000.0) / 1000.0,
+            }
+        )
+    return json.dumps(zones) if zones else ""
+
+
 def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
     """``peer_voxels``' per-peer parameters (ADR-0137), under ``peer_<name>.``.
 
@@ -550,10 +621,7 @@ def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
         >>> p["peer_names"], p["peer_domains"], p["peer_b.base_frame"]
         (['b'], [34], 'openarm_base')
     """
-    from openral_core import RobotDescription
-    from openral_core.exceptions import ROSConfigError
     from openral_safety.envelope_loader import collision_params_from_description
-    from openral_sim.policies.robots import resolve_robot_manifest
 
     out: dict[str, object] = {
         "peer_names": [p.name for p in peers],
@@ -564,13 +632,7 @@ def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
         # ponytail: the manifest's capsules, never the MJCF lowering the peer's own kernel may
         # prefer; those are hand-authored to contain the links. Lower the MJCF here too if a
         # robot's manifest geometry ever under-covers its MJCF.
-        try:
-            manifest = resolve_robot_manifest(peer.robot_id, repo_root=_REPO_ROOT)
-        except Exception as exc:  # reason: any lookup failure names the peer
-            raise ROSConfigError(
-                f"peer {name!r} (robot_id {peer.robot_id!r}): no robot manifest ({exc})"
-            ) from exc
-        description = RobotDescription.from_yaml(str(manifest))
+        description = _peer_description(peer)
         collision = collision_params_from_description(description)
         params = _posed_model_params(
             description, collision, _collision_base_dofs(description, collision)
@@ -3077,7 +3139,12 @@ def _build_real_bringup_include(real_bringup: str | None) -> IncludeLaunchDescri
 
 
 def _build_nav2_include(
-    robot_yaml: str, *, use_sim_time: bool, slam_backend: str = "lidar"
+    robot_yaml: str,
+    *,
+    use_sim_time: bool,
+    slam_backend: str = "lidar",
+    peer_zones: str = "",
+    peer_world_frame: str = "world",
 ) -> object:
     """Construct the IncludeLaunchDescription for upstream Nav2.
 
@@ -3093,6 +3160,9 @@ def _build_nav2_include(
     ``False`` so Nav2's controller loop and costmaps run on wall-clock, matching the HAL's
     wall-clock ``/scan`` + odom→base_link TF — ``true`` with no ``/clock`` pins every Nav2 node
     at t=0 ("loop rate inf Hz"), producing an empty costmap → collision.
+
+    ``peer_zones`` (``_peer_keepout_zones``) is the scene's peers as Nav2 keep-out circles,
+    read in ``peer_world_frame`` (#768).
     """
     from ament_index_python.packages import get_package_share_directory
     from launch.actions import IncludeLaunchDescription
@@ -3114,6 +3184,8 @@ def _build_nav2_include(
             # visual robots get the `/map`-consuming costmap profile
             # (nav2_visual.yaml); lidar robots keep the `/scan` base config.
             "slam_backend": slam_backend,
+            "peer_zones": peer_zones,
+            "peer_world_frame": peer_world_frame,
         }.items(),
     )
 
@@ -5779,6 +5851,18 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             "(ADR-0127), so enable_slam / enable_nav2 must be false."
         )
     if enable_nav2:
+        # #768: Nav2 keeps the base out of each peer's arm reach. The lidar profile only: the
+        # zone rides the scan, and the visual profile has none.
+        peer_zones = ""
+        if scene_peers and slam_backend == "visual":
+            print(
+                "[deploy_e2e] WARNING: the visual Nav2 profile has no scan, so NO keep-out "
+                f"zone is kept around the scene's peers ({', '.join(p.name for p in scene_peers)})"
+                ": this base can park inside a peer's arm reach (#768).",
+                flush=True,
+            )
+        elif scene_peers:
+            peer_zones = _peer_keepout_zones(scene_peers)
         # Nav2's local_costmap needs ``odom -> base_link`` TF to be
         # already on the bus when its ``lifecycle_manager_navigation``
         # transitions the costmap sub-nodes to ACTIVE — otherwise the
@@ -5797,7 +5881,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             _after_hal_active(
                 hal_autostart,
                 _build_nav2_include(
-                    robot_yaml, use_sim_time=use_sim_time, slam_backend=slam_backend
+                    robot_yaml,
+                    use_sim_time=use_sim_time,
+                    slam_backend=slam_backend,
+                    peer_zones=peer_zones,
+                    peer_world_frame=world_pose.frame_id if world_pose else "world",
                 ),
             )
         )

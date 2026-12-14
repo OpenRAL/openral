@@ -9,7 +9,13 @@ running on after its zero command),
 so a test can check what Nav2 reports for a base that settles off its goal. Every tick it
 writes ``{"t", "x", "y", "yaw", "coasted"}`` to ``--pose-file``.
 
+``--scan-range R`` makes every beam return at ``R`` metres (walls that ride with the base: past
+the costmaps' ``obstacle_max_range`` they mark nothing and still clear), and ``--raw-scan-only``
+publishes ``/scan`` alone, for a test that runs the real scan filter. ``--world-frame F`` adds a
+static ``F -> map``: the scene frame a robot with peers has.
+
 usage: python fake_diff_base.py --pose-file <path> [--coast-rad R] [--coast-stops N]
+           [--scan-range R] [--raw-scan-only] [--world-frame F]
 """
 
 from __future__ import annotations
@@ -42,6 +48,9 @@ def main() -> None:
     ap.add_argument("--pose-file", required=True)
     ap.add_argument("--coast-rad", type=float, default=0.0)
     ap.add_argument("--coast-stops", type=int, default=1)
+    ap.add_argument("--scan-range", type=float, default=math.inf)
+    ap.add_argument("--raw-scan-only", action="store_true")
+    ap.add_argument("--world-frame", default="")
     args = ap.parse_args()
 
     rclpy.init()
@@ -49,7 +58,8 @@ def main() -> None:
     tf = TransformBroadcaster(node)
     static = StaticTransformBroadcaster(node)
     odom_pub = node.create_publisher(Odometry, "/odom", 10)
-    scan_pubs = [node.create_publisher(LaserScan, t, 10) for t in ("/scan", "/openral/nav2/scan")]
+    scan_topics = ("/scan",) if args.raw_scan_only else ("/scan", "/openral/nav2/scan")
+    scan_pubs = [node.create_publisher(LaserScan, t, 10) for t in scan_topics]
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     map_pub = node.create_publisher(OccupancyGrid, "/map", latched)
 
@@ -82,7 +92,10 @@ def main() -> None:
         t.transform.rotation.z, t.transform.rotation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         return t
 
-    static.sendTransform([tfm("map", "odom", 0.0, 0.0, 0.0)])
+    frames = [tfm("map", "odom", 0.0, 0.0, 0.0)]
+    if args.world_frame:
+        frames.append(tfm(args.world_frame, "map", 0.0, 0.0, 0.0))
+    static.sendTransform(frames)
     grid = OccupancyGrid()
     grid.header.frame_id = "map"
     grid.info.resolution = 0.05
@@ -129,7 +142,7 @@ def main() -> None:
         msg.header.frame_id = "base_link"
         msg.angle_min, msg.angle_max, msg.angle_increment = -math.pi, math.pi, math.pi / 180
         msg.range_min, msg.range_max = 0.1, 10.0
-        msg.ranges = [math.inf] * 360
+        msg.ranges = [args.scan_range] * 360
         for pub in scan_pubs:
             pub.publish(msg)
 
