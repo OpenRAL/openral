@@ -10973,3 +10973,189 @@ TEST_F(LifecycleKernelTest, ACarriedPayloadInAPeerCellStops) {
   EXPECT_NE(rig.collision_evidence.find(R"("collision_kind":"peer")"), std::string::npos)
       << rig.collision_evidence;
 }
+
+// ── Recovery from a pose already in contact (#847) ──────────────────────────
+//
+// One rig for a self and a peer contact. `finger_a` is the GraspRig finger (a 10 mm sphere
+// 50 mm out on j0). Self: a 5 mm `tote` sphere at j0 = 0 (contact while j0 <= 0.3011) and a
+// 5 mm `post` sphere at j0 = 0.9 (contact from j0 >= 0.5989). Peer: the rig's 25 mm cell at
+// j0 = 0 on the peer grid (contact while j0 <= 0.4668). `finger_b` (j1) is 0.5 m up, never
+// near anything: the other arm.
+//
+// These pin the kernel as it is with `contact_escape_enabled` off (the default): once a link
+// is in contact, every chunk with a row still in contact is refused and latches, a reset
+// changes nothing, and only a chunk whose every row is already clear passes.
+
+namespace {
+
+constexpr double kEscapePeerQ = 0.30;  ///< finger_a 7.7 mm inside the peer cell
+constexpr double kEscapeSelfQ = 0.20;  ///< finger_a 5.0 mm inside the tote
+constexpr double kEscapePostQ = 0.9;
+
+std::vector<rclcpp::Parameter> escape_rig_params(bool self, bool peer) {
+  auto p = grasp_params(false);
+  const auto set = [&](const char* name, const rclcpp::ParameterValue& v) {
+    p = with_param(p, name, v);
+  };
+  using Ints = std::vector<std::int64_t>;
+  using Reals = std::vector<double>;
+  set("n_dof", rclcpp::ParameterValue(std::int64_t{2}));
+  set("joint_position_min", rclcpp::ParameterValue(Reals{-3.14, -3.14}));
+  set("joint_position_max", rclcpp::ParameterValue(Reals{3.14, 3.14}));
+  set("joint_velocity_max", rclcpp::ParameterValue(Reals{3.15, 3.15}));
+  set("joint_torque_max", rclcpp::ParameterValue(Reals{5.0, 5.0}));
+  // base (fixed root); finger_a (j0); tote, post (fixed); finger_b (j1, 0.5 m up).
+  set("collision_n_links", rclcpp::ParameterValue(std::int64_t{5}));
+  set("collision_parent", rclcpp::ParameterValue(Ints{-1, 0, 0, 0, 0}));
+  set("collision_joint_kind", rclcpp::ParameterValue(Ints{0, 1, 0, 0, 1}));
+  set("collision_dof_index", rclcpp::ParameterValue(Ints{-1, 0, -1, -1, 1}));
+  Reals origins(30, 0.0);
+  origins[4 * 6 + 2] = 0.5;
+  set("collision_origin_xyzrpy", rclcpp::ParameterValue(origins));
+  set("collision_axis", rclcpp::ParameterValue(Reals{0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1}));
+  set("collision_capsule_link", rclcpp::ParameterValue(Ints{1, 2, 3, 4}));
+  set("collision_capsule_radius", rclcpp::ParameterValue(Reals{0.01, 0.005, 0.005, 0.01}));
+  set("collision_capsule_half_length", rclcpp::ParameterValue(Reals{0.0, 0.0, 0.0, 0.0}));
+  set("collision_capsule_origin_xyzrpy", rclcpp::ParameterValue(Reals{0.05,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,  //
+                                                                      0.05,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,  //
+                                                                      0.05 * std::cos(kEscapePostQ),
+                                                                      0.05 * std::sin(kEscapePostQ),
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,  //
+                                                                      0.05,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0,
+                                                                      0}));
+  set("collision_link_names", rclcpp::ParameterValue(std::vector<std::string>{
+                                  "base", "finger_a", "tote", "post", "finger_b"}));
+  set("collision_joint_names", rclcpp::ParameterValue(std::vector<std::string>{"j0", "j1"}));
+  set("self_collision_enabled", rclcpp::ParameterValue(self));
+  set("self_collision_margin_m", rclcpp::ParameterValue(0.0));
+  set("peer_voxel_enabled", rclcpp::ParameterValue(peer));
+  set("estop_reset_cooldown_s", rclcpp::ParameterValue(0.05));
+  return p;
+}
+
+// A full-row JOINT_POSITION chunk: one row per `j0` value, j1 held at 0.
+openral_msgs::msg::ActionChunk escape_chunk(const std::vector<double>& j0_rows) {
+  openral_msgs::msg::ActionChunk c;
+  c.control_mode = 0;  // JOINT_POSITION
+  c.horizon = static_cast<std::uint16_t>(j0_rows.size());
+  c.n_dof = 2;
+  for (const double q : j0_rows) {
+    c.flat.push_back(q);
+    c.flat.push_back(0.0);
+  }
+  c.rskill_id = "recover";
+  return c;
+}
+
+// The rig in a self (tote) or a peer contact, both joints measured, world grid empty.
+struct EscapeRig : GraspRig {
+  EscapeRig(const std::string& name, bool self, std::vector<rclcpp::Parameter> params)
+      : GraspRig(name, std::move(params)), start_q(self ? kEscapeSelfQ : kEscapePeerQ) {
+    js_names = {"j0", "j1"};
+    js_tail = {0.0};
+    if (!self) {
+      peer_voxels = voxels;
+    }
+    voxels = empty_like(voxels);
+  }
+  // Latch on the contact (a chunk holding the measured pose), then the operator's reset.
+  void latch_and_reset() {
+    start();
+    warm(nullptr, start_q, 200);
+    ASSERT_FALSE(offer_chunk(nullptr, start_q, escape_chunk({start_q})));
+    ASSERT_TRUE(node->fault_latched());
+    spin_for(100);  // past the reset cooldown
+    ASSERT_TRUE(reset());
+    ASSERT_FALSE(node->fault_latched());
+  }
+  double start_q;
+};
+
+// Rows that gain clearance on every row and end still in contact.
+std::vector<double> gaining_rows(bool self) {
+  return self ? std::vector<double>{0.23, 0.26, 0.29} : std::vector<double>{0.34, 0.38, 0.42, 0.45};
+}
+
+}  // namespace
+
+TEST_F(LifecycleKernelTest, AChunkGainingClearanceFromAContactIsRefusedAndLatchesAgainAfterAReset) {
+  for (const bool self : {false, true}) {
+    SCOPED_TRACE(self ? "self" : "peer");
+    EscapeRig rig(self ? "kernel_escape_pin_self" : "kernel_escape_pin_peer", self,
+                  escape_rig_params(self, !self));
+    rig.latch_and_reset();
+    rig.spin_for(200);  // the failure report
+    EXPECT_NE(rig.collision_evidence.find(self ? R"("collision_kind":"self")"
+                                               : R"("collision_kind":"peer")"),
+              std::string::npos)
+        << rig.collision_evidence;
+    EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk(gaining_rows(self))))
+        << "every row gains clearance, but they are still in contact";
+    EXPECT_TRUE(rig.node->fault_latched()) << "and the refusal latches again: only a restart helps";
+  }
+}
+
+TEST_F(LifecycleKernelTest, AChunkMovingDeeperIntoAContactIsRefused) {
+  for (const bool self : {false, true}) {
+    SCOPED_TRACE(self ? "self" : "peer");
+    EscapeRig rig(self ? "kernel_escape_pin_deeper_self" : "kernel_escape_pin_deeper_peer", self,
+                  escape_rig_params(self, !self));
+    rig.latch_and_reset();
+    EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk({rig.start_q - 0.02})));
+    EXPECT_TRUE(rig.node->fault_latched());
+  }
+}
+
+TEST_F(LifecycleKernelTest, AChunkWhoseEveryRowIsClearPassesFromAPoseInContact) {
+  // Row 0 is the first commanded waypoint, not the measured pose: a jump straight out of the
+  // contact is admitted today (#835 analysis).
+  for (const bool self : {false, true}) {
+    SCOPED_TRACE(self ? "self" : "peer");
+    EscapeRig rig(self ? "kernel_escape_pin_clear_self" : "kernel_escape_pin_clear_peer", self,
+                  escape_rig_params(self, !self));
+    rig.latch_and_reset();
+    EXPECT_TRUE(rig.offer_chunk(nullptr, rig.start_q, escape_chunk({self ? 0.45 : 0.6})));
+    EXPECT_FALSE(rig.node->fault_latched());
+  }
+}
+
+TEST_F(LifecycleKernelTest, InContactTheOtherArmAndABaseTwistAreRefusedToo) {
+  for (const bool self : {false, true}) {
+    SCOPED_TRACE(self ? "self" : "peer");
+    {
+      // The other arm's slot: its uncommanded joints take their measured values, so the
+      // composed row is still in contact.
+      EscapeRig rig(self ? "kernel_escape_pin_slot_self" : "kernel_escape_pin_slot_peer", self,
+                    escape_rig_params(self, !self));
+      rig.latch_and_reset();
+      auto other_arm = escape_chunk({rig.start_q});
+      other_arm.joint_names = {"j1"};
+      other_arm.flat = {0.0, 0.2};
+      EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, other_arm));
+      EXPECT_TRUE(rig.node->fault_latched());
+    }
+    // A twist is checked at the measured pose first, whatever it commands.
+    EscapeRig rig(self ? "kernel_escape_pin_twist_self" : "kernel_escape_pin_twist_peer", self,
+                  escape_rig_params(self, !self));
+    rig.latch_and_reset();
+    EXPECT_FALSE(rig.offer_chunk(nullptr, rig.start_q, base_twist_chunk(0.1)));
+    EXPECT_TRUE(rig.node->fault_latched());
+  }
+}
