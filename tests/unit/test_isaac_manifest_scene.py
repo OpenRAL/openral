@@ -415,6 +415,33 @@ def test_compose_planar_keeps_the_spawn_height(_manifest_scene_mod: object) -> N
     assert compose_planar((0.0, 0.0, 1.2, 0.0), [0.4, 0.0, 0.0])[2] == pytest.approx(1.2)
 
 
+def test_kinematic_base_odom_twist_is_the_motion_not_the_command(
+    _manifest_scene_mod: object, panda_mobile: RobotDescription
+) -> None:
+    """#849: the kinematic omni base reports what its step moved it by.
+
+    A step that drives the base reads that twist back exactly (any heading, across the yaw
+    wrap); a step that leaves it still reads zero, whatever was commanded before it.
+    """
+    mod = _manifest_scene_mod
+    step = mod.kinematic_base_step  # type: ignore[attr-defined]
+    measure = mod.planar_body_twist  # type: ignore[attr-defined]
+    assert panda_mobile.action_spec is not None
+    hz = panda_mobile.action_spec.control_freq_hz
+    assert hz is not None
+    dt = 1.0 / hz  # the scene's control period
+    pose = [0.4, -1.2, 2.0]
+    for twist in [(0.2, 0.0, 0.3), (0.0, 0.15, -0.1), (-0.1, 0.05, 0.1)]:
+        after = step(pose, *twist, dt)
+        assert measure(pose, after, dt) == pytest.approx(twist, abs=1e-9)
+        pose = after
+    # A heading reported wrapped (PhysX) across +-pi is a small turn, not a full one.
+    wrapped = measure([0.0, 0.0, np.pi - 0.005], [0.0, 0.0, -np.pi + 0.005], dt)
+    assert wrapped == pytest.approx((0.0, 0.0, 0.01 / dt))
+    # A still step (the NaN base slots of an arm-only step, or a zero /cmd_vel).
+    assert measure(pose, step(pose, 0.0, 0.0, 0.0, dt), dt) == (0.0, 0.0, 0.0)
+
+
 def test_look_at_aims_the_camera_x_axis(_manifest_scene_mod: object) -> None:
     mod = _manifest_scene_mod
     rot = mod.look_at_matrix(np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0]))  # type: ignore[attr-defined]

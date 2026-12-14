@@ -2834,7 +2834,8 @@ class SimAttachedHAL:
         A backend that holds its own velocity setpoint (``read_base_twist()``: the
         G1 GR00T WBC command, which arm actions leave standing) reports it instead, as does
         one whose observation measures it (``obs["base_twist"]``: the Isaac wheel-driven base,
-        which ramps to a stop after a zero command rather than stopping dead).
+        which ramps to a stop after a zero command rather than stopping dead, and the Isaac
+        kinematic base, whose scene reports what its last step moved it by).
 
         Raises:
             ROSRuntimeError: ``obs["base_twist"]`` does not hold six values.
