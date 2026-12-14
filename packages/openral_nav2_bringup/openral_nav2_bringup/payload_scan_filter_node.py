@@ -73,6 +73,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 __all__ = [
     "DEFAULT_OUTPUT_TOPIC",
+    "PEER_ZONES_TOPIC",
     "PeerZone",
     "add_zone_returns",
     "filter_scan_ranges",
@@ -349,6 +350,10 @@ class PeerZone(BaseModel):
 
 _PEER_ZONES = TypeAdapter(list[PeerZone])
 _PEER_WARN_PERIOD_NS = 5_000_000_000
+#: Where the peers' zones are published for a drive's goal check (``openral_rskill_ros``'s
+#: ``peer_zone_gate``): ``visualization_msgs/MarkerArray``, latched, in the shared scene frame.
+PEER_ZONES_TOPIC = "/openral/nav2/peer_zones"
+_PEER_ZONES_RATE_HZ = 2.0
 
 
 def parse_peer_zones(value: str) -> list[PeerZone]:
@@ -500,6 +505,7 @@ def main(args: Any = None) -> None:
     from rclpy.time import Time
     from sensor_msgs.msg import LaserScan
     from tf2_ros import Buffer, TransformException, TransformListener
+    from visualization_msgs.msg import Marker, MarkerArray
 
     def _pose_matrix(pose: Any) -> Any:
         q, p = pose.orientation, pose.position
@@ -689,6 +695,16 @@ def main(args: Any = None) -> None:
             # peer's /tf (hundreds of Hz) delays the scan callback, have `peer_voxels` (C++,
             # already on that domain) republish the peers' base poses here instead.
             self._peers = [_join_peer(zone) for zone in parsed]
+            if self._peers:
+                # Latched (description-class QoS): a drive's goal check reads the last one.
+                latched = QoSProfile(
+                    history=QoSHistoryPolicy.KEEP_LAST,
+                    depth=1,
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                )
+                self._zones_pub = self.create_publisher(MarkerArray, PEER_ZONES_TOPIC, latched)
+                self.create_timer(1.0 / _PEER_ZONES_RATE_HZ, self._publish_peer_zones)
 
         def _warn_peer(self, peer: dict[str, Any], kind: str, text: str) -> None:
             """Warn about one peer at most every 5 s per ``kind``.
@@ -701,6 +717,51 @@ def main(args: Any = None) -> None:
             if last is None or abs(now_ns - last) >= _PEER_WARN_PERIOD_NS:
                 peer["warned_ns"][kind] = now_ns
                 self.get_logger().warning(f"peer {peer['zone'].name!r}: {text}")
+
+        def _refresh_peer(self, peer: dict[str, Any]) -> bool:
+            """Read the peer's latest ``world`` pose; ``False`` while it was never received."""
+            zone: PeerZone = peer["zone"]
+            try:
+                pose = peer["buffer"].lookup_transform(self._world_frame, zone.base_frame, Time())
+            except TransformException as exc:
+                if peer["xyz"] is None:
+                    self._warn_peer(
+                        peer,
+                        "unheard",
+                        f"NO keep-out zone, its pose was never received on domain "
+                        f"{zone.domain} ({exc})",
+                    )
+                return peer["xyz"] is not None
+            p = pose.transform.translation
+            peer["xyz"] = (float(p.x), float(p.y), float(p.z))
+            peer["stamp_ns"] = Time.from_msg(pose.header.stamp).nanoseconds
+            return True
+
+        def _publish_peer_zones(self) -> None:
+            """Publish every heard peer's zone, in ``world``, for whoever checks a drive goal.
+
+            One cylinder per peer: ``ns`` its name, ``scale.x`` the zone's diameter,
+            ``header.stamp`` the stamp of the pose it was placed from (0: a static peer), so a
+            reader judges staleness itself. A peer never heard has no marker.
+            """
+            markers = MarkerArray()
+            for index, peer in enumerate(self._peers):
+                if not self._refresh_peer(peer):
+                    continue
+                zone: PeerZone = peer["zone"]
+                marker = Marker()
+                marker.header.frame_id = self._world_frame
+                marker.header.stamp = Time(nanoseconds=peer["stamp_ns"]).to_msg()
+                marker.ns, marker.id = zone.name, index
+                marker.type, marker.action = Marker.CYLINDER, Marker.ADD
+                x, y, z = peer["xyz"]
+                marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = x, y, z
+                marker.pose.orientation.w = 1.0
+                marker.scale.x = marker.scale.y = 2.0 * zone.radius_m
+                marker.scale.z = 0.05
+                marker.color.r, marker.color.g, marker.color.a = 1.0, 0.5, 0.3
+                markers.markers.append(marker)
+            self._zones_pub.publish(markers)
 
         def _peer_circles(self, scan_frame: str) -> list[tuple[float, float, float]]:
             """Each peer's keep-out circle ``(x, y, radius)`` in the scan frame.
@@ -731,22 +792,8 @@ def main(args: Any = None) -> None:
             circles: list[tuple[float, float, float]] = []
             for peer in self._peers:
                 zone: PeerZone = peer["zone"]
-                try:
-                    pose = peer["buffer"].lookup_transform(
-                        self._world_frame, zone.base_frame, Time()
-                    )
-                    p = pose.transform.translation
-                    peer["xyz"] = (float(p.x), float(p.y), float(p.z))
-                    peer["stamp_ns"] = Time.from_msg(pose.header.stamp).nanoseconds
-                except TransformException as exc:
-                    if peer["xyz"] is None:
-                        self._warn_peer(
-                            peer,
-                            "unheard",
-                            f"NO keep-out zone, its pose was never received on domain "
-                            f"{zone.domain} ({exc})",
-                        )
-                        continue
+                if not self._refresh_peer(peer):
+                    continue
                 # A stamp of 0 is an all-static chain (a fixed peer): it does not age. A stamp
                 # ahead of this clock is as untrusted as an old one.
                 age_s = (now_ns - peer["stamp_ns"]) / 1e9

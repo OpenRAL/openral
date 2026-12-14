@@ -12,7 +12,10 @@ pose from the peer's own ROS domain (``fakes/fake_peer_tf.py``), and the zone is
 - a goal 0.80 m from the peer is not reached, and the base stops outside the zone, also
   after the peer's pose goes stale (the zone stays where the peer was last seen);
 - the same goal succeeds once the peer has driven away (the zone clears like any obstacle);
-- a base that starts inside a peer's zone can drive out of it.
+- a base that starts inside a peer's zone can drive out of it;
+- the navigation rSkill, gated as the runner gates it (``peer_zone_gate``), refuses a goal
+  0.80 m from a peer before Nav2 is asked, and ends a drive whose goal a peer arrives over
+  within the stated bound, both with a ``ROSPlanningError`` that names the peer.
 
 Real components (CLAUDE.md §1.11): the repo's launch files, shipped params and manifest, the
 installed Nav2 binaries, the production scan filter; the base and the peer are
@@ -232,3 +235,176 @@ def test_a_base_that_starts_inside_a_peers_zone_can_drive_out(tmp_path: Path) ->
     assert "SUCCEEDED" in result, f"{result}\n{nav_log[-4000:]}"
     assert math.hypot(arrived["x"] - goal[0], arrived["y"] - goal[1]) < 0.05, arrived
     assert math.hypot(arrived["x"] - peer[0], arrived["y"] - peer[1]) - _HALF_WIDTH_M > radius
+
+
+_NAV_RSKILL = _REPO_ROOT / "rskills" / "rskill-nav2-navigate-to-pose" / "rskill.yaml"
+_RUNNER_PKG = _REPO_ROOT / "packages" / "openral_rskill_ros"
+#: The runner's `peer_zone_blocked_timeout_s`, shortened so the test is; its default is 20 s.
+_BLOCKED_TIMEOUT_S = 8.0
+
+
+@contextmanager
+def _drive_like_the_runner(goal_x: float) -> Iterator[tuple[Any, Any]]:
+    """``(gate, drive)``: the real navigation rSkill behind the real gate, wired as the runner.
+
+    The runner (``rskill_runner_node``) checks the goal with ``PeerZoneGate.check_goal`` before
+    anything moves and hands ``check_progress`` to the wrapped goal's ``stop_check``; this
+    does the same on a plain node, with the zones from the scan filter's latched topic.
+    ``drive()`` returns the exception the rSkill's step ended with.
+    """
+    import threading
+
+    import rclpy
+    import rclpy.time
+    from openral_core import SHARED_SCENE_FRAME, RobotDescription
+    from openral_rskill.loader import parse_rskill_manifest
+    from openral_rskill.ros_action_rskill import ROSActionRskill
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from tf2_ros import Buffer, TransformListener
+    from visualization_msgs.msg import MarkerArray
+
+    if str(_RUNNER_PKG) not in sys.path:
+        sys.path.insert(0, str(_RUNNER_PKG))
+    from openral_rskill_ros.peer_zone_gate import PEER_ZONES_TOPIC, PeerZoneGate, chassis_radii
+
+    description = RobotDescription.from_yaml(str(_AMR))
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node("peer_zone_gate_live", context=context)
+    buffer = Buffer()
+    listener = TransformListener(buffer, node, spin_thread=False)
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(node)
+    threading.Thread(target=executor.spin, daemon=True).start()
+
+    def lookup(target: str, source: str) -> tuple[float, float, float]:
+        tf = buffer.lookup_transform(target, source, rclpy.time.Time()).transform
+        q = tf.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        return float(tf.translation.x), float(tf.translation.y), yaw
+
+    inscribed, circumscribed = chassis_radii(
+        description.footprint_polygon, description.footprint_radius
+    )
+    gate = PeerZoneGate(
+        scene_frame=SHARED_SCENE_FRAME,
+        inscribed_m=inscribed,
+        circumscribed_m=circumscribed,
+        max_age_s=1.0,
+        blocked_timeout_s=_BLOCKED_TIMEOUT_S,
+        now_ns=lambda: int(node.get_clock().now().nanoseconds),
+        lookup=lookup,
+        log=print,
+        expected_peers=["b"],
+    )
+    latched = QoSProfile(
+        depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+    )
+    node.create_subscription(
+        MarkerArray, PEER_ZONES_TOPIC, lambda msg: gate.on_zones(msg.markers), latched
+    )
+    skill = ROSActionRskill(
+        manifest=parse_rskill_manifest(_NAV_RSKILL),
+        ros_node=node,
+        robot_description=description,
+        prompt="drive",
+        prompt_metadata_json="",
+        goal_params_json=json.dumps(
+            {"pose": {"header": {"frame_id": "map"}, "pose": {"position": {"x": goal_x}}}}
+        ),
+    )
+
+    def stop_check() -> str | None:
+        gate.check_progress(description.base_frame)
+        return None
+
+    def drive() -> Exception:
+        skill.stop_check = stop_check
+        skill.configure()
+        skill.activate()
+        try:
+            skill.step(None)  # type: ignore[arg-type]  # reason: result-only reads no state
+        except Exception as exc:  # reason: the outcome under test, whatever its type
+            return exc
+        raise AssertionError("a result-only step ends by raising")
+
+    try:
+        yield gate, drive
+    finally:
+        skill.shutdown()
+        executor.shutdown()
+        del listener
+        node.destroy_node()
+        context.try_shutdown()
+
+
+def _zones_known(gate: Any, timeout_s: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not gate._zones:
+        assert time.monotonic() < deadline, "no peer zone arrived on the scan filter's topic"
+        time.sleep(0.2)
+
+
+def test_the_navigation_rskill_refuses_a_goal_inside_a_peers_zone_up_front(tmp_path: Path) -> None:
+    """Goal 0.80 m from the peer: refused with the peer named, and Nav2 is never asked."""
+    from openral_core.exceptions import ROSPlanningError
+
+    zones, _radius = _peer_zones()
+    peer_x, goal_x = 2.2, 1.4
+
+    with (
+        _rig(tmp_path, zones, (peer_x, 0.0)) as files,
+        _peer(files["peer_pose"], tmp_path / "peer.log"),
+        _drive_like_the_runner(goal_x) as (gate, _drive),
+    ):
+        _zones_known(gate)
+        with pytest.raises(ROSPlanningError) as refusal:
+            gate.check_goal("map", goal_x, 0.0)
+        time.sleep(2.0)
+        pose = json.loads(files["pose"].read_text())
+    text = str(refusal.value)
+    assert "before Nav2 was asked" in text and "peer robot 'b'" in text
+    assert "0.80 m from its base" in text and "zone radius 0.90 m" in text
+    assert "Begin navigating" not in files["nav2"].read_text(errors="replace")
+    assert math.hypot(pose["x"], pose["y"]) < 0.01, pose
+
+
+def test_a_peer_arriving_over_the_goal_ends_the_drive_within_the_bound(tmp_path: Path) -> None:
+    """The peer is 10 m away when the drive starts and lands 0.80 m past the goal mid-drive.
+
+    Nav2 alone keeps trying (in Isaac: no result in 600 s). The gate ends the drive once the
+    base has come no closer for the bound, the rSkill cancels the Nav2 goal, and the error the
+    runner would report names the peer.
+    """
+    from openral_core.exceptions import ROSPlanningError
+
+    zones, radius = _peer_zones()
+    peer_x, goal_x = 2.2, 1.4
+
+    with (
+        _rig(tmp_path, zones, (peer_x + 10.0, 0.0)) as files,
+        _peer(files["peer_pose"], tmp_path / "peer.log"),
+        _drive_like_the_runner(goal_x) as (gate, drive),
+    ):
+        _zones_known(gate)
+        gate.check_goal("map", goal_x, 0.0)  # accepted: the peer is far away
+        files["peer_pose"].write_text(json.dumps({"x": peer_x, "y": 0.0}))
+        started = time.monotonic()
+        outcome = drive()
+        elapsed = time.monotonic() - started
+        stopped = json.loads(files["pose"].read_text())
+        time.sleep(2.0)
+        later = json.loads(files["pose"].read_text())
+    nav_log = files["nav2"].read_text(errors="replace")
+
+    assert isinstance(outcome, ROSPlanningError), f"{outcome!r}\n{nav_log[-3000:]}"
+    text = str(outcome)
+    assert f"after {_BLOCKED_TIMEOUT_S:.0f} s without coming closer" in text
+    assert "peer robot 'b'" in text and "wait for 'b' to leave" in text
+    # Bounded: the drive to the zone's edge (about 0.9 m at 0.26 m/s), then the bound.
+    assert elapsed < _BLOCKED_TIMEOUT_S + 25.0, elapsed
+    # The Nav2 goal was cancelled, the base stands, outside the zone.
+    assert "Begin navigating" in nav_log
+    assert math.hypot(later["x"] - stopped["x"], later["y"] - stopped["y"]) < 0.01
+    assert math.hypot(stopped["x"] - peer_x, stopped["y"]) - _NOSE_M >= radius - 0.05, stopped

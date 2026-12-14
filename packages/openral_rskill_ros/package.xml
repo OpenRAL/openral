@@ -31,6 +31,7 @@
   <exec_depend>moveit_msgs</exec_depend>
   <exec_depend>octomap_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>python3-openral-core</exec_depend>
   <exec_depend>python3-openral-world-state</exec_depend>
   <!-- ROS package providing openral_world_state_ros, which

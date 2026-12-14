@@ -978,6 +978,12 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("base_settle_tolerance_m", 0.002)
             self.declare_parameter("base_settle_tolerance_rad", 0.002)
             self.declare_parameter("base_settle_timeout_s", 5.0)
+            # #768: a drive whose goal a peer robot's Nav2 keep-out zone covers is refused, or
+            # ended once the base has come no closer for `peer_zone_blocked_timeout_s` (graph
+            # clock), with the reason (`peer_zone_gate`). A zone older than
+            # `peer_zone_max_age_s` is not used.
+            self.declare_parameter("peer_zone_max_age_s", 1.0)
+            self.declare_parameter("peer_zone_blocked_timeout_s", 20.0)
             # Move the arms to the manifest's ``arms_down_pose`` (clear of the cameras and the
             # footprint) at the end of every manipulation goal, and check they are there before
             # a base-only skill. A restock policy ends with the arms over the shelf: driving so
@@ -1058,6 +1064,8 @@ if _ROS2_AVAILABLE:
             # ``_init_tf_lookup`` at on_configure; ``None`` until then.
             self._tf_lookup: Any = None
             self._tf_buffer: Any = None
+            # #768: set in on_configure for a robot with a base (`_init_peer_zone_gate`).
+            self._peer_zone_gate: Any = None
             self._tf_listener: Any = None
 
             # Per-goal state. Held across the goal's execute_cb.
@@ -1593,8 +1601,97 @@ if _ROS2_AVAILABLE:
                     else "time.monotonic() (use_sim_time=false)"
                 )
             )
+            self._init_peer_zone_gate()
             self.get_logger().info(f"rskill_runner_node configured (robot={robot_name}).")
             return TransitionCallbackReturn.SUCCESS
+
+        def _init_peer_zone_gate(self) -> None:
+            """Watch the peers' Nav2 keep-out zones for the drive goal check (#768)."""
+            from openral_core import SHARED_SCENE_FRAME
+            from openral_core.scene_paths import SCENE_PEERS_ENV, parse_scene_peers
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            from visualization_msgs.msg import MarkerArray
+
+            from openral_rskill_ros.peer_zone_gate import (
+                PEER_ZONES_TOPIC,
+                PeerZoneGate,
+                chassis_radii,
+            )
+
+            self._peer_zone_gate = None
+            description = self._description
+            if description is None or self._tf_buffer is None or not description.base_joints:
+                return  # nothing here drives a base
+
+            def lookup(target: str, source: str) -> tuple[float, float, float]:
+                import rclpy.time
+
+                tf = self._tf_buffer.lookup_transform(target, source, rclpy.time.Time()).transform
+                q = tf.rotation
+                yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                return float(tf.translation.x), float(tf.translation.y), yaw
+
+            try:
+                peers = parse_scene_peers(os.environ.get(SCENE_PEERS_ENV))
+            except ValueError:
+                peers = []  # the launch refuses a malformed list; nothing to expect here
+            inscribed, circumscribed = chassis_radii(
+                description.footprint_polygon, description.footprint_radius
+            )
+            self._peer_zone_gate = PeerZoneGate(
+                scene_frame=SHARED_SCENE_FRAME,
+                inscribed_m=inscribed,
+                circumscribed_m=circumscribed,
+                max_age_s=float(self.get_parameter("peer_zone_max_age_s").value),
+                blocked_timeout_s=float(self.get_parameter("peer_zone_blocked_timeout_s").value),
+                now_ns=lambda: int(self.get_clock().now().nanoseconds),
+                lookup=lookup,
+                log=lambda text: self.get_logger().warning(f"rskill_runner.{text}"),
+                expected_peers=[peer.name for peer in peers],
+            )
+            gate = self._peer_zone_gate
+            self._peer_zones_sub = self.create_subscription(
+                MarkerArray,
+                PEER_ZONES_TOPIC,
+                lambda msg: gate.on_zones(msg.markers),
+                QoSProfile(
+                    depth=1,
+                    reliability=ReliabilityPolicy.RELIABLE,
+                    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                ),
+            )
+
+        def _check_drive_goal_against_peers(
+            self, manifest: RSkillManifest | None, goal_params_json: str
+        ) -> None:
+            """Refuse a Nav2 drive whose goal lies in a peer's keep-out zone (#768).
+
+            Called for every goal, before anything moves: it also stops watching the
+            previous drive, so a later wrapped goal (a MoveIt move) is never ended for it.
+
+            Raises:
+                ROSPlanningError: ``PeerZoneGate.check_goal`` refused the goal.
+            """
+            gate = self._peer_zone_gate
+            if gate is None:
+                return
+            gate.clear()
+            integration = manifest.ros_integration if manifest is not None else None
+            if integration is None or integration.interface_type != "NavigateToPose":
+                return
+            from openral_rskill.ros_action_rskill import _merge_nested
+
+            try:
+                goal = _merge_nested(
+                    json.loads(integration.default_goal_json or "{}"),
+                    json.loads(goal_params_json or "{}"),
+                )
+                pose = goal["pose"]
+                frame = str(pose["header"]["frame_id"])
+                x, y = (float(pose["pose"]["position"][k]) for k in ("x", "y"))
+            except (KeyError, TypeError, ValueError):
+                return  # a malformed goal is the skill's to refuse, with its own message
+            gate.check_goal(frame, x, y)
 
         def _init_tf_lookup(self) -> Any:
             """Build the ``TfLookup`` callable from tf2_ros.
@@ -2166,6 +2263,11 @@ if _ROS2_AVAILABLE:
                     # goal (ROSPerceptionStale).
                     self._station_perception_for(
                         rskill_id=rskill_id, manifest=manifest, goal_handle=goal_handle
+                    )
+                    # #768: a drive into a peer's keep-out zone is refused here, before the
+                    # arms move or Nav2 is asked.
+                    self._check_drive_goal_against_peers(
+                        manifest, getattr(req, "goal_params_json", "")
                     )
                     # The arms to the manifest's home pose: before every drive (station mode),
                     # or when the reasoner asked (start_from_home). Before the declarations
@@ -2829,6 +2931,11 @@ if _ROS2_AVAILABLE:
                         )
                     if self._cancel_requested or goal_handle.is_cancel_requested:
                         return "cancel requested"
+                    if self._peer_zone_gate is not None and self._description is not None:
+                        # #768: raises ROSPlanningError when a peer's keep-out zone covers
+                        # the drive's goal and the base has stopped closing on it; the skill
+                        # cancels the Nav2 goal first, as for a safety stop.
+                        self._peer_zone_gate.check_progress(self._description.base_frame)
                     miss = budget.check()
                     if miss is None and self._grasp_declaration_lapsing(chunk_index):
                         miss = self._last_deadline_miss

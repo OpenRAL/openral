@@ -107,10 +107,16 @@ base: about 1.19 m centre to centre side by side, 1.31 m nose-on.
 | This base drives toward a peer | The zone stays where it is: it never gives way to the base's own motion |
 | The peer's reported pose moves | The zone moves with it and never gives way. A standing peer's SLAM pose wanders by itself, more when another robot drives past its lidar; giving way to that opened the zone in Isaac (#854) |
 | A zone comes to overlap this chassis after that (the peer drove up, or its pose drifted) | Nav2 plans nothing from there; a warning every 5 s until the peer, or its reported pose, has moved away |
-| A goal inside a zone | Not refused up front. Only the arc facing the lidar is marked (one return per beam), and the planner's 0.5 m goal tolerance may aim at a cell behind it; the base cannot cross the arc, so the goal is never reached and fails through Nav2's recovery |
+| A goal inside a zone | Nav2 itself does not refuse it: only the arc facing the lidar is marked (one return per beam), the base cannot cross it, and Nav2 fails through its recoveries after minutes. The skill runner refuses such a goal before Nav2 is asked, or ends the drive 20 s after the base stops closing on it, with the peer named ([`openral_rskill_ros`](../openral_rskill_ros/README.md), "A drive into a peer robot's keep-out zone") |
 | A peer whose manifest has no collision model | The deploy launch refuses to start: its reach cannot be measured |
 | `peer_zones` without `robot_yaml` | Refused: the zone is held off the manifest's chassis outline |
 | `visual` profile (no scan) | The deploy launch warns that no zone is kept; `nav2.launch.py` refuses `peer_zones` there |
+
+The filter also publishes the zones on `/openral/nav2/peer_zones`
+(`visualization_msgs/MarkerArray`; RELIABLE, TRANSIENT_LOCAL, depth 1; 2 Hz): one cylinder per
+heard peer in `world`, `ns` its name, `scale.x` the zone's diameter, `header.stamp` the stamp
+of the peer pose it was placed from (0 for a static peer). The skill runner's goal check
+reads it, and it draws the zones in RViz or Foxglove.
 
 Limits: a zone is seen like any obstacle, so only inside the costmaps' `obstacle_max_range`
 (2.5 m) and only from the side the base is on. It is cleared by beams with a real return

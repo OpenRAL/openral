@@ -17,7 +17,7 @@ and every non-literal `failure_bus.topic_for(<source>)` is `{source}`, a `Failur
 Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 `just lint` and pre-commit fail when this page is stale.
 
-## Topics (65)
+## Topics (66)
 
 | Name | Type | Publishers | Subscribers |
 |---|---|---|---|
@@ -46,6 +46,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/grasp_events` | `openral_msgs/GraspEvent` | python/hal/src/openral_hal/vision_attachment_bridge.py (VisionAttachmentBridge.setup) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe) |
 | `/openral/human_estop` | `std_msgs/Empty` | — | packages/openral_human_estop/openral_human_estop/forwarder_node.py (HumanEstopForwarderNode.on_configure) |
 | `/openral/instance_cells` | `openral_msgs/InstanceCells` | packages/world_state/openral_world_state_ros/instance_mask_propagator_node.py (main.Propagator.on_configure) | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe) |
+| `/openral/nav2/peer_zones` | `visualization_msgs/MarkerArray` | packages/openral_nav2_bringup/openral_nav2_bringup/payload_scan_filter_node.py (main.PayloadScanFilterNode._init_peer_zones) | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode._init_peer_zone_gate) |
 | `/openral/nav2/scan` | `sensor_msgs/LaserScan` | packages/openral_nav2_bringup/openral_nav2_bringup/payload_scan_filter_node.py (main.PayloadScanFilterNode.__init__) [param `output_topic`] | — |
 | `/openral/nvblox/depth_filtered/camera_info` | `sensor_msgs/CameraInfo` | packages/openral_slam_bringup/openral_slam_bringup/depth_height_filter_node.py (main.DepthHeightFilterNode.__init__) [param `output_camera_info_topic`] | — |
 | `/openral/nvblox/depth_filtered/image` | `sensor_msgs/Image` | packages/openral_slam_bringup/openral_slam_bringup/depth_height_filter_node.py (main.DepthHeightFilterNode.__init__) [param `output_depth_topic`] | — |

@@ -217,7 +217,7 @@ fields, never on prose. `FAILURE_NONE` on a failed result means "unknown, read t
 | `FAILURE_RUNTIME_ERROR` | 3 | `ROSRuntimeError` (incl. quantization / GPU OOM); starting pose not reached after the move |
 | `FAILURE_SAFETY_ESTOP` | 4 | `ROSEStopRequested` |
 | `FAILURE_PERCEPTION_STALE` | 5 | `ROSPerceptionStale`, incl. no fresh joint state at the starting pose |
-| `FAILURE_PLANNING_ERROR` | 6 | `ROSPlanningError`: MoveIt approach, invalid grasp target |
+| `FAILURE_PLANNING_ERROR` | 6 | `ROSPlanningError`: MoveIt approach, invalid grasp target, a drive whose goal a peer robot's keep-out zone covers (below) |
 | `FAILURE_DEADLINE_MISSED` | 7 | budget lapsed, clock stalled, or declaration expired; `ROSDeadlineMissed` |
 | `FAILURE_CANCELLED` | 8 | cancel honoured |
 | `FAILURE_OBJECT_NOT_FOUND` | 9 | `ROSObjectNotInMemory`: the tracker exhausted the goal's object search |
@@ -228,6 +228,26 @@ supervisor, never into a Result. An action the kernel never applied is typed by 
 drop: a stale or missing input (`DROP_VOXEL_UNAVAILABLE`, `DROP_ATTACHED_UNAVAILABLE`,
 `DROP_STATE_UNAVAILABLE`) gives `FAILURE_PERCEPTION_STALE`; any other drop stays
 `FAILURE_RUNTIME_ERROR`.
+
+### A drive into a peer robot's keep-out zone
+
+Nav2 keeps the base out of each peer's arm reach
+([`openral_nav2_bringup`](../openral_nav2_bringup/README.md), #768), so a goal inside a zone
+is unreachable, and Nav2 alone says so only after its recoveries run out, with no reason.
+The runner gives the reasoner the reason in bounded time (`peer_zone_gate.py`), as a
+`ROSPlanningError` (`FAILURE_PLANNING_ERROR`: the goal cannot be planned as sent; nothing
+was stopped, so it is not a safety failure). The zones come from the scan filter's latched
+`/openral/nav2/peer_zones`.
+
+| Case | What the runner does | `failure_reason` |
+|---|---|---|
+| The goal is nearer a peer than its zone radius plus this chassis's inscribed radius | Refuses the goal before the arms move or Nav2 is asked | `ROSPlanningError: drive refused before Nav2 was asked: the goal is inside the keep-out zone Nav2 holds around peer robot 'a': 0.80 m from its base, zone radius 0.90 m (its arm reach) plus this chassis. A goal at least 1.35 m from 'a' is accepted. Choose another stop, or wait for 'a' to leave and send the goal again.` |
+| During the drive, a zone covers the goal (within its radius plus the circumscribed radius: a peer arrived, its pose moved, or the heading decides) and the base has come no closer to the goal for `peer_zone_blocked_timeout_s` (20 s, graph clock) | Cancels the Nav2 goal, waits for Nav2 to confirm, ends the goal | `ROSPlanningError: drive ended 0.52 m short, after 20 s without coming closer: the goal is inside …` |
+| The peer's pose is older than `peer_zone_max_age_s` (1 s), the scene lists a peer no zone is published for, or the goal's frame cannot be placed in `world` | Checks nothing for that peer and logs `rskill_runner.peer keep-out check skipped: …` once per drive | — |
+
+Backing up in a recovery is not progress: only a new nearest distance to the goal, by 5 cm,
+restarts the bound. Without a zone over the goal the bound does not run, and Nav2's own
+result and the goal's execution budget decide as before.
 
 ### `evidence_json`
 
