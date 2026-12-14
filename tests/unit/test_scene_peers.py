@@ -94,6 +94,75 @@ def test_peer_params_keys() -> None:
     assert p["peer_b.base_frame"] == "openarm_base"
 
 
+def _tote(prim: str, robot: str | None) -> dict[str, object]:
+    floor = {
+        "shape": {"shape": "box", "half_extents_m": [0.1191, 0.1759, 0.0045]},
+        "origin_xyz_rpy": [0.3737, -0.0059, -0.42105, 0.0, 0.0, 0.0],
+    }
+    return {"prim": prim, "link": "lift_carriage_link", "robot": robot, "collision": [floor]}
+
+
+def test_a_peers_scene_carrier_is_in_its_peer_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#793 item 2: a peer's tote is a link of the peer as its own kernel checks it, so it is
+    swept into this robot's peer grid. This robot's own tote is not the peer's."""
+    mod = _launch_module()
+    monkeypatch.setenv("OPENRAL_SCENE_ROBOT", "a")  # this graph's robot, never the peer's
+    peers = [ScenePeer(name="b", robot_id="openamrobot_v2", domain=34)]
+    options = {"link_attachments": [_tote("Tote", "a"), _tote("ToteB", "b")]}
+    bare = mod._peer_params(peers)
+    carried = mod._peer_params(peers, options)
+    names = list(carried["peer_b.collision_link_names"])
+    assert "ToteB" in names and "Tote" not in names
+    tote = names.index("ToteB")
+    assert names[carried["peer_b.collision_parent"][tote]] == "lift_carriage_link"
+    assert list(carried["peer_b.collision_box_link"]).count(tote) == 1
+    # Only adds: every link and box the peer had is still there, unchanged.
+    assert [n for n in names if n != "ToteB"] == list(bare["peer_b.collision_link_names"])
+
+    def boxes(params: dict[str, Any]) -> list[tuple[Any, ...]]:
+        link_names = params["peer_b.collision_link_names"]
+        half = list(params["peer_b.collision_box_half_extents"])
+        origin = list(params["peer_b.collision_box_origin_xyzrpy"])
+        return [
+            (link_names[link], *half[3 * i : 3 * i + 3], *origin[6 * i : 6 * i + 6])
+            for i, link in enumerate(params["peer_b.collision_box_link"])
+        ]
+
+    added = [b for b in boxes(carried) if b not in boxes(bare)]
+    assert [b for b in boxes(carried) if b[0] != "ToteB"] == boxes(bare)
+    assert added == [("ToteB", 0.1191, 0.1759, 0.0045, 0.3737, -0.0059, -0.42105, 0.0, 0.0, 0.0)]
+    # An entry naming no robot is this robot's: two robots never carry one prim.
+    assert mod._peer_params(peers, {"link_attachments": [_tote("Bin", None)]}) == bare
+    # A prim with no collision (the carried contents only) adds nothing.
+    plain = {"link_attachments": [{"prim": "ToteB", "link": "lift_carriage_link", "robot": "b"}]}
+    assert mod._peer_params(peers, plain) == bare
+
+
+def test_a_peer_without_a_manifest_collision_model_gets_no_tote_only_grid() -> None:
+    """WidowX's manifest has no collision geometry, so ``peer_voxels`` publishes nothing for
+    it and the kernel refuses. A carrier must not turn that into a grid of the tote alone."""
+    mod = _launch_module()
+    peers = [ScenePeer(name="b", robot_id="widowx", domain=34)]
+    bare = mod._peer_params(peers)
+    assert "peer_b.collision_box_link" not in bare
+    tote = {**_tote("ToteB", "b"), "link": "gripper_link"}
+    assert mod._peer_params(peers, {"link_attachments": [tote]}) == bare
+    # A bad entry is refused all the same: the peer having no model is no excuse to skip it.
+    bad = {**_tote("ToteB", "b"), "link": "no_such_link"}
+    with pytest.raises(ROSConfigError, match=r"peer 'b' \(robot_id 'widowx'\).*no_such_link"):
+        mod._peer_params(peers, {"link_attachments": [bad]})
+
+
+def test_a_bad_peer_carrier_names_the_peer() -> None:
+    mod = _launch_module()
+    peers = [ScenePeer(name="b", robot_id="openamrobot_v2", domain=34)]
+    tote = {**_tote("ToteB", "b"), "link": "no_such_link"}
+    with pytest.raises(
+        ROSConfigError, match=r"peer 'b' \(robot_id 'openamrobot_v2'\).*no_such_link"
+    ):
+        mod._peer_params(peers, {"link_attachments": [tote]})
+
+
 def test_peer_params_look_up_manifests_under_the_launch_repo_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

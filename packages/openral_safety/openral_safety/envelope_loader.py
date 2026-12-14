@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import cast
 
 from openral_core import (
@@ -1197,7 +1197,9 @@ def merge_extra_allowed_pairs(
     return merged
 
 
-def ee_link_index_from_collision_params(params: Mapping[str, object]) -> int:
+def ee_link_index_from_collision_params(
+    params: Mapping[str, object], *, skip_links: Collection[str] = ()
+) -> int:
     """Pick the predictive-Cartesian end-effector link.
 
     The C++ kernel reconstructs where a ``CARTESIAN_DELTA`` chunk's EE deltas
@@ -1214,6 +1216,11 @@ def ee_link_index_from_collision_params(params: Mapping[str, object]) -> int:
     Args:
         params: The dict from ``collision_params_from_description`` (or
             ``lower_collision_params``).
+        skip_links: Link names (``collision_link_names``) never picked: a sim scene's
+            carriers (``collision_carrier_links``, #773). A carrier is a fixed child one
+            level below the link it rides, so on an arm's last link it would win the depth
+            contest, and the look-ahead would steer a tote instead of the wrist. Skipping
+            it leaves the choice among the robot's own links exactly as without a carrier.
 
     A link with a mimic joint (``_MIMIC_KIND_CODE``) on its chain is never picked:
     the Jacobian has no column for a mimic joint, and the kernel refuses such an
@@ -1231,12 +1238,16 @@ def ee_link_index_from_collision_params(params: Mapping[str, object]) -> int:
     kinds = cast("list[int]", params.get("collision_joint_kind") or [])
     curved = cast("list[int]", params.get("collision_curve_point_first") or [])
     mimic_codes = set(_MIMIC_KIND_CODE.values())
+    names = cast("list[str]", params.get("collision_link_names") or [])
+    skipped = {i for i, name in enumerate(names) if name in skip_links}
     n = len(parent)
     if n == 0:
         return -1
     best_index = -1
     best_depth = -1
     for i in range(n):
+        if i in skipped:
+            continue
         depth = 0
         p = parent[i]
         guard = 0

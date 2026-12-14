@@ -536,11 +536,24 @@ def _scene_carrier_params(
 _PEER_BOUND_S = 0.3
 
 
-def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
+def _peer_params(
+    peers: list[ScenePeer], backend_options: Mapping[str, object] | None = None
+) -> dict[str, object]:
     """``peer_voxels``' per-peer parameters (ADR-0137), under ``peer_<name>.``.
 
     Each peer's collision model, lowered from its own manifest (looked up from its ``robot_id``)
     as its kernel's is.
+
+    ``backend_options`` is the sim scene's (``None`` on a real deploy): a ``link_attachments``
+    entry with ``collision`` whose ``robot`` is the peer's name becomes a link of that peer, as
+    ``sim_scene_description`` makes it one in the peer's own graph, so its carrier (an AMR's
+    tote) is swept into the grid too (#793). Only adds links: an entry naming no robot is this
+    robot's (two robots never carry one prim), and a peer whose manifest has no collision
+    geometry keeps none, so ``peer_voxels`` still publishes nothing for it and the kernel
+    refuses, rather than a grid holding only its tote.
+
+    Raises:
+        ROSConfigError: A peer with no manifest, or a carrier entry its robot refuses.
 
     Each is posed in its manifest ``base_frame``; a mobile base with its planar base dofs held
     at zero, as its own kernel holds them.
@@ -550,7 +563,7 @@ def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
         >>> p["peer_names"], p["peer_domains"], p["peer_b.base_frame"]
         (['b'], [34], 'openarm_base')
     """
-    from openral_core import RobotDescription
+    from openral_core import RobotDescription, sim_scene_description
     from openral_core.exceptions import ROSConfigError
     from openral_safety.envelope_loader import collision_params_from_description
     from openral_sim.policies.robots import resolve_robot_manifest
@@ -571,6 +584,22 @@ def _peer_params(peers: list[ScenePeer]) -> dict[str, object]:
                 f"peer {name!r} (robot_id {peer.robot_id!r}): no robot manifest ({exc})"
             ) from exc
         description = RobotDescription.from_yaml(str(manifest))
+        attachments = (backend_options or {}).get("link_attachments")
+        # The peer's entries with `robot` dropped: the lowering filters on this graph's
+        # `$OPENRAL_SCENE_ROBOT`, which is never the peer.
+        carriers = [
+            {k: v for k, v in a.items() if k != "robot"}
+            for a in (attachments if isinstance(attachments, list) else [])
+            if isinstance(a, Mapping) and a.get("collision") and a.get("robot") == name
+        ]
+        if carriers:
+            # Lowered, so a bad entry is refused, even for a peer it is not added to.
+            try:
+                carried = sim_scene_description(description, {"link_attachments": carriers})
+            except ROSConfigError as exc:
+                raise ROSConfigError(f"peer {name!r} (robot_id {peer.robot_id!r}): {exc}") from exc
+            if description.collision_geometry:
+                description = carried
         collision = collision_params_from_description(description)
         params = _posed_model_params(
             description, collision, _collision_base_dofs(description, collision)
@@ -1245,6 +1274,413 @@ def _mjcf_kernel_link_names(
         link: str(model.body(body).name)
         for link, body in _mjcf_link_bodies(description, model).items()
     }
+
+
+def _kernel_collision_model(
+    description: RobotDescription,
+    manifest_dir: pathlib.Path,
+    margin_m: float,
+    carrier_links: Sequence[str] = (),
+) -> tuple[dict[str, object], RobotDescription, dict[str, str]]:
+    """The kernel's collision model for ``description``: MJCF-lowered where usable, else manifest.
+
+    ``carrier_links`` are the scene carriers ``sim_scene_description`` already made links of
+    ``description`` (#773). The MJCF has no body for one, so:
+
+    * a robot whose manifest has collision geometry of its own keeps the manifest model,
+      which has the carrier;
+    * a robot whose manifest has none (Sawyer, WidowX) gets its MJCF model with each
+      carrier appended as a fixed link of the carrying link's body
+      (``_mjcf_model_with_carriers``). Its manifest model would be the carrier alone.
+
+    Returns ``(collision_params, curve_robot, kernel_link_name)``: the ``collision_*``
+    parameters, the robot whose gripper curves ``with_joint_curves`` re-attaches, and the
+    manifest link -> kernel link name map (empty unless the model is the MJCF's).
+
+    Raises:
+        ROSConfigError: A carrier on a robot left with no arm model to add it to (no
+            manifest geometry and no usable MJCF lowering), or one that cannot be placed
+            in the MJCF model. The kernel never starts on a carrier-only model.
+    """
+    from openral_core.exceptions import ROSConfigError
+    from openral_safety.envelope_loader import collision_params_from_description
+
+    collision_params: dict[str, object] = collision_params_from_description(
+        description, margin_m=margin_m
+    )
+    curve_robot = description
+    # Manifest link -> the kernel's link name. Identity unless the model is lowered from
+    # the MJCF, whose links are its body names (SO-100's `gripper_base` is `Fixed_Jaw`):
+    # link-name parameters handed to the kernel are translated through it.
+    kernel_link_name: dict[str, str] = {}
+    manifest_params = collision_params
+    # Geometry the manifest gives the robot itself, not the carriers the scene added.
+    own_geometry = any(g.link_name not in carrier_links for g in description.collision_geometry)
+    mjcf_adopted = False
+    if description.assets.mjcf and carrier_links and own_geometry:
+        # The MJCF has no body for a scene carrier: the kernel would refuse
+        # `collision_carrier_links` at configure. Keep the manifest model, which has it.
+        print(
+            f"[deploy_e2e] scene carriers {carrier_links}: keeping the manifest "
+            "self-collision model (the MJCF has no carrier link)",
+            flush=True,
+        )
+    elif description.assets.mjcf:
+        try:
+            import mujoco
+            from openral_core.assets import resolve_asset
+            from openral_safety.mjcf_lowering import lower_collision_params
+            from openral_safety.urdf_lowering import with_twin_gripper_curves
+
+            _mjcf_path = resolve_asset(description.assets.mjcf, "mjcf", manifest_dir=manifest_dir)
+            model = mujoco.MjModel.from_xml_path(str(_mjcf_path))
+            # Floor at 0.0, this branch's margin before it honoured the
+            # workcell: a negative robot margin (so101's grazing exception) was
+            # signed off for the manifest geometry, not for an MJCF lowering.
+            mjcf_params = lower_collision_params(
+                model, [j.name for j in description.joints], margin_m=max(margin_m, 0.0)
+            )
+            # Only override the manifest model when the MJCF actually yields a
+            # self-collision model. MJCFs whose collision geoms are meshes (e.g.
+            # bimanual openarm) lower to {"self_collision_enabled": False}; using
+            # that would silently DISABLE self-collision, so keep the manifest's
+            # hand-authored capsules + ACM instead.
+            mismatches = (
+                _mjcf_dof_mismatches(model, mjcf_params, list(description.joints))
+                if mjcf_params.get("self_collision_enabled")
+                else []
+            )
+            if mismatches:
+                # A link reading another joint's angle is a wrong safety model, not a
+                # coarser one: keep the manifest's, which indexes joints by name.
+                print(
+                    "[deploy_e2e] MJCF self-collision lowering REFUSED: its joint columns "
+                    "disagree with the manifest; keeping the manifest self-collision model. "
+                    + "; ".join(mismatches[:6])
+                    + (f" (+{len(mismatches) - 6} more)" if len(mismatches) > 6 else ""),
+                    flush=True,
+                )
+            elif mjcf_params.get("self_collision_enabled"):
+                # A normalised twin gripper's [0, 1] column in the MJCF joint's units. Both
+                # are computed before anything is adopted, so a refusal from either keeps
+                # the manifest model whole.
+                mjcf_curve_robot = with_twin_gripper_curves(description, model)
+                mjcf_link_names = _mjcf_kernel_link_names(description, model)
+                curve_robot, kernel_link_name = mjcf_curve_robot, mjcf_link_names
+                collision_params = mjcf_params
+                mjcf_adopted = True
+            else:
+                print(
+                    "[deploy_e2e] MJCF has no primitive collision geometry; "
+                    "keeping the manifest self-collision model.",
+                    flush=True,
+                )
+        except Exception as exc:  # never let a geometry hiccup block the boot
+            print(
+                f"[deploy_e2e] MJCF self-collision lowering failed: {exc!r}; "
+                "using manifest geometry",
+                flush=True,
+            )
+            if not own_geometry:
+                # ponytail: a fallback, not a refusal. Sawyer's shipped path is a real deploy
+                # (`hal.real`), and mujoco / robot-descriptions are openral-hal's `arm-sim`
+                # extra: a real host without them starts on the scalar envelope today.
+                # Refusing here would stop that deploy; make it a refusal once such a
+                # robot's manifest carries collision_geometry or its twin ships with the
+                # base install.
+                print(
+                    f"[deploy_e2e] WARNING: {description.name} has no manifest "
+                    "collision_geometry and its MJCF lowering failed (above), so the safety "
+                    "kernel starts with NO collision model: no self-collision, world-voxel "
+                    "or peer check on any link, the scalar joint envelope only.",
+                    flush=True,
+                )
+    if carrier_links and not own_geometry:
+        if not mjcf_adopted:
+            missing = (
+                "its MJCF lowered no usable model (the [deploy_e2e] line above says why)"
+                if description.assets.mjcf
+                else "the robot declares no MJCF"
+            )
+            raise ROSConfigError(
+                f"{description.name}: scene carrier(s) {list(carrier_links)} would be the "
+                "kernel's whole collision model: the manifest has no collision_geometry and "
+                f"{missing}, so no robot link would be checked. Give the manifest "
+                "collision_geometry (`openral collision lower`) or drop `collision` from the "
+                "link_attachments entry."
+            )
+        base = set(description.base_joints or [])
+        _refuse_a_carrier_beside_no_moving_geometry(
+            collision_params,
+            [i for i, j in enumerate(description.joints) if j.name in base],
+            carrier_links,
+            description.name,
+        )
+        collision_params = _mjcf_model_with_carriers(
+            collision_params, manifest_params, carrier_links, kernel_link_name, description.name
+        )
+        print(
+            f"[deploy_e2e] scene carriers {list(carrier_links)}: appended to the MJCF "
+            "self-collision model (the manifest has no collision geometry)",
+            flush=True,
+        )
+    return collision_params, curve_robot, kernel_link_name
+
+
+def _links_a_joint_moves(params: Mapping[str, object], base_dofs: Sequence[int] = ()) -> set[int]:
+    """The links the arm moves: it, or a link above it, is set by a joint column.
+
+    A column in ``base_dofs`` does not count: the kernel holds the planar base at zero, so
+    a link only the base moves is static in the model.
+
+    Example:
+        >>> model = {"collision_parent": [-1, 0, 1, 0], "collision_dof_index": [-1, 0, -1, -1]}
+        >>> sorted(_links_a_joint_moves(model))
+        [1, 2]
+        >>> sorted(_links_a_joint_moves(model, base_dofs=[0]))
+        []
+    """
+    parent = [int(v) for v in cast("list[int]", params.get("collision_parent", []))]
+    dof = [int(v) for v in cast("list[int]", params.get("collision_dof_index", []))]
+    moved: set[int] = set()
+    for link in range(len(parent)):
+        at = link
+        for _ in range(len(parent)):  # a chain is at most every link long
+            if at < 0:
+                break
+            if at < len(dof) and dof[at] >= 0 and dof[at] not in base_dofs:
+                moved.add(link)
+                break
+            at = parent[at]
+    return moved
+
+
+def _refuse_a_carrier_beside_no_moving_geometry(
+    params: Mapping[str, object], base_dofs: Sequence[int], carrier_links: Sequence[str], robot: str
+) -> None:
+    """Refuse a carrier on a model that has primitives, but none on a link a joint moves.
+
+    An MJCF model is adopted when it has one primitive anywhere. With primitives on a fixed
+    pedestal alone it is no arm model: no moving link would be checked against the carrier,
+    the world or a peer (``_links_a_joint_moves`` says what moves).
+
+    Raises:
+        ROSConfigError: No link with a primitive is moved by a joint.
+    """
+    from openral_core.exceptions import ROSConfigError
+
+    names = [str(n) for n in cast("list[str]", params.get("collision_link_names", []))]
+    with_geometry = {
+        int(i)
+        for key, links in params.items()
+        if key.startswith("collision_") and key.endswith("_link") and isinstance(links, list)
+        for i in links
+    }
+    if with_geometry & _links_a_joint_moves(params, base_dofs):
+        return
+    static = sorted(names[i] for i in with_geometry if i < len(names))
+    raise ROSConfigError(
+        f"{robot}: scene carrier(s) {list(carrier_links)} cannot be appended to the MJCF kernel "
+        f"model: its only collision primitives are on links no arm joint moves ({static}), so "
+        "no moving link would be checked against the carrier, the world or a peer. Give the "
+        "manifest collision_geometry (`openral collision lower`) or drop `collision` from the "
+        "link_attachments entry."
+    )
+
+
+def _pairs_in_kernel_naming(
+    pairs: Sequence[tuple[str, str]],
+    collision_params: Mapping[str, object],
+    kernel_link_name: Mapping[str, str],
+) -> list[tuple[str, str]]:
+    """Workcell allowed pairs, written in the manifest's link names, in the kernel model's.
+
+    A name the model has is kept (a scene carrier, or a pair already written in the model's
+    naming); any other is translated through ``kernel_link_name`` (identity unless the model
+    is the MJCF's). An unknown name passes through, for ``merge_extra_allowed_pairs`` to
+    refuse.
+
+    Example:
+        >>> _pairs_in_kernel_naming(
+        ...     [("Tray", "upper_arm_link")],
+        ...     {"collision_link_names": ["wx250s/upper_arm_link", "Tray"]},
+        ...     {"upper_arm_link": "wx250s/upper_arm_link"},
+        ... )
+        [('Tray', 'wx250s/upper_arm_link')]
+    """
+    names = set(cast("list[str]", collision_params.get("collision_link_names", [])))
+
+    def resolve(link: str) -> str:
+        return link if link in names else kernel_link_name.get(link, link)
+
+    return [(resolve(a), resolve(b)) for a, b in pairs]
+
+
+def _links_rigid_with(link: int, parent: Sequence[int], joint_kind: Sequence[int]) -> list[int]:
+    """``link`` and every link joined to it through fixed joints only (kind 0), sorted.
+
+    Example:
+        >>> _links_rigid_with(2, [-1, 0, 1, 2], [0, 1, 0, 0])
+        [1, 2, 3]
+    """
+    rigid = {link}
+    grown = True
+    while grown:  # ponytail: a fixed chain is a handful of links; re-scan until stable
+        grown = False
+        for i, p in enumerate(parent):
+            if joint_kind[i] == 0 and p >= 0 and (i in rigid) != (p in rigid):
+                rigid |= {i, p}
+                grown = True
+    return sorted(rigid)
+
+
+def _mjcf_model_with_carriers(
+    mjcf_params: Mapping[str, object],
+    manifest_params: Mapping[str, object],
+    carrier_links: Sequence[str],
+    kernel_link_name: Mapping[str, str],
+    robot: str,
+) -> dict[str, object]:
+    """An MJCF-lowered kernel model with each scene carrier appended as a fixed link.
+
+    ``manifest_params`` is the manifest lowering of the same robot, which has each carrier
+    (``sim_scene_description``): its parent link and its primitives are read from there. In
+    the result a carrier is a fixed child of the carrying link's MJCF body
+    (``kernel_link_name``), with its primitives in that body's frame, and is allowed against
+    the links rigid with that body only (the rule the manifest path applies), so it is
+    checked against every link that moves relative to it. Every link, primitive and pair
+    of ``mjcf_params`` is kept as it is.
+
+    Raises:
+        ROSConfigError: A carrier whose carrying link has no body in the MJCF model or is
+            a stand-in for another body (the body is not named after the link), whose name
+            an MJCF body already uses, or whose primitives carry a hull.
+
+    Example:
+        >>> mjcf = {
+        ...     "collision_n_links": 2,
+        ...     "collision_parent": [-1, 0],
+        ...     "collision_joint_kind": [0, 1],
+        ...     "collision_dof_index": [-1, 0],
+        ...     "collision_origin_xyzrpy": [0.0] * 12,
+        ...     "collision_axis": [0.0, 0.0, 1.0] * 2,
+        ...     "collision_link_names": ["twin/base", "twin/arm"],
+        ...     "collision_allowed_pairs": [0, 1],
+        ...     "collision_capsule_link": [1],
+        ...     "collision_capsule_radius": [0.02],
+        ...     "collision_capsule_half_length": [0.1],
+        ...     "collision_capsule_origin_xyzrpy": [0.0] * 6,
+        ... }
+        >>> manifest = {
+        ...     "collision_n_links": 3,
+        ...     "collision_parent": [-1, 0, 1],
+        ...     "collision_origin_xyzrpy": [0.0] * 18,
+        ...     "collision_axis": [0.0, 0.0, 1.0] * 3,
+        ...     "collision_link_names": ["base", "arm", "Tote"],
+        ...     "collision_box_link": [2],
+        ...     "collision_box_half_extents": [0.1, 0.2, 0.01],
+        ...     "collision_box_origin_xyzrpy": [0.3, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ... }
+        >>> out = _mjcf_model_with_carriers(mjcf, manifest, ["Tote"], {"arm": "twin/arm"}, "r")
+        >>> out["collision_link_names"], out["collision_parent"], out["collision_box_link"]
+        (['twin/base', 'twin/arm', 'Tote'], [-1, 0, 1], [2])
+        >>> out["collision_allowed_pairs"], out["collision_capsule_link"]
+        ([0, 1, 2, 1], [1])
+    """
+    from openral_core.exceptions import ROSConfigError
+
+    def ints(params: Mapping[str, object], key: str) -> list[int]:
+        return [int(v) for v in cast("list[int]", params.get(key, []))]
+
+    out: dict[str, object] = {
+        k: list(v) if isinstance(v, list) else v for k, v in mjcf_params.items()
+    }
+    names = [str(n) for n in cast("list[str]", out["collision_link_names"])]
+    parent = ints(out, "collision_parent")
+    kind = ints(out, "collision_joint_kind")
+    pairs = ints(out, "collision_allowed_pairs")
+    manifest_names = [str(n) for n in cast("list[str]", manifest_params["collision_link_names"])]
+    manifest_parent = ints(manifest_params, "collision_parent")
+    if any(k.startswith("collision_hull_") or k == "collision_box_hull" for k in manifest_params):
+        raise ROSConfigError(
+            f"{robot}: scene carrier(s) {list(carrier_links)} cannot be appended to the MJCF "
+            "kernel model: the manifest lowering carries box hulls, which index rows this "
+            "merge does not renumber."
+        )
+    for carrier in carrier_links:
+        if carrier not in manifest_names:
+            raise ROSConfigError(
+                f"{robot}: scene carrier {carrier!r} is not a link of the lowered manifest."
+            )
+        row = manifest_names.index(carrier)
+        carrying = manifest_names[manifest_parent[row]] if manifest_parent[row] >= 0 else ""
+        body = kernel_link_name.get(carrying, "")
+        if carrier in names or body not in names:
+            raise ROSConfigError(
+                f"{robot}: scene carrier {carrier!r} cannot be appended to the MJCF kernel "
+                f"model: "
+                + (
+                    f"an MJCF body is already named {carrier!r}."
+                    if carrier in names
+                    else f"its carrying link {carrying!r} has no body in the MJCF, so there "
+                    "is no frame to place its collision in. Carry it on a link the MJCF "
+                    "models, or give the manifest collision_geometry "
+                    "(`openral collision lower`)."
+                )
+            )
+        if body.rsplit("/", 1)[-1] != carrying:
+            # `_mjcf_link_bodies` maps a manifest link through its joint, so a stand-in
+            # (WidowX's `finger_pair`, one link for two fingers) lands on a body that is
+            # not it (`wx250s/left_finger_link`). A real link's body carries the link's
+            # own name, at most behind the twin's namespace (`wx250s/gripper_link`).
+            raise ROSConfigError(
+                f"{robot}: scene carrier {carrier!r} cannot be appended to the MJCF kernel "
+                f"model: its carrying link {carrying!r} is a manifest stand-in, mapped to "
+                f"the MJCF body {body!r}, which is not that link. The carrier would ride "
+                "that body at an offset written for another frame. Carry it on a link the "
+                "MJCF models under its own name, or give the manifest collision_geometry "
+                "(`openral collision lower`)."
+            )
+        at = names.index(body)
+        new = len(names)
+        names.append(carrier)
+        parent.append(at)
+        kind.append(0)  # fixed
+        cast("list[int]", out["collision_dof_index"]).append(-1)
+        # The carrier's origin (identity) and its primitives' offsets are applied in the
+        # MJCF body's frame: for these twins that body is the sim's link, the frame the
+        # scene's `collision` is written in.
+        for key in ("collision_origin_xyzrpy", "collision_axis"):
+            values = cast("list[float]", manifest_params[key])
+            stride = len(values) // len(manifest_names)
+            cast("list[float]", out[key]).extend(values[row * stride : (row + 1) * stride])
+        # Its primitives, family by family (capsule, box): each family's parallel arrays.
+        for link_key, links in manifest_params.items():
+            if not (link_key.startswith("collision_") and link_key.endswith("_link")):
+                continue
+            if not isinstance(links, list):
+                continue
+            prefix = link_key[: -len("link")]
+            rows = [i for i, li in enumerate(links) if int(li) == row]
+            for key, cells in manifest_params.items():
+                if not key.startswith(prefix) or not isinstance(cells, list) or not rows:
+                    continue
+                stride = len(cells) // len(links)
+                target = cast("list[object]", out.setdefault(key, []))
+                for i in rows:
+                    target.extend(
+                        [new] if key == link_key else cells[i * stride : (i + 1) * stride]
+                    )
+        # Allowed against what is rigid with the carrying body: those distances never
+        # change. Everything that moves relative to it stays checked, the hand included.
+        for other in _links_rigid_with(at, parent[:new], kind):
+            pairs.extend([new, other])
+    out["collision_link_names"] = names
+    out["collision_parent"] = parent
+    out["collision_joint_kind"] = kind
+    out["collision_allowed_pairs"] = pairs
+    out["collision_n_links"] = len(names)
+    return out
 
 
 def _refuse_tracking_on_a_renamed_kernel(
@@ -3538,7 +3974,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # off the module top.
     from openral_core import DeployScene, RobotDescription
     from openral_safety.envelope_loader import (
-        collision_params_from_description,
         compute_intersection,
         ee_link_index_from_collision_params,
         kernel_params_from_envelope,
@@ -3848,6 +4283,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     carrier_links: list[str] = []
     reasoner_notes = ""
     operator_reply_timeout_s: float | None = None
+    # The sim scene's options, for each peer's carriers (`_peer_params`); None on a real deploy.
+    peer_backend_options: Mapping[str, object] | None = None
     if deploy_config:
         from openral_core import DeployScene
 
@@ -3869,6 +4306,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 from openral_core import sim_scene_description
 
                 description = sim_scene_description(description, _scene.scene.backend_options)
+                peer_backend_options = _scene.scene.backend_options
                 carrier_links, carrier_contents = _scene_carrier_params(
                     description, _scene.scene.backend_options
                 )
@@ -4016,91 +4454,23 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         description, workcell.safety if workcell is not None else None
     )
     _refuse_twin_only_geometry_on_real(description, hal_mode)
-    collision_params: dict[str, object] = collision_params_from_description(
-        description, margin_m=margin_m
+    collision_params, curve_robot, kernel_link_name = _kernel_collision_model(
+        description, pathlib.Path(robot_yaml).parent, margin_m, carrier_links
     )
-    curve_robot = description
-    # Manifest link -> the kernel's link name. Identity unless the model is lowered from
-    # the MJCF, whose links are its body names (SO-100's `gripper_base` is `Fixed_Jaw`):
-    # link-name parameters handed to the kernel are translated through it.
-    kernel_link_name: dict[str, str] = {}
-    if description.assets.mjcf and carrier_links:
-        # The MJCF has no body for a scene carrier: the kernel would refuse
-        # `collision_carrier_links` at configure. Keep the manifest model, which has it.
-        print(
-            f"[deploy_e2e] scene carriers {carrier_links}: keeping the manifest "
-            "self-collision model (the MJCF has no carrier link)",
-            flush=True,
-        )
-    elif description.assets.mjcf:
-        try:
-            import mujoco
-            from openral_core.assets import resolve_asset
-            from openral_safety.mjcf_lowering import lower_collision_params
-            from openral_safety.urdf_lowering import with_twin_gripper_curves
-
-            _mjcf_path = resolve_asset(
-                description.assets.mjcf, "mjcf", manifest_dir=pathlib.Path(robot_yaml).parent
-            )
-            model = mujoco.MjModel.from_xml_path(str(_mjcf_path))
-            # Floor at 0.0, this branch's margin before it honoured the
-            # workcell: a negative robot margin (so101's grazing exception) was
-            # signed off for the manifest geometry, not for an MJCF lowering.
-            mjcf_params = lower_collision_params(
-                model, [j.name for j in description.joints], margin_m=max(margin_m, 0.0)
-            )
-            # Only override the manifest model when the MJCF actually yields a
-            # self-collision model. MJCFs whose collision geoms are meshes (e.g.
-            # bimanual openarm) lower to {"self_collision_enabled": False}; using
-            # that would silently DISABLE self-collision, so keep the manifest's
-            # hand-authored capsules + ACM instead.
-            mismatches = (
-                _mjcf_dof_mismatches(model, mjcf_params, list(description.joints))
-                if mjcf_params.get("self_collision_enabled")
-                else []
-            )
-            if mismatches:
-                # A link reading another joint's angle is a wrong safety model, not a
-                # coarser one: keep the manifest's, which indexes joints by name.
-                print(
-                    "[deploy_e2e] MJCF self-collision lowering REFUSED: its joint columns "
-                    "disagree with the manifest; keeping the manifest self-collision model. "
-                    + "; ".join(mismatches[:6])
-                    + (f" (+{len(mismatches) - 6} more)" if len(mismatches) > 6 else ""),
-                    flush=True,
-                )
-            elif mjcf_params.get("self_collision_enabled"):
-                # A normalised twin gripper's [0, 1] column in the MJCF joint's units. Both
-                # are computed before anything is adopted, so a refusal from either keeps
-                # the manifest model whole.
-                mjcf_curve_robot = with_twin_gripper_curves(description, model)
-                mjcf_link_names = _mjcf_kernel_link_names(description, model)
-                curve_robot, kernel_link_name = mjcf_curve_robot, mjcf_link_names
-                collision_params = mjcf_params
-            else:
-                print(
-                    "[deploy_e2e] MJCF has no primitive collision geometry; "
-                    "keeping the manifest self-collision model.",
-                    flush=True,
-                )
-        except Exception as exc:  # never let a geometry hiccup block the boot
-            print(
-                f"[deploy_e2e] MJCF self-collision lowering failed: {exc!r}; "
-                "using manifest geometry",
-                flush=True,
-            )
     # Either lowering numbers columns by `description.joints`: re-attach the gripper
     # calibration curves (`JointSpec.urdf_curve`) so an MJCF model poses a curved
     # finger at its URDF value too, as the manifest lowering does (issue #533).
     collision_params = with_joint_curves(collision_params, curve_robot)
     if workcell is not None and workcell.extra_allowed_collision_pairs:
         before = list(cast("list[object]", collision_params.get("collision_allowed_pairs", [])))
-        collision_params = merge_extra_allowed_pairs(
-            collision_params, workcell.extra_allowed_collision_pairs
+        # Written in the manifest's link names; an MJCF model names its links after bodies.
+        extra_pairs = _pairs_in_kernel_naming(
+            workcell.extra_allowed_collision_pairs, collision_params, kernel_link_name
         )
+        collision_params = merge_extra_allowed_pairs(collision_params, extra_pairs)
         after = list(cast("list[object]", collision_params.get("collision_allowed_pairs", [])))
         if len(after) > len(before):
-            for a, b in workcell.extra_allowed_collision_pairs:
+            for a, b in extra_pairs:
                 print(f"[deploy_e2e] ACM +pair {a}<->{b} (deploy override)", flush=True)
     kernel_params = {**kernel_params_from_envelope(envelope), **collision_params}
     kernel_params["use_sim_time"] = use_sim_time
@@ -4118,10 +4488,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # validated.
     kernel_params["collision_joint_names"] = [j.name for j in description.joints]
     kernel_params["collision_seed_dt_s"] = 0.0
+    carrier_kernel_links = [kernel_link_name.get(n, n) for n in carrier_links]
     if carrier_links:  # a scene carrier holds its contents: checked, but not against the world
-        kernel_params["collision_carrier_links"] = [
-            kernel_link_name.get(n, n) for n in carrier_links
-        ]
+        kernel_params["collision_carrier_links"] = carrier_kernel_links
     # deploy-sim publishes /joint_states only as fast as the sim steps, which
     # slows to ~3 Hz under heavy VLA inference (the sim advances on the same host
     # the policy runs on). A 200 ms seed deadline would fail-closed on every
@@ -4147,7 +4516,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # Jacobian look-ahead (deepest collision link = wrist/tip). -1 (no collision
     # model) leaves predictive Cartesian off; the reactive measured-config check
     # is the floor regardless. Base dofs above are blocked from the arm Jacobian.
-    kernel_params["collision_ee_link_index"] = ee_link_index_from_collision_params(collision_params)
+    # Never a scene carrier: it hangs one level below the link it rides, so it would win the
+    # depth contest on an arm's last link and the look-ahead would steer the tote.
+    kernel_params["collision_ee_link_index"] = ee_link_index_from_collision_params(
+        collision_params, skip_links=carrier_kernel_links
+    )
     # The world map's coverage, measured from the same collision model and base dofs the
     # kernel is handed (refused here when the bridge could not publish it).
     coverage = (
@@ -6105,7 +6478,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                             "use_sim_time": use_sim_time,
                             "sweep_horizon_s": _PEER_BOUND_S,
                             "max_input_age_s": _PEER_BOUND_S,
-                            **_peer_params(scene_peers),
+                            **_peer_params(scene_peers, peer_backend_options),
                         }
                     ],
                     additional_env=otel_env,
