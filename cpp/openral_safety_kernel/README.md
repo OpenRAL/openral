@@ -590,7 +590,12 @@ A violation also fires an `openral.event.safety_violation` event.
 `min_distance_m` describe the **same** pair, the deepest that actually tripped; never the
 sweep-wide minimum. That minimum is reported separately (`sweep_min_distance_m`, always ≤
 `min_distance_m`); a large gap means something deep is being tolerated on purpose (an exempted
-payload contact). The payload also carries `joint_positions_rad`, the configuration FK ran on for
+payload contact). A stop that measured no distance (the contact-force gate, which has no
+geometric pair, or a pair the kernel could not evaluate) reports `min_distance_m` as the
+not-evaluated sentinel, the most negative finite double (`-1.7976931348623157e+308`, Python's
+`-sys.float_info.max`), never `inf`/`nan`, which JSON cannot carry; the force gate omits
+`sweep_min_distance_m` and the span's `safety.violation_value` / `safety.sweep_min_distance_m`.
+The payload also carries `joint_positions_rad`, the configuration FK ran on for
 the reported `horizon_step` (for a predicted step, the kernel's own integration of the chunk), all
 numbers serialized at `max_digits10`. `FailureTrigger.evidence_json` may also carry joint names,
 `workspace_denial_reason`, workspace/grasp flags, `depth_is_box_bound` and bounded payload

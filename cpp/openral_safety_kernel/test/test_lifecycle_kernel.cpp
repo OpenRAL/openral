@@ -3484,6 +3484,107 @@ TEST_F(LifecycleKernelTest, PlaceDeclarationBackstopExpiresTheAllowancePerCandid
       << evidence_json;
 }
 
+// The ADR-0100 contact-force gate stops with no geometric pair, so the hit it
+// reports carries no distance (+infinity inside the kernel). The evidence is JSON
+// decoded as `openral_core.CollisionEvidence` (`allow_inf_nan=False`): a bare `inf`
+// token is not JSON, so the whole stop lost its detail downstream. The distance is
+// written as the kernel's not-evaluated sentinel instead (`fold_pair`,
+// collision.cpp), which every consumer already reads as "no distance evaluated".
+TEST_F(LifecycleKernelTest, AContactForceGateStopPublishesParseableEvidence) {
+  rclcpp::NodeOptions opts;
+  opts.parameter_overrides(place_declaration_params());
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_force_gate_evidence", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  ASSERT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  ASSERT_EQ(node->on_activate(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+
+  rclcpp::Node helper("force_gate_evidence_helper");
+  rclcpp::QoS chunk_qos(rclcpp::KeepLast(1));
+  chunk_qos.reliable();
+  auto cand_pub = helper.create_publisher<openral_msgs::msg::ActionChunk>(
+      "/openral/candidate_action", chunk_qos);
+  rclcpp::QoS js_qos(rclcpp::KeepLast(1));
+  js_qos.best_effort();
+  auto js_pub = helper.create_publisher<sensor_msgs::msg::JointState>("/joint_states", js_qos);
+  rclcpp::QoS voxel_qos(rclcpp::KeepLast(1));
+  voxel_qos.reliable();
+  auto voxel_pub = helper.create_publisher<openral_msgs::msg::OccupancyVoxels>(
+      "/openral/world_voxels", voxel_qos);
+  rclcpp::QoS ws_qos(rclcpp::KeepLast(1));
+  ws_qos.reliable();
+  auto ws_pub = helper.create_publisher<openral_msgs::msg::WorldStateStamped>(
+      "/openral/world_state_fast", ws_qos);
+  std::string evidence_json;
+  rclcpp::QoS failure_qos(rclcpp::KeepLast(10));
+  failure_qos.reliable();
+  auto failure_sub = helper.create_subscription<openral_msgs::msg::FailureTrigger>(
+      "/openral/failure/safety", failure_qos,
+      [&evidence_json](const openral_msgs::msg::FailureTrigger::SharedPtr msg) {
+        if (evidence_json.empty() &&
+            msg->kind == openral_msgs::msg::FailureTrigger::KIND_COLLISION) {
+          evidence_json = msg->evidence_json;
+        }
+      });
+
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+
+  auto vox = declared_target_voxels();
+  sensor_msgs::msg::JointState js;
+  js.name = {"j0"};
+  js.position = {0.0};
+  const auto chunk = declared_carry_chunk();
+  const std::int64_t declaration_stamp_ns = node->now().nanoseconds();
+  // The approach pose every geometric check passes under the live declaration (the
+  // expiry test above proves that), so the force gate is the only thing that can stop
+  // it: a calibrated 50 N against the declared target, past the declared 30 N.
+  const auto carry_with_force = [&]() {
+    auto state = declared_carry_state(node->now().nanoseconds(), declaration_stamp_ns, 5.0);
+    state.place_declaration.contact_force_threshold_n = 30.0;
+    auto& obj = state.attached_objects.front();
+    obj.contact_force_valid = true;
+    obj.contact_force.target_id = state.place_declaration.target_id;
+    obj.contact_force.magnitude_n = 50.0;
+    obj.contact_force.magnitude_calibrated = true;
+    obj.contact_force.calibration_ref = "test:load_cell";
+    obj.contact_force.stamp_ns = node->now().nanoseconds();
+    return state;
+  };
+
+  const auto stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!node->fault_latched() && std::chrono::steady_clock::now() < stop_deadline) {
+    vox.source_stamp = helper.now();
+    voxel_pub->publish(vox);
+    js_pub->publish(js);
+    exec.spin_some(std::chrono::milliseconds(5));
+    ws_pub->publish(carry_with_force());
+    exec.spin_some(std::chrono::milliseconds(5));
+    cand_pub->publish(chunk);
+    exec.spin_some(std::chrono::milliseconds(10));
+  }
+  const auto evidence_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  while (evidence_json.empty() && std::chrono::steady_clock::now() < evidence_deadline) {
+    exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(node->fault_latched()) << "a calibrated force past the declared bound must stop";
+  ASSERT_FALSE(evidence_json.empty()) << "the force-gate stop must publish CollisionEvidence";
+  RecordProperty("force_gate_evidence_json", evidence_json);
+  EXPECT_EQ(evidence_field(evidence_json, "link_a"), "attached:sim:obj_main") << evidence_json;
+  EXPECT_EQ(evidence_field(evidence_json, "link_b_or_object"), "force:sim:cab_1_left_group_main")
+      << "this must be the force gate's stop, not a geometric one: " << evidence_json;
+  // JSON has no token for a non-finite number. The stream prints them as `inf` / `nan`
+  // (with a sign), and no key or identifier in this evidence contains either.
+  EXPECT_EQ(evidence_json.find("inf"), std::string::npos) << evidence_json;
+  EXPECT_EQ(evidence_json.find("nan"), std::string::npos) << evidence_json;
+  EXPECT_EQ(evidence_field(evidence_json, "min_distance_m"), "-1.7976931348623157e+308")
+      << "no pair was measured: the distance is the not-evaluated sentinel, which round-trips "
+         "to Python's -sys.float_info.max: "
+      << evidence_json;
+  EXPECT_EQ(evidence_field(evidence_json, "sweep_min_distance_m"), "") << evidence_json;
+}
+
 // ── What the place-region refusals say, and how often they say it ────────────
 
 // A declaration published before the grasp lands is the NORMAL state, and the
