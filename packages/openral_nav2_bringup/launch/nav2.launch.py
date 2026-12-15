@@ -311,6 +311,9 @@ def _cap_speeds(
 #: drops its position latch on every 1 Hz replan. At 1 cm and at 2 cm a base left just outside
 #: laterally (a differential base cannot strafe) swung +-15-50 deg for minutes between turning
 #: onto the few-cm path and back to the heading. The rest of the true-pose error is SLAM (#782).
+#: Both tolerances are in Nav2's map frame (``map -> base_footprint``, SLAM's estimate), the pose
+#: the controller controls; SLAM's own error (up to 0.60 deg yaw, ~5 cm xy at the aisle docks,
+#: #788) is a separate localization budget on top, not the dock's.
 DIFF_DOCK_XY_TOLERANCE_M = 0.03
 DIFF_DOCK_YAW_TOLERANCE_RAD = 0.0087  # 0.5 deg
 #: The base counts as stopped below these (``StoppedGoalChecker``): measured odometry twist.
