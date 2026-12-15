@@ -3496,10 +3496,33 @@ TEST_F(LifecycleKernelTest, AContactForceGateStopPublishesParseableEvidence) {
   rclcpp::NodeOptions opts;
   opts.parameter_overrides(place_declaration_params());
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_force_gate_evidence", opts);
+  // `on_cleanup` is where `shutdown_tracing()` flushes the BatchSpanProcessor; an early
+  // `ASSERT_*` return must still deactivate and clean up (as `GraspRig` does), or the
+  // processor races process teardown. Each step runs only if its transition succeeded.
+  bool configured = false;
+  bool active = false;
+  struct Teardown {
+    osk::SafetyKernelLifecycleNode& kernel;
+    const bool& configured;
+    const bool& active;
+    ~Teardown() {
+      if (active) {
+        kernel.on_deactivate(
+            rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac"));
+      }
+      if (configured) {
+        kernel.on_cleanup(
+            rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in"));
+      }
+    }
+  } const teardown{*node, configured, active};
   rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
-  ASSERT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  configured =
+      node->on_configure(unconf) == osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+  ASSERT_TRUE(configured);
   rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
-  ASSERT_EQ(node->on_activate(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  active = node->on_activate(inactive) == osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+  ASSERT_TRUE(active);
 
   rclcpp::Node helper("force_gate_evidence_helper");
   rclcpp::QoS chunk_qos(rclcpp::KeepLast(1));
