@@ -131,6 +131,18 @@ on every tick, and a halted one only re-reads the goal.
 `tests/integration/test_nav2_settled_dock_live.py` runs it against a base
 that coasts 3 deg past its first stop.
 
+**The dock tolerance is in Nav2's map frame.** The 3 cm / 0.5 deg is checked on the
+pose Nav2 controls: `map -> base_link` (the costmaps' `robot_base_frame`), SLAM's
+estimate (the local costmap runs in `odom` and the goal is carried into it through SLAM's
+`map -> odom`). A real robot has no
+other pose, so that is the dock's contract. Against the true pose, a dock also carries the
+localization error, which is a separate budget, not the dock's. Measured on the two-robot
+AMR restock aisle (q5090, Isaac, slam_toolbox 2D, 24 docks per rerun, #788): SLAM's yaw
+error at the dock reached 0.60 deg (robot b), so 3 of 24 docks were 0.55-0.89 deg off the
+true heading while Nav2's own heading was within 0.39 deg; SLAM's xy error reached about
+5 cm (one dock 8.1 cm off the true goal, 2.8 cm in Nav2's frame). Reducing it is SLAM's
+work (#782), not a tighter dock.
+
 History on the AMR restock aisle (true pose): MPPI alone (it can't strafe, and
 the goal-angle critic turns it 0.5 m out) stopped 7-13 cm and 2.5 deg off; the
 shim with a 3 cm / 0.02 rad checker (#774) 1.3-6.3 cm and 1.1-3.5 deg, the

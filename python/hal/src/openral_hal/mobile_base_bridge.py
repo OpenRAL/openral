@@ -256,9 +256,10 @@ class MobileBaseBridge:
         msg.pose.pose.orientation.z = qz
         msg.pose.pose.orientation.w = qw
         # Twist in the child (base_link) frame per REP-105 (``bt`` resolved above
-        # from the snapshot or the HAL). The HAL latches the last commanded base
-        # body twist and advances by exact Euler integration of it, so it is the
-        # base velocity Nav2's controller reads back; absent → zero (no regression).
+        # from the snapshot or the HAL): the HAL's ``base_twist`` — a backend's own
+        # held setpoint (``read_base_twist``: the G1 WBC command, the AMR twin's wheel
+        # measurement), else a measured ``obs["base_twist"]`` (the Isaac bases), else the
+        # latched command its exact Euler integration follows; absent → zero.
         msg.twist.twist.linear.x = float(bt[0])
         msg.twist.twist.linear.y = float(bt[1])
         msg.twist.twist.linear.z = float(bt[2])

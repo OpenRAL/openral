@@ -13,7 +13,7 @@ metadata:
   actions: [navigate]
   scenes: [indoor]
   chunk_size: 1
-  latency_budget: {per_chunk_ms: 60000.0}
+  latency_budget: {per_chunk_ms: 60000.0, max_execution_s: 300.0}
   license_code: Apache-2.0
   license_weights: apache-2.0
   paper_url: https://docs.nav2.org/

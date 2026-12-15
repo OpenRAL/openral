@@ -6,7 +6,8 @@ under the OpenAMRobot drive's ramps. On its first stop the fake base coasts 3 de
 command went to zero, as a drive running on after a zero command does. ``NavigateToPose`` must
 not succeed on that pose: the settle tree re-checks the goal after the base stood still, the
 controller turns it back, and the goal succeeds only with the base stopped inside the dock
-tolerance.
+tolerance. The tolerance is in Nav2's map frame; the fake base's ``map -> odom`` is the identity
+(no SLAM), so its pose is the map-frame pose the checks below hold to it.
 
 Real components (CLAUDE.md §1.11): the repo's launch file, shipped params and manifest, and the
 installed Nav2 binaries; the base is a process-boundary double.
