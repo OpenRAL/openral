@@ -1082,6 +1082,54 @@ def test_an_estop_keeps_the_measured_base_twist_of_a_shared_world() -> None:
     assert hal.base_twist == pytest.approx((0.3, 0.0, 0.0, 0.0, 0.0, 0.1))
 
 
+class _BridgeNode:
+    """The rclpy node boundary `SimSensorBridge` touches (timers, logger, the latch flag)."""
+
+    _estopped = False
+
+    def create_timer(self, *args: object, **kwargs: object) -> object:
+        del args, kwargs
+        return object()
+
+    def get_logger(self) -> Any:  # a no-op logger stand-in
+        class _Quiet:
+            def __getattr__(self, name: str) -> Any:  # any log level
+                return lambda *args, **kwargs: None
+
+        return _Quiet()
+
+
+def test_the_deployed_estop_path_reads_a_frozen_solo_base_as_still() -> None:
+    """#849 through the deployed callbacks: the lifecycle's stop boundary
+    (`stop_stale_motion`) then the bridge's own latched idle tick (`_idle_step_tick` with
+    the node's `_estopped`), never `hal.estop()`. A scene of its own does not step under
+    the latch, so its pre-stop measured twist must not reach `/odom`; clearing the latch
+    and stepping measures the base again."""
+    from openral_hal.sim_sensor_bridge import SimSensorBridge
+
+    model, data = _build_planar_base_mjcf()
+    env = FakeSimEnv(action_dim=11, handles=(model, data))
+    description = _two_dof_description()
+    hal = SimAttachedHAL(env, description, body_twist_dt_s=0.05)
+    hal.connect()
+    node = _BridgeNode()
+    bridge = SimSensorBridge(node, hal, description, viewer_enabled=False)
+    bridge._idle_timer = object()  # what `_setup_idle_stepper` installs (rclpy wall timer)
+    hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.3, 0, 0, 0, 0, 0.1]}
+
+    node._estopped = True
+    hal.stop_stale_motion()  # lifecycle `_stop_stale_motion("estop")`
+    bridge._idle_step_tick()  # the latched tick: a solo scene does not step
+    assert env.step_calls == 0
+    assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    node._estopped = False
+    hal.stop_stale_motion()  # lifecycle `_stop_stale_motion("estop_cleared")`
+    bridge._idle_step_tick()
+    assert env.step_calls == 1
+    assert hal._base_twist_stale is False  # the step measured the base again
+
+
 def test_idle_step_clears_base_twist_for_odom() -> None:
     """An idle HOLD step stops the base, so ``base_twist`` must read zero after it.
 
