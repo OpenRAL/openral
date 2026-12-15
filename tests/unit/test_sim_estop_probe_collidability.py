@@ -219,3 +219,28 @@ def test_the_harness_trusts_a_zero_metre_pair_only_once_it_is_attested() -> None
         base_frame_body="robot0_base",
     )
     assert validation_matrix.probe_is_collidability_filtered(snapshot) is True
+
+
+def test_a_spent_solve_budget_reports_the_skipped_pairs_not_silence() -> None:
+    """Past the snapshot's time budget a near pair is flagged unsolved, never dropped.
+
+    The snapshot runs on the HAL's executor, the thread that handles
+    ``/openral/estop_cleared``; its exact solves are budgeted so a slow pair cannot
+    hold the clear. A pair within the probe window but not solved must stay visible.
+    """
+    model, data = _model_data(**_ROBOT_SIDE)
+    snapshot = estop_ground_truth_snapshot(
+        model,
+        data,
+        robot_body_ids=_robot_bodies(model),
+        base_frame_body="robot0_base",
+        solve_budget_s=-1.0,  # already spent when the first probe starts
+    )
+    pairs = snapshot["nearest_robot_world_pairs"]
+    coverage = snapshot["nearest_probe_coverage"]
+    assert isinstance(pairs, list) and isinstance(coverage, dict)
+    assert pairs, "the 20 mm pair is inside the window and must still be listed"
+    assert {p["distance_method"] for p in pairs} == {"solve-skipped"}
+    assert not any(p["distance_certified"] for p in pairs)
+    assert coverage["solve_skipped_pairs"] == coverage["uncertified_pairs"] >= 1
+    assert coverage["certified_pairs"] == 0

@@ -26,6 +26,7 @@ mujoco = pytest.importorskip("mujoco")
 np = pytest.importorskip("numpy")
 
 from openral_hal.convex_distance import (  # noqa: E402
+    ConvexBody,
     convex_geom_distance,
     mesh_hull,
     separating_axis_bound,
@@ -278,7 +279,7 @@ def test_the_bound_holds_for_every_direction_not_just_the_witness(
 
 
 def test_a_large_hull_overlap_is_measured_in_bounded_memory() -> None:
-    """The so100's base vs ``Rotation_Pitch`` hulls (#856): exact, and cheap enough.
+    """The so100's base vs ``Rotation_Pitch`` hulls (the live E-stop test, #860): exact, cheap.
 
     At the arm's reset pose these two mesh hulls (400 and 150 vertices) overlap
     by 33.8 mm, so the E-stop ground-truth snapshot takes the SAT branch on
@@ -323,16 +324,106 @@ def test_a_large_hull_overlap_is_measured_in_bounded_memory() -> None:
         # A closed triangle hull has 3F/2 undirected edges.
         assert len(axes[1]) == 3 * len(bracket[1].faces) // 2
 
-    tracemalloc.start()
+    # Another tracer (PYTHONTRACEMALLOC, a fixture) may already be running: reset its
+    # peak instead of stopping it, and leave it running afterwards.
+    already_tracing = tracemalloc.is_tracing()
+    if not already_tracing:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
     try:
         result = convex_geom_distance(model, data, base, pitch)
         _current, peak = tracemalloc.get_traced_memory()
     finally:
-        tracemalloc.stop()
+        if not already_tracing:
+            tracemalloc.stop()
 
     assert result.method == "sat" and result.certified, result.uncertified_reason
-    assert result.distance_m == pytest.approx(-0.033803, abs=1e-6)
+    # 33.8 mm at the menagerie mesh; a looser bound than the pinned mesh's last digit.
+    assert result.distance_m == pytest.approx(-0.0338, abs=2e-4)
     assert peak < 512 * 1024 * 1024, f"SAT peak {peak / 2**20:.0f} MiB"
+
+
+def _octahedron(scale: float, shift: tuple[float, float, float], turn: float) -> ConvexBody:
+    """A closed triangulated octahedron, rotated about z by ``turn`` and shifted."""
+    core = np.array(
+        [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64
+    )
+    c, s = math.cos(turn), math.sin(turn)
+    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    faces = np.array(
+        [
+            [0, 2, 4],
+            [2, 1, 4],
+            [1, 3, 4],
+            [3, 0, 4],
+            [2, 0, 5],
+            [1, 2, 5],
+            [3, 1, 5],
+            [0, 3, 5],
+        ],
+        dtype=np.int64,
+    )
+    return ConvexBody(core=(core * scale) @ rot.T + np.array(shift), radius=0.0, faces=faces)
+
+
+def test_the_blocked_axis_projection_equals_the_single_block_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Depth, axis and witnesses do not depend on how the axes are blocked.
+
+    Two overlapping octahedra give 160 axes; a block of 1 puts the winning axis in
+    a late block, so the cross-block minimum and the orientation sign are both
+    exercised.
+    """
+    import openral_hal.convex_distance as cd
+
+    body_a = _octahedron(1.0, (0.0, 0.0, 0.0), 0.3)
+    body_b = _octahedron(0.8, (0.9, 0.2, 0.1), 1.1)
+    whole = cd._sat_penetration_depth(body_a, body_b)
+    assert whole is not None
+    monkeypatch.setattr(cd, "_SAT_AXIS_BLOCK", 1)
+    blocked = cd._sat_penetration_depth(body_a, body_b)
+    assert blocked is not None
+    assert blocked[0] == pytest.approx(whole[0], abs=1e-12)
+    assert whole[0] < 0.0
+    for left, right in zip(blocked[1:], whole[1:], strict=True):
+        assert np.allclose(left, right, atol=1e-12, rtol=0.0)
+
+
+def test_a_non_finite_hull_is_not_measured(primitives: tuple[object, object]) -> None:
+    """A diverged sim must not come back as a certified depth or a proved overlap."""
+    model, _data = primitives
+    broken = mujoco.MjData(model)
+    mujoco.mj_forward(model, broken)
+    a = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "box_a"))
+    b = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "box_overlap"))
+    broken.geom_xpos[b] = float("nan")
+    result = convex_geom_distance(model, broken, a, b)
+    assert result.method == "non-finite-core"
+    assert not result.certified
+    assert result.witness_a is None and result.direction is None
+
+
+def test_a_spent_budget_skips_the_solve_but_keeps_the_window_proof(
+    primitives: tuple[object, object],
+) -> None:
+    """``exact=False`` still rejects what the window proves far, and flags the rest."""
+    model, data = primitives
+
+    def geom(name: str) -> int:
+        return int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name))
+
+    far = convex_geom_distance(
+        model, data, geom("box_a"), geom("box_far"), distmax_m=0.01, exact=False
+    )
+    assert far.method == "beyond-window" and far.certified
+    near = convex_geom_distance(
+        model, data, geom("box_a"), geom("box_overlap"), distmax_m=0.1, exact=False
+    )
+    assert near.method == "solve-skipped" and not near.certified
+    assert near.lower_m == near.distance_m < 0.0 and near.upper_m == math.inf
+    exact = convex_geom_distance(model, data, geom("box_a"), geom("box_overlap"), distmax_m=0.1)
+    assert exact.method == "sat" and exact.certified
 
 
 def test_the_mesh_hull_is_the_hull_mujoco_itself_collides() -> None:
