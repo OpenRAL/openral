@@ -53,8 +53,14 @@ chunk_size: 1
 # Navigation is long-horizon — a full run can take 30+ seconds. The
 # adapter waits ×5 of this as the action-result deadline, so allow
 # enough headroom (60 s here → 300 s wait ceiling).
+# `max_execution_s` is the runner's budget for one goal, and the deadline a
+# dispatch without one (`deadline_s=0`) resolves to. Without it the runner fell
+# back to its 45 s global default and cancelled long drives mid-turn (a 180°
+# turn plus crossing the aisle, openral#788 tour t1); 300 s matches the adapter's
+# wait ceiling above. It also caps a longer `deadline_s` from the reasoner.
 latency_budget:
   per_chunk_ms: 60000.0
+  max_execution_s: 300.0
 
 # Surfaced to the Reasoner LLM tool palette.
 description: >

@@ -165,6 +165,7 @@ action's contract is unchanged.
 | `actions` | `[navigate]` |
 | `chunk_size` | `1` (schema-enforced for `kind: ros_action`) |
 | `latency_budget.per_chunk_ms` | `60000` (navigation is long-horizon; the adapter waits ×5 of this on the action result) |
+| `latency_budget.max_execution_s` | `300` (the runner's budget for one goal: a dispatch without a deadline gets it instead of the runner's 45 s default, and a longer `deadline_s` is capped to it) |
 | `ros_integration.package` | `nav2_msgs` |
 | `ros_integration.interface_type` | `NavigateToPose` |
 | `ros_integration.interface_name` | `/navigate_to_pose` |
