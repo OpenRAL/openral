@@ -1596,7 +1596,10 @@ def planar_body_twist(
 
     The inverse of the kinematic base's Euler step (``_integrate_base``): the odom-frame
     displacement turned into the frame of ``before``'s heading, the yaw change wrapped.
-    What a kinematic base measures, so ``/odom`` reports the motion and never the command.
+    What the kinematic base's last step applied, read back: its root is teleported, so there
+    is no physics to lag, slip or coast, and this is the command as executed (a still step
+    reads zero whatever was commanded before it), not a measurement of physical motion. A
+    yaw change of pi or more in one step wraps (no real command turns that fast).
 
     Example:
         >>> [round(v, 6) for v in planar_body_twist([0.0, 0.0, 0.0], [0.1, 0.0, 0.05], 0.5)]
@@ -1612,7 +1615,7 @@ def planar_body_twist(
 
 
 def _wrapped_delta(new: float, old: float) -> float:
-    """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
+    """``new - old`` wrapped to ``[-pi, pi)``: a PhysX revolute joint reads its angle wrapped."""
     return (new - old + math.pi) % (2.0 * math.pi) - math.pi
 
 
@@ -2486,7 +2489,7 @@ class IsaacManifestScene(IsaacSceneBase):
         # control period per env.step (one step = one /cmd_vel command), the
         # same interval the physics substeps span.
         self._base_pose = [0.0, 0.0, 0.0]  # odom x, y, yaw (relative to the spawn)
-        # Body (vx, vy, wz) the kinematic base moved by on its last step (planar_body_twist).
+        # Body (vx, vy, wz) its last step applied to the kinematic base (planar_body_twist).
         self._kinematic_twist = (0.0, 0.0, 0.0)
         # A differential base whose URDF declares its drive (upstream's Gazebo DiffDrive)
         # rolls on those wheels instead: a floating articulation, the twist ramped by the
@@ -4003,6 +4006,8 @@ class IsaacManifestScene(IsaacSceneBase):
                     self._drive_wheels(vx, wz)  # vy: refused upstream on a differential base
                 else:
                     self._integrate_base(vx, vy, wz)
+            else:
+                self._kinematic_twist = (0.0, 0.0, 0.0)  # no base slots: nothing was applied
 
     def _before_render(self) -> None:
         # Reset warmup steps physics through this hook only.
@@ -4432,7 +4437,8 @@ class IsaacManifestScene(IsaacSceneBase):
             if self._wheel_idx and self._diff_drive is not None:
                 obs["base_twist"] = self._measured_base_twist()
             elif self._diff_drive is None:
-                # The kinematic base: the twist its last step moved it by, not the HAL's
+                # The kinematic base: the twist its last step applied (the root is teleported,
+                # so the command as executed, not a physical measurement), not the HAL's
                 # latched command (openral#849), which outlives a step that did not apply it.
                 vx, vy, wz = self._kinematic_twist
                 obs["base_twist"] = np.asarray([vx, vy, 0.0, 0.0, 0.0, wz], dtype=np.float32)

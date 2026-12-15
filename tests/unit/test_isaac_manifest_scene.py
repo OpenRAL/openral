@@ -442,6 +442,40 @@ def test_kinematic_base_odom_twist_is_the_motion_not_the_command(
     assert measure(pose, step(pose, 0.0, 0.0, 0.0, dt), dt) == (0.0, 0.0, 0.0)
 
 
+def test_the_kinematic_scene_reports_the_twist_its_step_applied(
+    _manifest_scene_mod: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#849: `_integrate_base` stores the applied twist, `_observe` reports it, a step without
+    base slots and a reset zero it. The Kit boundary (`_place_robot`, the base observation)
+    is stubbed; the scene's own state machine is real."""
+    mod: Any = _manifest_scene_mod
+    scene = object.__new__(mod.IsaacManifestScene)
+    scene._has_base, scene._diff_drive, scene._wheel_idx, scene._wheel_angles = True, None, [], None
+    scene._base_pose, scene._base_dt, scene._kinematic_twist = [0.0, 0.0, 0.0], 0.05, (0, 0, 0)
+    scene._target, scene._attachments, scene._slot_plan, scene._spec = np.zeros(1), [], [], {}
+    scene._place_robot = lambda: None
+    scene._write_slots = lambda target, action: None
+    scene._drive_joint_positions = lambda target: None
+    scene._scan_ranges = lambda: None
+    base = next(c for c in type(scene).__mro__ if c.__name__ == "IsaacSceneBase")
+    monkeypatch.setattr(base, "_observe", lambda self, *, with_frames=True: {})
+
+    def reported() -> Any:
+        return scene._observe(with_frames=False)["base_twist"]
+
+    scene._apply_action(np.array([0.2, 0.0, 0.3], dtype=np.float32))
+    assert reported() == pytest.approx([0.2, 0.0, 0.0, 0.0, 0.0, 0.3], abs=1e-6)
+    # An action too narrow to carry the base slots applies nothing: the base reads still.
+    scene._apply_action(np.array([np.nan], dtype=np.float32))
+    assert reported() == pytest.approx([0.0] * 6)
+    scene._apply_action(np.array([0.2, 0.0, 0.3], dtype=np.float32))
+    scene._activate_placement_success = lambda value: None
+    scene._release_carried = lambda: None
+    scene._boot_placement_success, scene._objects = None, []
+    scene._on_reset(np.random.default_rng(0))
+    assert reported() == pytest.approx([0.0] * 6)
+
+
 def test_look_at_aims_the_camera_x_axis(_manifest_scene_mod: object) -> None:
     mod = _manifest_scene_mod
     rot = mod.look_at_matrix(np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0]))  # type: ignore[attr-defined]

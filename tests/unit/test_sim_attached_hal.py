@@ -1038,6 +1038,31 @@ def test_an_estop_drops_the_measured_base_twist_of_a_frozen_scene() -> None:
     hal.estop()
     assert hal.idle_step() is False  # frozen: nothing re-measures the base
     assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    # A step in flight that lands after the latch cannot bring the stale twist back.
+    hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.3, 0, 0, 0, 0, 0.1]}
+    assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+class _SharedWorldEnv(FakeSimEnv):
+    """A backend whose world other robots keep stepping (ADR-0137): it offers an e-stop hold."""
+
+    def estop_hold_action(self, obs: object) -> np.ndarray[Any, np.dtype[np.float32]]:
+        del obs
+        return np.zeros(self.action_dim, dtype=np.float32)
+
+
+def test_an_estop_keeps_the_measured_base_twist_of_a_shared_world() -> None:
+    """#849: another robot keeps stepping a shared world, so a base still coasting under this
+    robot's latch is still measured moving; `/odom` does not read it as stopped."""
+    model, data = _build_planar_base_mjcf()
+    env = _SharedWorldEnv(action_dim=11, handles=(model, data))
+    hal = SimAttachedHAL(env, _two_dof_description(), body_twist_dt_s=0.05)
+    hal.connect()
+    hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.3, 0, 0, 0, 0, 0.1]}
+    hal.estop()
+    assert hal.base_twist == pytest.approx((0.3, 0.0, 0.0, 0.0, 0.0, 0.1))
+    hal.reset_estop()
+    assert hal.base_twist == pytest.approx((0.3, 0.0, 0.0, 0.0, 0.0, 0.1))
 
 
 def test_idle_step_clears_base_twist_for_odom() -> None:
