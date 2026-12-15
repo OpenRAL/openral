@@ -609,6 +609,10 @@ class SimAttachedHAL:
         # Why the last env.reset was refused, until a reset succeeds (``health``).
         self._reset_refusal: str | None = None
         self._estop_latched: bool = False
+        # True once a latch has frozen a world nothing else steps (a scene of its own): the
+        # last measured base twist predates it and a frozen base is still (``base_twist``).
+        # Only a physics step re-measures it; a frame refresh does not.
+        self._base_twist_stale: bool = False
         self._last_state_ns: int = 0
         # Monotonic timestamp (added by the 2026-06-04 idle-stepper amendment)
         # of the last command ``send_action`` accepted — staged or applied (the
@@ -1627,6 +1631,7 @@ class SimAttachedHAL:
     def _cache_step_result(self, step_result: object) -> None:
         """Cache one backend transition without evaluating or resetting it."""
         obs = getattr(step_result, "observation", None)
+        self._base_twist_stale = False  # a physics step measures the base again
         if isinstance(obs, dict):
             self._last_obs = dict(obs)
             self._keep_depth_frames(self._last_obs)
@@ -1890,6 +1895,11 @@ class SimAttachedHAL:
         finally:
             self._run_due_observers()
 
+    def _estop_hold_action(self) -> Any | None:  # noqa: ANN401  # reason: backend hook returns an array or None
+        """The backend's hold while latched, or ``None`` for a world nothing else steps."""
+        hold_getter = getattr(self._env, "estop_hold_action", None)
+        return hold_getter(self._last_obs) if callable(hold_getter) else None
+
     def _step_estop_hold(self) -> bool:
         """While latched, one robot of a shared world steps its backend's stop (ADR-0137).
 
@@ -1900,9 +1910,9 @@ class SimAttachedHAL:
         """
         if not self._connected:
             return False  # a refused reset left this scene to nobody (``_reset_env``)
-        hold_getter = getattr(self._env, "estop_hold_action", None)
-        hold = hold_getter(self._last_obs) if callable(hold_getter) else None
+        hold = self._estop_hold_action()
         if hold is None or self._env_action_dim is None:
+            self._base_twist_stale = True  # frozen with the latch: its last twist predates it
             return False
         hold = np.asarray(hold, dtype=np.float32).reshape(-1)
         if hold.shape != (self._env_action_dim,):
@@ -2423,12 +2433,18 @@ class SimAttachedHAL:
         """Latch e-stop: commands are dropped (logged once) and idle does not step.
 
         The latch survives a reconnect; only ``reset_estop`` clears it. The base stops
-        and a half-staged slot group is dropped (the watermark is kept).
+        and a half-staged slot group is dropped (the watermark is kept). The last measured
+        base twist (``base_twist``) is ignored while the latch holds a scene nothing else
+        steps (a sidecar of its own; ``estop_hold_action`` is ``None``): it never refreshes,
+        and a frozen base is still. A shared world keeps stepping through ``step_estop_hold``,
+        so its measured twist, a coast included, stays what ``/odom`` reads (#849). The
+        deployed node's own latch reaches the same state through ``step_estop_hold``.
         """
         self._estop_latched = True
         self._latched_drop_logged = False
         self._held_twist = None
         self._latch_twist(None)  # /odom: the base is stopped
+        self._base_twist_stale = self._estop_hold_action() is None
         self._stager.discard()
 
     # ── Helpers exposed to the lifecycle node ──────────────────────────
@@ -2825,16 +2841,18 @@ class SimAttachedHAL:
 
     @property
     def base_twist(self) -> tuple[float, float, float, float, float, float]:
-        """Last commanded base body twist ``(vx, vy, vz, wx, wy, wz)``.
+        """The base body twist ``(vx, vy, vz, wx, wy, wz)`` ``/odom`` publishes.
 
-        In the ``base_link`` frame. The base advances by exact Euler
-        integration of this command, so it is the base's velocity — the
-        panda_mobile lifecycle node publishes it as the ``/odom`` twist.
-        Zeroed once a non-BODY_TWIST action is sent or an idle HOLD step runs.
+        In the ``base_link`` frame. By default the last commanded twist: the MuJoCo
+        planar base advances by exact Euler integration of it, so it is the base's
+        velocity. Zeroed once a non-BODY_TWIST action is sent or an idle HOLD step runs.
         A backend that holds its own velocity setpoint (``read_base_twist()``: the
         G1 GR00T WBC command, which arm actions leave standing) reports it instead, as does
-        one whose observation measures it (``obs["base_twist"]``: the Isaac wheel-driven base,
-        which ramps to a stop after a zero command rather than stopping dead).
+        one whose observation reports it (``obs["base_twist"]``: the Isaac wheel-driven base,
+        measured from its wheels, which ramp to a stop after a zero command rather than
+        stopping dead; and the Isaac kinematic base, whose scene reports the twist its last
+        step applied: its root is teleported, so there is no physics to lag, slip or coast
+        and it is the command as executed, not a physical measurement).
 
         Raises:
             ROSRuntimeError: ``obs["base_twist"]`` does not hold six values.
@@ -2843,7 +2861,7 @@ class SimAttachedHAL:
         if callable(read_base_twist):
             vx, vy, vz, wx, wy, wz = read_base_twist()
             return (float(vx), float(vy), float(vz), float(wx), float(wy), float(wz))
-        measured = (self._last_obs or {}).get("base_twist")
+        measured = None if self._base_twist_stale else (self._last_obs or {}).get("base_twist")
         if measured is not None:
             arr = np.asarray(measured, dtype=np.float64).reshape(-1)
             if arr.shape[0] != 6:  # noqa: PLR2004  # reason: (vx, vy, vz, wx, wy, wz)

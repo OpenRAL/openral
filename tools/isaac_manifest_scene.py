@@ -1572,8 +1572,50 @@ def wheel_body_twist(
     return radius * (left + right) / 2.0, radius * (right - left) / separation
 
 
+def kinematic_base_step(
+    pose: Sequence[float], vx: float, vy: float, wz: float, dt: float
+) -> list[float]:
+    """Advance a planar odom pose ``(x, y, yaw)`` by a body twist for ``dt``: one Euler step.
+
+    The kinematic base's integration (``_integrate_base``): the body-frame ``(vx, vy)``
+    turned into the odom frame at the step's starting heading.
+
+    Example:
+        >>> kinematic_base_step([0.0, 0.0, 0.0], 0.2, 0.0, 0.1, 0.5)
+        [0.1, 0.0, 0.05]
+    """
+    x, y, yaw = (float(v) for v in pose)
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [x + (vx * c - vy * s) * dt, y + (vx * s + vy * c) * dt, yaw + wz * dt]
+
+
+def planar_body_twist(
+    before: Sequence[float], after: Sequence[float], dt: float
+) -> tuple[float, float, float]:
+    """The body-frame ``(vx, vy, wz)`` that moved a planar pose ``before`` → ``after`` in ``dt``.
+
+    The inverse of the kinematic base's Euler step (``_integrate_base``): the odom-frame
+    displacement turned into the frame of ``before``'s heading, the yaw change wrapped.
+    What the kinematic base's last step applied, read back: its root is teleported, so there
+    is no physics to lag, slip or coast, and this is the command as executed (a still step
+    reads zero whatever was commanded before it), not a measurement of physical motion. A
+    yaw change of pi or more in one step wraps (no real command turns that fast).
+
+    Example:
+        >>> [round(v, 6) for v in planar_body_twist([0.0, 0.0, 0.0], [0.1, 0.0, 0.05], 0.5)]
+        [0.2, 0.0, 0.1]
+        >>> [round(v, 6) for v in planar_body_twist([1.0, 1.0, 1.5], [1.0, 1.0, 1.5], 0.1)]
+        [0.0, 0.0, 0.0]
+    """
+    x0, y0, yaw0 = (float(v) for v in before)
+    x1, y1, yaw1 = (float(v) for v in after)
+    c, s = math.cos(yaw0), math.sin(yaw0)
+    dx, dy = x1 - x0, y1 - y0
+    return (c * dx + s * dy) / dt, (-s * dx + c * dy) / dt, _wrapped_delta(yaw1, yaw0) / dt
+
+
 def _wrapped_delta(new: float, old: float) -> float:
-    """``new - old`` wrapped to ``(-pi, pi]``: a PhysX revolute joint reads its angle wrapped."""
+    """``new - old`` wrapped to ``[-pi, pi)``: a PhysX revolute joint reads its angle wrapped."""
     return (new - old + math.pi) % (2.0 * math.pi) - math.pi
 
 
@@ -2447,6 +2489,8 @@ class IsaacManifestScene(IsaacSceneBase):
         # control period per env.step (one step = one /cmd_vel command), the
         # same interval the physics substeps span.
         self._base_pose = [0.0, 0.0, 0.0]  # odom x, y, yaw (relative to the spawn)
+        # Body (vx, vy, wz) its last step applied to the kinematic base (planar_body_twist).
+        self._kinematic_twist = (0.0, 0.0, 0.0)
         # A differential base whose URDF declares its drive (upstream's Gazebo DiffDrive)
         # rolls on those wheels instead: a floating articulation, the twist ramped by the
         # plugin's acceleration limits into wheel speeds, odometry from the wheel angles.
@@ -3962,6 +4006,8 @@ class IsaacManifestScene(IsaacSceneBase):
                     self._drive_wheels(vx, wz)  # vy: refused upstream on a differential base
                 else:
                     self._integrate_base(vx, vy, wz)
+            else:
+                self._kinematic_twist = (0.0, 0.0, 0.0)  # no base slots: nothing was applied
 
     def _before_render(self) -> None:
         # Reset warmup steps physics through this hook only.
@@ -4206,13 +4252,9 @@ class IsaacManifestScene(IsaacSceneBase):
         giving real base motion + a ``base_pose`` for ``/odom`` without PhysX
         base joints.
         """
-        x, y, yaw = self._base_pose
-        dt = self._base_dt
-        cos_y, sin_y = float(np.cos(yaw)), float(np.sin(yaw))
-        x += (vx * cos_y - vy * sin_y) * dt
-        y += (vx * sin_y + vy * cos_y) * dt
-        yaw += wyaw * dt
-        self._base_pose = [x, y, yaw]
+        before = self._base_pose
+        self._base_pose = kinematic_base_step(before, vx, vy, wyaw, self._base_dt)
+        self._kinematic_twist = planar_body_twist(before, self._base_pose, self._base_dt)
         self._place_robot()
 
     def _world_pose(self) -> tuple[float, float, float, float]:
@@ -4240,6 +4282,7 @@ class IsaacManifestScene(IsaacSceneBase):
     def _on_reset(self, rng: np.random.Generator) -> None:
         # Odometry restarts at the spawn each episode.
         self._base_pose = [0.0, 0.0, 0.0]
+        self._kinematic_twist = (0.0, 0.0, 0.0)
         self._wheel_angles = None
         self._wheel_twist = (0.0, 0.0)
         self._wheel_hold = self._root_hold = None
@@ -4393,6 +4436,12 @@ class IsaacManifestScene(IsaacSceneBase):
             obs["base_pose"] = np.asarray(self._base_pose, dtype=np.float32)  # [x, y, yaw]
             if self._wheel_idx and self._diff_drive is not None:
                 obs["base_twist"] = self._measured_base_twist()
+            elif self._diff_drive is None:
+                # The kinematic base: the twist its last step applied (the root is teleported,
+                # so the command as executed, not a physical measurement), not the HAL's
+                # latched command (openral#849), which outlives a step that did not apply it.
+                vx, vy, wz = self._kinematic_twist
+                obs["base_twist"] = np.asarray([vx, vy, 0.0, 0.0, 0.0, wz], dtype=np.float32)
             if self._wheel_angles is not None and self._diff_drive is not None:
                 # Not manifest joints, but robot_state_publisher needs them on /tf.
                 obs["urdf_extra_joint_positions"] = {

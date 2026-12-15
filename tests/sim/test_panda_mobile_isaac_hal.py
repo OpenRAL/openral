@@ -91,9 +91,20 @@ def test_base_pose_reads_obs_not_zero_after_twist(hal: Any) -> None:
             stamp_ns=state.stamp_ns,
         )
         _hal.send_action(action)
+    # A BODY_TWIST on the Isaac base is a held setpoint (no step of its own): the idle
+    # stepper drives it, as the deploy-sim bridge does between /cmd_vel messages.
+    # They must stay inside the setpoint's sim-time hold, or the last step applies zero.
+    from openral_hal.sim_attached import _BASE_TWIST_HOLD_NS
+
+    t0 = _hal.sim_time_ns()
+    for _ in range(5):
+        assert _hal.idle_step()
+    t1 = _hal.sim_time_ns()
+    assert t0 is not None and t1 is not None
+    assert t1 - t0 < _BASE_TWIST_HOLD_NS
 
     # base_pose now reflects the moved kinematic base (obs-fallback path, no
-    # MuJoCo) — and base_twist latched the command for /odom.
+    # MuJoCo) — and base_twist is the scene's measured motion for /odom (#849).
     x = _hal.base_pose[0]
     assert x > 0.05
     assert _hal.base_twist[0] == pytest.approx(0.5)

@@ -109,6 +109,11 @@ def test_base_twist_drives_the_robot_down_the_aisle(env: Any) -> None:
     assert end.observation["base_pose"][0] - start.observation["base_pose"][0] == pytest.approx(
         expected, abs=0.02
     )
+    # #849: /odom's twist is what the step moved the base by, not a command: 0.5 m/s
+    # forward while driving, zero on the next step that leaves it still.
+    assert np.asarray(end.observation["base_twist"]) == pytest.approx([0.5, 0, 0, 0, 0, 0])
+    still = _steps(env, np.zeros(env.action_dim, dtype=np.float32), 1)
+    assert np.asarray(still.observation["base_twist"]) == pytest.approx([0.0] * 6)
 
 
 def test_one_step_is_one_control_period_in_sim_time(env: Any) -> None:
