@@ -942,6 +942,13 @@ def adjudicate_ground_truth(
     else:
         subject = _kernel_party_to_mujoco(stop.party_a)
         party_pairs = [p for p in robot_pairs if str(p.get("body_a")) == subject]
+    # The link-link block is deliberately not in `_PROBE_COVERAGE_KEYS` (rounds recorded before
+    # it carried attestations keep their verdicts, and one uncertified pair elsewhere in it says
+    # nothing about the pair this stop named), so the named pair answers for itself: a pair the
+    # snapshot's time budget left unsolved (`method="solve-skipped"`) reports only a lower bound
+    # that can be negative, never a penetration.
+    if any(p.get("distance_certified") is False for p in party_pairs):
+        certified = False
     nearest_party = min((p["distance_m"] for p in party_pairs), default=None)
 
     # `nearest_any` answers "was anything the kernel could have stopped for
