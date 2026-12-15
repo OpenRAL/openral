@@ -1371,12 +1371,15 @@ def gripper_command_to_position(
     command values and the joint's closed / open ends, clamped to that travel (the sim
     scenes drive the jaw the same way, ``tools/isaac_manifest_scene``'s
     ``manifest_to_urdf_gripper``). The closed end is ``closure_calibration.closed_position``,
-    else the ``position_limits`` end nearer zero. Any other convention (``raw_joint_rad``,
-    ``width_meters``, or none declared) is already the joint's value and maps to itself.
+    else the ``position_limits`` end nearer zero; the open end is the limit farther from it.
+    ``raw_joint_rad`` (or no declared convention) is already the joint's value and maps to
+    itself. ``width_meters`` has no mapping onto a joint (Isaac refuses it too).
 
-    The driving end effector is the one named like the joint, else, on a robot with one
-    gripper joint, every end effector (franka_panda's ``panda_hand`` drives
-    ``panda_gripper``) — the Isaac scene's ``IsaacActionLayout.gripper_for`` rule.
+    The driving end effector is the actuated, non-``tool`` one named like the joint, else,
+    on a robot with one gripper joint, every actuated non-``tool`` end effector
+    (franka_panda's ``panda_hand`` drives ``panda_gripper``): the Isaac scene's
+    ``IsaacActionLayout.gripper_for`` rule. A convention a sim scene declares in place of
+    the end effector's (``scene_gripper_convention``) is not seen here.
 
     Args:
         description: The robot manifest.
@@ -1386,9 +1389,11 @@ def gripper_command_to_position(
         ``command -> position`` for that joint.
 
     Raises:
-        ROSConfigError: The joint is not a gripper joint of the manifest, its end
-            effectors declare conflicting conventions, or a normalised convention drives
-            a joint with no ``position_limits``.
+        ROSConfigError: The joint is not a gripper joint of the manifest; its end
+            effectors declare conflicting conventions; gripper end effectors declare a
+            convention but none can be tied to this joint (a multi-finger hand whose end
+            effector is named for the hand); the convention is ``width_meters``; or a
+            normalised convention drives a joint with no ``position_limits``.
 
     Example:
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
@@ -1405,19 +1410,32 @@ def gripper_command_to_position(
         raise ROSConfigError(
             f"{joint_name!r} is not a role='gripper' joint of {description.name!r}."
         )
-    names = {j.name for j in grippers}
-    conventions = {
-        ee.command_convention
+    declared = [
+        ee
         for ee in description.end_effectors
-        if ee.command_convention is not None
-        and (ee.name == joint_name or (ee.name not in names and len(grippers) == 1))
-    }
+        if ee.actuated and ee.kind != "tool" and ee.command_convention is not None
+    ]
+    drivers = [ee for ee in declared if ee.name == joint_name] or (
+        declared if len(grippers) == 1 else []
+    )
+    if declared and not drivers:
+        raise ROSConfigError(
+            f"no end effector of {description.name!r} can be tied to gripper {joint_name!r} "
+            f"(end effectors {[ee.name for ee in declared]}), so its command's unit is unknown."
+        )
+    conventions = {ee.command_convention for ee in drivers}
     if len(conventions) > 1:
         raise ROSConfigError(
             f"end effectors driving gripper {joint_name!r} of {description.name!r} declare "
-            f"conflicting command conventions {sorted(conventions)}."
+            f"conflicting command conventions {sorted(str(c) for c in conventions)}."
         )
-    ends = GRIPPER_CONVENTION_ENDS.get(next(iter(conventions), ""))
+    convention = next(iter(conventions), None)
+    if convention == "width_meters":
+        raise ROSConfigError(
+            f"gripper {joint_name!r} of {description.name!r} takes width_meters commands, "
+            "which have no mapping onto the joint's position."
+        )
+    ends = GRIPPER_CONVENTION_ENDS.get(convention or "")
     if ends is None:
         return float
     if spec.position_limits is None:
@@ -1428,7 +1446,7 @@ def gripper_command_to_position(
     lo, hi = (float(v) for v in spec.position_limits)
     calibration = spec.closure_calibration
     closed = calibration.closed_position if calibration is not None else min(lo, hi, key=abs)
-    opened = hi if math.isclose(closed, lo) else lo
+    opened = hi if abs(hi - closed) >= abs(lo - closed) else lo
     cmd_closed, cmd_open = ends
 
     def to_position(value: float) -> float:
@@ -1943,13 +1961,16 @@ GRIPPER_CONVENTION_RANGES: dict[str, tuple[float, float]] = {
     "binary_close_one": (0.0, 1.0),
 }
 
-# The command value at (closed, open) for each normalized convention.
-GRIPPER_CONVENTION_ENDS: dict[str, tuple[float, float]] = {
-    "normalized_open_unit": (0.0, 1.0),
-    "normalized_open_symmetric": (-1.0, 1.0),
-    "normalized_close_symmetric": (1.0, -1.0),
-    "binary_close_one": (1.0, 0.0),
-}
+# The command value at (closed, open) for each normalized convention. Read-only: the Isaac
+# scene's gripper map and ``gripper_command_to_position`` both read it.
+GRIPPER_CONVENTION_ENDS: Mapping[str, tuple[float, float]] = MappingProxyType(
+    {
+        "normalized_open_unit": (0.0, 1.0),
+        "normalized_open_symmetric": (-1.0, 1.0),
+        "normalized_close_symmetric": (1.0, -1.0),
+        "binary_close_one": (1.0, 0.0),
+    }
+)
 
 
 class EndEffectorSpec(BaseModel):

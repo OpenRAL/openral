@@ -273,6 +273,8 @@ joints:
     #   stall far enough to read as held (the trigger's documented false negative).
     # - settle_tolerance 0.01: ~3x the largest settled hold span (0.0036); a closing jaw
     #   steps 0.04-0.17 per tick in the twin, far outside it.
+    # ISAAC ONLY: RoboCasa's MuJoCo path reports gripper0_right_finger_joint1's raw qpos
+    # (0-0.04 m), not this [0, 1] fraction, so these thresholds do not fit it there.
     # UNVERIFIED ON A REAL PANDA (no real panda_mobile HAL exists): re-measure on hardware
     # before any real `grasp_allowance_enabled` deploy. Safety-WG item; a hazard-log row is
     # owed (the calibration feeds the grasp trigger and so the kernel's grasp allowance).

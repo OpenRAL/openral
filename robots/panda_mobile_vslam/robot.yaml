@@ -243,6 +243,16 @@ joints:
     # qpos=0.0 (the wrong "fully closed" reading), starving the
     # human300_16d assembler of the real gripper width.
     sim_joint_name: "gripper0_right_finger_joint1"
+    # The same Panda gripper, channel ([0 closed, 1 open]) and command convention as
+    # robots/panda_mobile: its Isaac-measured position-stall calibration (#861), whose
+    # derivation is in robots/panda_mobile/robot.yaml and README.md. Sim-measured, unverified
+    # on a real Panda; Safety-WG item and hazard-log row owed.
+    closure_calibration:
+      closed_position: 0.0
+      closed_rest_offset: 0.0
+      stall_gap: 0.15
+      settle_tolerance: 0.01
+      close_band: 0.20
 
 end_effectors:
   - name: "panda_gripper"

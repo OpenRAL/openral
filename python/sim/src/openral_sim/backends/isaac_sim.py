@@ -2094,7 +2094,7 @@ def _gripper_spec(
     else:
         closed = min(max(0.0, lo), hi)
         opened = hi if abs(hi - closed) >= abs(lo - closed) else lo
-    if command_convention in GRIPPER_CONVENTION_ENDS:
+    if command_convention is not None and command_convention in GRIPPER_CONVENTION_ENDS:
         # The scene maps a command linearly between the convention's (closed, open)
         # values onto the URDF closed/open targets.
         cmd_closed, cmd_open = GRIPPER_CONVENTION_ENDS[command_convention]

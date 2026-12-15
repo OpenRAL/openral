@@ -445,7 +445,7 @@ class TrackerSession:
         (['gripper'], 'base')
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915  # reason: one assignment per piece of session state
         self,
         description: RobotDescription,
         *,
@@ -502,6 +502,11 @@ class TrackerSession:
                     cal.closed_rest_offset + cal.stall_gap,
                     cal.settle_tolerance,
                 )
+        # Each stalled-jaw read's command map into the jaw's position units (#861), built here so
+        # a manifest it refuses fails the session, not a command callback mid-run.
+        self._jaw_to_position = {
+            name: gripper_command_to_position(description, name) for name in self._stall
+        }
         self._joints = frozenset(j.name for j in description.joints)
         # (stamp_ns, complete joint state): the hand pose at the start of a hold, for a late ATTACH.
         self._joint_history: deque[tuple[int, dict[str, float]]] = deque(
@@ -823,8 +828,7 @@ class TrackerSession:
         """
         detector = self._stall.get(gripper_joint)
         if detector is not None and math.isfinite(target):
-            to_position = gripper_command_to_position(self.description, gripper_joint)
-            detector.command(to_position(target), stamp_ns)
+            detector.command(self._jaw_to_position[gripper_joint](target), stamp_ns)
 
     @property
     def base_moved_ns(self) -> int:

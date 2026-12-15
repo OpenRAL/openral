@@ -11,12 +11,15 @@ See the header of [`robot.yaml`](robot.yaml) for the kinematics and safety notes
 | Side | Unit |
 | --- | --- |
 | Command (`end_effectors[panda_gripper].command_convention`) | `normalized_close_symmetric`: `+1` closed, `-1` open (robosuite's gripper action) |
-| Measured position (`joints[panda_gripper]`, `position_limits: [0, 1]`) | fraction of the fingers' 0.04 m travel: `0` closed, `1` open (8 cm between the fingers) |
+| Measured position (`joints[panda_gripper]`, `position_limits: [0, 1]`), Isaac | fraction of the fingers' 0.04 m travel: `0` closed, `1` open (8 cm between the fingers) |
+| Measured position, RoboCasa (MuJoCo) | `gripper0_right_finger_joint1`'s raw qpos, 0–0.04 m |
 
 The two differ, so anything that compares a command with the measured jaw maps the command
 first: `openral_core.gripper_command_to_position` gives `(1 - c) / 2` here (the identity on
 DROID, the SO-101 and the OpenArm, whose commands are already in joint units). The HAL's
-position-stall grasp trigger and the object tracker's stalled-jaw read both do (#861).
+position-stall grasp trigger maps it (#861). The object tracker's stalled-jaw read maps it
+too, but the tracker cannot model this hand yet: `panda_finger_pair` carries no collision
+geometry, so its `HandModel` refuses ("no pad carries collision geometry").
 
 ## Grasp-trigger calibration
 
@@ -24,7 +27,7 @@ position-stall grasp trigger and the object tracker's stalled-jaw read both do (
 thresholds, in the measured `[0, 1]` fraction. They are sim-measured (2026-12-15, #861) in
 the Isaac Sim 6.1 import of this manifest (the same robot the warehouse deploy scene
 spawns), driven through `SimAttachedHAL` at the deploy's 30 Hz control and joint-state rate,
-on the sim clock:
+on the sim clock. They hold for Isaac only: RoboCasa reports the finger in metres.
 
 - **Empty closes** at the Panda ready pose, nothing between the fingers: open → closed three
   times, half-open → closed, and part-closed commands the jaw tracks.

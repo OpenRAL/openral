@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import pytest
 from openral_core import JointState, RobotDescription, gripper_command_to_position
+from openral_core.exceptions import ROSConfigError
 from openral_hal._grasp_trigger import GraspEvent, PositionStallConfig, PositionStallTrigger
+from openral_world_state.object_tracker.session import TrackerSession
 
 _ROBOT = "robots/panda_mobile/robot.yaml"
 _TICK_NS = 33_333_333  # 30 Hz, the twin's joint-state rate
@@ -118,3 +120,61 @@ def test_no_measured_empty_jaw_attaches(
     events, trigger = _replay(panda, command, _settled(jaw, 0.000033))
     assert events == []
     assert not trigger.attached
+
+
+def _with_gripper(
+    description: RobotDescription, joint: str, ee_update: dict[str, object], **cal: float
+) -> RobotDescription:
+    """``description`` with its gripper end effectors / ``joint``'s calibration changed."""
+    joints = [
+        j.model_copy(update={"closure_calibration": j.closure_calibration.model_copy(update=cal)})
+        if j.name == joint and cal and j.closure_calibration is not None
+        else j
+        for j in description.joints
+    ]
+    effectors = [ee.model_copy(update=ee_update) for ee in description.end_effectors]
+    return description.model_copy(update={"joints": joints, "end_effectors": effectors})
+
+
+def test_a_closed_position_off_the_limit_still_maps_open_to_the_far_end(
+    panda: RobotDescription,
+) -> None:
+    """``closed_position`` 1e-10 (the trigger accepts it): -1 must still read open, not closed."""
+    nudged = _with_gripper(panda, "panda_gripper", {}, closed_position=1e-10)
+    to_position = gripper_command_to_position(nudged, "panda_gripper")
+    assert to_position(-1.0) == pytest.approx(1.0)
+    events, _ = _replay(nudged, -1.0, _settled(1.0, 0.000033))
+    assert events == []
+
+
+def test_a_width_command_is_refused(panda: RobotDescription) -> None:
+    widths = _with_gripper(
+        panda, "panda_gripper", {"command_convention": "width_meters", "command_range": (0, 0.08)}
+    )
+    with pytest.raises(ROSConfigError, match="width_meters"):
+        gripper_command_to_position(widths, "panda_gripper")
+
+
+def test_a_finger_no_end_effector_names_is_refused() -> None:
+    """r1pro's hand-named end effectors drive four finger joints: the unit is unknown."""
+    r1pro = RobotDescription.from_yaml("robots/r1pro/robot.yaml")
+    with pytest.raises(ROSConfigError, match="can be tied"):
+        gripper_command_to_position(r1pro, "left_gripper_finger_joint2")
+
+
+def test_the_tracker_reads_the_command_in_jaw_units() -> None:
+    """The tracker's derived-attach read maps the command like the HAL trigger.
+
+    panda_mobile's hand has no pad geometry for the tracker, so the real DROID manifest
+    (pads modelled) stands in with its end effector switched to panda's convention.
+    """
+    droid = RobotDescription.from_yaml("robots/droid_franka_robotiq/robot.yaml")
+    flipped = _with_gripper(
+        droid, "finger_joint", {"command_convention": "normalized_close_symmetric"}
+    )
+    session = TrackerSession(
+        flipped, cell_m=0.02, grounding_wait_s=3.0, require_hands=True, derive_attach=True
+    )
+    session.on_jaw_command("finger_joint", 1.0, 0)
+    detector = session._stall["finger_joint"]
+    assert detector._cmd == 0.0

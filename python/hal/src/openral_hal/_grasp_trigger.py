@@ -413,7 +413,11 @@ class PositionStallTrigger:
 
     @property
     def last_command(self) -> float | None:
-        """The last commanded target folded in, or ``None`` before the first."""
+        """The last commanded target, in the joint's position units, or ``None`` before the first.
+
+        The command mapped from the end effector's convention (``command``): on panda_mobile a
+        ``+1.0`` close reads ``0.0`` here.
+        """
         return self._command
 
     @property
