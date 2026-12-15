@@ -71,6 +71,16 @@ _DEGENERATE_QUAT_NORM = 1e-12
 _NEAREST_PROBE_DISTMAX_M = 0.10
 _NEAREST_PROBE_MAX_CALLS = 4096
 _NEAREST_PROBE_MAX_PAIRS = 32
+# Wall-time budget for the exact solves of ONE snapshot, all probes together. The
+# snapshot runs on the HAL node's single-threaded executor, the thread that also
+# handles ``/openral/estop_cleared``: two overlapping so100 mesh hulls once held it
+# for 14.5 s, past the live test's 10 s clear timeout. Once the budget is spent the
+# remaining pairs are no longer solved: a pair the window test cannot reject is
+# recorded ``method="solve-skipped"`` (uncertified, only its lower bound) and counted
+# in ``solve_skipped_pairs``, so the omission is visible, never read as "nothing
+# was near". The bound on the stall is this budget plus one in-flight solve (an
+# overlapping pair is capped at ``convex_distance._MAX_SAT_AXES`` axes).
+_SNAPSHOT_SOLVE_BUDGET_S = 2.0
 # Voxel-backing probe: rays per cube axis, per side. The cube is sampled by
 # three orthogonal `rays_per_axis**2` ray fans (one per base-frame axis), so
 # the cost is `3 * n**2` `mj_ray` calls — 27 at the default, once, at a
@@ -708,6 +718,7 @@ def _nearest_pair_records(
     distmax_m: float,
     max_pairs: int,
     max_calls: int = _NEAREST_PROBE_MAX_CALLS,
+    solve_deadline: float | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     """Closest signed geom distances across the ``side`` boundary.
 
@@ -789,6 +800,7 @@ def _nearest_pair_records(
         "probed_pairs": 0,
         "max_calls": int(max_calls),
         "truncated": False,
+        "solve_skipped_pairs": 0,
         "side_geoms": 0,
         "side_geoms_probed": 0,
         "noncollidable_world_geoms_excluded": 0,
@@ -873,7 +885,13 @@ def _nearest_pair_records(
         geom_side = int(side_geoms[int(row)])
         geom_other = int(other_geoms[int(col)])
         measured = convex_geom_distance(
-            model, data, geom_side, geom_other, distmax_m=float(distmax_m)
+            model,
+            data,
+            geom_side,
+            geom_other,
+            distmax_m=float(distmax_m),
+            # Past the snapshot's time budget only the cheap window rejection runs.
+            exact=solve_deadline is None or time.monotonic() < solve_deadline,
         )
         if measured.method == "beyond-window":
             continue  # PROVABLY nothing within the probe window for this pair
@@ -883,6 +901,9 @@ def _nearest_pair_records(
     probed.sort(key=lambda item: item[0])
     coverage["certified_pairs"] = int(len(probed) - uncertified)
     coverage["uncertified_pairs"] = int(uncertified)
+    coverage["solve_skipped_pairs"] = sum(
+        1 for *_rest, measured in probed if measured.method == "solve-skipped"
+    )
     records = [
         {
             **measured.as_record(),
@@ -2275,6 +2296,7 @@ def estop_ground_truth_snapshot(
     distmax_m: float = _NEAREST_PROBE_DISTMAX_M,
     max_pairs: int = _NEAREST_PROBE_MAX_PAIRS,
     max_calls: int = _NEAREST_PROBE_MAX_CALLS,
+    solve_budget_s: float = _SNAPSHOT_SOLVE_BUDGET_S,
 ) -> dict[str, object]:
     """MuJoCo ground truth for one safety stop, attached payload or not.
 
@@ -2348,6 +2370,11 @@ def estop_ground_truth_snapshot(
             ``max(distmax_m, admissible_gap_m)`` and is reported as
             ``adjudication_budget.probe_distmax_used_m``.
         max_pairs: cap on reported nearest pairs, per probe.
+        solve_budget_s: wall-time budget for the exact solves of the whole
+            snapshot (every probe). Past it, pairs the window test cannot reject
+            are reported ``method="solve-skipped"`` (uncertified) and counted in
+            each probe's ``solve_skipped_pairs``; this bounds how long the snapshot
+            holds the HAL executor (and so ``/openral/estop_cleared``).
         max_calls: cap on exact distance solves per probe. The
             prefilter ranks candidates by proximity first and spends the
             budget round-robin across the probed geoms, so this truncates the
@@ -2424,6 +2451,7 @@ def estop_ground_truth_snapshot(
     # World side excludes the WHOLE robot, not just the probed subset: a link
     # the kernel does not check (the gripper, the base) is still the robot,
     # never an obstacle it could be "near".
+    solve_deadline = time.monotonic() + float(solve_budget_s)
     robot_world_pairs, robot_world_coverage = _nearest_pair_records(
         model,
         data,
@@ -2432,6 +2460,7 @@ def estop_ground_truth_snapshot(
         distmax_m=distmax_m,
         max_pairs=max_pairs,
         max_calls=max_calls,
+        solve_deadline=solve_deadline,
     )
     # Payload↔world: the margin stop a carried object triggers, which realized
     # contacts alone cannot adjudicate.
@@ -2451,6 +2480,7 @@ def estop_ground_truth_snapshot(
             distmax_m=distmax_m,
             max_pairs=max_pairs,
             max_calls=max_calls,
+            solve_deadline=solve_deadline,
         )
         payload_robot_pairs, payload_robot_coverage = _nearest_pair_records(
             model,
@@ -2460,6 +2490,7 @@ def estop_ground_truth_snapshot(
             distmax_m=distmax_m,
             max_pairs=max_pairs,
             max_calls=max_calls,
+            solve_deadline=solve_deadline,
         )
     # Link<->link self-pairs: the kernel's own `check_self_collision`. Until
     # #216 this probe did not exist, and the whole robot being excluded from
@@ -2476,6 +2507,7 @@ def estop_ground_truth_snapshot(
         distmax_m=distmax_m,
         max_pairs=max_pairs,
         max_calls=max_calls,
+        solve_deadline=solve_deadline,
     )
     voxel_backing: dict[str, object] | None = None
     if isinstance(evidence_voxel, dict):

@@ -64,6 +64,7 @@ path calls it.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -85,8 +86,17 @@ _DUALITY_TOL_M: Final[float] = 1e-9
 # it would report is arbitrary. Overlap is SAT's branch, not GJK's.
 _OVERLAP_TOL_M: Final[float] = 1e-12
 # Refuse an exact penetration depth beyond this many SAT axes rather than
-# spend unbounded time or silently subsample the axis set.
-_MAX_SAT_AXES: Final[int] = 8_000_000
+# spend unbounded time or silently subsample the axis set. Counted over
+# UNIQUE hull edges: a closed triangle hull lists every edge twice, so for mesh
+# hulls this is the pair set the former 8M cap over raw face-edge lists
+# admitted. Open face lists dedupe less and meet it sooner: the 256-segment
+# cylinder prism lists ~1030 unique edges (1542 raw), so against a mesh hull of
+# more than ~1950 unique edges it is now refused where the old cap measured it.
+_MAX_SAT_AXES: Final[int] = 2_000_000
+# Axes projected per block, so a large axis set never materialises a
+# (vertices x axes) matrix: 2388x888 raw edges once allocated ~7 GB and took
+# 10-40 s on one so100 pair, inside the HAL's E-stop snapshot callback.
+_SAT_AXIS_BLOCK: Final[int] = 4096
 
 
 @dataclass(frozen=True)
@@ -475,7 +485,11 @@ def separating_axis_bound(points_a: Any, points_b: Any, direction: Any) -> float
 
 
 def _sat_axes(body: ConvexBody) -> tuple[Any, Any] | None:
-    """``(face normals, edge directions)`` of a body's core polytope."""
+    """``(face normals, edge directions)`` of a body's core polytope.
+
+    Each undirected edge appears once: the two faces sharing it would list it
+    twice, and an edge-edge cross product is the same SAT axis either way.
+    """
     import numpy as np
 
     core = np.asarray(body.core, dtype=np.float64)
@@ -489,6 +503,7 @@ def _sat_axes(body: ConvexBody) -> tuple[Any, Any] | None:
     tri = core[faces]
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     pairs = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    pairs = np.unique(np.sort(pairs, axis=1), axis=0)
     edges = core[pairs[:, 1]] - core[pairs[:, 0]]
     return normals, edges
 
@@ -501,9 +516,12 @@ def _sat_penetration_depth(
     The MTD axis of two convex polytopes is always a face normal of one, a face
     normal of the other, or the cross product of an edge from each, so the
     minimum overlap over that finite set *is* the penetration depth — no search,
-    no iteration. Returns ``None`` when an axis set is unavailable or would
-    exceed ``_MAX_SAT_AXES``, so the caller reports "not measured" instead of a
-    subsampled guess.
+    no iteration. Returns ``None`` when an axis set is unavailable, would
+    exceed ``_MAX_SAT_AXES``, or the cores are non-finite, so the caller reports
+    "not measured" instead of a subsampled guess. Among axes of equal overlap
+    the first in (face normals of ``a``, of ``b``, then edge-pair order) wins;
+    the edge order is that of the unique-edge list, so a tie's witnesses can
+    differ from before edges were deduplicated, never the depth.
 
     Returns:
         ``(depth, axis, p_a, p_b)``: the (negative) depth; the unit MTD axis
@@ -530,17 +548,25 @@ def _sat_penetration_depth(
     axes = axes[keep] / norms[keep][:, None]
     a = np.asarray(body_a.core, dtype=np.float64)
     b = np.asarray(body_b.core, dtype=np.float64)
-    proj_a = a @ axes.T
-    proj_b = b @ axes.T
-    a_past_b = proj_a.max(axis=0) - proj_b.min(axis=0)
-    b_past_a = proj_b.max(axis=0) - proj_a.min(axis=0)
-    overlap = np.minimum(a_past_b, b_past_a)
-    k = int(np.argmin(overlap))
-    depth = -float(overlap[k])
-    # Orient the axis so ``a`` sits on its positive side: then ``a``'s minimum
-    # projection is the face buried in ``b`` and ``b``'s maximum is the plane
-    # it is buried under.
-    axis = axes[k] if b_past_a[k] <= a_past_b[k] else -axes[k]
+    best = float("inf")
+    axis = axes[0]
+    for start in range(0, len(axes), _SAT_AXIS_BLOCK):
+        block = axes[start : start + _SAT_AXIS_BLOCK]
+        proj_a = a @ block.T
+        proj_b = b @ block.T
+        a_past_b = proj_a.max(axis=0) - proj_b.min(axis=0)
+        b_past_a = proj_b.max(axis=0) - proj_a.min(axis=0)
+        overlap = np.minimum(a_past_b, b_past_a)
+        k = int(np.argmin(overlap))
+        if float(overlap[k]) < best:
+            best = float(overlap[k])
+            # Orient the axis so ``a`` sits on its positive side: then ``a``'s
+            # minimum projection is the face buried in ``b`` and ``b``'s
+            # maximum is the plane it is buried under.
+            axis = block[k] if b_past_a[k] <= a_past_b[k] else -block[k]
+    if not math.isfinite(best):
+        return None  # a non-finite core (diverged sim) is "not measured", never -inf
+    depth = -best
     heights = a @ axis
     deepest = a[np.isclose(heights, heights.min(), rtol=0.0, atol=1e-12)]
     p_a = deepest.mean(axis=0)
@@ -591,6 +617,7 @@ def convex_geom_distance(
     *,
     distmax_m: float | None = None,
     arc_segments: int = _ARC_SEGMENTS,
+    exact: bool = True,
 ) -> ConvexDistance:
     """Signed distance between two MuJoCo geoms, with a proof attached.
 
@@ -612,13 +639,20 @@ def convex_geom_distance(
             not a heuristic: the bound is valid for every direction, so a pair
             it discards cannot be inside the window.
         arc_segments: Polygon resolution for the bracketed round types.
+        exact: ``False`` skips the exact solve (GJK / SAT) for a pair the window
+            test cannot reject, returning ``method="solve-skipped"``, uncertified,
+            with only the window's lower bound. The caller's time budget uses it
+            so a late pair costs microseconds instead of the seconds a large
+            overlapping hull pair can take.
 
     Returns:
         A ``ConvexDistance``. ``certified`` is ``False`` — with a reason —
         when a geom has no bounded convex hull (plane, heightfield, SDF), when a
         round type's bracket is wider than 0.1 mm, when the separating-axis
-        certificate does not close, or when an overlapping pair's exact axis set
-        is unavailable or too large. In none of those cases is a plausible
+        certificate does not close, when an overlapping pair's exact axis set
+        is unavailable or too large, when a hull has a non-finite coordinate
+        (``method="non-finite-core"``), or when ``exact=False`` skipped the solve
+        (``method="solve-skipped"``). In none of those cases is a plausible
         number substituted for a defensible one.
 
     Example:
@@ -652,9 +686,27 @@ def convex_geom_distance(
 
     inner_a, outer_a = bracket_a
     inner_b, outer_b = bracket_b
-    if distmax_m is not None:
-        import numpy as np
+    import numpy as np
 
+    if not all(
+        bool(np.isfinite(np.asarray(body.core, dtype=np.float64)).all())
+        for body in (outer_a, outer_b, inner_a, inner_b)
+    ):
+        # A diverged sim: nothing is proved about this pair, overlap included.
+        return ConvexDistance(
+            distance_m=0.0,
+            lower_m=float("-inf"),
+            upper_m=float("inf"),
+            certified=False,
+            uncertified_reason="a hull has a non-finite coordinate; the pair was not measured",
+            witness_a=None,
+            witness_b=None,
+            direction=None,
+            duality_gap_m=float("inf"),
+            method="non-finite-core",
+        )
+    window_bound = float("-inf")
+    if distmax_m is not None:
         axis = np.asarray(data.geom_xpos[geom_b], dtype=np.float64) - np.asarray(
             data.geom_xpos[geom_a], dtype=np.float64
         )
@@ -663,6 +715,7 @@ def convex_geom_distance(
             - outer_a.radius
             - outer_b.radius
         )
+        window_bound = bound
         if bound > distmax_m:
             return ConvexDistance(
                 distance_m=bound,
@@ -676,6 +729,22 @@ def convex_geom_distance(
                 duality_gap_m=float("inf"),
                 method="beyond-window",
             )
+    if not exact:
+        return ConvexDistance(
+            distance_m=window_bound,
+            lower_m=window_bound,
+            upper_m=float("inf"),
+            certified=False,
+            uncertified_reason=(
+                "the exact solve was skipped (caller's time budget); only the "
+                "separating-axis lower bound is known"
+            ),
+            witness_a=None,
+            witness_b=None,
+            direction=None,
+            duality_gap_m=float("inf"),
+            method="solve-skipped",
+        )
     lower, p_a, p_b, direction, gap_outer, method = _signed_distance(outer_a, outer_b)
     if inner_a is outer_a and inner_b is outer_b:
         upper, gap_inner = lower, gap_outer

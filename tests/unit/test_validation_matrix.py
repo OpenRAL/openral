@@ -1793,3 +1793,53 @@ def test_an_octomap_resolution_the_launch_ignores_is_not_recorded(
     for bad in ("", "   ", "not-a-number", "0", "-0.015", "1.5"):
         monkeypatch.setenv("OPENRAL_OCTOMAP_RESOLUTION_M", bad)
         assert validation_matrix.octomap_resolution_env() == {}, bad
+
+
+def test_a_link_pair_left_unsolved_by_the_budget_is_never_a_real_contact() -> None:
+    """A `solve-skipped` self pair carries a negative centre-axis bound, not a penetration.
+
+    Two axis-aligned boxes 10 mm apart have a skipped lower bound near -0.8 m. With the
+    snapshot's time budget spent before the link-link probe, that bound must not be read as
+    a contact: the named pair is uncertified and the self stop is `unadjudicated`.
+    """
+    from openral_core import ValidationStopEvidence
+
+    snapshot = {
+        "nearest_probe_coverage": {
+            "truncated": False,
+            "probed_pairs": 0,
+            "certified_pairs": 0,
+            "uncertified_pairs": 0,
+            "noncollidable_side_geoms_excluded": 3,
+            "distmax_m": 0.2,
+        },
+        "nearest_link_link_pairs": [
+            {
+                "body_a": "robot0_link5",
+                "body_b": "robot0_link7",
+                "distance_m": -0.807845,
+                "distance_certified": False,
+                "distance_method": "solve-skipped",
+            }
+        ],
+        "nearest_link_link_coverage": {
+            "truncated": False,
+            "probed_pairs": 1,
+            "certified_pairs": 0,
+            "uncertified_pairs": 1,
+            "solve_skipped_pairs": 1,
+            "noncollidable_side_geoms_excluded": 1,
+            "distmax_m": 0.2,
+        },
+    }
+    stop = ValidationStopEvidence(
+        kind="self",
+        party_a="panda_link5",
+        party_b="panda_link7",
+        horizon_step=0,
+        min_distance_m=-0.004,
+    )
+    adjudication = validation_matrix.adjudicate_ground_truth(snapshot, stop, None)
+    assert adjudication is not None
+    assert adjudication.verdict == "unadjudicated", adjudication.verdict
+    assert adjudication.probe_distance_certified is False
