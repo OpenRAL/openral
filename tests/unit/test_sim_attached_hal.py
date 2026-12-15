@@ -1038,9 +1038,26 @@ def test_an_estop_drops_the_measured_base_twist_of_a_frozen_scene() -> None:
     hal.estop()
     assert hal.idle_step() is False  # frozen: nothing re-measures the base
     assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    # A step in flight that lands after the latch cannot bring the stale twist back.
+    # A frame refresh or a step in flight that lands after the latch cannot bring it back.
     hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.3, 0, 0, 0, 0, 0.1]}
     assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def test_the_node_latch_freezes_a_solo_scene_through_step_estop_hold() -> None:
+    """#849: the deployed `/openral/estop` path never calls `hal.estop()` (the HAL is not a
+    `LifecycleEStopHAL`); the bridge steps `step_estop_hold()` while the node is latched. A
+    scene of its own does not step, so its pre-stop measured twist must not outlive the stop."""
+    model, data = _build_planar_base_mjcf()
+    env = FakeSimEnv(action_dim=11, handles=(model, data))
+    hal = SimAttachedHAL(env, _two_dof_description(), body_twist_dt_s=0.05)
+    hal.connect()
+    hal._last_obs = {**(hal._last_obs or {}), "base_twist": [0.3, 0, 0, 0, 0, 0.1]}
+    hal.stop_stale_motion()  # the lifecycle's stop boundary: the measured coast still reads
+    assert hal.base_twist == pytest.approx((0.3, 0.0, 0.0, 0.0, 0.0, 0.1))
+    assert hal.step_estop_hold() is False  # frozen with the node's latch
+    assert hal.base_twist == (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    hal.idle_step()  # the latch cleared: a physics step measures the base again
+    assert hal._base_twist_stale is False
 
 
 class _SharedWorldEnv(FakeSimEnv):

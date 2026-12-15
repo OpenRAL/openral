@@ -609,9 +609,10 @@ class SimAttachedHAL:
         # Why the last env.reset was refused, until a reset succeeds (``health``).
         self._reset_refusal: str | None = None
         self._estop_latched: bool = False
-        # True while the latch holds a world nothing else steps (a scene of its own): its
-        # last measured base twist is stale, and a frozen base is still (``base_twist``).
-        self._estop_world_frozen: bool = False
+        # True once a latch has frozen a world nothing else steps (a scene of its own): the
+        # last measured base twist predates it and a frozen base is still (``base_twist``).
+        # Only a physics step re-measures it; a frame refresh does not.
+        self._base_twist_stale: bool = False
         self._last_state_ns: int = 0
         # Monotonic timestamp (added by the 2026-06-04 idle-stepper amendment)
         # of the last command ``send_action`` accepted — staged or applied (the
@@ -1630,6 +1631,7 @@ class SimAttachedHAL:
     def _cache_step_result(self, step_result: object) -> None:
         """Cache one backend transition without evaluating or resetting it."""
         obs = getattr(step_result, "observation", None)
+        self._base_twist_stale = False  # a physics step measures the base again
         if isinstance(obs, dict):
             self._last_obs = dict(obs)
             self._keep_depth_frames(self._last_obs)
@@ -1893,6 +1895,11 @@ class SimAttachedHAL:
         finally:
             self._run_due_observers()
 
+    def _estop_hold_action(self) -> Any | None:  # noqa: ANN401  # reason: backend hook returns an array or None
+        """The backend's hold while latched, or ``None`` for a world nothing else steps."""
+        hold_getter = getattr(self._env, "estop_hold_action", None)
+        return hold_getter(self._last_obs) if callable(hold_getter) else None
+
     def _step_estop_hold(self) -> bool:
         """While latched, one robot of a shared world steps its backend's stop (ADR-0137).
 
@@ -1903,9 +1910,9 @@ class SimAttachedHAL:
         """
         if not self._connected:
             return False  # a refused reset left this scene to nobody (``_reset_env``)
-        hold_getter = getattr(self._env, "estop_hold_action", None)
-        hold = hold_getter(self._last_obs) if callable(hold_getter) else None
+        hold = self._estop_hold_action()
         if hold is None or self._env_action_dim is None:
+            self._base_twist_stale = True  # frozen with the latch: its last twist predates it
             return False
         hold = np.asarray(hold, dtype=np.float32).reshape(-1)
         if hold.shape != (self._env_action_dim,):
@@ -2430,14 +2437,14 @@ class SimAttachedHAL:
         base twist (``base_twist``) is ignored while the latch holds a scene nothing else
         steps (a sidecar of its own; ``estop_hold_action`` is ``None``): it never refreshes,
         and a frozen base is still. A shared world keeps stepping through ``step_estop_hold``,
-        so its measured twist, a coast included, stays what ``/odom`` reads (#849).
+        so its measured twist, a coast included, stays what ``/odom`` reads (#849). The
+        deployed node's own latch reaches the same state through ``step_estop_hold``.
         """
         self._estop_latched = True
         self._latched_drop_logged = False
         self._held_twist = None
         self._latch_twist(None)  # /odom: the base is stopped
-        hold_getter = getattr(self._env, "estop_hold_action", None)
-        self._estop_world_frozen = not callable(hold_getter) or hold_getter(self._last_obs) is None
+        self._base_twist_stale = self._estop_hold_action() is None
         self._stager.discard()
 
     # ── Helpers exposed to the lifecycle node ──────────────────────────
@@ -2854,8 +2861,7 @@ class SimAttachedHAL:
         if callable(read_base_twist):
             vx, vy, vz, wx, wy, wz = read_base_twist()
             return (float(vx), float(vy), float(vz), float(wx), float(wy), float(wz))
-        frozen = self._estop_latched and self._estop_world_frozen
-        measured = None if frozen else (self._last_obs or {}).get("base_twist")
+        measured = None if self._base_twist_stale else (self._last_obs or {}).get("base_twist")
         if measured is not None:
             arr = np.asarray(measured, dtype=np.float64).reshape(-1)
             if arr.shape[0] != 6:  # noqa: PLR2004  # reason: (vx, vy, vz, wx, wy, wz)
@@ -2928,7 +2934,6 @@ class SimAttachedHAL:
         ``ResettableLifecycleEStopHAL`` contract.
         """
         self._estop_latched = False
-        self._estop_world_frozen = False
         self._latched_drop_logged = False
         self.stop_stale_motion()
 
