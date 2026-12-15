@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import sys
 from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
@@ -2102,6 +2103,10 @@ def _summarise_evidence_json(payload: str, *, base_frame: str | None = None) -> 
             for k, v in summary_fields.items()
             if v is not None
         }
+        # The kernel's not-evaluated sentinel (collision.cpp `fold_pair`; the contact-force
+        # gate, which has no geometric pair) is not a depth: never show it as one.
+        if summary_fields.get("min_distance_m") == -sys.float_info.max:
+            summary_fields["min_distance_m"] = "not_evaluated"
         # The kernel's voxel grid is in the robot base frame, not the map: rename the
         # schema's `world_*` keys so the planner cannot read them as map coordinates.
         frame = base_frame or _UNKNOWN_BASE_FRAME

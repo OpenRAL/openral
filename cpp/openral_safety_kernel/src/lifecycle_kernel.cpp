@@ -72,6 +72,23 @@ bool occupancy_grid_usable(const openral_msgs::msg::OccupancyVoxels& msg,
          is_unit_quaternion(msg.orientation);
 }
 
+/// A distance span attribute, omitted when nothing was measured (the contact-force
+/// gate's +infinity): a non-finite number reaches OTLP consumers that JSON cannot carry.
+template <typename SpanPtr>
+void set_distance_attribute(const SpanPtr& span, const char* key, double value) {
+  if (std::isfinite(value)) {
+    span->SetAttribute(key, value);
+  }
+}
+
+/// A distance for a `%g` log field: `nan` when nothing was measured (the contact-force
+/// gate's +infinity, no geometric pair), never `inf`. An offline reader parsing the line
+/// would take `inf` for a huge clearance (a stop with nothing near it); `nan` says "not
+/// evaluated", and a quiet NaN prints without a sign.
+double log_distance(double value) noexcept {
+  return std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
+}
+
 /// Every rotation entry and translation component finite. A wire pose with a
 /// non-finite translation or quaternion component decodes to NaN entries here,
 /// and NaN geometry yields NaN distances, which a `d <= margin` reads as clear.
@@ -1961,11 +1978,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
                                "safety.payload_world_contact a=%s b=%s step=%d min_distance_m=%g "
                                "consecutive=%llu (action refused, no latch)",
-                               a.c_str(), b.c_str(), step, hit.min_distance,
+                               a.c_str(), b.c_str(), step, log_distance(hit.min_distance),
                                static_cast<unsigned long long>(payload_world_refusals_));
           span->SetAttribute("safety.severity", "advisory");
           span->SetAttribute("safety.drop_reason", "payload_world_contact");
-          span->SetAttribute("safety.violation_value", hit.min_distance);
+          set_distance_attribute(span, "safety.violation_value", hit.min_distance);
           span->End();
           return;
         }
@@ -1981,14 +1998,14 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                       "safety.collision_advisory kind=%s a=%s b=%s step=%d min_distance_m=%g "
                       "sweep_min_distance_m=%g place_target=%s consecutive=%llu/%llu "
                       "(action refused, no latch)",
-                      kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
-                      place_declaration_target_.c_str(),
+                      kind, a.c_str(), b.c_str(), step, log_distance(hit.min_distance),
+                      log_distance(hit.sweep_min_distance), place_declaration_target_.c_str(),
                       static_cast<unsigned long long>(advisory_refusals_),
                       static_cast<unsigned long long>(place_advisory_max_consecutive_));
           span->SetAttribute("safety.severity", "advisory");
           span->SetAttribute("safety.drop_reason", "collision_advisory");
-          span->SetAttribute("safety.violation_value", hit.min_distance);
-          span->SetAttribute("safety.sweep_min_distance_m", hit.sweep_min_distance);
+          set_distance_attribute(span, "safety.violation_value", hit.min_distance);
+          set_distance_attribute(span, "safety.sweep_min_distance_m", hit.sweep_min_distance);
           span->SetAttribute("safety.place_allowance_active", hit.place_allowance_active);
           span->SetAttribute("safety.advisory_consecutive",
                              static_cast<int64_t>(advisory_refusals_));
@@ -2026,9 +2043,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             "workspace_gate_active=%d hand_speed_mps=%g "
             "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s "
             "task_box_live=%d",
-            kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
-            static_cast<unsigned>(view.control_mode), msg->rskill_id.c_str(),
-            static_cast<int>(hit.place_allowance_active),
+            kind, a.c_str(), b.c_str(), step, log_distance(hit.min_distance),
+            log_distance(hit.sweep_min_distance), static_cast<unsigned>(view.control_mode),
+            msg->rskill_id.c_str(), static_cast<int>(hit.place_allowance_active),
             hit.place_allowance_active ? place_declaration_target_.c_str() : "",
             static_cast<int>(hit.depth_is_box_bound), static_cast<int>(grasp_active),
             grasp_active ? grasp_declaration_target_.c_str() : "", grasp_source,
@@ -2050,8 +2067,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         span->SetAttribute("safety.severity", "violation");
         span->SetAttribute("safety.drop_reason", "collision");
         span->SetAttribute("safety.collision_mode", static_cast<int64_t>(view.control_mode));
-        span->SetAttribute("safety.violation_value", hit.min_distance);
-        span->SetAttribute("safety.sweep_min_distance_m", hit.sweep_min_distance);
+        set_distance_attribute(span, "safety.violation_value", hit.min_distance);
+        set_distance_attribute(span, "safety.sweep_min_distance_m", hit.sweep_min_distance);
         span->SetAttribute("safety.place_allowance_active", hit.place_allowance_active);
         // Disclosure, never a gate: the reported depth is the OBB's bound
         // rather than a measurement of the hulls the evidence names. An
@@ -2987,7 +3004,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                         workspace_target_.c_str(), msg->rskill_id.c_str());
             span->SetAttribute("safety.severity", "advisory");
             span->SetAttribute("safety.drop_reason", "workspace_hold_exhausted");
-            span->SetAttribute("safety.violation_value", t.hit.min_distance);
+            set_distance_attribute(span, "safety.violation_value", t.hit.min_distance);
             span->End();
             return;
           }
@@ -4981,12 +4998,18 @@ void SafetyKernelLifecycleNode::publish_collision_failure(
   // digits round a joint angle to ~1e-6 rad, which at a metre of reach is
   // millimetres of end-effector error — the same order as the distances this
   // evidence exists to adjudicate. Every number here must round-trip exactly.
+  //
+  // JSON has no token for a non-finite number, and `min_distance_m` is required: a stop that
+  // measured no distance (the contact-force gate's +infinity, no geometric pair) writes the
+  // not-evaluated sentinel `fold_pair` (collision.cpp) already uses for an unevaluable pair.
+  const double min_distance =
+      std::isfinite(hit.min_distance) ? hit.min_distance : std::numeric_limits<double>::lowest();
   std::ostringstream oss;
   oss << std::setprecision(std::numeric_limits<double>::max_digits10);
   oss << R"({"kind":"collision","collision_kind":")" << json_escape(collision_kind)
       << R"(","link_a":")" << json_escape(link_a) << R"(","link_b_or_object":")"
       << json_escape(link_b) << R"(","horizon_step":)" << horizon_step << R"(,"min_distance_m":)"
-      << hit.min_distance << R"(,"joint_positions_rad":[)";
+      << min_distance << R"(,"joint_positions_rad":[)";
   for (std::size_t i = 0; i < joint_positions.size(); ++i) {
     if (i != 0) {
       oss << ',';

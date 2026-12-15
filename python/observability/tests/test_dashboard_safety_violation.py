@@ -17,11 +17,13 @@ Real protobuf spans, no mocks (CLAUDE.md §1.11).
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 
 import pytest
 from openral_observability.dashboard import TelemetryStore
+from openral_observability.dashboard import store as store_module
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.resource.v1.resource_pb2 import Resource
 from opentelemetry.proto.trace.v1.trace_pb2 import (
@@ -92,6 +94,39 @@ def test_violation_populates_persistent_slot(
     assert lv["drop_reason"] == "collision"
     assert lv["violation_value"] == -0.0841
     assert lv["rskill_id"] == "OpenRAL/rskill-smolvla-so101-eraser_place"
+
+
+def test_non_finite_violation_value_keeps_the_snapshot_serializable(
+    _wrap: Callable[..., list[ResourceSpans]], _safety_span: Callable[..., Span]
+) -> None:
+    """A stop with no measured distance (the contact-force gate) must not break /api/state.
+
+    Starlette's ``JSONResponse`` serializes with ``allow_nan=False``; one ``inf`` attribute
+    in the persistent slot or the protected error lane made every ``/api/state`` a 500.
+    """
+    store = TelemetryStore()
+    attrs = {
+        **_VIOLATION_ATTRS,
+        "safety.violation_value": float("inf"),
+        "safety.sweep_min_distance_m": float("nan"),
+    }
+    store.ingest_spans(_wrap(_safety_span(attrs)))
+    snap = store.snapshot()
+    assert snap["topics"]["safety"]["last_violation"]["violation_value"] is None
+    json.dumps(snap, allow_nan=False)
+
+
+def test_non_finite_polygon_coordinate_is_malformed_not_a_crash() -> None:
+    """A NaN coordinate decodes to None; the footprint falls back, ingest does not raise."""
+    nan = AnyValue(double_value=float("nan"))
+    flat = [store_module._attr_value(AnyValue(double_value=v)) for v in (0.0, 0.0, 1.0, 0.0)]
+    flat += [store_module._attr_value(nan), 1.0]
+    assert store_module._reshape_xy_pairs(flat) is None
+    assert store_module._reshape_xy_pairs([0.0, 0.0, 1.0, 0.0, 1.0, 1.0]) == [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+    ]
 
 
 def test_violation_emits_error_event_and_counter(

@@ -176,6 +176,34 @@ def test_unevaluated_and_box_bound_distances_are_not_shown_as_depth() -> None:
     assert "≤ 25.7 mm deep (box bound)" in text
 
 
+# Verbatim from the kernel's `AContactForceGateStopPublishesParseableEvidence` gtest: a
+# contact-force-gate stop has no geometric pair, so no distance was measured.
+_FORCE_GATE_EVIDENCE = (
+    '{"kind":"collision","collision_kind":"world","link_a":"attached:sim:obj_main",'
+    '"link_b_or_object":"force:sim:cab_1_left_group_main","horizon_step":0,'
+    '"min_distance_m":-1.7976931348623157e+308,"joint_positions_rad":[0],"joint_names":["j0"],'
+    '"workspace_denial_reason":"not_applicable_or_exempt","workspace_contact_active":false,'
+    '"workspace_declaration_live":false,"grasp_exemption_active":false,'
+    '"grasp_exemption_source":"none","depth_is_box_bound":false,"place_allowance_active":false}'
+)
+
+
+def test_force_gate_stop_decodes_with_no_depth() -> None:
+    assert store_module._stop_detail(_FORCE_GATE_EVIDENCE) == {
+        "kind": "collision",
+        "collision_kind": "world",
+        "link": "attached:sim:obj_main",
+        "other": "force:sim:cab_1_left_group_main",
+        "depth_m": None,
+    }
+    text = str(_record(TelemetryStore(), _FORCE_GATE_EVIDENCE)["text"])
+    assert "distance not evaluated" in text
+    assert "mm deep" not in text
+    # What the kernel wrote before: `inf` is not JSON, so the stop lost its detail.
+    before = _FORCE_GATE_EVIDENCE.replace("-1.7976931348623157e+308", "inf")
+    assert store_module._stop_detail(before) is None
+
+
 def test_unknown_severity_keeps_its_prefix() -> None:
     pytest.importorskip("openral_msgs")
     from openral_msgs.msg import FailureTrigger

@@ -1795,6 +1795,28 @@ def test_an_octomap_resolution_the_launch_ignores_is_not_recorded(
         assert validation_matrix.octomap_resolution_env() == {}, bad
 
 
+def test_a_force_gate_stop_has_no_distance_to_adjudicate() -> None:
+    """The contact-force gate stops with no geometric pair; its log line says `nan`.
+
+    A `min_distance_m=inf` read as an unbounded clearance and a huge negative sentinel as a deep
+    penetration, so either scored a stop that measured nothing. The stop is `unadjudicated`.
+    """
+    line = (
+        "[safety_kernel_node-1] [ERROR] [1.0] [openral_safety_kernel]: "
+        "safety.collision kind=world a=attached:sim:obj_main b=force:sim:cab_1 step=0 "
+        "min_distance_m=nan sweep_min_distance_m=nan mode=5 place_allowance_active=0 place_target="
+    )
+    stop = validation_matrix.parse_kernel_collision([line])
+    assert stop is not None
+    assert stop.min_distance_m <= -1e300
+    adjudication = validation_matrix.adjudicate_ground_truth(
+        {"nearest_probe_coverage": {"uncertified_pairs": 0}}, stop, None
+    )
+    assert adjudication is not None
+    assert adjudication.verdict == "unadjudicated"
+    assert "contact-force gate" in adjudication.unadjudicated_reason
+
+
 def test_a_link_pair_left_unsolved_by_the_budget_is_never_a_real_contact() -> None:
     """A `solve-skipped` self pair carries a negative centre-axis bound, not a penetration.
 

@@ -8,6 +8,7 @@ contract for the prompt buffer.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from openral_core import (
@@ -794,6 +795,20 @@ def test_collision_summary_preserves_long_actor_and_obstacle_names() -> None:
     assert "..." in summary
     assert '"check": "predicted"' in summary
     assert '"min_distance_m": -0.05' in summary
+
+
+def test_collision_summary_never_shows_the_not_evaluated_sentinel_as_a_depth() -> None:
+    """A contact-force-gate stop measured no distance: the kernel writes its sentinel."""
+    payload = json.loads(_KERNEL_REACTIVE_EVIDENCE.read_text(encoding="utf-8"))
+    payload.update(
+        link_a="attached:sim:obj_main",
+        link_b_or_object="force:sim:cab_1_left_group_main",
+        min_distance_m=-sys.float_info.max,
+    )
+    summary = _summarise_evidence_json(json.dumps(payload))
+    assert '"min_distance_m": "not_evaluated"' in summary
+    assert "e+308" not in summary
+    assert "force:sim:cab_1_left_group_main" in summary
 
 
 def test_collision_summary_retains_workspace_and_payload_denial_details() -> None:
