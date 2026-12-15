@@ -58,6 +58,9 @@ chunk_size: 1
 # back to its 45 s global default and cancelled long drives mid-turn (a 180°
 # turn plus crossing the aisle, openral#788 tour t1); 300 s matches the adapter's
 # wait ceiling above. It also caps a longer `deadline_s` from the reasoner.
+# The reasoner reads it too: while a drive runs its backstop beat is
+# clamp(300 / 4, 15, 30) = 30 s (15 s without a budget), and a drive with no
+# result 300 s + `inflight_grace_s` (120 s) after dispatch is failed as lost.
 latency_budget:
   per_chunk_ms: 60000.0
   max_execution_s: 300.0
