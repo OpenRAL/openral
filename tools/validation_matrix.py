@@ -239,6 +239,11 @@ def quantization_budget_m(grid_resolution_m: float) -> float:
     return grid_resolution_m * math.sqrt(3.0) / 2.0
 
 
+# The kernel's "no distance evaluated" value (`std::numeric_limits<double>::lowest()`, the
+# `fold_pair` sentinel and a force-gate stop's evidence). A log line rounds it to six digits.
+_NOT_EVALUATED_M: Final[float] = -sys.float_info.max
+
+
 def parse_kernel_collision(lines: Iterable[str]) -> ValidationStopEvidence | None:
     """Transcribe the first ``safety.collision`` line into typed evidence.
 
@@ -268,12 +273,16 @@ def parse_kernel_collision(lines: Iterable[str]) -> ValidationStopEvidence | Non
         if "a" not in fields or "min_distance_m" not in fields:
             continue
         sweep = fields.get("sweep_min_distance_m")
+        min_distance = float(fields["min_distance_m"])
+        if not math.isfinite(min_distance):
+            # `nan`: the stop measured no distance (the contact-force gate has no geometric pair).
+            min_distance = _NOT_EVALUATED_M
         return ValidationStopEvidence(
             kind=fields.get("kind", ""),
             party_a=fields.get("a", ""),
             party_b=fields.get("b", ""),
             horizon_step=int(fields.get("step", "-1")),
-            min_distance_m=float(fields["min_distance_m"]),
+            min_distance_m=min_distance,
             sweep_min_distance_m=None if sweep is None else float(sweep),
             place_allowance_active=fields.get("place_allowance_active") == "1",
             depth_is_box_bound=fields.get("depth_is_box_bound") == "1",
@@ -843,6 +852,16 @@ def adjudicate_ground_truth(
 
     if stop is None:
         return None
+    if stop.min_distance_m <= _NOT_EVALUATED_M / 2.0:
+        # No geometric pair was measured (the contact-force gate, ADR-0100): there is no distance
+        # to compare against the probe, and a huge negative one would read as a deep penetration.
+        return ValidationGroundTruthAdjudication(
+            verdict="unadjudicated",
+            unadjudicated_reason=(
+                "the kernel stopped without measuring a distance (the contact-force gate has "
+                "no geometric pair), so the distance probe has nothing to be compared with"
+            ),
+        )
     if snapshot is None:
         return ValidationGroundTruthAdjudication(
             verdict="unadjudicated",

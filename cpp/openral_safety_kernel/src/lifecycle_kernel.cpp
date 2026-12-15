@@ -81,6 +81,14 @@ void set_distance_attribute(const SpanPtr& span, const char* key, double value) 
   }
 }
 
+/// A distance for a `%g` log field: `nan` when nothing was measured (the contact-force
+/// gate's +infinity, no geometric pair), never `inf`. An offline reader parsing the line
+/// would take `inf` for a huge clearance (a stop with nothing near it); `nan` says "not
+/// evaluated", and a quiet NaN prints without a sign.
+double log_distance(double value) noexcept {
+  return std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
+}
+
 /// Every rotation entry and translation component finite. A wire pose with a
 /// non-finite translation or quaternion component decodes to NaN entries here,
 /// and NaN geometry yields NaN distances, which a `d <= margin` reads as clear.
@@ -1970,7 +1978,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
                                "safety.payload_world_contact a=%s b=%s step=%d min_distance_m=%g "
                                "consecutive=%llu (action refused, no latch)",
-                               a.c_str(), b.c_str(), step, hit.min_distance,
+                               a.c_str(), b.c_str(), step, log_distance(hit.min_distance),
                                static_cast<unsigned long long>(payload_world_refusals_));
           span->SetAttribute("safety.severity", "advisory");
           span->SetAttribute("safety.drop_reason", "payload_world_contact");
@@ -1990,8 +1998,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                       "safety.collision_advisory kind=%s a=%s b=%s step=%d min_distance_m=%g "
                       "sweep_min_distance_m=%g place_target=%s consecutive=%llu/%llu "
                       "(action refused, no latch)",
-                      kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
-                      place_declaration_target_.c_str(),
+                      kind, a.c_str(), b.c_str(), step, log_distance(hit.min_distance),
+                      log_distance(hit.sweep_min_distance), place_declaration_target_.c_str(),
                       static_cast<unsigned long long>(advisory_refusals_),
                       static_cast<unsigned long long>(place_advisory_max_consecutive_));
           span->SetAttribute("safety.severity", "advisory");
@@ -2035,9 +2043,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             "workspace_gate_active=%d hand_speed_mps=%g "
             "hand_lead_m=%g hand_speed_source=%s workspace_denied=%d workspace_gate=%s "
             "task_box_live=%d",
-            kind, a.c_str(), b.c_str(), step, hit.min_distance, hit.sweep_min_distance,
-            static_cast<unsigned>(view.control_mode), msg->rskill_id.c_str(),
-            static_cast<int>(hit.place_allowance_active),
+            kind, a.c_str(), b.c_str(), step, log_distance(hit.min_distance),
+            log_distance(hit.sweep_min_distance), static_cast<unsigned>(view.control_mode),
+            msg->rskill_id.c_str(), static_cast<int>(hit.place_allowance_active),
             hit.place_allowance_active ? place_declaration_target_.c_str() : "",
             static_cast<int>(hit.depth_is_box_bound), static_cast<int>(grasp_active),
             grasp_active ? grasp_declaration_target_.c_str() : "", grasp_source,

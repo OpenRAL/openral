@@ -3492,6 +3492,7 @@ TEST_F(LifecycleKernelTest, PlaceDeclarationBackstopExpiresTheAllowancePerCandid
 // written as the kernel's not-evaluated sentinel instead (`fold_pair`,
 // collision.cpp), which every consumer already reads as "no distance evaluated".
 TEST_F(LifecycleKernelTest, AContactForceGateStopPublishesParseableEvidence) {
+  const LogCapture logs;
   rclcpp::NodeOptions opts;
   opts.parameter_overrides(place_declaration_params());
   auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_force_gate_evidence", opts);
@@ -3584,6 +3585,12 @@ TEST_F(LifecycleKernelTest, AContactForceGateStopPublishesParseableEvidence) {
          "to Python's -sys.float_info.max: "
       << evidence_json;
   EXPECT_EQ(evidence_field(evidence_json, "sweep_min_distance_m"), "") << evidence_json;
+  // The log line offline tools read says "not evaluated" (`nan`), never `inf`: a parser would
+  // take `inf` for an unbounded clearance, a stop with nothing near it.
+  EXPECT_GE(logs.count("safety.collision kind="), 1U);
+  EXPECT_GE(logs.count("min_distance_m=nan"), 1U);
+  EXPECT_EQ(logs.count("min_distance_m=inf"), 0U);
+  EXPECT_EQ(logs.count("min_distance_m=-inf"), 0U);
 }
 
 // ── What the place-region refusals say, and how often they say it ────────────
