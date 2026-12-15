@@ -132,8 +132,9 @@ on every tick, and a halted one only re-reads the goal.
 that coasts 3 deg past its first stop.
 
 **The dock tolerance is in Nav2's map frame.** The 3 cm / 0.5 deg is checked on the
-pose Nav2 controls: `map -> base_footprint`, SLAM's estimate (the local costmap runs in
-`odom` and the goal is carried into it through SLAM's `map -> odom`). A real robot has no
+pose Nav2 controls: `map -> base_link` (the costmaps' `robot_base_frame`), SLAM's
+estimate (the local costmap runs in `odom` and the goal is carried into it through SLAM's
+`map -> odom`). A real robot has no
 other pose, so that is the dock's contract. Against the true pose, a dock also carries the
 localization error, which is a separate budget, not the dock's. Measured on the two-robot
 AMR restock aisle (q5090, Isaac, slam_toolbox 2D, 24 docks per rerun, #788): SLAM's yaw
