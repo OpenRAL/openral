@@ -58,6 +58,7 @@ from openral_core import (
     TrackedObject,
     TrackedObjectSet,
     TrackStatus,
+    gripper_command_to_position,
 )
 from openral_core.exceptions import ROSConfigError
 from openral_core.geometry import (
@@ -816,12 +817,14 @@ class TrackerSession:
     def on_jaw_command(self, gripper_joint: str, target: float, stamp_ns: int) -> None:
         """Fold the approved command for a gripper joint into the derived-attach read.
 
-        ``stamp_ns`` is the source time it was received at: jaw samples stamped before it are
-        read against the command before it.
+        ``target`` is in the end effector's ``command_convention``; the detector reads it in the
+        jaw's position units (``gripper_command_to_position``). ``stamp_ns`` is the source time
+        it was received at: jaw samples stamped before it are read against the command before it.
         """
         detector = self._stall.get(gripper_joint)
         if detector is not None and math.isfinite(target):
-            detector.command(target, stamp_ns)
+            to_position = gripper_command_to_position(self.description, gripper_joint)
+            detector.command(to_position(target), stamp_ns)
 
     @property
     def base_moved_ns(self) -> int:

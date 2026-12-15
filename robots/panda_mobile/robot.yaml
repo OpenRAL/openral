@@ -245,6 +245,43 @@ joints:
     # qpos=0.0 (the wrong "fully closed" reading), starving the
     # human300_16d assembler of the real gripper width.
     sim_joint_name: "gripper0_right_finger_joint1"
+    # Position-stall grasp-trigger thresholds, in this channel's units: the measured jaw is
+    # a [0 closed, 1 open] fraction of the fingers' 0.04 m travel (8 cm opening). Commands
+    # are the end effector's normalized_close_symmetric (+1 closed, -1 open); the trigger
+    # maps them into these units (openral_core.gripper_command_to_position: (1 - c) / 2).
+    # SIM-MEASURED (2026-12-15, openral#861), Isaac Sim 6.1 import of this manifest (the
+    # warehouse / urdf deploy scenes' robot), 30 Hz control = joint-state rate, sim clock,
+    # through SimAttachedHAL; steady state = after 1 s of a command; span = the jaw's spread
+    # over each 5-sample window (the trigger's settle window, 0.133 s at 30 Hz):
+    # (a) empty closes (ready pose, nothing between the jaws; 1 -> 0 x3, 0.5 -> 0): settle at
+    #     0.00000-0.00004 within ~0.37 s; part-closed commands (0.2 / 0.4 / 0.6) settle at
+    #     the command (|gap| <= 0.00003); spans <= 0.000033; a moving jaw steps <= 0.168/tick;
+    # (b) closes on three dynamic YCB props standing on the floor, lowered into, two trials
+    #     each (gap = measured - commanded):
+    #     - commanded closed (0.0): soup can (6.8 cm) 0.807-0.834, mustard (5.8 cm)
+    #       0.671-0.712, sugar box (4.5 cm) 0.484-0.553 -> gap 0.484-0.834;
+    #     - commanded 0.2 (cmd +0.6): gap 0.308-0.632;
+    #     - settled hold spans 0.0002-0.0036 (one window 0.022 while sugar box 1 slid in the
+    #       jaws after the close, not settled).
+    # - closed_position 0.0: the channel's closed end (`position_limits[0]`).
+    # - closed_rest_offset 0.0: (a), every empty close settles at 0.00000-0.00004.
+    # - close_band 0.20: command +0.6 or tighter arms; the smallest hold gap at its edge is
+    #   0.308 (sugar box), as DROID's band.
+    # - stall_gap 0.15: 0.49x the smallest hold gap at the band edge (0.308), 0.31x at closed
+    #   (0.484); its half (0.075, the slip/release hysteresis) is >1000x the empty-close and
+    #   tracking error (<= 0.00004). An object under 0.15 x 8 cm = 1.2 cm across does not
+    #   stall far enough to read as held (the trigger's documented false negative).
+    # - settle_tolerance 0.01: ~3x the largest settled hold span (0.0036); a closing jaw
+    #   steps 0.04-0.17 per tick in the twin, far outside it.
+    # UNVERIFIED ON A REAL PANDA (no real panda_mobile HAL exists): re-measure on hardware
+    # before any real `grasp_allowance_enabled` deploy. Safety-WG item; a hazard-log row is
+    # owed (the calibration feeds the grasp trigger and so the kernel's grasp allowance).
+    closure_calibration:
+      closed_position: 0.0
+      closed_rest_offset: 0.0
+      stall_gap: 0.15
+      settle_tolerance: 0.01
+      close_band: 0.20
 
 end_effectors:
   - name: "panda_gripper"

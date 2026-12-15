@@ -71,6 +71,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.schemas import gripper_command_to_position
 from openral_core.tracking_thresholds import load_tracking_thresholds
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
@@ -375,6 +376,9 @@ class PositionStallTrigger:
                 "reads 'closer to closed' as the distance to that end."
             )
         self._joint_name = spec.name
+        # Commands arrive in the end effector's convention; the stall read compares them
+        # with the measured position, so they are mapped into its units first (#861).
+        self._to_position = gripper_command_to_position(description, spec.name)
         self._closed = calibration.closed_position
         self._rest = calibration.closed_rest_offset
         self._gap = calibration.stall_gap
@@ -443,7 +447,11 @@ class PositionStallTrigger:
         return (self._closed, self._rest, self._gap, self._settle, self._band)
 
     def command(self, target: float) -> None:
-        """Fold in the target the HAL just commanded this jaw to (joint units).
+        """Fold in the target the HAL just commanded this jaw to.
+
+        ``target`` is in the driving end effector's ``command_convention`` and is mapped
+        into the joint's position units (``gripper_command_to_position``; the identity
+        when they coincide, as on DROID, the SO-101 and the OpenArm).
 
         A non-finite target is ignored: the safety kernel never approves one, and it
         cannot be a reference for "short of the command".
@@ -459,7 +467,7 @@ class PositionStallTrigger:
         if not math.isfinite(target):
             return
         was_closing = self._command is not None and self._in_band(self._command)
-        self._command = float(target)
+        self._command = self._to_position(target)
         if not was_closing and self._in_band(self._command):
             self._history.clear()
             self._reset_streak()
