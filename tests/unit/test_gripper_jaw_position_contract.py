@@ -470,6 +470,87 @@ def test_a_misspelt_scene_convention_is_refused() -> None:
         jaw_position_maps(_robot(), convention="normalised_close_symmetric")
 
 
+def _lifecycle_node(hal: Any) -> Any:
+    """A real ``HALLifecycleNodeBase`` subclass holding ``hal`` (rclpy must be initialised)."""
+    from openral_hal.lifecycle import HALLifecycleNodeBase
+
+    class _SimNode(HALLifecycleNodeBase):
+        def _create_hal(self) -> Any:  # reason: the HAL under test
+            return hal
+
+    node = _SimNode("openral_hal_jaw_contract_record_test")
+    node._hal = node._create_hal()
+    return node
+
+
+def _arm_stuck_faults(watch: Any) -> bool:
+    """Feed 1 s of an arm resting at 0 rad; whether the watch faults."""
+    names = [j.name for j in _robot().joints]
+    for k in range(31):
+        if watch.observe_state(names, [0.0] * len(names), k / 30.0) is not None:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_a_held_jaw_record_keeps_the_arm_targets(grouped: bool) -> None:
+    """CodeRabbit 4947790949: on a held-target backend the record replaces only the gripper
+    column(s); every arm column the HAL applied stays. A TrackingWatch fed through the
+    lifecycle still faults on an arm that does not follow, ungrouped or a slot group, and the
+    jaw column is the target robosuite holds."""
+    pytest.importorskip("rclpy")
+    import rclpy
+    from openral_hal._tracking_watch import TrackingWatch
+
+    hal = _held_hal()
+    rclpy.init()
+    node = _lifecycle_node(hal)
+    try:
+        watch = TrackingWatch(_robot(), tolerance_rad=0.05, window_s=0.5)
+        arm = [f"panda_joint{i}" for i in range(1, 8)]
+        base = ["base_x", "base_y", "base_yaw"]
+        if grouped:
+            common = {"tick_index": 1, "tick_group_size": 2, "runner_session_id": 0xB0B}
+            slots = [
+                Action(
+                    control_mode=ControlMode.JOINT_POSITION,
+                    joint_targets=[[0.0] * 3 + [0.5] * 7],
+                    joint_names=base + arm,
+                    **common,
+                ),
+                Action(
+                    control_mode=ControlMode.GRIPPER_POSITION,
+                    gripper=[1.0],
+                    ee_name="panda_gripper",
+                    **common,
+                ),
+            ]
+        else:
+            slots = [
+                Action(
+                    control_mode=ControlMode.JOINT_POSITION,
+                    joint_targets=[[0.5] * 7],
+                    joint_names=arm,
+                )
+            ]
+        for slot in slots:
+            hal.send_action(slot)
+            node._fold_applied_command(watch, slot)
+        record = hal.last_applied_action if grouped else hal.applied_command(slots[0])
+        assert record is not None
+        assert record.joint_targets is not None
+        names = record.joint_names or [j.name for j in _robot().joints]
+        row = dict(zip(names, record.joint_targets[-1], strict=True))
+        assert all(row[a] == pytest.approx(0.5) for a in arm)
+        speed, to_jaw = _ramp(hal)
+        held = to_jaw(speed) if grouped else to_jaw(0.0)  # one +1 step, or none
+        assert row["panda_gripper"] == pytest.approx(held)
+        assert _arm_stuck_faults(watch)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 def test_an_unstepped_robosuite_gripper_reads_the_midpoint_command() -> None:
     """CodeRabbit 4947790958: before its first ``format_action`` a PandaGripper's
     ``current_action`` is ``zeros(dof=1)``; ``[1]`` raised IndexError. It is the midpoint
