@@ -9,7 +9,8 @@ owns the wire:
   tf2 (``T_base<-cam`` at the depth stamp); the live ``/openral/grasp_declaration`` /
   ``/openral/place_declaration``; ``/openral/grasp_events`` (the HAL trigger's ATTACH /
   REGRASP / DETACH); ``/openral/safe_action`` (the approved gripper command: the
-  tracker derives its own stalled-jaw ATTACH from it, ``JawStallDetector``).
+  tracker derives its own stalled-jaw ATTACH from it, ``JawStallDetector``; on a
+  ``gripper_sign_only`` scene ``/openral/applied_jaw``, the HAL's applied jaw record, in its place).
 * **Frames.** The last ``_DEPTH_KEPT`` depth frames wait (wall) at most ``_MASK_TF_WAIT_S``
   for the mask with their exact stamp and for tf at that stamp; the newest frame that has
   both is fed (older ones are dropped). One that still lacks either after the wait is fed for
@@ -775,7 +776,7 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             self.declare_parameter("wrist_links", 1)
             # The sim scene's gripper registration (the CLI resolves it from SCENES): the
             # HAL's jaw convention, so this node reads a command the same way; on a sign-only
-            # scene the session derives no ATTACH from commands (the HAL's trigger does).
+            # scene it reads the HAL's applied jaw record instead of the commands (#870).
             self.declare_parameter("gripper_convention", "")
             self.declare_parameter("gripper_sign_only", False)
             # MUST equal the kernel's tracked_release_timeout_s and the voxel bridge's
@@ -918,7 +919,6 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 wrist_links=int(self._p("wrist_links")),
                 mode=mode,
                 gripper_convention=str(self._p("gripper_convention")) or None,
-                gripper_sign_only=bool(self._p("gripper_sign_only")),
                 params=TrackerParams(
                     search_start_s=float(self._p("search_start_s")),
                     search_max_s=float(self._p("search_max_s")),
@@ -1028,8 +1028,21 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 self.create_subscription(
                     StringMsg, "/openral/object_tracker/clear_hold", self._on_clear_hold, events_qos
                 ),
-                self.create_subscription(
-                    ActionChunkMsg, "/openral/safe_action", self._on_safe_action, events_qos
+                # A sign-only jaw's target is the backend's state, which only the HAL can
+                # read: take its applied record. Elsewhere the approved command is the jaw
+                # target (#870).
+                *(
+                    [
+                        self.create_subscription(
+                            JointState, "/openral/applied_jaw", self._on_applied_jaw, reliable_1
+                        )
+                    ]
+                    if bool(self._p("gripper_sign_only"))
+                    else [
+                        self.create_subscription(
+                            ActionChunkMsg, "/openral/safe_action", self._on_safe_action, events_qos
+                        )
+                    ]
                 ),
                 self.create_subscription(
                     GraspDeclarationMsg,
@@ -1324,6 +1337,15 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             stamp = max(received or 0, self.session.now_ns)
             for joint, target in got.items():
                 self.session.on_jaw_command(joint, target, stamp)
+
+        def _on_applied_jaw(self, msg: Any) -> None:
+            """The HAL's applied jaw record (jaw units) for the stalled-jaw read (#870)."""
+            if self.session is None:
+                return
+            received = self._source_clock.source_at(int(self.get_clock().now().nanoseconds))
+            stamp = max(received or 0, self.session.now_ns)
+            for joint, target in zip(msg.name, msg.position, strict=False):
+                self.session.on_jaw_command(str(joint), float(target), stamp)
 
         def _on_grasp_event(self, msg: Any) -> None:
             kind = kinds.get(int(msg.kind))

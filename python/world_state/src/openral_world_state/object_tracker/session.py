@@ -460,17 +460,14 @@ class TrackerSession:
         wrist_links: int = 1,
         mode: TrackingMode = TrackingMode.TRACKING,
         gripper_convention: str | None = None,
-        gripper_sign_only: bool = False,
     ) -> None:
         """Model every gripper and start with no tracks and no goals.
 
-        ``gripper_convention`` / ``gripper_sign_only`` are the sim scene's gripper registration
-        (``SCENES.register``). The convention is the one the scene-attached HAL converts a
-        command with (``jaw_position_maps``). On a ``gripper_sign_only`` scene (robosuite's
-        ``PandaGripper`` integrates the command's sign) the jaw target is the backend's own
-        state, which the HAL reads and this session's command stream (the kernel's
-        ``/openral/safe_action``) cannot see, so the session derives no ATTACH from commands
-        there: the HAL's grasp trigger, reading the held target, is the one ATTACH source.
+        ``gripper_convention`` is the sim scene's gripper registration (``SCENES.register``): the
+        one the scene-attached HAL converts a command with (``jaw_position_maps``). On a
+        ``gripper_sign_only`` scene the node feeds ``on_jaw_command`` the HAL's applied jaw
+        record (``/openral/applied_jaw``, jaw units) rather than the kernel's approved
+        commands, which cannot see the target robosuite holds (#870).
         """
         self.description = description
         self.mode = mode
@@ -507,7 +504,7 @@ class TrackerSession:
                 max_track_fit_age_s=self.tracker.params.max_age_s,
             )
             cal = joint.closure_calibration
-            if derive_attach and cal is not None and not gripper_sign_only:
+            if derive_attach and cal is not None:
                 self._stall[joint.name] = JawStallDetector(
                     cal.closed_position,
                     cal.closed_rest_offset + cal.stall_gap,

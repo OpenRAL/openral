@@ -429,17 +429,18 @@ def test_the_record_follows_the_backend_across_a_reset() -> None:
 
 
 def test_the_tracker_and_the_hal_agree() -> None:
-    """Review summary: one source of truth. On a sign-only scene the tracker's command stream
-    (the kernel's ``/openral/safe_action``) cannot see robosuite's integrated target, so it
-    derives no ATTACH from commands there: the HAL's trigger, which reads the held target,
-    is the one ATTACH source. Elsewhere both convert with ``jaw_position_maps``: the same
-    command gives the same jaw."""
+    """One source of truth (#870). On a sign-only scene the tracker's jaw-stall detector is
+    built like any other and is fed the HAL's applied jaw record (the target robosuite holds,
+    ``/openral/applied_jaw``), not the kernel's commands, so it stalls where the HAL's
+    trigger does. Elsewhere both convert with ``jaw_position_maps``: the same command gives
+    the same jaw."""
     from openral_world_state.object_tracker.session import TrackerSession
 
     robot = _robot()
     kw: dict[str, Any] = {"cell_m": 0.015, "grounding_wait_s": 5.0, "derive_attach": True}
-    sign_only = TrackerSession(robot, gripper_sign_only=True, **kw)
-    assert sign_only.jaw_to_position == {}
+    sign_only = TrackerSession(robot, **kw)
+    sign_only.on_jaw_command("panda_gripper", 0.0, 1)  # the HAL's record: robosuite holds closed
+    assert sign_only._stall["panda_gripper"]._cmd == 0.0
     linear = TrackerSession(robot, **kw).jaw_to_position
     from openral_hal.sim_attached import SimAttachedHAL
 

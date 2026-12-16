@@ -308,6 +308,40 @@ def test_a_whole_vector_action_commands_both_jaws_from_its_last_row() -> None:
     assert right.trigger.last_command == -0.6
 
 
+def test_the_applied_jaw_record_is_published_for_the_tracker() -> None:
+    """#870: the jaw targets the trigger folds in leave on ``/openral/applied_jaw``, by joint
+    name, in the jaw's own units; an action that places no jaw publishes nothing."""
+    pytest.importorskip("sensor_msgs")
+    from sensor_msgs.msg import JointState as RosJointState
+
+    class _Pub:  # the rclpy publisher at the process boundary: records what it is handed
+        msg_type = RosJointState
+
+        def __init__(self) -> None:
+            self.sent: list[RosJointState] = []
+
+        def publish(self, msg: RosJointState) -> None:
+            self.sent.append(msg)
+
+    description = _openarm()
+    bridge = VisionAttachmentBridge(
+        None, description, config=VisionAttachmentConfig(camera="head_zed")
+    )
+    pub = bridge._applied_jaw_pub = _Pub()
+    names = [j.name for j in description.joints]
+    row = [0.0] * len(names)
+    row[names.index("left_gripper")] = 0.05
+    row[names.index("right_gripper")] = -0.6
+    bridge.observe_command(_action([row]))
+    (msg,) = pub.sent
+    assert dict(zip(msg.name, msg.position, strict=True)) == {
+        "left_gripper": 0.05,
+        "right_gripper": -0.6,
+    }
+    bridge.observe_command(_action([[0.0] * 3], names=["no_such_a", "no_such_b", "no_such_c"]))
+    assert len(pub.sent) == 1
+
+
 def test_a_slot_action_commands_only_the_jaw_it_names() -> None:
     """ADR-0102: a zero-padded slot owns only ``joint_names``; the other hand keeps its command."""
     description = _openarm()

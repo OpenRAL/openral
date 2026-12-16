@@ -7648,7 +7648,8 @@ def generate_launch_description() -> LaunchDescription:
             description=(
                 "Whether the simulated scene's gripper follows only its command's sign "
                 "(SCENES.register gripper_sign_only: RoboCasa, LIBERO), resolved by the CLI. "
-                "The object tracker then derives no ATTACH from commands (the HAL's trigger does)."
+                "The object tracker then reads the HAL's applied jaw record "
+                "(/openral/applied_jaw), not the approved commands, for its jaw-stall ATTACH."
             ),
         ),
         DeclareLaunchArgument(

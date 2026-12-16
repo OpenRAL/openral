@@ -353,6 +353,11 @@ _HEARTBEAT_PERIOD_S = 0.2
 #: What the trigger computed, for the Layer-2 object tracker (issue #418).
 _GRASP_EVENTS_TOPIC = "/openral/grasp_events"
 
+#: The jaw target the HAL applied, per gripper joint, in the joint's own position units (#870):
+#: the one jaw record the tracker's stalled-jaw read takes on a ``gripper_sign_only`` scene,
+#: where the kernel's ``/openral/safe_action`` cannot see the target the backend holds.
+_APPLIED_JAW_TOPIC = "/openral/applied_jaw"
+
 #: Confidence on a region payload: the vision producer's own accepted-mask value, since the
 #: region is a gated, map-verified head-view measurement of the same object.
 _STALL_RAD = _HAL.stall_rad
@@ -1605,6 +1610,7 @@ class VisionAttachmentBridge:
         self._kept_clouds: deque[tuple[int, str, Any]] = deque(maxlen=8)
         self._kept_cloud_sub: Any = None
         self._grasp_event_pub: Any = None
+        self._applied_jaw_pub: Any = None
         # Issue #353: ``KIND_GRASP_OUTCOME`` on /openral/failure/hal (a FailureBusPublisher).
         self._failure_bus: Any = None
         # #418 tracking / on: the tracker's /openral/attachment_state, read only for the ack
@@ -1682,6 +1688,7 @@ class VisionAttachmentBridge:
             QoSReliabilityPolicy,
         )
         from sensor_msgs.msg import CameraInfo, Image
+        from sensor_msgs.msg import JointState as RosJointState
 
         # An event stream (issue #418): safety/e-stop class, nothing latched.
         self._grasp_event_pub = self._node.create_publisher(
@@ -1690,6 +1697,17 @@ class VisionAttachmentBridge:
             QoSProfile(
                 history=QoSHistoryPolicy.KEEP_LAST,
                 depth=10,
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.VOLATILE,
+            ),
+        )
+        # The applied jaw record (#870): control class, newest wins.
+        self._applied_jaw_pub = self._node.create_publisher(
+            RosJointState,
+            _APPLIED_JAW_TOPIC,
+            QoSProfile(
+                history=QoSHistoryPolicy.KEEP_LAST,
+                depth=1,
                 reliability=QoSReliabilityPolicy.RELIABLE,
                 durability=QoSDurabilityPolicy.VOLATILE,
             ),
@@ -1819,6 +1837,9 @@ class VisionAttachmentBridge:
         if self._grasp_event_pub is not None:
             self._node.destroy_publisher(self._grasp_event_pub)
             self._grasp_event_pub = None
+        if self._applied_jaw_pub is not None:
+            self._node.destroy_publisher(self._applied_jaw_pub)
+            self._applied_jaw_pub = None
         if self._failure_bus is not None:
             self._failure_bus.destroy()
             self._failure_bus = None
@@ -2283,10 +2304,16 @@ class VisionAttachmentBridge:
         targets = self._row_targets(action.joint_targets[-1], action.joint_names)
         if targets is None:
             return
+        jaws: dict[str, float] = {}
         for leg in self._legs:
             target = targets.get(leg.joint_name)
             if target is not None:
                 leg.trigger.command(target)
+                jaws[leg.joint_name] = target
+        if jaws and self._applied_jaw_pub is not None:
+            msg = self._applied_jaw_pub.msg_type()
+            msg.name, msg.position = list(jaws), list(jaws.values())
+            self._applied_jaw_pub.publish(msg)
 
     @_locked
     def clear_command(self) -> None:
