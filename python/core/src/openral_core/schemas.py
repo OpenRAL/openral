@@ -31,6 +31,7 @@ from typing import (
     Self,
     TypeAlias,
     TypeVar,
+    get_args,
 )
 
 from pydantic import (
@@ -1488,7 +1489,8 @@ def jaw_position_maps(
     command 0's own position (robosuite's integrated target starts at 0, mid-travel: the
     jaw 0.5 on ``normalized_close_symmetric``). A sign-only map therefore keeps state: build
     one per command stream. A gripper the manifest ties to no end effector (r1pro's hand) is
-    left out (placed as sent); every other unit error raises.
+    left out (placed as sent); every other unit error raises, and so does a ``convention``
+    that is no ``GripperConvention`` (a misspelt one would otherwise map as the identity).
 
     Example:
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
@@ -1505,6 +1507,11 @@ def jaw_position_maps(
         0.0
     """
     if convention is not None:
+        if convention not in get_args(GripperConvention):
+            raise ROSConfigError(
+                f"gripper convention {convention!r} is not a GripperConvention "
+                f"({', '.join(get_args(GripperConvention))})."
+            )
         description = description.model_copy(
             update={
                 "end_effectors": [

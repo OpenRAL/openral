@@ -370,3 +370,13 @@ def test_the_tracker_reads_the_scenes_sign_only_jaw() -> None:
     sign = TrackerSession(robot, gripper_sign_only=True, **kw).jaw_to_position
     linear = TrackerSession(robot, **kw).jaw_to_position
     assert (sign["panda_gripper"](0.5), linear["panda_gripper"](0.5)) == (0.0, 0.25)
+
+
+def test_a_misspelt_scene_convention_is_refused() -> None:
+    """CodeRabbit 4946821528: a ``convention`` that is no ``GripperConvention`` is a
+    ``ROSConfigError``, not the identity map."""
+    from openral_core import jaw_position_maps
+    from openral_core.exceptions import ROSConfigError
+
+    with pytest.raises(ROSConfigError, match="normalised_close_symmetric"):
+        jaw_position_maps(_robot(), convention="normalised_close_symmetric")
