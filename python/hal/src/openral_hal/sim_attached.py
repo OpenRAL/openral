@@ -37,6 +37,7 @@ the C++ kernel.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import threading
@@ -1438,11 +1439,11 @@ class SimAttachedHAL:
                 applied = compose_slot_group_action(
                     actions,
                     [joint.name for joint in self.description.joints],
-                    to_position=self._jaw_maps(),
+                    to_position=self._jaw_maps,
                 )
             except ROSConfigError:
                 applied = gripper_targets_action(
-                    actions, self.description, to_position=self._jaw_maps()
+                    actions, self.description, to_position=self._jaw_maps
                 )
         self._stager.commit(actions, applied=applied)
 
@@ -1881,8 +1882,13 @@ class SimAttachedHAL:
         getattr(_task_success_logger(), level)(event, **payload)
         print(f"{event} {json.dumps(payload, sort_keys=True)}", flush=True)
 
+    @functools.cached_property
     def _jaw_maps(self) -> dict[str, Callable[[float], float]]:
-        """``jaw_position_maps`` for this robot under its scene's gripper registration."""
+        """``jaw_position_maps`` for this robot under its scene's gripper registration.
+
+        Built once per HAL: a sign-only map holds the last non-zero command's target, so an
+        exact 0 records the jaw robosuite still drives to (CodeRabbit 4945968596).
+        """
         scene = self._scene_id()
         meta: dict[str, Any] = {}
         if scene is not None:

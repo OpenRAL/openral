@@ -1483,13 +1483,20 @@ def jaw_position_maps(
     robosuite's ``normalized_close_symmetric``: its +1 closes). ``sign_only`` is a scene
     registered ``gripper_sign_only`` (robosuite's ``PandaGripper``: RoboCasa, LIBERO), whose
     jaw follows only the command's sign, to an end: the sign is taken first, so +0.5 is the
-    closed jaw it gets, not a half-closed 0.25. A gripper the manifest ties to no end
-    effector (r1pro's hand) is left out (placed as sent); every other unit error raises.
+    closed jaw it gets, not a half-closed 0.25. An exact 0 moves robosuite's jaw target
+    nowhere, so it maps to the target of the last non-zero command; before any, to the
+    command 0's own position (robosuite's integrated target starts at 0, mid-travel: the
+    jaw 0.5 on ``normalized_close_symmetric``). A sign-only map therefore keeps state: build
+    one per command stream. A gripper the manifest ties to no end effector (r1pro's hand) is
+    left out (placed as sent); every other unit error raises.
 
     Example:
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
         >>> jaw_position_maps(d)["panda_gripper"](0.5)
         0.25
+        >>> sign = jaw_position_maps(d, sign_only=True)["panda_gripper"]
+        >>> sign(0.0), sign(0.5), sign(0.0), sign(-0.2), sign(0.0)
+        (0.5, 0.0, 0.0, 1.0, 1.0)
         >>> franka = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
         >>> jaw_position_maps(franka, convention="normalized_close_symmetric")["panda_gripper"](1.0)
         0.0
@@ -1513,14 +1520,19 @@ def jaw_position_maps(
     if not sign_only:
         return maps
 
-    # ponytail: an exact 0 holds the robosuite jaw where it is, read as mid-travel here.
-    def signed(f: Callable[[float], float]) -> Callable[[float], float]:
-        def to_position(command: float) -> float:
-            return f(float((command > 0.0) - (command < 0.0)))
+    # ponytail: robosuite ramps its target 0.2 per step toward the sign's end; the map
+    # records the end, so mid-ramp it leads the jaw by up to four steps.
+    def sign_first(to_position: Callable[[float], float]) -> Callable[[float], float]:
+        held = [to_position(0.0)]
 
-        return to_position
+        def signed(command: float) -> float:
+            if command > 0.0 or command < 0.0:
+                held[0] = to_position(1.0 if command > 0.0 else -1.0)
+            return held[0]
 
-    return {name: signed(f) for name, f in maps.items()}
+        return signed
+
+    return {name: sign_first(f) for name, f in maps.items()}
 
 
 def _gripper_mount(parent_of: Mapping[str, str], link: str) -> str:

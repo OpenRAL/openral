@@ -292,3 +292,52 @@ def test_a_tied_grippers_unit_error_reaches_the_caller() -> None:
     assert IsaacActionLayout.from_description(r1pro).to_position == ()
     for path in sorted((_REPO / "robots").glob("*/robot.yaml")):
         jaw_position_maps(RobotDescription.from_yaml(str(path)))  # every shipped robot maps
+
+
+def test_an_exact_zero_command_holds_the_sign_only_jaw_target() -> None:
+    """CodeRabbit 4945968596: robosuite's sign-only jaw integrates sign(command), so an exact
+    0 leaves its target where the last non-zero command put it; before any command the
+    target is robosuite's initial 0 (mid-travel, jaw 0.5)."""
+    from openral_core import jaw_position_maps
+
+    sign = jaw_position_maps(_robot(), sign_only=True)["panda_gripper"]
+    assert [sign(c) for c in (0.0, 0.5, 0.0, 0.0, -0.3, 0.0)] == [0.5, 0.0, 0.0, 0.0, 1.0, 1.0]
+    assert jaw_position_maps(_robot())["panda_gripper"](0.0) == 0.5  # linear: no state
+
+
+def test_a_grouped_exact_zero_is_recorded_as_the_held_jaw() -> None:
+    """CodeRabbit 4945968596, HAL side: a RoboCasa slot group's 0.0 gripper command after a
+    close is recorded as the closed jaw it holds, not 0.5 (the HAL keeps one map per run)."""
+    pytest.importorskip("openral_sim")
+    from types import SimpleNamespace
+
+    import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
+    from openral_hal.sim_attached import SimAttachedHAL
+
+    from tests.unit.fakes.fake_sim_env import GroupStepFakeSimEnv
+
+    robot = _robot()
+    env = GroupStepFakeSimEnv(action_dim=12)
+    scene: Any = SimpleNamespace(id="robocasa/PickPlaceCounterToSink")
+    env.scene = scene
+    hal = SimAttachedHAL(env, robot)
+    hal.connect()
+    for tick, close in enumerate((0.5, 0.0), start=1):
+        common = {"tick_index": tick, "tick_group_size": 2, "runner_session_id": 0xB0B}
+        hal.send_action(
+            Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.0] * 6], **common)
+        )
+        hal.send_action(
+            Action(
+                control_mode=ControlMode.GRIPPER_POSITION,
+                gripper=[close],
+                ee_name="panda_gripper",
+                **common,
+            )
+        )
+        applied = hal.last_applied_action
+        assert applied is not None
+        assert applied.joint_names is not None
+        assert applied.joint_targets is not None
+        held = dict(zip(applied.joint_names, applied.joint_targets[0], strict=True))
+        assert held["panda_gripper"] == 0.0
