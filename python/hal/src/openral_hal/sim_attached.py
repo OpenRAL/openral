@@ -54,7 +54,7 @@ from openral_core import (
     ClockAuthority,
     RobotDescription,
     check_time_base,
-    gripper_command_to_position,
+    jaw_position_maps,
 )
 from openral_core.exceptions import (
     ROSConfigError,
@@ -134,64 +134,6 @@ def _task_success_logger() -> Any:  # noqa: ANN401  # reason: structlog's BoundL
     import time would keep emitting through the pipeline that existed then.
     """
     return structlog.get_logger(_TASK_SUCCESS_LOGGER)
-
-
-def jaw_position_maps(
-    description: RobotDescription, *, convention: str | None = None, sign_only: bool = False
-) -> dict[str, Callable[[float], float]]:
-    """Per gripper joint: a ``GRIPPER_POSITION`` command -> the jaw position the sim drives.
-
-    ``gripper_command_to_position`` (#864): the one conversion a gripper slot gets where it
-    becomes a joint column (``slot_group_targets``). ``convention`` is a scene's declared
-    ``gripper_convention``, read in place of every gripper end effector's (LIBERO drives
-    franka_panda, ``normalized_open_unit``, with robosuite's ``normalized_close_symmetric``:
-    its +1 closes; the loader's ``scene_gripper_convention`` rule). ``sign_only`` is a
-    scene registered ``gripper_sign_only`` (robosuite's ``PandaGripper``: RoboCasa, LIBERO),
-    whose jaw follows only the command's sign, to an end: the sign is taken first, so +0.5
-    is the closed jaw it gets, not a half-closed 0.25 outside the grasp trigger's close
-    band. A gripper the manifest ties to no end effector (r1pro's hand) is left out:
-    placed as sent.
-
-    Example:
-        >>> from openral_core import RobotDescription
-        >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
-        >>> (
-        ...     jaw_position_maps(d)["panda_gripper"](0.5),
-        ...     jaw_position_maps(d, sign_only=True)["panda_gripper"](0.5),
-        ... )
-        (0.25, 0.0)
-        >>> franka = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
-        >>> jaw_position_maps(franka, convention="normalized_close_symmetric")["panda_gripper"](1.0)
-        0.0
-    """
-    if convention is not None:
-        description = description.model_copy(
-            update={
-                "end_effectors": [
-                    e.model_copy(update={"command_convention": convention})
-                    if e.actuated and e.kind != "tool"
-                    else e
-                    for e in description.end_effectors
-                ]
-            }
-        )
-    maps: dict[str, Callable[[float], float]] = {}
-    for joint in description.joints:
-        if joint.role != "gripper":
-            continue
-        try:
-            maps[joint.name] = gripper_command_to_position(description, joint.name)
-        except ROSConfigError:
-            continue
-    if not sign_only:
-        return maps
-
-    # ponytail: an exact 0 holds the robosuite jaw where it is, read as mid-travel here;
-    # the held position would need robosuite's integrated target.
-    def signed(f: Callable[[float], float]) -> Callable[[float], float]:
-        return lambda c: f(float(np.sign(c)))
-
-    return {name: signed(f) for name, f in maps.items()}
 
 
 def _spec_id(spec: object) -> str | None:

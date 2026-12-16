@@ -1410,18 +1410,11 @@ def gripper_command_to_position(
         raise ROSConfigError(
             f"{joint_name!r} is not a role='gripper' joint of {description.name!r}."
         )
-    declared = [
-        ee
-        for ee in description.end_effectors
-        if ee.actuated and ee.kind != "tool" and ee.command_convention is not None
-    ]
-    drivers = [ee for ee in declared if ee.name == joint_name] or (
-        declared if len(grippers) == 1 else []
-    )
-    if declared and not drivers:
+    drivers = _gripper_drivers(description, joint_name)
+    if drivers is None:
         raise ROSConfigError(
-            f"no end effector of {description.name!r} can be tied to gripper {joint_name!r} "
-            f"(end effectors {[ee.name for ee in declared]}), so its command's unit is unknown."
+            f"no end effector of {description.name!r} can be tied to gripper {joint_name!r}, "
+            "so its command's unit is unknown."
         )
     conventions = {ee.command_convention for ee in drivers}
     if len(conventions) > 1:
@@ -1454,6 +1447,80 @@ def gripper_command_to_position(
         return closed + fraction * (opened - closed)
 
     return to_position
+
+
+def _gripper_drivers(
+    description: RobotDescription, joint_name: str
+) -> list[EndEffectorSpec] | None:
+    """End effectors whose ``command_convention`` drives gripper ``joint_name``; ``None``: untied.
+
+    The actuated non-``tool`` end effector named like the joint, else on a robot with one
+    gripper joint every actuated non-``tool`` one (``gripper_command_to_position``'s rule).
+    ``None`` when the robot declares conventions but none can be tied to this joint (r1pro's
+    hand); ``[]`` when it declares none (the joint's value is its own).
+    """
+    declared = [
+        ee
+        for ee in description.end_effectors
+        if ee.actuated and ee.kind != "tool" and ee.command_convention is not None
+    ]
+    single = sum(1 for j in description.joints if j.role == "gripper") == 1
+    drivers = [ee for ee in declared if ee.name == joint_name] or (declared if single else [])
+    return None if declared and not drivers else drivers
+
+
+def jaw_position_maps(
+    description: RobotDescription, *, convention: str | None = None, sign_only: bool = False
+) -> dict[str, Callable[[float], float]]:
+    """Per gripper joint: a ``GRIPPER_POSITION`` command -> the jaw position the sim drives.
+
+    THE conversion a gripper command gets where it becomes a joint column (#864), shared by
+    the HAL's slot groups (``SimAttachedHAL``), the object tracker's stalled-jaw read
+    (``TrackerSession.jaw_to_position``) and the Isaac action layout
+    (``IsaacActionLayout.to_position``): ``gripper_command_to_position`` per joint.
+    ``convention`` is a scene's registered ``gripper_convention``, read in place of every
+    gripper end effector's (LIBERO drives franka_panda, ``normalized_open_unit``, with
+    robosuite's ``normalized_close_symmetric``: its +1 closes). ``sign_only`` is a scene
+    registered ``gripper_sign_only`` (robosuite's ``PandaGripper``: RoboCasa, LIBERO), whose
+    jaw follows only the command's sign, to an end: the sign is taken first, so +0.5 is the
+    closed jaw it gets, not a half-closed 0.25. A gripper the manifest ties to no end
+    effector (r1pro's hand) is left out (placed as sent); every other unit error raises.
+
+    Example:
+        >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
+        >>> jaw_position_maps(d)["panda_gripper"](0.5)
+        0.25
+        >>> franka = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
+        >>> jaw_position_maps(franka, convention="normalized_close_symmetric")["panda_gripper"](1.0)
+        0.0
+    """
+    if convention is not None:
+        description = description.model_copy(
+            update={
+                "end_effectors": [
+                    e.model_copy(update={"command_convention": convention})
+                    if e.actuated and e.kind != "tool"
+                    else e
+                    for e in description.end_effectors
+                ]
+            }
+        )
+    maps = {
+        j.name: gripper_command_to_position(description, j.name)
+        for j in description.joints
+        if j.role == "gripper" and _gripper_drivers(description, j.name) is not None
+    }
+    if not sign_only:
+        return maps
+
+    # ponytail: an exact 0 holds the robosuite jaw where it is, read as mid-travel here.
+    def signed(f: Callable[[float], float]) -> Callable[[float], float]:
+        def to_position(command: float) -> float:
+            return f(float((command > 0.0) - (command < 0.0)))
+
+        return to_position
+
+    return {name: signed(f) for name, f in maps.items()}
 
 
 def _gripper_mount(parent_of: Mapping[str, str], link: str) -> str:

@@ -92,7 +92,7 @@ from openral_core import (
     TaskSpec,
     check_urdf_curve,
     collision_boxes_aabb,
-    gripper_command_to_position,
+    jaw_position_maps,
     scale_intrinsics_to,
     sim_scene_description,
 )
@@ -266,18 +266,13 @@ class IsaacActionLayout:
                 return "base"
             return "gripper" if j.role == "gripper" else "arm"
 
-        maps = []
-        for j in desc.joints:
-            if j.role == "gripper":
-                try:
-                    maps.append((j.name, gripper_command_to_position(desc, j.name)))
-                except ROSConfigError:
-                    continue  # no end effector tied to the joint (r1pro's hand): as sent
         return cls(
             joints=tuple(j.name for j in desc.joints),
             roles=tuple(role(j) for j in desc.joints),
             end_effectors=tuple(e.name for e in desc.end_effectors),
-            to_position=tuple(maps),
+            # A gripper tied to no end effector (r1pro's hand) has no map: placed as sent;
+            # any other unit error refuses the layout (CodeRabbit 4945968611).
+            to_position=tuple(jaw_position_maps(desc).items()),
         )
 
     @property

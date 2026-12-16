@@ -204,8 +204,9 @@ def test_a_part_close_on_a_sign_only_jaw_arms_on_the_full_close_robosuite_applie
     ``gripper_sign_only`` the one conversion takes the sign first (``jaw_position_maps``)."""
     pytest.importorskip("openral_sim")
     import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
+    from openral_core import jaw_position_maps
     from openral_core.schemas import Action, ControlMode
-    from openral_hal.sim_attached import gripper_targets_action, jaw_position_maps
+    from openral_hal.sim_attached import gripper_targets_action
     from openral_sim.registry import SCENES
 
     assert SCENES.meta("robocasa/PickPlaceCounterToSink").get("gripper_sign_only") is True

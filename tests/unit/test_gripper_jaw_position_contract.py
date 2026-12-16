@@ -180,7 +180,7 @@ def test_libero_reads_its_scene_convention_and_the_sign() -> None:
     closed (0.0), not the open 1.0 the end effector's own convention would read."""
     pytest.importorskip("openral_sim")
     import openral_sim.backends.libero  # noqa: F401  # registers the LIBERO suites
-    from openral_hal.sim_attached import jaw_position_maps
+    from openral_core import jaw_position_maps
     from openral_sim.registry import SCENES
 
     meta = next(SCENES.meta(s) for s in SCENES.names() if s.startswith("libero"))
@@ -260,3 +260,35 @@ def test_the_lifecycle_feeds_the_trigger_one_unit_grouped_or_not(
         row = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[_row(robot, column)])
         HALLifecycleNodeBase._fold_applied_command(node, bridge, row)
         assert leg.trigger.last_command == column
+
+
+def _without_gripper_limits(robot: RobotDescription) -> RobotDescription:
+    return robot.model_copy(
+        update={
+            "joints": [
+                j.model_copy(update={"position_limits": None}) if j.role == "gripper" else j
+                for j in robot.joints
+            ]
+        }
+    )
+
+
+def test_a_tied_grippers_unit_error_reaches_the_caller() -> None:
+    """CodeRabbit 4945968611: only a gripper tied to no end effector (r1pro's hand) is placed
+    as sent. A tied normalised gripper with no ``position_limits`` to map onto must refuse,
+    not fall back to the identity (+1 would open the panda's jaw)."""
+    pytest.importorskip("openral_sim")
+    from openral_core import jaw_position_maps
+    from openral_core.exceptions import ROSConfigError
+    from openral_sim.backends.isaac_sim import IsaacActionLayout
+
+    bare = _without_gripper_limits(_robot())
+    with pytest.raises(ROSConfigError, match="position_limits"):
+        IsaacActionLayout.from_description(bare)
+    with pytest.raises(ROSConfigError, match="position_limits"):
+        jaw_position_maps(bare)
+    r1pro = _robot("r1pro")
+    assert jaw_position_maps(r1pro) == {}  # untied hand: placed as sent
+    assert IsaacActionLayout.from_description(r1pro).to_position == ()
+    for path in sorted((_REPO / "robots").glob("*/robot.yaml")):
+        jaw_position_maps(RobotDescription.from_yaml(str(path)))  # every shipped robot maps
