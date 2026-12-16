@@ -483,10 +483,13 @@ def _real_panda_and_manifest() -> tuple[Any, Any]:
     except Exception as exc:  # reason: description fetch is a network dependency
         pytest.skip(f"panda_mj_description unavailable: {exc}")
     manifest = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml").model_dump()
-    for joint in manifest["joints"]:
+    for joint in [*manifest["joints"], *manifest["mimic_joints"]]:
         sim_name = joint.get("sim_joint_name") or ""
         if sim_name.startswith("robot0_joint"):
             joint["sim_joint_name"] = sim_name.removeprefix("robot0_")
+        elif sim_name.startswith("gripper0_right_finger_joint"):
+            # The finger pads (#861): robosuite's `gripper0_right_` prefix, bare upstream.
+            joint["sim_joint_name"] = sim_name.removeprefix("gripper0_right_")
     return panda, RobotDescription.model_validate(manifest)
 
 
