@@ -359,17 +359,43 @@ def test_a_grouped_exact_zero_is_recorded_as_the_held_jaw() -> None:
         assert held["panda_gripper"] == 0.0
 
 
-def test_the_tracker_reads_the_scenes_sign_only_jaw() -> None:
-    """Review summary / CodeRabbit 4945968629: on a sign-only RoboCasa scene the tracker's
-    stalled-jaw read maps a +0.5 close to the closed jaw the HAL records (0.0), not the
-    manifest's linear 0.25; with no scene registration (Isaac) it stays linear."""
+def _jaw(record: Action | None) -> float:
+    assert record is not None
+    assert record.joint_targets is not None
+    names = record.joint_names or [j.name for j in _robot().joints]  # full-dof row: manifest order
+    return dict(zip(names, record.joint_targets[-1], strict=True))["panda_gripper"]
+
+
+def test_the_tracker_and_the_hal_agree() -> None:
+    """Review summary: one source of truth. On a sign-only scene the tracker's command stream
+    (the kernel's ``/openral/safe_action``) cannot see robosuite's integrated target, so it
+    derives no ATTACH from commands there: the HAL's trigger, which reads the held target,
+    is the one ATTACH source. Elsewhere both convert with ``jaw_position_maps``: the same
+    command gives the same jaw."""
     from openral_world_state.object_tracker.session import TrackerSession
 
     robot = _robot()
     kw: dict[str, Any] = {"cell_m": 0.015, "grounding_wait_s": 5.0, "derive_attach": True}
-    sign = TrackerSession(robot, gripper_sign_only=True, **kw).jaw_to_position
+    sign_only = TrackerSession(robot, gripper_sign_only=True, **kw)
+    assert sign_only.jaw_to_position == {}
     linear = TrackerSession(robot, **kw).jaw_to_position
-    assert (sign["panda_gripper"](0.5), linear["panda_gripper"](0.5)) == (0.0, 0.25)
+    from openral_hal.sim_attached import SimAttachedHAL
+
+    from tests.unit.fakes.fake_sim_env import GroupStepFakeSimEnv
+
+    hal = SimAttachedHAL(GroupStepFakeSimEnv(action_dim=12), robot)  # no held target: Isaac
+    hal.connect()
+    common = {"tick_index": 1, "tick_group_size": 2, "runner_session_id": 0xB0B}
+    hal.send_action(Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.0] * 6], **common))
+    hal.send_action(
+        Action(
+            control_mode=ControlMode.GRIPPER_POSITION,
+            gripper=[0.3],
+            ee_name="panda_gripper",
+            **common,
+        )
+    )
+    assert _jaw(hal.last_applied_action) == pytest.approx(linear["panda_gripper"](0.3))
 
 
 def test_a_misspelt_scene_convention_is_refused() -> None:

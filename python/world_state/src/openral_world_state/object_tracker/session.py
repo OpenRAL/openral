@@ -465,8 +465,12 @@ class TrackerSession:
         """Model every gripper and start with no tracks and no goals.
 
         ``gripper_convention`` / ``gripper_sign_only`` are the sim scene's gripper registration
-        (``SCENES.register``), the same the scene-attached HAL converts a slot group's command
-        with (``jaw_position_maps``): one conversion for the HAL's record and this read.
+        (``SCENES.register``). The convention is the one the scene-attached HAL converts a
+        command with (``jaw_position_maps``). On a ``gripper_sign_only`` scene (robosuite's
+        ``PandaGripper`` integrates the command's sign) the jaw target is the backend's own
+        state, which the HAL reads and this session's command stream (the kernel's
+        ``/openral/safe_action``) cannot see, so the session derives no ATTACH from commands
+        there: the HAL's grasp trigger, reading the held target, is the one ATTACH source.
         """
         self.description = description
         self.mode = mode
@@ -503,7 +507,7 @@ class TrackerSession:
                 max_track_fit_age_s=self.tracker.params.max_age_s,
             )
             cal = joint.closure_calibration
-            if derive_attach and cal is not None:
+            if derive_attach and cal is not None and not gripper_sign_only:
                 self._stall[joint.name] = JawStallDetector(
                     cal.closed_position,
                     cal.closed_rest_offset + cal.stall_gap,
@@ -512,9 +516,7 @@ class TrackerSession:
         # Each stalled-jaw read's command map into the jaw's position units (#861), built here so
         # a manifest it refuses fails the session, not a command callback mid-run. The node
         # applies it to a gripper slot's command only (``jaw_commands``); a row is a position.
-        maps = jaw_position_maps(
-            description, convention=gripper_convention, sign_only=gripper_sign_only
-        )
+        maps = jaw_position_maps(description, convention=gripper_convention)
         self.jaw_to_position = {name: maps[name] for name in self._stall}
         self._joints = frozenset(j.name for j in description.joints)
         # (stamp_ns, complete joint state): the hand pose at the start of a hold, for a late ATTACH.

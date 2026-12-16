@@ -772,7 +772,8 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             # The kernel's hand-link set (DeployRuntime.workspace_contact_wrist_links).
             self.declare_parameter("wrist_links", 1)
             # The sim scene's gripper registration (the CLI resolves it from SCENES): the
-            # HAL's slot-group jaw conversion, so this node reads a command the same way.
+            # HAL's jaw convention, so this node reads a command the same way; on a sign-only
+            # scene the session derives no ATTACH from commands (the HAL's trigger does).
             self.declare_parameter("gripper_convention", "")
             self.declare_parameter("gripper_sign_only", False)
             # MUST equal the kernel's tracked_release_timeout_s and the voxel bridge's
