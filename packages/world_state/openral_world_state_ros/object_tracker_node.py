@@ -771,6 +771,10 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             self.declare_parameter("release_dwell_s", RELEASE_DWELL_S)
             # The kernel's hand-link set (DeployRuntime.workspace_contact_wrist_links).
             self.declare_parameter("wrist_links", 1)
+            # The sim scene's gripper registration (the CLI resolves it from SCENES): the
+            # HAL's slot-group jaw conversion, so this node reads a command the same way.
+            self.declare_parameter("gripper_convention", "")
+            self.declare_parameter("gripper_sign_only", False)
             # MUST equal the kernel's tracked_release_timeout_s and the voxel bridge's
             # released_clear_timeout_s (the launch passes one value to all three).
             self.declare_parameter("released_clear_timeout_s", RELEASED_CLEAR_TIMEOUT_S)
@@ -905,6 +909,8 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 derive_attach=True,
                 wrist_links=int(self._p("wrist_links")),
                 mode=mode,
+                gripper_convention=str(self._p("gripper_convention")) or None,
+                gripper_sign_only=bool(self._p("gripper_sign_only")),
                 params=TrackerParams(
                     search_start_s=float(self._p("search_start_s")),
                     search_max_s=float(self._p("search_max_s")),

@@ -3400,22 +3400,27 @@ def test_deploy_vision_attachment_off_forwards_nothing(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize(
-    ("scene", "expected"),
+    ("scene", "expected", "sign_only"),
     [
-        # robosuite environments: -1 opens, +1 closes.
-        ("libero_pnp", "normalized_close_symmetric"),
-        ("robocasa_pnp", "normalized_close_symmetric"),
-        ("behavior_r1pro", "normalized_open_symmetric"),
+        # robosuite environments: -1 opens, +1 closes, and the jaw follows only the sign.
+        ("libero_pnp", "normalized_close_symmetric", True),
+        ("robocasa_pnp", "normalized_close_symmetric", True),
+        ("behavior_r1pro", "normalized_open_symmetric", False),
         # A bare twin: the robot's own end effector encoding applies.
-        ("so101_box", ""),
+        ("so101_box", "", False),
     ],
 )
-def test_scene_gripper_convention_comes_from_the_scene_registry(scene: str, expected: str) -> None:
-    from openral_cli.deploy_sim import _scene_gripper_convention
+def test_scene_gripper_convention_comes_from_the_scene_registry(
+    scene: str, expected: str, sign_only: bool
+) -> None:
+    """The registration the launch hands the safety kernel, the runner and (#864, CodeRabbit
+    4945968629) the object tracker, which converts a jaw command as the HAL does."""
+    from openral_cli.deploy_sim import _scene_gripper_registration
 
     repo = Path(__file__).resolve().parents[2]
-    assert _scene_gripper_convention(repo / "scenes" / "deploy" / f"{scene}.yaml") == expected
-    assert _scene_gripper_convention(None) == ""
+    config = repo / "scenes" / "deploy" / f"{scene}.yaml"
+    assert _scene_gripper_registration(config) == (expected, sign_only)
+    assert _scene_gripper_registration(None) == ("", False)
 
 
 def _tracking(scene: str, mode: str) -> Any:

@@ -58,7 +58,7 @@ from openral_core import (
     TrackedObject,
     TrackedObjectSet,
     TrackStatus,
-    gripper_command_to_position,
+    jaw_position_maps,
 )
 from openral_core.exceptions import ROSConfigError
 from openral_core.geometry import (
@@ -459,8 +459,15 @@ class TrackerSession:
         derive_attach: bool = False,
         wrist_links: int = 1,
         mode: TrackingMode = TrackingMode.TRACKING,
+        gripper_convention: str | None = None,
+        gripper_sign_only: bool = False,
     ) -> None:
-        """Model every gripper and start with no tracks and no goals."""
+        """Model every gripper and start with no tracks and no goals.
+
+        ``gripper_convention`` / ``gripper_sign_only`` are the sim scene's gripper registration
+        (``SCENES.register``), the same the scene-attached HAL converts a slot group's command
+        with (``jaw_position_maps``): one conversion for the HAL's record and this read.
+        """
         self.description = description
         self.mode = mode
         self.frame_id = description.base_frame
@@ -505,9 +512,10 @@ class TrackerSession:
         # Each stalled-jaw read's command map into the jaw's position units (#861), built here so
         # a manifest it refuses fails the session, not a command callback mid-run. The node
         # applies it to a gripper slot's command only (``jaw_commands``); a row is a position.
-        self.jaw_to_position = {
-            name: gripper_command_to_position(description, name) for name in self._stall
-        }
+        maps = jaw_position_maps(
+            description, convention=gripper_convention, sign_only=gripper_sign_only
+        )
+        self.jaw_to_position = {name: maps[name] for name in self._stall}
         self._joints = frozenset(j.name for j in description.joints)
         # (stamp_ns, complete joint state): the hand pose at the start of a hold, for a late ATTACH.
         self._joint_history: deque[tuple[int, dict[str, float]]] = deque(

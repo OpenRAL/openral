@@ -341,3 +341,16 @@ def test_a_grouped_exact_zero_is_recorded_as_the_held_jaw() -> None:
         assert applied.joint_targets is not None
         held = dict(zip(applied.joint_names, applied.joint_targets[0], strict=True))
         assert held["panda_gripper"] == 0.0
+
+
+def test_the_tracker_reads_the_scenes_sign_only_jaw() -> None:
+    """Review summary / CodeRabbit 4945968629: on a sign-only RoboCasa scene the tracker's
+    stalled-jaw read maps a +0.5 close to the closed jaw the HAL records (0.0), not the
+    manifest's linear 0.25; with no scene registration (Isaac) it stays linear."""
+    from openral_world_state.object_tracker.session import TrackerSession
+
+    robot = _robot()
+    kw: dict[str, Any] = {"cell_m": 0.015, "grounding_wait_s": 5.0, "derive_attach": True}
+    sign = TrackerSession(robot, gripper_sign_only=True, **kw).jaw_to_position
+    linear = TrackerSession(robot, **kw).jaw_to_position
+    assert (sign["panda_gripper"](0.5), linear["panda_gripper"](0.5)) == (0.0, 0.25)

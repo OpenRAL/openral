@@ -4437,6 +4437,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         LaunchConfiguration("tracked_release_timeout_s").perform(context)
     )
     gripper_convention = LaunchConfiguration("gripper_convention").perform(context)
+    gripper_sign_only = LaunchConfiguration("gripper_sign_only").perform(context).lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     envelope = compute_intersection(
         description,
         skill=None,
@@ -6812,6 +6817,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     "release_dwell_s": RELEASE_DWELL_S,
                     # The kernel's hand-link set: one wrist definition for both.
                     "wrist_links": workspace_contact_wrist_links,
+                    # The scene's jaw conversion, the HAL's (`jaw_position_maps`).
+                    "gripper_convention": gripper_convention,
+                    "gripper_sign_only": gripper_sign_only,
                     "object_queries_json": object_queries_json,
                     # The station's declared place zones: the region of a place
                     # declaration naming one (`TrackerSession.place_region`).
@@ -7565,6 +7573,15 @@ def generate_launch_description() -> LaunchDescription:
                 "bounds GRIPPER_* chunks by this convention's range and the runner "
                 "refuses a skill that emits another one. Empty: each end "
                 "effector's own command_convention (real robots, bare twins)."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "gripper_sign_only",
+            default_value="false",
+            description=(
+                "Whether the simulated scene's gripper follows only its command's sign "
+                "(SCENES.register gripper_sign_only: RoboCasa, LIBERO), resolved by the CLI. "
+                "The object tracker converts a slot's jaw command with it, as the HAL does."
             ),
         ),
         DeclareLaunchArgument(
