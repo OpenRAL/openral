@@ -285,8 +285,8 @@ joints:
     #   stall far enough to read as held (the trigger's documented false negative).
     # - settle_tolerance 0.01: ~3x the largest settled hold span (0.0036); a closing jaw
     #   steps 0.04-0.17 per tick in the twin, far outside it.
-    # ISAAC ONLY: RoboCasa's MuJoCo path reports gripper0_right_finger_joint1's raw qpos
-    # (0-0.04 m), not this [0, 1] fraction, so these thresholds do not fit it there.
+    # MEASURED IN ISAAC ONLY: RoboCasa's MuJoCo path reports the same [0, 1] fraction (the
+    # `sim.grippers` entry, #861), but its jaw dynamics were not re-measured against these.
     # UNVERIFIED ON A REAL PANDA (no real panda_mobile HAL exists): re-measure on hardware
     # before any real `grasp_allowance_enabled` deploy. Safety-WG item; a hazard-log row is
     # owed (the calibration feeds the grasp trigger and so the kernel's grasp allowance).
@@ -1617,14 +1617,31 @@ allowed_collision_pairs:
 # default, not measured on a rig (robosuite's own control_freq is 20 Hz). A
 # skill trained at another rate declares action_contract.control_freq_hz and
 # the runner refuses the mismatch.
+# The gripper channel's unit on MuJoCo (#861), the MakerMods Metal convention: RoboCasa's
+# finger_joint1 qpos is metres (0..0.04), but the channel is the [0 closed, 1 open] fraction
+# Isaac reports and `urdf_curve` / closure_calibration / position_limits are written in.
+# `affine_low_high` makes SimAttachedHAL.read_state publish (qpos - 0) / 0.04, so every
+# /joint_states consumer (kernel, self-filter, tracker, grasp trigger) sees one unit on both
+# backends. qpos_addrs / write_mode are read only by a bare MuJoCo twin (hal.sim names
+# PandaMobileHAL, so none is built): finger_joint1's address in the bare PandaOmron MJCF.
+sim:
+  grippers:
+    - joint: "panda_gripper"
+      ctrl_range: [0.0, 0.04]
+      qpos_addrs: [11]
+      qpos_scale: 0.04
+      read_mode: "affine_low_high"
+      write_mode: "normalised"
+
 action_spec:
   control_freq_hz: 30.0
 
 # No real-HW HAL adapter (yet) -- robosuite owns the physics.
 sdk_kind: "open"
 # Explicit sim/real HAL entrypoints (resolved by openral_hal.build_hal).
-# No `sim:` block (the in-process PandaMobileHAL twin owns its own MuJoCo model),
-# so sim is named explicitly rather than derived. Real path: Stage 3 of the
+# The `sim:` block above carries only the gripper channel unit; the in-process
+# PandaMobileHAL twin owns its own model, so no MuJoCo twin is derived from it and
+# hal.sim is named explicitly. Real path: Stage 3 of the
 # Nav2 generic mobile-base properties rollout.
 hal:
   sim: "openral_hal.panda_mobile:PandaMobileHAL"

@@ -151,6 +151,42 @@ def test_the_open_jaw_leaves_the_space_between_the_fingers_free() -> None:
 
 
 @pytest.mark.parametrize("name", _ROBOTS)
+def test_the_robocasa_joint_state_is_the_isaac_fraction_and_poses_the_fingers(
+    name: str, omron: tuple[object, object]
+) -> None:
+    """#861: RoboCasa's /joint_states value for panda_gripper is the [0, 1] fraction Isaac
+    reports (not finger_joint1's metres), and the kernel FK fed THAT value puts the left
+    finger where robosuite does. Before the manifest's ``sim.grippers`` entry the HAL
+    published metres, which the curve read as a 25x more closed jaw."""
+    from openral_hal.sim_attached import SimAttachedHAL
+
+    from tests.unit.fakes.fake_sim_env import FakeSimEnv
+
+    model, data = omron
+    m = model
+    robot = _robot(name)
+    hal = SimAttachedHAL(FakeSimEnv(action_dim=12, handles=(model, data)), robot)
+    hal.connect()
+    j1 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "gripper0_right_finger_joint1")
+    j2 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "gripper0_right_finger_joint2")
+    finger = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "gripper0_right_leftfinger")
+    link7 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "robot0_link7")
+    for f in (0.0, 0.25, 0.6, 1.0):
+        mujoco.mj_resetData(m, data)
+        data.qpos[m.jnt_qposadr[j1]] = 0.04 * f  # type: ignore[attr-defined]  # reason: MjData
+        data.qpos[m.jnt_qposadr[j2]] = -0.04 * f  # type: ignore[attr-defined]  # reason: MjData
+        mujoco.mj_kinematics(m, data)
+        state = hal.read_state()
+        reported = state.position[state.name.index("panda_gripper")]
+        assert reported == pytest.approx(f, abs=1e-9), f"finger qpos {0.04 * f} m"
+        kernel = link_transform(
+            robot, "panda_link7", "panda_finger_pair", {"panda_gripper": reported}
+        )
+        mjcf = np.linalg.inv(_tf(data, link7)) @ _tf(data, finger)
+        assert np.allclose(kernel, mjcf, atol=1e-6), f"opening {f}"
+
+
+@pytest.mark.parametrize("name", _ROBOTS)
 def test_the_kernel_params_carry_the_mimic_and_the_curve_on_the_gripper_column(name: str) -> None:
     robot = _robot(name)
     params = with_joint_curves(collision_params_from_description(robot), robot)

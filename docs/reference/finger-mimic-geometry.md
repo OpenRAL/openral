@@ -266,9 +266,10 @@ not start. The maintainer's decision was to give it the OpenArm's model.
   25 openings (≤ 1 mm); the open-jaw midpoint at the pads > 20 mm clear; kernel params (kind 2
   leader, kind 4 follower on the same column, multiplier −1, curve points); the tracker's
   `HandModel` and `TrackerSession` construct.
-- **Units trap, RoboCasa.** The RoboCasa (MuJoCo) path reports `gripper0_right_finger_joint1`'s
-  raw qpos in metres (0–0.04), not the fraction, so through the curve the kernel poses the
-  fingers at 1/25 of their opening, nearly closed. No regression (the fingers were unchecked),
-  but the kernel's finger check is only right in Isaac until that reading is fixed.
+- **Channel unit, both backends.** `sim.grippers` (`panda_gripper`, `read_mode:
+  affine_low_high`, `ctrl_range: [0, 0.04]`, MakerMods Metal's convention) makes
+  `SimAttachedHAL.read_state` publish RoboCasa's `gripper0_right_finger_joint1` qpos as the same
+  `[0, 1]` fraction Isaac reports. Before it, RoboCasa published metres (0–0.04), so the kernel
+  drew the jaw at 1/25 of its opening (3.2 mm against 80 mm, fully open).
 - **Owed:** Safety-WG review and a hazard-log row (the two new exempt pairs, the trusted
-  actuator mirror, the RoboCasa units residual); `panda_hand` is still unmodelled (pre-existing).
+  actuator mirror); `panda_hand` is still unmodelled (pre-existing).

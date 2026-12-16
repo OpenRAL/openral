@@ -42,11 +42,11 @@ Both fingers are rigid links of the kernel's collision model, the OpenArm patter
 - A grasp is admitted by the grasp-region exemption (ADR-0115); `grasp_contact_links()` is
   both fingers.
 
-Units trap: the RoboCasa (MuJoCo) path reports the finger in metres, not the `[0, 1]`
-fraction, so there the curve puts the fingers at about 1/25 of their real opening (nearly
-closed). The fingers were not modelled at all before #861, so nothing got less
-conservative, but the RoboCasa reading is owed a fix before the kernel's finger check is
-trusted there.
+Channel unit, both backends: `/joint_states` carries the `[0, 1]` fraction on Isaac (the
+sidecar) and on RoboCasa/MuJoCo, where the manifest's `sim.grippers` entry
+(`read_mode: affine_low_high`, `ctrl_range: [0, 0.04]`, the MakerMods Metal convention) makes
+`SimAttachedHAL.read_state` publish finger_joint1's qpos / 0.04 instead of metres. Before it,
+RoboCasa published metres and the kernel drew the jaw 25x too closed (#861).
 
 ## Grasp-trigger calibration
 
@@ -54,7 +54,8 @@ trusted there.
 thresholds, in the measured `[0, 1]` fraction. They are sim-measured (2026-12-15, #861) in
 the Isaac Sim 6.1 import of this manifest (the same robot the warehouse deploy scene
 spawns), driven through `SimAttachedHAL` at the deploy's 30 Hz control and joint-state rate,
-on the sim clock. They hold for Isaac only: RoboCasa reports the finger in metres.
+on the sim clock. RoboCasa reports the same fraction (the `sim.grippers` entry below), but
+the thresholds were measured in Isaac only, not re-measured on RoboCasa's jaw dynamics.
 
 - **Empty closes** at the Panda ready pose, nothing between the fingers: open → closed three
   times, half-open → closed, and part-closed commands the jaw tracks.
