@@ -1218,13 +1218,21 @@ def _check_rskill_compatibility(
 
     manifest = load_rskill_manifest(weights_uri)
 
-    # ``sim run`` steps the env with one JOINT_POSITION row (no slots passed to
-    # ``PolicyIOCodec.to_robot_action``); a slotted contract would silently lose
-    # its slot semantics (e.g. a close-symmetric gripper would open the jaw).
-    if manifest.action_contract is not None and manifest.action_contract.slots:
+    # On a ``robot_unit_io`` scene ``sim run`` steps the env with one JOINT_POSITION
+    # row (no slots passed to ``PolicyIOCodec.to_robot_action``), so a slotted contract
+    # would silently lose its slot semantics (e.g. a close-symmetric gripper would open
+    # the jaw). Native-action scenes take the raw policy vector and are unaffected.
+    from openral_sim.registry import SCENES
+
+    if (
+        manifest.action_contract is not None
+        and manifest.action_contract.slots
+        and SCENES.meta(str(env_cfg.scene.id)).get("robot_unit_io") is True
+    ):
         raise ROSConfigError(
             f"rSkill {manifest.name!r} declares action_contract.slots, which 'openral sim run' "
-            "does not honour; use 'openral deploy sim', which dispatches per slot."
+            f"does not honour on robot_unit_io scene {str(env_cfg.scene.id)!r}; "
+            "use 'openral deploy sim', which dispatches per slot."
         )
 
     # Raise the render resolution to the rSkill's camera minimums (no-op when

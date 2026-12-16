@@ -55,19 +55,33 @@ def test_radians_checkpoint_on_a_degrees_scene_raises() -> None:
         )
 
 
-def test_slotted_action_contract_is_refused_by_sim_run() -> None:
+def _slotted_env(scene_id: str) -> object:
     from openral_core import SimEnvironment
-    from openral_sim.sim_runner import _check_rskill_compatibility
 
-    slotted = load_rskill_manifest(str(_REPO / "rskills" / "xr1-robocasa365"))
-    assert slotted.action_contract is not None and slotted.action_contract.slots
-    env_cfg = SimEnvironment.model_validate(
+    return SimEnvironment.model_validate(
         {
             "robot_id": "panda_mobile",
-            "scene": {"id": "robocasa_kitchen"},
-            "task": {"id": "t", "scene_id": "robocasa_kitchen", "instruction": "x", "max_steps": 1},
+            "scene": {"id": scene_id},
+            "task": {"id": "t", "scene_id": scene_id, "instruction": "x", "max_steps": 1},
             "vla": {"id": "xr1", "weights_uri": str(_REPO / "rskills" / "xr1-robocasa365")},
         }
     )
+
+
+def test_slotted_contract_is_refused_on_a_robot_unit_io_scene() -> None:
+    from openral_sim.sim_runner import _check_rskill_compatibility
+
+    assert load_rskill_manifest(str(_REPO / "rskills" / "xr1-robocasa365")).action_contract.slots
+    assert SCENES.meta("isaac_sim").get("robot_unit_io") is True
     with pytest.raises(ROSConfigError, match="openral deploy sim"):
-        _check_rskill_compatibility(env_cfg)
+        _check_rskill_compatibility(_slotted_env("isaac_sim"))
+
+
+def test_slotted_contract_passes_the_slots_check_on_a_native_action_scene() -> None:
+    from openral_sim.sim_runner import _check_rskill_compatibility
+
+    assert SCENES.meta("robocasa_kitchen").get("robot_unit_io") is not True
+    try:
+        _check_rskill_compatibility(_slotted_env("robocasa_kitchen"))
+    except Exception as exc:  # reason: only the slots guard is under test
+        assert "action_contract.slots" not in str(exc)
