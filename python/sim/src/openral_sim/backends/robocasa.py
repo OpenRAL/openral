@@ -2517,6 +2517,7 @@ _KITCHEN_ROBOTS = frozenset({"panda_mobile", "panda_mobile_vslam"})
     sim_clock=True,
     # robosuite's PandaGripper: -1 opens, +1 closes (format_action takes the sign).
     gripper_convention="normalized_close_symmetric",
+    gripper_sign_only=True,
 )
 def _build_robocasa_kitchen(env_cfg: SimEnvironment) -> _RoboCasaSim:
     """Kitchen scenes: procedural (``robocasa``) or prebuilt (``robocasa/<Task>``)."""

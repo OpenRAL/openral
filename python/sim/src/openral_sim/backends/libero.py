@@ -658,4 +658,5 @@ for _suite in _LIBERO_SUITES:
         fixed_robot="franka_panda",
         sim_clock=True,
         gripper_convention="normalized_close_symmetric",
+        gripper_sign_only=True,
     )(_build_libero_scene)

@@ -178,3 +178,32 @@ def test_the_tracker_reads_the_command_in_jaw_units() -> None:
     session.on_jaw_command("finger_joint", 1.0, 0)
     detector = session._stall["finger_joint"]
     assert detector._cmd == 0.0
+
+
+def test_a_part_close_on_a_sign_only_jaw_arms_on_the_full_close_robosuite_applies(
+    panda: RobotDescription,
+) -> None:
+    """CodeRabbit 4944312242: robosuite's PandaGripper (RoboCasa, LIBERO) takes only the
+    command's sign, so +0.5 drives the jaw fully closed. Read linearly, +0.5 is a 0.25 jaw
+    target, outside close_band, and a soup-can hold never attached. The sim HAL hands the
+    trigger what the jaw followed (``sign_only_gripper_targets``) on a scene registered
+    ``gripper_sign_only``."""
+    pytest.importorskip("openral_sim")
+    import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
+    from openral_core.schemas import Action, ControlMode
+    from openral_hal.sim_attached import sign_only_gripper_targets
+    from openral_sim.registry import SCENES
+
+    assert SCENES.meta("robocasa/PickPlaceCounterToSink").get("gripper_sign_only") is True
+    names = [j.name for j in panda.joints]
+    row = [0.0] * len(names)
+    row[names.index("panda_gripper")] = 0.5
+    told = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[row])
+    targets = sign_only_gripper_targets(told, panda).joint_targets
+    assert targets is not None
+    applied = targets[-1][names.index("panda_gripper")]
+    assert applied == 1.0
+    # The measured soup-can hold (0.484 commanded closed, span 0.0036) attaches on what the
+    # jaw followed and not on the raw +0.5.
+    assert _replay(panda, applied, _settled(0.484, 0.0036))[0] == [GraspEvent.ATTACH]
+    assert _replay(panda, 0.5, _settled(0.484, 0.0036))[0] == []

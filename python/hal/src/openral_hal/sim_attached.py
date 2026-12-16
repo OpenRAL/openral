@@ -135,6 +135,40 @@ def _task_success_logger() -> Any:  # noqa: ANN401  # reason: structlog's BoundL
     return structlog.get_logger(_TASK_SUCCESS_LOGGER)
 
 
+def sign_only_gripper_targets(action: Action, description: RobotDescription) -> Action:
+    """``action`` with every gripper target replaced by its sign: what a sign-only jaw got.
+
+    robosuite's ``PandaGripper`` (RoboCasa, LIBERO) takes only the command's sign and
+    drives the jaw to that end, so +0.5 closes fully. The grasp trigger maps a command
+    linearly to a jaw position (Isaac's behaviour), and read +0.5 as half closed: outside
+    ``close_band``, it never armed (#864). A full-dof row is read at the manifest's joint
+    order, a compact one by ``joint_names``; any other action is returned unchanged.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
+        >>> row = [0.0] * 10 + [0.5]
+        >>> a = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[row])
+        >>> sign_only_gripper_targets(a, d).joint_targets[-1][-1]
+        1.0
+    """
+    if action.control_mode is not ControlMode.JOINT_POSITION or not action.joint_targets:
+        return action
+    names = list(action.joint_names or [j.name for j in description.joints])
+    grippers = {j.name for j in description.joints if j.role == "gripper"}
+    cols = [i for i, name in enumerate(names) if name in grippers]
+    if not cols:
+        return action
+    # ponytail: an exact 0 stays 0 (robosuite holds the jaw there); the trigger reads it
+    # as half open. A held jaw would need the integrated target, which the HAL lacks.
+    rows = [list(row) for row in action.joint_targets]
+    for row in rows:
+        for i in cols:
+            if i < len(row):
+                row[i] = float(np.sign(row[i]))
+    return action.model_copy(update={"joint_targets": rows})
+
+
 def _spec_id(spec: object) -> str | None:
     """Read ``.id`` off a SceneSpec / TaskSpec, or ``None`` when absent."""
     value = getattr(spec, "id", None)
@@ -1868,6 +1902,21 @@ class SimAttachedHAL:
         }
         getattr(_task_success_logger(), level)(event, **payload)
         print(f"{event} {json.dumps(payload, sort_keys=True)}", flush=True)
+
+    def applied_command(self, action: Action) -> Action:
+        """The command the simulator's jaw actually follows for ``action``.
+
+        A scene registered ``gripper_sign_only`` (robosuite's ``PandaGripper``) gets
+        ``sign_only_gripper_targets``; every other scene gets ``action`` itself. The
+        lifecycle node folds this into the grasp trigger.
+        """
+        scene = self._scene_id()
+        if scene is None:
+            return action
+        from openral_sim.registry import SCENES  # noqa: PLC0415  # reason: optional dep
+
+        sign_only = bool(SCENES.meta(scene).get("gripper_sign_only"))
+        return sign_only_gripper_targets(action, self.description) if sign_only else action
 
     def _scene_id(self) -> str | None:
         """The wrapped rollout's scene id (``robocasa/PickPlaceCounterToSink``)."""
