@@ -53,3 +53,21 @@ def test_radians_checkpoint_on_a_degrees_scene_raises() -> None:
             "so101_box",
             {"joint_units": "degrees"},
         )
+
+
+def test_slotted_action_contract_is_refused_by_sim_run() -> None:
+    from openral_core import SimEnvironment
+    from openral_sim.sim_runner import _check_rskill_compatibility
+
+    slotted = load_rskill_manifest(str(_REPO / "rskills" / "xr1-robocasa365"))
+    assert slotted.action_contract is not None and slotted.action_contract.slots
+    env_cfg = SimEnvironment.model_validate(
+        {
+            "robot_id": "panda_mobile",
+            "scene": {"id": "robocasa_kitchen"},
+            "task": {"id": "t", "scene_id": "robocasa_kitchen", "instruction": "x", "max_steps": 1},
+            "vla": {"id": "xr1", "weights_uri": str(_REPO / "rskills" / "xr1-robocasa365")},
+        }
+    )
+    with pytest.raises(ROSConfigError, match="openral deploy sim"):
+        _check_rskill_compatibility(env_cfg)

@@ -1218,6 +1218,15 @@ def _check_rskill_compatibility(
 
     manifest = load_rskill_manifest(weights_uri)
 
+    # ``sim run`` steps the env with one JOINT_POSITION row (no slots passed to
+    # ``PolicyIOCodec.to_robot_action``); a slotted contract would silently lose
+    # its slot semantics (e.g. a close-symmetric gripper would open the jaw).
+    if manifest.action_contract is not None and manifest.action_contract.slots:
+        raise ROSConfigError(
+            f"rSkill {manifest.name!r} declares action_contract.slots, which 'openral sim run' "
+            "does not honour; use 'openral deploy sim', which dispatches per slot."
+        )
+
     # Raise the render resolution to the rSkill's camera minimums (no-op when
     # the scene already meets them). Done before make_robot + the sensor gate.
     width, height = _required_render_resolution(manifest, env_cfg)
