@@ -1528,8 +1528,10 @@ allowed_collision_pairs:
 # Isaac reports and `urdf_curve` / closure_calibration / position_limits are written in.
 # `affine_low_high` makes SimAttachedHAL.read_state publish (qpos - 0) / 0.04, so every
 # /joint_states consumer (kernel, self-filter, tracker, grasp trigger) sees one unit on both
-# backends. qpos_addrs / write_mode are read only by a bare MuJoCo twin (hal.sim names
-# PandaMobileHAL, so none is built): finger_joint1's address in the bare PandaOmron MJCF.
+# backends. qpos_addrs / write_mode / the actuators are read by a bare MuJoCo twin and the
+# MJCF collision lowering (hal.sim names PandaMobileHAL, so deploy builds none): in the bare
+# PandaOmron MJCF finger_joint1 is qpos 11 and actuator 11, and finger_joint2's actuator 12
+# takes the negated target (robosuite's PandaGripper mirror), so the twin drives both fingers.
 sim:
   grippers:
     - joint: "panda_gripper"
@@ -1538,6 +1540,8 @@ sim:
       qpos_scale: 0.04
       read_mode: "affine_low_high"
       write_mode: "normalised"
+      actuator_index: 11
+      mirror_actuator_index: 12
 
 action_spec:
   control_freq_hz: 30.0

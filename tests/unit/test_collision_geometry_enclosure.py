@@ -62,8 +62,10 @@ SWEPT_TOLERANCE_M = 1e-3
 # Every other link: each vertex at least half the declared 1 mm headroom inside
 # (the 4-dp rendering moves a primitive by ~0.1 mm at most), as the URDF test.
 HEADROOM_FLOOR_M = 0.5e-3
-# The manifest-vs-MJCF kinematic residual this test asserts at q = 0.
-FK_RESIDUAL_M = 1e-6
+# The manifest-vs-MJCF kinematic residual this test asserts at q = 0: the 4-dp joint
+# origins (HULL_TOLERANCE_M below) put panda_mobile's PandaOmron 1.03 um off, which at
+# 1e-6 skipped its whole twin check (#864).
+FK_RESIDUAL_M = 1e-5
 # A refined box's DOP and hull are exact (no headroom), so the two independent
 # FKs' disagreement away from q = 0 shows up directly: the manifest writes joint
 # origins and axes at 4 dp, which moves H1's elbow by ~1 um at random poses.
