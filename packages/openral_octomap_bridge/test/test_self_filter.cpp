@@ -632,8 +632,10 @@ TEST(SelfFilterModel, RefusesAMalformedHull) {
 }
 
 TEST(SelfFilterManifest, PandaMobileHullsLoadAndOnlyEverShrinkTheShell) {
-  // The real manifest: every panda_mobile arm link is a box with the kernel's
-  // tight geometry, link1 as a DOP only (its hull is over the vertex budget).
+  // The real manifest: every panda_mobile arm link and both finger pads
+  // (panda_finger_pair + its mimic panda_finger_follower, #861) is a box with
+  // the kernel's tight geometry, link1 as a DOP only (its hull is over the
+  // vertex budget).
   const auto path = repo_root() / "robots" / "panda_mobile" / "robot.yaml";
   if (!std::filesystem::exists(path)) {
     GTEST_SKIP() << "no " << path << " (not a source checkout)";
@@ -686,8 +688,8 @@ TEST(SelfFilterManifest, PandaMobileHullsLoadAndOnlyEverShrinkTheShell) {
     }
     EXPECT_LT(hull_removed, box_removed) << link << ": the box's slack must be handed back";
   }
-  EXPECT_EQ(links, 7) << "panda_link1..7";
-  EXPECT_EQ(exact, 6) << "every link but panda_link1 carries its exact hull";
+  EXPECT_EQ(links, 9) << "panda_link1..7 + panda_finger_pair + panda_finger_follower";
+  EXPECT_EQ(exact, 8) << "every link but panda_link1 carries its exact hull";
 }
 
 // ---------------------------------------------------------------------------
