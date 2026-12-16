@@ -1001,6 +1001,48 @@ def _welded_geometry_body(model: Any, parent: int) -> int | None:
     return None
 
 
+def welded_link_from_body(model: Any, description: Any, bodies: dict[str, int]) -> dict[str, Any]:
+    """Per welded fixed-attachment link: the 4x4 taking its bound body's frame to the link's.
+
+    ``kernel_checked_link_bodies`` binds a fixed attachment's child the MJCF names otherwise
+    (panda_hand -> robosuite's ``gripper0_right_right_gripper``) to a body whose frame is not
+    the manifest link's: RoboCasa's gripper root is turned 90 degrees about z and its mount
+    sits 0.5 mm nearer the flange (CodeRabbit 4945161348). A consumer of body-local
+    coordinates maps them with this; the body id alone stays right for probe scoping.
+    Both frames are taken relative to the parent link's body: the body's by its static
+    MJCF ``body_pos`` / ``body_quat`` chain (jointless, so pose-independent), the link's by
+    the attachment's ``origin_xyz`` / ``origin_rpy``.
+    """
+    import numpy as np
+    from openral_core.kinematics import transform_from_xyz_rpy
+
+    out: dict[str, Any] = {}
+    for att in getattr(description, "fixed_attachments", []):
+        body, parent = bodies.get(att.child_link), bodies.get(att.parent_link)
+        if body is None or parent is None:
+            continue
+        in_parent = np.eye(4)
+        b = int(body)
+        while b != parent:
+            if b == 0:  # reached the world: the body is not under the parent link
+                break
+            w, x, y, z = (float(v) for v in model.body_quat[b])
+            local = np.eye(4)
+            local[:3, :3] = [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+            ]
+            local[:3, 3] = model.body_pos[b]
+            in_parent = local @ in_parent
+            b = int(model.body_parentid[b])
+        if b != parent:
+            continue
+        link = transform_from_xyz_rpy(att.origin_xyz, att.origin_rpy)
+        out[att.child_link] = np.linalg.inv(link) @ in_parent
+    return out
+
+
 def _body_collision_points(model: Any, body_id: int) -> Any:
     """Sampled points on a body's SOLID geometry, in body-local coordinates.
 
@@ -1097,6 +1139,7 @@ def collision_model_mesh_slop(model: Any, description: Any) -> dict[str, object]
     if not entries:
         return {}
     bodies = kernel_checked_link_bodies(model, description)
+    to_link = welded_link_from_body(model, description, bodies)
     links: dict[str, object] = {}
     unresolved: list[str] = []
     worst = 0.0
@@ -1116,6 +1159,8 @@ def collision_model_mesh_slop(model: Any, description: Any) -> dict[str, object]
                 unresolved.append(name)
             continue
         points = _body_collision_points(model, int(body_id))
+        if name in to_link:  # a welded body whose frame is not the link's (panda_hand)
+            points = points @ to_link[name][:3, :3].T + to_link[name][:3, 3]
         if points.shape[0] == 0:
             if name not in links and name not in unresolved:
                 unresolved.append(name)

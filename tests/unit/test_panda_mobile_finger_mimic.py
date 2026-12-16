@@ -336,3 +336,25 @@ def test_the_sim_bridge_binds_the_hand_to_robocasas_hand_body(omron: tuple[objec
     bodies = kernel_checked_link_bodies(model, _robot())
     hand = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bodies[_HAND])
     assert hand == "gripper0_right_right_gripper"
+
+
+def test_the_hand_body_points_reach_the_slop_budget_in_the_link_frame(
+    omron: tuple[object, object],
+) -> None:
+    """CodeRabbit 4945161348: RoboCasa's hand body is turned 90 degrees about z and mounted
+    0.5 mm off the manifest's panda_hand frame, so the mesh-slop budget maps its points
+    into the link frame (``welded_link_from_body``) before measuring the hand's corners.
+    The static map equals the posed one: link7 -> body (MuJoCo) after link7 -> hand (FK)."""
+    from openral_hal.sim_sensor_bridge import kernel_checked_link_bodies, welded_link_from_body
+
+    model, data = omron
+    robot = _robot()
+    mujoco.mj_kinematics(model, data)
+    bodies = kernel_checked_link_bodies(model, robot)
+    got = welded_link_from_body(model, robot, bodies)[_HAND]
+    l7 = bodies["panda_link7"]
+    posed = np.linalg.inv(link_transform(robot, "panda_link7", _HAND, {})) @ (
+        np.linalg.inv(_tf(data, l7)) @ _tf(data, bodies[_HAND])
+    )
+    assert np.allclose(got, posed, atol=1e-9)
+    assert abs(got[0, 0]) < 0.5, "the body frame is turned against the link's"
