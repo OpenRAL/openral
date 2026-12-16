@@ -25,8 +25,8 @@ it becomes a column or a jaw target, by `openral_core.gripper_command_to_positio
 | --- | --- |
 | Isaac `GRIPPER_POSITION` | `pack_isaac_action` (the scene's slot is a jaw position) |
 | PandaMobileHAL `GRIPPER_POSITION` | `send_action` |
-| Slot group -> grasp trigger record | `slot_group_targets` (`openral_core.jaw_position_maps`; sign first on RoboCasa / LIBERO, whose jaw follows only the sign; an exact 0 holds the last target) |
-| Slot group -> object tracker | `object_tracker.commands.jaw_commands`, with the same `jaw_position_maps` under the scene's registration (`gripper_convention` / `gripper_sign_only` node params) |
+| Slot group -> grasp trigger record | `slot_group_targets` (`openral_core.jaw_position_maps`). On RoboCasa / LIBERO robosuite's jaw integrates the command's sign, so the HAL records the target the gripper holds (`held_gripper_commands`), on every path |
+| Slot group -> object tracker | `object_tracker.commands.jaw_commands`, with the same `jaw_position_maps` under the scene's `gripper_convention`; on a `gripper_sign_only` scene the tracker derives no ATTACH from commands (the HAL's trigger does) |
 | RoboCasa `GRIPPER_POSITION` -> robosuite | none: robosuite consumes the command natively |
 
 A `JOINT_POSITION` column is never converted: Isaac, the grasp trigger and the tracker read it

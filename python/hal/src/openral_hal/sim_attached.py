@@ -1884,22 +1884,58 @@ class SimAttachedHAL:
 
     @functools.cached_property
     def _jaw_maps(self) -> dict[str, Callable[[float], float]]:
-        """``jaw_position_maps`` for this robot under its scene's gripper registration.
-
-        Built once per HAL: a sign-only map holds the last non-zero command's target, so an
-        exact 0 records the jaw robosuite still drives to (CodeRabbit 4945968596).
-        """
+        """``jaw_position_maps`` for this robot under its scene's ``gripper_convention``."""
         scene = self._scene_id()
         meta: dict[str, Any] = {}
         if scene is not None:
             from openral_sim.registry import SCENES  # noqa: PLC0415  # reason: optional dep
 
             meta = dict(SCENES.meta(scene))
-        return jaw_position_maps(
-            self.description,
-            convention=meta.get("gripper_convention"),
-            sign_only=bool(meta.get("gripper_sign_only")),
+        return jaw_position_maps(self.description, convention=meta.get("gripper_convention"))
+
+    def _held_jaw(self) -> dict[str, float] | None:
+        """Per gripper joint, the jaw target the backend holds; ``None`` when it reports none.
+
+        A backend whose jaw integrates its commands (robosuite's ``PandaGripper``: RoboCasa,
+        LIBERO) reports the integrated command (``held_gripper_commands``, one per gripper in
+        manifest order); it is mapped to the jaw position here. Read live, so it is right
+        after any command path, a reset (robosuite re-loads the gripper) or a reconnect.
+        """
+        read = getattr(self._env, "held_gripper_commands", None)
+        held = read() if callable(read) else None
+        grippers = [j.name for j in self.description.joints if j.role == "gripper"]
+        if held is None or len(held) != len(grippers):
+            return None
+        maps = self._jaw_maps
+        return {
+            name: maps[name](float(c)) if name in maps else float(c)
+            for name, c in zip(grippers, held, strict=True)
+        }
+
+    def _held_record(self, action: Action | None) -> Action | None:
+        """``action`` as recorded: the backend's held jaw targets when it reports them."""
+        held = self._held_jaw()
+        if held is None:
+            return action
+        return Action(
+            control_mode=ControlMode.JOINT_POSITION,
+            horizon=1,
+            joint_targets=[list(held.values())],
+            joint_names=list(held),
+            **({"stamp_ns": action.stamp_ns} if action is not None else {}),
         )
+
+    def applied_command(self, action: Action) -> Action:
+        """The ungrouped ``action`` as applied: the backend's held jaw targets, if reported.
+
+        The lifecycle node folds this into the grasp trigger for an ungrouped command. On a
+        backend that reports its held jaw (robosuite's sign-integrating ``PandaGripper``)
+        every ungrouped command updates the record, whatever its mode; elsewhere it is the
+        action as sent.
+        """
+        record = self._held_record(action)
+        assert record is not None  # reason: a non-None action stays non-None
+        return record
 
     def _scene_id(self) -> str | None:
         """The wrapped rollout's scene id (``robocasa/PickPlaceCounterToSink``)."""
@@ -2508,10 +2544,12 @@ class SimAttachedHAL:
         For a slot group, the composed full-dof ``JOINT_POSITION`` action, set in step with
         ``last_committed_tick`` — or, when the group is not one joint-position command,
         its gripper targets as a compact action (``gripper_targets_action``; ``None``
-        when it set none); for an ungrouped action, the action itself. The lifecycle node
-        folds it into the grasp trigger.
+        when it set none); for an ungrouped action, the action itself. On a backend that
+        reports the jaw target it holds (``held_gripper_commands``), the gripper targets it
+        holds instead (#864: robosuite's jaw integrates the command's sign). The lifecycle
+        node folds it into the grasp trigger.
         """
-        return self._stager.last_applied_action
+        return self._held_record(self._stager.last_applied_action)
 
     @property
     def last_committed_tick(self) -> int:

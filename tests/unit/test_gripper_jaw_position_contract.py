@@ -174,10 +174,11 @@ def test_a_column_is_never_converted_a_second_time(scene_mod: object) -> None:
     assert trigger.closing  # 0.0 is the closed jaw itself, not robosuite's half-open 0.0
 
 
-def test_libero_reads_its_scene_convention_and_the_sign() -> None:
-    """LIBERO drives franka_panda (``normalized_open_unit``) with robosuite's sign-only
-    ``normalized_close_symmetric`` jaw: its +0.3 closes the jaw fully. The recorded jaw is
-    closed (0.0), not the open 1.0 the end effector's own convention would read."""
+def test_libero_reads_its_scene_convention() -> None:
+    """LIBERO drives franka_panda (``normalized_open_unit``) with robosuite's
+    ``normalized_close_symmetric`` jaw: its +1 is the closed jaw (0.0), not the open 1.0 the
+    end effector's own convention would read. (The sign-only ramp is robosuite's own state,
+    read from the backend: ``SimAttachedHAL``'s held jaw target.)"""
     pytest.importorskip("openral_sim")
     import openral_sim.backends.libero  # noqa: F401  # registers the LIBERO suites
     from openral_core import jaw_position_maps
@@ -185,12 +186,8 @@ def test_libero_reads_its_scene_convention_and_the_sign() -> None:
 
     meta = next(SCENES.meta(s) for s in SCENES.names() if s.startswith("libero"))
     franka = _robot("franka_panda")
-    maps = jaw_position_maps(
-        franka,
-        convention=str(meta["gripper_convention"]),
-        sign_only=bool(meta["gripper_sign_only"]),
-    )
-    assert (maps["panda_gripper"](0.3), maps["panda_gripper"](-0.3)) == (0.0, 1.0)
+    maps = jaw_position_maps(franka, convention=str(meta["gripper_convention"]))
+    assert (maps["panda_gripper"](1.0), maps["panda_gripper"](-1.0)) == (0.0, 1.0)
     assert jaw_position_maps(franka)["panda_gripper"](0.3) == 0.3  # identity off-scene
 
 
@@ -199,7 +196,6 @@ def test_libero_reads_its_scene_convention_and_the_sign() -> None:
     [
         (None, 1.0, 0.0),  # Isaac / no scene: linear, +1 is the closed jaw
         (None, 0.5, 0.25),  # linear: a part close is a part-closed jaw
-        ("robocasa/PickPlaceCounterToSink", 0.5, 0.0),  # sign-only: +0.5 closes fully
     ],
 )
 def test_the_lifecycle_feeds_the_trigger_one_unit_grouped_or_not(
@@ -209,9 +205,10 @@ def test_the_lifecycle_feeds_the_trigger_one_unit_grouped_or_not(
     ``last_applied_action`` and an ungrouped action as sent
     (``HALLifecycleNodeBase._fold_applied_command``). Both reach the grasp trigger as a jaw
     position: a group's GRIPPER_POSITION close as the jaw it drives (on RoboCasa's
-    sign-only jaw, +0.5 as fully closed), an ungrouped row's column as is. CodeRabbit
-    4945968641: on a real ``HALLifecycleNodeBase`` subclass in a real rclpy context, holding
-    the HAL its ``_create_hal`` returns (what ``on_configure`` stores)."""
+    sign-only jaw, the backend's held target: ``test_one_close_then_zeros_*``), an ungrouped
+    row's column as is. CodeRabbit 4945968641: on a real ``HALLifecycleNodeBase`` subclass
+    in a real rclpy context, holding the HAL its ``_create_hal`` returns (what
+    ``on_configure`` stores)."""
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_sim")
     from types import SimpleNamespace
@@ -310,53 +307,44 @@ def test_a_tied_grippers_unit_error_reaches_the_caller() -> None:
         jaw_position_maps(RobotDescription.from_yaml(str(path)))  # every shipped robot maps
 
 
-def test_an_exact_zero_command_holds_the_sign_only_jaw_target() -> None:
-    """CodeRabbit 4945968596: robosuite's sign-only jaw integrates sign(command), so an exact
-    0 leaves its target where the last non-zero command put it; before any command the
-    target is robosuite's initial 0 (mid-travel, jaw 0.5)."""
-    from openral_core import jaw_position_maps
-
-    sign = jaw_position_maps(_robot(), sign_only=True)["panda_gripper"]
-    assert [sign(c) for c in (0.0, 0.5, 0.0, 0.0, -0.3, 0.0)] == [0.5, 0.0, 0.0, 0.0, 1.0, 1.0]
-    assert jaw_position_maps(_robot())["panda_gripper"](0.0) == 0.5  # linear: no state
-
-
-def test_a_grouped_exact_zero_is_recorded_as_the_held_jaw() -> None:
-    """CodeRabbit 4945968596, HAL side: a RoboCasa slot group's 0.0 gripper command after a
-    close is recorded as the closed jaw it holds, not 0.5 (the HAL keeps one map per run)."""
+def _held_hal(scene: str = "robocasa/PickPlaceCounterToSink") -> Any:
+    """A SimAttachedHAL over robosuite's real PandaGripper (``RobosuiteJawFakeSimEnv``)."""
+    pytest.importorskip("robosuite")
     pytest.importorskip("openral_sim")
     from types import SimpleNamespace
 
     import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
     from openral_hal.sim_attached import SimAttachedHAL
 
-    from tests.unit.fakes.fake_sim_env import GroupStepFakeSimEnv
+    from tests.unit.fakes.fake_sim_env import RobosuiteJawFakeSimEnv
 
-    robot = _robot()
-    env = GroupStepFakeSimEnv(action_dim=12)
-    scene: Any = SimpleNamespace(id="robocasa/PickPlaceCounterToSink")
-    env.scene = scene
-    hal = SimAttachedHAL(env, robot)
+    env = RobosuiteJawFakeSimEnv(action_dim=12)
+    spec: Any = SimpleNamespace(id=scene)
+    env.scene = spec
+    hal = SimAttachedHAL(env, _robot())
     hal.connect()
-    for tick, close in enumerate((0.5, 0.0), start=1):
-        common = {"tick_index": tick, "tick_group_size": 2, "runner_session_id": 0xB0B}
-        hal.send_action(
-            Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.0] * 6], **common)
+    return hal
+
+
+def _grouped(hal: Any, tick: int, close: float) -> None:
+    common = {"tick_index": tick, "tick_group_size": 2, "runner_session_id": 0xB0B}
+    arm = [f"panda_joint{i}" for i in range(1, 8)]
+    hal.send_action(
+        Action(
+            control_mode=ControlMode.JOINT_POSITION,
+            joint_targets=[[0.2] * 7],  # the robosuite packer's arm-only row
+            joint_names=arm,
+            **common,
         )
-        hal.send_action(
-            Action(
-                control_mode=ControlMode.GRIPPER_POSITION,
-                gripper=[close],
-                ee_name="panda_gripper",
-                **common,
-            )
+    )
+    hal.send_action(
+        Action(
+            control_mode=ControlMode.GRIPPER_POSITION,
+            gripper=[close],
+            ee_name="panda_gripper",
+            **common,
         )
-        applied = hal.last_applied_action
-        assert applied is not None
-        assert applied.joint_names is not None
-        assert applied.joint_targets is not None
-        held = dict(zip(applied.joint_names, applied.joint_targets[0], strict=True))
-        assert held["panda_gripper"] == 0.0
+    )
 
 
 def _jaw(record: Action | None) -> float:
@@ -364,6 +352,80 @@ def _jaw(record: Action | None) -> float:
     assert record.joint_targets is not None
     names = record.joint_names or [j.name for j in _robot().joints]  # full-dof row: manifest order
     return dict(zip(names, record.joint_targets[-1], strict=True))["panda_gripper"]
+
+
+def _ramp(hal: Any) -> tuple[float, Any]:
+    """robosuite's per-step jaw ramp (``PandaGripper.speed``: 0.2 in the 1.5 fork RoboCasa
+    runs, 0.01 in LIBERO's 1.4) and the command -> jaw map the HAL records with."""
+    from openral_core import jaw_position_maps
+
+    return float(hal._env.robots[0].gripper["right"].speed), jaw_position_maps(_robot())[
+        "panda_gripper"
+    ]
+
+
+def test_one_close_then_zeros_records_robosuites_partial_target() -> None:
+    """CodeRabbit 4946821537: one +1 then zeros leaves robosuite's jaw target one ramp step
+    toward closed (``current_action`` = speed), and the HAL records that, not a closed 0.0
+    rebuilt from the command history. An empty jaw settled there is no stall: the trigger
+    does not ATTACH."""
+    from openral_core import JointState
+    from openral_hal._grasp_trigger import PositionStallConfig, PositionStallTrigger
+
+    hal = _held_hal()
+    speed, to_jaw = _ramp(hal)
+    for tick, close in enumerate((1.0, 0.0, 0.0, 0.0), start=1):
+        _grouped(hal, tick, close)
+    jaw = _jaw(hal.last_applied_action)
+    assert jaw == pytest.approx(to_jaw(speed))
+    assert jaw > 0.35  # nowhere near the closed jaw a history map recorded
+    robot = _robot()
+    names = [j.name for j in robot.joints]
+    trigger = PositionStallTrigger(robot, config=PositionStallConfig.for_rate(30.0))
+    trigger.command(jaw)
+    for k in range(60):  # 2 s of an empty jaw resting at its target
+        position = [0.0] * len(names)
+        position[names.index("panda_gripper")] = jaw
+        state = JointState(name=names, position=position, stamp_ns=10**9 + k * 33_333_333)
+        assert trigger.update(state) is None
+
+
+def test_grouped_close_ungrouped_opens_then_a_grouped_zero_follow_the_backend() -> None:
+    """CodeRabbit 4946821551: every path records the target robosuite holds. Grouped +1 until
+    closed (jaw 0.0); two ungrouped -1 open it two ramp steps (``applied_command`` after
+    each); a grouped 0 then holds that, not the 0.0 a grouped-only history had."""
+    hal = _held_hal()
+    speed, to_jaw = _ramp(hal)
+    steps = round(1.0 / speed)
+    for tick in range(1, steps + 1):
+        _grouped(hal, tick, 1.0)
+    assert _jaw(hal.last_applied_action) == pytest.approx(0.0)
+    for step in (1, 2):
+        opening = Action(
+            control_mode=ControlMode.GRIPPER_POSITION,
+            gripper=[-1.0],
+            ee_name="panda_gripper",
+            tick_index=steps + step,
+        )
+        hal.send_action(opening)
+        assert _jaw(hal.applied_command(opening)) == pytest.approx(to_jaw(1.0 - step * speed))
+    _grouped(hal, steps + 3, 0.0)
+    assert _jaw(hal.last_applied_action) == pytest.approx(to_jaw(1.0 - 2 * speed))
+
+
+def test_the_record_follows_the_backend_across_a_reset() -> None:
+    """CodeRabbit 4946821572: robosuite's (hard) reset re-loads the gripper, its target back
+    to mid-travel (jaw 0.5). The first record after ``reset_episode`` reads it there, not
+    the closed jaw the last episode left."""
+    hal = _held_hal()
+    speed, _ = _ramp(hal)
+    steps = round(1.0 / speed)
+    for tick in range(1, steps + 1):
+        _grouped(hal, tick, 1.0)
+    assert _jaw(hal.last_applied_action) == pytest.approx(0.0)
+    hal.reset_episode()
+    _grouped(hal, 1, 0.0)
+    assert _jaw(hal.last_applied_action) == pytest.approx(0.5)
 
 
 def test_the_tracker_and_the_hal_agree() -> None:

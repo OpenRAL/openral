@@ -14,6 +14,7 @@ convention, as the HAL hands it over (``gripper_command_to_position``).
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from openral_core import JointState, RobotDescription, gripper_command_to_position
 from openral_core.exceptions import ROSConfigError
@@ -199,29 +200,24 @@ def test_a_part_close_on_a_sign_only_jaw_arms_on_the_full_close_robosuite_applie
     panda: RobotDescription,
 ) -> None:
     """CodeRabbit 4944312242: robosuite's PandaGripper (RoboCasa, LIBERO) takes only the
-    command's sign, so +0.5 drives the jaw fully closed. Converted linearly, +0.5 is a 0.25
-    jaw target, outside close_band, and a soup-can hold never attached. On a scene registered
-    ``gripper_sign_only`` the one conversion takes the sign first (``jaw_position_maps``)."""
-    pytest.importorskip("openral_sim")
-    import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
+    command's sign, so +0.5 held drives the jaw fully closed. Converted linearly, +0.5 is a
+    0.25 jaw target, outside close_band, and a soup-can hold never attached. The HAL records
+    the target the gripper itself holds (#864, ``held_gripper_commands``): after +0.5 long
+    enough that is the closed jaw."""
+    pytest.importorskip("robosuite")
     from openral_core import jaw_position_maps
-    from openral_core.schemas import Action, ControlMode
-    from openral_hal.sim_attached import gripper_targets_action
-    from openral_sim.registry import SCENES
+    from robosuite.models.grippers.panda_gripper import PandaGripper
 
-    assert SCENES.meta("robocasa/PickPlaceCounterToSink").get("gripper_sign_only") is True
-    twist = Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.0] * 6])
-    grip = Action(control_mode=ControlMode.GRIPPER_POSITION, gripper=[0.5], ee_name="panda_gripper")
-    signed = gripper_targets_action(
-        [twist, grip], panda, to_position=jaw_position_maps(panda, sign_only=True)
-    )
-    linear = gripper_targets_action([twist, grip], panda, to_position=jaw_position_maps(panda))
-    assert signed is not None and signed.joint_targets == [[0.0]]
-    assert linear is not None and linear.joint_targets == [[0.25]]
+    gripper = PandaGripper()
+    for _ in range(round(1.0 / gripper.speed)):
+        gripper.format_action(np.array([0.5]))
+    to_jaw = jaw_position_maps(panda)["panda_gripper"]
+    assert to_jaw(float(gripper.current_action[1])) == pytest.approx(0.0)
+    assert to_jaw(0.5) == 0.25  # the linear read of the command itself
     hold = _settled(0.484, 0.0036)  # the measured soup-can hold
     trigger = PositionStallTrigger(panda, config=PositionStallConfig.for_rate(30.0))
     names = [j.name for j in panda.joints]
-    for target, attaches in ((0.0, True), (0.25, False)):
+    for target, attaches in ((0.0, True), (to_jaw(0.5), False)):
         trigger = PositionStallTrigger(panda, config=PositionStallConfig.for_rate(30.0))
         trigger.command(target)
         events = []

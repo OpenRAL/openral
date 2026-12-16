@@ -38,6 +38,7 @@ from openral_core.exceptions import ROSConfigError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from openral_sim._assets import ensure_robocasa_assets
+from openral_sim.backends._robosuite_jaw import held_gripper_commands
 from openral_sim.registry import SCENES
 from openral_sim.rollout import (
     StepResult,
@@ -1059,6 +1060,13 @@ class _RoboCasaSim:
             fields["action_eef_rot_delta"] = [round(float(x), 3) for x in action[3:6].tolist()]
             fields["action_gripper"] = round(float(action[6]), 3)
         structlog.get_logger(__name__).info("robocasa_eef_trace", **fields)
+
+    def held_gripper_commands(self) -> list[float] | None:
+        """The jaw target robosuite's PandaGripper holds (``_robosuite_jaw``, #864).
+
+        ``SimAttachedHAL`` records it as the applied jaw command on every path.
+        """
+        return held_gripper_commands(self._env)
 
     def mujoco_handles(self) -> tuple[Any, Any] | None:
         """Expose underlying MuJoCo model/data so `openral sim run --view` can attach.
