@@ -340,7 +340,30 @@ protected:
   std::string motion_frame() const override { return "nowhere"; }
 };
 
+// Issue #844: the carrier is the capsule link `l1` itself (x 0.5 at q = 0), its contents box
+// at x 1.0 in its frame.
+class CarrierLinkNode : public CarrierContentsNode {
+protected:
+  std::vector<rclcpp::Parameter> extra_params() const override {
+    return {
+        {"carrier_contents_links", std::vector<std::string>{"l1"}},
+        {"carrier_contents_boxes", std::vector<double>{1.0, 0, 0, 0, 0, 0, 0.1, 0.1, 0.1}},
+        {"carrier_contents_motion_frame", motion_frame()},
+    };
+  }
+};
+
 }  // namespace
+
+TEST_F(CarrierLinkNode, AParkedCarrierItselfIsNeverMapped) {
+  // Parked: the contents and the world reach the map, the carrier's own geometry never
+  // does (a parked tote mapped is left behind by the next turn, issue #844).
+  EXPECT_EQ(forwarded_width(), 2U);
+  EXPECT_EQ(filter_->totals().contents_filtered, 0U);
+  float x = 1.0F;
+  std::memcpy(&x, last_.data.data(), sizeof(float));
+  EXPECT_FLOAT_EQ(x, 1.0F) << "the first point kept is the contents, not the carrier";
+}
 
 TEST_F(CarrierContentsNode, AParkedCarriersContentsAreMapped) {
   EXPECT_EQ(forwarded_width(), 2U) << "contents and world kept, the robot dropped";

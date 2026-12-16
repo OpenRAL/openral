@@ -353,6 +353,42 @@ std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
   return cleared;
 }
 
+bool stranded_contents_cell(const tf2::Vector3& c, const std::vector<ContentsBox>& past,
+                            const std::vector<PayloadPrimitive>& carried,
+                            const std::vector<PayloadPrimitive>& now, double resolution) {
+  const auto near = [&](const PayloadPrimitive& b, double margin) {
+    return primitive_surface_distance(b, b.pose.inverse() * c) <= margin;
+  };
+  if (std::any_of(now.begin(), now.end(),
+                  [&](const PayloadPrimitive& b) { return near(b, resolution); })) {
+    return false;
+  }
+  const bool in_carried =
+      std::any_of(carried.begin(), carried.end(),
+                  [&](const PayloadPrimitive& b) { return near(b, 0.5 * resolution); });
+  return std::any_of(past.begin(), past.end(), [&](const ContentsBox& p) {
+    if (!near(p.box, 0.5 * resolution)) {
+      return false;
+    }
+    const double rim = p.box.half_extents.z() - p.above_m;
+    return (p.box.pose.inverse() * c).z() <= rim || in_carried;
+  });
+}
+
+std::size_t clear_cells_within(openral_msgs::msg::OccupancyVoxels& grid,
+                               const std::vector<PayloadPrimitive>& boxes, double margin,
+                               const std::function<bool(const tf2::Vector3&)>& clear) {
+  std::size_t cleared = 0;
+  for (const auto& b : boxes) {
+    cleared += clear_cells_near(
+        grid, b.pose.getOrigin(), primitive_bounding_radius(b) + margin,
+        [&](const tf2::Vector3& c) {
+          return primitive_surface_distance(b, b.pose.inverse() * c) <= margin && clear(c);
+        });
+  }
+  return cleared;
+}
+
 void append_swept_poses(std::vector<tf2::Transform>& out, const tf2::Transform& a,
                         const tf2::Transform& b, double reach_m, double step_m) {
   const tf2::Quaternion qa = a.getRotation();

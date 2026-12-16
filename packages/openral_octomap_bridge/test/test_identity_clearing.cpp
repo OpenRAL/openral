@@ -264,6 +264,56 @@ TEST(IdentityOctree, OnlyAcceptedFinestLeavesAreClearedAndMerged) {
   EXPECT_TRUE(truncated) << "the cap leaves the rest in the octree";
 }
 
+// ── Carrier strand clear (issue #844) ───────────────────────────────────────
+
+bridge::PayloadPrimitive contents_box(double x, double y, double yaw) {
+  bridge::PayloadPrimitive b;
+  b.shape_type = AttachedCollisionPrimitive::SHAPE_BOX;
+  tf2::Quaternion q;
+  q.setRPY(0.0, 0.0, yaw);
+  b.pose = tf2::Transform(q, tf2::Vector3(x, y, 0.5));
+  b.half_extents = tf2::Vector3(0.15, 0.2, 0.1);
+  return b;
+}
+
+TEST(CarrierStrand, OnlyWhatTheContentsBoxLeftIsStranded) {
+  // A tote at x 0.45 turned 45 degrees in place: its back-left corner swings out. Its box
+  // (z 0.4..0.6) reaches 5 cm over the rim (0.55).
+  const std::vector<bridge::ContentsBox> past{{contents_box(0.45, 0.0, 0.0), 0.05}};
+  const std::vector<bridge::PayloadPrimitive> now{
+      contents_box(0.45 * std::cos(0.785), 0.45 * std::sin(0.785), 0.785)};
+  const double res = 0.015;
+  const std::vector<bridge::PayloadPrimitive> none;
+  // In the old box under the rim, far from the new one: stranded.
+  EXPECT_TRUE(bridge::stranded_contents_cell(tf2::Vector3(0.45, -0.15, 0.5), past, none, now, res));
+  // In both: the contents are still there.
+  EXPECT_FALSE(
+      bridge::stranded_contents_cell(tf2::Vector3(0.45, 0.0, 0.5), past, none, {past[0].box}, res));
+  // Outside the old box: never the carrier's, never cleared.
+  EXPECT_FALSE(
+      bridge::stranded_contents_cell(tf2::Vector3(0.45, -0.25, 0.5), past, none, now, res));
+  EXPECT_FALSE(bridge::stranded_contents_cell(tf2::Vector3(0.45, 0.0, 0.65), past, none, now, res));
+  // Within a cell of the new box: kept (its contents may sit on the boundary).
+  EXPECT_FALSE(bridge::stranded_contents_cell(tf2::Vector3(0.45, 0.0, 0.5), past, none,
+                                              {contents_box(0.45, 0.21, 0.0)}, res));
+}
+
+TEST(CarrierStrand, OverTheRimOnlyACarriedObjectIsStranded) {
+  const std::vector<bridge::ContentsBox> past{{contents_box(0.45, 0.0, 0.0), 0.05}};
+  const std::vector<bridge::PayloadPrimitive> now{contents_box(2.0, 0.0, 0.0)};
+  const double res = 0.015;
+  const tf2::Vector3 over_rim(0.45, -0.15, 0.58);  // 3 cm over the rim at 0.55
+  // A shelf lip reaching over the rim is world, not contents: kept.
+  EXPECT_FALSE(bridge::stranded_contents_cell(over_rim, past, {}, now, res));
+  // A carton the tracker had in the tote, standing out of it: stranded.
+  bridge::PayloadPrimitive carton = contents_box(0.45, -0.15, 0.0);
+  carton.pose.setOrigin(tf2::Vector3(0.45, -0.15, 0.52));
+  carton.half_extents = tf2::Vector3(0.04, 0.04, 0.07);
+  EXPECT_TRUE(bridge::stranded_contents_cell(over_rim, past, {carton}, now, res));
+  // A zero rim height: the whole box is the carrier's volume.
+  EXPECT_TRUE(bridge::stranded_contents_cell(over_rim, {{past[0].box, 0.0}}, {}, now, res));
+}
+
 // ── Release window (issue #418 F2) ──────────────────────────────────────────
 
 constexpr std::int64_t kS = 1000000000;

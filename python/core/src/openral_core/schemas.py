@@ -1070,9 +1070,11 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
     objects it ``carries`` inside its bounding box, raised by ``contents_above_m`` (what
     sticks out over the rim). While the base drives, the self-filter drops the points in
     that box: the carried objects ride the robot then, and would otherwise leave a trail
-    in the world map. Parked, the contents are mapped as any object is. The box is in the
-    carrier link's frame (``sim_scene_description`` adds the link). In a scene of several
-    robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
+    in the world map. Parked, the contents are mapped as any object is; the carrier itself
+    never is (issue #844), and the octomap bridge clears what the contents left once the
+    carrier moves (``carrier_contents_above_m``, per link, tells it where the rim is). The box
+    is in the carrier link's frame (``sim_scene_description`` adds the link).
+    In a scene of several robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
 
     Raises:
         ROSConfigError: ``contents_above_m`` is not a finite number >= 0, or its entry
@@ -1097,6 +1099,7 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
     me = os.environ.get("OPENRAL_SCENE_ROBOT")  # openral_core.scene_paths.SCENE_ROBOT_ENV
     links: list[str] = []
     boxes: list[float] = []
+    rims: list[float] = []
     for entry in raw if isinstance(raw, list) else []:
         if not isinstance(entry, Mapping) or entry.get("contents_above_m") is None:
             continue
@@ -1118,11 +1121,16 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
         lo, hi = aabb
         hi[2] += float(above)
         links.append(str(entry["prim"]).replace("/", "_"))
+        rims.append(float(above))
         boxes.extend([(a + b) / 2 for a, b in zip(lo, hi, strict=True)] + [0.0, 0.0, 0.0])
         boxes.extend((b - a) / 2 for a, b in zip(lo, hi, strict=True))
     if not links:
         return {}
-    return {"carrier_contents_links": links, "carrier_contents_boxes": boxes}
+    return {
+        "carrier_contents_links": links,
+        "carrier_contents_boxes": boxes,
+        "carrier_contents_above_m": rims,
+    }
 
 
 def _with_urdf_curves(

@@ -574,13 +574,13 @@ private:
     primitives_.clear();
     primitive_hulls_.clear();
     place_self_primitives(model_, link_world_, cloud_from_root, primitives_, &primitive_hulls_);
-    // A parked carrier stays in the map: the tracker measures what it carries standing on its
-    // floor (dropped, every carton's support fell through it and its box grew 6 cm too tall,
-    // AMR aisle t32). Only a moving one is cut, with its contents, so it leaves no trail.
+    // A carrier (its own primitives) is robot geometry: never mapped, parked or not (issue
+    // #844: a parked tote mapped, then left where it stood by a turn at the dock, refused
+    // every move home). The object tracker takes a carton's support from the carrier's
+    // model instead. Its contents are mapped while parked (the tracker measures them) and
+    // cut while the base moves, so they leave no trail; the bridge clears the cells they
+    // left (`carrier_strand_clear_service`).
     carrier_moving_ = !contents_links_.empty() && base_moving(stamp);
-    if (!contents_links_.empty() && !carrier_moving_) {
-      drop_carrier_primitives();
-    }
     add_payload_primitives(stamp, cloud_from_root);                 // appended past the hulls: none
     add_carrier_contents(stamp, cloud_from_root);                   // likewise
     mask_.set(primitives_, padding_m_, primitive_hulls_, motion_);  // payloads: base padding
@@ -612,8 +612,8 @@ private:
     out->is_dense = true;
     if (msg->fields.size() > 3 || msg->point_step != 12) {
       if (viewer_pub_->get_subscription_count() > 0) {
-        if (contents_links_.empty() || !carrier_moving_) {
-          viewer_pub_->publish(*out);  // the whole records, colour and all (carrier kept)
+        if (contents_links_.empty()) {
+          viewer_pub_->publish(*out);  // the whole records, colour and all (no carrier)
         } else {
           publish_viewer_with_carriers(*msg, n_points, xo, yo, zo);
         }
@@ -690,7 +690,8 @@ private:
 
   /// `carrier_contents_*`: boxes (in a carrier link's frame) holding what a carrier carries.
   /// While the base drives, their points are dropped like the robot's own: the contents
-  /// ride the robot and would otherwise leave a trail in the map. Parked, they are mapped.
+  /// ride the robot and would otherwise leave a trail in the map. Parked, they are mapped
+  /// (the carrier itself never is).
   void setup_carrier_contents() {
     const auto links = declare_strings("carrier_contents_links");
     const auto boxes = declare_doubles("carrier_contents_boxes");
@@ -789,29 +790,6 @@ private:
     view.row_step = view.point_step * view.width;
     view.is_dense = true;
     viewer_pub_->publish(view);
-  }
-
-  /// Remove the carrier links' own primitives (and their hull / motion entries) from
-  /// `primitives_`; called before any payload or contents primitive is appended.
-  void drop_carrier_primitives() {
-    std::size_t kept = 0;
-    for (std::size_t k = 0; k < primitives_.size(); ++k) {
-      if (std::find(contents_links_.begin(), contents_links_.end(), model_.primitive_link[k]) !=
-          contents_links_.end()) {
-        continue;
-      }
-      primitives_[kept] = primitives_[k];
-      primitive_hulls_[kept] = primitive_hulls_[k];
-      if (k < motion_.size()) {
-        motion_[kept] = motion_[k];
-      }
-      ++kept;
-    }
-    primitives_.resize(kept);
-    primitive_hulls_.resize(kept);
-    if (motion_.size() > kept) {
-      motion_.resize(kept);
-    }
   }
 
   void add_carrier_contents(const rclcpp::Time& stamp, const tf2::Transform& cloud_from_root) {

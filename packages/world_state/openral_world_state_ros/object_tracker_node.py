@@ -708,6 +708,8 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
         CameraFrame,
         TrackerRequest,
         TrackerResult,
+        carrier_boxes_by_frame,
+        with_carrier_boxes,
     )
     from openral_world_state.object_tracker.session import (
         RELEASE_DWELL_S,
@@ -782,6 +784,10 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             # The declared static geometry as base-frame cell centres (the launch's static-cells
             # file, the safety kernel's): excused in the one-body test, never in the fit.
             self.declare_parameter("static_cells_file", "")
+            # A scene carrier's boxes (#844): never in the map, marked back into the tracker's
+            # own grid so what it carries stands on it (`with_carrier_boxes`).
+            self.declare_parameter("carrier_support_frames", [""])
+            self.declare_parameter("carrier_support_boxes", [0.0])
             # The deploy's prompt-time ObjectQuery list (JSON), grounded at start.
             self.declare_parameter("object_queries_json", "")
             # The station's declared place zones (DeployScene.place_zones, a JSON list of
@@ -820,6 +826,7 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             self._failure_bus: Any = None
             self._attempts: dict[tuple[str, str], int] = {}
             self.session: TrackerSession | None = None
+            self._carrier_boxes: dict[str, NDArray[np.float64]] = {}
             self.declared_object_catalog: USDObjectCatalog | None = None
             self.mode = TrackingMode.TRACKING
             self._cams: dict[str, _Camera] = {}
@@ -916,6 +923,9 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                     search_start_s=float(self._p("search_start_s")),
                     search_max_s=float(self._p("search_max_s")),
                 ),
+            )
+            self._carrier_boxes = carrier_boxes_by_frame(
+                list(self._p("carrier_support_frames")), list(self._p("carrier_support_boxes"))
             )
             static_file = str(self._p("static_cells_file"))
             surface_config = str(self._p("object_surface_model_json"))
@@ -1250,7 +1260,14 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             if self.session is None:
                 return
             stamp = _stamp_ns(msg.source_stamp) or _stamp_ns(msg.header.stamp)
-            self.session.on_grid(lattice_from_msg(msg), stamp)
+            grid = lattice_from_msg(msg)
+            for frame, boxes in self._carrier_boxes.items():
+                # Unposed (no TF at the stamp, or cleaned up under us): the carrier is left
+                # out and a carton on it finds no support, a refusal, never a cleared cell.
+                t_link = self._zone_lookup(frame, stamp)
+                if t_link is not None:
+                    grid = with_carrier_boxes(grid, boxes, t_link)
+            self.session.on_grid(grid, stamp)
             self._fill.touch(time.monotonic())
 
         def _on_joints(self, msg: Any) -> None:
