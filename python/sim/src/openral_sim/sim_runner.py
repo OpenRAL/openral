@@ -1174,6 +1174,32 @@ def _with_render_resolution(env_cfg: SimEnvironment, width: int, height: int) ->
     return env_cfg.model_copy(update={"scene": scene})
 
 
+def _refuse_unhonoured_slots(manifest: RSkillManifest, scene_id: str) -> None:
+    """Refuse a slotted action contract on a scene where ``sim run`` would drop the slots.
+
+    On a ``robot_unit_io`` scene ``sim run`` steps the env with one JOINT_POSITION row
+    (no slots passed to ``PolicyIOCodec.to_robot_action``), so a slotted contract would
+    silently lose its slot semantics (e.g. a close-symmetric gripper would open the jaw).
+    Native-action scenes take the raw policy vector in the action space the policy was
+    trained on and are unaffected (#871).
+
+    Raises:
+        openral_core.exceptions.ROSConfigError: ``manifest.action_contract.slots`` is set
+            and ``scene_id`` is registered with ``robot_unit_io=True``.
+    """
+    from openral_sim.registry import SCENES
+
+    contract = manifest.action_contract
+    if contract is None or not contract.slots:
+        return
+    if SCENES.meta(scene_id).get("robot_unit_io") is True:
+        raise ROSConfigError(
+            f"rSkill {manifest.name!r} declares action_contract.slots, which 'openral sim run' "
+            f"does not honour on robot_unit_io scene {scene_id!r}; "
+            "use 'openral deploy sim', which dispatches per slot."
+        )
+
+
 def _check_rskill_compatibility(
     env_cfg: SimEnvironment,
 ) -> tuple[RSkillManifest | None, SimEnvironment]:
@@ -1190,8 +1216,10 @@ def _check_rskill_compatibility(
     Raises:
         openral_core.exceptions.ROSConfigError: ``vla.weights_uri`` carries
             an ``hf://`` scheme (sim runner requires a locally-resolvable
-            rSkill), or ``robot_id`` is not registered in
-            ``openral_sim.ROBOTS``.
+            rSkill), ``robot_id`` is not registered in
+            ``openral_sim.ROBOTS``, or the manifest declares
+            ``action_contract.slots`` on a ``robot_unit_io`` scene
+            (``_refuse_unhonoured_slots``).
         openral_core.exceptions.ROSCapabilityMismatch: The manifest's
             embodiment tags, capability flags, or sensor requirements do
             not intersect the robot's ``RobotDescription``.
@@ -1218,22 +1246,7 @@ def _check_rskill_compatibility(
 
     manifest = load_rskill_manifest(weights_uri)
 
-    # On a ``robot_unit_io`` scene ``sim run`` steps the env with one JOINT_POSITION
-    # row (no slots passed to ``PolicyIOCodec.to_robot_action``), so a slotted contract
-    # would silently lose its slot semantics (e.g. a close-symmetric gripper would open
-    # the jaw). Native-action scenes take the raw policy vector and are unaffected.
-    from openral_sim.registry import SCENES
-
-    if (
-        manifest.action_contract is not None
-        and manifest.action_contract.slots
-        and SCENES.meta(str(env_cfg.scene.id)).get("robot_unit_io") is True
-    ):
-        raise ROSConfigError(
-            f"rSkill {manifest.name!r} declares action_contract.slots, which 'openral sim run' "
-            f"does not honour on robot_unit_io scene {str(env_cfg.scene.id)!r}; "
-            "use 'openral deploy sim', which dispatches per slot."
-        )
+    _refuse_unhonoured_slots(manifest, str(env_cfg.scene.id))
 
     # Raise the render resolution to the rSkill's camera minimums (no-op when
     # the scene already meets them). Done before make_robot + the sensor gate.

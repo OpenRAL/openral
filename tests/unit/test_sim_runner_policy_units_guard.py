@@ -55,33 +55,31 @@ def test_radians_checkpoint_on_a_degrees_scene_raises() -> None:
         )
 
 
-def _slotted_env(scene_id: str) -> object:
-    from openral_core import SimEnvironment
-
-    return SimEnvironment.model_validate(
-        {
-            "robot_id": "panda_mobile",
-            "scene": {"id": scene_id},
-            "task": {"id": "t", "scene_id": scene_id, "instruction": "x", "max_steps": 1},
-            "vla": {"id": "xr1", "weights_uri": str(_REPO / "rskills" / "xr1-robocasa365")},
-        }
-    )
+_SLOTTED = load_rskill_manifest(str(_REPO / "rskills" / "xr1-robocasa365"))
+# A real RoboCasa task id: resolves to the ``robocasa`` family (a native-action scene).
+_ROBOCASA_SCENE = "robocasa/PnPCounterToCab"
 
 
 def test_slotted_contract_is_refused_on_a_robot_unit_io_scene() -> None:
-    from openral_sim.sim_runner import _check_rskill_compatibility
+    from openral_sim.sim_runner import _refuse_unhonoured_slots
 
-    assert load_rskill_manifest(str(_REPO / "rskills" / "xr1-robocasa365")).action_contract.slots
+    assert _SLOTTED.action_contract is not None
+    assert _SLOTTED.action_contract.slots
     assert SCENES.meta("isaac_sim").get("robot_unit_io") is True
     with pytest.raises(ROSConfigError, match="openral deploy sim"):
-        _check_rskill_compatibility(_slotted_env("isaac_sim"))
+        _refuse_unhonoured_slots(_SLOTTED, "isaac_sim")
 
 
-def test_slotted_contract_passes_the_slots_check_on_a_native_action_scene() -> None:
-    from openral_sim.sim_runner import _check_rskill_compatibility
+def test_slotted_contract_is_admitted_on_a_native_action_scene() -> None:
+    from openral_sim.sim_runner import _refuse_unhonoured_slots
 
-    assert SCENES.meta("robocasa_kitchen").get("robot_unit_io") is not True
-    try:
-        _check_rskill_compatibility(_slotted_env("robocasa_kitchen"))
-    except Exception as exc:  # reason: only the slots guard is under test
-        assert "action_contract.slots" not in str(exc)
+    assert _ROBOCASA_SCENE in SCENES
+    assert SCENES.meta(_ROBOCASA_SCENE).get("robot_unit_io") is not True
+    _refuse_unhonoured_slots(_SLOTTED, _ROBOCASA_SCENE)
+
+
+def test_unslotted_contract_is_admitted_on_a_robot_unit_io_scene() -> None:
+    from openral_sim.sim_runner import _refuse_unhonoured_slots
+
+    assert _MANIFEST.action_contract is None or not _MANIFEST.action_contract.slots
+    _refuse_unhonoured_slots(_MANIFEST, "isaac_sim")
