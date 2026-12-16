@@ -75,13 +75,21 @@ def panda() -> RobotDescription:
 
 
 def _declared(robot: RobotDescription) -> list[LinkCollisionGeometry]:
-    return [g for g in robot.collision_geometry if g.tight_geometry is not None]
+    """The ARM links' refined boxes. The two fingers (#861) are fitted whole to a union
+    mesh and proven in tests/unit/test_panda_mobile_finger_mimic.py."""
+    return [
+        g
+        for g in robot.collision_geometry
+        if g.tight_geometry is not None and g.link_name.startswith("panda_link")
+    ]
 
 
 def test_the_manifest_actually_declares_tight_geometry(panda: RobotDescription) -> None:
     """Guard against this whole file silently passing on an empty set."""
-    declared = _declared(panda)
+    declared = [g for g in panda.collision_geometry if g.tight_geometry is not None]
     assert {g.link_name for g in declared} == {
+        "panda_finger_pair",
+        "panda_finger_follower",
         "panda_link1",
         "panda_link2",
         "panda_link3",
@@ -95,7 +103,7 @@ def test_the_manifest_actually_declares_tight_geometry(panda: RobotDescription) 
         "link6 were added 2026-09-07 on the 120-run #204 battery, which put 33.1 mm of median "
         "excess on the link class after the voxel term is removed and 18 of 29 link stops on "
         "link6 alone. Widening this further needs its own measurement and its own "
-        "hazard-entry line"
+        "hazard-entry line. The two fingers are box + hull since #861 (finger-mimic-geometry.md §9)"
     )
 
 

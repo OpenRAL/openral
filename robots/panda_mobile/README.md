@@ -17,9 +17,36 @@ See the header of [`robot.yaml`](robot.yaml) for the kinematics and safety notes
 The two differ, so anything that compares a command with the measured jaw maps the command
 first: `openral_core.gripper_command_to_position` gives `(1 - c) / 2` here (the identity on
 DROID, the SO-101 and the OpenArm, whose commands are already in joint units). The HAL's
-position-stall grasp trigger maps it (#861). The object tracker's stalled-jaw read maps it
-too, but the tracker cannot model this hand yet: `panda_finger_pair` carries no collision
-geometry, so its `HandModel` refuses ("no pad carries collision geometry").
+position-stall grasp trigger maps it (#861), and so does the object tracker's stalled-jaw read.
+
+## Finger collision model
+
+Both fingers are rigid links of the kernel's collision model, the OpenArm pattern
+([`finger-mimic-geometry.md`](../../docs/reference/finger-mimic-geometry.md), #861):
+
+- `panda_finger_pair` is the left finger, the `panda_gripper` joint's child. Its frame is
+  robosuite's `leftfinger` body in `panda_link7` (z 0.1589, yaw -45°), sliding along its y.
+  `urdf_curve: [[0, 0], [1, 0.04]]` maps the `[0, 1]` channel to the 0.04 m slide, the same
+  line the Isaac sidecar drives the URDF finger by, so the kernel, the octomap self-filter,
+  `/tf` and core FK pose the finger at the measured opening.
+- `panda_finger_follower` is the right finger, a `mimic_joints` row at `-1 ×` that slide.
+  RoboCasa couples no joints: its two finger actuators take mirrored targets.
+- Each finger is one box + 26-DOP + exact hull from `tools/generate_tight_geometry.py emit`,
+  fitted to the union of robosuite's finger and pad bodies and the URDF finger, which sits
+  6.5 mm further out along the approach (box half extents 12.0 × 14.3 × 31.7 mm; the hull
+  overhangs the union by up to 4.8 mm).
+- ACM: the follower is exempt against the leader and `panda_link7` only. The leader against
+  `panda_link7`, and both fingers against `panda_link5` / `panda_link6`, stay checked: they
+  trip only with the wrist folded flat (joint6 ≲ 0.16 rad), where robosuite's own finger
+  mesh is inside link5's (−26 to −33 mm), a real self-collision.
+- A grasp is admitted by the grasp-region exemption (ADR-0115); `grasp_contact_links()` is
+  both fingers.
+
+Units trap: the RoboCasa (MuJoCo) path reports the finger in metres, not the `[0, 1]`
+fraction, so there the curve puts the fingers at about 1/25 of their real opening (nearly
+closed). The fingers were not modelled at all before #861, so nothing got less
+conservative, but the RoboCasa reading is owed a fix before the kernel's finger check is
+trusted there.
 
 ## Grasp-trigger calibration
 

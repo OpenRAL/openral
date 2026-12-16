@@ -927,8 +927,8 @@ def kernel_checked_body_ids(model: Any, description: Any) -> frozenset[int]:
     The manifest's ``collision_geometry`` **is** the kernel's collision model:
     a link with no entry is deliberately invisible to the check. On
     ``panda_mobile`` that exempts ``base_link`` (the base parks ~1 cm from
-    cabinets; base-vs-world is Nav2's costmap job) and ``panda_finger_pair``
-    (the gripper is the intended-contact part).
+    cabinets; base-vs-world is Nav2's costmap job); its two fingers are checked
+    since #861 (``panda_finger_pair`` and the ``panda_finger_follower`` mimic link).
 
     Scoping the near-miss probe to this set is what makes a stop record
     readable on a mobile manipulator: probing the *whole* robot ranks the
@@ -961,7 +961,9 @@ def kernel_checked_link_bodies(model: Any, description: Any) -> dict[str, int]:
     if not links:
         return {}
     out: dict[str, int] = {}
-    for joint in getattr(description, "joints", []):
+    # A mimic follower (panda_mobile's right finger) maps by its own sim joint too.
+    edges = [*getattr(description, "joints", []), *getattr(description, "mimic_joints", [])]
+    for joint in edges:
         if joint.child_link not in links or joint.child_link in out:
             continue
         jid = int(

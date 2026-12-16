@@ -79,6 +79,19 @@ PANDA_GEOM_OF_LINK = {f"panda_link{i}": f"link{i}_collision" for i in range(1, 8
 
 _PANDA_XML = "robosuite/models/assets/robots/panda/robot.xml"
 
+_PANDA_GRIPPER_XML = "robosuite/models/assets/grippers/panda_gripper.xml"
+
+# The two fingers (openral#861; docs/reference/finger-mimic-geometry.md): manifest
+# link -> (its MJCF finger body and the pad body under it, the URDF finger link).
+# Unlike the arm links, a finger's box is fitted here too (`emit` prints the whole
+# entry): it is one box + exact hull in the finger's own MJCF body frame, holding
+# the union of the MJCF finger (RoboCasa's twin) and the URDF finger (the Isaac
+# twin's import), which sits 6.5 mm further out along the approach.
+PANDA_FINGER_SOURCES: dict[str, tuple[tuple[str, str], str]] = {
+    "panda_finger_pair": (("leftfinger", "finger_joint1_tip"), "panda_leftfinger"),
+    "panda_finger_follower": (("rightfinger", "finger_joint2_tip"), "panda_rightfinger"),
+}
+
 ROBOT_MESH_SOURCES: dict[str, tuple[str, dict[str, str]]] = {
     "panda_mobile": (_PANDA_XML, PANDA_GEOM_OF_LINK),
     # Same arm, same links, same geometry -- and it must stay that way.
@@ -163,6 +176,81 @@ def link_mesh_faces(xml_path: Path, geom_name: str) -> Points:
     return faces
 
 
+def finger_mesh_in_link_frame(robot: Any, link: str, manifest_dir: Path) -> Any:
+    """A panda finger (``PANDA_FINGER_SOURCES``) as one ``trimesh.Trimesh`` in its link frame.
+
+    The link frame is the finger's MJCF body frame at q = 0: the manifest places it
+    from ``panda_link7`` by the gripper joint's origin (``panda_finger_pair``) or the
+    mimic row's (``panda_finger_follower``). The mesh is the MJCF finger body and its
+    pad body (collision and visual geoms, ``urdf_lowering._body_mesh``) unioned with the
+    URDF finger link (collision and visual), placed by the URDF's own FK from
+    ``panda_link7`` against the manifest frame: both twins' fingers ride the same
+    slide, so the union holds either at every opening.
+    """
+    import mujoco
+    import numpy as np
+    import trimesh
+    from openral_core.assets import resolve_asset
+    from openral_core.kinematics import transform_from_xyz_rpy
+    from openral_safety.urdf_lowering import (
+        _body_mesh,
+        _collision_local_mesh,
+        _load_urdf,
+        _origin_matrix,
+    )
+
+    (body, pad), urdf_link = PANDA_FINGER_SOURCES[link]
+    edge = next(e for e in (*robot.joints, *robot.mimic_joints) if e.child_link == link)
+    if edge.parent_link != "panda_link7":
+        msg = f"{link}: expected to hang off panda_link7, not {edge.parent_link!r}"
+        raise ValueError(msg)
+    t_l7_finger = transform_from_xyz_rpy(edge.origin_xyz, edge.origin_rpy)
+
+    model = mujoco.MjModel.from_xml_path(str(_robosuite_asset_root() / _PANDA_GRIPPER_XML))
+    data = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, data)
+
+    def body_tf(name: str) -> Points:
+        b = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+        tf = np.eye(4)
+        tf[:3, :3] = data.xmat[b].reshape(3, 3)
+        tf[:3, 3] = data.xpos[b]
+        return tf
+
+    parts = []
+    for name in (body, pad):
+        mesh = _body_mesh(model, data, mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name))
+        if mesh is None:
+            msg = f"{name!r} in {_PANDA_GRIPPER_XML} carries no mesh"
+            raise ValueError(msg)
+        parts.append(mesh.apply_transform(np.linalg.inv(body_tf(body)) @ body_tf(name)))
+
+    urdf_path = str(resolve_asset(robot.assets.urdf.ref, "urdf", manifest_dir=manifest_dir))
+    urdf: Any = _load_urdf(urdf_path)
+    t_finger_urdf = np.linalg.inv(t_l7_finger) @ urdf.get_transform(urdf_link, "panda_link7")
+    handler = urdf._filename_handler
+    ulink = urdf.link_map[urdf_link]
+    for el in [*ulink.collisions, *ulink.visuals]:
+        part = _collision_local_mesh(el, handler)
+        if part is None or len(part.vertices) == 0:
+            msg = f"{link}: URDF geometry of {urdf_link!r} did not load"
+            raise ValueError(msg)
+        parts.append(part.apply_transform(t_finger_urdf @ _origin_matrix(el.origin)))
+    return trimesh.util.concatenate(parts)
+
+
+def _finger_points(robot: Any, geom: Any, manifest_dir: Path) -> tuple[Points, Points]:
+    """``(vertices in the box frame, faces)`` of a finger entry's union mesh."""
+    import numpy as np
+
+    mesh = finger_mesh_in_link_frame(robot, geom.link_name, manifest_dir)
+    translation = np.asarray(geom.origin_xyz_rpy[:3], dtype=float)
+    rotation = _rpy_to_matrix(*geom.origin_xyz_rpy[3:6])
+    pts: Points = (np.asarray(mesh.vertices) - translation) @ rotation
+    faces: Points = np.asarray(mesh.faces)
+    return pts, faces
+
+
 def _load_robot(path: Path) -> Any:
     from openral_core.schemas import RobotDescription
 
@@ -185,6 +273,20 @@ def _emit(robot_path: Path) -> int:
     xml, geoms = _sources_for(robot.name)
     print(f"# tight_geometry for {robot.name}, derived from {xml}")
     print("# GENERATED by tools/generate_tight_geometry.py -- do not hand-edit.")
+    if robot.name in ROBOT_MESH_SOURCES:
+        # The fingers' whole entries: box + 26-DOP + exact hull, fitted to the union mesh.
+        from openral_cli.collision import render_blocks
+        from openral_safety.urdf_lowering import LoweredCollisionModel, fit_link_with_tight_geometry
+
+        fitted = [
+            fit_link_with_tight_geometry(
+                link, finger_mesh_in_link_frame(robot, link, robot_path.parent)
+            )
+            for link in PANDA_FINGER_SOURCES
+        ]
+        block, _ = render_blocks(LoweredCollisionModel(collision_geometry=fitted))
+        print("\n# --- fingers (whole entries) ---")
+        print(block.split("collision_geometry:\n", 1)[1], end="")
     for geom in robot.collision_geometry:
         geom_name = geoms.get(geom.link_name)
         if geom_name is None or geom.shape.shape != "box":
@@ -231,11 +333,15 @@ def _check(robot_path: Path) -> int:
         if geom.tight_geometry is None:
             continue
         geom_name = geoms.get(geom.link_name)
-        if geom_name is None:
+        if geom.link_name in PANDA_FINGER_SOURCES:
+            pts, faces = _finger_points(robot, geom, robot_path.parent)
+        elif geom_name is None:
             failures.append(f"{geom.link_name}: declares tight_geometry but has no mesh source")
             continue
+        else:
+            pts = link_mesh_in_box_frame(xml, geom_name, geom.origin_xyz_rpy)
+            faces = link_mesh_faces(xml, geom_name)
         checked += 1
-        pts = link_mesh_in_box_frame(xml, geom_name, geom.origin_xyz_rpy)
         tight = geom.tight_geometry
         # The obligation the kernel cannot check: the true mesh is inside the DOP.
         proj = pts @ axes.T
@@ -267,7 +373,6 @@ def _check(robot_path: Path) -> int:
             # output at the same resolution would just reproduce it -- the
             # margin in `_emit` is what makes this independent re-sample a
             # real check rather than a coin flip against grid placement.
-            faces = link_mesh_faces(xml, geom_name)
             fresh = hull_overhang_m(hull_pts, pts, faces, samples_per_edge=32)
             declared = tight.hull_overhang_m
             if declared is None:

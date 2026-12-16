@@ -2759,13 +2759,7 @@ def lower_robot_from_mjcf(  # noqa: PLR0912, PLR0915  # reason: one cohesive MJC
         # that body: it is the leader jaw, the logical child carries nothing.
         if jid(mim.sim_joint_name or mim.name) == leader_jid[mim.mimics] >= 0:
             leader_child[mim.mimics] = mim.child_link
-    for mim in robot.mimic_joints:
-        # A mimic child is adjacent to its parent, and the two jaws of one
-        # gripper are rigidly related by the one coordinate they share: they
-        # are designed to meet, and no commanded motion can change what they do.
-        for other in (mim.parent_link, leader_child[mim.mimics]):
-            if mim.child_link in geoms and other in geoms and other != mim.child_link:
-                disabled.add(frozenset({mim.child_link, other}))
+    disabled |= _mimic_exempt_pairs(robot, set(geoms), leader_child)
     for att in robot.fixed_attachments:
         if att.parent_link in geoms and att.child_link in geoms:
             disabled.add(frozenset({att.parent_link, att.child_link}))  # rigidly adjacent
@@ -2821,6 +2815,23 @@ def lower_robot_from_mjcf(  # noqa: PLR0912, PLR0915  # reason: one cohesive MJC
         acm_source="mjcf",
         joint_fk=joint_fk,
     )
+
+
+def _mimic_exempt_pairs(
+    robot: RobotDescription, links: set[str], leader_child: Mapping[str, str]
+) -> _AcmPairs:
+    """Each mimic child against its parent and against its leader's jaw (``leader_child``).
+
+    A mimic child is adjacent to its parent, and the two jaws of one gripper are
+    rigidly related by the one coordinate they share: they are designed to meet,
+    and no commanded motion can change what they do. Only pairs of ``links``.
+    """
+    out: _AcmPairs = set()
+    for mim in robot.mimic_joints:
+        for other in (mim.parent_link, leader_child[mim.mimics]):
+            if mim.child_link in links and other in links and other != mim.child_link:
+                out.add(frozenset({mim.child_link, other}))
+    return out
 
 
 def _scoped_sorted_pairs(pairs: _AcmPairs, links: set[str]) -> list[tuple[str, str]]:
@@ -3121,7 +3132,20 @@ def lower_robot(
             welded=_manifest_welded_joints(robot, urdf_ref),
         )
         source = "srdf" if used_srdf else "sampling"
-        pairs = _scoped_sorted_pairs(disabled, {g.link_name for g in geom_list})
+        geom_links = {g.link_name for g in geom_list}
+        # A manifest-only mimic follower (panda_mobile's panda_finger_follower, #861) is
+        # no URDF link, so the URDF adjacency above cannot see it. Followers that ARE
+        # URDF links keep exactly the ACM the URDF/SRDF gives them.
+        urdf_links = set(_load_urdf(urdf_ref).link_map)  # type: ignore[attr-defined]  # reason: yourdfpy URDF
+        manifest_only = robot.model_copy(
+            update={
+                "mimic_joints": [m for m in robot.mimic_joints if m.child_link not in urdf_links]
+            }
+        )
+        disabled |= _mimic_exempt_pairs(
+            manifest_only, geom_links, {j.name: j.child_link for j in robot.joints}
+        )
+        pairs = _scoped_sorted_pairs(disabled, geom_links)
 
     return LoweredCollisionModel(
         collision_geometry=geometry,

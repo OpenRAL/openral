@@ -68,10 +68,12 @@ _Two modes: `emit --robot <path>` prints the YAML fragment to paste into the man
 
 - `REPO_ROOT: Path` (L46) — Repo root, derived from this file's location.
 - `PANDA_GEOM_OF_LINK: dict[str, str]` (L78) — Panda manifest link name → MJCF collision geom name (`panda_link{i}` → `link{i}_collision`).
-- `link_mesh_in_box_frame(xml_path, geom_name, origin_xyz_rpy) -> np.ndarray` (L112) — Collision-mesh vertices of `geom_name`, expressed in the manifest box's frame. Raises when the geom is missing, isn't a mesh, or when `mesh_pos != geom_pos`.
-- `link_mesh_faces(xml_path, geom_name) -> Points` (L148) — Triangle face indices of `geom_name`'s collision mesh, paired with `link_mesh_in_box_frame`'s vertices for the overhang check.
-- `ROBOT_MESH_SOURCES: dict[str, tuple[str, dict[str, str]]]` (L82) — Robot name → its MJCF asset path and manifest-link → MJCF-geom name map. A new robot must be registered here before either mode will run for it.
-- `main(argv=None) -> int` (L295) — CLI entry; `emit --robot <path>` / `check --robot <path>` subcommands.
+- `link_mesh_in_box_frame(xml_path, geom_name, origin_xyz_rpy) -> np.ndarray` (L125) — Collision-mesh vertices of `geom_name`, expressed in the manifest box's frame. Raises when the geom is missing, isn't a mesh, or when `mesh_pos != geom_pos`.
+- `link_mesh_faces(xml_path, geom_name) -> Points` (L161) — Triangle face indices of `geom_name`'s collision mesh, paired with `link_mesh_in_box_frame`'s vertices for the overhang check.
+- `ROBOT_MESH_SOURCES: dict[str, tuple[str, dict[str, str]]]` (L95) — Robot name → its MJCF asset path and manifest-link → MJCF-geom name map. A new robot must be registered here before either mode will run for it.
+- `PANDA_FINGER_SOURCES: dict[str, tuple[tuple[str, str], str]]` (L90) — panda finger link (`panda_finger_pair`, `panda_finger_follower`) → (its robosuite MJCF finger body and pad body, its URDF finger link) (#861). `emit` prints these two links' whole entries (box + 26-DOP + hull via `urdf_lowering.fit_link_with_tight_geometry`); `check` holds their hulls to the union mesh.
+- `finger_mesh_in_link_frame(robot, link, manifest_dir) -> trimesh.Trimesh` (L179) — One panda finger in its manifest link frame (its MJCF body frame at q = 0): the MJCF finger + pad bodies (collision and visual) unioned with the URDF finger link, placed by the URDF's own FK from `panda_link7` (6.5 mm further out), so the fit holds both twins' fingers.
+- `main(argv=None) -> int` (L400) — CLI entry; `emit --robot <path>` / `check --robot <path>` subcommands.
 - Re-exported from `openral_safety.tight_geometry` (moved there so the collision lowering can refine links; see `06-reasoning-wam-safety-observability.md`): `derive_tight_geometry`, `hull_overhang_m`, `refine_dop_to_budget`, `_dop_axes`, and `_round_up_m` / `_HULL_OVERHANG_SAFETY_MARGIN` under their old names. The tool inserts `packages/openral_safety` on `sys.path` for a standalone run.
 
 ### `tools/schema_export.py`

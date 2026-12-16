@@ -253,14 +253,9 @@ def _manifest_to_twin_affine(
 
 
 # Links a manifest leaves without a primitive ON PURPOSE, exempt from the
-# uncovered check only (every other link is still held to enclosure). RoboCasa's
-# PandaOmron twin (robosuite:PandaOmron, #726) has the fingers `_KNOWN_UNCOVERED_LINKS`
-# names for franka_panda, and panda_mobile's collision_geometry excludes them deliberately: the
-# gripper is the intended-contact part.
-_INTENDED_UNCOVERED_LINKS: dict[str, frozenset[str]] = {
-    "panda_mobile": frozenset({"panda_finger_pair"}),
-    "panda_mobile_vslam": frozenset({"panda_finger_pair"}),
-}
+# uncovered check only (every other link is still held to enclosure). None today:
+# panda_mobile's fingers carry geometry since #861.
+_INTENDED_UNCOVERED_LINKS: dict[str, frozenset[str]] = {}
 
 # Links whose twin geometry the kernel does NOT model, though it should: a known,
 # NON-CONSERVATIVE gap. Exempt from the uncovered check only, so the robot's other

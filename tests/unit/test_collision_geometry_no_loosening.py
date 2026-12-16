@@ -137,8 +137,8 @@ def test_shipped_geometry_is_tighter_than_a_re_lower(robot_name: str) -> None:
 def test_panda_mobile_relower_would_inflate_four_arm_links() -> None:
     """The specific hazard #157 flagged, measured link by link.
 
-    ``panda_mobile``'s kernel collision model is ``panda_link1..7`` and nothing
-    else, so a re-lower would loosen most of the model at once, not a corner of it.
+    ``panda_mobile``'s kernel collision model is ``panda_link1..7`` and its two
+    fingers, so a re-lower would loosen most of the model at once, not a corner of it.
     """
     _current, _spliced, loosening = _lowering(Path("robots/panda_mobile/robot.yaml"))
 
@@ -149,7 +149,11 @@ def test_panda_mobile_relower_would_inflate_four_arm_links() -> None:
     # link7) and link7/link5 by circumradius (1.011x, 1.000x)
     # (docs/reference/collision-geometry-review.md). Still a loosening the guard
     # must refuse — any growth is.
-    assert {f.link_name for f in loosening} == {f"panda_link{i}" for i in (1, 2, 5, 7)}
+    # The two fingers (#861, tools/generate_tight_geometry.py) re-lower larger too.
+    assert {f.link_name for f in loosening} == {f"panda_link{i}" for i in (1, 2, 5, 7)} | {
+        "panda_finger_pair",
+        "panda_finger_follower",
+    }
     assert all(f.volume_ratio > 1.0 or f.circumradius_ratio > 1.0 for f in loosening)
 
 

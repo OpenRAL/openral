@@ -1,7 +1,8 @@
 # Gripper fingers at their commanded opening: the follower finger as a rigid mimic-joint link
 
 **Status:** implemented (issue #349, merged in PR #370); Safety-WG review, the hazard-log row,
-the ADR and the Isaac deploy-sim validation are owed (§7).
+the ADR and the Isaac deploy-sim validation are owed (§7). Second robot: `panda_mobile` /
+`panda_mobile_vslam` (openral#861, §9).
 
 ## 1. Problem (measured)
 
@@ -225,3 +226,49 @@ Hazard log Entry 087 (private `OpenRAL/management`), Safety-WG ACCEPTED 2026-11-
 checks a curved finger where the sim puts it (for the OpenArm twin, more open than before
 mid-grip). Still owed: the real OpenArm jaw's own calibration is unmeasured; it keeps no curve
 until measured.
+
+## 9. Second robot: `panda_mobile` (openral#861)
+
+`panda_mobile` (and its lidar-less twin `panda_mobile_vslam`) carried no finger geometry at
+all: `collision_geometry` excluded `panda_finger_pair` as "the intended-contact part". The
+kernel therefore never checked the fingers, and the object tracker's `HandModel` refused the
+hand ("no pad carries collision geometry"), so the warehouse deploy scene's tracking leg could
+not start. The maintainer's decision was to give it the OpenArm's model.
+
+- **Leader.** `panda_finger_pair` stays the `panda_gripper` joint's child, now the **left
+  finger**: its origin is robosuite's `leftfinger` body in `panda_link7` (z 0.1589 m, yaw
+  −0.7859 rad), axis `[0, 1, 0]`. The channel is a `[0 closed, 1 open]` fraction (Isaac), so
+  the joint declares `urdf_curve: [[0, 0], [1, 0.04]]`, the 0.04 m slide; the Isaac sidecar
+  already maps the fraction by exactly that line (`_gripper_spec`), so the sim is unchanged.
+- **Follower.** `panda_finger_follower` on mimic row `panda_finger_joint2`, `multiplier: -1`,
+  `offset: 0`, same origin and MJCF axis. RoboCasa's PandaGripper has **no joint equality**:
+  two position actuators (ctrl 0..0.04 and −0.04..0) take mirrored targets from one command
+  (`PandaGripper.format_action`), so the relation is the actuators', not an `<equality>`. The
+  URDF spells it `<mimic>` multiplier 1 on axis `[0, −1, 0]`.
+- **Geometry.** Not `openral collision lower`: a URDF re-lower of this robot refits every arm
+  link larger (the no-loosening guard refuses it), so the fingers come from
+  `tools/generate_tight_geometry.py emit`, the path the arm links already use. Each finger is
+  one box + 26-DOP + exact hull in its own frame, fitted to the union of robosuite's finger and
+  pad bodies (collision + visual) and the URDF finger (collision + visual), which sits 6.5 mm
+  further out along the approach (URDF hand z 0.107 + 0.0584 vs robosuite 0.1065 + 0.0524).
+  Box half extents 12.0 × 14.3 × 31.7 mm; hull overhang ≤ 4.8 mm past the union.
+- **ACM.** The URDF/SRDF lowering path learned the MJCF path's mimic rule
+  (`urdf_lowering._mimic_exempt_pairs`): a follower that is no URDF link was invisible to the
+  URDF adjacency. The rule applies only to followers that are no URDF link; a follower that is a URDF link (aloha_agilex's `fl_link8`) keeps the ACM its URDF/SRDF gives it. `openral collision lower --acm-only` adds exactly
+  `[panda_finger_follower, panda_finger_pair]` and `[panda_finger_follower, panda_link7]`. The
+  leader against `panda_link7` and both fingers against `panda_link5` / `panda_link6` stay
+  **checked** (the Franka SRDF exempts no finger against link5): over 500 seeded wrist poses
+  with joint6 ≥ 0.2 rad nothing trips; with the wrist folded flat (joint6 ≲ 0.16 rad) the
+  fingers trip against link5, where robosuite's own finger mesh is 26–33 mm inside link5's
+  (`mj_geomDistance`), a real self-collision.
+- **Soundness** (`tests/unit/test_panda_mobile_finger_mimic.py`): each hull holds its union
+  mesh (≤ 1 µm); both fingers placed by core FK (curve + mimic) against RoboCasa's PandaOmron at
+  25 openings (≤ 1 mm); the open-jaw midpoint at the pads > 20 mm clear; kernel params (kind 2
+  leader, kind 4 follower on the same column, multiplier −1, curve points); the tracker's
+  `HandModel` and `TrackerSession` construct.
+- **Units trap, RoboCasa.** The RoboCasa (MuJoCo) path reports `gripper0_right_finger_joint1`'s
+  raw qpos in metres (0–0.04), not the fraction, so through the curve the kernel poses the
+  fingers at 1/25 of their opening, nearly closed. No regression (the fingers were unchecked),
+  but the kernel's finger check is only right in Isaac until that reading is fixed.
+- **Owed:** Safety-WG review and a hazard-log row (the two new exempt pairs, the trusted
+  actuator mirror, the RoboCasa units residual); `panda_hand` is still unmodelled (pre-existing).
