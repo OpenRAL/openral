@@ -264,6 +264,36 @@ TEST(IdentityOctree, OnlyAcceptedFinestLeavesAreClearedAndMerged) {
   EXPECT_TRUE(truncated) << "the cap leaves the rest in the octree";
 }
 
+// ── Carrier strand clear (issue #844) ───────────────────────────────────────
+
+bridge::PayloadPrimitive contents_box(double x, double y, double yaw) {
+  bridge::PayloadPrimitive b;
+  b.shape_type = AttachedCollisionPrimitive::SHAPE_BOX;
+  tf2::Quaternion q;
+  q.setRPY(0.0, 0.0, yaw);
+  b.pose = tf2::Transform(q, tf2::Vector3(x, y, 0.5));
+  b.half_extents = tf2::Vector3(0.15, 0.2, 0.1);
+  return b;
+}
+
+TEST(CarrierStrand, OnlyWhatTheContentsBoxLeftIsStranded) {
+  // A tote at x 0.45 turned 45 degrees in place: its back-left corner swings out.
+  const std::vector<bridge::PayloadPrimitive> past{contents_box(0.45, 0.0, 0.0)};
+  const std::vector<bridge::PayloadPrimitive> now{
+      contents_box(0.45 * std::cos(0.785), 0.45 * std::sin(0.785), 0.785)};
+  const double res = 0.015;
+  // In the old box, far from the new one: stranded.
+  EXPECT_TRUE(bridge::stranded_contents_cell(tf2::Vector3(0.45, -0.15, 0.5), past, now, res));
+  // In both: the contents are still there.
+  EXPECT_FALSE(bridge::stranded_contents_cell(tf2::Vector3(0.45, 0.0, 0.5), past, past, res));
+  // Outside the old box: never the carrier's, never cleared.
+  EXPECT_FALSE(bridge::stranded_contents_cell(tf2::Vector3(0.45, -0.25, 0.5), past, now, res));
+  EXPECT_FALSE(bridge::stranded_contents_cell(tf2::Vector3(0.45, 0.0, 0.65), past, now, res));
+  // Within a cell of the new box: kept (its contents may sit on the boundary).
+  EXPECT_FALSE(bridge::stranded_contents_cell(tf2::Vector3(0.45, 0.0, 0.5), past,
+                                              {contents_box(0.45, 0.21, 0.0)}, res));
+}
+
 // ── Release window (issue #418 F2) ──────────────────────────────────────────
 
 constexpr std::int64_t kS = 1000000000;

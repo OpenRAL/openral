@@ -187,6 +187,14 @@ std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
                                   const std::vector<IdentityPiece>& keep,
                                   const IdentityKeepOut& keep_out);
 
+/// Whether `c` (a cell centre) is what a carrier's contents left behind when the base moved
+/// (issue #844): within half a cell of one of `past` (the contents boxes where the base
+/// stood over the last seconds) and farther than a cell from every `now` box (where they
+/// are). All in one frame. The space a carrier box just occupied holds nothing but what it
+/// carried, so such a cell is a carried object mapped where it no longer is.
+bool stranded_contents_cell(const tf2::Vector3& c, const std::vector<PayloadPrimitive>& past,
+                            const std::vector<PayloadPrimitive>& now, double resolution);
+
 /// Append to `out` the poses from `a` (exclusive) to `b` (inclusive), interpolated
 /// so no point within `reach_m` of the link origin moves more than `step_m` between
 /// two of them: the hull sweep between consecutive samples.

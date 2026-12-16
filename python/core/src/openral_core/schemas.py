@@ -1069,9 +1069,10 @@ def link_attachment_contents(backend_options: Mapping[str, object] | None) -> di
     objects it ``carries`` inside its bounding box, raised by ``contents_above_m`` (what
     sticks out over the rim). While the base drives, the self-filter drops the points in
     that box: the carried objects ride the robot then, and would otherwise leave a trail
-    in the world map. Parked, the contents are mapped as any object is. The box is in the
-    carrier link's frame (``sim_scene_description`` adds the link). In a scene of several
-    robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
+    in the world map. Parked, the contents are mapped as any object is; the carrier itself
+    never is (issue #844), and the octomap bridge clears what the contents left once the base
+    moves. The box is in the carrier link's frame (``sim_scene_description`` adds the link).
+    In a scene of several robots, only this robot's (``$OPENRAL_SCENE_ROBOT``) entries apply.
 
     Raises:
         ROSConfigError: ``contents_above_m`` is not a finite number >= 0, or its entry

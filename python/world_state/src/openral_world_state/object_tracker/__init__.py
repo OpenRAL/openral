@@ -29,6 +29,7 @@ from openral_world_state.object_tracker.cover import (
     read_static_cells,
     static_cell_keys,
     surface_cells,
+    with_carrier_boxes,
 )
 from openral_world_state.object_tracker.fit import (
     ROBOT_PIXEL,
@@ -86,4 +87,5 @@ __all__ = [
     "static_cell_keys",
     "surface_cells",
     "visible_fraction",
+    "with_carrier_boxes",
 ]

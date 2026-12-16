@@ -47,6 +47,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <deque>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -396,7 +397,7 @@ private:
     }
     clearing_complete_ = true;
     clear_by_identity(grid, base_to_octomap);
-    clear_self_body(grid);
+    clear_self_body(grid, base_to_octomap);
     const rclcpp::Time produced = this->now();
     grid.header.stamp = produced;
     grid.source_stamp = octree_stamp_;
@@ -481,6 +482,7 @@ private:
         joint_states_topic, rclcpp::SensorDataQoS().keep_last(10),
         [this](sensor_msgs::msg::JointState::SharedPtr msg) { on_self_joint_state(*msg); });
     self_clear_ok_ = true;
+    setup_carrier_strand_clear();
     RCLCPP_WARN(this->get_logger(),
                 "self-body clear ON: %zu primitives padded %.3f m, posed from %s (age <= %.3f "
                 "s); Safety-WG review + hazard-log row owed",
@@ -507,7 +509,8 @@ private:
 
   /// Clear the robot's own padded body from `grid` (file comment). Every failure clears
   /// nothing and says why, throttled; a clear logs its count and the running total.
-  void clear_self_body(openral_msgs::msg::OccupancyVoxels& grid) {
+  void clear_self_body(openral_msgs::msg::OccupancyVoxels& grid,
+                       const tf2::Transform& base_to_octomap) {
     if (!self_clear_enabled_) {
       return;
     }
@@ -597,6 +600,7 @@ private:
                            why, static_cast<unsigned long>(self_clear_refused_));
       return;
     }
+    clear_stranded_contents(base_to_octomap);
     self_body_.clear();
     self_hulls_.clear();
     place_self_primitives(self_model_, self_link_world_, tf2::Transform::getIdentity(), self_body_,
@@ -613,6 +617,154 @@ private:
                            "self_body_cells_cleared_total=%lu",
                            cleared, static_cast<unsigned long>(self_cleared_total_));
     }
+  }
+
+  /// `carrier_contents_*` (the self-filter's): boxes, in a scene carrier link's frame, holding
+  /// what it carries (#773). Parked, the self-filter maps the contents (the object tracker
+  /// measures the cartons there); moving, it drops them. The cells mapped while parked stay
+  /// where the carrier stood once the base turns or creeps, beside the robot and out of the
+  /// cameras' view, where an arm then reaches (issue #844: every move home refused).
+  /// `carrier_strand_clear_service` (octomap_server's `~/clear_bbox`) set: each new octree,
+  /// the occupied cells the contents boxes held over the last `carrier_strand_history_s`
+  /// that they no longer hold are cleared from the octree (`stranded_contents_cell`), never
+  /// a held payload's, a tracked object's or declared static geometry. Needs the self model.
+  /// Sim only (scene carriers); removes occupancy: Safety-WG review + hazard-log row owed.
+  void setup_carrier_strand_clear() {
+    rcl_interfaces::msg::ParameterDescriptor startup_only;
+    startup_only.read_only = true;
+    const auto links = this->declare_parameter<std::vector<std::string>>(
+        "carrier_contents_links", std::vector<std::string>{}, startup_only);
+    const auto boxes = this->declare_parameter<std::vector<double>>(
+        "carrier_contents_boxes", std::vector<double>{}, startup_only);
+    const auto service =
+        this->declare_parameter<std::string>("carrier_strand_clear_service", "", startup_only);
+    strand_history_s_ =
+        this->declare_parameter<double>("carrier_strand_history_s", 2.0, startup_only);
+    if (links.empty() || service.empty()) {
+      return;
+    }
+    if (boxes.size() != 9 * links.size() || !(strand_history_s_ > 0.0) ||
+        !(strand_history_s_ <= 10.0)) {
+      RCLCPP_ERROR(this->get_logger(),
+                   "carrier strand clear: %zu links, %zu box values (9 each), history %g s "
+                   "outside (0, 10]: clearing NOTHING",
+                   links.size(), boxes.size(), strand_history_s_);
+      return;
+    }
+    using Wire = openral_msgs::msg::AttachedCollisionPrimitive;
+    for (std::size_t i = 0; i < links.size(); ++i) {
+      const int link = self_model_.link_index(links[i]);
+      const double* b = &boxes[9 * i];
+      if (link < 0 || !(b[6] > 0.0 && b[7] > 0.0 && b[8] > 0.0)) {
+        RCLCPP_ERROR(this->get_logger(),
+                     "carrier strand clear: %s is no model link or its box is empty: clearing "
+                     "NOTHING",
+                     links[i].c_str());
+        strand_links_.clear();
+        strand_prims_.clear();
+        return;
+      }
+      PayloadPrimitive prim;
+      prim.shape_type = Wire::SHAPE_BOX;
+      tf2::Quaternion q;
+      q.setRPY(b[3], b[4], b[5]);
+      prim.pose = tf2::Transform(q, tf2::Vector3(b[0], b[1], b[2]));
+      prim.half_extents = tf2::Vector3(b[6], b[7], b[8]);
+      strand_links_.push_back(link);
+      strand_prims_.push_back(prim);
+    }
+    strand_client_ = this->create_client<octomap_msgs::srv::BoundingBoxQuery>(service);
+    RCLCPP_WARN(this->get_logger(),
+                "carrier strand clear ON: %zu contents box(es), %.1f s history, via %s; "
+                "Safety-WG review + hazard-log row owed",
+                strand_prims_.size(), strand_history_s_, service.c_str());
+  }
+
+  /// Clear what the carrier contents left in the octree (`setup_carrier_strand_clear`).
+  /// Called from `clear_self_body` with the body posed and the keeps built (a refused
+  /// self clear clears nothing here either). Once per octree.
+  void clear_stranded_contents(const tf2::Transform& base_to_octomap) {
+    if (strand_prims_.empty() || strand_client_ == nullptr) {
+      return;
+    }
+    std::vector<PayloadPrimitive> now;
+    for (std::size_t i = 0; i < strand_prims_.size(); ++i) {
+      PayloadPrimitive prim = strand_prims_[i];
+      prim.pose = base_to_octomap * self_link_world_[static_cast<std::size_t>(strand_links_[i])] *
+                  prim.pose;
+      now.push_back(prim);
+    }
+    const std::int64_t now_ns = this->now().nanoseconds();
+    strand_history_.emplace_back(now_ns, now);
+    const auto horizon_ns = static_cast<std::int64_t>(strand_history_s_ * 1e9);
+    while (!strand_history_.empty() && now_ns - strand_history_.front().first > horizon_ns) {
+      strand_history_.pop_front();
+    }
+    if (octree_stamp_.nanoseconds() == last_strand_octree_ns_) {
+      return;  // this octree was handled; a clear in flight would be sent again
+    }
+    last_strand_octree_ns_ = octree_stamp_.nanoseconds();
+    const double res = octree_->getResolution();
+    std::vector<PayloadPrimitive> past;
+    SweptBox window;
+    for (const auto& [t_ns, boxes] : strand_history_) {
+      (void)t_ns;
+      for (std::size_t i = 0; i < boxes.size(); ++i) {
+        // Moved at all: no point of the box within half a cell of where it was.
+        const double reach = primitive_bounding_radius(boxes[i]);
+        const double moved =
+            (boxes[i].pose.getOrigin() - now[i].pose.getOrigin()).length() +
+            boxes[i].pose.getRotation().angleShortestPath(now[i].pose.getRotation()) * reach;
+        if (moved > 0.5 * res) {
+          past.push_back(boxes[i]);
+        }
+      }
+    }
+    if (past.empty()) {
+      return;
+    }
+    for (const auto& b : payload_primitive_boxes(past, tf2::Transform::getIdentity())) {
+      window.add(b.lo - tf2::Vector3(res, res, res));
+      window.add(b.hi + tf2::Vector3(res, res, res));
+    }
+    const tf2::Transform octomap_to_base = base_to_octomap.inverse();
+    const auto clear = [&](const tf2::Vector3& c) {
+      if (!stranded_contents_cell(c, past, now, res) || is_static_cell(c)) {
+        return false;
+      }
+      const tf2::Vector3 in_base = octomap_to_base * c;
+      return !identity_covers(self_keep_, in_base, 0.5 * res) &&
+             !identity_keeps(self_keep_out_, in_base, res);
+    };
+    bool truncated = false;
+    const auto boxes =
+        octree_clear_boxes(*octree_, window, clear, kIdentityMaxClearBoxes, truncated);
+    if (boxes.empty()) {
+      return;
+    }
+    if (!strand_client_->service_is_ready()) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                           "carrier strand clear: %s not available; the stranded cells stay",
+                           strand_client_->get_service_name());
+      return;
+    }
+    strand_client_->prune_requests_older_than(std::chrono::system_clock::now() -
+                                              kSweepRequestTimeout);
+    for (const auto& box : boxes) {
+      auto req = std::make_shared<octomap_msgs::srv::BoundingBoxQuery::Request>();
+      req->min.x = box.lo.x();
+      req->min.y = box.lo.y();
+      req->min.z = box.lo.z();
+      req->max.x = box.hi.x();
+      req->max.y = box.hi.y();
+      req->max.z = box.hi.z();
+      strand_client_->async_send_request(req);
+    }
+    strand_boxes_total_ += boxes.size();
+    RCLCPP_INFO(
+        this->get_logger(), "carrier strand clear: %zu clear_bbox cell box(es) in %s (total %lu)%s",
+        boxes.size(), octomap_frame_.c_str(), static_cast<unsigned long>(strand_boxes_total_),
+        truncated ? "; TRUNCATED, the rest stay in the octree" : "");
   }
 
   /// The attachment revision this grid certifies (`OccupancyVoxels.attachment_revision`):
@@ -1026,6 +1178,14 @@ private:
   rclcpp::Time octree_stamp_;
   bool octree_stale_{false};
   rclcpp::Client<octomap_msgs::srv::BoundingBoxQuery>::SharedPtr sweep_client_;
+  // Carrier strand clear (issue #844, `setup_carrier_strand_clear`).
+  std::vector<int> strand_links_;
+  std::vector<PayloadPrimitive> strand_prims_;  ///< in each carrier link's frame
+  std::deque<std::pair<std::int64_t, std::vector<PayloadPrimitive>>> strand_history_;
+  double strand_history_s_{2.0};
+  std::int64_t last_strand_octree_ns_{-1};
+  std::uint64_t strand_boxes_total_{0};
+  rclcpp::Client<octomap_msgs::srv::BoundingBoxQuery>::SharedPtr strand_client_;
   static constexpr std::chrono::seconds kSweepRequestTimeout{5};
   double sweep_period_s_{0.2};
   std::map<std::pair<std::string, std::uint32_t>, IdentityCarry> identity_carries_;

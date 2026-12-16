@@ -353,6 +353,16 @@ std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
   return cleared;
 }
 
+bool stranded_contents_cell(const tf2::Vector3& c, const std::vector<PayloadPrimitive>& past,
+                            const std::vector<PayloadPrimitive>& now, double resolution) {
+  const auto within = [&](const std::vector<PayloadPrimitive>& boxes, double margin) {
+    return std::any_of(boxes.begin(), boxes.end(), [&](const PayloadPrimitive& b) {
+      return primitive_surface_distance(b, b.pose.inverse() * c) <= margin;
+    });
+  };
+  return within(past, 0.5 * resolution) && !within(now, resolution);
+}
+
 void append_swept_poses(std::vector<tf2::Transform>& out, const tf2::Transform& a,
                         const tf2::Transform& b, double reach_m, double step_m) {
   const tf2::Quaternion qa = a.getRotation();

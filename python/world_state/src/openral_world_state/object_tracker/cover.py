@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
 from openral_core import IntrinsicsPinhole, PlaceRegion
 from openral_core.geometry import homogeneous_from_quat_xyz
+from openral_core.kinematics import transform_from_xyz_rpy
 from openral_core.object_primitives import map_confirms
 from openral_core.perception_geometry import VoxelLattice, occupied_centers_in_box
 from openral_core.tracking_thresholds import load_tracking_thresholds
@@ -37,6 +38,7 @@ __all__ = [
     "static_cell_keys",
     "surface_cells",
     "uncovered_cells",
+    "with_carrier_boxes",
 ]
 
 Cell = tuple[int, int, int]
@@ -155,6 +157,63 @@ def static_cell_keys(
                     if 0 <= a < sx and 0 <= b < sy and 0 <= c < sz:
                         out.add((a, b, c))
     return frozenset(out)
+
+
+def with_carrier_boxes(
+    grid: VoxelLattice, boxes: NDArray[np.float64], t_grid_from_link: NDArray[np.float64]
+) -> VoxelLattice:
+    """``grid`` with a carrier's boxes marked occupied (issue #844).
+
+    A scene carrier (the tote a mobile base carries) is never in the world map: mapped, it
+    was left behind by the next turn at the dock, where the arms then reach. What it carries
+    still stands on it, so the tracker marks its declared boxes back into its own copy of
+    the grid, posed by the carrying link: the support under a carton is the tote's floor.
+    Every cell whose centre lies within half a cell of a box is marked; nothing is cleared.
+
+    ``boxes`` is ``(N, 9)``: ``x y z roll pitch yaw`` in the link frame, then the half
+    extents (the launch's ``carrier_support_boxes``). ``t_grid_from_link`` is the link's
+    ``4x4`` pose in the grid frame.
+
+    Example:
+        >>> import numpy as np
+        >>> g = VoxelLattice(
+        ...     "b", (0.0, 0.0, 0.0), (0, 0, 0, 1.0), 0.1, (4, 4, 4), np.zeros(64, np.uint8)
+        ... )
+        >>> floor = np.array([[0.2, 0.2, 0.05, 0, 0, 0, 0.2, 0.2, 0.01]])
+        >>> int(with_carrier_boxes(g, floor, np.eye(4)).occupancy.sum())
+        16
+        >>> int(g.occupancy.sum())
+        0
+    """
+    occupancy = grid.occupancy.copy()
+    rot = grid.rotation()
+    sx, sy, sz = grid.size
+    half = 0.5 * grid.resolution
+    for row in np.asarray(boxes, dtype=np.float64).reshape(-1, 9):
+        t_box = t_grid_from_link @ transform_from_xyz_rpy(row[:3].tolist(), row[3:6].tolist())
+        extent = row[6:9] + half
+        corners = (
+            np.array(
+                [[a, b, c] for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)], dtype=np.float64
+            )
+            * extent
+        )
+        in_lattice = ((corners @ t_box[:3, :3].T + t_box[:3, 3]) - np.asarray(grid.origin)) @ rot
+        lo = np.clip(np.floor(in_lattice.min(axis=0) / grid.resolution), 0, None).astype(int)
+        hi = np.minimum(np.ceil(in_lattice.max(axis=0) / grid.resolution), (sx, sy, sz))
+        if np.any(lo >= hi):
+            continue
+        ijk = np.stack(
+            np.meshgrid(
+                *(np.arange(a, int(b)) for a, b in zip(lo, hi, strict=True)), indexing="ij"
+            ),
+            axis=-1,
+        ).reshape(-1, 3)
+        centres = (ijk + 0.5) * grid.resolution @ rot.T + np.asarray(grid.origin)
+        local = (centres - t_box[:3, 3]) @ t_box[:3, :3]
+        inside = ijk[np.all(np.abs(local) <= extent, axis=1)]
+        occupancy[inside[:, 0] + sx * (inside[:, 1] + sy * inside[:, 2])] = 1
+    return replace(grid, occupancy=occupancy)
 
 
 def own_cover(grid: VoxelLattice, cells: frozenset[Cell], others: Sequence[PlaceRegion]) -> int:

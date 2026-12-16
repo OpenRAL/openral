@@ -2810,6 +2810,52 @@ def _tracked_clear_enabled(object_tracking: str) -> bool:
     return object_tracking in ("tracking", "on")
 
 
+def _tracker_carrier_support(backend_options: Mapping[str, object] | None) -> dict[str, object]:
+    """The object tracker's ``carrier_support_*`` params: a carrier's boxes, by carrying link.
+
+    A scene carrier that holds contents (``contents_above_m``, #773) is never mapped (issue
+    #844), so the tracker marks its boxes back into its own copy of the grid
+    (``with_carrier_boxes``): the cartons stand on the tote's floor. The carrier link rides
+    its carrying ``link`` at identity (``sim_scene_description``), so the boxes are posed by
+    that link's TF. ``{}`` with no such carrier.
+
+    Example:
+        >>> wall = {
+        ...     "shape": {"shape": "box", "half_extents_m": [0.1, 0.2, 0.05]},
+        ...     "origin_xyz_rpy": [0.3, 0.0, -0.4, 0.0, 0.0, 0.0],
+        ... }
+        >>> p = _tracker_carrier_support(
+        ...     {
+        ...         "link_attachments": [
+        ...             {"prim": "T", "link": "lift", "collision": [wall], "contents_above_m": 0.05}
+        ...         ]
+        ...     }
+        ... )
+        >>> p["carrier_support_frames"], p["carrier_support_boxes"][:3]
+        (['lift'], [0.3, 0.0, -0.4])
+    """
+    from openral_core import link_attachment_carrier_links, link_attachment_contents
+
+    if not link_attachment_contents(backend_options):  # validates every carrying entry
+        return {}
+    carriers = set(link_attachment_carrier_links(backend_options))
+    frames: list[str] = []
+    boxes: list[float] = []
+    raw = (backend_options or {}).get("link_attachments")
+    for entry in raw if isinstance(raw, list) else []:
+        if (
+            not isinstance(entry, Mapping)
+            or entry.get("contents_above_m") is None
+            or str(entry.get("prim", "")).replace("/", "_") not in carriers
+        ):
+            continue
+        for c in entry["collision"]:
+            frames.append(str(entry["link"]))
+            boxes.extend(float(v) for v in c.get("origin_xyz_rpy", [0.0] * 6))
+            boxes.extend(float(v) for v in c["shape"]["half_extents_m"])
+    return {"carrier_support_frames": frames, "carrier_support_boxes": boxes} if frames else {}
+
+
 def _payload_sweep_clear_params(*, enabled: bool, hal_mode: str) -> dict[str, str]:
     """The octomap bridge's payload octree-clearing params (``payload_sweep_clear_enabled``).
 
@@ -6398,6 +6444,18 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         base_dofs=base_dofs,
                         sim_self_filtered=hal_mode == "sim" and bool(self_filter_nodes),
                     ),
+                    # A scene carrier's contents boxes (sim only, #773): the cells they map
+                    # while parked are cleared from the octree once the base moves them away
+                    # (issue #844; the bridge's `setup_carrier_strand_clear`).
+                    **(
+                        {
+                            "carrier_contents_links": carrier_contents["carrier_contents_links"],
+                            "carrier_contents_boxes": carrier_contents["carrier_contents_boxes"],
+                            "carrier_strand_clear_service": "/openral_octomap_server/clear_bbox",
+                        }
+                        if carrier_contents
+                        else {}
+                    ),
                     "base_frame": octomap_base_frame,
                     "octomap_topic": "/octomap_binary",
                     "output_topic": "/openral/world_voxels",
@@ -6837,6 +6895,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         if locator_specs
                         else ""
                     ),
+                    # The scene carrier's boxes, never in the map (#844): the support under
+                    # what it carries.
+                    **_tracker_carrier_support(peer_backend_options),
                     "joint_states_topic": runtime_joint_states_topic or "/joint_states",
                     "locate_contrast_labels": _locate_contrast_labels(locator_specs),
                     "instance_cells": instance_cells,
