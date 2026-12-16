@@ -78,6 +78,11 @@ __all__ = [
 
 # The MuJoCo geom that carries each manifest link's collision mesh. Manifest
 # link names are the URDF/TF names; robosuite's MJCF uses bare `linkN`.
+#: The `check` re-sample's total budget: 4x the generator's, so a 320-vertex hull (the
+#: panda_hand's ~636 facets) is checked on a finer grid than it was fitted on, not on the
+#: same 4-division grid both would collapse to under the shared cap (CodeRabbit 4945161366).
+CHECK_MAX_SAMPLES = 48_000
+
 PANDA_GEOM_OF_LINK = {f"panda_link{i}": f"link{i}_collision" for i in range(1, 8)}
 
 _PANDA_XML = "robosuite/models/assets/robots/panda/robot.xml"
@@ -406,7 +411,9 @@ def _check(robot_path: Path) -> int:
             # output at the same resolution would just reproduce it -- the
             # margin in `_emit` is what makes this independent re-sample a
             # real check rather than a coin flip against grid placement.
-            fresh = hull_overhang_m(hull_pts, pts, faces, samples_per_edge=32)
+            fresh = hull_overhang_m(
+                hull_pts, pts, faces, samples_per_edge=32, max_samples=CHECK_MAX_SAMPLES
+            )
             declared = tight.hull_overhang_m
             if declared is None:
                 failures.append(f"{geom.link_name}: ships a hull but no hull_overhang_m")

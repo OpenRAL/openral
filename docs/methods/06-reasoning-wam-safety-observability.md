@@ -640,7 +640,7 @@ _Derive a box's `tight_geometry` (26-DOP + exact hull) from the geometry it boun
 
 - `derive_tight_geometry(points, half_extents) -> dict[str, Any]` (L269) — The DOP slabs and the exact hull, refined toward the hull under the `MAX_TIGHT_HULL_VERTICES` budget (`refine_dop_to_budget`) when it is over; a mapping for `TightCollisionGeometry` plus reviewer diagnostics.
 - `refine_dop_to_budget(points, dop_lo, dop_hi, budget) -> Points` (L187) — A ≤`budget`-vertex envelope built only from tangent planes of `conv(points)`, starting from the DOP; refuses to emit one that cuts the points.
-- `hull_overhang_m(hull_points, mesh_points, mesh_faces, *, samples_per_edge=24) -> float` (L106) — Sampled distance from the hull's facets to the real mesh surface (exact per sample, brute force, batched).
+- `hull_overhang_m(hull_points, mesh_points, mesh_faces, *, samples_per_edge=24, max_samples=_OVERHANG_MAX_SAMPLES) -> float` (L106) — (`max_samples`: the total budget the facet grid coarsens to fit; `generate_tight_geometry check` raises it to `CHECK_MAX_SAMPLES`) Sampled distance from the hull's facets to the real mesh surface (exact per sample, brute force, batched).
 - `hull_overhang_upper_bound_m(hull_points, mesh, *, samples_per_edge=24) -> float` (L156) — The same measurement from above via a KD-tree over a fixed-seed surface sample, for CAD meshes too large for the brute-force query.
 - `tight_geometry_for_box(mesh, half_extents) -> TightCollisionGeometry` (L309) — DOP + hull + padded overhang for a box-frame mesh, written at 1 nm (slabs rounded outward) so a re-lowering reproduces it byte for byte.
 - `round_up_m(value, precision_m=1e-6) -> float` (L68) — Round a sampled distance up, never down.

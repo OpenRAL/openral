@@ -358,3 +358,18 @@ def test_the_hand_body_points_reach_the_slop_budget_in_the_link_frame(
     )
     assert np.allclose(got, posed, atol=1e-9)
     assert abs(got[0, 0]) < 0.5, "the body frame is turned against the link's"
+
+
+def test_the_check_resamples_the_hand_hull_on_a_finer_grid_than_the_fit() -> None:
+    """CodeRabbit 4945161366: under the shared sample cap a 320-vertex hull's grid collapses
+    to 4 divisions whether 24 or 32 are asked for, so ``check`` re-measured the fitter's own
+    points. Its own budget (``CHECK_MAX_SAMPLES``) gives the shipped hand hull a denser grid."""
+    from openral_safety.tight_geometry import _facet_samples
+
+    tight = _geom(_robot(), _HAND).tight_geometry
+    assert tight is not None and tight.hull_vertices_m
+    hull = np.asarray(tight.hull_vertices_m, dtype=float)
+    fit = len(_facet_samples(hull, 24))
+    check = len(_facet_samples(hull, 32, generate_tight_geometry.CHECK_MAX_SAMPLES))
+    assert len(hull) == 320
+    assert check > 2 * fit, (fit, check)
