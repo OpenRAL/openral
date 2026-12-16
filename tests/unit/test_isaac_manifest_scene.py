@@ -1598,6 +1598,50 @@ def test_gravity_feed_forward_covers_the_amr_arms_and_nothing_else(
     assert {k for _, k in pairs} == {1.0}
 
 
+def _shipped_isaac_gravity() -> dict[str, tuple[str, dict[str, float]]]:
+    """Every shipped Isaac scene: path -> (robot_id, its ``gravity_compensation``)."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    found: dict[str, tuple[str, dict[str, float]]] = {}
+    for path in sorted((root / "scenes").glob("*/*.yaml")):
+        doc = yaml.safe_load(path.read_text())
+        scene = (doc or {}).get("scene") or {}
+        if scene.get("backend") == "isaacsim":
+            options = scene.get("backend_options") or {}
+            found[str(path.relative_to(root))] = (
+                str(doc.get("robot_id")),
+                dict(options.get("gravity_compensation") or {}),
+            )
+    return found
+
+
+def test_the_panda_isaac_scenes_feed_gravity_forward_on_the_arm_only(
+    _manifest_scene_mod: object,
+) -> None:
+    """#864: the panda_mobile twin sagged ~17 mm under gravity on the sidecar's stock drives
+    (kp 1000, no feed-forward), so the kernel stopped a floor near-miss the real Franka (its
+    controller compensates gravity) would not. Both panda Isaac scenes feed gravity forward
+    on panda_joint1-7 at k=1; the fingers and the base keep theirs. No other shipped Isaac
+    scene declares one."""
+    gravity_feed_forward_dofs = _manifest_scene_mod.gravity_feed_forward_dofs  # type: ignore[attr-defined]
+
+    names = [j.name for j in RobotDescription.from_yaml("robots/panda_mobile/robot.yaml").joints]
+    names += ["panda_finger_joint1"]  # the URDF's leader finger (manifest: panda_gripper)
+    scenes = _shipped_isaac_gravity()
+    panda = {p: g for p, (robot, g) in scenes.items() if robot == "panda_mobile"}
+    assert sorted(panda) == [
+        "scenes/deploy/isaac_panda_mobile_urdf.yaml",
+        "scenes/deploy/isaac_panda_mobile_warehouse.yaml",
+    ]
+    for gravity in panda.values():
+        pairs = gravity_feed_forward_dofs(gravity, names)
+        assert sorted(names[i] for i, _ in pairs) == [f"panda_joint{j}" for j in range(1, 8)]
+        assert {k for _, k in pairs} == {1.0}
+    others = {p: g for p, (robot, g) in scenes.items() if robot != "panda_mobile"}
+    assert others and all(g == {} for g in others.values())
+
+
 def test_a_later_gravity_pattern_wins_like_joint_drive_gains(_manifest_scene_mod: object) -> None:
     gravity_feed_forward_dofs = _manifest_scene_mod.gravity_feed_forward_dofs  # type: ignore[attr-defined]
 

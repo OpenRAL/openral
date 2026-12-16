@@ -50,6 +50,12 @@ scene:
   backend_options:
     # First boot also streams the stage + its props from the asset server.
     boot_timeout_s: 1200
+    # Gravity feed-forward on the arm (#864), as the real Franka's controller compensates
+    # gravity: on the sidecar's stock drives (kp 1000) the twin rested ~17 mm below its
+    # command (Spark, near-miss descend: kernel stop at +15 mm vs -3 mm with it). Fingers and
+    # base keep their drives.
+    gravity_compensation:
+      "panda_joint[1-7]": 1.0
     objects:
       - name: cracker_box
         usd: "isaac:Isaac/Props/YCB/Axis_Aligned_Physics/003_cracker_box.usd"

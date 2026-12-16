@@ -6,6 +6,11 @@ RoboCasa (MuJoCo) and in Isaac Sim through the manifest layout
 (`scenes/deploy/isaac_panda_mobile_warehouse.yaml`, `scenes/deploy/isaac_panda_mobile_urdf.yaml`).
 See the header of [`robot.yaml`](robot.yaml) for the kinematics and safety notes.
 
+Both Isaac scenes feed gravity forward on the arm (`gravity_compensation:
+{"panda_joint[1-7]": 1.0}`), as the real Franka's controller compensates gravity. Without it
+the twin rests ~17 mm below its command on the sidecar's stock drives (kp 1000), so the
+kernel stops moves the real arm would make (#864). The fingers and the base keep their drives.
+
 ## Gripper units
 
 | Side | Unit |
