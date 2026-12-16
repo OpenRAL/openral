@@ -41,6 +41,7 @@ from tests.unit._collision_kernel_verdict import (  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO / "tools"))
+import generate_tight_geometry  # noqa: E402
 from generate_tight_geometry import gripper_mesh_in_link_frame  # noqa: E402
 
 _ROBOTS = ("panda_mobile", "panda_mobile_vslam")
@@ -303,3 +304,24 @@ def test_the_hand_hull_holds_robocasas_hand_where_the_kernel_poses_it(
     )
     kernel = link_transform(robot, "panda_link7", _HAND, {})
     assert np.linalg.norm(kernel[:3, 3] - mount[:3, 3]) < _FK_TOLERANCE_M
+
+
+def test_a_gripper_link_whose_urdf_link_has_no_geometry_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CodeRabbit 4944312290: an empty URDF link (the Panda's panda_link8) must not
+    silently drop the URDF half of the union fit."""
+    monkeypatch.setitem(
+        generate_tight_geometry.PANDA_GRIPPER_SOURCES, _HAND, (("right_gripper",), "panda_link8")
+    )
+    with pytest.raises(ValueError, match="no collision or visual geometry"):
+        gripper_mesh_in_link_frame(_robot(), _HAND, _REPO / "robots" / "panda_mobile")
+
+
+def test_emit_fits_only_the_gripper_links_the_manifest_declares() -> None:
+    """CodeRabbit 4944312347: a panda manifest without the follower row (as before #861)
+    fits the hand and the leader and skips the follower instead of failing."""
+    robot = _robot()
+    assert generate_tight_geometry.declared_gripper_links(robot) == [_HAND, *_FINGERS]
+    legacy = robot.model_copy(update={"mimic_joints": []})
+    assert generate_tight_geometry.declared_gripper_links(legacy) == [_HAND, _FINGERS[0]]

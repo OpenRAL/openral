@@ -66,7 +66,9 @@ __all__ = [
     "PANDA_GEOM_OF_LINK",
     "PANDA_GRIPPER_SOURCES",
     "ROBOT_MESH_SOURCES",
+    "declared_gripper_links",
     "derive_tight_geometry",
+    "gripper_mesh_in_link_frame",
     "hull_overhang_m",
     "link_mesh_faces",
     "link_mesh_in_box_frame",
@@ -247,6 +249,9 @@ def gripper_mesh_in_link_frame(robot: Any, link: str, manifest_dir: Path) -> Any
     t_link_urdf = np.linalg.inv(t_l7_link) @ urdf.get_transform(urdf_link, "panda_link7")
     handler = urdf._filename_handler
     ulink = urdf.link_map[urdf_link]
+    if not ulink.collisions and not ulink.visuals:
+        msg = f"{link}: URDF link {urdf_link!r} has no collision or visual geometry"
+        raise ValueError(msg)
     for el in [*ulink.collisions, *ulink.visuals]:
         part = _collision_local_mesh(el, handler)
         if part is None or len(part.vertices) == 0:
@@ -254,6 +259,17 @@ def gripper_mesh_in_link_frame(robot: Any, link: str, manifest_dir: Path) -> Any
             raise ValueError(msg)
         parts.append(part.apply_transform(t_link_urdf @ _origin_matrix(el.origin)))
     return trimesh.util.concatenate(parts)
+
+
+def declared_gripper_links(robot: Any) -> list[str]:
+    """The ``PANDA_GRIPPER_SOURCES`` links ``robot`` declares (a joint, mimic or fixed child).
+
+    ``emit`` fits only these: a panda manifest from before #861 has no follower row.
+    """
+    children = {
+        e.child_link for e in (*robot.joints, *robot.mimic_joints, *robot.fixed_attachments)
+    }
+    return [link for link in PANDA_GRIPPER_SOURCES if link in children]
 
 
 def _gripper_points(robot: Any, geom: Any, manifest_dir: Path) -> tuple[Points, Points]:
@@ -299,7 +315,7 @@ def _emit(robot_path: Path) -> int:
             fit_link_with_tight_geometry(
                 link, gripper_mesh_in_link_frame(robot, link, robot_path.parent)
             )
-            for link in PANDA_GRIPPER_SOURCES
+            for link in declared_gripper_links(robot)
         ]
         block, _ = render_blocks(LoweredCollisionModel(collision_geometry=fitted))
         print("\n# --- gripper links (whole entries) ---")
