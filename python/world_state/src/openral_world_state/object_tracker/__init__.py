@@ -24,6 +24,7 @@ retires it when its release window ends (the object is found afresh under a new 
 
 from openral_world_state.object_tracker.cover import (
     CoverVerdict,
+    carrier_boxes_by_frame,
     cover_verdict,
     own_cover,
     read_static_cells,
@@ -77,6 +78,7 @@ __all__ = [
     "TrackingMode",
     "age_tracks",
     "associate",
+    "carrier_boxes_by_frame",
     "containing_fit",
     "cover_verdict",
     "grow_hidden_side",

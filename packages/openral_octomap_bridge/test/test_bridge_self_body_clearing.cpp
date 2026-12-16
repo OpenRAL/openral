@@ -29,6 +29,7 @@
 #include <octomap/OcTree.h>
 #include <octomap_msgs/conversions.h>
 #include <octomap_msgs/msg/octomap.hpp>
+#include <octomap_msgs/srv/bounding_box_query.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <tf2_ros/static_transform_broadcaster.h>
 
@@ -317,4 +318,88 @@ TEST_F(BridgeSelfBodyClearing, DeclaredMapFrameGeometryInsideThePaddingIsNeverCl
   EXPECT_FALSE(occupied(kA)) << "the body is still cleared";
   EXPECT_TRUE(occupied(kB)) << "the declared map-frame cell survives the self-body clear";
   std::remove(path.c_str());
+}
+
+// ── Carrier strand clear (issue #844) ───────────────────────────────────────
+// The carrier is l1 itself: a contents box at A (2 cm half extents) rides it. Turning the
+// joint to pi/2 moves the box to E, so what was mapped at A is what the contents left.
+
+namespace {
+
+using BBox = octomap_msgs::srv::BoundingBoxQuery;
+
+class BridgeCarrierStrand : public BridgeSelfBodyClearing {
+protected:
+  void start_strand(double history_s, bool serve) {
+    start({{"carrier_contents_links", std::vector<std::string>{"l1"}},
+           {"carrier_contents_boxes",
+            std::vector<double>{kA.x(), kA.y(), kA.z(), 0, 0, 0, 0.02, 0.02, 0.02}},
+           {"carrier_contents_above_m", std::vector<double>{0.0}},
+           {"carrier_strand_clear_service", "/test_strand_clear_" + suffix()},
+           {"carrier_strand_history_s", history_s}});
+    if (serve) {
+      this->serve();
+    }
+  }
+  void serve() {
+    server_ = peer_->create_service<BBox>(
+        "/test_strand_clear_" + suffix(),
+        [this](const std::shared_ptr<BBox::Request> req, std::shared_ptr<BBox::Response>) {
+          const std::lock_guard<std::mutex> lock(mutex_);
+          requests_.push_back(*req);
+        });
+    spin_for(300ms);
+  }
+  static std::string suffix() {
+    return ::testing::UnitTest::GetInstance()->current_test_info()->name();
+  }
+  /// How many clear_bbox requests contain `p`.
+  int requested(const octomap::point3d& p) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    int n = 0;
+    for (const auto& r : requests_) {
+      n += (p.x() >= r.min.x && p.x() <= r.max.x && p.y() >= r.min.y && p.y() <= r.max.y &&
+            p.z() >= r.min.z && p.z() <= r.max.z)
+               ? 1
+               : 0;
+    }
+    return n;
+  }
+  rclcpp::Service<BBox>::SharedPtr server_;
+  std::vector<BBox::Request> requests_;
+};
+
+}  // namespace
+
+TEST_F(BridgeCarrierStrand, WhatTheContentsLeftIsClearedFromTheOctreeAndThisGrid) {
+  start_strand(2.0, true);
+  run(0.0);
+  EXPECT_EQ(requested(kA), 0) << "parked: the contents are where they were";
+  run(kHalfPi);
+  EXPECT_GT(requested(kA), 0) << "the cell the contents left goes to clear_bbox";
+  EXPECT_FALSE(occupied(kA)) << "and leaves this grid before the octree catches up";
+  EXPECT_EQ(requested(kB), 0) << "past the old box: world";
+  EXPECT_EQ(requested(kD), 0);
+  EXPECT_TRUE(occupied(kB));
+  EXPECT_TRUE(occupied(kD));
+}
+
+TEST_F(BridgeCarrierStrand, ATrackedObjectInTheOldBoxIsKept) {
+  start_strand(2.0, true);
+  run(0.0, false, rclcpp::Duration(0, 0), true);
+  run(kHalfPi, false, rclcpp::Duration(0, 0), true);
+  EXPECT_EQ(requested(kA), 0) << "a tracked object's cell is never cleared";
+  EXPECT_TRUE(occupied(kA));
+}
+
+TEST_F(BridgeCarrierStrand, BoxesThatExpireBeforeAPassWaitForIt) {
+  // History 0.3 s and no clear_bbox server for the first second after the turn: the old box
+  // leaves the history unhandled and is kept until a pass can send it.
+  start_strand(0.3, false);
+  run(0.0);
+  run(kHalfPi);
+  EXPECT_FALSE(occupied(kA)) << "this grid is still cleared without the server";
+  serve();
+  run(kHalfPi);
+  EXPECT_GT(requested(kA), 0) << "the expired box is sent once the server is up";
 }

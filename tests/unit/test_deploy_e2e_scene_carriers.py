@@ -66,3 +66,28 @@ def test_no_carrier_sets_nothing(launch_module: Any) -> None:
     description = RobotDescription.from_yaml(str(REPO_ROOT / "robots/openamrobot_v2/robot.yaml"))
     plain = {"link_attachments": [{"prim": "Tote", "link": "lift_carriage_link"}]}
     assert launch_module._scene_carrier_params(description, plain) == ([], {})
+
+
+def test_the_tracker_gets_only_this_robots_carrier_boxes(
+    launch_module: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #844: the tracker's ``carrier_support_*`` honour each entry's ``robot``."""
+    mine = {"prim": "Tote", "link": "lift_carriage_link", "collision": [FLOOR]}
+    options = {
+        "link_attachments": [
+            {**mine, "robot": "amr_a", "contents_above_m": 0.05},
+            {**mine, "robot": "amr_b", "link": "other_link", "contents_above_m": 0.05},
+        ]
+    }
+    monkeypatch.setenv("OPENRAL_SCENE_ROBOT", "amr_a")
+    params = launch_module._tracker_carrier_support(options)
+    assert params["carrier_support_frames"] == ["lift_carriage_link"]
+    assert params["carrier_support_boxes"] == [0.37, 0.0, -0.42, 0.0, 0.0, 0.0, 0.12, 0.18, 0.005]
+    # The bridge learns where the rim is, per carrier link.
+    assert launch_module._scene_carrier_params(
+        sim_scene_description(
+            RobotDescription.from_yaml(str(REPO_ROOT / "robots/openamrobot_v2/robot.yaml")),
+            options,
+        ),
+        options,
+    )[1]["carrier_contents_above_m"] == [0.05]

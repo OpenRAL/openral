@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import NDArray
 from openral_core import IntrinsicsPinhole, PlaceRegion
+from openral_core.exceptions import ROSConfigError
 from openral_core.geometry import homogeneous_from_quat_xyz
 from openral_core.kinematics import transform_from_xyz_rpy
 from openral_core.object_primitives import map_confirms
@@ -30,6 +31,7 @@ from openral_core.tracking_thresholds import load_tracking_thresholds
 __all__ = [
     "MIN_SPLIT_CELLS",
     "CoverVerdict",
+    "carrier_boxes_by_frame",
     "cells_behind_robot",
     "cover_verdict",
     "hand_touches",
@@ -157,6 +159,37 @@ def static_cell_keys(
                     if 0 <= a < sx and 0 <= b < sy and 0 <= c < sz:
                         out.add((a, b, c))
     return frozenset(out)
+
+
+def carrier_boxes_by_frame(
+    frames: Sequence[str], flat: Sequence[float]
+) -> dict[str, NDArray[np.float64]]:
+    """The tracker's ``carrier_support_*`` params as ``{frame: (N, 9) boxes}`` (issue #844).
+
+    ``frames`` names each box's carrying link, ``flat`` holds 9 values per box (``x y z roll
+    pitch yaw`` then half extents, ``with_carrier_boxes``). The ROS defaults (``[""]``,
+    ``[0.0]``) mean no carrier.
+
+    Raises:
+        ROSConfigError: An empty frame among others, or not 9 finite values per frame.
+
+    Example:
+        >>> b = carrier_boxes_by_frame(["lift", "lift"], [0.0] * 6 + [0.1] * 3 + [1.0] * 9)
+        >>> list(b), b["lift"].shape
+        (['lift'], (2, 9))
+        >>> carrier_boxes_by_frame([""], [0.0])
+        {}
+    """
+    names = [str(f) for f in frames]
+    if names in ([], [""]):
+        return {}
+    values = np.asarray(flat, dtype=np.float64)
+    if "" in names or values.size != 9 * len(names) or not np.all(np.isfinite(values)):
+        raise ROSConfigError(
+            f"carrier_support_boxes: {values.size} values for frames {names} (9 finite each)"
+        )
+    rows = values.reshape(-1, 9)
+    return {f: rows[[i for i, g in enumerate(names) if g == f]] for f in dict.fromkeys(names)}
 
 
 def with_carrier_boxes(

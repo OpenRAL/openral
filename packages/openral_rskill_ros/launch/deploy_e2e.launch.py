@@ -2834,11 +2834,12 @@ def _tracker_carrier_support(backend_options: Mapping[str, object] | None) -> di
         >>> p["carrier_support_frames"], p["carrier_support_boxes"][:3]
         (['lift'], [0.3, 0.0, -0.4])
     """
-    from openral_core import link_attachment_carrier_links, link_attachment_contents
+    from openral_core import link_attachment_contents
+    from openral_core.scene_paths import SCENE_ROBOT_ENV
 
     if not link_attachment_contents(backend_options):  # validates every carrying entry
         return {}
-    carriers = set(link_attachment_carrier_links(backend_options))
+    me = os.environ.get(SCENE_ROBOT_ENV)
     frames: list[str] = []
     boxes: list[float] = []
     raw = (backend_options or {}).get("link_attachments")
@@ -2846,7 +2847,9 @@ def _tracker_carrier_support(backend_options: Mapping[str, object] | None) -> di
         if (
             not isinstance(entry, Mapping)
             or entry.get("contents_above_m") is None
-            or str(entry.get("prim", "")).replace("/", "_") not in carriers
+            or not entry.get("collision")
+            # This robot's entries only, as `link_attachment_contents` reads them.
+            or (entry.get("robot") is not None and me is not None and entry.get("robot") != me)
         ):
             continue
         for c in entry["collision"]:
@@ -6451,6 +6454,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         {
                             "carrier_contents_links": carrier_contents["carrier_contents_links"],
                             "carrier_contents_boxes": carrier_contents["carrier_contents_boxes"],
+                            "carrier_contents_above_m": carrier_contents[
+                                "carrier_contents_above_m"
+                            ],
                             "carrier_strand_clear_service": "/openral_octomap_server/clear_bbox",
                         }
                         if carrier_contents

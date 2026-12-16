@@ -187,13 +187,29 @@ std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
                                   const std::vector<IdentityPiece>& keep,
                                   const IdentityKeepOut& keep_out);
 
-/// Whether `c` (a cell centre) is what a carrier's contents left behind when the base moved
-/// (issue #844): within half a cell of one of `past` (the contents boxes where the base
-/// stood over the last seconds) and farther than a cell from every `now` box (where they
-/// are). All in one frame. The space a carrier box just occupied holds nothing but what it
-/// carried, so such a cell is a carried object mapped where it no longer is.
-bool stranded_contents_cell(const tf2::Vector3& c, const std::vector<PayloadPrimitive>& past,
+/// A carrier's contents box (issue #844) and how far it reaches over the carrier's rim: its
+/// top `above_m` (local +z) is open space over the rim, the rest the carrier's own volume.
+struct ContentsBox {
+  PayloadPrimitive box;
+  double above_m{0.0};
+};
+
+/// Whether `c` (a cell centre) is what a carrier's contents left behind when the carrier
+/// moved (issue #844). Never within a cell of a `now` box (where the contents are). Else
+/// within half a cell of a `past` box (where the contents were over the last seconds), and
+/// either at or under that box's rim, the carrier's own volume, where nothing but what it
+/// carried can have been; or over the rim and within half a cell of a `carried` box (an
+/// object the tracker placed in the carrier then), so world geometry reaching over the rim
+/// (a shelf lip) is never taken for contents. All in one frame.
+bool stranded_contents_cell(const tf2::Vector3& c, const std::vector<ContentsBox>& past,
+                            const std::vector<PayloadPrimitive>& carried,
                             const std::vector<PayloadPrimitive>& now, double resolution);
+
+/// Clear every occupied cell of `grid` whose centre (the grid's base frame) lies within
+/// `margin` of one of `boxes` (base frame) and passes `clear`. Returns the cells cleared.
+std::size_t clear_cells_within(openral_msgs::msg::OccupancyVoxels& grid,
+                               const std::vector<PayloadPrimitive>& boxes, double margin,
+                               const std::function<bool(const tf2::Vector3&)>& clear);
 
 /// Append to `out` the poses from `a` (exclusive) to `b` (inclusive), interpolated
 /// so no point within `reach_m` of the link origin moves more than `step_m` between

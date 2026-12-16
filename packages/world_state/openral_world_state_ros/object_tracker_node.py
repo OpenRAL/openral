@@ -708,6 +708,7 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
         CameraFrame,
         TrackerRequest,
         TrackerResult,
+        carrier_boxes_by_frame,
         with_carrier_boxes,
     )
     from openral_world_state.object_tracker.session import (
@@ -916,16 +917,9 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                     search_max_s=float(self._p("search_max_s")),
                 ),
             )
-            frames = [str(f) for f in self._p("carrier_support_frames") if f]
-            flat = np.asarray(self._p("carrier_support_boxes"), dtype=np.float64)
-            if frames and flat.size != 9 * len(frames):
-                raise ValueError(
-                    f"carrier_support_boxes: {flat.size} values for {len(frames)} frames (9 each)"
-                )
-            self._carrier_boxes = {
-                f: flat.reshape(-1, 9)[[i for i, g in enumerate(frames) if g == f]]
-                for f in dict.fromkeys(frames)
-            }
+            self._carrier_boxes = carrier_boxes_by_frame(
+                list(self._p("carrier_support_frames")), list(self._p("carrier_support_boxes"))
+            )
             static_file = str(self._p("static_cells_file"))
             surface_config = str(self._p("object_surface_model_json"))
             if surface_config:
@@ -1261,9 +1255,9 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
             stamp = _stamp_ns(msg.source_stamp) or _stamp_ns(msg.header.stamp)
             grid = lattice_from_msg(msg)
             for frame, boxes in self._carrier_boxes.items():
-                # Unposed (no TF at the stamp): the carrier is left out and a carton on it
-                # finds no support, a refusal, never a cleared cell.
-                t_link = self._lookup(frame, stamp)
+                # Unposed (no TF at the stamp, or cleaned up under us): the carrier is left
+                # out and a carton on it finds no support, a refusal, never a cleared cell.
+                t_link = self._zone_lookup(frame, stamp)
                 if t_link is not None:
                     grid = with_carrier_boxes(grid, boxes, t_link)
             self.session.on_grid(grid, stamp)
