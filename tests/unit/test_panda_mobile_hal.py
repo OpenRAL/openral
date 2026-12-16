@@ -256,21 +256,29 @@ def test_cartesian_delta_rejects_wrong_width() -> None:
         hal.send_action(a)
 
 
-def test_gripper_position_writes_qpos() -> None:
-    """GRIPPER_POSITION sets the trailing qpos slot directly."""
+@pytest.mark.parametrize(("command", "position"), [(1.0, 0.0), (-1.0, 1.0), (0.6, 0.2)])
+def test_gripper_position_stores_the_jaw_position_the_command_asks_for(
+    command: float, position: float
+) -> None:
+    """GRIPPER_POSITION sets the trailing qpos slot to the jaw position, not the command.
+
+    The command is robosuite's ``normalized_close_symmetric`` (+1 closed, -1 open); the
+    slot is the ``[0 closed, 1 open]`` fraction ``read_state`` publishes and ``urdf_curve``
+    poses the fingers by (#861). Stored raw, a +1 close read back fully open.
+    """
     hal = PandaMobileHAL()
     hal.connect()
     hal.send_action(
         Action(
             control_mode=ControlMode.GRIPPER_POSITION,
             horizon=1,
-            gripper=[0.6],
+            gripper=[command],
             ee_name="panda_gripper",
         )
     )
     state = hal.read_state()
     # Gripper is the last slot (index 10).
-    assert state.position[-1] == 0.6
+    assert state.position[-1] == pytest.approx(position)
     # Other slots untouched.
     assert all(v == 0.0 for v in state.position[:-1])
 

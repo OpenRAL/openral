@@ -1658,7 +1658,8 @@ def test_a_mobile_manipulator_group_records_its_jaw_target() -> None:
     assert applied.control_mode is ControlMode.JOINT_POSITION
     assert applied.joint_names == ["panda_gripper"]
     assert applied.joint_targets is not None and len(applied.joint_targets) == 1
-    assert applied.joint_targets[0] == pytest.approx([0.03])
+    # The slot's robosuite command 0.03 is recorded as the jaw position it asks for (#864).
+    assert applied.joint_targets[0] == pytest.approx([(1.0 - 0.03) / 2.0])
     assert hal.base_twist[0] == pytest.approx(0.1), "the twist slot still drove the base"
 
     blind = [a for a in _panda_mobile_group(0.0, tick=2) if a.ee_name is None]

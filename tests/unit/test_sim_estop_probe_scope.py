@@ -200,12 +200,14 @@ def _bodies_in(pairs: Any) -> set[str]:
 
 
 def test_kernel_scope_is_the_manifests_collision_geometry() -> None:
-    """The probe scope is exactly the links the kernel checks — no base, no fingers."""
+    """The probe scope is exactly the links the kernel checks — the arm and both fingers (#861),
+    no base."""
     model, _data = _model_data()
     scope = kernel_checked_body_ids(model, _panda_mobile())
 
     names = {mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in scope}
-    assert names == {f"robot0_link{i}" for i in range(1, 8)}
+    # This fixture's one finger body rides gripper0_right_finger_joint1: panda_finger_pair.
+    assert names == {f"robot0_link{i}" for i in range(1, 8)} | {"gripper0_right_finger"}
     # The bodies the manifest deliberately exempts must not be in scope.
     assert not names & {
         "mobilebase0_base",
@@ -214,7 +216,6 @@ def test_kernel_scope_is_the_manifests_collision_geometry() -> None:
         "mobilebase0_wheel_fr",
         "mobilebase0_wheel_rl",
         "mobilebase0_wheel_rr",
-        "gripper0_right_finger",
     }
 
 
@@ -265,7 +266,7 @@ def test_kernel_scoped_probe_surfaces_the_arm_at_the_door() -> None:
     excluded = snapshot["probe_excluded_robot_bodies"]
     assert isinstance(excluded, list)
     assert "mobilebase0_wheel_fl" in excluded
-    assert "gripper0_right_finger" in excluded
+    assert "gripper0_right_finger" not in excluded  # the fingers are checked since #861
 
 
 def test_penetration_survives_a_starved_call_budget() -> None:
@@ -459,8 +460,8 @@ def test_link_link_self_pairs_are_probed(caplog: pytest.LogCaptureFixture) -> No
     assert isinstance(pairs, list) and pairs, "the arm's own links must be measurable"
     for pair in pairs:
         # Both sides are robot links. Nothing from the world may leak in.
-        assert str(pair["body_a"]).startswith(("robot0_", "mobilebase0_"))
-        assert str(pair["body_b"]).startswith(("robot0_", "mobilebase0_"))
+        assert str(pair["body_a"]).startswith(("robot0_", "mobilebase0_", "gripper0_"))
+        assert str(pair["body_b"]).startswith(("robot0_", "mobilebase0_", "gripper0_"))
         # A link's own geoms touch by construction (kernel skips lb == lb2); a 0 m
         # self-pair would sort to the top and bury the pair that actually stopped.
         assert pair["body_a"] != pair["body_b"]

@@ -28,7 +28,7 @@ than an inline branch:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import structlog
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
@@ -66,6 +66,7 @@ def compose_slot_group(
     joint_names: list[str],
     *,
     hold: Mapping[str, float] | None = None,
+    to_position: Mapping[str, Callable[[float], float]] | None = None,
 ) -> list[float]:
     """Merge one tick's slot actions into a single full-dof target row.
 
@@ -75,6 +76,8 @@ def compose_slot_group(
         hold: Joints a group may leave uncommanded, each with the target it then
             keeps (a mobile base and lift under an arms-only skill). Any other
             uncommanded joint is still refused.
+        to_position: Per gripper joint, its command -> jaw position map
+            (``slot_group_targets``).
 
     Returns:
         One target value per entry of ``joint_names``.
@@ -108,7 +111,7 @@ def compose_slot_group(
                 f"slot group carries control_mode {mode.value!r}, which this "
                 "composer cannot place into a joint-position command."
             )
-    targets = slot_group_targets(actions, joint_names)
+    targets = slot_group_targets(actions, joint_names, to_position=to_position)
     if hold:
         targets = [hold.get(joint_names[i]) if v is None else v for i, v in enumerate(targets)]
     missing = [joint_names[i] for i, v in enumerate(targets) if v is None]
@@ -124,6 +127,8 @@ def compose_slot_group(
 def slot_group_targets(
     actions: list[Action],
     joint_names: list[str],
+    *,
+    to_position: Mapping[str, Callable[[float], float]] | None = None,
 ) -> list[float | None]:
     """Place one tick's joint-addressed slots by name; ``None`` where none wrote.
 
@@ -137,6 +142,11 @@ def slot_group_targets(
     Args:
         actions: Every slot action of one inference tick, in any order.
         joint_names: The robot's actuated joint names, in HAL/action order.
+        to_position: Per gripper joint, the map from its end effector's command to the
+            jaw position a joint column carries (``gripper_command_to_position``). A
+            ``GRIPPER_POSITION`` slot is a command and the placed target a column, so
+            this is where it is converted, once (#864). A joint with no entry is placed
+            as sent (the identity on every robot but panda_mobile).
 
     Returns:
         One target per entry of ``joint_names``, ``None`` for joints no slot wrote.
@@ -186,7 +196,9 @@ def slot_group_targets(
                     f"slot group addresses end-effector {ee!r}, which is not one "
                     f"of this robot's joints {joint_names}."
                 )
-            _claim(index_of[ee], float(action.gripper[-1]), f"gripper {ee!r}")
+            value = float(action.gripper[-1])
+            convert = (to_position or {}).get(ee) if mode is ControlMode.GRIPPER_POSITION else None
+            _claim(index_of[ee], convert(value) if convert else value, f"gripper {ee!r}")
             continue
         if mode is not ControlMode.JOINT_POSITION:
             raise ROSConfigError(
@@ -227,6 +239,7 @@ def compose_slot_group_action(
     joint_names: list[str],
     *,
     hold: Mapping[str, float] | None = None,
+    to_position: Mapping[str, Callable[[float], float]] | None = None,
 ) -> Action:
     """Compose one tick's slot actions into a single full-dof ``JOINT_POSITION`` action.
 
@@ -234,6 +247,7 @@ def compose_slot_group_action(
         group: Every slot action of one inference tick.
         joint_names: The robot's actuated joint names, in HAL/action order.
         hold: Uncommanded joints' kept targets (``compose_slot_group``).
+        to_position: Gripper command -> jaw position maps (``slot_group_targets``).
 
     Returns:
         A one-step ``JOINT_POSITION`` action carrying the first slot's stamp
@@ -242,7 +256,9 @@ def compose_slot_group_action(
     Raises:
         ROSConfigError: The group is unplaceable (see ``compose_slot_group``).
     """
-    return joint_position_command(compose_slot_group(group, joint_names, hold=hold), group[0])
+    return joint_position_command(
+        compose_slot_group(group, joint_names, hold=hold, to_position=to_position), group[0]
+    )
 
 
 def joint_position_command(row: list[float], first: Action) -> Action:

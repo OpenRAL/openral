@@ -206,7 +206,8 @@ def test_hal_drives_panda_mobile_arm_gripper_and_base_into_their_own_slots(
     rows = _rows(recorded)
     joint, grip = rows[before - 2 : before]
     _nan_eq(np.asarray(joint), [*arm, NAN, 0.0, 0.0, 0.0])  # base untouched
-    _nan_eq(np.asarray(grip), [*arm, 1.0, 0.0, 0.0, 0.0])  # gripper slot, not wz
+    # robosuite's close +1 lands as the closed jaw position 0.0 (#864), in the gripper slot.
+    _nan_eq(np.asarray(grip), [*arm, 0.0, 0.0, 0.0, 0.0])  # gripper slot, not wz
     # Every idle step inside the hold integrates the held twist (joints HOLD), then
     # the hold expires.
     held, stopped = rows[before:-1], rows[-1]
@@ -214,6 +215,65 @@ def test_hal_drives_panda_mobile_arm_gripper_and_base_into_their_own_slots(
     for row in held:
         _nan_eq(np.asarray(row), [NAN] * 8 + [0.5, 0.0, 0.0])
     _nan_eq(np.asarray(stopped), [NAN] * 8 + [0.0, 0.0, 0.0])  # idle HOLDs, never 0 rad
+
+
+def test_a_standalone_close_reaches_every_detector_once_in_jaw_units(recorded: Path) -> None:
+    """Review 6373578757 (Major): on the Isaac deploy path (no held-target hook) an ungrouped
+    GRIPPER_POSITION is converted and applied (+1 lands as the closed jaw 0.0), so the HAL's
+    grasp trigger, fed through a real lifecycle node, and the object tracker's command read
+    must each see it once as the jaw it drives, not the raw command or nothing."""
+    pytest.importorskip("rclpy")
+    import rclpy
+    from openral_hal.lifecycle import HALLifecycleNodeBase
+    from openral_hal.vision_attachment_bridge import (
+        VisionAttachmentBridge,
+        VisionAttachmentConfig,
+    )
+    from openral_world_state.object_tracker.commands import jaw_commands
+    from openral_world_state.object_tracker.session import TrackerSession
+
+    robot = _desc("panda_mobile")
+    hal, env = _hal("panda_mobile", "isaac_panda_mobile_warehouse.yaml")
+    bridge = VisionAttachmentBridge(
+        None, robot, config=VisionAttachmentConfig(camera="head"), hal_mode="sim"
+    )
+    (leg,) = bridge._legs
+    session = TrackerSession(robot, cell_m=0.015, grounding_wait_s=5.0, derive_attach=True)
+
+    class _SimNode(HALLifecycleNodeBase):
+        def _create_hal(self) -> SimAttachedHAL:
+            return hal
+
+    rclpy.init()
+    node = _SimNode("openral_hal_isaac_standalone_close_test")
+    node._hal = node._create_hal()
+    try:
+        before = len(_rows(recorded))
+        for close, jaw in ((1.0, 0.0), (0.5, 0.25), (-1.0, 1.0)):
+            action = Action(
+                control_mode=ControlMode.GRIPPER_POSITION, gripper=[close], ee_name="panda_gripper"
+            )
+            hal.send_action(action)
+            node._fold_applied_command(bridge, action)
+            assert leg.trigger.last_command == pytest.approx(jaw)
+            got = jaw_commands(
+                session.binders,
+                [j.name for j in robot.joints],
+                n_dof=1,
+                flat=[close],
+                joint_names=[],
+                tick_group_size=1,
+                ee_name="panda_gripper",
+                to_position=session.jaw_to_position,
+            )
+            assert got == {"panda_gripper": pytest.approx(jaw)}
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+        hal.disconnect()
+        env.close()
+    # Isaac drove each command as that jaw position, in the gripper slot.
+    assert [row[7] for row in _rows(recorded)[before:]] == pytest.approx([0.0, 0.25, 1.0])
 
 
 def test_hal_commits_an_openarm_slot_tick_as_one_step(recorded: Path) -> None:
@@ -347,7 +407,7 @@ def test_a_mobile_manipulation_tick_keeps_its_twist(recorded: Path) -> None:
     finally:
         hal.disconnect()
         env.close()
-    _nan_eq(np.asarray(_rows(recorded)[-1]), [*arm, 1.0, 0.3, 0.0, 0.1])
+    _nan_eq(np.asarray(_rows(recorded)[-1]), [*arm, 0.0, 0.3, 0.0, 0.1])  # +1: jaw closed
 
 
 def test_reconnect_drops_pre_reset_targets(recorded: Path) -> None:

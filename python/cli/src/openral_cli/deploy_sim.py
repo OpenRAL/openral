@@ -619,25 +619,26 @@ def _scene_backend_has_sim_clock(config: Path | None) -> bool:
     return SCENES.meta(scene.scene.id).get("sim_clock") is True
 
 
-def _scene_gripper_convention(config: Path | None) -> str:
-    """The gripper encoding the DeployScene's sim environment consumes, or ``""``.
+def _scene_gripper_registration(config: Path | None) -> tuple[str, bool]:
+    """The DeployScene's sim gripper registration: ``(gripper_convention, gripper_sign_only)``.
 
-    Read from ``SCENES.register(..., gripper_convention=...)``, where the
-    backend that wraps the environment declares it. A bare MuJoCo twin and an
-    unregistered scene have none, so each end effector's own
-    ``command_convention`` applies.
+    Read from ``SCENES.register(..., gripper_convention=..., gripper_sign_only=...)``,
+    where the backend that wraps the environment declares it. A bare MuJoCo twin and an
+    unregistered scene have none (``("", False)``), so each end effector's own
+    ``command_convention`` applies, linearly.
     """
     if config is None:
-        return ""
+        return "", False
     from openral_core import DeployScene, load_scene_strict
 
     scene = load_scene_strict(str(config), DeployScene)
     if _scene_builds_bare_twin(scene):
-        return ""
+        return "", False
     from openral_sim import SCENES  # reason: defer optional dep
 
-    value = SCENES.meta(scene.scene.id).get("gripper_convention")
-    return str(value) if value else ""
+    meta = SCENES.meta(scene.scene.id)
+    value = meta.get("gripper_convention")
+    return (str(value) if value else "", bool(meta.get("gripper_sign_only")))
 
 
 def _resolve_clock_origin(
@@ -1846,7 +1847,9 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         cloud_topic=cloud_topic,
     )
     # A real robot's HAL consumes its end effectors' own encoding.
-    gripper_convention = _scene_gripper_convention(config) if hal_mode == "sim" else ""
+    gripper_convention, gripper_sign_only = (
+        _scene_gripper_registration(config) if hal_mode == "sim" else ("", False)
+    )
 
     # The object-detection leg is ON by default (deploy sim is a
     # perception-driven stack; ``--no-object-detector`` turns it off). The default
@@ -2142,6 +2145,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         f"robot_self_filter_padding_m:={rig.robot_self_filter_padding_m}",
         # ros2 launch rejects an empty `name:=`; the launch defaults to "".
         *([f"gripper_convention:={gripper_convention}"] if gripper_convention else []),
+        f"gripper_sign_only:={'true' if gripper_sign_only else 'false'}",
         f"enable_object_detector:={'true' if enable_object_detector else 'false'}",
         f"object_detector_onnx:={resolved_object_detector_onnx}",
         # reward monitor co-active with the VLA; the reasoner polls

@@ -41,7 +41,7 @@ from openral_sim.rollout import StepResult
 if TYPE_CHECKING:
     from openral_core.schemas import Action
 
-__all__ = ["FakeSimEnv", "GroupStepFakeSimEnv"]
+__all__ = ["FakeSimEnv", "GroupStepFakeSimEnv", "RobosuiteJawFakeSimEnv"]
 
 
 def _default_scene() -> SceneSpec:
@@ -239,3 +239,46 @@ class GroupStepFakeSimEnv(FakeSimEnv):
         """Step once for the whole group; the slot payloads are not packed."""
         del actions
         return self.step(np.zeros(self.action_dim, dtype=np.float32))
+
+
+@dataclass
+class RobosuiteJawFakeSimEnv(FakeSimEnv):
+    """A ``FakeSimEnv`` whose gripper slot drives robosuite's real ``PandaGripper``.
+
+    The jaw is robosuite's own: ``step`` hands the env vector's last slot (the gripper,
+    in the packer's robosuite layout) to ``PandaGripper.format_action``, which integrates
+    ``current_action`` by ``0.2 * sign(command)`` per step, as the composite controller does
+    on RoboCasa / LIBERO. The gripper sits where robosuite keeps it
+    (``env.robots[i].gripper[arm]``), and ``reset`` builds a new one, as robosuite's hard
+    reset re-loads the model. ``held_gripper_commands`` is the adapters' read
+    (``openral_sim.backends._robosuite_jaw``).
+    """
+
+    robots: list[Any] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Load robosuite's gripper model (``pytest.importorskip("robosuite")`` first)."""
+        self._new_gripper()
+
+    def _new_gripper(self) -> None:
+        from types import SimpleNamespace
+
+        from robosuite.models.grippers.panda_gripper import PandaGripper
+
+        self.robots = [SimpleNamespace(gripper={"right": PandaGripper()})]
+
+    def reset(self, seed: int | None = None) -> dict[str, Any]:
+        """Reset, re-loading the gripper model like robosuite's hard reset."""
+        self._new_gripper()
+        return super().reset(seed)
+
+    def step(self, action: np.ndarray[Any, np.dtype[np.float32]]) -> StepResult:
+        """Integrate the gripper slot in robosuite's gripper, then record the step."""
+        self.robots[0].gripper["right"].format_action(np.asarray(action, dtype=np.float64)[-1:])
+        return super().step(action)
+
+    def held_gripper_commands(self) -> list[float] | None:
+        """The gripper target robosuite holds, read as the real adapters read it."""
+        from openral_sim.backends._robosuite_jaw import held_gripper_commands
+
+        return held_gripper_commands(self)

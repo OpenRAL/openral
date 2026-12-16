@@ -58,6 +58,7 @@ from openral_core import (
     TrackedObject,
     TrackedObjectSet,
     TrackStatus,
+    jaw_position_maps,
 )
 from openral_core.exceptions import ROSConfigError
 from openral_core.geometry import (
@@ -444,7 +445,7 @@ class TrackerSession:
         (['gripper'], 'base')
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915  # reason: one assignment per piece of session state
         self,
         description: RobotDescription,
         *,
@@ -458,8 +459,19 @@ class TrackerSession:
         derive_attach: bool = False,
         wrist_links: int = 1,
         mode: TrackingMode = TrackingMode.TRACKING,
+        gripper_convention: str | None = None,
+        gripper_sign_only: bool = False,
     ) -> None:
-        """Model every gripper and start with no tracks and no goals."""
+        """Model every gripper and start with no tracks and no goals.
+
+        ``gripper_convention`` / ``gripper_sign_only`` are the sim scene's gripper registration
+        (``SCENES.register``). The convention is the one the scene-attached HAL converts a
+        command with (``jaw_position_maps``). On a ``gripper_sign_only`` scene (robosuite's
+        ``PandaGripper`` integrates the command's sign) the jaw target is the backend's own
+        state, which the HAL reads and this session's command stream (the kernel's
+        ``/openral/safe_action``) cannot see, so the session derives no ATTACH from commands
+        there: the HAL's grasp trigger, reading the held target, is the one ATTACH source.
+        """
         self.description = description
         self.mode = mode
         self.frame_id = description.base_frame
@@ -495,12 +507,17 @@ class TrackerSession:
                 max_track_fit_age_s=self.tracker.params.max_age_s,
             )
             cal = joint.closure_calibration
-            if derive_attach and cal is not None:
+            if derive_attach and cal is not None and not gripper_sign_only:
                 self._stall[joint.name] = JawStallDetector(
                     cal.closed_position,
                     cal.closed_rest_offset + cal.stall_gap,
                     cal.settle_tolerance,
                 )
+        # Each stalled-jaw read's command map into the jaw's position units (#861), built here so
+        # a manifest it refuses fails the session, not a command callback mid-run. The node
+        # applies it to a gripper slot's command only (``jaw_commands``); a row is a position.
+        maps = jaw_position_maps(description, convention=gripper_convention)
+        self.jaw_to_position = {name: maps[name] for name in self._stall}
         self._joints = frozenset(j.name for j in description.joints)
         # (stamp_ns, complete joint state): the hand pose at the start of a hold, for a late ATTACH.
         self._joint_history: deque[tuple[int, dict[str, float]]] = deque(
@@ -816,8 +833,10 @@ class TrackerSession:
     def on_jaw_command(self, gripper_joint: str, target: float, stamp_ns: int) -> None:
         """Fold the approved command for a gripper joint into the derived-attach read.
 
-        ``stamp_ns`` is the source time it was received at: jaw samples stamped before it are
-        read against the command before it.
+        ``target`` is a jaw position, in the joint's ``position_limits`` units (``jaw_commands``
+        converted a gripper slot's command, once; a row's column is one already, #864).
+        ``stamp_ns`` is the source time
+        it was received at: jaw samples stamped before it are read against the command before it.
         """
         detector = self._stall.get(gripper_joint)
         if detector is not None and math.isfinite(target):

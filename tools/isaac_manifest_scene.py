@@ -1054,16 +1054,17 @@ class LinkAttachment:
 
 
 def manifest_to_urdf_gripper(gripper: dict[str, Any], value: float) -> float:
-    """A gripper command (its end effector's ``command_convention``) → its URDF leader target.
+    """A gripper slot's jaw position (manifest ``position_limits`` units) → its URDF target.
 
-    Linear between the gripper's command closed/open ends and its URDF
-    closed/open targets (``_gripper_spec``), clamped to that travel — e.g.
-    panda_mobile's ``normalized_close_symmetric`` +1.0 → closed (0.0 m), -1.0 →
-    open (0.04 m); OpenArm's raw right jaw -0.785 → the URDF finger's -0.785.
+    Linear between the gripper's closed/open slot ends (``command_closed`` /
+    ``command_open``: the manifest ends, ``_gripper_spec``) and its URDF closed/open
+    targets, clamped to that travel — e.g. panda_mobile's jaw 0.0 → closed (0.0 m),
+    1.0 → open (0.04 m); OpenArm's raw right jaw -0.785 → the URDF finger's -0.785. A
+    command in the end effector's convention was converted before the slot (#864).
 
     Example:
-        >>> g = {"closed": 0.0, "open": 0.04, "command_closed": 1.0, "command_open": -1.0}
-        >>> manifest_to_urdf_gripper(g, 1.0), round(manifest_to_urdf_gripper(g, -1.0), 3)
+        >>> g = {"closed": 0.0, "open": 0.04, "command_closed": 0.0, "command_open": 1.0}
+        >>> manifest_to_urdf_gripper(g, 0.0), round(manifest_to_urdf_gripper(g, 1.0), 3)
         (0.0, 0.04)
     """
     span = float(gripper["command_open"]) - float(gripper["command_closed"])

@@ -36,6 +36,7 @@ from openral_core.schemas import (
     Action,
     ControlMode,
     JointState,
+    gripper_command_to_position,
 )
 
 __all__ = [
@@ -162,6 +163,9 @@ class PandaMobileHAL:
         base = list(self.description.base_joints or [])
         arm = [j.name for j in self.description.joints if j.role == "arm"]
         gripper = next(j.name for j in self.description.joints if j.role == "gripper")
+        # GRIPPER_POSITION arrives in the end effector's command convention (robosuite's
+        # +1 closed / -1 open); the slot is the jaw position read_state publishes.
+        self._gripper_position = gripper_command_to_position(self.description, gripper)
         self._n_base, self._n_arm = len(base), len(arm)
         self._joint_names: list[str] = [*base, *arm, gripper]
         if initial_pose is None:
@@ -265,7 +269,7 @@ class PandaMobileHAL:
                 raise ROSConfigError(
                     "PandaMobileHAL.send_action: empty Action.gripper for GRIPPER_POSITION."
                 )
-            self._apply_gripper_position(float(action.gripper[0]))
+            self._apply_gripper_position(self._gripper_position(float(action.gripper[0])))
         else:
             raise ROSConfigError(
                 f"PandaMobileHAL.send_action: unsupported control_mode "
@@ -400,7 +404,7 @@ class PandaMobileHAL:
         self._last_cartesian_delta: tuple[float, ...] = tuple(float(v) for v in row)
 
     def _apply_gripper_position(self, width: float) -> None:
-        """Set the gripper qpos slot to ``width``.
+        """Set the gripper qpos slot to ``width``, a jaw position (the command, mapped).
 
         The slot lives at ``len(PANDA_MOBILE_JOINT_NAMES) - 1`` —
         index 10 today (3 base + 7 arm + 1 gripper). Mirror the

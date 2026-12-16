@@ -927,8 +927,8 @@ def kernel_checked_body_ids(model: Any, description: Any) -> frozenset[int]:
     The manifest's ``collision_geometry`` **is** the kernel's collision model:
     a link with no entry is deliberately invisible to the check. On
     ``panda_mobile`` that exempts ``base_link`` (the base parks ~1 cm from
-    cabinets; base-vs-world is Nav2's costmap job) and ``panda_finger_pair``
-    (the gripper is the intended-contact part).
+    cabinets; base-vs-world is Nav2's costmap job); its two fingers are checked
+    since #861 (``panda_finger_pair`` and the ``panda_finger_follower`` mimic link).
 
     Scoping the near-miss probe to this set is what makes a stop record
     readable on a mobile manipulator: probing the *whole* robot ranks the
@@ -961,7 +961,9 @@ def kernel_checked_link_bodies(model: Any, description: Any) -> dict[str, int]:
     if not links:
         return {}
     out: dict[str, int] = {}
-    for joint in getattr(description, "joints", []):
+    # A mimic follower (panda_mobile's right finger) maps by its own sim joint too.
+    edges = [*getattr(description, "joints", []), *getattr(description, "mimic_joints", [])]
+    for joint in edges:
         if joint.child_link not in links or joint.child_link in out:
             continue
         jid = int(
@@ -975,6 +977,69 @@ def kernel_checked_link_bodies(model: Any, description: Any) -> dict[str, int]:
         bid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, link))
         if bid >= 0:
             out[link] = bid
+    # A fixed attachment's child the MJCF names otherwise (panda_hand: robosuite's
+    # `gripper0_right_right_gripper`, upstream's `hand`) is the first body carrying
+    # geometry in the jointless subtree under its parent link's body (#864).
+    for att in getattr(description, "fixed_attachments", []):
+        if att.child_link in links and att.child_link not in out and att.parent_link in out:
+            welded = _welded_geometry_body(model, out[att.parent_link])
+            if welded is not None:
+                out[att.child_link] = welded
+    return out
+
+
+def _welded_geometry_body(model: Any, parent: int) -> int | None:
+    """First body (breadth first) with geoms in ``parent``'s jointless subtree, or ``None``."""
+    queue = [b for b in range(model.nbody) if b != parent and model.body_parentid[b] == parent]
+    while queue:
+        body = queue.pop(0)
+        if int(model.body_jntnum[body]) != 0:
+            continue
+        if int(model.body_geomnum[body]) > 0:
+            return body
+        queue += [b for b in range(model.nbody) if b != body and model.body_parentid[b] == body]
+    return None
+
+
+def welded_link_from_body(model: Any, description: Any, bodies: dict[str, int]) -> dict[str, Any]:
+    """Per welded fixed-attachment link: the 4x4 taking its bound body's frame to the link's.
+
+    ``kernel_checked_link_bodies`` binds a fixed attachment's child the MJCF names otherwise
+    (panda_hand -> robosuite's ``gripper0_right_right_gripper``) to a body whose frame is not
+    the manifest link's: RoboCasa's gripper root is turned 90 degrees about z and its mount
+    sits 0.5 mm nearer the flange (CodeRabbit 4945161348). A consumer of body-local
+    coordinates maps them with this; the body id alone stays right for probe scoping.
+    Both frames are taken relative to the parent link's body: the body's by its static
+    MJCF ``body_pos`` / ``body_quat`` chain (jointless, so pose-independent), the link's by
+    the attachment's ``origin_xyz`` / ``origin_rpy``.
+    """
+    import numpy as np
+    from openral_core.kinematics import transform_from_xyz_rpy
+
+    out: dict[str, Any] = {}
+    for att in getattr(description, "fixed_attachments", []):
+        body, parent = bodies.get(att.child_link), bodies.get(att.parent_link)
+        if body is None or parent is None:
+            continue
+        in_parent = np.eye(4)
+        b = int(body)
+        while b != parent:
+            if b == 0:  # reached the world: the body is not under the parent link
+                break
+            w, x, y, z = (float(v) for v in model.body_quat[b])
+            local = np.eye(4)
+            local[:3, :3] = [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+            ]
+            local[:3, 3] = model.body_pos[b]
+            in_parent = local @ in_parent
+            b = int(model.body_parentid[b])
+        if b != parent:
+            continue
+        link = transform_from_xyz_rpy(att.origin_xyz, att.origin_rpy)
+        out[att.child_link] = np.linalg.inv(link) @ in_parent
     return out
 
 
@@ -1074,6 +1139,7 @@ def collision_model_mesh_slop(model: Any, description: Any) -> dict[str, object]
     if not entries:
         return {}
     bodies = kernel_checked_link_bodies(model, description)
+    to_link = welded_link_from_body(model, description, bodies)
     links: dict[str, object] = {}
     unresolved: list[str] = []
     worst = 0.0
@@ -1093,6 +1159,8 @@ def collision_model_mesh_slop(model: Any, description: Any) -> dict[str, object]
                 unresolved.append(name)
             continue
         points = _body_collision_points(model, int(body_id))
+        if name in to_link:  # a welded body whose frame is not the link's (panda_hand)
+            points = points @ to_link[name][:3, :3].T + to_link[name][:3, 3]
         if points.shape[0] == 0:
             if name not in links and name not in unresolved:
                 unresolved.append(name)

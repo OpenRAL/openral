@@ -149,4 +149,17 @@
   <!--                                                                        -->
   <!-- Issues #155, #191; PRs #166, #169; see the hazard log.                  -->
   <!-- ===================================================================== -->
+  <!-- ===================================================================== -->
+  <!-- Hand vs fingers (openral#864), hand-added. The rows above disable      -->
+  <!-- panda_hand vs panda_leftfinger / panda_rightfinger as Adjacent: the    -->
+  <!-- fingers ride the hand's slide. The manifest checks those fingers as    -->
+  <!-- its own links panda_finger_pair (leader) and panda_finger_follower     -->
+  <!-- (mimic), hung from panda_link7 (#861), so the URDF names above do not  -->
+  <!-- reach them. Evidence: the kernel's hulls overlap by 16.8 mm at every   -->
+  <!-- opening from closed to fully open (the finger roots sit inside the     -->
+  <!-- hand), so without these rows every command would stop on the hand.    -->
+  <!-- Retire them only if the fingers re-parent to panda_hand (adjacent).    -->
+  <!-- ===================================================================== -->
+  <disable_collisions link1="panda_hand" link2="panda_finger_pair" reason="Adjacent"/>
+  <disable_collisions link1="panda_hand" link2="panda_finger_follower" reason="Adjacent"/>
 </robot>

@@ -79,8 +79,13 @@ def round_up_m(value: float, precision_m: float = 1e-6) -> float:
     return math.ceil(value / precision_m) * precision_m
 
 
-def _facet_samples(hull_points: Points, samples_per_edge: int) -> Points:
-    """A barycentric grid over every facet of ``conv(hull_points)``, total bounded."""
+def _facet_samples(
+    hull_points: Points, samples_per_edge: int, max_samples: int = _OVERHANG_MAX_SAMPLES
+) -> Points:
+    """A barycentric grid over every facet of ``conv(hull_points)``, total bounded.
+
+    At most ``max_samples`` points: the grid coarsens to fit, never below 4 per edge.
+    """
     import numpy as np
 
     # reason: scipy ships no type stubs and scipy-stubs is not a workspace dependency.
@@ -93,7 +98,7 @@ def _facet_samples(hull_points: Points, samples_per_edge: int) -> Points:
     # sampled maximum (a LOWER bound on the true supremum), which the caller's
     # safety margin absorbs.
     n = samples_per_edge
-    while n > 4 and len(hull.simplices) * (n + 1) * (n + 2) // 2 > _OVERHANG_MAX_SAMPLES:
+    while n > 4 and len(hull.simplices) * (n + 1) * (n + 2) // 2 > max_samples:
         n -= 1
     bary = np.array(
         [(i / n, j / n, (n - i - j) / n) for i in range(n + 1) for j in range(n + 1 - i)]
@@ -104,7 +109,12 @@ def _facet_samples(hull_points: Points, samples_per_edge: int) -> Points:
 
 
 def hull_overhang_m(
-    hull_points: Points, mesh_points: Points, mesh_faces: Points, *, samples_per_edge: int = 24
+    hull_points: Points,
+    mesh_points: Points,
+    mesh_faces: Points,
+    *,
+    samples_per_edge: int = 24,
+    max_samples: int = _OVERHANG_MAX_SAMPLES,
 ) -> float:
     """How far the hull's surface reaches past the real source mesh, in metres.
 
@@ -124,6 +134,9 @@ def hull_overhang_m(
             supremum (measured max creeps up a couple % per doubling), which
             is why a producer pads it (``HULL_OVERHANG_SAFETY_MARGIN``) rather
             than shipping it raw.
+        max_samples: The total sample budget the grid coarsens to fit. An
+            independent check raises it, or a large hull's grid collapses to the
+            same 4 divisions the generator used (the query stays batched).
 
     Returns:
         The sampled maximum distance, in metres, with NO margin applied.
@@ -131,7 +144,7 @@ def hull_overhang_m(
     import trimesh
 
     mesh = trimesh.Trimesh(vertices=mesh_points, faces=mesh_faces, process=False)
-    samples = _facet_samples(hull_points, samples_per_edge)
+    samples = _facet_samples(hull_points, samples_per_edge, max_samples)
     # `closest_point` (`mesh.nearest`) needs `rtree`, an optional trimesh dep
     # this workspace does not pin, so query naive brute-force in batches: the
     # largest panda link is ~207k samples x ~12k triangles = 57.8 GiB in one

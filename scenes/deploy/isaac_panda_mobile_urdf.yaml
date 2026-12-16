@@ -39,6 +39,12 @@ scene:
     # wrong layout; the identity-checked ping handshake still guards reuse.
     boot_timeout_s: 1200
     timeout_ms: 120000
+    # Gravity feed-forward on the arm (#864), as the real Franka's controller compensates
+    # gravity: on the sidecar's stock drives (kp 1000) the twin rested ~17 mm below its
+    # command (Spark, near-miss descend: kernel stop at +15 mm vs -3 mm with it). Fingers and
+    # base keep their drives.
+    gravity_compensation:
+      "panda_joint[1-7]": 1.0
 
 runtime:
   # Object tracking (#418, sim-only): the tracker owns /openral/attachment_state, so the

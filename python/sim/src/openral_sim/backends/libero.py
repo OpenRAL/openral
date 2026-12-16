@@ -29,6 +29,7 @@ import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 
+from openral_sim.backends._robosuite_jaw import held_gripper_commands
 from openral_sim.policies.act import _load_manifest_for_spec
 from openral_sim.registry import SCENES
 from openral_sim.rollout import (
@@ -375,6 +376,13 @@ class _LiberoSim:
     def close(self) -> None:
         self._env.close()
 
+    def held_gripper_commands(self) -> list[float] | None:
+        """The jaw target robosuite's PandaGripper holds (``_robosuite_jaw``, #864).
+
+        ``SimAttachedHAL`` records it as the applied jaw command on every path.
+        """
+        return held_gripper_commands(self._env)
+
     def mujoco_handles(self) -> tuple[mujoco.MjModel, mujoco.MjData] | None:
         """Reach through lerobot+robosuite to expose the underlying MuJoCo handles.
 
@@ -658,4 +666,5 @@ for _suite in _LIBERO_SUITES:
         fixed_robot="franka_panda",
         sim_clock=True,
         gripper_convention="normalized_close_symmetric",
+        gripper_sign_only=True,
     )(_build_libero_scene)

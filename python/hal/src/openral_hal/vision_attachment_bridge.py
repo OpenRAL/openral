@@ -2136,7 +2136,7 @@ class VisionAttachmentBridge:
             leg.close_baseline = (trigger.gap_resets, trigger.repeated_samples)
             leg.close_reported = False
             self._node.get_logger().info(
-                f"grasp trigger {leg.joint_name}: close commanded (target "
+                f"grasp trigger {leg.joint_name}: close commanded (target in joint units "
                 f"{trigger.last_command:.4f}, thresholds(closed,rest,gap,settle,band)="
                 f"{trigger.thresholds}) — watching for a stall"
             )

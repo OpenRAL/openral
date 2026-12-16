@@ -639,14 +639,14 @@ def test_finger_friction_refuses_a_bad_coefficient(
         _manifest_scene_mod.apply_finger_friction(object(), "/robot", ["j"], friction)  # type: ignore[attr-defined]
 
 
-# ── gripper commands are read in the end effector's command_convention ────────
+# ── a gripper slot is a jaw position (#864); commands are converted before it ──
 
 
 @pytest.mark.parametrize(
     ("robot_id", "closed_cmd", "open_cmd"),
     [
         # robots driven by an isaac_sim scene under scenes/
-        ("panda_mobile", 1.0, -1.0),  # normalized_close_symmetric: +1 closes
+        ("panda_mobile", 0.0, 1.0),  # jaw position; robosuite's +1 is converted to 0.0
         ("franka_panda", 0.0, 1.0),  # normalized_open_unit
         ("openarm", 0.0, None),  # raw_joint_rad passthrough: per-jaw command_range
     ],
@@ -654,8 +654,9 @@ def test_finger_friction_refuses_a_bad_coefficient(
 def test_isaac_gripper_command_follows_the_end_effector_convention(
     _manifest_scene_mod: object, robot_id: str, closed_cmd: float, open_cmd: float | None
 ) -> None:
-    """A closing command drives every Isaac gripper to its URDF closed target, an opening
-    one to its open target — panda_mobile's +1 used to open the jaw (merge 0cbebfcc)."""
+    """A closed jaw position drives every Isaac gripper to its URDF closed target, an open
+    one to its open target. The slot is the manifest's jaw position on every robot (#864);
+    panda_mobile's ``normalized_close_symmetric`` +1 becomes 0.0 before it (pack_isaac_action)."""
     to_urdf = _manifest_scene_mod.manifest_to_urdf_gripper  # type: ignore[attr-defined]
     desc = RobotDescription.from_yaml(str(_repo_root() / "robots" / robot_id / "robot.yaml"))
     spec = _build_robot_spec(desc, robot_id)
@@ -1597,6 +1598,50 @@ def test_gravity_feed_forward_covers_the_amr_arms_and_nothing_else(
     assert {k for _, k in pairs} == {1.0}
 
 
+def _shipped_isaac_gravity() -> dict[str, tuple[str, dict[str, float]]]:
+    """Every shipped Isaac scene: path -> (robot_id, its ``gravity_compensation``)."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    found: dict[str, tuple[str, dict[str, float]]] = {}
+    for path in sorted((root / "scenes").glob("*/*.yaml")):
+        doc = yaml.safe_load(path.read_text())
+        scene = (doc or {}).get("scene") or {}
+        if scene.get("backend") == "isaacsim":
+            options = scene.get("backend_options") or {}
+            found[str(path.relative_to(root))] = (
+                str(doc.get("robot_id")),
+                dict(options.get("gravity_compensation") or {}),
+            )
+    return found
+
+
+def test_the_panda_isaac_scenes_feed_gravity_forward_on_the_arm_only(
+    _manifest_scene_mod: object,
+) -> None:
+    """#864: the panda_mobile twin sagged ~17 mm under gravity on the sidecar's stock drives
+    (kp 1000, no feed-forward), so the kernel stopped a floor near-miss the real Franka (its
+    controller compensates gravity) would not. Both panda Isaac scenes feed gravity forward
+    on panda_joint1-7 at k=1; the fingers and the base keep theirs. No other shipped Isaac
+    scene declares one."""
+    gravity_feed_forward_dofs = _manifest_scene_mod.gravity_feed_forward_dofs  # type: ignore[attr-defined]
+
+    names = [j.name for j in RobotDescription.from_yaml("robots/panda_mobile/robot.yaml").joints]
+    names += ["panda_finger_joint1"]  # the URDF's leader finger (manifest: panda_gripper)
+    scenes = _shipped_isaac_gravity()
+    panda = {p: g for p, (robot, g) in scenes.items() if robot == "panda_mobile"}
+    assert sorted(panda) == [
+        "scenes/deploy/isaac_panda_mobile_urdf.yaml",
+        "scenes/deploy/isaac_panda_mobile_warehouse.yaml",
+    ]
+    for gravity in panda.values():
+        pairs = gravity_feed_forward_dofs(gravity, names)
+        assert sorted(names[i] for i, _ in pairs) == [f"panda_joint{j}" for j in range(1, 8)]
+        assert {k for _, k in pairs} == {1.0}
+    others = {p: g for p, (robot, g) in scenes.items() if robot != "panda_mobile"}
+    assert others and all(g == {} for g in others.values())
+
+
 def test_a_later_gravity_pattern_wins_like_joint_drive_gains(_manifest_scene_mod: object) -> None:
     gravity_feed_forward_dofs = _manifest_scene_mod.gravity_feed_forward_dofs  # type: ignore[attr-defined]
 
@@ -2019,3 +2064,17 @@ def test_an_estop_reparks_a_pushed_base_where_it_is_now(_manifest_scene_mod: Any
     assert latched == ["present"]
     assert speeds == [(0.0, 0.0)]
     assert scene._wheel_twist == (0.0, 0.0)
+
+
+def test_a_calibration_naming_the_far_jaw_end_closed_is_refused(
+    panda_mobile: RobotDescription,
+) -> None:
+    """The Isaac slot reads the manifest end nearer zero as closed; a calibration that says
+    the other end is closed would turn every close into an open, so it is refused (#864)."""
+    from openral_core.exceptions import ROSConfigError
+
+    data = panda_mobile.model_dump()
+    grip = next(j for j in data["joints"] if j["name"] == "panda_gripper")
+    grip["closure_calibration"]["closed_position"] = 1.0
+    with pytest.raises(ROSConfigError, match="not the manifest end nearer zero"):
+        _build_robot_spec(RobotDescription.model_validate(data), "panda_mobile")

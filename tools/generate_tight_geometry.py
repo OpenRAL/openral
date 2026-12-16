@@ -64,8 +64,11 @@ from openral_safety.tight_geometry import round_up_m as _round_up_m  # noqa: E40
 
 __all__ = [
     "PANDA_GEOM_OF_LINK",
+    "PANDA_GRIPPER_SOURCES",
     "ROBOT_MESH_SOURCES",
+    "declared_gripper_links",
     "derive_tight_geometry",
+    "gripper_mesh_in_link_frame",
     "hull_overhang_m",
     "link_mesh_faces",
     "link_mesh_in_box_frame",
@@ -75,9 +78,28 @@ __all__ = [
 
 # The MuJoCo geom that carries each manifest link's collision mesh. Manifest
 # link names are the URDF/TF names; robosuite's MJCF uses bare `linkN`.
+#: The `check` re-sample's total budget: 4x the generator's, so a 320-vertex hull (the
+#: panda_hand's ~636 facets) is checked on a finer grid than it was fitted on, not on the
+#: same 4-division grid both would collapse to under the shared cap (CodeRabbit 4945161366).
+CHECK_MAX_SAMPLES = 48_000
+
 PANDA_GEOM_OF_LINK = {f"panda_link{i}": f"link{i}_collision" for i in range(1, 8)}
 
 _PANDA_XML = "robosuite/models/assets/robots/panda/robot.xml"
+
+_PANDA_GRIPPER_XML = "robosuite/models/assets/grippers/panda_gripper.xml"
+
+# The gripper links (openral#861; docs/reference/finger-mimic-geometry.md): manifest
+# link -> (its MJCF bodies in robosuite's panda_gripper.xml, its URDF link). Unlike
+# the arm links, these entries are fitted here whole (`emit` prints box + 26-DOP +
+# exact hull): each is one box + hull in the manifest link's frame, holding the union
+# of the MJCF part (RoboCasa's twin) and the URDF part (the Isaac twin's import). The
+# URDF finger sits 6.5 mm further out along the approach, the URDF hand 0.5 mm.
+PANDA_GRIPPER_SOURCES: dict[str, tuple[tuple[str, ...], str]] = {
+    "panda_hand": (("right_gripper",), "panda_hand"),
+    "panda_finger_pair": (("leftfinger", "finger_joint1_tip"), "panda_leftfinger"),
+    "panda_finger_follower": (("rightfinger", "finger_joint2_tip"), "panda_rightfinger"),
+}
 
 ROBOT_MESH_SOURCES: dict[str, tuple[str, dict[str, str]]] = {
     "panda_mobile": (_PANDA_XML, PANDA_GEOM_OF_LINK),
@@ -163,6 +185,110 @@ def link_mesh_faces(xml_path: Path, geom_name: str) -> Points:
     return faces
 
 
+def gripper_mesh_in_link_frame(robot: Any, link: str, manifest_dir: Path) -> Any:
+    """A panda gripper link (``PANDA_GRIPPER_SOURCES``) as one ``trimesh.Trimesh`` in its frame.
+
+    The link frame is the manifest's, from ``panda_link7`` at q = 0: the ``panda_hand``
+    fixed attachment, the gripper joint (``panda_finger_pair``) or the mimic row
+    (``panda_finger_follower``). The MJCF part is the named bodies (collision and visual
+    geoms, ``urdf_lowering._body_mesh``), placed by panda_gripper.xml's own FK from its
+    root, which RoboCasa mounts on ``panda_link7`` at ``right_hand`` (found through the
+    gripper joint's origin, the MJCF left finger's frame); it is unioned with the URDF
+    link (collision and visual), placed by the URDF's own FK from ``panda_link7``. Both
+    twins' parts ride the same frames, so the union holds either at every opening.
+    """
+    import mujoco
+    import numpy as np
+    import trimesh
+    from openral_core.assets import resolve_asset
+    from openral_core.kinematics import transform_from_xyz_rpy
+    from openral_safety.urdf_lowering import (
+        _body_mesh,
+        _collision_local_mesh,
+        _load_urdf,
+        _origin_matrix,
+    )
+
+    bodies, urdf_link = PANDA_GRIPPER_SOURCES[link]
+    edges = {
+        e.child_link: e for e in (*robot.joints, *robot.mimic_joints, *robot.fixed_attachments)
+    }
+    for name in (link, "panda_finger_pair"):
+        if name not in edges or edges[name].parent_link != "panda_link7":
+            msg = f"{name}: expected to hang off panda_link7"
+            raise ValueError(msg)
+    t_l7_link = transform_from_xyz_rpy(edges[link].origin_xyz, edges[link].origin_rpy)
+
+    model = mujoco.MjModel.from_xml_path(str(_robosuite_asset_root() / _PANDA_GRIPPER_XML))
+    data = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, data)
+
+    def root_tf(name: str) -> Points:
+        b = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+        tf = np.eye(4)
+        tf[:3, :3] = data.xmat[b].reshape(3, 3)
+        tf[:3, 3] = data.xpos[b]
+        return tf
+
+    # Where RoboCasa mounts panda_gripper.xml on panda_link7: the gripper joint's origin is
+    # the MJCF left finger's body frame, so the xml's root sits at that frame times the
+    # inverse of the finger body's pose in the xml (PandaOmron `right_hand`: z 0.1065,
+    # -45 deg). The hand's manifest frame is the URDF's (0.5 mm further out).
+    lead = edges["panda_finger_pair"]
+    t_l7_root = transform_from_xyz_rpy(lead.origin_xyz, lead.origin_rpy) @ np.linalg.inv(
+        root_tf(PANDA_GRIPPER_SOURCES["panda_finger_pair"][0][0])
+    )
+    t_link_root = np.linalg.inv(t_l7_link) @ t_l7_root
+
+    parts = []
+    for name in bodies:
+        b = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+        mesh = _body_mesh(model, data, b)
+        if mesh is None:
+            msg = f"{name!r} in {_PANDA_GRIPPER_XML} carries no mesh"
+            raise ValueError(msg)
+        parts.append(mesh.apply_transform(t_link_root @ root_tf(name)))
+
+    urdf_path = str(resolve_asset(robot.assets.urdf.ref, "urdf", manifest_dir=manifest_dir))
+    urdf: Any = _load_urdf(urdf_path)
+    t_link_urdf = np.linalg.inv(t_l7_link) @ urdf.get_transform(urdf_link, "panda_link7")
+    handler = urdf._filename_handler
+    ulink = urdf.link_map[urdf_link]
+    if not ulink.collisions and not ulink.visuals:
+        msg = f"{link}: URDF link {urdf_link!r} has no collision or visual geometry"
+        raise ValueError(msg)
+    for el in [*ulink.collisions, *ulink.visuals]:
+        part = _collision_local_mesh(el, handler)
+        if part is None or len(part.vertices) == 0:
+            msg = f"{link}: URDF geometry of {urdf_link!r} did not load"
+            raise ValueError(msg)
+        parts.append(part.apply_transform(t_link_urdf @ _origin_matrix(el.origin)))
+    return trimesh.util.concatenate(parts)
+
+
+def declared_gripper_links(robot: Any) -> list[str]:
+    """The ``PANDA_GRIPPER_SOURCES`` links ``robot`` declares (a joint, mimic or fixed child).
+
+    ``emit`` fits only these: a panda manifest from before #861 has no follower row.
+    """
+    children = {
+        e.child_link for e in (*robot.joints, *robot.mimic_joints, *robot.fixed_attachments)
+    }
+    return [link for link in PANDA_GRIPPER_SOURCES if link in children]
+
+
+def _gripper_points(robot: Any, geom: Any, manifest_dir: Path) -> tuple[Points, Points]:
+    """``(vertices in the box frame, faces)`` of a gripper entry's union mesh."""
+    import numpy as np
+
+    mesh = gripper_mesh_in_link_frame(robot, geom.link_name, manifest_dir)
+    translation = np.asarray(geom.origin_xyz_rpy[:3], dtype=float)
+    rotation = _rpy_to_matrix(*geom.origin_xyz_rpy[3:6])
+    pts: Points = (np.asarray(mesh.vertices) - translation) @ rotation
+    faces: Points = np.asarray(mesh.faces)
+    return pts, faces
+
+
 def _load_robot(path: Path) -> Any:
     from openral_core.schemas import RobotDescription
 
@@ -185,6 +311,20 @@ def _emit(robot_path: Path) -> int:
     xml, geoms = _sources_for(robot.name)
     print(f"# tight_geometry for {robot.name}, derived from {xml}")
     print("# GENERATED by tools/generate_tight_geometry.py -- do not hand-edit.")
+    if robot.name in ROBOT_MESH_SOURCES:
+        # The gripper links' whole entries: box + 26-DOP + exact hull, fitted to the union mesh.
+        from openral_cli.collision import render_blocks
+        from openral_safety.urdf_lowering import LoweredCollisionModel, fit_link_with_tight_geometry
+
+        fitted = [
+            fit_link_with_tight_geometry(
+                link, gripper_mesh_in_link_frame(robot, link, robot_path.parent)
+            )
+            for link in declared_gripper_links(robot)
+        ]
+        block, _ = render_blocks(LoweredCollisionModel(collision_geometry=fitted))
+        print("\n# --- gripper links (whole entries) ---")
+        print(block.split("collision_geometry:\n", 1)[1], end="")
     for geom in robot.collision_geometry:
         geom_name = geoms.get(geom.link_name)
         if geom_name is None or geom.shape.shape != "box":
@@ -231,11 +371,15 @@ def _check(robot_path: Path) -> int:
         if geom.tight_geometry is None:
             continue
         geom_name = geoms.get(geom.link_name)
-        if geom_name is None:
+        if geom.link_name in PANDA_GRIPPER_SOURCES:
+            pts, faces = _gripper_points(robot, geom, robot_path.parent)
+        elif geom_name is None:
             failures.append(f"{geom.link_name}: declares tight_geometry but has no mesh source")
             continue
+        else:
+            pts = link_mesh_in_box_frame(xml, geom_name, geom.origin_xyz_rpy)
+            faces = link_mesh_faces(xml, geom_name)
         checked += 1
-        pts = link_mesh_in_box_frame(xml, geom_name, geom.origin_xyz_rpy)
         tight = geom.tight_geometry
         # The obligation the kernel cannot check: the true mesh is inside the DOP.
         proj = pts @ axes.T
@@ -267,8 +411,9 @@ def _check(robot_path: Path) -> int:
             # output at the same resolution would just reproduce it -- the
             # margin in `_emit` is what makes this independent re-sample a
             # real check rather than a coin flip against grid placement.
-            faces = link_mesh_faces(xml, geom_name)
-            fresh = hull_overhang_m(hull_pts, pts, faces, samples_per_edge=32)
+            fresh = hull_overhang_m(
+                hull_pts, pts, faces, samples_per_edge=32, max_samples=CHECK_MAX_SAMPLES
+            )
             declared = tight.hull_overhang_m
             if declared is None:
                 failures.append(f"{geom.link_name}: ships a hull but no hull_overhang_m")

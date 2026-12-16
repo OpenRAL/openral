@@ -269,3 +269,29 @@ def test_mimic_joint_schema_refusals() -> None:
     }
     with pytest.raises(ValidationError, match="already defined by joint"):
         RobotDescription.model_validate(clash)
+
+
+def test_the_leader_jaw_exemption_needs_a_gripper_leader() -> None:
+    """The jaw pair is exempt because one gripper coordinate fixes both jaws (CodeRabbit,
+    #864): a mimic following a non-gripper joint (two carriages on one screw) keeps its
+    parent adjacency but stays checked against the leader's link. The real panda_mobile,
+    its panda_gripper re-roled ``arm``, stands in for such a robot."""
+    from openral_safety.urdf_lowering import _mimic_exempt_pairs
+
+    robot = RobotDescription.from_yaml(
+        str(Path(__file__).resolve().parents[2] / "robots" / "panda_mobile" / "robot.yaml")
+    )
+    links = {g.link_name for g in robot.collision_geometry}
+    leaders = {j.name: j.child_link for j in robot.joints}
+    jaws = frozenset({"panda_finger_pair", "panda_finger_follower"})
+    parent = frozenset({"panda_finger_follower", "panda_link7"})
+    assert _mimic_exempt_pairs(robot, links, leaders) == {jaws, parent}
+    carriage = robot.model_copy(
+        update={
+            "joints": [
+                j.model_copy(update={"role": "arm"}) if j.name == "panda_gripper" else j
+                for j in robot.joints
+            ]
+        }
+    )
+    assert _mimic_exempt_pairs(carriage, links, leaders) == {parent}

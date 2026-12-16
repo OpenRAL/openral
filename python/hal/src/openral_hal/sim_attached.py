@@ -37,11 +37,12 @@ the C++ kernel.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import numpy as np
@@ -54,6 +55,7 @@ from openral_core import (
     ClockAuthority,
     RobotDescription,
     check_time_base,
+    jaw_position_maps,
 )
 from openral_core.exceptions import (
     ROSConfigError,
@@ -159,7 +161,12 @@ __all__ = [
 ]
 
 
-def gripper_targets_action(group: list[Action], description: RobotDescription) -> Action | None:
+def gripper_targets_action(
+    group: list[Action],
+    description: RobotDescription,
+    *,
+    to_position: Mapping[str, Callable[[float], float]] | None = None,
+) -> Action | None:
     """What one committed slot group set for every gripper joint, as a compact action.
 
     The gripper-subset form of ``compose_slot_group_action`` for a group that does not
@@ -178,6 +185,8 @@ def gripper_targets_action(group: list[Action], description: RobotDescription) -
     Args:
         group: Every slot action of the committed tick.
         description: The robot manifest (gripper roles and joint order).
+        to_position: Gripper command -> jaw position maps: the record is a column, so a
+            ``GRIPPER_POSITION`` slot is converted here, once (``slot_group_targets``).
 
     Returns:
         Every gripper's target, or ``None`` when the manifest has no gripper, the
@@ -199,7 +208,7 @@ def gripper_targets_action(group: list[Action], description: RobotDescription) -
     """
     names = [joint.name for joint in description.joints]
     try:
-        targets = slot_group_targets(group, names)
+        targets = slot_group_targets(group, names, to_position=to_position)
     except ROSConfigError:
         return None
     jaws: dict[str, float] = {}
@@ -1428,10 +1437,14 @@ class SimAttachedHAL:
         if applied is None:
             try:
                 applied = compose_slot_group_action(
-                    actions, [joint.name for joint in self.description.joints]
+                    actions,
+                    [joint.name for joint in self.description.joints],
+                    to_position=self._jaw_maps,
                 )
             except ROSConfigError:
-                applied = gripper_targets_action(actions, self.description)
+                applied = gripper_targets_action(
+                    actions, self.description, to_position=self._jaw_maps
+                )
         self._stager.commit(actions, applied=applied)
 
     def _step_packed_action_group(self, actions: list[Action]) -> None:
@@ -1868,6 +1881,109 @@ class SimAttachedHAL:
         }
         getattr(_task_success_logger(), level)(event, **payload)
         print(f"{event} {json.dumps(payload, sort_keys=True)}", flush=True)
+
+    @functools.cached_property
+    def _jaw_maps(self) -> dict[str, Callable[[float], float]]:
+        """``jaw_position_maps`` for this robot under its scene's ``gripper_convention``."""
+        scene = self._scene_id()
+        meta: dict[str, Any] = {}
+        if scene is not None:
+            from openral_sim.registry import SCENES  # noqa: PLC0415  # reason: optional dep
+
+            meta = dict(SCENES.meta(scene))
+        return jaw_position_maps(self.description, convention=meta.get("gripper_convention"))
+
+    def _held_jaw(self) -> dict[str, float] | None:
+        """Per gripper joint, the jaw target the backend holds; ``None`` when it reports none.
+
+        A backend whose jaw integrates its commands (robosuite's ``PandaGripper``: RoboCasa,
+        LIBERO) reports the integrated command (``held_gripper_commands``, one per gripper in
+        manifest order); it is mapped to the jaw position here. Read live, so it is right
+        after any command path, a reset (robosuite re-loads the gripper) or a reconnect.
+        """
+        read = getattr(self._env, "held_gripper_commands", None)
+        held = read() if callable(read) else None
+        grippers = [j.name for j in self.description.joints if j.role == "gripper"]
+        if held is None or len(held) != len(grippers):
+            return None
+        maps = self._jaw_maps
+        return {
+            name: maps[name](float(c)) if name in maps else float(c)
+            for name, c in zip(grippers, held, strict=True)
+        }
+
+    def _commanded_jaws(self, action: Action | None) -> dict[str, float] | None:
+        """A ``GRIPPER_POSITION`` action's jaw targets, converted once (``_jaw_maps``)."""
+        if action is None or action.control_mode is not ControlMode.GRIPPER_POSITION:
+            return None
+        joints = self.description.joints
+        try:
+            targets = slot_group_targets(
+                [action], [j.name for j in joints], to_position=self._jaw_maps
+            )
+        except ROSConfigError:
+            return None
+        return {
+            j.name: t
+            for j, t in zip(joints, targets, strict=True)
+            if j.role == "gripper" and t is not None
+        } or None
+
+    def _record(self, action: Action | None) -> Action | None:
+        """``action`` as the grasp trigger and tracking watch read it (#864).
+
+        A ``JOINT_POSITION`` row keeps every column as applied; only the gripper columns
+        become the jaw target the backend holds, when it reports one (``_held_jaw``; a
+        compact row gains the gripper columns it lacks). A ``GRIPPER_POSITION`` action, or
+        any other mode on a held-target backend, is recorded as a compact row of the jaw
+        targets it set: the held ones, else the command converted to jaw units. Anything
+        else (a row this HAL cannot place, a mode that sets no jaw) is the action as sent.
+        """
+        held = self._held_jaw()
+        if action is not None and action.control_mode is ControlMode.JOINT_POSITION:
+            if held is None or not action.joint_targets:
+                return action
+            row = [float(v) for v in action.joint_targets[-1]]
+            names = list(action.joint_names or [])
+            order = [j.name for j in self.description.joints]
+            if not names and len(row) == len(order):
+                for name, value in held.items():
+                    row[order.index(name)] = value
+            elif names and len(names) == len(row):
+                for name, value in held.items():
+                    if name in names:
+                        row[names.index(name)] = value
+                    else:
+                        names.append(name)
+                        row.append(value)
+            else:
+                return action
+            update: dict[str, Any] = {"horizon": 1, "joint_targets": [row]}
+            if names:
+                update["joint_names"] = names
+            return action.model_copy(update=update)
+        jaws = held if held is not None else self._commanded_jaws(action)
+        if not jaws:
+            return action
+        return Action(
+            control_mode=ControlMode.JOINT_POSITION,
+            horizon=1,
+            joint_targets=[list(jaws.values())],
+            joint_names=list(jaws),
+            **({"stamp_ns": action.stamp_ns} if action is not None else {}),
+        )
+
+    def applied_command(self, action: Action) -> Action:
+        """The ungrouped ``action`` as applied, for the grasp trigger and tracking watch.
+
+        The lifecycle node folds this in for an ungrouped command (``_record``): every arm
+        column as sent; the jaw as the target the backend holds when it reports one
+        (robosuite's sign-integrating ``PandaGripper``), else a ``GRIPPER_POSITION``
+        command converted to jaw units, as Isaac drives it.
+        """
+        record = self._record(action)
+        assert record is not None  # reason: a non-None action stays non-None
+        return record
 
     def _scene_id(self) -> str | None:
         """The wrapped rollout's scene id (``robocasa/PickPlaceCounterToSink``)."""
@@ -2476,10 +2592,12 @@ class SimAttachedHAL:
         For a slot group, the composed full-dof ``JOINT_POSITION`` action, set in step with
         ``last_committed_tick`` — or, when the group is not one joint-position command,
         its gripper targets as a compact action (``gripper_targets_action``; ``None``
-        when it set none); for an ungrouped action, the action itself. The lifecycle node
-        folds it into the grasp trigger.
+        when it set none); for an ungrouped action, the action itself. On a backend that
+        reports the jaw target it holds (``held_gripper_commands``), the gripper targets it
+        holds instead (#864: robosuite's jaw integrates the command's sign). The lifecycle
+        node folds it into the grasp trigger.
         """
-        return self._stager.last_applied_action
+        return self._record(self._stager.last_applied_action)
 
     @property
     def last_committed_tick(self) -> int:

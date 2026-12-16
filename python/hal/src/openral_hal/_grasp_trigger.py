@@ -409,7 +409,11 @@ class PositionStallTrigger:
 
     @property
     def last_command(self) -> float | None:
-        """The last commanded target folded in, or ``None`` before the first."""
+        """The last commanded target, in the joint's position units, or ``None`` before the first.
+
+        The command mapped from the end effector's convention (``command``): on panda_mobile a
+        ``+1.0`` close reads ``0.0`` here.
+        """
         return self._command
 
     @property
@@ -443,7 +447,12 @@ class PositionStallTrigger:
         return (self._closed, self._rest, self._gap, self._settle, self._band)
 
     def command(self, target: float) -> None:
-        """Fold in the target the HAL just commanded this jaw to (joint units).
+        """Fold in the target the HAL just commanded this jaw to.
+
+        ``target`` is a jaw position in the joint's ``position_limits`` units: what a
+        ``JOINT_POSITION`` column carries on every robot (#864). A command in the end
+        effector's convention was converted once upstream (``slot_group_targets``), so it
+        is read here as is.
 
         A non-finite target is ignored: the safety kernel never approves one, and it
         cannot be a reference for "short of the command".
