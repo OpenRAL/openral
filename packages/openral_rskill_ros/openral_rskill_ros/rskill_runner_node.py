@@ -951,6 +951,9 @@ if _ROS2_AVAILABLE:
             # 115 s of wall, past the deadman's 120 s first-chunk deadline (Spark restock
             # R290, 2026-10-23). Half that deadline by default.
             self.declare_parameter("grounding_wait_wall_s", 60.0)
+            # Issue #866: how long a goal's first motion waits for its declared workspace
+            # to come back confirmed (`_await_workspace_armed`); wall seconds.
+            self.declare_parameter("workspace_armed_wait_s", 2.0)
             # CONTEXT queries (neighbours) hold the wait at most this long (graph clock),
             # capped by `grounding_wait_s`; the tracker keeps searching them all goal long.
             # Spark restock 2026-10-28: a hidden neighbour pinned every episode at the full
@@ -1087,6 +1090,10 @@ if _ROS2_AVAILABLE:
             # What the hands hold, per the newest /openral/attachment_state (object ids): a
             # goal that fails still holding leaves the arms where they are.
             self._held_object_ids: list[str] = []
+            # Issue #866: the newest /openral/attachment_state's grasp declaration, as
+            # (stamp_ns, workspace_region_valid); (0, False) with none. The kernel arms a goal's
+            # workspace from this producer echo, so the goal's first motion waits for it.
+            self._declaration_echo: tuple[int, bool] = (0, False)
             self._attachment_sub: Any = None
             # Actions the newest MoveIt approach replay sent (0: it never moved).
             self._approach_actions_sent = 0
@@ -2206,6 +2213,7 @@ if _ROS2_AVAILABLE:
                     # goal (ROSPerceptionStale) under grounding_required. Before the skill
                     # loads: no motion on a refusal, and the detector is not yet evicted.
                     self._await_grounding(goal_handle)
+                    self._await_workspace_armed(goal_handle)
                     if self._end_stopped_before_skill(goal_handle, result, span):
                         # A stop during the wait ends the goal here: loading the skill
                         # first (minutes for a VLA) delayed it, and a cancel could then
@@ -3930,6 +3938,12 @@ if _ROS2_AVAILABLE:
             self._held_object_ids = [
                 str(o.object_id) for o in msg.objects if o.attach_link and not o.released_by_link
             ]
+            decl = msg.grasp_declaration
+            self._declaration_echo = (
+                (int(decl.stamp_ns), bool(decl.workspace_region_valid))
+                if msg.grasp_declaration_valid
+                else (0, False)
+            )
 
         def _on_tracked_objects(self, msg: Any) -> None:
             """Keep the tracker's newest set (issue #418 grounding wait)."""
@@ -4609,7 +4623,7 @@ if _ROS2_AVAILABLE:
             """
             from openral_core.exceptions import ROSEStopRequested
 
-            held = list(self._held_object_ids)
+            held = still_held(self._held_object_ids, self._tracked_set)
             if transition != "succeed" and held and self._home_after_goal is not None:
                 # A goal that failed mid-carry: the reasoner decides (retry the skill, or
                 # release), never a free-space move with something in the hand. The next
@@ -4904,6 +4918,39 @@ if _ROS2_AVAILABLE:
             self.get_logger().error(f"rskill_runner.station_perception_failed: {reason}")
             if raise_on_failure:
                 raise ROSPerceptionStale(reason)
+
+        def _await_workspace_armed(self, goal_handle: Any) -> None:
+            """Hold the goal's first motion until its declared workspace is confirmed (#866).
+
+            The kernel arms a goal's #349 workspace from the producer's echo of the grasp
+            declaration this goal just published; a chunk sent before that is checked with no
+            workspace, so a hand still resting where the previous goal was allowed to touch
+            latched an e-stop at step 0. Waits only when the declaration carries a
+            ``workspace_box`` and object tracking runs (the producer). Bounded by
+            ``workspace_armed_wait_s``; past it the goal proceeds with no workspace and says so.
+            """
+            decl = self._active_grasp_declaration
+            if decl is None or decl.workspace_box is None or self._object_tracking_mode() == "off":
+                return
+            wait_s = self.get_parameter("workspace_armed_wait_s").get_parameter_value().double_value
+            start = time.monotonic()
+            while time.monotonic() - start < wait_s:
+                if self._declaration_echo == (decl.stamp_ns, True):
+                    # ponytail: the kernel reads the echo one relay later (world_state_fast,
+                    # 30 Hz); 0.1 s covers three of its periods. A kernel ack if that ever races.
+                    time.sleep(0.1)
+                    self.get_logger().info(
+                        f"rskill_runner.workspace_armed target={decl.target_id} "
+                        f"waited_s={time.monotonic() - start:.2f}"
+                    )
+                    return
+                if self._estop_latched or self._cancel_requested or goal_handle.is_cancel_requested:
+                    return
+                time.sleep(0.02)
+            self.get_logger().warning(
+                f"rskill_runner.workspace_unarmed target={decl.target_id}: no confirmed "
+                f"workspace within workspace_armed_wait_s={wait_s:g}s; proceeding without one"
+            )
 
         def _await_grounding(self, goal_handle: Any) -> None:
             """Wait for the armed TARGET (``grounding_wait_s``) and CONTEXT queries to ground.
@@ -6671,6 +6718,27 @@ def arms_are_down(
         for joint, m in zip(joints, measured, strict=True)
         if joint.name not in held
     )
+
+
+def still_held(held_ids: list[str], tracked_set: Any) -> list[str]:
+    """The ``held_ids`` the tracker does not report ``released`` (issue #866).
+
+    In ``on`` mode a released payload keeps its attachment record (the exemption provider owns
+    its release window), so the attachment state alone still names it as held.
+
+    Example:
+        >>> from openral_core import TrackedObjectSet
+        >>> still_held(["trk:1"], None)
+        ['trk:1']
+        >>> still_held(["trk:1"], TrackedObjectSet(frame_id="base", stamp_ns=0, revision=0))
+        ['trk:1']
+    """
+    from openral_core import TrackStatus
+
+    if tracked_set is None:
+        return list(held_ids)
+    released = {o.object_id for o in tracked_set.objects if o.status is TrackStatus.RELEASED}
+    return [i for i in held_ids if i not in released]
 
 
 def starting_pose_ramp_steps(
