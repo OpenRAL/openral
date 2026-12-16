@@ -20,7 +20,8 @@ def held_gripper_commands(env: Any) -> list[float] | None:
     Walks the ``_env`` / ``env`` / ``unwrapped`` wrapper chain to the robosuite env (the one
     carrying ``robots``), then reads each robot's grippers (``robot.gripper``: a dict by arm
     in robosuite 1.5, the gripper itself in 1.4) in order. ``current_action[1]`` is the
-    finger command whose ``+1`` closes (``format_action`` adds ``[-1, +1] * 0.2 * sign``).
+    finger command whose ``+1`` closes (``format_action`` adds ``[-1, +1] * 0.2 * sign``);
+    before the first ``format_action`` it is ``zeros(dof=1)``, the midpoint command 0.
 
     Returns:
         One value per gripper, or ``None`` when no robosuite env is reachable or a gripper
@@ -44,7 +45,8 @@ def held_gripper_commands(env: Any) -> list[float] | None:
                 for gripper in members:
                     if type(gripper).__name__ != "PandaGripper":
                         return None
-                    held.append(float(gripper.current_action[1]))
+                    # zeros(dof=1) until the first format_action: the midpoint command 0
+                    held.append(float(gripper.current_action[-1]))
             return held or None
         stack.extend(getattr(obj, child, None) for child in ("_env", "env", "unwrapped"))
     return None

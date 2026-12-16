@@ -468,3 +468,19 @@ def test_a_misspelt_scene_convention_is_refused() -> None:
 
     with pytest.raises(ROSConfigError, match="normalised_close_symmetric"):
         jaw_position_maps(_robot(), convention="normalised_close_symmetric")
+
+
+def test_an_unstepped_robosuite_gripper_reads_the_midpoint_command() -> None:
+    """CodeRabbit 4947790958: before its first ``format_action`` a PandaGripper's
+    ``current_action`` is ``zeros(dof=1)``; ``[1]`` raised IndexError. It is the midpoint
+    command 0 (jaw 0.5), and the second value once formatted."""
+    pytest.importorskip("robosuite")
+    pytest.importorskip("openral_sim")
+    from openral_sim.backends._robosuite_jaw import held_gripper_commands
+
+    from tests.unit.fakes.fake_sim_env import RobosuiteJawFakeSimEnv
+
+    env = RobosuiteJawFakeSimEnv(action_dim=12)
+    assert held_gripper_commands(env) == [0.0]
+    hal = _held_hal()
+    assert hal._held_jaw() == {"panda_gripper": pytest.approx(0.5)}

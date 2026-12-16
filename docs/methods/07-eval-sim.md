@@ -219,7 +219,7 @@ _Lazy auto-install helpers for sim backends with bespoke install chains that go 
 
 #### `python/sim/src/openral_sim/backends/_robosuite_jaw.py`
 _The jaw target robosuite's sign-integrating `PandaGripper` holds (#864)._
-- `held_gripper_commands(env) -> list[float] | None` (L17) — Each robosuite gripper's integrated `current_action[1]` (`normalized_close_symmetric`, +1 closed), found through the `_env` / `env` / `unwrapped` chain; `None` when no robosuite env is reachable or a gripper is not a `PandaGripper`. Read by the RoboCasa / LIBERO adapters' `held_gripper_commands()`.
+- `held_gripper_commands(env) -> list[float] | None` (L17) — Each robosuite gripper's integrated `current_action[-1]` (`normalized_close_symmetric`, +1 closed; `zeros(dof=1)` before the first `format_action`, the midpoint 0), found through the `_env` / `env` / `unwrapped` chain; `None` when no robosuite env is reachable or a gripper is not a `PandaGripper`. Read by the RoboCasa / LIBERO adapters' `held_gripper_commands()`.
 
 #### `python/sim/src/openral_sim/backends/robocasa.py`
 _RoboCasa kitchen + GR1 tabletop adapter._
