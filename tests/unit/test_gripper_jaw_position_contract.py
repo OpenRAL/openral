@@ -209,12 +209,15 @@ def test_the_lifecycle_feeds_the_trigger_one_unit_grouped_or_not(
     ``last_applied_action`` and an ungrouped action as sent
     (``HALLifecycleNodeBase._fold_applied_command``). Both reach the grasp trigger as a jaw
     position: a group's GRIPPER_POSITION close as the jaw it drives (on RoboCasa's
-    sign-only jaw, +0.5 as fully closed), an ungrouped row's column as is."""
+    sign-only jaw, +0.5 as fully closed), an ungrouped row's column as is. CodeRabbit
+    4945968641: on a real ``HALLifecycleNodeBase`` subclass in a real rclpy context, holding
+    the HAL its ``_create_hal`` returns (what ``on_configure`` stores)."""
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_sim")
     from types import SimpleNamespace
 
     import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
+    import rclpy
     from openral_hal.lifecycle import HALLifecycleNodeBase
     from openral_hal.sim_attached import SimAttachedHAL
     from openral_hal.vision_attachment_bridge import (
@@ -234,32 +237,45 @@ def test_the_lifecycle_feeds_the_trigger_one_unit_grouped_or_not(
         None, robot, config=VisionAttachmentConfig(camera="head"), hal_mode="sim"
     )
     (leg,) = bridge._legs
-    node: Any = SimpleNamespace(_hal=hal, _warned_no_applied_action=False, get_logger=None)
-    common = {"tick_index": 1, "tick_group_size": 3, "runner_session_id": 0xB0B}
-    arm = [f"panda_joint{i}" for i in range(1, 8)]
-    group = [
-        Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.1] + [0.0] * 5], **common),
-        Action(
-            control_mode=ControlMode.JOINT_POSITION,
-            joint_targets=[[0.0] * 3 + [0.2] * 7 + [0.0]],
-            joint_names=arm,
-            **common,
-        ),
-        Action(
-            control_mode=ControlMode.GRIPPER_POSITION,
-            gripper=[close],
-            ee_name="panda_gripper",
-            **common,
-        ),
-    ]
-    for slot in group:
-        hal.send_action(slot)
-        HALLifecycleNodeBase._fold_applied_command(node, bridge, slot)
-    assert leg.trigger.last_command == jaw
-    for column in (1.0, 0.0):
-        row = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[_row(robot, column)])
-        HALLifecycleNodeBase._fold_applied_command(node, bridge, row)
-        assert leg.trigger.last_command == column
+
+    class _SimNode(HALLifecycleNodeBase):
+        def _create_hal(self) -> SimAttachedHAL:
+            return hal
+
+    rclpy.init()
+    node = _SimNode("openral_hal_jaw_contract_test")
+    node._hal = node._create_hal()
+    try:
+        common = {"tick_index": 1, "tick_group_size": 3, "runner_session_id": 0xB0B}
+        arm = [f"panda_joint{i}" for i in range(1, 8)]
+        group = [
+            Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.1] + [0.0] * 5], **common),
+            Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                joint_targets=[[0.0] * 3 + [0.2] * 7 + [0.0]],
+                joint_names=arm,
+                **common,
+            ),
+            Action(
+                control_mode=ControlMode.GRIPPER_POSITION,
+                gripper=[close],
+                ee_name="panda_gripper",
+                **common,
+            ),
+        ]
+        for slot in group:
+            hal.send_action(slot)
+            node._fold_applied_command(bridge, slot)
+        assert leg.trigger.last_command == jaw
+        for column in (1.0, 0.0):
+            row = Action(
+                control_mode=ControlMode.JOINT_POSITION, joint_targets=[_row(robot, column)]
+            )
+            node._fold_applied_command(bridge, row)
+            assert leg.trigger.last_command == column
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 def _without_gripper_limits(robot: RobotDescription) -> RobotDescription:
