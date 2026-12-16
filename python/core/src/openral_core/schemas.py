@@ -1492,13 +1492,16 @@ def jaw_position_maps(
 
     Example:
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
-        >>> jaw_position_maps(d)["panda_gripper"](0.5)
+        >>> linear = jaw_position_maps(d)["panda_gripper"]
+        >>> linear(0.5)
         0.25
         >>> sign = jaw_position_maps(d, sign_only=True)["panda_gripper"]
         >>> sign(0.0), sign(0.5), sign(0.0), sign(-0.2), sign(0.0)
         (0.5, 0.0, 0.0, 1.0, 1.0)
         >>> franka = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
-        >>> jaw_position_maps(franka, convention="normalized_close_symmetric")["panda_gripper"](1.0)
+        >>> grip = jaw_position_maps(franka, convention="normalized_close_symmetric")
+        >>> to_jaw = grip["panda_gripper"]
+        >>> to_jaw(1.0)
         0.0
     """
     if convention is not None:

@@ -2095,6 +2095,14 @@ def _gripper_spec(
     lo, hi = float(leader.lower), float(leader.upper)
     m_lo, m_hi = j.position_limits if j.position_limits is not None else (0.0, 1.0)
     m_closed, m_open = sorted((float(m_lo), float(m_hi)), key=abs)
+    calibration = getattr(j, "closure_calibration", None)
+    if calibration is not None and abs(float(calibration.closed_position) - m_closed) > _LIMIT_EPS:
+        # The closed end is read as the manifest end nearer zero; a calibration that
+        # names the other end would drive the jaw open on a close (#864 review).
+        raise ROSConfigError(
+            f"gripper {j.name!r}: closure_calibration.closed_position "
+            f"{calibration.closed_position} is not the manifest end nearer zero ({m_closed})."
+        )
 
     def inside(v: float) -> bool:
         return lo - _LIMIT_EPS <= v <= hi + _LIMIT_EPS

@@ -2020,3 +2020,17 @@ def test_an_estop_reparks_a_pushed_base_where_it_is_now(_manifest_scene_mod: Any
     assert latched == ["present"]
     assert speeds == [(0.0, 0.0)]
     assert scene._wheel_twist == (0.0, 0.0)
+
+
+def test_a_calibration_naming_the_far_jaw_end_closed_is_refused(
+    panda_mobile: RobotDescription,
+) -> None:
+    """The Isaac slot reads the manifest end nearer zero as closed; a calibration that says
+    the other end is closed would turn every close into an open, so it is refused (#864)."""
+    from openral_core.exceptions import ROSConfigError
+
+    data = panda_mobile.model_dump()
+    grip = next(j for j in data["joints"] if j["name"] == "panda_gripper")
+    grip["closure_calibration"]["closed_position"] = 1.0
+    with pytest.raises(ROSConfigError, match="not the manifest end nearer zero"):
+        _build_robot_spec(RobotDescription.model_validate(data), "panda_mobile")
