@@ -977,7 +977,28 @@ def kernel_checked_link_bodies(model: Any, description: Any) -> dict[str, int]:
         bid = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, link))
         if bid >= 0:
             out[link] = bid
+    # A fixed attachment's child the MJCF names otherwise (panda_hand: robosuite's
+    # `gripper0_right_right_gripper`, upstream's `hand`) is the first body carrying
+    # geometry in the jointless subtree under its parent link's body (#864).
+    for att in getattr(description, "fixed_attachments", []):
+        if att.child_link in links and att.child_link not in out and att.parent_link in out:
+            welded = _welded_geometry_body(model, out[att.parent_link])
+            if welded is not None:
+                out[att.child_link] = welded
     return out
+
+
+def _welded_geometry_body(model: Any, parent: int) -> int | None:
+    """First body (breadth first) with geoms in ``parent``'s jointless subtree, or ``None``."""
+    queue = [b for b in range(model.nbody) if b != parent and model.body_parentid[b] == parent]
+    while queue:
+        body = queue.pop(0)
+        if int(model.body_jntnum[body]) != 0:
+            continue
+        if int(model.body_geomnum[body]) > 0:
+            return body
+        queue += [b for b in range(model.nbody) if b != body and model.body_parentid[b] == body]
+    return None
 
 
 def _body_collision_points(model: Any, body_id: int) -> Any:

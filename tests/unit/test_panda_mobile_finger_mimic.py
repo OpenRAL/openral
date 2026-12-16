@@ -325,3 +325,14 @@ def test_emit_fits_only_the_gripper_links_the_manifest_declares() -> None:
     assert generate_tight_geometry.declared_gripper_links(robot) == [_HAND, *_FINGERS]
     legacy = robot.model_copy(update={"mimic_joints": []})
     assert generate_tight_geometry.declared_gripper_links(legacy) == [_HAND, _FINGERS[0]]
+
+
+def test_the_sim_bridge_binds_the_hand_to_robocasas_hand_body(omron: tuple[object, object]) -> None:
+    """The e-stop probe scope and the mesh-slop budget find panda_hand in RoboCasa's MJCF,
+    where robosuite names its hand body ``gripper0_right_right_gripper`` (#864)."""
+    from openral_hal.sim_sensor_bridge import kernel_checked_link_bodies
+
+    model, _ = omron
+    bodies = kernel_checked_link_bodies(model, _robot())
+    hand = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bodies[_HAND])
+    assert hand == "gripper0_right_right_gripper"
