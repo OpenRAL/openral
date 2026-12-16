@@ -218,10 +218,10 @@ def test_tight_geometry_lowers_csr_parallel_to_the_box_arrays() -> None:
     box_hull = params["collision_box_hull"]
     assert len(box_hull) == len(params["collision_box_link"])
     n_hulls = sum(1 for h in box_hull if h >= 0)
-    assert n_hulls == 9, (
+    assert n_hulls == 10, (
         "link1 + link2 (world side), link5 + link7 (the self pair, #191), "
         "link3 + link4 + link6 (2026-09-07, the #204 battery's link-class excess), "
-        "and the two fingers (#861)"
+        "the two fingers (#861) and the hand (#864)"
     )
     assert sorted(h for h in box_hull if h >= 0) == list(range(n_hulls)), (
         "hull indices must be dense and unique; a repeated index would silently share "
@@ -252,7 +252,8 @@ def test_tight_geometry_lowers_csr_parallel_to_the_box_arrays() -> None:
     # refinement needs (#191); link3/link4/link6 were added 2026-09-07 for the
     # link-class excess the #204 battery measured (the programme note §5,
     # docs/reference/collision-validation-evidence.md).
-    # The two fingers (#861) carry 39-vertex hulls.
+    # The two fingers (#861) carry 39-vertex hulls, the hand (#864) one refined to the
+    # kernel's 320-vertex budget.
     assert sorted(params["collision_hull_vertex_count"]) == [
         0,
         39,
@@ -263,6 +264,7 @@ def test_tight_geometry_lowers_csr_parallel_to_the_box_arrays() -> None:
         152,
         152,
         152,
+        320,
     ]
 
 

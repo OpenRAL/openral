@@ -74,13 +74,11 @@ KNOWN_GAPS: dict[str, dict[str, str]] = {
     },
     "panda_mobile": {
         "panda_link0": "arm pedestal on the mobile base: not in the kernel model (#356 follow-up)",
-        "panda_hand": "gripper-only link: the manifest models the arm (panda_link1-7)",
         "panda_leftfinger": "modelled as panda_finger_pair (generate_tight_geometry, #861)",
         "panda_rightfinger": "modelled as panda_finger_follower (generate_tight_geometry, #861)",
     },
     "panda_mobile_vslam": {
         "panda_link0": "arm pedestal on the mobile base: not in the kernel model (#356 follow-up)",
-        "panda_hand": "gripper-only link: the manifest models the arm (panda_link1-7)",
         "panda_leftfinger": "modelled as panda_finger_pair (generate_tight_geometry, #861)",
         "panda_rightfinger": "modelled as panda_finger_follower (generate_tight_geometry, #861)",
     },

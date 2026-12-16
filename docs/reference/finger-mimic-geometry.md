@@ -271,5 +271,22 @@ not start. The maintainer's decision was to give it the OpenArm's model.
   `SimAttachedHAL.read_state` publish RoboCasa's `gripper0_right_finger_joint1` qpos as the same
   `[0, 1]` fraction Isaac reports. Before it, RoboCasa published metres (0–0.04), so the kernel
   drew the jaw at 1/25 of its opening (3.2 mm against 80 mm, fully open).
-- **Owed:** Safety-WG review and a hazard-log row (the two new exempt pairs, the trusted
-  actuator mirror); `panda_hand` is still unmodelled (pre-existing).
+- **Hand** (#864). `panda_hand` was unmodelled, so the octomap self-filter kept the hand's
+  own depth points, and with the fingers checked their 15 mm voxels stopped the open jaw at
+  READY: 16 false stops on `panda_finger_pair` in the Spark Isaac grasp run (HZ-0864-9), no
+  PhysX contact. It is now a `fixed_attachments` row `panda_link7 -> panda_hand` in the URDF's
+  frame (z 0.107, yaw −π/4: what `/tf` carries and what the lowering holds the row to; RoboCasa
+  mounts its hand 0.5 mm nearer the flange, 0.028° turned) with one box + 26-DOP + exact hull
+  from `tools/generate_tight_geometry.py emit`, fitted to the union of robosuite's hand
+  (collision + visual) and the URDF hand. Box half extents 32.6 × 47.3 × 103.5 mm, hull refined
+  to the kernel's 320-vertex budget, overhang ≤ 2.6 mm. The generator places robosuite's
+  gripper parts from its root, found through the gripper joint's origin (the MJCF left
+  finger's frame), so the finger fits are unchanged to 1e-14 mm; the fingers stay on
+  `panda_link7`, their FK untouched. ACM: the lowering adds `panda_hand` against
+  `panda_link7` (adjacent) and MoveIt's `Never` rows against `panda_link3` / `4` / `6`
+  (20 000 uniform samples: ≥ 7.5 mm clear); the hand against both fingers comes from two
+  hand-added rows in the vendored SRDF, since the URDF names them `panda_leftfinger` /
+  `panda_rightfinger`: their hulls overlap by 16.8 mm at every opening (the finger roots sit
+  in the hand).
+- **Owed:** Safety-WG review and a hazard-log row (the exempt pairs, the trusted actuator
+  mirror, the hand rows).

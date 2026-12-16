@@ -5,7 +5,8 @@
 ``panda_finger_follower`` is the right finger, a ``mimic_joints`` row at ``-1 x`` that
 slide (RoboCasa's PandaGripper drives the two finger joints with mirrored targets).
 Each is one box + exact hull fitted by ``tools/generate_tight_geometry.py`` to the MJCF
-finger and the URDF finger at once (``docs/reference/finger-mimic-geometry.md``).
+finger and the URDF finger at once (``docs/reference/finger-mimic-geometry.md``), and so
+is ``panda_hand``, the fixed attachment they ride (#864).
 Real manifests, the real robosuite / URDF meshes and the real tracker (CLAUDE.md §1.11).
 """
 
@@ -40,10 +41,11 @@ from tests.unit._collision_kernel_verdict import (  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO / "tools"))
-from generate_tight_geometry import finger_mesh_in_link_frame  # noqa: E402
+from generate_tight_geometry import gripper_mesh_in_link_frame  # noqa: E402
 
 _ROBOTS = ("panda_mobile", "panda_mobile_vslam")
 _FINGERS = ("panda_finger_pair", "panda_finger_follower")
+_HAND = "panda_hand"
 _RIGID_TOLERANCE_M = 1e-6
 _FK_TOLERANCE_M = 1e-3
 _OPENINGS = 25
@@ -60,11 +62,11 @@ def _geom(robot: RobotDescription, link: str):  # type: ignore[no-untyped-def]  
 
 
 @pytest.mark.parametrize("name", _ROBOTS)
-@pytest.mark.parametrize("link", _FINGERS)
-def test_each_finger_hull_holds_its_mjcf_and_urdf_finger(name: str, link: str) -> None:
+@pytest.mark.parametrize("link", (*_FINGERS, _HAND))
+def test_each_gripper_hull_holds_its_mjcf_and_urdf_part(name: str, link: str) -> None:
     robot = _robot(name)
     g = _geom(robot, link)
-    mesh = finger_mesh_in_link_frame(robot, link, _REPO / "robots" / name)
+    mesh = gripper_mesh_in_link_frame(robot, link, _REPO / "robots" / name)
     t = np.eye(4)
     from openral_core.kinematics import transform_from_xyz_rpy
 
@@ -210,7 +212,10 @@ def test_grasp_contact_links_and_the_acm_exempt_only_the_jaw_pairs(name: str) ->
     for ln in _FINGERS:
         exempt = {o for p in pairs if ln in p for o in p if o != ln}
         want = {"panda_finger_pair", "panda_link7"} if ln == _FINGERS[1] else {_FINGERS[1]}
-        assert exempt == want, (ln, exempt)
+        assert exempt == want | {_HAND}, (ln, exempt)
+    # The hand: adjacent to link7, the fingers it carries, and MoveIt's "Never" rows.
+    hand = {o for p in pairs if _HAND in p for o in p if o != _HAND}
+    assert hand == {*_FINGERS, "panda_link7", "panda_link3", "panda_link4", "panda_link6"}
 
 
 def test_the_checked_finger_pairs_trip_only_with_the_wrist_folded_onto_link5() -> None:
@@ -264,3 +269,37 @@ def test_the_tracker_models_the_panda_hand() -> None:
     # The 8 cm stroke plus both finger boxes (2 x 27 mm outer face): J_h spans whole pads.
     assert 0.08 < opened < 0.14, opened
     TrackerSession(robot, cell_m=0.02, grounding_wait_s=3.0, require_hands=True, derive_attach=True)
+
+
+def test_the_hand_hull_holds_robocasas_hand_where_the_kernel_poses_it(
+    omron: tuple[object, object],
+) -> None:
+    """#864: the hand was unmodelled, so the self-filter kept its depth points and their
+    voxels stopped the open fingers at READY (Spark Isaac, HZ-0864-9: 16 false stops on
+    panda_finger_pair, no PhysX contact). Independent of the generator: RoboCasa's own hand
+    (collision + visual geoms), posed by MuJoCo, must lie inside the kernel's panda_hand
+    hull posed by the manifest's FK, both from panda_link7."""
+    model, data = omron
+    robot = _robot()
+    g = _geom(robot, _HAND)
+    mujoco.mj_kinematics(model, data)
+    body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "gripper0_right_right_gripper")
+    l7 = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "robot0_link7")
+    mesh = _body_mesh(model, data, body)
+    assert mesh is not None
+    in_l7 = np.linalg.inv(_tf(data, l7)) @ _tf(data, body)
+    pts = np.asarray(mesh.vertices) @ in_l7[:3, :3].T + in_l7[:3, 3]
+    from openral_core.kinematics import transform_from_xyz_rpy
+
+    box = link_transform(robot, "panda_link7", _HAND, {}) @ transform_from_xyz_rpy(
+        g.origin_xyz_rpy[:3], g.origin_xyz_rpy[3:]
+    )
+    local = (pts - box[:3, 3]) @ box[:3, :3]
+    escape = float(tight_escape_per_point_m(g, local).max())
+    assert escape <= _RIGID_TOLERANCE_M, f"RoboCasa's hand escapes the hull by {escape:.2e} m"
+    # The hand frame is the URDF's (/tf), RoboCasa's mount 0.5 mm nearer the flange.
+    mount = np.linalg.inv(_tf(data, l7)) @ _tf(
+        data, mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "robot0_right_hand")
+    )
+    kernel = link_transform(robot, "panda_link7", _HAND, {})
+    assert np.linalg.norm(kernel[:3, 3] - mount[:3, 3]) < _FK_TOLERANCE_M

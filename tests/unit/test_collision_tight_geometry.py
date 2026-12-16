@@ -88,6 +88,7 @@ def test_the_manifest_actually_declares_tight_geometry(panda: RobotDescription) 
     """Guard against this whole file silently passing on an empty set."""
     declared = [g for g in panda.collision_geometry if g.tight_geometry is not None]
     assert {g.link_name for g in declared} == {
+        "panda_hand",
         "panda_finger_pair",
         "panda_finger_follower",
         "panda_link1",
@@ -103,7 +104,8 @@ def test_the_manifest_actually_declares_tight_geometry(panda: RobotDescription) 
         "link6 were added 2026-09-07 on the 120-run #204 battery, which put 33.1 mm of median "
         "excess on the link class after the voxel term is removed and 18 of 29 link stops on "
         "link6 alone. Widening this further needs its own measurement and its own "
-        "hazard-entry line. The two fingers are box + hull since #861 (finger-mimic-geometry.md §9)"
+        "hazard-entry line. The two fingers are box + hull since #861, the hand since #864 "
+        "(finger-mimic-geometry.md §9)"
     )
 
 

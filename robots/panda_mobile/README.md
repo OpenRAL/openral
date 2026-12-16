@@ -19,7 +19,7 @@ first: `openral_core.gripper_command_to_position` gives `(1 - c) / 2` here (the 
 DROID, the SO-101 and the OpenArm, whose commands are already in joint units). The HAL's
 position-stall grasp trigger maps it (#861), and so does the object tracker's stalled-jaw read.
 
-## Finger collision model
+## Hand and finger collision model
 
 Both fingers are rigid links of the kernel's collision model, the OpenArm pattern
 ([`finger-mimic-geometry.md`](../../docs/reference/finger-mimic-geometry.md), #861):
@@ -41,6 +41,12 @@ Both fingers are rigid links of the kernel's collision model, the OpenArm patter
   mesh is inside link5's (−26 to −33 mm), a real self-collision.
 - A grasp is admitted by the grasp-region exemption (ADR-0115); `grasp_contact_links()` is
   both fingers.
+- The hand is modelled too (#864): a `fixed_attachments` row `panda_link7 -> panda_hand` in
+  the URDF's frame (z 0.107, yaw -45°; RoboCasa's mount is 0.5 mm nearer the flange) and one
+  box + 26-DOP + exact hull fitted to robosuite's hand and the URDF hand at once. Without it
+  the self-filter kept the hand's own depth points and their voxels stopped the open fingers
+  at rest. It is exempt against `panda_link7`, both fingers (two rows in
+  `panda_mobile.srdf`) and MoveIt's `Never` rows (`panda_link3` / `4` / `6`).
 
 Channel unit, both backends: `/joint_states` carries the `[0, 1]` fraction on Isaac (the
 sidecar) and on RoboCasa/MuJoCo, where the manifest's `sim.grippers` entry
