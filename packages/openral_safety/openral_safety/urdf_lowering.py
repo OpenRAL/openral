@@ -2824,11 +2824,17 @@ def _mimic_exempt_pairs(
 
     A mimic child is adjacent to its parent, and the two jaws of one gripper are
     rigidly related by the one coordinate they share: they are designed to meet,
-    and no commanded motion can change what they do. Only pairs of ``links``.
+    and no commanded motion can change what they do. The leader exemption is only
+    for a gripper's jaws (the leader joint's ``role`` is ``gripper``): a mimic of any
+    other joint (two carriages on one screw) can meet its leader at some
+    coordinates and not others, so that pair stays checked unless an SRDF row says
+    otherwise. Only pairs of ``links``.
     """
+    roles = {j.name: j.role for j in robot.joints}
     out: _AcmPairs = set()
     for mim in robot.mimic_joints:
-        for other in (mim.parent_link, leader_child[mim.mimics]):
+        jaw = (leader_child[mim.mimics],) if roles.get(mim.mimics) == "gripper" else ()
+        for other in (mim.parent_link, *jaw):
             if mim.child_link in links and other in links and other != mim.child_link:
                 out.add(frozenset({mim.child_link, other}))
     return out
