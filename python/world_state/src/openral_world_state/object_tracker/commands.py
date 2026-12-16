@@ -19,7 +19,7 @@ Pure: no ROS.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 
 __all__ = ["SourceClock", "jaw_commands"]
 
@@ -37,8 +37,9 @@ def jaw_commands(
     joint_names: Sequence[str],
     tick_group_size: int,
     ee_name: str,
+    to_position: Mapping[str, Callable[[float], float]] | None = None,
 ) -> dict[str, float]:
-    """The gripper targets of one approved chunk, by gripper joint name.
+    """The jaw position targets of one approved chunk, by gripper joint name.
 
     Args:
         joints: The gripper joints the tracker models.
@@ -48,6 +49,9 @@ def jaw_commands(
         joint_names: The chunk's joint names (empty for a full-dof or gripper-slot row).
         tick_group_size: ``> 1`` for one slot of an ADR-0102 group.
         ee_name: The end-effector a gripper slot names.
+        to_position: Per gripper joint, its command -> jaw position map. A group's
+            one-value gripper slot is a command and is converted here, once; a row's column
+            is a jaw position already and is read as is (#864).
 
     Returns:
         ``{joint: target}`` for each modelled gripper the chunk commands, else ``{}``.
@@ -78,7 +82,11 @@ def jaw_commands(
         return {}
     row, names = list(flat[-n_dof:]), list(joint_names)
     if tick_group_size > 1:  # a slot of a group: only a one-value gripper slot is a jaw command
-        return {ee_name: float(row[0])} if n_dof == 1 and ee_name in joints else {}
+        if n_dof != 1 or ee_name not in joints:
+            return {}
+        value = float(row[0])
+        convert = (to_position or {}).get(ee_name)
+        return {ee_name: convert(value) if convert is not None else value}
     out: dict[str, float] = {}
     for joint in joints:
         if names:

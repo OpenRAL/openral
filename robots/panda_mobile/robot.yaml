@@ -258,9 +258,10 @@ joints:
     # human300_16d assembler of the real gripper width.
     sim_joint_name: "gripper0_right_finger_joint1"
     # Position-stall grasp-trigger thresholds, in this channel's units: the measured jaw is
-    # a [0 closed, 1 open] fraction of the fingers' 0.04 m travel (8 cm opening). Commands
-    # are the end effector's normalized_close_symmetric (+1 closed, -1 open); the trigger
-    # maps them into these units (openral_core.gripper_command_to_position: (1 - c) / 2).
+    # a [0 closed, 1 open] fraction of the fingers' 0.04 m travel (8 cm opening), the unit a
+    # JOINT_POSITION column carries everywhere. A GRIPPER_POSITION command, in the end
+    # effector's normalized_close_symmetric (+1 closed, -1 open), is converted once where it
+    # becomes a column (openral_core.gripper_command_to_position: (1 - c) / 2; #864).
     # SIM-MEASURED (2026-12-15, openral#861), Isaac Sim 6.1 import of this manifest (the
     # warehouse / urdf deploy scenes' robot), 30 Hz control = joint-state rate, sim clock,
     # through SimAttachedHAL; steady state = after 1 s of a command; span = the jaw's spread

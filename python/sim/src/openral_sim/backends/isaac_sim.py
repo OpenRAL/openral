@@ -77,6 +77,7 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -91,6 +92,7 @@ from openral_core import (
     TaskSpec,
     check_urdf_curve,
     collision_boxes_aabb,
+    gripper_command_to_position,
     scale_intrinsics_to,
     sim_scene_description,
 )
@@ -241,6 +243,10 @@ class IsaacActionLayout:
     joints: tuple[str, ...]
     roles: tuple[str, ...]
     end_effectors: tuple[str, ...] = ()
+    # Per gripper joint: GRIPPER_POSITION command -> jaw position (#864); absent = as sent.
+    to_position: tuple[tuple[str, Callable[[float], float]], ...] = field(
+        default=(), compare=False, repr=False
+    )
 
     @classmethod
     def from_description(cls, desc: RobotDescription) -> IsaacActionLayout:
@@ -260,10 +266,18 @@ class IsaacActionLayout:
                 return "base"
             return "gripper" if j.role == "gripper" else "arm"
 
+        maps = []
+        for j in desc.joints:
+            if j.role == "gripper":
+                try:
+                    maps.append((j.name, gripper_command_to_position(desc, j.name)))
+                except ROSConfigError:
+                    continue  # no end effector tied to the joint (r1pro's hand): as sent
         return cls(
             joints=tuple(j.name for j in desc.joints),
             roles=tuple(role(j) for j in desc.joints),
             end_effectors=tuple(e.name for e in desc.end_effectors),
+            to_position=tuple(maps),
         )
 
     @property
@@ -314,7 +328,8 @@ def pack_isaac_action(
     the joints its ``joint_names`` list (the row zero-padded to full dof in
     manifest order), or — without names — a whole-vector row in manifest order
     (all joints, the non-base joints, or the arm joints alone); a
-    GRIPPER_POSITION writes the gripper its ``ee_name`` resolves to; a
+    GRIPPER_POSITION writes the gripper its ``ee_name`` resolves to (its command
+    converted to the jaw position every gripper slot carries, ``to_position``); a
     BODY_TWIST writes ``(vx, vy, wz)``. Every other slot keeps ``prev`` (NaN =
     HOLD when nothing was commanded yet), except the twist, which starts at
     zero for every committed step — a velocity must not outlive the command
@@ -360,7 +375,11 @@ def pack_isaac_action(
     if mode is ControlMode.GRIPPER_POSITION:
         if not action.gripper:
             raise ROSConfigError("GRIPPER_POSITION action with an empty gripper payload.")
-        out[index[layout.gripper_for(action.ee_name)]] = float(action.gripper[0])
+        # The slot is a jaw position; the command is converted here, once (#864).
+        joint = layout.gripper_for(action.ee_name)
+        convert = dict(layout.to_position).get(joint)
+        value = float(action.gripper[0])
+        out[index[joint]] = convert(value) if convert is not None else value
         return out
     if mode is not ControlMode.JOINT_POSITION:
         raise ROSConfigError(
@@ -2069,12 +2088,12 @@ def _gripper_spec(
       (clamped into the limits), open the limit farther from it (SO-100's jaw:
       0 → 2.0 rad; the Panda's fingers: 0 → 0.04 m).
 
-    The manifest's own closed/open ends map ``/joint_states`` back. A command is
-    read in the driving end effector's ``command_convention``
-    (``command_closed`` / ``command_open``): a normalised one by its own ends
-    (``normalized_close_symmetric``: +1 closed, -1 open), ``raw_joint_rad`` (or
-    no declaration) as the manifest joint value itself. Any other convention
-    (``width_meters``) has no mapping onto the joint and is a ``ROSConfigError``.
+    The manifest's own closed/open ends map ``/joint_states`` back, and the action
+    slot carries the same jaw position (``command_closed`` / ``command_open`` are the
+    manifest ends, #864): a command in the end effector's ``command_convention`` was
+    converted once before it reached the slot (``pack_isaac_action``). The convention is
+    still checked: ``width_meters`` has no mapping onto the joint, and ``raw_joint_rad``
+    needs a passthrough joint; either is a ``ROSConfigError``.
     """
     if leader.lower is None or leader.upper is None:
         raise ROSConfigError(f"URDF gripper joint {leader.name!r} has no <limit>.")
@@ -2096,11 +2115,12 @@ def _gripper_spec(
     else:
         closed = min(max(0.0, lo), hi)
         opened = hi if abs(hi - closed) >= abs(lo - closed) else lo
-    if command_convention is not None and command_convention in GRIPPER_CONVENTION_ENDS:
-        # The scene maps a command linearly between the convention's (closed, open)
-        # values onto the URDF closed/open targets.
-        cmd_closed, cmd_open = GRIPPER_CONVENTION_ENDS[command_convention]
-    elif command_convention is None or (command_convention == "raw_joint_rad" and passthrough):
+    if (
+        command_convention is None
+        or command_convention in GRIPPER_CONVENTION_ENDS
+        or (command_convention == "raw_joint_rad" and passthrough)
+    ):
+        # The slot is a jaw position: the manifest ends map onto the URDF targets.
         cmd_closed, cmd_open = m_closed, m_open
     else:
         raise ROSConfigError(

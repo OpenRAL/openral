@@ -14,10 +14,23 @@ See the header of [`robot.yaml`](robot.yaml) for the kinematics and safety notes
 | Measured position (`joints[panda_gripper]`, `position_limits: [0, 1]`), Isaac | fraction of the fingers' 0.04 m travel: `0` closed, `1` open (8 cm between the fingers) |
 | Measured position, RoboCasa (MuJoCo) | `gripper0_right_finger_joint1`'s raw qpos, 0–0.04 m |
 
-The two differ, so anything that compares a command with the measured jaw maps the command
-first: `openral_core.gripper_command_to_position` gives `(1 - c) / 2` here (the identity on
-DROID, the SO-101 and the OpenArm, whose commands are already in joint units). The HAL's
-position-stall grasp trigger maps it (#861), and so does the object tracker's stalled-jaw read.
+The `panda_gripper` column of a `JOINT_POSITION` row is the jaw position everywhere
+(`[0 closed, 1 open]`, `position_limits`, what the safety kernel envelopes). A command in
+`normalized_close_symmetric` (an rSkill's `GRIPPER_POSITION` slot) is converted once, where
+it becomes a column or a jaw target, by `openral_core.gripper_command_to_position`
+(`(1 - c) / 2` here; the identity on every other robot, pinned by
+`tests/unit/test_gripper_jaw_position_contract.py`), #864:
+
+| Path | The one conversion |
+| --- | --- |
+| Isaac `GRIPPER_POSITION` | `pack_isaac_action` (the scene's slot is a jaw position) |
+| PandaMobileHAL `GRIPPER_POSITION` | `send_action` |
+| Slot group -> grasp trigger record | `slot_group_targets` (`sim_attached.jaw_position_maps`; sign first on RoboCasa / LIBERO, whose jaw follows only the sign) |
+| Slot group -> object tracker | `object_tracker.commands.jaw_commands` |
+| RoboCasa `GRIPPER_POSITION` -> robosuite | none: robosuite consumes the command natively |
+
+A `JOINT_POSITION` column is never converted: Isaac, the grasp trigger and the tracker read it
+as is. A row holding the jaw open is `1.0`; the command's `-1` would be refused by the kernel.
 
 ## Hand and finger collision model
 

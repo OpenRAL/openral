@@ -1290,6 +1290,7 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 joint_names=list(msg.joint_names),
                 tick_group_size=int(msg.tick_group_size),
                 ee_name=str(msg.ee_name),
+                to_position=self.session.jaw_to_position,
             )
             # In force from the joint states' source time at receipt, not the newest joint state
             # processed: the chunk carries no stamp, and with joint states queued behind it the

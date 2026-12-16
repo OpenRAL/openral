@@ -33,7 +33,8 @@ def _replay(
     panda: RobotDescription, command: float, jaw: list[float]
 ) -> tuple[list[GraspEvent], PositionStallTrigger]:
     trigger = PositionStallTrigger(panda, config=PositionStallConfig.for_rate(30.0))
-    trigger.command(command)
+    # The policy's command is converted once upstream (#864); the trigger reads the position.
+    trigger.command(gripper_command_to_position(panda, "panda_gripper")(command))
     names = [j.name for j in panda.joints]
     index = names.index("panda_gripper")
     events: list[GraspEvent] = []
@@ -163,11 +164,14 @@ def test_a_finger_no_end_effector_names_is_refused() -> None:
 
 
 def test_the_tracker_reads_the_command_in_jaw_units() -> None:
-    """The tracker's derived-attach read maps the command like the HAL trigger.
+    """The tracker converts a gripper slot's command once (``jaw_commands``) and the session
+    reads the jaw position as is (#864).
 
     panda_mobile's hand has no pad geometry for the tracker, so the real DROID manifest
     (pads modelled) stands in with its end effector switched to panda's convention.
     """
+    from openral_world_state.object_tracker.commands import jaw_commands
+
     droid = RobotDescription.from_yaml("robots/droid_franka_robotiq/robot.yaml")
     flipped = _with_gripper(
         droid, "finger_joint", {"command_convention": "normalized_close_symmetric"}
@@ -175,7 +179,18 @@ def test_the_tracker_reads_the_command_in_jaw_units() -> None:
     session = TrackerSession(
         flipped, cell_m=0.02, grounding_wait_s=3.0, require_hands=True, derive_attach=True
     )
-    session.on_jaw_command("finger_joint", 1.0, 0)
+    got = jaw_commands(
+        {"finger_joint"},
+        [j.name for j in flipped.joints],
+        n_dof=1,
+        flat=[1.0],
+        joint_names=[],
+        tick_group_size=2,
+        ee_name="finger_joint",
+        to_position=session.jaw_to_position,
+    )
+    assert got == {"finger_joint": 0.0}
+    session.on_jaw_command("finger_joint", got["finger_joint"], 0)
     detector = session._stall["finger_joint"]
     assert detector._cmd == 0.0
 
@@ -184,26 +199,37 @@ def test_a_part_close_on_a_sign_only_jaw_arms_on_the_full_close_robosuite_applie
     panda: RobotDescription,
 ) -> None:
     """CodeRabbit 4944312242: robosuite's PandaGripper (RoboCasa, LIBERO) takes only the
-    command's sign, so +0.5 drives the jaw fully closed. Read linearly, +0.5 is a 0.25 jaw
-    target, outside close_band, and a soup-can hold never attached. The sim HAL hands the
-    trigger what the jaw followed (``sign_only_gripper_targets``) on a scene registered
-    ``gripper_sign_only``."""
+    command's sign, so +0.5 drives the jaw fully closed. Converted linearly, +0.5 is a 0.25
+    jaw target, outside close_band, and a soup-can hold never attached. On a scene registered
+    ``gripper_sign_only`` the one conversion takes the sign first (``jaw_position_maps``)."""
     pytest.importorskip("openral_sim")
     import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
     from openral_core.schemas import Action, ControlMode
-    from openral_hal.sim_attached import sign_only_gripper_targets
+    from openral_hal.sim_attached import gripper_targets_action, jaw_position_maps
     from openral_sim.registry import SCENES
 
     assert SCENES.meta("robocasa/PickPlaceCounterToSink").get("gripper_sign_only") is True
+    twist = Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.0] * 6])
+    grip = Action(control_mode=ControlMode.GRIPPER_POSITION, gripper=[0.5], ee_name="panda_gripper")
+    signed = gripper_targets_action(
+        [twist, grip], panda, to_position=jaw_position_maps(panda, sign_only=True)
+    )
+    linear = gripper_targets_action([twist, grip], panda, to_position=jaw_position_maps(panda))
+    assert signed is not None and signed.joint_targets == [[0.0]]
+    assert linear is not None and linear.joint_targets == [[0.25]]
+    hold = _settled(0.484, 0.0036)  # the measured soup-can hold
+    trigger = PositionStallTrigger(panda, config=PositionStallConfig.for_rate(30.0))
     names = [j.name for j in panda.joints]
-    row = [0.0] * len(names)
-    row[names.index("panda_gripper")] = 0.5
-    told = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[row])
-    targets = sign_only_gripper_targets(told, panda).joint_targets
-    assert targets is not None
-    applied = targets[-1][names.index("panda_gripper")]
-    assert applied == 1.0
-    # The measured soup-can hold (0.484 commanded closed, span 0.0036) attaches on what the
-    # jaw followed and not on the raw +0.5.
-    assert _replay(panda, applied, _settled(0.484, 0.0036))[0] == [GraspEvent.ATTACH]
-    assert _replay(panda, 0.5, _settled(0.484, 0.0036))[0] == []
+    for target, attaches in ((0.0, True), (0.25, False)):
+        trigger = PositionStallTrigger(panda, config=PositionStallConfig.for_rate(30.0))
+        trigger.command(target)
+        events = []
+        for k, f in enumerate(hold):
+            position = [0.0] * len(names)
+            position[names.index("panda_gripper")] = f
+            event = trigger.update(
+                JointState(name=names, position=position, stamp_ns=10**9 + k * _TICK_NS)
+            )
+            if event is not None:
+                events.append(event)
+        assert (events == [GraspEvent.ATTACH]) is attaches

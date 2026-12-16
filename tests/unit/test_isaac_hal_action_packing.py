@@ -206,7 +206,8 @@ def test_hal_drives_panda_mobile_arm_gripper_and_base_into_their_own_slots(
     rows = _rows(recorded)
     joint, grip = rows[before - 2 : before]
     _nan_eq(np.asarray(joint), [*arm, NAN, 0.0, 0.0, 0.0])  # base untouched
-    _nan_eq(np.asarray(grip), [*arm, 1.0, 0.0, 0.0, 0.0])  # gripper slot, not wz
+    # robosuite's close +1 lands as the closed jaw position 0.0 (#864), in the gripper slot.
+    _nan_eq(np.asarray(grip), [*arm, 0.0, 0.0, 0.0, 0.0])  # gripper slot, not wz
     # Every idle step inside the hold integrates the held twist (joints HOLD), then
     # the hold expires.
     held, stopped = rows[before:-1], rows[-1]
@@ -347,7 +348,7 @@ def test_a_mobile_manipulation_tick_keeps_its_twist(recorded: Path) -> None:
     finally:
         hal.disconnect()
         env.close()
-    _nan_eq(np.asarray(_rows(recorded)[-1]), [*arm, 1.0, 0.3, 0.0, 0.1])
+    _nan_eq(np.asarray(_rows(recorded)[-1]), [*arm, 0.0, 0.3, 0.0, 0.1])  # +1: jaw closed
 
 
 def test_reconnect_drops_pre_reset_targets(recorded: Path) -> None:

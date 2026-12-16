@@ -639,14 +639,14 @@ def test_finger_friction_refuses_a_bad_coefficient(
         _manifest_scene_mod.apply_finger_friction(object(), "/robot", ["j"], friction)  # type: ignore[attr-defined]
 
 
-# ── gripper commands are read in the end effector's command_convention ────────
+# ── a gripper slot is a jaw position (#864); commands are converted before it ──
 
 
 @pytest.mark.parametrize(
     ("robot_id", "closed_cmd", "open_cmd"),
     [
         # robots driven by an isaac_sim scene under scenes/
-        ("panda_mobile", 1.0, -1.0),  # normalized_close_symmetric: +1 closes
+        ("panda_mobile", 0.0, 1.0),  # jaw position; robosuite's +1 is converted to 0.0
         ("franka_panda", 0.0, 1.0),  # normalized_open_unit
         ("openarm", 0.0, None),  # raw_joint_rad passthrough: per-jaw command_range
     ],
@@ -654,8 +654,9 @@ def test_finger_friction_refuses_a_bad_coefficient(
 def test_isaac_gripper_command_follows_the_end_effector_convention(
     _manifest_scene_mod: object, robot_id: str, closed_cmd: float, open_cmd: float | None
 ) -> None:
-    """A closing command drives every Isaac gripper to its URDF closed target, an opening
-    one to its open target — panda_mobile's +1 used to open the jaw (merge 0cbebfcc)."""
+    """A closed jaw position drives every Isaac gripper to its URDF closed target, an open
+    one to its open target. The slot is the manifest's jaw position on every robot (#864);
+    panda_mobile's ``normalized_close_symmetric`` +1 becomes 0.0 before it (pack_isaac_action)."""
     to_urdf = _manifest_scene_mod.manifest_to_urdf_gripper  # type: ignore[attr-defined]
     desc = RobotDescription.from_yaml(str(_repo_root() / "robots" / robot_id / "robot.yaml"))
     spec = _build_robot_spec(desc, robot_id)

@@ -503,8 +503,9 @@ class TrackerSession:
                     cal.settle_tolerance,
                 )
         # Each stalled-jaw read's command map into the jaw's position units (#861), built here so
-        # a manifest it refuses fails the session, not a command callback mid-run.
-        self._jaw_to_position = {
+        # a manifest it refuses fails the session, not a command callback mid-run. The node
+        # applies it to a gripper slot's command only (``jaw_commands``); a row is a position.
+        self.jaw_to_position = {
             name: gripper_command_to_position(description, name) for name in self._stall
         }
         self._joints = frozenset(j.name for j in description.joints)
@@ -822,13 +823,14 @@ class TrackerSession:
     def on_jaw_command(self, gripper_joint: str, target: float, stamp_ns: int) -> None:
         """Fold the approved command for a gripper joint into the derived-attach read.
 
-        ``target`` is in the end effector's ``command_convention``; the detector reads it in the
-        jaw's position units (``gripper_command_to_position``). ``stamp_ns`` is the source time
+        ``target`` is a jaw position, in the joint's ``position_limits`` units (``jaw_commands``
+        converted a gripper slot's command, once; a row's column is one already, #864).
+        ``stamp_ns`` is the source time
         it was received at: jaw samples stamped before it are read against the command before it.
         """
         detector = self._stall.get(gripper_joint)
         if detector is not None and math.isfinite(target):
-            detector.command(self._jaw_to_position[gripper_joint](target), stamp_ns)
+            detector.command(target, stamp_ns)
 
     @property
     def base_moved_ns(self) -> int:

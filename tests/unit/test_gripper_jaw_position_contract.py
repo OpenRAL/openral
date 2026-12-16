@@ -1,0 +1,262 @@
+"""A gripper joint's column is a jaw position everywhere; a command is converted once (#864).
+
+The maintainer's decision: a ``JOINT_POSITION`` row's gripper column carries the joint's
+position (``position_limits``, what the safety kernel envelopes) on every path. A command in
+the end effector's ``command_convention`` (an rSkill's ``GRIPPER_POSITION`` slot) is mapped
+with ``gripper_command_to_position`` exactly once, where it becomes a column or a jaw
+target: the slot-group composer, the Isaac packer, PandaMobileHAL, the tracker's slot read.
+Every consumer of a column (Isaac's gripper map, the grasp trigger, the tracker) reads it
+unconverted. For every robot but panda_mobile the map is the identity, so they are unchanged.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from openral_core import RobotDescription, gripper_command_to_position
+from openral_core.schemas import GRIPPER_CONVENTION_ENDS, Action, ControlMode
+
+_REPO = Path(__file__).resolve().parents[2]
+_PANDAS = ("panda_mobile", "panda_mobile_vslam")
+
+
+def _robot(name: str = "panda_mobile") -> RobotDescription:
+    return RobotDescription.from_yaml(str(_REPO / "robots" / name / "robot.yaml"))
+
+
+def _row(robot: RobotDescription, jaw: float) -> list[float]:
+    row = [0.0] * len(robot.joints)
+    row[[j.name for j in robot.joints].index("panda_gripper")] = jaw
+    return row
+
+
+def _grip(value: float) -> Action:
+    return Action(
+        control_mode=ControlMode.GRIPPER_POSITION, gripper=[value], ee_name="panda_gripper"
+    )
+
+
+@pytest.fixture(scope="module")
+def scene_mod() -> object:
+    tools = str(_REPO / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import isaac_manifest_scene
+
+    return isaac_manifest_scene
+
+
+def test_every_robot_but_panda_mobile_has_identity_conventions() -> None:
+    """Pins the blast radius: the command map and the Isaac command ends are the identity for
+    every gripper of every other robot, so this contract leaves them byte-for-byte as they
+    were. A robot added with a non-identity convention must be listed here deliberately."""
+    non_identity = set()
+    for path in sorted((_REPO / "robots").glob("*/robot.yaml")):
+        robot = RobotDescription.from_yaml(str(path))
+        for joint in (j for j in robot.joints if j.role == "gripper"):
+            try:
+                to_position = gripper_command_to_position(robot, joint.name)
+            except Exception:  # reason: r1pro ties no end effector; unconverted
+                continue
+            lo, hi = joint.position_limits or (0.0, 1.0)
+            if any(abs(to_position(x) - x) > 0 for x in (lo, (lo + hi) / 2, hi)):
+                non_identity.add(robot.name)
+            for ee in robot.end_effectors:
+                ends = GRIPPER_CONVENTION_ENDS.get(ee.command_convention or "")
+                if ends is not None and robot.name not in _PANDAS:
+                    assert sorted(ends) == sorted((lo, hi)), (robot.name, ee.name)
+    assert non_identity == set(_PANDAS)
+
+
+def test_a_fully_open_jaw_row_passes_the_kernel_and_opens_the_isaac_jaw(scene_mod: object) -> None:
+    """A JOINT_POSITION row holding the jaw at 1.0 (open) is inside the kernel's joint
+    envelope and drives Isaac's finger to its open target, 0.04 m. Before, Isaac read the
+    column as a command, so 1.0 CLOSED the jaw and the open command -1 was refused."""
+    from openral_safety.envelope_loader import _extract_joint_limits
+    from openral_sim.backends.isaac_sim import (
+        IsaacActionLayout,
+        _build_robot_spec,
+        pack_isaac_action,
+    )
+
+    robot = _robot()
+    lo, hi, _, _ = _extract_joint_limits(robot, 1.0)
+    jaw = [j.name for j in robot.joints].index("panda_gripper")
+    assert lo[jaw] <= 1.0 <= hi[jaw]
+    assert not lo[jaw] <= -1.0 <= hi[jaw]
+    layout = IsaacActionLayout.from_description(robot)
+    vec = pack_isaac_action(
+        Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[_row(robot, 1.0)]),
+        layout,
+        None,
+    )
+    slot = float(vec[layout.slots.index("panda_gripper")])
+    assert slot == 1.0
+    (gripper,) = _build_robot_spec(robot, "panda_mobile")["grippers"]
+    to_urdf = scene_mod.manifest_to_urdf_gripper  # type: ignore[attr-defined]
+    assert to_urdf(gripper, slot) == pytest.approx(gripper["open"])
+    assert gripper["open"] == pytest.approx(0.04)
+    assert to_urdf(gripper, 0.0) == pytest.approx(gripper["closed"])
+
+
+def test_a_policy_close_reaches_every_consumer_as_a_closed_jaw(scene_mod: object) -> None:
+    """robosuite's +1 (close) from a policy's GRIPPER_POSITION slot arrives as 0.0 at the
+    Isaac slot, the slot-group record the grasp trigger reads, the composed command, the
+    tracker's jaw read and PandaMobileHAL's state."""
+    from openral_hal._slot_group import compose_slot_group_action
+    from openral_hal.panda_mobile import PandaMobileHAL
+    from openral_hal.sim_attached import gripper_targets_action
+    from openral_sim.backends.isaac_sim import IsaacActionLayout, pack_isaac_action
+    from openral_world_state.object_tracker.commands import jaw_commands
+
+    robot = _robot()
+    names = [j.name for j in robot.joints]
+    to_position = {"panda_gripper": gripper_command_to_position(robot, "panda_gripper")}
+    layout = IsaacActionLayout.from_description(robot)
+    assert pack_isaac_action(_grip(1.0), layout, None)[layout.slots.index("panda_gripper")] == 0.0
+    arm = Action(
+        control_mode=ControlMode.JOINT_POSITION,
+        joint_targets=[_row(robot, 0.0)],
+        joint_names=[n for n in names if n != "panda_gripper"],
+    )
+    composed = compose_slot_group_action([arm, _grip(1.0)], names, to_position=to_position)
+    assert composed.joint_targets is not None
+    assert composed.joint_targets[0][names.index("panda_gripper")] == 0.0
+    twist = Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.0] * 6])
+    record = gripper_targets_action([twist, _grip(1.0)], robot, to_position=to_position)
+    assert record is not None and record.joint_targets == [[0.0]]
+    slot = jaw_commands(
+        {"panda_gripper"},
+        names,
+        n_dof=1,
+        flat=[1.0],
+        joint_names=[],
+        tick_group_size=3,
+        ee_name="panda_gripper",
+        to_position=to_position,
+    )
+    assert slot == {"panda_gripper": 0.0}
+    hal = PandaMobileHAL()
+    hal.connect()
+    hal.send_action(_grip(1.0))
+    assert hal.read_state().position[-1] == 0.0
+
+
+def test_a_column_is_never_converted_a_second_time(scene_mod: object) -> None:
+    """A jaw position 0.25 in a JOINT_POSITION row stays 0.25 at the Isaac slot, the
+    tracker's row read and the grasp trigger. Read as robosuite's command it would be 0.375."""
+    from openral_hal._grasp_trigger import PositionStallConfig, PositionStallTrigger
+    from openral_sim.backends.isaac_sim import IsaacActionLayout, pack_isaac_action
+    from openral_world_state.object_tracker.commands import jaw_commands
+
+    robot = _robot()
+    names = [j.name for j in robot.joints]
+    row = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[_row(robot, 0.25)])
+    layout = IsaacActionLayout.from_description(robot)
+    assert pack_isaac_action(row, layout, None)[layout.slots.index("panda_gripper")] == 0.25
+    to_position = {"panda_gripper": gripper_command_to_position(robot, "panda_gripper")}
+    got = jaw_commands(
+        {"panda_gripper"},
+        names,
+        n_dof=len(names),
+        flat=_row(robot, 0.25),
+        joint_names=[],
+        tick_group_size=1,
+        ee_name="",
+        to_position=to_position,
+    )
+    assert got == {"panda_gripper": 0.25}
+    trigger = PositionStallTrigger(robot, config=PositionStallConfig.for_rate(30.0))
+    trigger.command(0.0)
+    assert trigger.closing  # 0.0 is the closed jaw itself, not robosuite's half-open 0.0
+
+
+def test_libero_reads_its_scene_convention_and_the_sign() -> None:
+    """LIBERO drives franka_panda (``normalized_open_unit``) with robosuite's sign-only
+    ``normalized_close_symmetric`` jaw: its +0.3 closes the jaw fully. The recorded jaw is
+    closed (0.0), not the open 1.0 the end effector's own convention would read."""
+    pytest.importorskip("openral_sim")
+    import openral_sim.backends.libero  # noqa: F401  # registers the LIBERO suites
+    from openral_hal.sim_attached import jaw_position_maps
+    from openral_sim.registry import SCENES
+
+    meta = next(SCENES.meta(s) for s in SCENES.names() if s.startswith("libero"))
+    franka = _robot("franka_panda")
+    maps = jaw_position_maps(
+        franka,
+        convention=str(meta["gripper_convention"]),
+        sign_only=bool(meta["gripper_sign_only"]),
+    )
+    assert (maps["panda_gripper"](0.3), maps["panda_gripper"](-0.3)) == (0.0, 1.0)
+    assert jaw_position_maps(franka)["panda_gripper"](0.3) == 0.3  # identity off-scene
+
+
+@pytest.mark.parametrize(
+    ("scene", "close", "jaw"),
+    [
+        (None, 1.0, 0.0),  # Isaac / no scene: linear, +1 is the closed jaw
+        (None, 0.5, 0.25),  # linear: a part close is a part-closed jaw
+        ("robocasa/PickPlaceCounterToSink", 0.5, 0.0),  # sign-only: +0.5 closes fully
+    ],
+)
+def test_the_lifecycle_feeds_the_trigger_one_unit_grouped_or_not(
+    scene: str | None, close: float, jaw: float
+) -> None:
+    """CodeRabbit 4945161328 / 4945218349: the lifecycle node folds a slot group's
+    ``last_applied_action`` and an ungrouped action as sent
+    (``HALLifecycleNodeBase._fold_applied_command``). Both reach the grasp trigger as a jaw
+    position: a group's GRIPPER_POSITION close as the jaw it drives (on RoboCasa's
+    sign-only jaw, +0.5 as fully closed), an ungrouped row's column as is."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_sim")
+    from types import SimpleNamespace
+
+    import openral_sim.backends.robocasa  # noqa: F401  # registers the kitchen scenes
+    from openral_hal.lifecycle import HALLifecycleNodeBase
+    from openral_hal.sim_attached import SimAttachedHAL
+    from openral_hal.vision_attachment_bridge import (
+        VisionAttachmentBridge,
+        VisionAttachmentConfig,
+    )
+
+    from tests.unit.fakes.fake_sim_env import GroupStepFakeSimEnv
+
+    robot = _robot()
+    env = GroupStepFakeSimEnv(action_dim=12)
+    scene_spec: Any = SimpleNamespace(id=scene)  # only the id is read (`_scene_id`)
+    env.scene = scene_spec
+    hal = SimAttachedHAL(env, robot)
+    hal.connect()
+    bridge = VisionAttachmentBridge(
+        None, robot, config=VisionAttachmentConfig(camera="head"), hal_mode="sim"
+    )
+    (leg,) = bridge._legs
+    node: Any = SimpleNamespace(_hal=hal, _warned_no_applied_action=False, get_logger=None)
+    common = {"tick_index": 1, "tick_group_size": 3, "runner_session_id": 0xB0B}
+    arm = [f"panda_joint{i}" for i in range(1, 8)]
+    group = [
+        Action(control_mode=ControlMode.BODY_TWIST, body_twist=[[0.1] + [0.0] * 5], **common),
+        Action(
+            control_mode=ControlMode.JOINT_POSITION,
+            joint_targets=[[0.0] * 3 + [0.2] * 7 + [0.0]],
+            joint_names=arm,
+            **common,
+        ),
+        Action(
+            control_mode=ControlMode.GRIPPER_POSITION,
+            gripper=[close],
+            ee_name="panda_gripper",
+            **common,
+        ),
+    ]
+    for slot in group:
+        hal.send_action(slot)
+        HALLifecycleNodeBase._fold_applied_command(node, bridge, slot)
+    assert leg.trigger.last_command == jaw
+    for column in (1.0, 0.0):
+        row = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[_row(robot, column)])
+        HALLifecycleNodeBase._fold_applied_command(node, bridge, row)
+        assert leg.trigger.last_command == column

@@ -41,7 +41,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import numpy as np
@@ -54,6 +54,7 @@ from openral_core import (
     ClockAuthority,
     RobotDescription,
     check_time_base,
+    gripper_command_to_position,
 )
 from openral_core.exceptions import (
     ROSConfigError,
@@ -135,38 +136,62 @@ def _task_success_logger() -> Any:  # noqa: ANN401  # reason: structlog's BoundL
     return structlog.get_logger(_TASK_SUCCESS_LOGGER)
 
 
-def sign_only_gripper_targets(action: Action, description: RobotDescription) -> Action:
-    """``action`` with every gripper target replaced by its sign: what a sign-only jaw got.
+def jaw_position_maps(
+    description: RobotDescription, *, convention: str | None = None, sign_only: bool = False
+) -> dict[str, Callable[[float], float]]:
+    """Per gripper joint: a ``GRIPPER_POSITION`` command -> the jaw position the sim drives.
 
-    robosuite's ``PandaGripper`` (RoboCasa, LIBERO) takes only the command's sign and
-    drives the jaw to that end, so +0.5 closes fully. The grasp trigger maps a command
-    linearly to a jaw position (Isaac's behaviour), and read +0.5 as half closed: outside
-    ``close_band``, it never armed (#864). A full-dof row is read at the manifest's joint
-    order, a compact one by ``joint_names``; any other action is returned unchanged.
+    ``gripper_command_to_position`` (#864): the one conversion a gripper slot gets where it
+    becomes a joint column (``slot_group_targets``). ``convention`` is a scene's declared
+    ``gripper_convention``, read in place of every gripper end effector's (LIBERO drives
+    franka_panda, ``normalized_open_unit``, with robosuite's ``normalized_close_symmetric``:
+    its +1 closes; the loader's ``scene_gripper_convention`` rule). ``sign_only`` is a
+    scene registered ``gripper_sign_only`` (robosuite's ``PandaGripper``: RoboCasa, LIBERO),
+    whose jaw follows only the command's sign, to an end: the sign is taken first, so +0.5
+    is the closed jaw it gets, not a half-closed 0.25 outside the grasp trigger's close
+    band. A gripper the manifest ties to no end effector (r1pro's hand) is left out:
+    placed as sent.
 
     Example:
         >>> from openral_core import RobotDescription
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")
-        >>> row = [0.0] * 10 + [0.5]
-        >>> a = Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[row])
-        >>> sign_only_gripper_targets(a, d).joint_targets[-1][-1]
-        1.0
+        >>> (
+        ...     jaw_position_maps(d)["panda_gripper"](0.5),
+        ...     jaw_position_maps(d, sign_only=True)["panda_gripper"](0.5),
+        ... )
+        (0.25, 0.0)
+        >>> franka = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
+        >>> jaw_position_maps(franka, convention="normalized_close_symmetric")["panda_gripper"](1.0)
+        0.0
     """
-    if action.control_mode is not ControlMode.JOINT_POSITION or not action.joint_targets:
-        return action
-    names = list(action.joint_names or [j.name for j in description.joints])
-    grippers = {j.name for j in description.joints if j.role == "gripper"}
-    cols = [i for i, name in enumerate(names) if name in grippers]
-    if not cols:
-        return action
-    # ponytail: an exact 0 stays 0 (robosuite holds the jaw there); the trigger reads it
-    # as half open. A held jaw would need the integrated target, which the HAL lacks.
-    rows = [list(row) for row in action.joint_targets]
-    for row in rows:
-        for i in cols:
-            if i < len(row):
-                row[i] = float(np.sign(row[i]))
-    return action.model_copy(update={"joint_targets": rows})
+    if convention is not None:
+        description = description.model_copy(
+            update={
+                "end_effectors": [
+                    e.model_copy(update={"command_convention": convention})
+                    if e.actuated and e.kind != "tool"
+                    else e
+                    for e in description.end_effectors
+                ]
+            }
+        )
+    maps: dict[str, Callable[[float], float]] = {}
+    for joint in description.joints:
+        if joint.role != "gripper":
+            continue
+        try:
+            maps[joint.name] = gripper_command_to_position(description, joint.name)
+        except ROSConfigError:
+            continue
+    if not sign_only:
+        return maps
+
+    # ponytail: an exact 0 holds the robosuite jaw where it is, read as mid-travel here;
+    # the held position would need robosuite's integrated target.
+    def signed(f: Callable[[float], float]) -> Callable[[float], float]:
+        return lambda c: f(float(np.sign(c)))
+
+    return {name: signed(f) for name, f in maps.items()}
 
 
 def _spec_id(spec: object) -> str | None:
@@ -193,7 +218,12 @@ __all__ = [
 ]
 
 
-def gripper_targets_action(group: list[Action], description: RobotDescription) -> Action | None:
+def gripper_targets_action(
+    group: list[Action],
+    description: RobotDescription,
+    *,
+    to_position: Mapping[str, Callable[[float], float]] | None = None,
+) -> Action | None:
     """What one committed slot group set for every gripper joint, as a compact action.
 
     The gripper-subset form of ``compose_slot_group_action`` for a group that does not
@@ -212,6 +242,8 @@ def gripper_targets_action(group: list[Action], description: RobotDescription) -
     Args:
         group: Every slot action of the committed tick.
         description: The robot manifest (gripper roles and joint order).
+        to_position: Gripper command -> jaw position maps: the record is a column, so a
+            ``GRIPPER_POSITION`` slot is converted here, once (``slot_group_targets``).
 
     Returns:
         Every gripper's target, or ``None`` when the manifest has no gripper, the
@@ -233,7 +265,7 @@ def gripper_targets_action(group: list[Action], description: RobotDescription) -
     """
     names = [joint.name for joint in description.joints]
     try:
-        targets = slot_group_targets(group, names)
+        targets = slot_group_targets(group, names, to_position=to_position)
     except ROSConfigError:
         return None
     jaws: dict[str, float] = {}
@@ -1462,10 +1494,14 @@ class SimAttachedHAL:
         if applied is None:
             try:
                 applied = compose_slot_group_action(
-                    actions, [joint.name for joint in self.description.joints]
+                    actions,
+                    [joint.name for joint in self.description.joints],
+                    to_position=self._jaw_maps(),
                 )
             except ROSConfigError:
-                applied = gripper_targets_action(actions, self.description)
+                applied = gripper_targets_action(
+                    actions, self.description, to_position=self._jaw_maps()
+                )
         self._stager.commit(actions, applied=applied)
 
     def _step_packed_action_group(self, actions: list[Action]) -> None:
@@ -1903,20 +1939,19 @@ class SimAttachedHAL:
         getattr(_task_success_logger(), level)(event, **payload)
         print(f"{event} {json.dumps(payload, sort_keys=True)}", flush=True)
 
-    def applied_command(self, action: Action) -> Action:
-        """The command the simulator's jaw actually follows for ``action``.
-
-        A scene registered ``gripper_sign_only`` (robosuite's ``PandaGripper``) gets
-        ``sign_only_gripper_targets``; every other scene gets ``action`` itself. The
-        lifecycle node folds this into the grasp trigger.
-        """
+    def _jaw_maps(self) -> dict[str, Callable[[float], float]]:
+        """``jaw_position_maps`` for this robot under its scene's gripper registration."""
         scene = self._scene_id()
-        if scene is None:
-            return action
-        from openral_sim.registry import SCENES  # noqa: PLC0415  # reason: optional dep
+        meta: dict[str, Any] = {}
+        if scene is not None:
+            from openral_sim.registry import SCENES  # noqa: PLC0415  # reason: optional dep
 
-        sign_only = bool(SCENES.meta(scene).get("gripper_sign_only"))
-        return sign_only_gripper_targets(action, self.description) if sign_only else action
+            meta = dict(SCENES.meta(scene))
+        return jaw_position_maps(
+            self.description,
+            convention=meta.get("gripper_convention"),
+            sign_only=bool(meta.get("gripper_sign_only")),
+        )
 
     def _scene_id(self) -> str | None:
         """The wrapped rollout's scene id (``robocasa/PickPlaceCounterToSink``)."""
