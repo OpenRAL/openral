@@ -409,10 +409,13 @@ def test_a_mobile_manipulator_filter_poses_the_model_in_its_base_frame(
     assert fixed["base_frame"] == arm.base_frame == "openarm_base"
 
 
-def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleType) -> None:
+def test_the_bridge_clears_the_body_the_self_filter_poses(
+    launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The voxel bridge's self-body clear gets exactly the self-filter's model, joint-state
     stream and base frame (the two-robot aisle's AMR), and is off without a model. Its padding
     is the self-filter's, capped at the kernel's stop band (#868, #869)."""
+    monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
     pytest.importorskip("openral_safety", reason="the collision lowering lives in openral_safety")
     from openral_core import RobotDescription
     from openral_safety.envelope_loader import collision_params_from_description
@@ -441,11 +444,14 @@ def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleT
 
 
 def test_the_self_clear_never_reaches_past_the_kernels_stop_band(
-    launch_module: ModuleType,
+    launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cell the clear removes lies inside the kernel's stop band: its centre is at most the
-    world margin + half a cell from the body, so its cube is within the margin (#868, #869)."""
+    world margin + half a cell from the body, so face-on its cube is within the margin
+    (#868, #869)."""
     from openral_core import RobotDescription
+
+    monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
 
     d = RobotDescription.from_yaml(str(REPO_ROOT / "robots/panda_mobile/robot.yaml"))
     for mode in ("sim", "real"):
@@ -461,8 +467,6 @@ def test_the_self_clear_never_reaches_past_the_kernels_stop_band(
                 resolution_m=res,
             )["self_clear_padding_m"]
             assert got == min(padding, margin + 0.5 * res), (mode, padding)
-            # Face-on, a cube's surface is half a cell nearer than its centre.
-            assert got - 0.5 * res <= margin + 1e-12, (mode, padding)
 
 
 @pytest.mark.parametrize("robot", ["openamrobot_v2", "panda_mobile", "panda_mobile_vslam"])

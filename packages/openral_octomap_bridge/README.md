@@ -224,11 +224,18 @@ declared static geometry (re-marked after the clear).
 
 The padding never reaches past the kernel's stop band: the launch caps it at the kernel's
 `world_voxel_margin_m` + half a cell, so a cell the clear removes already overlaps the band
-the kernel stops in, and the kernel tripped on it as the body came in. Wider, the clear erased
-world the kernel had not reached yet. On the panda_mobile Isaac twin (sim margin 0 mm, 15 mm
-cells, the self-filter's 20 mm), a slowly lowered fingertip removed 33 of 88 floor cells under
-the hand and rested on the floor about 70 ticks before any stop (#869), and the hand pressed a
-bottle's face for 13 ticks with no stop (#868). With the cap, both stop before PhysX contact.
+the kernel stops in, and the kernel trips on it as the body comes in. That does not hold for a
+link the kernel exempts for that cell (a grasp or workspace region, a provider's tolerance):
+the cell is still cleared, and a non-exempt link reaching it later finds it gone. Wider, the
+clear erased world the kernel had not reached yet. On the panda_mobile Isaac twin (sim margin
+0 mm, 15 mm cells, the self-filter's 20 mm), a slowly lowered fingertip removed 33 of 88 floor
+cells under the hand and rested on the floor about 70 ticks before any stop (#869), and the
+hand pressed a bottle's face for 13 ticks with no stop (#868). With the cap and no object
+tracked (station perception off), both near-misses stopped 11 to 19 mm before PhysX contact.
+With the segmenter and station perception on, the first contact came 7 (floor) and 10 (side)
+ticks before the stop, against 152 ticks and no stop on master. The cap is the face-on distance, so a stale cell that overlaps the body only by an
+edge or corner (centre up to half a cell diagonal away) trips the kernel and is no longer
+cleared.
 The self-filter's own `padding_m` (returns dropped before octomap inserts them) is unchanged.
 
 It fails closed: no usable model or padding, a required joint never measured, a joint sample

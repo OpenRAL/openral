@@ -1042,11 +1042,15 @@ def _bridge_self_clear_params(
 
     The clear's padding is at most ``world_margin_m`` + half a ``resolution_m`` cell (the
     kernel's ``world_voxel_margin_m`` and the octree cell): a cell whose centre lies that
-    close to the body overlaps the kernel's stop band, so the kernel has already tripped on it
-    as the body came in. A wider padding erased world cells the kernel had not reached yet
+    close to the body overlaps the kernel's stop band, so the kernel trips on it as the body
+    comes in, unless that link is exempt for it there (a grasp or workspace region, a
+    provider's tolerance): such a cell is still cleared, and a non-exempt link that reaches
+    it later finds it gone. A wider padding erased world cells the kernel had not reached yet
     (#868, #869: with the sim's 0 mm margin, the self-filter's 20 mm padding removed the floor
     and a bottle's near face under a slowly approaching hand, which then rested on them for
-    up to 70 ticks before any stop).
+    up to 70 ticks before any stop). The cap is the face-on distance: a cell overlapping the
+    body by an edge or corner (centre up to half a cell diagonal away) trips the kernel and
+    is no longer cleared.
 
     Example:
         >>> from openral_core import RobotDescription
