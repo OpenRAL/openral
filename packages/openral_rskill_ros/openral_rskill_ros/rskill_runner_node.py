@@ -6923,8 +6923,11 @@ def resolve_control_rate_source(
 
     Example:
         >>> from openral_core.schemas import RobotDescription
-        >>> resolve_control_rate_source(0.0, RobotDescription.from_yaml("robots/widowx/robot.yaml"))
+        >>> pusht = RobotDescription.from_yaml("robots/pusht_2d/robot.yaml")  # no rate declared
+        >>> resolve_control_rate_source(0.0, pusht)
         (30.0, 'fallback')
+        >>> resolve_control_rate_source(0.0, RobotDescription.from_yaml("robots/widowx/robot.yaml"))
+        (5.0, 'manifest')
     """
     if param_hz > 0.0:
         return float(param_hz), "rate_hz_param"
