@@ -1189,3 +1189,19 @@ def test_another_body_in_a_yawed_completed_boxs_corner_is_refused() -> None:
     assert _in_region(centre, closed).all(), "the corner cell is not in the kernel's region"
     refused, _, why = map_completed_region(grid(bar | corner), fit, column, **kwargs)
     assert refused is None and "another body inside the completed region" in why
+
+
+def test_the_ring_count_matches_the_cell_by_cell_definition() -> None:
+    """``_ring_count`` (array dilation, #866) counts what the per-cell definition counts."""
+    import numpy as np
+    from openral_core.perception_geometry import _ring_count
+
+    rng = np.random.default_rng(866)
+    for _ in range(200):
+        foot = {(int(i), int(j), 0) for i, j in rng.integers(-6, 6, (int(rng.integers(1, 9)), 2))}
+        cells = [(int(i), int(j)) for i, j in rng.integers(-12, 12, (int(rng.integers(0, 30)), 2))]
+        reach = int(rng.integers(0, 6))
+        want = sum(
+            1 < min(max(abs(i - a), abs(j - b)) for a, b, _ in foot) <= reach for i, j in cells
+        )
+        assert _ring_count(foot, cells, reach) == want

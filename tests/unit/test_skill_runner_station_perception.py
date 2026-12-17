@@ -1232,3 +1232,284 @@ def test_the_release_wait_ends_the_goal_without_claiming_a_scene_completion() ->
     now["ns"] += 2
     assert over() is True
     assert node._goal_completed_by != "scene"
+
+
+_PROMPT = "restock box x4 into lower slot 6"
+_HOME = "go to home position"
+_S = 1_000_000_000
+
+
+class _JointStateHAL:
+    """The HAL's joint-state read, the process boundary the runner reads hands through.
+
+    Returns a real ``sensor_msgs/JointState``; ``stale`` makes the read raise as a HAL with
+    an aged joint state does.
+    """
+
+    def __init__(self, q: dict[str, float]) -> None:
+        self.q = q
+        self.stale = False
+
+    def read_state(self) -> Any:
+        from openral_core.exceptions import ROSPerceptionStale
+        from sensor_msgs.msg import JointState
+
+        if self.stale:
+            raise ROSPerceptionStale("joint state 0.4 s old")
+        return JointState(name=list(self.q), position=[float(v) for v in self.q.values()])
+
+
+class _PromptRecorder:
+    """The policy's prompt input: the one call the retreat makes on the resident rSkill."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def set_goal_prompt(self, prompt: str) -> None:
+        self.prompts.append(prompt)
+
+
+class _Retreat:
+    """A real ``RskillRunnerNode`` whose goal's placement was just graded, hand in the box."""
+
+    def __init__(self, node: Any, hal: _JointStateHAL) -> None:
+        self.node, self.hal, self.skill = node, hal, _PromptRecorder()
+
+    def at(self, ns: int) -> None:
+        """Set the node's ROS clock (as ``/clock`` does under ``use_sim_time``)."""
+        from rclpy.time import Time
+
+        self.node.get_clock().set_ros_time_override(Time(nanoseconds=ns))
+
+    @property
+    def now_ns(self) -> int:
+        return int(self.node.get_clock().now().nanoseconds)
+
+    def grade(self, grade: str, score: float) -> None:
+        """The HAL's ``/openral/sim/placement_grade`` for the goal's prompt."""
+        import json
+
+        from std_msgs.msg import String
+
+        body = {"prompt": _PROMPT, "grade": grade, "score": score, "require_released": True}
+        self.node._on_scene_grade(String(data=json.dumps(body)))
+
+    def declare(self, *, armed_s_ago: float, timeout_s: float) -> None:
+        """Arm the goal's grasp declaration, published on the real topic."""
+        from openral_core import GraspDeclaration
+
+        decl = GraspDeclaration(
+            target_id="obj:box",
+            contact_links=list(self.node._description.hand_links()),
+            rskill_id="OpenRAL/rskill-pi05-openarm-restock_subtasks-bf16",
+            trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+            timeout_s=timeout_s,
+            stamp_ns=self.now_ns - int(armed_s_ago * _S),
+        )
+        assert self.node._publish_grasp_declaration(decl)
+
+    def done(self) -> bool:
+        return bool(self.node._goal_done(None, self.skill))
+
+
+@pytest.fixture
+def retreat() -> Iterator[Any]:
+    """A real runner node for the openamrobot_v2, mid-goal: placement graded complete and let
+    go, the right hand at the centre of a 10 cm placement box, the scene's home prompt known.
+    Its ROS clock is driven by hand, as ``/clock`` drives it in sim.
+
+    The rest is real: node, parameters, the declaration publisher and model, the scene-grade
+    callback, the joint-state message. Only the HAL read and the policy's prompt input are
+    stood in for (``_JointStateHAL``, ``_PromptRecorder``): both are process boundaries.
+    """
+    import rclpy
+    from openral_core import RobotDescription
+    from openral_core.kinematics import hand_positions
+    from rclpy.parameter import Parameter
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+
+    mod = _load_runner()
+    # The runner builds its node on the default context (it takes no `context`): owned here
+    # only when no other test holds it.
+    owned = not rclpy.ok()
+    if owned:
+        rclpy.init()
+    desc = RobotDescription.from_yaml(str(_REPO / "robots/openamrobot_v2/robot.yaml"))
+    node = mod.RskillRunnerNode(node_name="retreat_runner", robot_description=desc)
+    try:
+        node.set_parameters(
+            [Parameter("success_conditions_json", value=f'{{"{_HOME}": {{"arms_at_home": true}}}}')]
+        )
+        from openral_msgs.msg import GraspDeclaration as GraspDeclarationMsg
+        from openral_msgs.msg import ObjectQuery
+
+        node._grasp_declaration_msg_cls, node._object_query_msg_cls = (
+            GraspDeclarationMsg,
+            ObjectQuery,
+        )
+        node._grasp_declaration_pub = node.create_publisher(
+            GraspDeclarationMsg,
+            "/openral/grasp_declaration",
+            QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                depth=1,
+            ),
+        )
+        node.get_clock()._set_ros_time_is_active(True)
+        hal = _JointStateHAL({j.name: 0.0 for j in desc.joints})
+        node._hal = hal
+        hand = next(iter(hand_positions(desc, hal.q).values()))
+        node._place_box = (tuple(float(v) for v in hand), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
+        node._active_goal = object()  # only ever compared with None by the code under test
+        node._goal_prompt = _PROMPT
+        node._held_object_ids = []
+        node._placed_hold = dict.fromkeys(hal.q, 0.0)  # frozen at the placement
+        r = _Retreat(node, hal)
+        r.at(1000 * _S)  # past every `armed_s_ago` below
+        r.declare(armed_s_ago=10.0, timeout_s=70.0)
+        r.grade("complete", 1.0)
+        yield r
+    finally:
+        node.destroy_node()
+        if owned:
+            rclpy.shutdown()
+
+
+def test_a_released_placement_ends_once_the_policy_has_backed_out_of_the_slot(
+    retreat: Any,
+) -> None:
+    """Issue #866: graded and let go with a hand in the placement box, the goal keeps running
+    on the scene's home prompt, arms free, until no hand volume overlaps the box."""
+    assert retreat.done() is False  # the retreat starts, the goal goes on
+    assert retreat.skill.prompts == [_HOME] and retreat.node._placed_hold is None
+    assert retreat.done() is False  # still inside
+    retreat.hal.q["lift_joint"] = 0.3  # the hands rise 30 cm, out of the 10 cm box
+    assert retreat.node._hands_in_place_box() == []
+    assert retreat.done() is True
+    assert retreat.node._goal_outcome_summary.startswith("retreat: hands out")
+
+
+def test_a_retreat_that_never_leaves_the_slot_ends_the_goal_and_says_so(retreat: Any) -> None:
+    assert retreat.done() is False
+    retreat.at(retreat.now_ns + 15 * _S + 1)
+    assert retreat.done() is True
+    assert retreat.node._goal_outcome_summary.startswith("retreat_timeout")
+
+
+def test_no_retreat_with_something_held(retreat: Any) -> None:
+    """A goal that ends still holding (the reasoner decides) ends at once, as before."""
+    retreat.node._held_object_ids = ["trk:1"]
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+
+
+def test_no_retreat_with_no_hand_in_the_box(retreat: Any) -> None:
+    retreat.node._place_box = ((9.0, 9.0, 9.0), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+
+
+def test_a_hand_volume_offset_from_its_origin_keeps_the_retreat_going(retreat: Any) -> None:
+    """CodeRabbit on #875: a hand's origin can leave the box while its collision volume, posed
+    off that origin, is still inside. A box clear of every hand origin but around the right
+    hand's fingertip volumes still counts the hand in."""
+    from openral_core.kinematics import hand_link_boxes, hand_positions
+
+    desc = retreat.node._description
+    origins = list(hand_positions(desc, retreat.hal.q).values())
+    far = max(
+        (box for _, box in hand_link_boxes(desc, retreat.hal.q)),
+        key=lambda b: min(float(((b[0] - o) ** 2).sum()) for o in origins),
+    )
+    gap = min(float(((far[0] - o) ** 2).sum()) ** 0.5 for o in origins)
+    assert gap > 0.02, "the fixture needs a hand volume posed away from every hand origin"
+    retreat.node._place_box = (tuple(float(v) for v in far[0]), (0.0, 0.0, 0.0, 1.0), (0.01,) * 3)
+    assert retreat.node._hands_in_place_box()  # the origins are all outside it
+    assert retreat.done() is False and retreat.node._retreat_by_ns is not None
+
+
+def test_the_retreat_ends_before_the_grasp_declaration_lapses(retreat: Any) -> None:
+    """Review of #875: the goal's deadline is off during a retreat, so the retreat ends
+    ``DECLARATION_EXPIRY_MARGIN_S`` before the declaration would lapse. Starting it extends
+    the declaration to ``GraspDeclaration.MAX_TIMEOUT_S`` (the real republish), so a goal
+    armed 110 s ago gets 120 - 2 - 110 = 8 s of retreat, not the 15 s wait."""
+    from openral_core import GraspDeclaration
+    from openral_rskill.execution_budget import DECLARATION_EXPIRY_MARGIN_S
+
+    retreat.declare(armed_s_ago=110.0, timeout_s=115.0)
+    armed = retreat.now_ns - 110 * _S
+    assert retreat.done() is False
+    assert retreat.node._active_grasp_declaration.timeout_s == GraspDeclaration.MAX_TIMEOUT_S
+    lapse = armed + int((GraspDeclaration.MAX_TIMEOUT_S - DECLARATION_EXPIRY_MARGIN_S) * _S)
+    assert retreat.node._retreat_by_ns == lapse
+    retreat.at(lapse)
+    assert retreat.done() is True
+    assert retreat.node._goal_outcome_summary.startswith("retreat_timeout")
+
+
+def test_no_retreat_once_the_declaration_is_lapsing_even_at_its_cap(retreat: Any) -> None:
+    """At the cap the republish cannot buy time: a declaration already inside its margin
+    starts no retreat, and the goal ends exactly as before."""
+    from openral_core import GraspDeclaration
+    from openral_rskill.execution_budget import DECLARATION_EXPIRY_MARGIN_S
+
+    cap = GraspDeclaration.MAX_TIMEOUT_S
+    retreat.declare(armed_s_ago=cap - DECLARATION_EXPIRY_MARGIN_S, timeout_s=cap)
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+    assert retreat.node._placed_hold is not None  # nothing changed
+
+
+def test_the_retreat_ends_before_the_place_declaration_lapses(retreat: Any) -> None:
+    """CodeRabbit on #875: the tracker grows the workspace over the slot only while the place
+    declaration is live, so the retreat ends before that one lapses too."""
+    from openral_core import PlaceDeclaration
+    from openral_rskill.execution_budget import DECLARATION_EXPIRY_MARGIN_S
+
+    armed = retreat.now_ns - 50 * _S
+    retreat.node._active_place_declaration = PlaceDeclaration(
+        target_id="zone:lower_slot_6", timeout_s=60.0, stamp_ns=armed
+    )
+    assert retreat.done() is False
+    lapse = armed + int((60.0 - DECLARATION_EXPIRY_MARGIN_S) * _S)
+    assert retreat.node._retreat_by_ns == lapse  # 8 s, not the 15 s wait
+    retreat.node._active_place_declaration = PlaceDeclaration(
+        target_id="zone:lower_slot_6", timeout_s=60.0, stamp_ns=retreat.now_ns - 59 * _S
+    )
+    retreat.node._retreat_by_ns = None
+    retreat.node._placed_hold = {}
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+
+
+def test_a_stale_joint_state_never_ends_the_retreat_early(retreat: Any) -> None:
+    """Review of #875: a stale read says nothing about where the hands are. It neither ends a
+    retreat nor starts one; a retreat that only ever reads stale times out and says so."""
+    assert retreat.done() is False  # started on a good read
+    retreat.hal.stale = True
+    assert retreat.node._hands_in_place_box() is None
+    assert retreat.done() is False  # unknown: keep waiting
+    retreat.at(retreat.now_ns + 15 * _S + 1)
+    assert retreat.done() is True
+    assert "no joint state" in retreat.node._goal_outcome_summary
+
+
+def test_a_stale_joint_state_starts_no_retreat(retreat: Any) -> None:
+    retreat.hal.stale = True
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+
+
+def test_a_regrade_during_the_retreat_does_not_rewrite_the_outcome(retreat: Any) -> None:
+    """Review of #875 (aisle r4): graded complete, then regraded fail while the hand backed
+    out. The grade the goal ended on is the outcome; the newest grade is still kept."""
+    assert retreat.done() is False  # the retreat starts on "complete"
+    retreat.grade("fail", 0.0)
+    assert retreat.node._goal_scene_grade["grade"] == "complete"
+    assert retreat.node._scene_grade["grade"] == "fail"
+
+
+def test_the_grade_is_frozen_once_the_goal_decides_on_it(retreat: Any) -> None:
+    """CodeRabbit on #875: a regrade landing after the grade was judged but before the retreat
+    starts must not become the outcome either. Frozen in the same step as the decision, even
+    when no retreat follows (no hand in the box)."""
+    retreat.node._place_box = ((9.0, 9.0, 9.0), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+    retreat.grade("fail", 0.0)
+    assert retreat.node._goal_scene_grade["grade"] == "complete"

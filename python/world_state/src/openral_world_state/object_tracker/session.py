@@ -70,7 +70,12 @@ from openral_core.geometry import (
     rebase_pose,
     rotation_to_quat_wxyz,
 )
-from openral_core.kinematics import Box, box_gap_lower_bound_m, link_transform
+from openral_core.kinematics import (
+    Box,
+    box_gap_lower_bound_m,
+    hand_half_width_m,
+    link_transform,
+)
 from openral_core.perception_geometry import (
     WORKSPACE_MIN_COVER,
     VoxelLattice,
@@ -111,6 +116,9 @@ __all__ = [
 _LATTICE_TOL_M = 1e-6
 
 log = structlog.get_logger(__name__)
+
+# |qw| this close to 1 is an unrotated box (``(0, 0, 0, -1)`` is the identity too).
+_UNROTATED_TOL = 1e-9
 
 _NS = 1_000_000_000
 _R = load_tracking_thresholds().release
@@ -543,6 +551,8 @@ class TrackerSession:
         self._zone_state: dict[str, str] = {}  # zone name -> last resolve state (log on change)
         # ``(target_id, grid_stamp_ns, region)``: ``_zone_region`` once per grid, not per publish.
         self._zone_cache: tuple[str, int, PlaceRegion] | None = None
+        # (target_id, why) of the last `object_tracker.workspace_not_grown`: logged on change only.
+        self._not_grown: tuple[str, str] | None = None
         # Station-scoped zone choice (``zone_candidates_target_id``): the robot's manipulation
         # reach in the grid frame, ``(centre, radius_m)`` -- the world map's coverage ball the
         # launch measures from the kernel's collision model (``_coverage_ball``: the moving
@@ -1499,7 +1509,97 @@ class TrackerSession:
         if box.frame_id != grid.frame_id:
             return None
         _, covered = region_covers_occupied(grid, box, min_fraction=WORKSPACE_MIN_COVER)
-        return box.model_copy(update={"stamp_ns": self.grid_stamp_ns}) if covered else None
+        if not covered:
+            return None
+        return self._workspace_over_zone(box, grid).model_copy(
+            update={"stamp_ns": self.grid_stamp_ns}
+        )
+
+    def _workspace_over_zone(self, box: PlaceRegion, grid: VoxelLattice) -> PlaceRegion:
+        """``box`` grown over the slot the live place declaration names, or ``box`` itself.
+
+        The runner grows the declared workspace over a slot it can name in the box's frame
+        (``workspace_with_place_zone``); a slot declared in a fixed frame at several stations
+        (a mobile base) only resolves here, through tf2 (``_zone_region``). Same rule: the
+        hull of the box and the zone, the zone padded sideways by the hand's half-width
+        (issue #866: a hand at an upper slot's edge was refused 3 mm outside the box). A
+        yawed zone counts as its axis-aligned hull. Held or released: the hand leaves the
+        slot inside the same workspace it entered it in. The zone is declared, so the map must
+        agree something is there before it widens the kernel's region: the declared box's own
+        rule (``region_covers_occupied``) on a slab two cells thick at the zone's floor, where
+        the shelf board the slot stands on is (a zone resolved off the shelf finds none).
+        """
+        decl = self._live_place_declaration()
+        if decl is None or not decl.target_id.startswith(PlaceZone.TARGET_PREFIX):
+            return box
+        zone = self._zone_region(decl.target_id, box.frame_id)
+        if zone is None:
+            return box
+        refused = self._zone_refused(box, zone, grid)
+        if refused is not None:
+            return self._workspace_not_grown(decl.target_id, refused, box)
+        yaw = 2.0 * math.atan2(zone.pose.quat_xyzw[2], zone.pose.quat_xyzw[3])
+        c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
+        hx, hy, hz = zone.half_extents
+        # The padded hull, the pad cut in quarters until it fits, else the declared box: never
+        # past the schema's workspace bounds (a message over them is rejected whole by its
+        # readers; r4/r5: the far lower slot's full-pad hull was 0.2 % over the volume bound).
+        full = hand_half_width_m(self.description)
+        for pad in (full, 0.75 * full, 0.5 * full, 0.25 * full, 0.0):
+            zone_half = (c * hx + s * hy + pad, s * hx + c * hy + pad, hz)
+            span = list(zip(box.pose.xyz, box.half_extents, zone.pose.xyz, zone_half, strict=True))
+            lo = [min(bc - bh, zc - zh) for bc, bh, zc, zh in span]
+            hi = [max(bc + bh, zc + zh) for bc, bh, zc, zh in span]
+            half = tuple((b - a) / 2 for a, b in zip(lo, hi, strict=True))
+            if half == tuple(box.half_extents):
+                return box  # the slot is inside the declared box already
+            if (
+                max(half) <= GraspDeclaration.MAX_WORKSPACE_HALF_EXTENT_M
+                and 8.0 * math.prod(half) <= GraspDeclaration.MAX_WORKSPACE_VOLUME_M3
+            ):
+                return box.model_copy(
+                    update={
+                        "pose": box.pose.model_copy(
+                            update={"xyz": tuple((a + b) / 2 for a, b in zip(lo, hi, strict=True))}
+                        ),
+                        "half_extents": half,
+                        "evidence_ref": f"{box.evidence_ref} + {zone.evidence_ref}",
+                    }
+                )
+        return self._workspace_not_grown(decl.target_id, f"over_bound half_m={half}", box)
+
+    def _zone_refused(self, box: PlaceRegion, zone: PlaceRegion, grid: VoxelLattice) -> str | None:
+        """Why ``box`` may not grow over ``zone`` (``_workspace_over_zone``), or ``None``."""
+        if abs(abs(box.pose.quat_xyzw[3]) - 1.0) > _UNROTATED_TOL:
+            return "rotated_box"
+        floor = zone.model_copy(
+            update={
+                "pose": zone.pose.model_copy(
+                    update={"xyz": (*zone.pose.xyz[:2], zone.pose.xyz[2] - zone.half_extents[2])}
+                ),
+                "half_extents": (*zone.half_extents[:2], 2.0 * grid.resolution),
+            }
+        )
+        cells, floored = region_covers_occupied(grid, floor, min_fraction=WORKSPACE_MIN_COVER)
+        return None if floored else f"zone_unconfirmed cells={cells}"
+
+    def _workspace_not_grown(self, target_id: str, why: str, box: PlaceRegion) -> PlaceRegion:
+        """``box``, logging why it was not grown over the slot (once per target and reason)."""
+        if self._not_grown != (target_id, why):
+            self._not_grown = (target_id, why)
+            log.warning("object_tracker.workspace_not_grown", target_id=target_id, why=why)
+        return box
+
+    def _live_place_declaration(self) -> PlaceDeclaration | None:
+        """The place declaration while it is live at ``now_ns``, else ``None``.
+
+        A declaration stays stored until dispatch retracts it (goal teardown, e-stop), so one
+        past its backstop must not keep a zone region or a widened workspace alive. Judged on
+        ``now_ns``, the newest stamp the tracker has seen on the graph clock that stamped it
+        (``PlaceDeclaration.is_live``'s contract), never the wall clock.
+        """
+        decl = self.place_declaration
+        return decl if decl is not None and decl.is_live(now_ns=self._now_ns) else None
 
     def place_region(self) -> PlaceRegion | None:
         """The live place declaration's destination region, or ``None``.
@@ -1524,7 +1624,7 @@ class TrackerSession:
         destination query, without such a track, or when that choice is not exactly one (a
         spurious second DESTINATION left no region at all: Spark pro#51 banana, every run).
         """
-        decl, grid = self.place_declaration, self.grid
+        decl, grid = self._live_place_declaration(), self.grid
         if decl is None or grid is None:
             return None
         if all(b.held is None for b in self.binders.values()):
