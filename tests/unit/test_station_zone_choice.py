@@ -11,6 +11,7 @@ shelf 3 -> ``s3``; midway between two shelves -> none; a fixed-base unique zone 
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
@@ -100,6 +101,55 @@ def test_docked_at_shelf_three_the_s3_slot_is_chosen(
     (cx, cy, _), _ = reach
     _dock(s, (3 * _SPACING_M - cx, -cy))  # s3's slot sits at the reach ball's centre
     assert _choose(s) == "declared:s3_lower_slot_1"
+
+
+def test_the_workspace_grows_over_the_docked_shelfs_slot(
+    reach: tuple[tuple[float, float, float], float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #866: the runner cannot pick one of six stations' slots, so the tracker grows the
+    declared workspace over the one in reach, padded sideways by the hand's half-width."""
+    from openral_core import PlaceDeclaration, PlaceRegion, Pose6D
+    from openral_core.kinematics import hand_half_width_m
+    from openral_world_state.object_tracker.session import zone_candidates_target_id
+
+    s = _session(reach)
+    (cx, cy, cz), _ = reach
+    _dock(s, (3 * _SPACING_M - cx, -cy))  # s3's slot centred at (cx, cy, cz) in the base frame
+    frame = s.frame_id  # type: ignore[attr-defined]
+    pose = Pose6D(xyz=(cx, cy + 0.3, cz), quat_xyzw=(0, 0, 0, 1), frame_id=frame)
+    box = PlaceRegion(frame_id=frame, pose=pose, half_extents=(0.2, 0.1, 0.1))
+    assert s._workspace_over_zone(box) is box  # type: ignore[attr-defined]  # no declaration
+    target = zone_candidates_target_id(list(s.place_zones.values()))  # type: ignore[attr-defined]
+    s.place_declaration = PlaceDeclaration(  # type: ignore[attr-defined]
+        target_id=target, timeout_s=60.0, stamp_ns=10 * _S
+    )
+    grown = s._workspace_over_zone(box)  # type: ignore[attr-defined]
+    pad = hand_half_width_m(s.description)  # type: ignore[attr-defined]
+    lo_y = grown.pose.xyz[1] - grown.half_extents[1]
+    hi_y = grown.pose.xyz[1] + grown.half_extents[1]
+    assert lo_y == pytest.approx(cy - 0.062 - pad) and hi_y == pytest.approx(cy + 0.4)
+    assert grown.half_extents[2] == pytest.approx(0.1)  # never padded in z
+    assert "s3_lower_slot_1" in grown.evidence_ref
+    # Never past the schema's workspace bound: the bare hull when the padded one is over it,
+    # the declared box when both are (r4: a hull 0.2 % over had the whole message rejected).
+    from openral_core import GraspDeclaration
+
+    padded = 8.0 * math.prod(grown.half_extents)
+    monkeypatch.setattr(GraspDeclaration, "MAX_WORKSPACE_VOLUME_M3", padded * 0.999)
+    trimmed = s._workspace_over_zone(box)  # type: ignore[attr-defined]  # three quarters of it
+    assert trimmed.pose.xyz[1] - trimmed.half_extents[1] == pytest.approx(cy - 0.062 - 0.75 * pad)
+    for bound in (padded * 0.95, padded * 0.9, padded * 0.85):  # still the slot, within the bound
+        monkeypatch.setattr(GraspDeclaration, "MAX_WORKSPACE_VOLUME_M3", bound)
+        trimmed = s._workspace_over_zone(box)  # type: ignore[attr-defined]
+        if trimmed is not box:
+            assert 8.0 * math.prod(trimmed.half_extents) <= bound
+            assert trimmed.pose.xyz[1] - trimmed.half_extents[1] <= cy - 0.062 + 1e-9
+    monkeypatch.setattr(GraspDeclaration, "MAX_WORKSPACE_VOLUME_M3", padded / 4)
+    assert s._workspace_over_zone(box) is box  # type: ignore[attr-defined]
+    monkeypatch.undo()
+    _dock(s, (3.5 * _SPACING_M - cx, -cy))  # between two shelves: no slot, no growth
+    s._zone_cache = None  # type: ignore[attr-defined]
+    assert s._workspace_over_zone(box) is box  # type: ignore[attr-defined]
 
 
 def test_midway_between_two_shelves_no_slot_is_chosen(

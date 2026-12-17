@@ -60,6 +60,7 @@ from openral_core import (
     success_condition_for_prompt,
 )
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
+from openral_core.kinematics import hand_half_width_m, hand_length_m
 from openral_core.schemas import ControlMode, JointType
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
@@ -461,30 +462,6 @@ def place_zones_for_prompt(
     ):
         return []
     return matches
-
-
-def hand_half_width_m(description: RobotDescription) -> float:
-    """The widest hand link's half-width, in metres (``0.0`` with no hand geometry).
-
-    Per ``hand_links`` collision volume: a box's middle half-extent (its longest is the
-    hand's length along the approach), a capsule's or sphere's radius.
-
-    Example:
-        >>> from openral_core import RobotDescription
-        >>> 0.02 < hand_half_width_m(RobotDescription.from_yaml("robots/openarm/robot.yaml")) < 0.08
-        True
-    """
-    from openral_core.schemas import BoxShape
-
-    hand = set(description.hand_links())
-    widths = [0.0]
-    for geo in description.collision_geometry:
-        if geo.link_name in hand:
-            shape = geo.shape
-            widths.append(
-                sorted(shape.half_extents_m)[1] if isinstance(shape, BoxShape) else shape.radius_m
-            )
-    return max(widths)
 
 
 def workspace_with_place_zone(
@@ -954,6 +931,9 @@ if _ROS2_AVAILABLE:
             # Issue #866: how long a goal's first motion waits for its declared workspace
             # to come back confirmed (`_await_workspace_armed`); wall seconds.
             self.declare_parameter("workspace_armed_wait_s", 2.0)
+            # How long a graded, released placement waits for the policy to back its hands
+            # out of the placement box before the goal ends anyway (graph clock).
+            self.declare_parameter("retreat_wait_s", 15.0)
             # CONTEXT queries (neighbours) hold the wait at most this long (graph clock),
             # capped by `grounding_wait_s`; the tracker keeps searching them all goal long.
             # Spark restock 2026-10-28: a hidden neighbour pinned every episode at the full
@@ -1107,6 +1087,11 @@ if _ROS2_AVAILABLE:
             # The scene's own grade (``/openral/sim/placement_grade``): the newest one
             # received, and the one of the running goal's prompt (`_on_scene_grade`).
             self._goal_prompt = ""
+            # The goal's placement box as the tracker last resolved it (base frame), and the
+            # policy's retreat out of it once the placement is graded (`_start_retreat`).
+            self._place_box: tuple[Any, Any, Any] | None = None
+            self._retreat_by_ns: int | None = None
+            self._retreat_started_ns = 0
             self._scene_grade: dict[str, Any] | None = None
             self._goal_scene_grade: dict[str, Any] | None = None
             self._scene_grade_sub: Any = None
@@ -2073,6 +2058,8 @@ if _ROS2_AVAILABLE:
                 self._goal_task_outcome = None
                 self._goal_completed_by = ""
                 self._goal_prompt = str(req.prompt)
+                self._place_box = None
+                self._retreat_by_ns = None
                 # The HAL may have graded this prompt before the goal arrived: the reasoner
                 # sets the active task first, and the runner's own publish of the same
                 # prompt then changes nothing at the HAL.
@@ -2876,8 +2863,11 @@ if _ROS2_AVAILABLE:
                 if self._complete_requested:  # logged by `_on_complete`
                     self._goal_completed_by = "checker"
                     return "completed"
-                if self._deadline_lapsed(budget, chunk_index) or self._grasp_declaration_lapsing(
-                    chunk_index
+                # A graded, released placement is backing out (`_start_retreat`): the goal's
+                # own deadline no longer applies, the retreat has its own (`retreat_wait_s`).
+                if self._retreat_by_ns is None and (
+                    self._deadline_lapsed(budget, chunk_index)
+                    or self._grasp_declaration_lapsing(chunk_index)
                 ):
                     return "deadline"
 
@@ -2887,14 +2877,7 @@ if _ROS2_AVAILABLE:
                 # that grades the goal's prompt decides instead: its success grade ends it.
                 # Placed but still held: the arms stop now, only the grip follows the policy
                 # (`_release_wait_over`), and the goal ends on the release or its wait.
-                if (
-                    self._scene_grade_met(snapshot.tracked_objects)
-                    or (
-                        self._goal_scene_grade is None
-                        and self._success_condition_met(snapshot.tracked_objects)
-                    )
-                    or self._release_wait_over()
-                ):
+                if self._goal_done(snapshot.tracked_objects, skill):
                     return "completed"
                 # Wrap inference so the Inference card and the rskill.id /
                 # rskill.role identity latches both populate. The store's
@@ -3944,6 +3927,13 @@ if _ROS2_AVAILABLE:
                 if msg.grasp_declaration_valid
                 else (0, False)
             )
+            place = msg.place_declaration
+            if msg.place_declaration_valid and place.region_valid:
+                # Kept past the release (the tracker resolves it only while a payload is
+                # held): the base does not move during a manipulation goal.
+                region = place.region
+                p, q, h = region.pose.position, region.pose.orientation, region.half_extents
+                self._place_box = ((p.x, p.y, p.z), (q.x, q.y, q.z, q.w), (h.x, h.y, h.z))
 
         def _on_tracked_objects(self, msg: Any) -> None:
             """Keep the tracker's newest set (issue #418 grounding wait)."""
@@ -4129,6 +4119,95 @@ if _ROS2_AVAILABLE:
                 f"no release seen in {PLACED_RELEASE_WAIT_S:.0f} s; the goal ends on the "
                 "scene's grade"
             )
+            return True
+
+        def _goal_done(self, tracked: Any, skill: Any) -> bool:
+            """True once the goal's own end condition holds and the hands are out of the slot.
+
+            The scene's success grade, else the goal's success condition, else the release
+            wait; then the policy's retreat from the placement box (`_start_retreat`).
+            """
+            if self._retreat_by_ns is not None:
+                return self._retreat_over()
+            done = (
+                self._scene_grade_met(tracked)
+                or (self._goal_scene_grade is None and self._success_condition_met(tracked))
+                or self._release_wait_over()
+            )
+            return done and not self._start_retreat(skill)
+
+        def _hands_in_place_box(self) -> list[str]:
+            """The hands still inside the goal's placement box (empty: none, or no box)."""
+            from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
+
+            if self._place_box is None or self._description is None or self._hal is None:
+                return []
+            names = [joint.name for joint in self._description.joints]
+            try:
+                q = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
+            except (ROSPerceptionStale, ROSRuntimeError):  # stale: nothing known to be inside
+                return []
+            return hands_in_box(
+                self._description,
+                dict(zip(names, q, strict=True)),
+                *self._place_box,
+                # The fingers reach past the hand's origin: out means a hand length out.
+                pad_m=hand_length_m(self._description),
+            )
+
+        def _start_retreat(self, skill: Any) -> bool:
+            """Keep the goal running while the policy backs out of the placement box.
+
+            False (the goal ends now, as before) with something still held, no placement box
+            or no hand inside it. Otherwise the arms are freed, the grasp declaration (and
+            its workspace region) is extended, and the policy is pointed at the scene's home
+            prompt when it declares one (a ``SuccessCondition.arms_at_home``); without one it
+            keeps its prompt. The goal then ends when every hand is out of the box or
+            ``retreat_wait_s`` later (`_retreat_over`). The goal's outcome is already latched.
+            """
+            from openral_core import GraspDeclaration, SuccessCondition
+            from pydantic import TypeAdapter
+
+            inside = self._hands_in_place_box()
+            if not inside or still_held(self._held_object_ids, self._tracked_set):
+                return False
+            raw = self.get_parameter("success_conditions_json").get_parameter_value().string_value
+            try:
+                declared = TypeAdapter(dict[str, SuccessCondition]).validate_json(raw or "{}")
+            except ValueError:
+                declared = {}
+            home = next((p for p, c in declared.items() if c.arms_at_home), None)
+            set_prompt = getattr(skill, "set_goal_prompt", None)
+            if home is not None and callable(set_prompt):
+                set_prompt(home)
+            self._placed_hold = None
+            self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
+            now_ns = int(self.get_clock().now().nanoseconds)
+            wait_s = float(self.get_parameter("retreat_wait_s").value)
+            self._retreat_started_ns, self._retreat_by_ns = now_ns, now_ns + int(wait_s * 1e9)
+            self.get_logger().info(
+                f"rskill_runner.retreat_started rskill={self._active_skill_id} "
+                f"hands_in_box={inside} prompt={home or 'unchanged'!r} wait_s={wait_s:.0f}"
+            )
+            return True
+
+        def _retreat_over(self) -> bool:
+            """True once every hand has left the placement box, or the retreat wait lapsed."""
+            assert self._retreat_by_ns is not None
+            now_ns = int(self.get_clock().now().nanoseconds)
+            waited = (now_ns - self._retreat_started_ns) / 1e9
+            inside = self._hands_in_place_box()
+            if not inside:
+                self.get_logger().info(f"rskill_runner.retreat_done waited_s={waited:.2f}")
+                return True
+            if now_ns < self._retreat_by_ns:
+                return False
+            # ponytail: no MoveIt from inside the slot (its first waypoint out was a kernel
+            # stop, aisle m15/m16); the reasoner decides. Plan out here once the workspace
+            # box covers the slot on every robot.
+            note = f"retreat_timeout: {', '.join(inside)} still in the placement box"
+            self.get_logger().warning(f"rskill_runner.{note} after {waited:.1f} s")
+            self._goal_outcome_summary = self._goal_outcome_summary or note
             return True
 
         def _scene_grade_met(self, tracked: Any) -> bool:
@@ -4623,7 +4702,8 @@ if _ROS2_AVAILABLE:
             """
             from openral_core.exceptions import ROSEStopRequested
 
-            held = still_held(self._held_object_ids, self._tracked_set)
+            # getattr: tests build the node without __init__
+            held = still_held(self._held_object_ids, getattr(self, "_tracked_set", None))
             if transition != "succeed" and held and self._home_after_goal is not None:
                 # A goal that failed mid-carry: the reasoner decides (retry the skill, or
                 # release), never a free-space move with something in the hand. The next
@@ -6718,6 +6798,44 @@ def arms_are_down(
         for joint, m in zip(joints, measured, strict=True)
         if joint.name not in held
     )
+
+
+def hands_in_box(
+    description: RobotDescription,
+    measured: Mapping[str, float],
+    xyz: Sequence[float],
+    quat_xyzw: Sequence[float],
+    half_extents: Sequence[float],
+    *,
+    pad_m: float,
+) -> list[str]:
+    """The hands (``hand_positions`` keys) inside a base-frame box grown by ``pad_m``.
+
+    Base joints are zeroed: the box is in the base frame, the hand chain starts below it.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> zero = {j.name: 0.0 for j in d.joints}
+        >>> hands_in_box(d, zero, (0, 0, 0), (0, 0, 0, 1), (5, 5, 5), pad_m=0.0)
+        ['gripper']
+        >>> hands_in_box(d, zero, (9, 9, 9), (0, 0, 0, 1), (0.1, 0.1, 0.1), pad_m=0.0)
+        []
+    """
+    import numpy as np
+    from openral_core.geometry import homogeneous_from_quat_xyz
+    from openral_core.kinematics import hand_positions
+
+    based = {**measured, **dict.fromkeys(description.base_joints or (), 0.0)}
+    x, y, z = (float(v) for v in xyz)
+    qx, qy, qz, qw = (float(v) for v in quat_xyzw)
+    inv = np.linalg.inv(homogeneous_from_quat_xyz((x, y, z), (qx, qy, qz, qw)))
+    lim = np.asarray(half_extents, dtype=np.float64) + pad_m
+    return [
+        hand
+        for hand, p in hand_positions(description, based).items()
+        if bool(np.all(np.abs((inv @ np.append(p, 1.0))[:3]) <= lim))
+    ]
 
 
 def still_held(held_ids: list[str], tracked_set: Any) -> list[str]:

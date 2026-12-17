@@ -196,6 +196,51 @@ def link_transform(
     return t
 
 
+def hand_half_width_m(description: RobotDescription) -> float:
+    """The widest hand link's half-width, in metres (``0.0`` with no hand geometry).
+
+    Per ``hand_links`` collision volume: a box's middle half-extent (its longest is the
+    hand's length along the approach), a capsule's or sphere's radius.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> 0.02 < hand_half_width_m(RobotDescription.from_yaml("robots/openarm/robot.yaml")) < 0.08
+        True
+    """
+    hand = set(description.hand_links())
+    widths = [0.0]
+    for geo in description.collision_geometry:
+        if geo.link_name in hand:
+            shape = geo.shape
+            widths.append(
+                sorted(shape.half_extents_m)[1] if isinstance(shape, BoxShape) else shape.radius_m
+            )
+    return max(widths)
+
+
+def hand_length_m(description: RobotDescription) -> float:
+    """The longest hand link's full length, in metres (``0.0`` with no hand geometry).
+
+    A box's longest extent, a capsule's or sphere's diameter: how far a hand link's volume
+    can reach from its own origin, so a hand whose origin is this far outside a box has no
+    part of that link inside it.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> 0.1 < hand_length_m(RobotDescription.from_yaml("robots/openarm/robot.yaml")) < 0.2
+        True
+    """
+    hand = set(description.hand_links())
+    lengths = [0.0]
+    for geo in description.collision_geometry:
+        if geo.link_name in hand:
+            shape = geo.shape
+            lengths.append(
+                2.0 * (max(shape.half_extents_m) if isinstance(shape, BoxShape) else shape.radius_m)
+            )
+    return max(lengths)
+
+
 def hand_positions(
     description: RobotDescription, positions: Mapping[str, float]
 ) -> dict[str, NDArray[np.float64]]:

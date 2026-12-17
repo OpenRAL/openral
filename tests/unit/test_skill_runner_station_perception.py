@@ -1232,3 +1232,102 @@ def test_the_release_wait_ends_the_goal_without_claiming_a_scene_completion() ->
     now["ns"] += 2
     assert over() is True
     assert node._goal_completed_by != "scene"
+
+
+def _retreat_node(runner: Any, cls: Any, pose: dict[str, float]) -> tuple[Any, dict[str, Any]]:
+    """A goal whose placement was just graded and let go, hands inside the placement box."""
+    from types import SimpleNamespace
+
+    from openral_core import RobotDescription
+    from openral_core.kinematics import hand_positions
+
+    desc = RobotDescription.from_yaml("robots/openamrobot_v2/robot.yaml")
+    names = [j.name for j in desc.joints]
+    state: dict[str, Any] = {"ns": 10_000_000_000, "q": dict.fromkeys(names, 0.0) | pose}
+    state["prompts"], state["logs"] = [], []
+    hand = next(iter(hand_positions(desc, state["q"]).values()))
+    conditions = '{"go to home position": {"arms_at_home": true}}'
+    params = {
+        "success_conditions_json": SimpleNamespace(
+            get_parameter_value=lambda: SimpleNamespace(string_value=conditions)
+        ),
+        "retreat_wait_s": SimpleNamespace(value=15.0),
+    }
+    log = state["logs"].append
+    node: Any = SimpleNamespace(
+        _description=desc,
+        _hal=SimpleNamespace(read_state=lambda: None),
+        _joint_positions_in_manifest_order=lambda _s, n: [state["q"][k] for k in n],
+        _place_box=(tuple(float(v) for v in hand), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05)),
+        _retreat_by_ns=None,
+        _retreat_started_ns=0,
+        _held_object_ids=[],
+        _tracked_set=None,
+        _placed_hold={"j": 0.0},
+        _goal_scene_grade=None,
+        _goal_outcome_summary="",
+        _active_skill_id="restock",
+        _scene_grade_met=lambda _t: True,
+        _success_condition_met=lambda _t: False,
+        _release_wait_over=lambda: False,
+        _extend_grasp_declaration=lambda _s: None,
+        get_parameter=lambda n: params[n],
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=state["ns"])),
+        get_logger=lambda: SimpleNamespace(info=log, warning=log),
+    )
+    for name in ("_goal_done", "_start_retreat", "_retreat_over", "_hands_in_place_box"):
+        setattr(node, name, MethodType(getattr(cls, name), node))
+    return node, state
+
+
+def test_a_released_placement_ends_once_the_policy_has_backed_out_of_the_slot() -> None:
+    """Issue #866: graded and let go with a hand in the placement box, the goal keeps running
+    on the scene's home prompt, arms free, until no hand is inside the box."""
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_start_retreat")
+    )
+    node, state = _retreat_node(runner, cls, {})
+    skill = SimpleNamespace(set_goal_prompt=state["prompts"].append)
+    assert node._goal_done(None, skill) is False  # the retreat starts, the goal goes on
+    assert state["prompts"] == ["go to home position"] and node._placed_hold is None
+    assert node._goal_done(None, skill) is False  # still inside
+    state["q"]["lift_joint"] = 0.3  # the hands rise out of the 5 cm box
+    assert node._hands_in_place_box() == []
+    assert node._goal_done(None, skill) is True
+    assert any("retreat_done" in m for m in state["logs"])
+
+
+def test_a_retreat_that_never_leaves_the_slot_ends_the_goal_and_says_so() -> None:
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_start_retreat")
+    )
+    node, state = _retreat_node(runner, cls, {})
+    skill = SimpleNamespace(set_goal_prompt=state["prompts"].append)
+    assert node._goal_done(None, skill) is False
+    state["ns"] += 15_000_000_001
+    assert node._goal_done(None, skill) is True
+    assert node._goal_outcome_summary.startswith("retreat_timeout")
+
+
+def test_no_retreat_with_something_held_or_no_hand_in_the_box() -> None:
+    """A goal that ends still holding (the reasoner decides) or with the hands already out
+    ends at once, exactly as before."""
+    from types import SimpleNamespace
+
+    runner = _load_runner()
+    cls: Any = next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_start_retreat")
+    )
+    skill = SimpleNamespace(set_goal_prompt=lambda _p: None)
+    node, _ = _retreat_node(runner, cls, {})
+    node._held_object_ids = ["trk:1"]
+    assert node._goal_done(None, skill) is True and node._retreat_by_ns is None
+    node, _ = _retreat_node(runner, cls, {})
+    node._place_box = ((9.0, 9.0, 9.0), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
+    assert node._goal_done(None, skill) is True and node._retreat_by_ns is None

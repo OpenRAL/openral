@@ -70,7 +70,12 @@ from openral_core.geometry import (
     rebase_pose,
     rotation_to_quat_wxyz,
 )
-from openral_core.kinematics import Box, box_gap_lower_bound_m, link_transform
+from openral_core.kinematics import (
+    Box,
+    box_gap_lower_bound_m,
+    hand_half_width_m,
+    link_transform,
+)
 from openral_core.perception_geometry import (
     WORKSPACE_MIN_COVER,
     VoxelLattice,
@@ -1499,7 +1504,61 @@ class TrackerSession:
         if box.frame_id != grid.frame_id:
             return None
         _, covered = region_covers_occupied(grid, box, min_fraction=WORKSPACE_MIN_COVER)
-        return box.model_copy(update={"stamp_ns": self.grid_stamp_ns}) if covered else None
+        if not covered:
+            return None
+        return self._workspace_over_zone(box).model_copy(update={"stamp_ns": self.grid_stamp_ns})
+
+    def _workspace_over_zone(self, box: PlaceRegion) -> PlaceRegion:
+        """``box`` grown over the slot the live place declaration names, or ``box`` itself.
+
+        The runner grows the declared workspace over a slot it can name in the box's frame
+        (``workspace_with_place_zone``); a slot declared in a fixed frame at several stations
+        (a mobile base) only resolves here, through tf2 (``_zone_region``). Same rule: the
+        hull of the box and the zone, the zone padded sideways by the hand's half-width
+        (issue #866: a hand at an upper slot's edge was refused 3 mm outside the box). A
+        yawed zone counts as its axis-aligned hull. Held or released: the hand leaves the
+        slot inside the same workspace it entered it in. Declared, not measured.
+        """
+        decl = self.place_declaration
+        if (
+            decl is None
+            or not decl.target_id.startswith(PlaceZone.TARGET_PREFIX)
+            or tuple(box.pose.quat_xyzw) != (0.0, 0.0, 0.0, 1.0)
+        ):
+            return box
+        zone = self._zone_region(decl.target_id, box.frame_id)
+        if zone is None:
+            return box
+        yaw = 2.0 * math.atan2(zone.pose.quat_xyzw[2], zone.pose.quat_xyzw[3])
+        c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
+        hx, hy, hz = zone.half_extents
+        # The padded hull, the pad cut in quarters until it fits, else the declared box: never
+        # past the schema's workspace bounds (a message over them is rejected whole by its
+        # readers; r4/r5: the far lower slot's full-pad hull was 0.2 % over the volume bound).
+        full = hand_half_width_m(self.description)
+        for pad in (full, 0.75 * full, 0.5 * full, 0.25 * full, 0.0):
+            zone_half = (c * hx + s * hy + pad, s * hx + c * hy + pad, hz)
+            span = list(zip(box.pose.xyz, box.half_extents, zone.pose.xyz, zone_half, strict=True))
+            lo = [min(bc - bh, zc - zh) for bc, bh, zc, zh in span]
+            hi = [max(bc + bh, zc + zh) for bc, bh, zc, zh in span]
+            half = tuple((b - a) / 2 for a, b in zip(lo, hi, strict=True))
+            if half == tuple(box.half_extents):
+                return box  # the slot is inside the declared box already
+            if (
+                max(half) <= GraspDeclaration.MAX_WORKSPACE_HALF_EXTENT_M
+                and 8.0 * math.prod(half) <= GraspDeclaration.MAX_WORKSPACE_VOLUME_M3
+            ):
+                return box.model_copy(
+                    update={
+                        "pose": box.pose.model_copy(
+                            update={"xyz": tuple((a + b) / 2 for a, b in zip(lo, hi, strict=True))}
+                        ),
+                        "half_extents": half,
+                        "evidence_ref": f"{box.evidence_ref} + {zone.evidence_ref}",
+                    }
+                )
+        log.warning("object_tracker.workspace_not_grown", target_id=decl.target_id, half_m=half)
+        return box
 
     def place_region(self) -> PlaceRegion | None:
         """The live place declaration's destination region, or ``None``.

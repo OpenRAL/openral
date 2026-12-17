@@ -85,7 +85,7 @@ ROS parameters (declared by the node; the launch sets most from its arguments):
 `place_approach_enabled`, `place_zones_json`, `object_tracking`, `object_queries_json`,
 `grounding_wait_s`, `grounding_required`, `grounding_wait_wall_s` (60), `grounding_context_wait_s`
 (2), `workspace_armed_wait_s` (2: wall seconds a goal's first motion waits for its declared
-workspace to come back confirmed, issue #866), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
+workspace to come back confirmed, issue #866), `retreat_wait_s` (15: graph seconds a graded, released placement waits for the policy to back its hands out of the placement box before the goal ends anyway, issue #866), `station_perception_nodes`, `station_perception_service`, `station_perception_timeout_s`
 (120), `base_settle_window_s` (0.5), `base_settle_tolerance_m` (0.002),
 `base_settle_tolerance_rad` (0.002), `base_settle_timeout_s` (5, `0` = off),
 `home_arms` (off; `deploy_e2e` turns it on in station mode), `home_skill_id`
