@@ -85,7 +85,9 @@ for evidence of illegitimate interventions too.
 The dashboard announces **every** action it runs (ADR-0129): besides a reset, an operator
 E-STOP (announced just *after* the stop, so attribution never delays it), a prompt and an
 rSkill run are recorded as `override` interventions whose `diff_ref` names the action
-(`estop`, `prompt`, `skill_execute:<rskill id>`). Who acted comes from sign-in: through the
+(`estop`, `prompt`, `skill_execute:<rskill id>`). An operator jog (#847, dashboard or
+`openral jog`) records its opening as a reset (`estop_reset`, detail `jog_start`) and each step
+and its end (Done) as an `override` (`jog`, detail `"<joint> <delta>"` or `stop`). Who acted comes from sign-in: through the
 robot's tunnel the identity is the openral.com user (the sign-in token's `sub`, with the
 token's `jti` in `diff_ref`) and the channel is `remote`; on the robot itself or its LAN it is
 the client address and the channel is `dashboard`. Either way the record holds only the

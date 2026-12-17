@@ -46,6 +46,16 @@ def test_the_launch_takes_the_jog_row_period_from_the_manifest(launch_module: An
     assert params["jog_enabled"] is True
     assert robot.control_rate_hz is not None
     assert params["jog_control_period_s"] == pytest.approx(1.0 / robot.control_rate_hz)
+    grippers = [j.name for j in robot.joints if j.role == "gripper"]
+    assert grippers, "the OpenArm manifest names its grippers"
+    assert params["jog_hold_command_joints"] == grippers
+
+
+def test_the_launch_refuses_a_jog_on_a_mobile_robot(launch_module: Any) -> None:
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/openamrobot_v2/robot.yaml"))
+    assert robot.base_joints
+    with pytest.raises(ROSConfigError, match="base_joints"):
+        launch_module._operator_jog_kernel_params(True, robot)
 
 
 def test_the_launch_refuses_a_jog_without_a_control_rate(launch_module: Any) -> None:

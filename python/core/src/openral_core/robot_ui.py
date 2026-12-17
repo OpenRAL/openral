@@ -469,7 +469,10 @@ def build_robot_manifest(
                 label="Jog",
                 min_role="operator",
                 remote=remote_control,
-                args_schema=jog_args_schema([j.name for j in robot.joints]),
+                # Base joints are never jogged (the kernel refuses a base dof).
+                args_schema=jog_args_schema(
+                    [j.name for j in robot.joints if j.name not in set(robot.base_joints or [])]
+                ),
             ),
             ManifestAction(
                 id="jog_stop",

@@ -382,6 +382,11 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   this->declare_parameter<double>("jog_max_speed_rad_s", 0.1);
   this->declare_parameter<double>("jog_control_period_s", 0.0);
   this->declare_parameter<double>("jog_idle_timeout_s", 60.0);
+  // Joints a jog row holds at their last accepted command instead of their measured value:
+  // the grippers (the launch passes every `role: gripper` joint). A jaw closed on an object
+  // measures open of its command; holding it at measured would let go of the object.
+  this->declare_parameter<std::vector<std::string>>("jog_hold_command_joints",
+                                                    std::vector<std::string>{});
   this->declare_parameter<std::int64_t>("chunk_validation_deadline_us",
                                         kDefaultChunkValidationDeadlineUs);
 
@@ -1113,6 +1118,8 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   const std::size_t ndof = envelope_.n_dof;
   q_meas_.assign(ndof, 0.0);
   q_meas_seen_.assign(ndof, false);
+  jog_cmd_q_.assign(ndof, 0.0);
+  jog_cmd_set_.assign(ndof, 0);
   dq_meas_.assign(ndof, 0.0);
   dq_meas_seen_.assign(ndof, 0);
   dq_meas_stamp_ns_.assign(ndof, 0);
@@ -1429,6 +1436,26 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       why = "jog_idle_timeout_s must be in (0, " + std::to_string(kJogIdleTimeoutCapS) + "]";
     } else if (joint_name_to_dof_.empty()) {
       why = "it needs collision_joint_names (a jog step names its joint)";
+    } else if (!collision_base_dofs_.empty()) {
+      // A jog row commands every dof; a base column is not a hold on every HAL (a base
+      // that takes only twists refuses the row). Base and mobile-arm jog: #847 follow-up.
+      why = "a robot with base dofs (collision_base_dofs) cannot be jogged yet";
+    }
+    jog_hold_dofs_.clear();
+    // A named copy: range-for over the temporary Parameter's array would dangle (see
+    // collision_base_dofs above).
+    const std::vector<std::string> hold_names =
+        this->get_parameter("jog_hold_command_joints").as_string_array();
+    for (const auto& name : hold_names) {
+      const auto it = joint_name_to_dof_.find(name);
+      if (it == joint_name_to_dof_.end() || it->second < 0 ||
+          static_cast<std::size_t>(it->second) >= envelope_.n_dof) {
+        if (why.empty()) {
+          why = "jog_hold_command_joints names " + name + ", not a collision joint";
+        }
+        break;
+      }
+      jog_hold_dofs_.push_back(it->second);
     }
     if (!why.empty()) {
       RCLCPP_ERROR(this->get_logger(), "jog_enabled refused: %s", why.c_str());
@@ -1493,6 +1520,9 @@ SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
 
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::on_deactivate(const rclcpp_lifecycle::State& state) {
+  // #847: an open jog session ends latched, while the estop and status publishers can still
+  // tell the HAL; an inactive kernel publishes nothing a jog step could move.
+  end_jog("deactivated", true);
   safe_pub_->on_deactivate();
   estop_pub_->on_deactivate();
   failure_pub_->on_deactivate();
@@ -3226,6 +3256,18 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (view.horizon > 0) {
           record_workspace_hold(view.flat_data, view.horizon, robot_ndof, msg->joint_names.empty());
           hold_recorded = true;
+          // #847: each commanded joint's last row, kept across latches: a jog holds the
+          // jog_hold_command_joints (the grippers) there rather than at measured.
+          const double* last =
+              view.flat_data + static_cast<std::size_t>(view.horizon - 1) * robot_ndof;
+          const bool full_row = msg->joint_names.empty();
+          for (const int d : jog_hold_dofs_) {
+            const auto i = static_cast<std::size_t>(d);
+            if (i < robot_ndof && i < jog_cmd_q_.size() && (full_row || slot_commanded_[i] != 0)) {
+              jog_cmd_q_[i] = last[i];
+              jog_cmd_set_[i] = 1;
+            }
+          }
         }
         // ADR-0121: tell the provider which command was accepted (its chain's next row 0).
         if (provider_ != nullptr && view.horizon > 0) {
@@ -3338,7 +3380,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // overwhelmingly common case) is two integer comparisons inside
     // set_safety_status, no string touched, no publish, no allocation.
     // (A hold standing on other joints keeps its HOLD_WORKSPACE: this chunk is another arm's.)
-    if (!workspace_hold_standing(msg->trace_id)) {
+    // #847: not for a jog step: the session is still open (on_jog_step publishes
+    // DROP_JOG_ACTIVE), and a DROP_NONE in between reads as the robot handed back.
+    if (!jog_in_flight_ && !workspace_hold_standing(msg->trace_id)) {
       set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "chunk accepted",
                         msg->rskill_id, msg->trace_id);
     }
@@ -4142,6 +4186,11 @@ void SafetyKernelLifecycleNode::on_jog_start(
     response->message = "jog already active";
     return;
   }
+  if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
+    response->success = false;
+    response->message = "the safety kernel is not active";
+    return;
+  }
   // A jog is a recovery from a stop, never a way around a running policy.
   if (!fault_latch_) {
     response->success = false;
@@ -4210,8 +4259,14 @@ void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
 void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
   ++jog_steps_refused_;
   last_drop_reason_ = "jog_refused";
-  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED,
-                    ("jog step refused: " + detail).c_str(), kNoCorrelationId, kNoCorrelationId);
+  // Every refusal, not only the first of a run (set_safety_status publishes transitions
+  // only): the operator reads each step's verdict here. Operator-paced, so never a flood.
+  status_msg_.latched = false;
+  status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED;
+  status_msg_.detail = "jog step refused: " + detail;
+  status_msg_.rskill_id = kNoCorrelationId;
+  status_msg_.trace_id = kNoCorrelationId;
+  publish_safety_status_now();
   RCLCPP_WARN(this->get_logger(), "safety.jog_refused %s (no latch)", detail.c_str());
 }
 
@@ -4228,6 +4283,10 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     return;
   }
   jog_last_at_ = std::chrono::steady_clock::now();
+  if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
+    refuse_jog_step("the safety kernel is not active");
+    return;
+  }
   // One joint, one finite step within the cap. Anything else is refused whole.
   if (msg->name.size() != 1 || msg->position.size() != 1 || !std::isfinite(msg->position[0]) ||
       msg->position[0] == 0.0 || std::abs(msg->position[0]) > jog_max_step_rad_) {
@@ -4275,6 +4334,14 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
       return;
     }
     q_ref[i] = held;
+  }
+  // Grippers at their last accepted command (that passed the envelope): a jaw closed on an
+  // object keeps its squeeze. Never commanded since configure: measured, as above.
+  for (const int d : jog_hold_dofs_) {
+    const auto i = static_cast<std::size_t>(d);
+    if (jog_cmd_set_[i] != 0) {
+      q_ref[i] = jog_cmd_q_[i];
+    }
   }
   // Full rows from that pose (a slot row would be executed zero-padded by an ungrouped HAL),
   // the jogged joint ramped at <= jog_max_speed_rad_s per row period.

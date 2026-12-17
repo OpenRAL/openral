@@ -483,3 +483,22 @@ def test_jog_actions_follow_the_runtime_switch() -> None:
     ):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(bad, schema)
+
+
+def test_the_jog_offers_no_base_joint() -> None:
+    """#847: the kernel refuses a base dof, so the console never offers one."""
+    robot = _robot("openamrobot_v2")
+    assert robot.base_joints
+    m = build_robot_manifest(
+        robot,
+        DeployRuntime(operator_jog_enabled=True),
+        [],
+        bridge_on=False,
+        write_controls=False,
+        remote_control=True,
+    )
+    schema = next(a for a in m.actions if a.id == "jog").args_schema
+    assert schema is not None
+    offered = set(schema["properties"]["joint"]["enum"])
+    assert offered
+    assert not offered & set(robot.base_joints)

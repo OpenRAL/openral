@@ -127,6 +127,7 @@ lowered from the manifest by the launch and not listed):
 | `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25` |
 | `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
 | `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
+| `jog_hold_command_joints` | empty | Joints a jog row holds at their last accepted command, not at measured (the launch passes every `role: gripper` joint: a jaw closed on an object measures open of its command) |
 | `chunk_validation_deadline_us` | `1000` | Declared; no check reads it today (unverified use) |
 | `self_collision_enabled`, `self_collision_margin_m` | `false`, `0.0` | Self-collision check |
 | `world_voxel_enabled`, `world_voxel_margin_m` | `false`, `0.0` | Arm links vs `/openral/world_voxels` |
@@ -212,7 +213,9 @@ A predictive stop can leave a pose from which every policy chunk is refused, so 
 was a restart. With `jog_enabled` (`DeployRuntime.operator_jog_enabled`) an operator moves the
 arm out by hand, one joint step at a time, through every open check:
 
-1. `/openral/jog_start` opens a session only from a latch, after `estop_reset_cooldown_s`; it
+1. `/openral/jog_start` opens a session only from a latch on an active kernel, after
+   `estop_reset_cooldown_s`, and never on a robot with base dofs (configure refuses
+   `jog_enabled` there: a jog row commands every dof; mobile jog is a follow-up); it
    clears the latch like a reset (`openral jog start` and the dashboard then publish
    `/openral/estop_cleared`). While it is open every policy chunk drops (`DROP_JOG_ACTIVE`,
    no latch).
@@ -220,13 +223,17 @@ arm out by hand, one joint step at a time, through every open check:
    with a fresh measured state) becomes a ramp from the measured pose (a joint resting at most
    one step past its position limit, e.g. encoder noise at a stop, is held at the limit;
    further past, the step is refused) at
-   `jog_max_speed_rad_s`, every other joint held at its measured value, and runs through
+   `jog_max_speed_rad_s`, every other joint held at its measured value (a
+   `jog_hold_command_joints` joint, a gripper, at its last accepted command), and runs through
    `on_candidate_action` unchanged. Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
-   is refused, a step out is admitted.
-3. The session ends only on the operator's "done" (`/openral/jog_stop`), which leaves the
-   kernel unlatched so the policy runs again; on any E-stop (latched); or it re-latches
-   (`DROP_JOG_IDLE`) after `jog_idle_timeout_s` without a step. Clearance alone never ends it:
+   is refused, a step out is admitted. Every verdict is published on `/openral/safety_status`
+   (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`
+   while the session is open.
+3. The session ends on the operator's "done" (`/openral/jog_stop`), which leaves the kernel
+   unlatched so the policy runs again; on any E-stop (latched); when the kernel is
+   deactivated (latched, `/openral/estop` published first); or it re-latches (`DROP_JOG_IDLE`)
+   after `jog_idle_timeout_s` without a step. Clearance alone never ends it:
    the operator, who can see the arm, decides when it is clear.
 
 The open jog relaxes nothing: a pose that is in measured contact refuses every step. Moving a

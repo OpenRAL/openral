@@ -11389,6 +11389,112 @@ TEST_F(LifecycleKernelTest, AJogNeedsAStopAndAnIdleSessionReLatches) {
   EXPECT_FALSE(rig.node->jog_active());
 }
 
+// A gripper closed on an object measures open of its command. A jog row holds every
+// jog_hold_command_joints dof at its last accepted command, not at measured, or the first
+// jog step would let go of the object.
+TEST_F(LifecycleKernelTest, AJogHoldsTheGripperAtItsLastCommandNotAtMeasured) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_holds_jaw", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };  // jaw blocked at 0
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed)) << "the jaw commanded to 0.03";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 100);
+  ASSERT_FALSE(published.empty());
+  EXPECT_EQ(published.back().rskill_id, "operator_jog");
+  EXPECT_DOUBLE_EQ(published.back().flat[0], 0.03) << "row 0 holds the jaw at its command";
+  EXPECT_DOUBLE_EQ(published.back().flat[2], 0.03);
+}
+
+// The operator reads each step's verdict on /openral/safety_status: every refusal is
+// published (not only the first of a run), and an admitted step never reads DROP_NONE while
+// the session is open (that reads as the robot handed back to the policy).
+TEST_F(LifecycleKernelTest, EveryJogVerdictIsPublishedAndASessionNeverReadsNominal) {
+  JogRig rig("kernel_jog_status", jog_params());
+  StatusSpy spy(*rig.helper);
+  ASSERT_TRUE(rig.activate());
+  double q1 = 0.21;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, q1)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  rig.feed_for(feed, 100);
+  const std::size_t from = spy.size();
+  EXPECT_FALSE(rig.jog("j1", -0.02, feed));
+  EXPECT_FALSE(rig.jog("j1", -0.02, feed));
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  q1 = 0.23;
+  rig.feed_for(feed, 200);
+  std::size_t refused = 0;
+  for (std::size_t i = from; i < spy.size(); ++i) {
+    const auto& m = spy.all()[i];
+    refused += m.drop_reason == openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED ? 1U : 0U;
+    EXPECT_NE(m.drop_reason, openral_msgs::msg::SafetyStatus::DROP_NONE)
+        << "a jog session read nominal: " << m.detail;
+  }
+  EXPECT_EQ(refused, 2U) << "each refusal is published";
+  EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE);
+}
+
+// A deactivated kernel publishes nothing, so an open session ends latched (the HAL is told
+// while the estop publisher is still up), and no session opens on an inactive kernel.
+TEST_F(LifecycleKernelTest, DeactivatingTheKernelEndsAJogLatched) {
+  JogRig rig("kernel_jog_deactivate", jog_params());
+  int estops = 0;
+  auto estop_spy = rig.helper->create_subscription<std_msgs::msg::Empty>(
+      "/openral/estop", rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+      [&](const std_msgs::msg::Empty::SharedPtr) { ++estops; });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.21)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  rig.feed_for(feed, 200);
+  const int estops_before = estops;
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");
+  rig.node->on_deactivate(active);
+  rig.feed_for(feed, 200);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_GT(estops, estops_before) << "the HAL is told to stop";
+  const auto refused = rig.call(rig.start);
+  ASSERT_TRUE(refused.has_value());
+  EXPECT_FALSE(refused->success) << "no session on an inactive kernel";
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  rig.node->on_activate(inactive);  // the rig's teardown deactivates an active node
+}
+
+// A jog row commands every dof, and a base column is not a hold on every HAL: a robot with
+// base dofs refuses the jog at configure, and so does a hold joint the kernel cannot place.
+TEST_F(LifecycleKernelTest, AJogRefusesConfigureOnABaseOrAnUnknownHoldJoint) {
+  auto with_base = jog_params();
+  with_base.emplace_back("collision_base_dofs", std::vector<std::int64_t>{0});
+  JogRig base_rig("kernel_jog_base", with_base);
+  EXPECT_FALSE(base_rig.activate());
+  auto unknown_hold = jog_params();
+  unknown_hold.emplace_back("jog_hold_command_joints", std::vector<std::string>{"no_such_jaw"});
+  JogRig hold_rig("kernel_jog_hold_unknown", unknown_hold);
+  EXPECT_FALSE(hold_rig.activate());
+}
+
 // Every jog bound is refused at configure outside its range, never clamped.
 TEST_F(LifecycleKernelTest, JogBoundsOutsideTheirCapsRefuseConfigure) {
   const std::vector<std::pair<std::string, double>> bad = {

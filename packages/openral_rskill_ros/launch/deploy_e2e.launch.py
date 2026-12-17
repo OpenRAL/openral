@@ -3064,11 +3064,15 @@ def _operator_jog_kernel_params(enabled: bool, description: RobotDescription) ->
 
     Off: ``{"jog_enabled": False}``. On: the jog row period is the manifest's
     ``action_spec.control_freq_hz`` (the HAL plays one row per control period, so the
-    kernel's per-row speed cap is a real speed); step, speed, idle and exit bounds keep
-    the kernel's defaults. Sim and real: the open rule relaxes no check.
+    kernel's per-row speed cap is a real speed), and every ``role: gripper`` joint is held at
+    its last command rather than at measured (a jaw closed on an object measures open of its
+    command). Step, speed and idle bounds keep the kernel's defaults. Sim and real: the open
+    rule relaxes no check.
 
     Raises:
-        ROSConfigError: Enabled for a robot with no ``action_spec.control_freq_hz``.
+        ROSConfigError: Enabled for a robot with no ``action_spec.control_freq_hz``, or with
+            ``base_joints`` (a jog row commands every joint; base and mobile-arm jog are a
+            #847 follow-up).
 
     Example:
         >>> _operator_jog_kernel_params(False, None)
@@ -3076,15 +3080,25 @@ def _operator_jog_kernel_params(enabled: bool, description: RobotDescription) ->
     """
     if not enabled:
         return {"jog_enabled": False}
+    from openral_core.exceptions import ROSConfigError
+
+    if description.base_joints:
+        raise ROSConfigError(
+            f"operator_jog_enabled: robot {description.name!r} has base_joints; a jog row "
+            "commands every joint and a base column is not a hold on every HAL, so mobile "
+            "robots cannot be jogged yet (#847 follow-up)."
+        )
     rate_hz = description.control_rate_hz
     if rate_hz is None or not rate_hz > 0.0:
-        from openral_core.exceptions import ROSConfigError
-
         raise ROSConfigError(
             f"operator_jog_enabled: robot {description.name!r} declares no "
             "action_spec.control_freq_hz, so a jog step's row period is unknown."
         )
-    return {"jog_enabled": True, "jog_control_period_s": 1.0 / float(rate_hz)}
+    return {
+        "jog_enabled": True,
+        "jog_control_period_s": 1.0 / float(rate_hz),
+        "jog_hold_command_joints": [j.name for j in description.joints if j.role == "gripper"],
+    }
 
 
 def _depth_camera(description: RobotDescription) -> str:

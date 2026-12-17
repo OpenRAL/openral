@@ -1223,6 +1223,9 @@ private:
   std::chrono::steady_clock::time_point jog_last_at_{};
   std::uint64_t jog_steps_admitted_{0};
   std::uint64_t jog_steps_refused_{0};
+  std::vector<int> jog_hold_dofs_;         ///< jog_hold_command_joints as dofs (the grippers)
+  std::vector<double> jog_cmd_q_;          ///< each dof's last accepted command (last row)
+  std::vector<std::uint8_t> jog_cmd_set_;  ///< jog_cmd_q_ holds a command for that dof
 
   // Latch + counters.
   bool fault_latch_{false};
