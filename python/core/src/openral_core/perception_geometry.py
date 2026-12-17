@@ -456,16 +456,47 @@ def support_top_from_voxels(
     # square of ~(2 * margin / resolution)**2 cells).
     cells_xy = np.array([c[:2] for c in occupied | around], dtype=np.int64)
     reach = min(reach, int(np.ptp(cells_xy, axis=0).max()))
-    for k in sorted({c[2] for c in occupied | around if c[2] < start[2]}, reverse=True):
-        footprint = {(i, j) for i, j, _ in _component_from(occupied, [start], min_k=k + 1)}
-        inner = _dilate(footprint, 1)
-        ring = _dilate(footprint, reach) - inner
-        surface = sum(
-            1 for i, j, kk in around if kk == k and (i, j) in ring and (i, j, k + 1) not in around
-        )
-        if surface >= min_cells:
+    # Top-surface cells per layer, once: `around` may be the whole map, and walking it for
+    # every layer under a high shelf slot held the tracker's thread for seconds (#866).
+    tops: dict[int, list[tuple[int, int]]] = {}
+    for i, j, k in around:
+        if k < k0 and (i, j, k + 1) not in around:
+            tops.setdefault(k, []).append((i, j))
+    seen, floor = {start}, k0 + 1
+    for k in sorted({c[2] for c in occupied | around if c[2] < k0}, reverse=True):
+        # The component above `k` only grows as `k` falls: resume the flood from the cells
+        # whose lower neighbours the last floor barred.
+        _flood(occupied, seen, [c for c in seen if c[2] <= floor], min_k=k + 1)
+        floor = k + 1
+        if _ring_count(seen, tops.get(k, []), reach) >= min_cells:
             return float(grid.origin[2] + (k + 1) * grid.resolution)
     return None
+
+
+def _ring_count(
+    component: set[tuple[int, int, int]], cells: list[tuple[int, int]], reach: int
+) -> int:
+    """How many of ``cells`` lie 2..``reach`` cells (Chebyshev) from ``component``'s footprint."""
+    if not cells or reach <= 1:
+        return 0
+    xy = np.asarray(cells, dtype=np.int64)
+    lo = xy.min(axis=0) - reach
+    shape = xy.max(axis=0) + reach - lo + 1
+    foot = np.asarray([c[:2] for c in component], dtype=np.int64) - lo
+    foot = foot[np.all((foot >= 0) & (foot < shape), axis=1)]
+    mask = np.zeros(shape, dtype=bool)
+    mask[foot[:, 0], foot[:, 1]] = True
+    ring = _grown(mask, reach) & ~_grown(mask, 1)
+    return int(ring[xy[:, 0] - lo[0], xy[:, 1] - lo[1]].sum())
+
+
+def _grown(mask: NDArray[np.bool_], r: int) -> NDArray[np.bool_]:
+    """Chebyshev dilation of a 2-D boolean image by ``r`` cells (same shape)."""
+    for axis in (0, 1):
+        pad = [(r, r) if a == axis else (0, 0) for a in (0, 1)]
+        windows = np.lib.stride_tricks.sliding_window_view(np.pad(mask, pad), 2 * r + 1, axis=axis)
+        mask = np.asarray(windows.any(axis=-1), dtype=np.bool_)
+    return mask
 
 
 def _ijk(grid: VoxelLattice, centers: NDArray[np.float64]) -> NDArray[np.int64]:
@@ -497,12 +528,6 @@ def _anchor(
     return int(np.lexsort((-ijk[:, 2], dist2))[0])
 
 
-def _dilate(cells: set[tuple[int, int]], r: int) -> set[tuple[int, int]]:
-    """Chebyshev dilation of a 2-D cell set by ``r`` cells."""
-    steps = range(-r, r + 1)
-    return {(i + di, j + dj) for i, j in cells for di in steps for dj in steps}
-
-
 def _component_from(
     occupied: set[tuple[int, int, int]],
     starts: Iterable[tuple[int, int, int]],
@@ -511,7 +536,19 @@ def _component_from(
 ) -> list[tuple[int, int, int]]:
     """The 26-connected component of ``starts`` among the occupied cells with ``k >= min_k``."""
     seen = set(starts)
-    queue = deque(seen)
+    _flood(occupied, seen, list(seen), min_k=min_k)
+    return list(seen)
+
+
+def _flood(
+    occupied: set[tuple[int, int, int]],
+    seen: set[tuple[int, int, int]],
+    frontier: Iterable[tuple[int, int, int]],
+    *,
+    min_k: int | None,
+) -> None:
+    """Grow ``seen`` in place by the cells with ``k >= min_k`` 26-connected to ``frontier``."""
+    queue = deque(frontier)
     while queue:
         ci, cj, ck = queue.popleft()
         for di, dj, dk in _NEIGHBOURS_26:
@@ -519,7 +556,6 @@ def _component_from(
             if (min_k is None or n[2] >= min_k) and n in occupied and n not in seen:
                 seen.add(n)
                 queue.append(n)
-    return list(seen)
 
 
 def _components(ijk: NDArray[np.int64]) -> list[NDArray[np.int64]]:
