@@ -127,7 +127,6 @@ lowered from the manifest by the launch and not listed):
 | `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25` |
 | `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
 | `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
-| `jog_exit_clearance_m` | `0.03` | A step whose end pose clears every checked pair by this much ends the session |
 | `chunk_validation_deadline_us` | `1000` | Declared; no check reads it today (unverified use) |
 | `self_collision_enabled`, `self_collision_margin_m` | `false`, `0.0` | Self-collision check |
 | `world_voxel_enabled`, `world_voxel_margin_m` | `false`, `0.0` | Arm links vs `/openral/world_voxels` |
@@ -225,10 +224,10 @@ arm out by hand, one joint step at a time, through every open check:
    `on_candidate_action` unchanged. Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
    is refused, a step out is admitted.
-3. The session ends when an admitted step's last row clears every checked pair by
-   `jog_exit_clearance_m` (the voxel scan band widens to it for jog steps), on
-   `/openral/jog_stop`, on any E-stop, or re-latches (`DROP_JOG_IDLE`) after
-   `jog_idle_timeout_s` without a step.
+3. The session ends only on the operator's "done" (`/openral/jog_stop`), which leaves the
+   kernel unlatched so the policy runs again; on any E-stop (latched); or it re-latches
+   (`DROP_JOG_IDLE`) after `jog_idle_timeout_s` without a step. Clearance alone never ends it:
+   the operator, who can see the arm, decides when it is clear.
 
 The open jog relaxes nothing: a pose that is in measured contact refuses every step. Moving a
 latched pair apart while it still touches is a relaxing rule, Pro behind the exemption provider

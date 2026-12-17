@@ -11,8 +11,9 @@ safety kernel decides everything (``DeployRuntime.operator_jog_enabled``):
   ramps that one joint from its measured value, holds every other joint, runs every open
   check, and drops a refused step without a latch. Whether it moved is on
   ``/openral/safety_status`` (``DROP_JOG_REFUSED`` when not).
-* ``openral jog stop`` ends the session. It also ends once a step leaves the arm clear
-  by the kernel's ``jog_exit_clearance_m``, and re-latches when left idle.
+* ``openral jog stop`` is "done": it ends the session, the kernel stays unlatched and the
+  policy runs again. Nothing else ends it but an E-stop (latched) or the kernel's idle
+  timeout (re-latches).
 
 Every command is announced on ``/openral/operator_action`` for the compliance recorder.
 Only run it while you can see the arm, at the cell or on a live camera.

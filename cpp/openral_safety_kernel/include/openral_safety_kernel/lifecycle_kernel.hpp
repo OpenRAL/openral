@@ -1218,17 +1218,11 @@ private:
   double jog_max_speed_rad_s_{0.1};
   double jog_control_period_s_{0.0};  ///< the HAL's row period; required when enabled
   double jog_idle_timeout_s_{60.0};
-  double jog_exit_clearance_m_{0.03};  ///< an admitted step this clear ends the session
   bool jog_active_{false};
   bool jog_in_flight_{false};  ///< on_candidate_action is checking a jog step
   std::chrono::steady_clock::time_point jog_last_at_{};
   std::uint64_t jog_steps_admitted_{0};
   std::uint64_t jog_steps_refused_{0};
-  /// The jog step's last row, the row being checked, and the smallest slack past its gate
-  /// margin at that last row over every check that scanned it (+inf = none did).
-  int jog_last_row_{-1};
-  int jog_check_step_{-2};
-  double jog_last_row_slack_m_{std::numeric_limits<double>::infinity()};
 
   // Latch + counters.
   bool fault_latch_{false};

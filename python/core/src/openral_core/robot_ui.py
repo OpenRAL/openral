@@ -242,6 +242,10 @@ class ManifestAction(BaseModel):
     Attributes:
         id: ``estop``, ``estop_reset``, ``prompt``, ``skill:<rskill id>``, or (#847, with
             ``DeployRuntime.operator_jog_enabled``) ``jog_start``, ``jog``, ``jog_stop``.
+            The console offers ``jog_start`` beside ``estop_reset`` while
+            ``/openral/safety_status`` is latched; while its ``drop_reason`` is
+            ``DROP_JOG_ACTIVE`` it shows ``jog`` and, in ``jog_start``'s place, ``jog_stop``
+            ("Done"), which ends the session with the kernel already unlatched.
         kind: What the dashboard does with it.
         label: Button text.
         min_role: Lowest openral.com role allowed to run it.
@@ -470,7 +474,7 @@ def build_robot_manifest(
             ManifestAction(
                 id="jog_stop",
                 kind="jog_stop",
-                label="End jog",
+                label="Done",
                 min_role="operator",
                 remote=remote_control,
             ),

@@ -382,7 +382,6 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   this->declare_parameter<double>("jog_max_speed_rad_s", 0.1);
   this->declare_parameter<double>("jog_control_period_s", 0.0);
   this->declare_parameter<double>("jog_idle_timeout_s", 60.0);
-  this->declare_parameter<double>("jog_exit_clearance_m", 0.03);
   this->declare_parameter<std::int64_t>("chunk_validation_deadline_us",
                                         kDefaultChunkValidationDeadlineUs);
 
@@ -1410,7 +1409,6 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   jog_max_speed_rad_s_ = this->get_parameter("jog_max_speed_rad_s").as_double();
   jog_control_period_s_ = this->get_parameter("jog_control_period_s").as_double();
   jog_idle_timeout_s_ = this->get_parameter("jog_idle_timeout_s").as_double();
-  jog_exit_clearance_m_ = this->get_parameter("jog_exit_clearance_m").as_double();
   jog_active_ = false;
   jog_in_flight_ = false;
   if (jog_enabled_) {
@@ -1429,8 +1427,6 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
             std::to_string(static_cast<int>(kJogMaxRows)) + " rows";
     } else if (!in(jog_idle_timeout_s_, 0.0, kJogIdleTimeoutCapS)) {
       why = "jog_idle_timeout_s must be in (0, " + std::to_string(kJogIdleTimeoutCapS) + "]";
-    } else if (!std::isfinite(jog_exit_clearance_m_) || jog_exit_clearance_m_ < 0.0) {
-      why = "jog_exit_clearance_m must be finite and >= 0";
     } else if (joint_name_to_dof_.empty()) {
       why = "it needs collision_joint_names (a jog step names its joint)";
     }
@@ -1454,9 +1450,9 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
         std::bind(&SafetyKernelLifecycleNode::on_jog_step, this, std::placeholders::_1));
     RCLCPP_INFO(this->get_logger(),
                 "safety.jog_enabled max_step_rad=%g max_speed_rad_s=%g period_s=%g "
-                "idle_timeout_s=%g exit_clearance_m=%g",
-                jog_max_step_rad_, jog_max_speed_rad_s_, jog_control_period_s_, jog_idle_timeout_s_,
-                jog_exit_clearance_m_);
+                "idle_timeout_s=%g",
+                jog_max_step_rad_, jog_max_speed_rad_s_, jog_control_period_s_,
+                jog_idle_timeout_s_);
   }
 
   diagnostics_timer_ = this->create_wall_timer(
@@ -2396,17 +2392,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       // not touch. Clamped to 0, an exempt contact reads as the band's slowest
       // rate: the most conservative reading short of a stop. A check that DID
       // trip reports and returns, so its clamped slack never scales anything.
-      // #847: a jog step's grid checks scan at least `jog_exit_clearance_m` past the margin,
-      // so its slack can tell "clear by that much" from "nothing scanned". Scan width only:
-      // a cell still trips at the margin.
-      const double scan_band_m = jog_in_flight_
-                                     ? std::max(collision_scale_proximity_m_, jog_exit_clearance_m_)
-                                     : collision_scale_proximity_m_;
       const auto note_slack = [&](const CollisionHit& h, double m) {
         const double slack = std::max(h.sweep_min_distance - m, 0.0);
-        if (jog_in_flight_ && jog_check_step_ == jog_last_row_ && slack < jog_last_row_slack_m_) {
-          jog_last_row_slack_m_ = slack;  // where the step leaves the arm
-        }
         if (slack < collision_min_slack_m) {
           collision_min_slack_m = slack;
         }
@@ -2479,7 +2466,6 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       // else the measured state); nullptr = speed and lead unknown.
       const auto check_config = [&](const double* q, int step, double extra_margin = 0.0,
                                     std::vector<Transform>* workspace_prev = nullptr) -> bool {
-        jog_check_step_ = step;  // #847: note_slack keeps the jog step's last row apart
         if (voxel_grid_.workspace_region.valid || ws_provider_measure_) {
           const bool known = workspace_prev != nullptr;
           // The lead at `q` with the jaws held at measured: the arm's push only.
@@ -2562,11 +2548,6 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // self-collision LATCH is untouched; only its contribution to the
           // velocity band is dropped, which restores the pre-#188 rate on the
           // self path and leaves the world path doing what #188 built it for.
-          if (jog_in_flight_) {
-            // #847: a jog step's clearance (its session-exit test) counts self pairs too.
-            // Only the exit reads it: a position chunk is never rate-scaled.
-            note_slack(hit, self_collision_margin_m_ + extra_margin);
-          }
           if (hit.hit) {
             report("self", WsName{'l', hit.link_a}, WsName{'l', hit.link_b}, step, hit);
             return true;
@@ -2581,10 +2562,10 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // which made this whole mechanism dead code until a real scene run
           // showed the scale going 1.0 → E-stop with nothing in between.
           voxel_grid_.provider_gate.row = step;
-          const auto hit =
-              check_voxel_collision(collision_model_, collision_scratch_, voxel_grid_,
-                                    world_voxel_margin_m_ + extra_margin, scan_band_m,
-                                    carrier_links_.empty() ? nullptr : carrier_links_.data());
+          const auto hit = check_voxel_collision(
+              collision_model_, collision_scratch_, voxel_grid_,
+              world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
+              carrier_links_.empty() ? nullptr : carrier_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
           disclose_workspace(hit, step, "");
           disclose_provider(hit, step, "");
@@ -2610,7 +2591,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           if (world_voxel_enabled_ && !contact_constrained_prediction) {
             const auto hit = check_attached_voxel_collision(collision_model_, attached_model_,
                                                             collision_scratch_, voxel_grid_,
-                                                            amargin, scan_band_m);
+                                                            amargin, collision_scale_proximity_m_);
             note_slack(hit, amargin);
             disclose_workspace(hit, step, "payload@");
             disclose_provider(hit, step, "payload@");
@@ -2682,7 +2663,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (peer_voxel_enabled_) {
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
-              world_voxel_margin_m_ + extra_margin, scan_band_m,
+              world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
               peer_unchecked_links_.empty() ? nullptr : peer_unchecked_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
           if (hit.hit) {
@@ -2693,7 +2674,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             const double amargin = attached_collision_margin_m_ + extra_margin;
             const auto phit = check_attached_voxel_collision(collision_model_, attached_model_,
                                                              collision_scratch_, peer_grid_,
-                                                             amargin, scan_band_m);
+                                                             amargin, collision_scale_proximity_m_);
             note_slack(phit, amargin);
             if (phit.hit) {
               report("peer", WsName{'a', phit.link_a}, WsName{'r', phit.link_b}, step, phit);
@@ -4315,8 +4296,6 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
         q0 + delta * static_cast<double>(s) / static_cast<double>(horizon - 1);
   }
   const std::uint64_t passed_before = chunks_passed_;
-  jog_last_row_ = static_cast<int>(horizon) - 1;
-  jog_last_row_slack_m_ = std::numeric_limits<double>::infinity();
   jog_in_flight_ = true;
   on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
   jog_in_flight_ = false;
@@ -4328,13 +4307,10 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     return;
   }
   ++jog_steps_admitted_;
-  RCLCPP_INFO(this->get_logger(),
-              "safety.jog_admitted joint=%s delta_rad=%g rows=%zu end_slack_m=%g", joint.c_str(),
-              delta, horizon, jog_last_row_slack_m_);
-  if (jog_last_row_slack_m_ >= jog_exit_clearance_m_) {
-    end_jog("clear", false);
-    return;
-  }
+  RCLCPP_INFO(this->get_logger(), "safety.jog_admitted joint=%s delta_rad=%g rows=%zu",
+              joint.c_str(), delta, horizon);
+  // The session stays open until the operator says done (/openral/jog_stop), an E-stop, or
+  // the idle timeout: clearance alone never hands the robot back to a policy.
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
                     "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
                     kNoCorrelationId);

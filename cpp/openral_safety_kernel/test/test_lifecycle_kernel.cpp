@@ -11120,7 +11120,6 @@ std::vector<rclcpp::Parameter> jog_params(double idle_timeout_s = 60.0) {
   p.emplace_back("jog_max_speed_rad_s", 0.25);
   p.emplace_back("jog_control_period_s", 0.1);
   p.emplace_back("jog_idle_timeout_s", idle_timeout_s);
-  p.emplace_back("jog_exit_clearance_m", 0.03);
   return p;
 }
 
@@ -11188,8 +11187,9 @@ openral_msgs::msg::ActionChunk pair_position_chunk(double q0, double q1) {
 
 // The issue's case: a policy chunk stops predictively while the measured pose is clear.
 // The operator opens a jog session; a policy chunk cannot move the robot meanwhile; a step
-// toward the contact is refused without a latch; a step away is admitted and, once the
-// arm is clear by jog_exit_clearance_m, the session ends and policies move it again.
+// toward the contact is refused without a latch; a step away is admitted. However clear the
+// arm ends up, the session stays open until the operator says done (/openral/jog_stop); only
+// then do policies move it again.
 TEST_F(LifecycleKernelTest, AJogStepLeavesAStopAndAStepDeeperIsRefusedWithoutALatch) {
   JogRig rig("kernel_jog_recovers", jog_params());
   ASSERT_TRUE(rig.activate());
@@ -11222,17 +11222,25 @@ TEST_F(LifecycleKernelTest, AJogStepLeavesAStopAndAStepDeeperIsRefusedWithoutALa
   EXPECT_FALSE(rig.jog("j1", 0.06, feed));
   EXPECT_EQ(rig.node->jog_steps_refused(), 2U);
 
-  // Away: 0.21 -> 0.26, clear by 0.06 m >= 0.03 m. Admitted; the session ends.
+  // Away: 0.21 -> 0.26, clear by 0.06 m. Admitted; the session stays open.
   EXPECT_TRUE(rig.jog("j1", 0.05, feed));
-  EXPECT_FALSE(rig.node->jog_active()) << "clear by jog_exit_clearance_m ends the session";
+  EXPECT_TRUE(rig.node->jog_active()) << "clearance alone never ends the session";
   EXPECT_FALSE(rig.node->fault_latched());
   q1 = 0.26;
   rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed, 300))
+      << "a policy chunk still waits for done";
+
+  // Done: the session ends unlatched and normal checks resume.
+  const auto done = rig.call(rig.stop);
+  ASSERT_TRUE(done.has_value());
+  EXPECT_TRUE(done->success) << done->message;
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched());
   EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.5), feed)) << "normal checks resume";
 }
 
-// An admitted step that leaves the arm closer than jog_exit_clearance_m keeps the session
-// open, and its chunk is the ramp from the measured pose: 0.05 rad in 0.025 rad rows.
+// An admitted step's chunk is the ramp from the measured pose: 0.05 rad in 0.025 rad rows.
 TEST_F(LifecycleKernelTest, AJogStepIsARampFromTheMeasuredPoseAndKeepsTheSessionWhileClose) {
   JogRig rig("kernel_jog_ramp", jog_params());
   std::vector<openral_msgs::msg::ActionChunk> published;
@@ -11245,7 +11253,7 @@ TEST_F(LifecycleKernelTest, AJogStepIsARampFromTheMeasuredPoseAndKeepsTheSession
   EXPECT_FALSE(rig.offer(pair_position_chunk(0.1, 0.1), feed));
   ASSERT_TRUE(rig.node->fault_latched());
   ASSERT_TRUE(rig.call(rig.start).value().success);
-  EXPECT_TRUE(rig.jog("j1", 0.01, feed));  // 0.22: clear by 0.02 < 0.03
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));  // 0.22: clear by 0.02
   EXPECT_TRUE(rig.node->jog_active());
   rig.feed_for(feed, 100);
   ASSERT_FALSE(published.empty());
@@ -11261,6 +11269,47 @@ TEST_F(LifecycleKernelTest, AJogStepIsARampFromTheMeasuredPoseAndKeepsTheSession
   EXPECT_TRUE(stopped->success);
   EXPECT_FALSE(rig.node->jog_active());
   EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// The console's flow: the operator presses E-STOP, then chooses to jog instead of releasing.
+// A jog opens from that latch, steps move the arm, and only "done" (/openral/jog_stop) hands
+// it back to the policy, already unlatched. A second E-STOP during the session ends it latched.
+TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnlatched) {
+  JogRig rig("kernel_jog_from_estop", jog_params());
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  double q1 = 0.5;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, q1)); };
+  rig.feed_for(feed, 100);
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(10));
+    }
+  };
+  latch();
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  q1 = 0.52;
+  rig.feed_for(feed, 100);
+  EXPECT_TRUE(rig.node->jog_active());
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.6), feed, 300)) << "no policy until done";
+  ASSERT_TRUE(rig.call(rig.stop).value().success);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched()) << "done leaves the robot unlatched";
+  EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.6), feed)) << "the policy runs again";
+
+  // E-STOP mid-session ends the session latched; no step moves the arm after it.
+  latch();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  latch();
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.jog("j1", 0.02, feed));
 }
 
 // The open kernel relaxes nothing: from a MEASURED contact (row 0 of every step is in
@@ -11284,7 +11333,7 @@ TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsR
   EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.21), feed)) << "the measured pose violates";
   ASSERT_TRUE(rig.node->fault_latched());
   ASSERT_TRUE(rig.call(rig.start).value().success);
-  EXPECT_TRUE(rig.jog("j1", 0.005, feed));  // clear by 0.015: the session stays open
+  EXPECT_TRUE(rig.jog("j1", 0.005, feed));  // clear by 0.015
   EXPECT_TRUE(rig.node->jog_active());
   rig.feed_for(feed, 100);
   ASSERT_FALSE(published.empty());
@@ -11343,9 +11392,9 @@ TEST_F(LifecycleKernelTest, AJogNeedsAStopAndAnIdleSessionReLatches) {
 // Every jog bound is refused at configure outside its range, never clamped.
 TEST_F(LifecycleKernelTest, JogBoundsOutsideTheirCapsRefuseConfigure) {
   const std::vector<std::pair<std::string, double>> bad = {
-      {"jog_max_step_rad", 0.06},    {"jog_max_step_rad", 0.0},     {"jog_max_speed_rad_s", 0.3},
-      {"jog_control_period_s", 0.0}, {"jog_idle_timeout_s", 301.0}, {"jog_exit_clearance_m", -0.01},
-      {"jog_max_speed_rad_s", 1e-9},  // too many rows per step
+      {"jog_max_step_rad", 0.06},    {"jog_max_step_rad", 0.0},
+      {"jog_max_speed_rad_s", 0.3},  {"jog_control_period_s", 0.0},
+      {"jog_idle_timeout_s", 301.0}, {"jog_max_speed_rad_s", 1e-9},  // too many rows per step
   };
   for (const auto& [name, value] : bad) {
     auto params = jog_params();
