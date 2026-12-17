@@ -14451,6 +14451,15 @@ class DeployRuntime(BaseModel):
     payload touching the robot or a peer, still latch. Default off (every world contact
     latches). **Sim-only until Safety-WG review**: ``openral deploy run`` and the launch on a
     non-sim HAL refuse it."""
+    operator_jog_enabled: bool = False
+    """Let an operator recover a latched stop by jogging one joint at a time (#847): the
+    safety kernel's ``/openral/jog_start`` opens a session from a stop, each
+    ``/openral/jog_step`` (one joint, at most 0.02 rad, ramped from the measured pose at
+    <= 0.1 rad/s per ``action_spec.control_freq_hz`` row) runs every open check, and a
+    refused step is dropped without a latch. Nothing else moves the robot meanwhile; an
+    idle session re-latches after 60 s. Refusal-only: the open kernel relaxes no check, so a
+    step out of a real overlap is refused (tolerating it is an ADR-0121 exemption provider's).
+    Sim and real. Default off. Backward-compatible addition."""
     payload_sweep_clear_enabled: bool = False
     """Turn on the octomap bridge's payload clearing in the OCTREE (its
     ``payload_sweep_clear_service`` = octomap_server's ``~/clear_bbox``): every

@@ -3059,6 +3059,34 @@ def _workspace_contact_kernel_params(
     }
 
 
+def _operator_jog_kernel_params(enabled: bool, description: RobotDescription) -> dict[str, object]:
+    """The safety kernel's operator-jog params (#847, ``DeployRuntime.operator_jog_enabled``).
+
+    Off: ``{"jog_enabled": False}``. On: the jog row period is the manifest's
+    ``action_spec.control_freq_hz`` (the HAL plays one row per control period, so the
+    kernel's per-row speed cap is a real speed); step, speed, idle and exit bounds keep
+    the kernel's defaults. Sim and real: the open rule relaxes no check.
+
+    Raises:
+        ROSConfigError: Enabled for a robot with no ``action_spec.control_freq_hz``.
+
+    Example:
+        >>> _operator_jog_kernel_params(False, None)
+        {'jog_enabled': False}
+    """
+    if not enabled:
+        return {"jog_enabled": False}
+    rate_hz = description.control_rate_hz
+    if rate_hz is None or not rate_hz > 0.0:
+        from openral_core.exceptions import ROSConfigError
+
+        raise ROSConfigError(
+            f"operator_jog_enabled: robot {description.name!r} declares no "
+            "action_spec.control_freq_hz, so a jog step's row period is unknown."
+        )
+    return {"jog_enabled": True, "jog_control_period_s": 1.0 / float(rate_hz)}
+
+
 def _depth_camera(description: RobotDescription) -> str:
     """Name of the manifest's first depth sensor with intrinsics, else ``""``.
 
@@ -4673,6 +4701,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 f"hal_mode={hal_mode!r}."
             )
         kernel_params = {**kernel_params, "payload_world_contact_refuses": True}
+    # Operator jog recovery from a latched stop (#847). Sim and real; refusal-only.
+    kernel_params = {
+        **kernel_params,
+        **_operator_jog_kernel_params(
+            LaunchConfiguration("operator_jog_enabled").perform(context).lower() == "true",
+            description,
+        ),
+    }
     # Grasp-target exemption (real pick-and-place design §2.1; ADR draft in
     # docs/reference/real-pick-place-adr-drafts.md). The allowlist is ALWAYS the manifest's
     # gripper links — every `role: gripper` jaw and its mimic follower jaw — on or off, so
@@ -7915,6 +7951,15 @@ def generate_launch_description() -> LaunchDescription:
                 "Safety kernel: a carried payload touching the world refuses the chunk "
                 "without latching; the robot's own links still e-stop (DeployRuntime."
                 "payload_world_contact_refuses; sim-only until Safety-WG review). Default off."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "operator_jog_enabled",
+            default_value="false",
+            description=(
+                "Safety kernel: an operator may recover a latched stop by jogging one joint "
+                "at a time through every open check (/openral/jog_start, /openral/jog_step; "
+                "DeployRuntime.operator_jog_enabled, #847). Sim and real. Default off."
             ),
         ),
         DeclareLaunchArgument(

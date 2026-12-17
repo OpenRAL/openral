@@ -53,6 +53,14 @@ inline constexpr double kDefaultEstopResetCooldownSec = 0.5;
 /// well under this on the reference host (≤1 ms target).
 inline constexpr std::int64_t kDefaultChunkValidationDeadlineUs = 1000;
 
+/// #847 operator jog: hard caps on its parameters, enforced at configure.
+/// A value above a cap is refused, never clamped.
+inline constexpr double kJogMaxStepCapRad = 0.05;    ///< one jog step's joint travel
+inline constexpr double kJogMaxSpeedCapRadS = 0.25;  ///< a jog row's joint speed
+inline constexpr double kJogIdleTimeoutCapS = 300.0;
+/// Rows per jog step at most: bounds `jog_max_step_rad / (speed * period)`.
+inline constexpr double kJogMaxRows = 1000.0;
+
 /// Hard caps on the world-voxel freshness parameters, enforced at configure
 /// whenever `world_voxel_enabled` (hazard log Entries 033/034). Mirror
 /// `openral_core.DeployRuntime`'s caps (`world_voxel_deadline_s <= 2.0`,
@@ -225,6 +233,10 @@ public:
   std::size_t exemption_provider_extra_jaws() const noexcept {
     return provider_ != nullptr && provider_hands_valid_ ? provider_hands_.extra_links.count() : 0U;
   }
+  /// #847: an operator jog session is open (only `/openral/jog_step` moves the robot).
+  bool jog_active() const noexcept { return jog_active_; }
+  std::uint64_t jog_steps_admitted() const noexcept { return jog_steps_admitted_; }
+  std::uint64_t jog_steps_refused() const noexcept { return jog_steps_refused_; }
 
 private:
   // Topic callbacks.
@@ -232,6 +244,24 @@ private:
   void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg);
   void on_estop_reset(const std_srvs::srv::Trigger::Request::SharedPtr request,
                       const std_srvs::srv::Trigger::Response::SharedPtr response);
+
+  // #847 operator jog. `on_jog_start` opens a session from a latched stop (same
+  // cooldown as a reset); `on_jog_step` turns one bounded single-joint step into a
+  // full-row JOINT_POSITION chunk from the measured pose and runs it through every
+  // check `on_candidate_action` runs, where a refusal drops the step without
+  // latching. `end_jog` closes the session; `relatch` re-latches the stop.
+  void on_jog_start(const std_srvs::srv::Trigger::Request::SharedPtr request,
+                    const std_srvs::srv::Trigger::Response::SharedPtr response);
+  void on_jog_stop(const std_srvs::srv::Trigger::Request::SharedPtr request,
+                   const std_srvs::srv::Trigger::Response::SharedPtr response);
+  void on_jog_step(const sensor_msgs::msg::JointState::SharedPtr msg);
+  void end_jog(const char* reason, bool relatch);
+  // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
+  void refuse_jog_step(const std::string& detail);
+  // Clear the latch exactly as /openral/estop_reset does (cooldown checked by the caller).
+  void clear_latch();
+  // Whether the post-stop cooldown has elapsed; `why` names the shortfall when not.
+  bool reset_cooldown_elapsed(std::string& why) const;
 
   // Diagnostics heartbeat (1 Hz).
   void publish_diagnostics();
@@ -562,6 +592,9 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnostics_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr estop_reset_srv_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr jog_start_srv_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr jog_stop_srv_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr jog_step_sub_;
   rclcpp::TimerBase::SharedPtr diagnostics_timer_;
 
   // Every parameter is configuration, fixed once the node leaves UNCONFIGURED:
@@ -1178,6 +1211,24 @@ private:
 
   // Runtime parameters.
   double estop_reset_cooldown_s_{kDefaultEstopResetCooldownSec};
+
+  // #847 operator jog (refusal-only: a jog step passes every open check or is dropped).
+  bool jog_enabled_{false};
+  double jog_max_step_rad_{0.02};
+  double jog_max_speed_rad_s_{0.1};
+  double jog_control_period_s_{0.0};  ///< the HAL's row period; required when enabled
+  double jog_idle_timeout_s_{60.0};
+  double jog_exit_clearance_m_{0.03};  ///< an admitted step this clear ends the session
+  bool jog_active_{false};
+  bool jog_in_flight_{false};  ///< on_candidate_action is checking a jog step
+  std::chrono::steady_clock::time_point jog_last_at_{};
+  std::uint64_t jog_steps_admitted_{0};
+  std::uint64_t jog_steps_refused_{0};
+  /// The jog step's last row, the row being checked, and the smallest slack past its gate
+  /// margin at that last row over every check that scanned it (+inf = none did).
+  int jog_last_row_{-1};
+  int jog_check_step_{-2};
+  double jog_last_row_slack_m_{std::numeric_limits<double>::infinity()};
 
   // Latch + counters.
   bool fault_latch_{false};

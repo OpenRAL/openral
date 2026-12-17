@@ -1,0 +1,196 @@
+"""``openral jog`` — recover a latched stop by hand, one joint step at a time (#847).
+
+The headless twin of the dashboard's ``jog_start`` / ``jog`` / ``jog_stop`` actions. The
+safety kernel decides everything (``DeployRuntime.operator_jog_enabled``):
+
+* ``openral jog start`` calls ``/openral/jog_start``, which opens a session only from a
+  latched stop (after the reset cooldown) and clears the kernel's latch; the HAL and
+  runner are then un-latched with ``/openral/estop_cleared``, as a reset does. Until the
+  session ends the kernel drops every chunk but a jog step.
+* ``openral jog step JOINT DELTA`` sends one step on ``/openral/jog_step``. The kernel
+  ramps that one joint from its measured value, holds every other joint, runs every open
+  check, and drops a refused step without a latch. Whether it moved is on
+  ``/openral/safety_status`` (``DROP_JOG_REFUSED`` when not).
+* ``openral jog stop`` ends the session. It also ends once a step leaves the arm clear
+  by the kernel's ``jog_exit_clearance_m``, and re-latches when left idle.
+
+Every command is announced on ``/openral/operator_action`` for the compliance recorder.
+Only run it while you can see the arm, at the cell or on a live camera.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+
+import typer
+
+from openral_cli._dds_scope import (
+    ROBOT_OPTION_HELP,
+    join_robot_scope_or_exit,
+    require_robot_on_graph,
+)
+from openral_cli.estop import announce_operator_action, broadcast_estop_cleared
+
+__all__ = ["JOG_START_SERVICE", "JOG_STEP_TOPIC", "JOG_STOP_SERVICE", "jog_app"]
+
+JOG_START_SERVICE = "/openral/jog_start"
+JOG_STOP_SERVICE = "/openral/jog_stop"
+JOG_STEP_TOPIC = "/openral/jog_step"
+
+jog_app = typer.Typer(
+    name="jog",
+    help="Operator jog out of a latched stop (#847). Requires a sourced ROS 2 install.",
+    no_args_is_help=True,
+)
+
+_OPERATOR = typer.Option(
+    "", help="Who is jogging, recorded pseudonymously (HMAC under $OPENRAL_ACTOR_KEY)."
+)
+_ROBOT = typer.Option(None, "--robot", help=ROBOT_OPTION_HELP)
+_WAIT = typer.Option(5.0, help="Seconds to wait for the kernel to appear and answer.")
+
+
+def _node(cmd: str, robot: str | None, wait_s: float) -> object:
+    """Join the robot's ROS scope and return a node on it; exits 2 without rclpy."""
+    join_robot_scope_or_exit(cmd, robot_id=robot)  # before rclpy.init() (#557)
+    try:
+        import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    except ImportError as exc:
+        typer.echo(f"{cmd}: cannot import rclpy ({exc!s}); source ROS first.", err=True)
+        raise typer.Exit(code=2) from exc
+    from openral_core.ros_security import (  # noqa: PLC0415  # reason: lazy CLI import
+        default_operator_enclave,
+    )
+
+    default_operator_enclave(os.environ)  # under SROS2 only the operator enclave may jog
+    rclpy.init()
+    node = rclpy.create_node("openral_cli_jog")
+    require_robot_on_graph(cmd, node, robot_id=robot, timeout_s=wait_s)
+    return node
+
+
+def _trigger(cmd: str, node: object, service: str, wait_s: float) -> str:
+    """Call a ``std_srvs/Trigger``; exit 3 unanswered, 1 refused; return its message."""
+    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    from std_srvs.srv import Trigger  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    client = node.create_client(Trigger, service)  # type: ignore[attr-defined]
+    if not client.wait_for_service(timeout_sec=wait_s):
+        typer.echo(f"{cmd}: {service} not offered — is operator_jog_enabled on?", err=True)
+        raise typer.Exit(code=3)
+    future = client.call_async(Trigger.Request())
+    rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
+    response = future.result() if future.done() else None
+    if response is None:
+        typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
+        raise typer.Exit(code=3)
+    if not response.success:
+        typer.echo(f"{cmd}: the kernel refused ({response.message!r}).", err=True)
+        raise typer.Exit(code=1)
+    return str(response.message)
+
+
+@jog_app.command("start")
+def jog_start_command(
+    operator: str = _OPERATOR, robot: str | None = _ROBOT, wait_s: float = _WAIT
+) -> None:
+    """Open a jog session from a latched stop, then un-latch the HAL and runner.
+
+    Exit codes: 0 open; 1 refused (nothing latched, the cooldown); 2 no rclpy; 3 no kernel.
+
+    Example::
+
+        openral jog start --robot openarm
+    """
+    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    cmd = "openral jog start"
+    node = _node(cmd, robot, wait_s)
+    try:
+        # Opening a session clears the latch: the recorder files it as a reset.
+        announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
+        typer.echo(f"{cmd}: {_trigger(cmd, node, JOG_START_SERVICE, wait_s)}")
+        n = broadcast_estop_cleared(node, wait_s, cmd)
+        typer.echo(f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it.")
+    finally:
+        rclpy.try_shutdown()
+
+
+@jog_app.command("step")
+def jog_step_command(
+    joint: str = typer.Argument(..., help="The joint to move (a manifest joint name)."),
+    delta: float = typer.Argument(..., help="Signed step in rad (the kernel caps it at 0.02)."),
+    operator: str = _OPERATOR,
+    robot: str | None = _ROBOT,
+    wait_s: float = _WAIT,
+) -> None:
+    """Send one jog step; the kernel admits it or drops it (see /openral/safety_status).
+
+    Exit codes: 0 delivered; 2 no rclpy or a bad delta; 3 no kernel subscribed.
+
+    Example::
+
+        openral jog step openarm_left_joint4 -- -0.02
+    """
+    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        QoSDurabilityPolicy,
+        QoSProfile,
+        QoSReliabilityPolicy,
+    )
+    from sensor_msgs.msg import JointState  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    cmd = "openral jog step"
+    if not math.isfinite(delta) or delta == 0.0:
+        typer.echo(f"{cmd}: delta must be a finite non-zero number.", err=True)
+        raise typer.Exit(code=2)
+    node = _node(cmd, robot, wait_s)
+    try:
+        announce_operator_action(node, "jog", operator, wait_s, detail=f"{joint} {delta}")
+        # The kernel's QoS: control class, one command, never replayed late.
+        qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=1,
+        )
+        pub = node.create_publisher(JointState, JOG_STEP_TOPIC, qos)  # type: ignore[attr-defined]
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline and pub.get_subscription_count() == 0:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        if pub.get_subscription_count() == 0:
+            typer.echo(f"{cmd}: no kernel on {JOG_STEP_TOPIC}; is the jog enabled?", err=True)
+            raise typer.Exit(code=3)
+        msg = JointState()
+        msg.header.stamp = node.get_clock().now().to_msg()  # type: ignore[attr-defined]
+        msg.name = [joint]
+        msg.position = [delta]
+        pub.publish(msg)
+        flush_deadline = time.monotonic() + 0.3
+        while time.monotonic() < flush_deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        typer.echo(f"{cmd}: sent {joint} {delta:+g} rad; /openral/safety_status says if it moved.")
+    finally:
+        rclpy.try_shutdown()
+
+
+@jog_app.command("stop")
+def jog_stop_command(
+    operator: str = _OPERATOR, robot: str | None = _ROBOT, wait_s: float = _WAIT
+) -> None:
+    """End the jog session; normal checks resume for every chunk.
+
+    Example::
+
+        openral jog stop --robot openarm
+    """
+    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    cmd = "openral jog stop"
+    node = _node(cmd, robot, wait_s)
+    try:
+        announce_operator_action(node, "jog", operator, wait_s, detail="stop")
+        typer.echo(f"{cmd}: {_trigger(cmd, node, JOG_STOP_SERVICE, wait_s)}")
+    finally:
+        rclpy.try_shutdown()

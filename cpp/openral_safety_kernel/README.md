@@ -52,6 +52,8 @@ The base is not checked here (see [Base motion](#what-the-kernel-does-not-check-
 | pub | `/openral/safety/external_torque` | `sensor_msgs/JointState` (`effort` = estimate, N·m) | BEST_EFFORT, VOLATILE, KL=5 (`force_observer_enabled`) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray`, 1 Hz | KL=1 |
 | srv | `/openral/estop_reset` | `std_srvs/Trigger` | — |
+| srv | `/openral/jog_start`, `/openral/jog_stop` | `std_srvs/Trigger` | — (`jog_enabled`) |
+| sub | `/openral/jog_step` | `sensor_msgs/JointState` (one name, `position` = signed step, rad) | RELIABLE, VOLATILE, KL=1 (`jog_enabled`) |
 
 `/openral/candidate_action` and `/openral/safe_action` deliberately use `KEEP_LAST=50`, not
 CLAUDE.md §2's control profile (`KEEP_LAST=1`): several slots (arm, gripper, base) are published
@@ -78,6 +80,9 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | workspace brake: refused command held for half the cap | `false` | `HOLD_WORKSPACE` |
 | workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
+| jog session open (policy chunks dropped) | `false` | `DROP_JOG_ACTIVE` |
+| jog step refused | `false` | `DROP_JOG_REFUSED` |
+| jog session left idle | `true` | `DROP_JOG_IDLE` |
 
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in
 old bags). Rules that make the durable value trustworthy:
@@ -118,6 +123,11 @@ lowered from the manifest by the launch and not listed):
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
 | `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted |
+| `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
+| `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25` |
+| `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
+| `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
+| `jog_exit_clearance_m` | `0.03` | A step whose end pose clears every checked pair by this much ends the session |
 | `chunk_validation_deadline_us` | `1000` | Declared; no check reads it today (unverified use) |
 | `self_collision_enabled`, `self_collision_margin_m` | `false`, `0.0` | Self-collision check |
 | `world_voxel_enabled`, `world_voxel_margin_m` | `false`, `0.0` | Arm links vs `/openral/world_voxels` |
@@ -196,6 +206,31 @@ path that bypasses E-stop.
 
 Non-latching drops (unavailable inputs, advisory refusal) publish a `FailureTrigger` but no
 E-stop; motion resumes when a fresh input lands.
+
+### Operator jog (#847) — default off
+
+A predictive stop can leave a pose from which every policy chunk is refused, so the only exit
+was a restart. With `jog_enabled` (`DeployRuntime.operator_jog_enabled`) an operator moves the
+arm out by hand, one joint step at a time, through every open check:
+
+1. `/openral/jog_start` opens a session only from a latch, after `estop_reset_cooldown_s`; it
+   clears the latch like a reset (`openral jog start` and the dashboard then publish
+   `/openral/estop_cleared`). While it is open every policy chunk drops (`DROP_JOG_ACTIVE`,
+   no latch).
+2. Each `/openral/jog_step` (one joint, a signed step ≤ `jog_max_step_rad`, never a base dof,
+   with a fresh measured state) becomes a ramp from the measured pose at
+   `jog_max_speed_rad_s`, every other joint held at its measured value, and runs through
+   `on_candidate_action` unchanged. Any violation refuses the step without a latch
+   (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
+   is refused, a step out is admitted.
+3. The session ends when an admitted step's last row clears every checked pair by
+   `jog_exit_clearance_m` (the voxel scan band widens to it for jog steps), on
+   `/openral/jog_stop`, on any E-stop, or re-latches (`DROP_JOG_IDLE`) after
+   `jog_idle_timeout_s` without a step.
+
+The open jog relaxes nothing: a pose that is in measured contact refuses every step. Moving a
+latched pair apart while it still touches is a relaxing rule, Pro behind the exemption provider
+(ADR-0121). Base dofs are not jogged (the kernel's FK zeroes them).
 
 ## Checks
 

@@ -2267,6 +2267,8 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         argv_template.append("payload_sweep_clear_enabled:=true")
     if rt is not None and rt.payload_world_contact_refuses:
         argv_template.append("payload_world_contact_refuses:=true")
+    if rt is not None and rt.operator_jog_enabled:
+        argv_template.append("operator_jog_enabled:=true")
     if rt is not None and rt.exemption_provider:
         argv_template.append(f"exemption_provider:={rt.exemption_provider}")
     # The #418 object tracker: forwarded only when on, so the off path's argv is unchanged.

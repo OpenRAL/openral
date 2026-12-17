@@ -88,6 +88,16 @@ uint8 DROP_WORKSPACE_HOLD_EXHAUSTED = 110
 # e-stop is kept for the robot's own links touching the world, itself or a peer.
 uint8 DROP_PAYLOAD_WORLD          = 111
 
+# #847 operator jog. While a jog session is open (`/openral/jog_start` from a
+# latched stop), only `/openral/jog_step` moves the robot: every other chunk is
+# dropped with DROP_JOG_ACTIVE (latched false). A jog step that fails any open
+# check is dropped with DROP_JOG_REFUSED and nothing latches. A session left idle
+# past `jog_idle_timeout_s` re-latches with DROP_JOG_IDLE (latched true); a reset
+# or a new jog session is needed.
+uint8 DROP_JOG_ACTIVE             = 112
+uint8 DROP_JOG_REFUSED            = 113
+uint8 DROP_JOG_IDLE               = 114
+
 # Not a drop: the kernel is publishing a hold in place of a refused command and
 # has done so for half the cap above. Nothing is dropped and nothing is latched;
 # the next accepted chunk publishes DROP_NONE.

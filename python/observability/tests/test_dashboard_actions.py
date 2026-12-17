@@ -525,3 +525,71 @@ async def test_prompts_go_through_the_persistent_publisher(
     assert none.status_code == 503
     assert "prompt router" in none.json()["error"]
     assert not [c for c in _calls(log) if c[:1] == ["prompt"]]  # the CLI never ran
+
+
+# ── #847 operator jog ─────────────────────────────────────────────────────────
+
+
+def _jog_manifest() -> RobotManifest:
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml"))
+    return build_robot_manifest(
+        robot,
+        DeployRuntime(enable_reasoner=True, operator_jog_enabled=True),
+        [],
+        bridge_on=False,
+        write_controls=False,
+        remote_control=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Path]) -> None:
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    async with _client(store) as client:
+        resp = await client.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        assert resp.status_code == 200, resp.text
+        start = await client.post("/api/actions/jog_start", json={"args": {}})
+        bad = [
+            await client.post("/api/actions/jog", json={"args": args})
+            for args in (
+                {"joint": joint.name, "delta": 0.5},  # over the step the manifest offers
+                {"joint": joint.name, "delta": 0},
+                {"joint": "no_such_joint", "delta": 0.01},
+                {"joint": joint.name},
+            )
+        ]
+        step_args = {"joint": joint.name, "delta": -0.01}
+        step = await client.post("/api/actions/jog", json={"args": step_args})
+        stop = await client.post("/api/actions/jog_stop", json={"args": {}})
+    assert start.status_code == 200, start.text
+    assert store.snapshot()["topics"]["safety"]["estopped"] is False
+    assert [r.status_code for r in bad] == [400, 400, 400, 400]
+    assert step.status_code == 200, step.text
+    assert stop.status_code == 200, stop.text
+    calls = _calls(log)
+    assert ["service", "call", "/openral/jog_start", "std_srvs/srv/Trigger", "{}"] in calls
+    assert ["service", "call", "/openral/jog_stop", "std_srvs/srv/Trigger", "{}"] in calls
+    pub = next(c for c in calls if "/openral/jog_step" in c)
+    assert pub[-2] == "sensor_msgs/msg/JointState"
+    assert json.loads(pub[-1]) == {"name": [joint.name], "position": [-0.01]}
+    # Opening clears the latch (filed as a reset); each step and the stop are announced.
+    assert [(a["action"], a["detail"]) for a in _announced(log)] == [
+        ("estop_reset", "jog_start"),
+        ("jog", f"{joint.name} -0.01"),
+        ("jog", "stop"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_jog_start_leaves_the_robot_latched(ros2: Callable[[str], Path]) -> None:
+    ros2("reset_cooldown")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    async with _client(store) as client:
+        await client.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        resp = await client.post("/api/actions/jog_start", json={"args": {}})
+    assert resp.status_code == 409, resp.text
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True

@@ -32,6 +32,7 @@ import io
 import ipaddress
 import itertools
 import json
+import math
 import mimetypes
 import os
 import re
@@ -637,6 +638,89 @@ async def _estop_reset_response(estop: Any = None) -> JSONResponse:
     )
 
 
+async def _jog_service_response(service: str, estop: Any = None) -> JSONResponse:
+    """Call the kernel's ``/openral/jog_start`` or ``/openral/jog_stop`` (#847).
+
+    ``std_srvs/Trigger`` through ``ros2 service call``, like the reset. Opening a session
+    clears the kernel's latch, so the HAL and runner are un-latched the way a reset does
+    (``/openral/estop_cleared``); the kernel then drops every chunk but a jog step until the
+    session ends. A refusal (nothing latched, the cooldown) is HTTP 409 with the kernel's
+    message.
+    """
+    ros2 = shutil.which("ros2")
+    if ros2 is None:
+        return _error(503, "`ros2` not on PATH; source the workspace install first")
+    proc = await asyncio.create_subprocess_exec(
+        ros2,
+        "service",
+        "call",
+        service,
+        "std_srvs/srv/Trigger",
+        "{}",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return _error(504, f"{service} timed out after 15 s — is the jog enabled on the kernel?")
+    stdout = stdout_b.decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0:
+        return _error(502, f"ros2 service call {service} failed: {stderr_b.decode().strip()}")
+    accepted = "success=True" in stdout
+    if accepted and service == "/openral/jog_start":
+        if estop is not None and estop.available:
+            estop.clear()
+        else:
+            await _publish_estop_cleared()
+    return JSONResponse(
+        {
+            "ok": accepted,
+            "accepted": accepted,
+            "stdout": stdout,
+            **({} if accepted else {"error": f"the kernel refused {service}"}),
+        },
+        status_code=200 if accepted else 409,
+    )
+
+
+async def _jog_step_response(joint: str, delta: float) -> JSONResponse:
+    """Send one jog step to the safety kernel's ``/openral/jog_step`` (#847).
+
+    The kernel turns it into a ramp from the measured pose and runs every open check;
+    whether it moved is on ``/openral/safety_status`` (``DROP_JOG_REFUSED`` when not).
+    ``accepted`` here means delivered to the kernel, never admitted.
+    """
+    ros2 = shutil.which("ros2")
+    if ros2 is None:
+        return _error(503, "`ros2` not on PATH; source the workspace install first")
+    payload = json.dumps({"name": [joint], "position": [delta]})
+    proc = await asyncio.create_subprocess_exec(
+        ros2,
+        "topic",
+        "pub",
+        "--once",
+        "--wait-matching-subscriptions",
+        "1",
+        "/openral/jog_step",
+        "sensor_msgs/msg/JointState",
+        payload,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return _error(504, "jog step not delivered in 10 s — is the jog enabled on the kernel?")
+    if proc.returncode != 0:
+        return _error(502, f"ros2 topic pub /openral/jog_step failed: {stderr_b.decode().strip()}")
+    return JSONResponse({"ok": True, "accepted": True})
+
+
 async def _publish_estop_cleared() -> None:
     """Broadcast /openral/estop_cleared so latching nodes (HAL, runner) resume.
 
@@ -1125,7 +1209,7 @@ def _action_refusal(action: ManifestAction, principal: Principal) -> str | None:
     return None
 
 
-async def _run_action(  # noqa: PLR0911  # reason: one return per action kind / failure
+async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per action kind / failure
     request: Request, action: ManifestAction
 ) -> JSONResponse:
     """Dispatch an authorised action; E-STOP first, before anything that could fail."""
@@ -1165,6 +1249,29 @@ async def _run_action(  # noqa: PLR0911  # reason: one return per action kind / 
         if resp.status_code == http.HTTPStatus.OK:
             app_state.store.set_estopped(False)
         return resp
+    if action.kind == "jog_start":
+        # Opening a session clears the latch: the recorder files it as a reset by this actor.
+        await _announce_operator_action("estop_reset", principal, client_ip, "jog_start")
+        resp = await _jog_service_response("/openral/jog_start", app_state.estop)
+        if resp.status_code == http.HTTPStatus.OK:
+            app_state.store.set_estopped(False)
+        return resp
+    if action.kind == "jog_stop":
+        await _announce_operator_action("jog", principal, client_ip, "stop")
+        return await _jog_service_response("/openral/jog_stop")
+    if action.kind == "jog":
+        joint, delta = args.get("joint"), args.get("delta")
+        # Checked here too: a manifest action may carry no ``args_schema``.
+        if (
+            not isinstance(joint, str)
+            or not joint
+            or isinstance(delta, bool)
+            or not isinstance(delta, int | float)
+            or not math.isfinite(delta)
+        ):
+            return _error(400, "invalid args: 'joint' must be a name and 'delta' a finite number")
+        await _announce_operator_action("jog", principal, client_ip, f"{joint} {delta}")
+        return await _jog_step_response(joint, float(delta))
     if action.kind == "prompt":
         text = args.get("text")
         if not isinstance(text, str) or not text.strip():

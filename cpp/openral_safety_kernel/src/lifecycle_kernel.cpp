@@ -373,6 +373,16 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // CLAUDE.md §1.4: declare parameters at construction; don't depend on
   // launch-file presence.
   this->declare_parameter<double>("estop_reset_cooldown_s", kDefaultEstopResetCooldownSec);
+  // #847 operator jog: a person moves one joint at a time out of a latched stop,
+  // every step through every open check, a refused step dropped without a latch.
+  // Off by default; sim and real. `jog_control_period_s` is the HAL's row period
+  // (the jog speed cap is per row) and is required when enabled.
+  this->declare_parameter<bool>("jog_enabled", false);
+  this->declare_parameter<double>("jog_max_step_rad", 0.02);
+  this->declare_parameter<double>("jog_max_speed_rad_s", 0.1);
+  this->declare_parameter<double>("jog_control_period_s", 0.0);
+  this->declare_parameter<double>("jog_idle_timeout_s", 60.0);
+  this->declare_parameter<double>("jog_exit_clearance_m", 0.03);
   this->declare_parameter<std::int64_t>("chunk_validation_deadline_us",
                                         kDefaultChunkValidationDeadlineUs);
 
@@ -1394,6 +1404,61 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       "/openral/estop_reset", std::bind(&SafetyKernelLifecycleNode::on_estop_reset, this,
                                         std::placeholders::_1, std::placeholders::_2));
 
+  // #847 operator jog. Every bound is refused outside its range, never clamped.
+  jog_enabled_ = this->get_parameter("jog_enabled").as_bool();
+  jog_max_step_rad_ = this->get_parameter("jog_max_step_rad").as_double();
+  jog_max_speed_rad_s_ = this->get_parameter("jog_max_speed_rad_s").as_double();
+  jog_control_period_s_ = this->get_parameter("jog_control_period_s").as_double();
+  jog_idle_timeout_s_ = this->get_parameter("jog_idle_timeout_s").as_double();
+  jog_exit_clearance_m_ = this->get_parameter("jog_exit_clearance_m").as_double();
+  jog_active_ = false;
+  jog_in_flight_ = false;
+  if (jog_enabled_) {
+    std::string why;
+    const auto in = [](double v, double lo_excl, double hi) {
+      return std::isfinite(v) && v > lo_excl && v <= hi;
+    };
+    if (!in(jog_max_step_rad_, 0.0, kJogMaxStepCapRad)) {
+      why = "jog_max_step_rad must be in (0, " + std::to_string(kJogMaxStepCapRad) + "]";
+    } else if (!in(jog_max_speed_rad_s_, 0.0, kJogMaxSpeedCapRadS)) {
+      why = "jog_max_speed_rad_s must be in (0, " + std::to_string(kJogMaxSpeedCapRadS) + "]";
+    } else if (!in(jog_control_period_s_, 0.0, 1.0)) {
+      why = "jog_control_period_s must be in (0, 1] (the HAL's row period)";
+    } else if (jog_max_step_rad_ / (jog_max_speed_rad_s_ * jog_control_period_s_) > kJogMaxRows) {
+      why = "jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s) exceeds " +
+            std::to_string(static_cast<int>(kJogMaxRows)) + " rows";
+    } else if (!in(jog_idle_timeout_s_, 0.0, kJogIdleTimeoutCapS)) {
+      why = "jog_idle_timeout_s must be in (0, " + std::to_string(kJogIdleTimeoutCapS) + "]";
+    } else if (!std::isfinite(jog_exit_clearance_m_) || jog_exit_clearance_m_ < 0.0) {
+      why = "jog_exit_clearance_m must be finite and >= 0";
+    } else if (joint_name_to_dof_.empty()) {
+      why = "it needs collision_joint_names (a jog step names its joint)";
+    }
+    if (!why.empty()) {
+      RCLCPP_ERROR(this->get_logger(), "jog_enabled refused: %s", why.c_str());
+      envelope_loaded_ = false;
+      return CallbackReturn::FAILURE;
+    }
+    jog_start_srv_ = this->create_service<std_srvs::srv::Trigger>(
+        "/openral/jog_start", std::bind(&SafetyKernelLifecycleNode::on_jog_start, this,
+                                        std::placeholders::_1, std::placeholders::_2));
+    jog_stop_srv_ = this->create_service<std_srvs::srv::Trigger>(
+        "/openral/jog_stop", std::bind(&SafetyKernelLifecycleNode::on_jog_stop, this,
+                                       std::placeholders::_1, std::placeholders::_2));
+    // Control-class QoS: one step is one command, never replayed late.
+    rclcpp::QoS jog_qos(rclcpp::KeepLast(1));
+    jog_qos.reliable();
+    jog_qos.durability_volatile();
+    jog_step_sub_ = this->create_subscription<sensor_msgs::msg::JointState>(
+        "/openral/jog_step", jog_qos,
+        std::bind(&SafetyKernelLifecycleNode::on_jog_step, this, std::placeholders::_1));
+    RCLCPP_INFO(this->get_logger(),
+                "safety.jog_enabled max_step_rad=%g max_speed_rad_s=%g period_s=%g "
+                "idle_timeout_s=%g exit_clearance_m=%g",
+                jog_max_step_rad_, jog_max_speed_rad_s_, jog_control_period_s_, jog_idle_timeout_s_,
+                jog_exit_clearance_m_);
+  }
+
   diagnostics_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), std::bind(&SafetyKernelLifecycleNode::publish_diagnostics, this));
 
@@ -1450,6 +1515,11 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   provider_links_.clear();
   provider_status_ = "none";
   estop_reset_srv_.reset();
+  jog_start_srv_.reset();
+  jog_stop_srv_.reset();
+  jog_step_sub_.reset();
+  jog_active_ = false;
+  jog_in_flight_ = false;
   candidate_sub_.reset();
   estop_sub_.reset();
   voxel_sub_.reset();
@@ -1577,6 +1647,19 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     last_drop_reason_ = "estop_latched";
     span->SetAttribute("safety.severity", "warn");
     span->SetAttribute("safety.drop_reason", "estop_latched");
+    span->End();
+    return;
+  }
+  // #847: while an operator jog session is open, the operator owns the robot. Any chunk
+  // that is not a jog step (a policy, a homing skill) is dropped without a latch.
+  if (jog_active_ && !jog_in_flight_) {
+    ++chunks_dropped_;
+    last_drop_reason_ = "jog_active";
+    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                      "operator jog active: only /openral/jog_step moves the robot", msg->rskill_id,
+                      msg->trace_id);
+    span->SetAttribute("safety.severity", "warn");
+    span->SetAttribute("safety.drop_reason", "jog_active");
     span->End();
     return;
   }
@@ -1954,6 +2037,19 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
         const std::string a = name_str(na);
         const std::string b = name_str(nb);
+        if (jog_in_flight_) {
+          // #847: a jog step that fails a collision check never moved anything, and
+          // the operator owns the robot: dropped, logged, never latched. No
+          // FailureTrigger: nothing autonomous should react to an operator's probe.
+          ++chunks_dropped_;
+          span->SetAttribute("safety.severity", "warn");
+          span->SetAttribute("safety.drop_reason", "jog_refused");
+          set_distance_attribute(span, "safety.violation_value", hit.min_distance);
+          span->End();
+          refuse_jog_step(std::string(kind) + " " + a + " " + b + " step=" + std::to_string(step) +
+                          " min_distance_m=" + std::to_string(hit.min_distance));
+          return;
+        }
         ++chunks_dropped_;
         // Advisory band (#176): a declared payload's own receptacle contact is
         // refused, not latched — chunk dropped, skill may retry, instead of an
@@ -2300,8 +2396,17 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       // not touch. Clamped to 0, an exempt contact reads as the band's slowest
       // rate: the most conservative reading short of a stop. A check that DID
       // trip reports and returns, so its clamped slack never scales anything.
+      // #847: a jog step's grid checks scan at least `jog_exit_clearance_m` past the margin,
+      // so its slack can tell "clear by that much" from "nothing scanned". Scan width only:
+      // a cell still trips at the margin.
+      const double scan_band_m = jog_in_flight_
+                                     ? std::max(collision_scale_proximity_m_, jog_exit_clearance_m_)
+                                     : collision_scale_proximity_m_;
       const auto note_slack = [&](const CollisionHit& h, double m) {
         const double slack = std::max(h.sweep_min_distance - m, 0.0);
+        if (jog_in_flight_ && jog_check_step_ == jog_last_row_ && slack < jog_last_row_slack_m_) {
+          jog_last_row_slack_m_ = slack;  // where the step leaves the arm
+        }
         if (slack < collision_min_slack_m) {
           collision_min_slack_m = slack;
         }
@@ -2374,6 +2479,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       // else the measured state); nullptr = speed and lead unknown.
       const auto check_config = [&](const double* q, int step, double extra_margin = 0.0,
                                     std::vector<Transform>* workspace_prev = nullptr) -> bool {
+        jog_check_step_ = step;  // #847: note_slack keeps the jog step's last row apart
         if (voxel_grid_.workspace_region.valid || ws_provider_measure_) {
           const bool known = workspace_prev != nullptr;
           // The lead at `q` with the jaws held at measured: the arm's push only.
@@ -2456,6 +2562,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // self-collision LATCH is untouched; only its contribution to the
           // velocity band is dropped, which restores the pre-#188 rate on the
           // self path and leaves the world path doing what #188 built it for.
+          if (jog_in_flight_) {
+            // #847: a jog step's clearance (its session-exit test) counts self pairs too.
+            // Only the exit reads it: a position chunk is never rate-scaled.
+            note_slack(hit, self_collision_margin_m_ + extra_margin);
+          }
           if (hit.hit) {
             report("self", WsName{'l', hit.link_a}, WsName{'l', hit.link_b}, step, hit);
             return true;
@@ -2470,10 +2581,10 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // which made this whole mechanism dead code until a real scene run
           // showed the scale going 1.0 → E-stop with nothing in between.
           voxel_grid_.provider_gate.row = step;
-          const auto hit = check_voxel_collision(
-              collision_model_, collision_scratch_, voxel_grid_,
-              world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
-              carrier_links_.empty() ? nullptr : carrier_links_.data());
+          const auto hit =
+              check_voxel_collision(collision_model_, collision_scratch_, voxel_grid_,
+                                    world_voxel_margin_m_ + extra_margin, scan_band_m,
+                                    carrier_links_.empty() ? nullptr : carrier_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
           disclose_workspace(hit, step, "");
           disclose_provider(hit, step, "");
@@ -2499,7 +2610,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           if (world_voxel_enabled_ && !contact_constrained_prediction) {
             const auto hit = check_attached_voxel_collision(collision_model_, attached_model_,
                                                             collision_scratch_, voxel_grid_,
-                                                            amargin, collision_scale_proximity_m_);
+                                                            amargin, scan_band_m);
             note_slack(hit, amargin);
             disclose_workspace(hit, step, "payload@");
             disclose_provider(hit, step, "payload@");
@@ -2571,7 +2682,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (peer_voxel_enabled_) {
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
-              world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
+              world_voxel_margin_m_ + extra_margin, scan_band_m,
               peer_unchecked_links_.empty() ? nullptr : peer_unchecked_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
           if (hit.hit) {
@@ -2582,7 +2693,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
             const double amargin = attached_collision_margin_m_ + extra_margin;
             const auto phit = check_attached_voxel_collision(collision_model_, attached_model_,
                                                              collision_scratch_, peer_grid_,
-                                                             amargin, collision_scale_proximity_m_);
+                                                             amargin, scan_band_m);
             note_slack(phit, amargin);
             if (phit.hit) {
               report("peer", WsName{'a', phit.link_a}, WsName{'r', phit.link_b}, step, phit);
@@ -2756,7 +2867,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // latch, and the next chunk is judged afresh. Jaw joints keep their command
         // (a hold must not drop the payload). Any other reason stops as before.
         bool rows_checked = false;
-        if (workspace_brake_enabled_ &&
+        // #847: never for a jog step: a hold in its place is not the step the operator asked for.
+        if (workspace_brake_enabled_ && !jog_in_flight_ &&
             (voxel_grid_.workspace_region.valid || ws_provider_measure_) &&
             workspace_speed_measured_) {
           // Holds are counted per commanded joint (#349 review): with slot dispatch the
@@ -3363,6 +3475,18 @@ void SafetyKernelLifecycleNode::on_candidate_action(
 
   // Violation: drop + publish failure + fire estop + latch.
   const Violation& v = result.error();
+  if (jog_in_flight_) {
+    // #847: an out-of-envelope jog step is dropped without a latch (see report()).
+    ++chunks_dropped_;
+    span->SetAttribute("safety.severity", "warn");
+    span->SetAttribute("safety.drop_reason", "jog_refused");
+    span->SetAttribute("safety.violation_reason", v.field);
+    span->End();
+    refuse_jog_step(std::string("envelope ") + v.field + " joint=" + std::to_string(v.joint_index) +
+                    " value=" + std::to_string(v.offending_value) +
+                    " limit=" + std::to_string(v.limit_value));
+    return;
+  }
   ++chunks_dropped_;
   last_drop_reason_ = violation_kind_field(v.kind);
   fault_latch_ = true;
@@ -3935,6 +4059,7 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
   const std::string& joint = external_torque_msg_.name[dof];
   last_drop_reason_ = "force";
   fault_latch_ = true;
+  jog_active_ = false;  // #847: any stop ends a jog session
   last_estop_at_ = std::chrono::steady_clock::now();
   clear_workspace_commands(ResetReason::kLatch);
 
@@ -3961,6 +4086,7 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
 }
 
 void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/) {
+  jog_active_ = false;  // #847: any stop ends a jog session
   if (!fault_latch_) {
     fault_latch_ = true;
     last_estop_at_ = std::chrono::steady_clock::now();
@@ -3986,26 +4112,13 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     response->message = "no estop to reset";
     return;
   }
-  const auto now = std::chrono::steady_clock::now();
-  const auto elapsed = now - last_estop_at_;
-  const auto cooldown = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-      std::chrono::duration<double>(estop_reset_cooldown_s_));
-  if (elapsed < cooldown) {
+  std::string why;
+  if (!reset_cooldown_elapsed(why)) {
     response->success = false;
-    std::ostringstream oss;
-    const double sec = std::chrono::duration<double>(elapsed).count();
-    oss << "cooldown not elapsed (" << sec << "s < " << estop_reset_cooldown_s_ << "s)";
-    response->message = oss.str();
+    response->message = why;
     return;
   }
-  fault_latch_ = false;
-  last_drop_reason_.clear();
-  clear_workspace_commands(ResetReason::kEstopReset);
-  // #373: start the external-torque estimate from scratch. A contact that is
-  // still there ramps back up within a few observer time constants and trips
-  // again; the residual that latched is not carried across the reset.
-  reset_force_observer(force_state_);
-  force_last_sample_ns_ = 0;
+  clear_latch();
   // ADR-0096 clear transition — the durable value must follow recovery, or a
   // late-joining consumer would read a cleared kernel as still latched.
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
@@ -4015,7 +4128,207 @@ void SafetyKernelLifecycleNode::on_estop_reset(
   RCLCPP_INFO(this->get_logger(), "safety.estop_reset succeeded");
 }
 
+bool SafetyKernelLifecycleNode::reset_cooldown_elapsed(std::string& why) const {
+  const auto elapsed = std::chrono::steady_clock::now() - last_estop_at_;
+  const auto cooldown = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(estop_reset_cooldown_s_));
+  if (elapsed >= cooldown) {
+    return true;
+  }
+  std::ostringstream oss;
+  const double sec = std::chrono::duration<double>(elapsed).count();
+  oss << "cooldown not elapsed (" << sec << "s < " << estop_reset_cooldown_s_ << "s)";
+  why = oss.str();
+  return false;
+}
+
+void SafetyKernelLifecycleNode::clear_latch() {
+  fault_latch_ = false;
+  last_drop_reason_.clear();
+  clear_workspace_commands(ResetReason::kEstopReset);
+  // #373: start the external-torque estimate from scratch. A contact that is
+  // still there ramps back up within a few observer time constants and trips
+  // again; the residual that latched is not carried across the reset.
+  reset_force_observer(force_state_);
+  force_last_sample_ns_ = 0;
+}
+
+void SafetyKernelLifecycleNode::on_jog_start(
+    const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
+    const std_srvs::srv::Trigger::Response::SharedPtr response) {
+  if (jog_active_ && !fault_latch_) {
+    response->success = true;
+    response->message = "jog already active";
+    return;
+  }
+  // A jog is a recovery from a stop, never a way around a running policy.
+  if (!fault_latch_) {
+    response->success = false;
+    response->message = "nothing latched: a jog session opens only from a stop";
+    return;
+  }
+  std::string why;
+  if (!reset_cooldown_elapsed(why)) {
+    response->success = false;
+    response->message = why;
+    return;
+  }
+  const std::string latched_by = last_drop_reason_.empty() ? "-" : last_drop_reason_;
+  clear_latch();
+  jog_active_ = true;
+  jog_last_at_ = std::chrono::steady_clock::now();
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                    "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
+                    kNoCorrelationId);
+  response->success = true;
+  response->message = "jog active";
+  RCLCPP_WARN(this->get_logger(),
+              "safety.jog_started latched_by=%s max_step_rad=%g idle_timeout_s=%g",
+              latched_by.c_str(), jog_max_step_rad_, jog_idle_timeout_s_);
+}
+
+void SafetyKernelLifecycleNode::on_jog_stop(
+    const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
+    const std_srvs::srv::Trigger::Response::SharedPtr response) {
+  if (!jog_active_) {
+    response->success = true;
+    response->message = "no jog active";
+    return;
+  }
+  end_jog("operator", false);
+  response->success = true;
+  response->message = "jog ended";
+}
+
+void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
+  if (!jog_active_) {
+    return;
+  }
+  jog_active_ = false;
+  RCLCPP_WARN(this->get_logger(),
+              "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=%d", reason,
+              static_cast<unsigned long long>(jog_steps_admitted_),
+              static_cast<unsigned long long>(jog_steps_refused_), static_cast<int>(relatch));
+  if (relatch) {
+    fault_latch_ = true;
+    last_drop_reason_ = "jog_idle";
+    last_estop_at_ = std::chrono::steady_clock::now();
+    clear_workspace_commands(ResetReason::kLatch);
+    set_safety_status(true, openral_msgs::msg::SafetyStatus::DROP_JOG_IDLE,
+                      (std::string("operator jog ended: ") + reason + "; re-latched").c_str(),
+                      kNoCorrelationId, kNoCorrelationId);
+    std_msgs::msg::Empty estop_msg;
+    estop_pub_->publish(estop_msg);
+    return;
+  }
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
+                    (std::string("operator jog ended: ") + reason).c_str(), kNoCorrelationId,
+                    kNoCorrelationId);
+}
+
+void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
+  ++jog_steps_refused_;
+  last_drop_reason_ = "jog_refused";
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED,
+                    ("jog step refused: " + detail).c_str(), kNoCorrelationId, kNoCorrelationId);
+  RCLCPP_WARN(this->get_logger(), "safety.jog_refused %s (no latch)", detail.c_str());
+}
+
+void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::SharedPtr msg) {
+  if (msg == nullptr) {
+    return;
+  }
+  if (fault_latch_) {
+    jog_active_ = false;
+  }
+  if (!jog_active_) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "safety.jog_step ignored: no jog session (call /openral/jog_start)");
+    return;
+  }
+  jog_last_at_ = std::chrono::steady_clock::now();
+  // One joint, one finite step within the cap. Anything else is refused whole.
+  if (msg->name.size() != 1 || msg->position.size() != 1 || !std::isfinite(msg->position[0]) ||
+      msg->position[0] == 0.0 || std::abs(msg->position[0]) > jog_max_step_rad_) {
+    refuse_jog_step("a jog step is one joint name and one finite non-zero delta within +-" +
+                    std::to_string(jog_max_step_rad_) + " rad");
+    return;
+  }
+  const std::string& joint = msg->name[0];
+  const double delta = msg->position[0];
+  const auto it = joint_name_to_dof_.find(joint);
+  const std::size_t ndof = envelope_.n_dof;
+  if (it == joint_name_to_dof_.end() || it->second < 0 ||
+      static_cast<std::size_t>(it->second) >= ndof) {
+    refuse_jog_step("unknown joint " + joint);
+    return;
+  }
+  const auto dof = static_cast<std::size_t>(it->second);
+  // FK zeroes the base dofs, so no check here sees a base step: refused (#847 follow-up).
+  if (std::find(collision_base_dofs_.begin(), collision_base_dofs_.end(), it->second) !=
+      collision_base_dofs_.end()) {
+    refuse_jog_step("joint " + joint + " is a base dof; base jog is not supported");
+    return;
+  }
+  // Every other joint is held at its measured value, so every one must be measured now.
+  if (!measured_state_fresh() ||
+      !std::all_of(q_meas_seen_.begin(), q_meas_seen_.begin() + static_cast<std::ptrdiff_t>(ndof),
+                   [](bool seen) { return seen; })) {
+    refuse_jog_step("measured joint state is stale or incomplete");
+    return;
+  }
+  // Full rows from the measured pose (a slot row would be executed zero-padded by an
+  // ungrouped HAL), the jogged joint ramped at <= jog_max_speed_rad_s per row period.
+  const double per_row = jog_max_speed_rad_s_ * jog_control_period_s_;
+  const auto steps = static_cast<std::size_t>(std::ceil(std::abs(delta) / per_row));
+  const std::size_t horizon = std::max<std::size_t>(steps, 1) + 1;
+  openral_msgs::msg::ActionChunk chunk;
+  chunk.header.stamp = this->now();
+  chunk.control_mode = static_cast<std::uint8_t>(ControlMode::kJointPosition);
+  chunk.horizon = static_cast<decltype(chunk.horizon)>(horizon);
+  chunk.n_dof = static_cast<decltype(chunk.n_dof)>(ndof);
+  chunk.rskill_id = "operator_jog";
+  chunk.flat.resize(horizon * ndof);
+  const double q0 = q_meas_[dof];
+  for (std::size_t s = 0; s < horizon; ++s) {
+    std::copy(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof),
+              chunk.flat.begin() + static_cast<std::ptrdiff_t>(s * ndof));
+    chunk.flat[s * ndof + dof] =
+        q0 + delta * static_cast<double>(s) / static_cast<double>(horizon - 1);
+  }
+  const std::uint64_t passed_before = chunks_passed_;
+  jog_last_row_ = static_cast<int>(horizon) - 1;
+  jog_last_row_slack_m_ = std::numeric_limits<double>::infinity();
+  jog_in_flight_ = true;
+  on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
+  jog_in_flight_ = false;
+  if (chunks_passed_ == passed_before) {
+    // Refused (logged by the refusing path) or dropped as unavailable: nothing moved.
+    if (last_drop_reason_ != "jog_refused") {
+      refuse_jog_step("not checkable now: " + last_drop_reason_);
+    }
+    return;
+  }
+  ++jog_steps_admitted_;
+  RCLCPP_INFO(this->get_logger(),
+              "safety.jog_admitted joint=%s delta_rad=%g rows=%zu end_slack_m=%g", joint.c_str(),
+              delta, horizon, jog_last_row_slack_m_);
+  if (jog_last_row_slack_m_ >= jog_exit_clearance_m_) {
+    end_jog("clear", false);
+    return;
+  }
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                    "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
+                    kNoCorrelationId);
+}
+
 void SafetyKernelLifecycleNode::publish_diagnostics() {
+  // #847: an open jog session nobody drives re-latches (checked at this 1 Hz tick).
+  if (jog_active_ &&
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - jog_last_at_).count() >
+          jog_idle_timeout_s_) {
+    end_jog("idle_timeout", true);
+  }
   diagnostic_msgs::msg::DiagnosticArray arr;
   arr.header.stamp = this->now();
   diagnostic_msgs::msg::DiagnosticStatus status;
@@ -4042,6 +4355,11 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
   add_kv("n_dof", std::to_string(envelope_.n_dof));
   add_kv("exemption_provider", provider_status_);
   add_kv("exemption_provider_pairs", std::to_string(provider_pairs_total_));
+  if (jog_enabled_) {
+    add_kv("jog", jog_active_ ? "active" : "idle");
+    add_kv("jog_admitted", std::to_string(jog_steps_admitted_));
+    add_kv("jog_refused", std::to_string(jog_steps_refused_));
+  }
   // Standing place-declaration state. The refusal logs are transition-gated, so
   // this heartbeat is what makes a persistent refusal (or a live allowance)
   // observable without re-warning at the attachment rate.
