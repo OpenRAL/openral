@@ -4277,8 +4277,26 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     refuse_jog_step("measured joint state is stale or incomplete");
     return;
   }
-  // Full rows from the measured pose (a slot row would be executed zero-padded by an
-  // ungrouped HAL), the jogged joint ramped at <= jog_max_speed_rad_s per row period.
+  // The pose every row holds: the measured one, but a joint resting a hair past its position
+  // limit (encoder noise on an arm parked at a stop) is held at the limit, or every row would
+  // violate the envelope and nothing could leave the stop. Further past than one step, it is
+  // refused: commanding it to the limit would be a jump, not a jog.
+  std::vector<double> q_ref(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof));
+  const auto& lo = envelope_.joint_position_min;
+  const auto& hi = envelope_.joint_position_max;
+  for (std::size_t i = 0; i < ndof; ++i) {
+    const double held =
+        std::clamp(q_ref[i], i < lo.size() ? lo[i] : -std::numeric_limits<double>::infinity(),
+                   i < hi.size() ? hi[i] : std::numeric_limits<double>::infinity());
+    if (std::abs(held - q_ref[i]) > jog_max_step_rad_) {
+      refuse_jog_step("dof " + std::to_string(i) + " measured " + std::to_string(q_ref[i]) +
+                      " is past its position limit by more than one step");
+      return;
+    }
+    q_ref[i] = held;
+  }
+  // Full rows from that pose (a slot row would be executed zero-padded by an ungrouped HAL),
+  // the jogged joint ramped at <= jog_max_speed_rad_s per row period.
   const double per_row = jog_max_speed_rad_s_ * jog_control_period_s_;
   const auto steps = static_cast<std::size_t>(std::ceil(std::abs(delta) / per_row));
   const std::size_t horizon = std::max<std::size_t>(steps, 1) + 1;
@@ -4289,9 +4307,9 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
   chunk.n_dof = static_cast<decltype(chunk.n_dof)>(ndof);
   chunk.rskill_id = "operator_jog";
   chunk.flat.resize(horizon * ndof);
-  const double q0 = q_meas_[dof];
+  const double q0 = q_ref[dof];
   for (std::size_t s = 0; s < horizon; ++s) {
-    std::copy(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof),
+    std::copy(q_ref.begin(), q_ref.end(),
               chunk.flat.begin() + static_cast<std::ptrdiff_t>(s * ndof));
     chunk.flat[s * ndof + dof] =
         q0 + delta * static_cast<double>(s) / static_cast<double>(horizon - 1);

@@ -11266,6 +11266,39 @@ TEST_F(LifecycleKernelTest, AJogStepIsARampFromTheMeasuredPoseAndKeepsTheSession
 // The open kernel relaxes nothing: from a MEASURED contact (row 0 of every step is in
 // contact) every step is refused, toward or away, and nothing latches. Tolerating the
 // latched pair is an exemption provider's (ADR-0121, OpenRAL Pro).
+// A joint resting a hair past its limit (encoder noise on an arm parked at a stop: the
+// OpenArm's elbow settles 4 urad under its 0 rad limit in sim) made every chunk holding it at
+// its measured value an envelope violation, so no jog step could leave the stop. A jog holds
+// such a joint at the limit instead, when it is at most one step past it; further past, the
+// step is refused (commanding it to the limit would be a jump).
+TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsRefused) {
+  JogRig rig("kernel_jog_at_limit", jog_params());
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  double q0 = -3.0001;  // 1e-4 under joint_position_min
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(q0, 0.21)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.21), feed)) << "the measured pose violates";
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.005, feed));  // clear by 0.015: the session stays open
+  EXPECT_TRUE(rig.node->jog_active());
+  rig.feed_for(feed, 100);
+  ASSERT_FALSE(published.empty());
+  EXPECT_DOUBLE_EQ(published.back().flat[0], -3.0);  // held at the limit, not at -3.0001
+  EXPECT_DOUBLE_EQ(published.back().flat[2], -3.0);
+
+  q0 = -3.1;  // past the limit by more than jog_max_step_rad (0.05)
+  rig.feed_for(feed, 100);
+  const std::uint64_t refused = rig.node->jog_steps_refused();
+  EXPECT_FALSE(rig.jog("j1", 0.005, feed));
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
 TEST_F(LifecycleKernelTest, FromAMeasuredContactEveryOpenJogStepIsRefused) {
   JogRig rig("kernel_jog_measured_contact", jog_params());
   ASSERT_TRUE(rig.activate());
