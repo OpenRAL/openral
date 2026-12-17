@@ -4198,9 +4198,10 @@ if _ROS2_AVAILABLE:
             prompt when it declares one (a ``SuccessCondition.arms_at_home``); without one it
             keeps its prompt. The goal then ends when every hand is out of the box, or
             ``retreat_wait_s`` later, or ``DECLARATION_EXPIRY_MARGIN_S`` before the grasp
-            declaration (capped at ``GraspDeclaration.MAX_TIMEOUT_S``) would lapse, whichever
-            is first (`_retreat_over`): the goal's own deadline is off, so the kernel must never
-            drop the workspace under a hand still in the slot. The scene grade is frozen from
+            declaration (capped at ``GraspDeclaration.MAX_TIMEOUT_S``) or the place declaration
+            would lapse, whichever is first (`_retreat_over`): the goal's own deadline is off,
+            so the kernel must never drop the workspace, or the slot it is grown over, under a
+            hand still in the slot. The scene grade is frozen from
             here (`_on_scene_grade`): the outcome is the grade the placement ended on.
             """
             from openral_core import GraspDeclaration, SuccessCondition
@@ -4227,13 +4228,16 @@ if _ROS2_AVAILABLE:
             now_ns = int(self.get_clock().now().nanoseconds)
             wait_s = float(self.get_parameter("retreat_wait_s").value)
             by_ns = now_ns + int(wait_s * 1e9)
-            decl = self._active_grasp_declaration
-            if decl is not None and float(decl.timeout_s) > 0.0:
+            # Both declarations bound it: the grasp one carries the workspace region, the place
+            # one the slot it is grown over (the tracker drops a lapsed one's zone).
+            for decl in (self._active_grasp_declaration, self._active_place_declaration):
+                if decl is None or float(decl.timeout_s) <= 0.0:
+                    continue
                 lapse_ns = int(decl.stamp_ns) + int(
                     (float(decl.timeout_s) - DECLARATION_EXPIRY_MARGIN_S) * 1e9
                 )
                 if lapse_ns <= now_ns:
-                    return False  # the declaration is lapsing already: end now, as before
+                    return False  # a declaration is lapsing already: end now, as before
                 by_ns = min(by_ns, lapse_ns)
             if home is not None and callable(set_prompt):
                 set_prompt(home)

@@ -1458,6 +1458,27 @@ def test_no_retreat_once_the_declaration_is_lapsing_even_at_its_cap(retreat: Any
     assert retreat.node._placed_hold is not None  # nothing changed
 
 
+def test_the_retreat_ends_before_the_place_declaration_lapses(retreat: Any) -> None:
+    """CodeRabbit on #875: the tracker grows the workspace over the slot only while the place
+    declaration is live, so the retreat ends before that one lapses too."""
+    from openral_core import PlaceDeclaration
+    from openral_rskill.execution_budget import DECLARATION_EXPIRY_MARGIN_S
+
+    armed = retreat.now_ns - 50 * _S
+    retreat.node._active_place_declaration = PlaceDeclaration(
+        target_id="zone:lower_slot_6", timeout_s=60.0, stamp_ns=armed
+    )
+    assert retreat.done() is False
+    lapse = armed + int((60.0 - DECLARATION_EXPIRY_MARGIN_S) * _S)
+    assert retreat.node._retreat_by_ns == lapse  # 8 s, not the 15 s wait
+    retreat.node._active_place_declaration = PlaceDeclaration(
+        target_id="zone:lower_slot_6", timeout_s=60.0, stamp_ns=retreat.now_ns - 59 * _S
+    )
+    retreat.node._retreat_by_ns = None
+    retreat.node._placed_hold = {}
+    assert retreat.done() is True and retreat.node._retreat_by_ns is None
+
+
 def test_a_stale_joint_state_never_ends_the_retreat_early(retreat: Any) -> None:
     """Review of #875: a stale read says nothing about where the hands are. It neither ends a
     retreat nor starts one; a retreat that only ever reads stale times out and says so."""
