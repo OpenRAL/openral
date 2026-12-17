@@ -57,13 +57,13 @@ _openral CLI entry point — `openral` command (typer-based)._
 - `estop_app: typer.Typer` (`estop.py` L47) — the `openral estop` sub-app.
 - `broadcast_estop_cleared(node, discovery_wait_s, who) -> int` (`estop.py` L152) — Publishes `/openral/estop_cleared` (safety QoS, three copies, a short flush) after the kernel cleared its latch; returns the matched subscriber count. Shared by `openral estop reset` and `openral jog start`.
 - `announce_operator_action(node, action, operator, discovery_wait_s, detail="") -> None` (`estop.py` L199) — Publishes one `OperatorAction(action, channel_label="cli", actor_id=HMAC(operator, $OPENRAL_ACTOR_KEY), detail)` before the act.
-- `jog_app: typer.Typer` (`python/cli/src/openral_cli/jog.py` L42) — `openral jog` (#847): `start` calls the kernel's `/openral/jog_start` (announced as `estop_reset`, detail `jog_start`) and on success broadcasts `/openral/estop_cleared`; `step JOINT DELTA` publishes one `sensor_msgs/JointState` on `/openral/jog_step` (announced as `jog`, detail `"<joint> <delta>"`; whether it moved is on `/openral/safety_status`); `stop` calls `/openral/jog_stop`. `--robot` joins that deploy's scope. Exit 0 ok, 1 refused, 2 no rclpy / bad delta, 3 no kernel.
-- `JOG_START_SERVICE: str` (`jog.py` L38) — `/openral/jog_start`.
-- `JOG_STOP_SERVICE: str` (`jog.py` L39) — `/openral/jog_stop`.
-- `JOG_STEP_TOPIC: str` (`jog.py` L40) — `/openral/jog_step`.
-- `jog_start_command(--operator, --robot, --wait-s)` (`jog.py` L96) — `openral jog start`.
-- `jog_step_command(JOINT, DELTA, --operator, --robot, --wait-s)` (`jog.py` L122) — `openral jog step`.
-- `jog_stop_command(--operator, --robot, --wait-s)` (`jog.py` L179) — `openral jog stop`.
+- `jog_app: typer.Typer` (`python/cli/src/openral_cli/jog.py` L43) — `openral jog` (#847): `start` calls the kernel's `/openral/jog_start` (announced as `estop_reset`, detail `jog_start`) and on success broadcasts `/openral/estop_cleared`; `step JOINT DELTA` publishes one `sensor_msgs/JointState` on `/openral/jog_step` (announced as `jog`, detail `"<joint> <delta>"`; whether it moved is on `/openral/safety_status`); `stop` calls `/openral/jog_stop`. `--robot` joins that deploy's scope. Exit 0 ok, 1 refused, 2 no rclpy / bad delta, 3 no kernel.
+- `JOG_START_SERVICE: str` (`jog.py` L39) — `/openral/jog_start`.
+- `JOG_STOP_SERVICE: str` (`jog.py` L40) — `/openral/jog_stop`.
+- `JOG_STEP_TOPIC: str` (`jog.py` L41) — `/openral/jog_step`.
+- `jog_start_command(--operator, --robot, --wait-s)` (`jog.py` L97) — `openral jog start`.
+- `jog_step_command(JOINT, DELTA, --operator, --robot, --wait-s)` (`jog.py` L123) — `openral jog step`.
+- `jog_stop_command(--operator, --robot, --wait-s)` (`jog.py` L180) — `openral jog stop`.
 - `OPERATOR_ACTION_TOPIC: str` (`estop.py` L44) — `"/openral/operator_action"`; `openral estop reset --operator NAME` announces an `OperatorAction(estop_reset, channel_label="cli", actor_id=HMAC(NAME, $OPENRAL_ACTOR_KEY))` there before calling the reset (the name is never sent; without the key the reset is announced anonymously).
 - `RESET_SERVICE: str` (`estop.py` L43) — `"/openral/estop_reset"`, the kernel's `std_srvs/Trigger` reset.
 - `CLEARED_TOPIC: str` (`estop.py` L45) — `"/openral/estop_cleared"`, the HAL/runner un-latch broadcast.
