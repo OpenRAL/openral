@@ -859,16 +859,16 @@ _Shared rotation geometry — look-at/camera gaze poses plus planar yaw↔quater
 
 _Manifest forward kinematics and oriented-box helpers, moved down from `openral_hal.vision_attachment_bridge` (issue #418) so the Layer-2 object tracker poses the hand from joint states without importing the HAL; the HAL imports them from here. URDF / kernel convention (`origin · motion(q)`, `R = Rz Ry Rx`), mimic followers through `MimicJoint.value_at`; pinned against the URDF by `tests/unit/test_urdf_joint_map.py`. Not re-exported from `openral_core.__init__`._
 
-- `Box` (TypeAlias) — `(centre (3,), rotation (3, 3), half_extents (3,))` oriented box. (L44)
-- `bounding_half_extents(shape) -> NDArray` (L52) — Half extents of the box containing a box / sphere / capsule primitive (distances on it are lower bounds).
-- `transform_from_xyz_rpy(xyz, rpy) -> NDArray` (L74) — `(4, 4)` from translation + URDF fixed-axis RPY.
-- `joint_motion(joint, q) -> NDArray` (L94) — Revolute/continuous (Rodrigues) or prismatic motion after the joint origin; any other type is `ROSConfigError`.
-- `edge_chain(description, root, link) -> tuple[tuple[edge, origin], ...] | None` (L129) — The `(edge, origin)` chain from `root` down to `link` through `joints`, `mimic_joints` and `fixed_attachments`; `None` off `root`'s subtree.
-- `link_transform(description, root, link, positions) -> NDArray` (L161) — `T_root<-link` at joint positions by name, mimic- and `urdf_curve`-aware (never tf's jaw-fraction-as-radians); `ROSConfigError` off the subtree or on a missing position.
-- `hand_half_width_m(description) -> float` (L199) — The widest `RobotDescription.hand_links()` collision volume's half-width: a box's middle half-extent (its longest is the hand's length), a capsule's or sphere's radius; `0.0` with no hand geometry. OpenArm: 0.0484 m. Lives in core since #866: the tracker pads a slot by it too.
-- `hand_length_m(description) -> float` (L221) — The longest `hand_links()` collision volume's full length (a box's longest extent, a capsule's diameter plus its segment, a sphere's diameter): how far a hand link reaches from its own origin. The runner's retreat wait (#866) counts a hand as out of the placement box only this far out, since the fingers reach past the hand's origin.
-- `hand_positions(description, positions) -> dict[str, NDArray]` (L247) — Each hand's position (its gripper joint's child link origin, so a wrist turned about the mount's own origin still moves it) in the root frame, keyed by the mount link; `hands_off_pose` compares two of these.
-- `box_gap_lower_bound_m(a, b) -> float` (L302) — Separating-axis (15 axes) lower bound on the distance between two oriented boxes; exact on a face normal, `<= 0` exactly on overlap. Not a kernel mirror (see `14-duplication-watch.md` "Convex distance").
+- `Box` (TypeAlias) — `(centre (3,), rotation (3, 3), half_extents (3,))` oriented box. (L45)
+- `bounding_half_extents(shape) -> NDArray` (L53) — Half extents of the box containing a box / sphere / capsule primitive (distances on it are lower bounds).
+- `transform_from_xyz_rpy(xyz, rpy) -> NDArray` (L75) — `(4, 4)` from translation + URDF fixed-axis RPY.
+- `joint_motion(joint, q) -> NDArray` (L95) — Revolute/continuous (Rodrigues) or prismatic motion after the joint origin; any other type is `ROSConfigError`.
+- `edge_chain(description, root, link) -> tuple[tuple[edge, origin], ...] | None` (L130) — The `(edge, origin)` chain from `root` down to `link` through `joints`, `mimic_joints` and `fixed_attachments`; `None` off `root`'s subtree.
+- `link_transform(description, root, link, positions) -> NDArray` (L162) — `T_root<-link` at joint positions by name, mimic- and `urdf_curve`-aware (never tf's jaw-fraction-as-radians); `ROSConfigError` off the subtree or on a missing position.
+- `hand_half_width_m(description) -> float` (L200) — The widest `RobotDescription.hand_links()` collision volume's half-width: a box's middle half-extent (its longest is the hand's length), a capsule's or sphere's radius; `0.0` with no hand geometry. OpenArm: 0.0484 m. Lives in core since #866: the tracker pads a slot by it too.
+- `hand_link_boxes(description, positions) -> list[tuple[str, Box]]` (L222) — Issue #866: every `hand_links()` collision volume posed in its tree's root frame (link and collision-origin transforms both applied), as its bounding box, keyed by link; the runner's retreat tests these against the placement box.
+- `hand_positions(description, positions) -> dict[str, NDArray]` (L271) — Each hand's position (its gripper joint's child link origin, so a wrist turned about the mount's own origin still moves it) in the root frame, keyed by the mount link; `hands_off_pose` compares two of these.
+- `box_gap_lower_bound_m(a, b) -> float` (L314) — Separating-axis (15 axes) lower bound on the distance between two oriented boxes; exact on a face normal, `<= 0` exactly on overlap. Not a kernel mirror (see `14-duplication-watch.md` "Convex distance").
 
 ### `python/core/src/openral_core/moveit_config.py`
 

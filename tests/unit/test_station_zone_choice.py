@@ -70,6 +70,7 @@ def _session(reach: tuple[tuple[float, float, float], float]) -> object:
     s.place_zones = {z.target_id: z for z in zones}
     s.zone_reach = reach
     s.grid_stamp_ns = 10 * _S
+    s._now_ns = 10 * _S  # the newest stamp the tracker saw
     return s
 
 
@@ -168,6 +169,11 @@ def test_the_workspace_grows_over_the_docked_shelfs_slot(
     monkeypatch.setattr(GraspDeclaration, "MAX_WORKSPACE_VOLUME_M3", padded / 4)
     assert grow(box, grid) is box
     monkeypatch.undo()
+    # CodeRabbit on #875: a place declaration past its backstop (still stored until dispatch
+    # retracts it) widens nothing.
+    s._now_ns = 71 * _S  # type: ignore[attr-defined]  # 61 s after its stamp, timeout 60 s
+    assert grow(box, grid) is box
+    s._now_ns = 10 * _S  # type: ignore[attr-defined]
     _dock(s, (3.5 * _SPACING_M - cx, -cy))  # between two shelves: no slot, no growth
     s._zone_cache = None  # type: ignore[attr-defined]
     assert grow(box, grid) is box

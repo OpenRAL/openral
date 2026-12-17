@@ -34,6 +34,7 @@ __all__ = [
     "bounding_half_extents",
     "box_gap_lower_bound_m",
     "edge_chain",
+    "hand_link_boxes",
     "hand_positions",
     "joint_motion",
     "link_transform",
@@ -218,30 +219,53 @@ def hand_half_width_m(description: RobotDescription) -> float:
     return max(widths)
 
 
-def hand_length_m(description: RobotDescription) -> float:
-    """The longest hand link's full length, in metres (``0.0`` with no hand geometry).
+def hand_link_boxes(
+    description: RobotDescription, positions: Mapping[str, float]
+) -> list[tuple[str, Box]]:
+    """Every ``hand_links()`` collision volume, posed in its tree's root frame at ``positions``.
 
-    A box's longest extent, a capsule's diameter plus its central segment, a sphere's
-    diameter: how far a hand link's volume can reach from its own origin, so a hand whose
-    origin is this far outside a box has no part of that link inside it.
+    Each primitive as its bounding box (``bounding_half_extents``), so an overlap test on the
+    result never misses one on the primitive. Its link and collision-origin transforms are
+    both applied: a hand volume offset far from its link origin is where it is, not at the
+    origin. Every joint on the chain needs a position (the jaw's too: it moves the fingers).
 
     Example:
         >>> from openral_core import RobotDescription
-        >>> 0.1 < hand_length_m(RobotDescription.from_yaml("robots/openarm/robot.yaml")) < 0.2
+        >>> d = RobotDescription.from_yaml("robots/openarm/robot.yaml")
+        >>> boxes = hand_link_boxes(d, {j.name: 0.0 for j in d.joints})
+        >>> {link for link, _ in boxes} <= set(d.hand_links())
+        True
+        >>> len(boxes) > 2
         True
     """
     hand = set(description.hand_links())
-    lengths = [0.0]
+    out: list[tuple[str, Box]] = []
     for geo in description.collision_geometry:
-        if geo.link_name in hand:
-            shape = geo.shape
-            if isinstance(shape, BoxShape):
-                lengths.append(2.0 * max(shape.half_extents_m))
-            elif isinstance(shape, CapsuleShape):
-                lengths.append(2.0 * shape.radius_m + shape.length_m)
-            else:
-                lengths.append(2.0 * shape.radius_m)
-    return max(lengths)
+        if geo.link_name not in hand:
+            continue
+        link = link_transform(
+            description, _root_of(description, geo.link_name), geo.link_name, positions
+        )
+        t = link @ transform_from_xyz_rpy(geo.origin_xyz_rpy[:3], geo.origin_xyz_rpy[3:])
+        out.append((geo.link_name, (t[:3, 3], t[:3, :3], bounding_half_extents(geo.shape))))
+    return out
+
+
+def _root_of(description: RobotDescription, link: str) -> str:
+    """The root link of ``link``'s kinematic tree."""
+    edges: list[Edge] = [
+        *description.joints,
+        *description.mimic_joints,
+        *description.fixed_attachments,
+    ]
+    parent_of = {e.child_link: e.parent_link for e in edges}
+    seen = {link}
+    while link in parent_of:
+        link = parent_of[link]
+        if link in seen:  # a manifest whose links name each other as parents
+            raise ROSConfigError(f"robot {description.name!r}: link cycle at {link!r}")
+        seen.add(link)
+    return link
 
 
 def hand_positions(
@@ -265,23 +289,11 @@ def hand_positions(
     """
     grippers = [j for j in description.joints if j.role == "gripper"]
     fingers = {j.child_link for j in grippers}
-    edges: list[Edge] = [
-        *description.joints,
-        *description.mimic_joints,
-        *description.fixed_attachments,
-    ]
-    parent_of = {e.child_link: e.parent_link for e in edges}
     positions = {**positions, **{j.name: 0.0 for j in grippers}}
     out: dict[str, NDArray[np.float64]] = {}
 
     def root_of(link: str) -> str:
-        seen = {link}
-        while link in parent_of:
-            link = parent_of[link]
-            if link in seen:  # a manifest whose links name each other as parents
-                raise ROSConfigError(f"robot {description.name!r}: link cycle at {link!r}")
-            seen.add(link)
-        return link
+        return _root_of(description, link)
 
     for joint in grippers:
         mount = joint.parent_link

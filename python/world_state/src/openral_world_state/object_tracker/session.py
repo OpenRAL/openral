@@ -1529,7 +1529,7 @@ class TrackerSession:
         rule (``region_covers_occupied``) on a slab two cells thick at the zone's floor, where
         the shelf board the slot stands on is (a zone resolved off the shelf finds none).
         """
-        decl = self.place_declaration
+        decl = self._live_place_declaration()
         if decl is None or not decl.target_id.startswith(PlaceZone.TARGET_PREFIX):
             return box
         zone = self._zone_region(decl.target_id, box.frame_id)
@@ -1590,6 +1590,17 @@ class TrackerSession:
             log.warning("object_tracker.workspace_not_grown", target_id=target_id, why=why)
         return box
 
+    def _live_place_declaration(self) -> PlaceDeclaration | None:
+        """The place declaration while it is live at ``now_ns``, else ``None``.
+
+        A declaration stays stored until dispatch retracts it (goal teardown, e-stop), so one
+        past its backstop must not keep a zone region or a widened workspace alive. Judged on
+        ``now_ns``, the newest stamp the tracker has seen on the graph clock that stamped it
+        (``PlaceDeclaration.is_live``'s contract), never the wall clock.
+        """
+        decl = self.place_declaration
+        return decl if decl is not None and decl.is_live(now_ns=self._now_ns) else None
+
     def place_region(self) -> PlaceRegion | None:
         """The live place declaration's destination region, or ``None``.
 
@@ -1613,7 +1624,7 @@ class TrackerSession:
         destination query, without such a track, or when that choice is not exactly one (a
         spurious second DESTINATION left no region at all: Spark pro#51 banana, every run).
         """
-        decl, grid = self.place_declaration, self.grid
+        decl, grid = self._live_place_declaration(), self.grid
         if decl is None or grid is None:
             return None
         if all(b.held is None for b in self.binders.values()):

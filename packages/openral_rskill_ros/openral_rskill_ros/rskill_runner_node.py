@@ -60,7 +60,7 @@ from openral_core import (
     success_condition_for_prompt,
 )
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
-from openral_core.kinematics import hand_half_width_m, hand_length_m
+from openral_core.kinematics import hand_half_width_m
 from openral_core.schemas import ControlMode, JointType
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
@@ -1094,6 +1094,7 @@ if _ROS2_AVAILABLE:
             self._retreat_started_ns = 0
             self._scene_grade: dict[str, Any] | None = None
             self._goal_scene_grade: dict[str, Any] | None = None
+            self._goal_grade_frozen = False  # `_goal_done` decided on the grade (`_on_scene_grade`)
             self._scene_grade_sub: Any = None
             # Why the execution budget last lapsed (true elapsed + kind), so an
             # aborted goal's failure_reason can quote the overrun.
@@ -2064,6 +2065,7 @@ if _ROS2_AVAILABLE:
                 # sets the active task first, and the runner's own publish of the same
                 # prompt then changes nothing at the HAL.
                 self._goal_scene_grade = goal_scene_grade(self._scene_grade, self._goal_prompt)
+                self._goal_grade_frozen = False
                 self._grasp_hand_note = ""
                 self._goal_started_monotonic = time.monotonic()
             # Reward-gate signal: this instruction is now executing.
@@ -2692,6 +2694,26 @@ if _ROS2_AVAILABLE:
             )
             return True
 
+        def _goal_deadline_lapsed(self, budget: ExecutionBudget, chunks: int) -> bool:
+            """The goal's budget or its grasp declaration has lapsed (reported).
+
+            A graded, released placement backing out (`_start_retreat`) is past both: its
+            own window (`retreat_wait_s`, on the graph clock, ended before the declaration
+            lapses) replaces them, and only the budget's wall backstops still apply, so a
+            stalled or crawling `/clock` still ends it.
+            """
+            if self._retreat_by_ns is None:
+                return self._deadline_lapsed(budget, chunks) or self._grasp_declaration_lapsing(
+                    chunks
+                )
+            miss = budget.wall_check()
+            if miss is None:
+                return False
+            self._report_miss(
+                miss, budget.budget_s, budget.on_graph_clock, chunks, "rskill.execute"
+            )
+            return True
+
         def _grasp_allowance_lapsing(self) -> bool:
             """Whether the grasp declaration in force is within its expiry margin (no report)."""
             from openral_rskill.execution_budget import declaration_expiry_miss
@@ -2863,12 +2885,7 @@ if _ROS2_AVAILABLE:
                 if self._complete_requested:  # logged by `_on_complete`
                     self._goal_completed_by = "checker"
                     return "completed"
-                # A graded, released placement is backing out (`_start_retreat`): the goal's
-                # own deadline no longer applies, the retreat has its own (`retreat_wait_s`).
-                if self._retreat_by_ns is None and (
-                    self._deadline_lapsed(budget, chunk_index)
-                    or self._grasp_declaration_lapsing(chunk_index)
-                ):
+                if self._goal_deadline_lapsed(budget, chunk_index):
                     return "deadline"
 
                 snapshot = self._aggregator.snapshot()
@@ -4082,9 +4099,9 @@ if _ROS2_AVAILABLE:
                 return
             with self._goal_lock:  # never interleaved with a goal swapping its prompt
                 self._scene_grade = grade
-                # A retreat (`_start_retreat`) runs on a grade already met: frozen, so a regrade
-                # while the hand backs out (the box settling) never rewrites the outcome (r4).
-                if self._active_goal is not None and getattr(self, "_retreat_by_ns", None) is None:
+                # Frozen once `_goal_done` decided on it: a regrade while the hand backs out
+                # (the box settling) never rewrites the outcome (r4).
+                if self._active_goal is not None and not getattr(self, "_goal_grade_frozen", False):
                     self._goal_scene_grade = (
                         goal_scene_grade(grade, self._goal_prompt) or self._goal_scene_grade
                     )
@@ -4140,11 +4157,16 @@ if _ROS2_AVAILABLE:
             """
             if self._retreat_by_ns is not None:
                 return self._retreat_over()
-            done = (
-                self._scene_grade_met(tracked)
-                or (self._goal_scene_grade is None and self._success_condition_met(tracked))
-                or self._release_wait_over()
-            )
+            # Decided and frozen in one step under the lock `_on_scene_grade` takes: a regrade
+            # landing between the two would otherwise become the outcome.
+            with self._goal_lock:
+                done = (
+                    self._scene_grade_met(tracked)
+                    or (self._goal_scene_grade is None and self._success_condition_met(tracked))
+                    or self._release_wait_over()
+                )
+                if done:
+                    self._goal_grade_frozen = True
             return done and not self._start_retreat(skill, tracked)
 
         def _hands_in_place_box(self) -> list[str] | None:
@@ -4165,8 +4187,6 @@ if _ROS2_AVAILABLE:
                 self._description,
                 dict(zip(names, q, strict=True)),
                 *self._place_box,
-                # The fingers reach past the hand's origin: out means a hand length out.
-                pad_m=hand_length_m(self._description),
             )
 
         def _start_retreat(self, skill: Any, tracked: Any = None) -> bool:
@@ -6845,36 +6865,45 @@ def hands_in_box(
     xyz: Sequence[float],
     quat_xyzw: Sequence[float],
     half_extents: Sequence[float],
-    *,
-    pad_m: float,
 ) -> list[str]:
-    """The hands (``hand_positions`` keys) inside a base-frame box grown by ``pad_m``.
+    """The hand links whose posed collision volumes overlap a base-frame box (issue #866).
 
-    Base joints are zeroed: the box is in the base frame, the hand chain starts below it.
+    Each ``hand_links()`` volume posed at ``measured`` (``hand_link_boxes``, its bounding
+    box, so an overlap is never missed), and each hand's origin (``hand_positions``, for a
+    hand with no collision geometry). Base joints are zeroed: the box is in the base frame,
+    the hand chain starts below it.
 
     Example:
         >>> from openral_core import RobotDescription
         >>> d = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
         >>> zero = {j.name: 0.0 for j in d.joints}
-        >>> hands_in_box(d, zero, (0, 0, 0), (0, 0, 0, 1), (5, 5, 5), pad_m=0.0)
-        ['gripper']
-        >>> hands_in_box(d, zero, (9, 9, 9), (0, 0, 0, 1), (0.1, 0.1, 0.1), pad_m=0.0)
+        >>> sorted(hands_in_box(d, zero, (0, 0, 0), (0, 0, 0, 1), (5, 5, 5)))
+        ['gripper', 'jaw', 'wrist']
+        >>> hands_in_box(d, zero, (9, 9, 9), (0, 0, 0, 1), (0.1, 0.1, 0.1))
         []
     """
     import numpy as np
     from openral_core.geometry import homogeneous_from_quat_xyz
-    from openral_core.kinematics import hand_positions
+    from openral_core.kinematics import box_gap_lower_bound_m, hand_link_boxes, hand_positions
 
     based = {**measured, **dict.fromkeys(description.base_joints or (), 0.0)}
     x, y, z = (float(v) for v in xyz)
     qx, qy, qz, qw = (float(v) for v in quat_xyzw)
-    inv = np.linalg.inv(homogeneous_from_quat_xyz((x, y, z), (qx, qy, qz, qw)))
-    lim = np.asarray(half_extents, dtype=np.float64) + pad_m
-    return [
+    pose = homogeneous_from_quat_xyz((x, y, z), (qx, qy, qz, qw))
+    half = np.asarray(half_extents, dtype=np.float64)
+    region = (pose[:3, 3], pose[:3, :3], half)
+    inside = [
+        link
+        for link, box in hand_link_boxes(description, based)
+        if box_gap_lower_bound_m(region, box) <= 0.0
+    ]
+    inv = np.linalg.inv(pose)
+    inside += [
         hand
         for hand, p in hand_positions(description, based).items()
-        if bool(np.all(np.abs((inv @ np.append(p, 1.0))[:3]) <= lim))
+        if hand not in inside and bool(np.all(np.abs((inv @ np.append(p, 1.0))[:3]) <= half))
     ]
+    return list(dict.fromkeys(inside))
 
 
 def still_held(held_ids: list[str], tracked_set: Any) -> list[str]:

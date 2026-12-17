@@ -212,6 +212,29 @@ class ExecutionBudget:
                 elapsed_s=elapsed,
                 detail=f"elapsed={elapsed:.1f}s budget={self.budget_s:.1f}s ({clock})",
             )
+        return self._wall_miss(elapsed)
+
+    def wall_check(self) -> BudgetMiss | None:
+        """Only the wall backstops of ``check``: a stalled graph clock and the wall cap.
+
+        For a window that may run past the budget on the graph clock (a graded placement
+        backing out of its slot) but must still end when the graph clock stops or crawls.
+        ``None`` on the wall clock, where the budget itself is the only bound.
+
+        Example:
+            >>> ticks = iter([0.0, 0.0])
+            >>> walls = iter([0.0, 61.0])
+            >>> b = ExecutionBudget(
+            ...     10.0, graph_now=lambda: next(ticks), stall_s=60.0, wall_now=lambda: next(walls)
+            ... )
+            >>> b.wall_check().kind
+            'clock_stalled'
+        """
+        if self.budget_s <= 0.0:
+            return None
+        return self._wall_miss(self.elapsed_s())
+
+    def _wall_miss(self, elapsed: float) -> BudgetMiss | None:
         if self._graph_now is None:
             return None
         wall = self._wall_now()
