@@ -469,6 +469,43 @@ def test_the_self_clear_never_reaches_past_the_kernels_stop_band(
             assert got == min(padding, margin + 0.5 * res), (mode, padding)
 
 
+def test_the_sim_graph_hands_the_bridge_the_capped_padding(
+    launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The composed deploy graph, not just the helper: the Isaac panda_mobile scene (#868,
+    #869) runs the self-filter at its own padding and gives the voxel bridge that padding
+    capped at the sim kernel's stop band."""
+    from launch_ros.utilities import evaluate_parameters
+
+    from tests.unit.test_deploy_e2e_camera_wiring import _compose_actions
+
+    monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
+    actions, context = _compose_actions(
+        launch_module,
+        monkeypatch,
+        robot_yaml=str(REPO_ROOT / "robots/panda_mobile/robot.yaml"),
+        deploy_config=str(REPO_ROOT / "scenes/deploy/isaac_panda_mobile_warehouse.yaml"),
+        hal_mode="sim",
+        enable_octomap="true",
+    )
+    nodes = {n: a for a in actions if (n := getattr(a, "_Node__node_name", None))}
+
+    def params(node: str) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for p in evaluate_parameters(context, nodes[node]._Node__parameters):  # type: ignore[attr-defined]  # reason: launch_ros keeps a Node's parameters private
+            if isinstance(p, dict):
+                out.update(p)
+        return out
+
+    bridge = params("openral_octomap_voxel_bridge")
+    band = launch_module._world_voxel_margin_m("sim") + 0.5 * launch_module._octomap_resolution(
+        "sim"
+    )
+    assert bridge["self_clear_enabled"] is True
+    assert bridge["self_clear_padding_m"] == pytest.approx(band)
+    assert params("openral_robot_self_filter")["padding_m"] > band
+
+
 @pytest.mark.parametrize("robot", ["openamrobot_v2", "panda_mobile", "panda_mobile_vslam"])
 def test_every_mobile_manifest_has_a_base_chain_the_kernel_and_filter_can_pose(
     launch_module: ModuleType, robot: str
