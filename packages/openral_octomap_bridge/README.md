@@ -95,7 +95,7 @@ ros2 run octomap_server octomap_server_node \
 | `released_clear_timeout_s` | `3.0` | Release window; must equal the tracker's and the kernel's `tracked_release_timeout_s` (the launch passes one value). |
 | `carrier_contents_links`, `carrier_contents_boxes`, `carrier_contents_above_m`, `carrier_strand_clear_service`, `carrier_strand_history_s` | `[]`, `[]`, `[]`, `""` (off), `2.0` | With `self_clear_enabled` and a sim scene carrier (#844): the self-filter's contents boxes, posed through the self model, and how far each reaches over its carrier's rim. Each new octree, the occupied cells a contents box held over the last `carrier_strand_history_s` and no longer holds are cleared from the octree via `~/clear_bbox` and from the grid being published (`stranded_contents_cell`): under the rim, the carrier's own volume, any such cell; over the rim, only one inside an object the tracker had in the carrier, so world geometry reaching over the rim stays. Never a held payload's, a tracked object's or declared static geometry's cell; at most 64 boxes per octree. Any carrier motion counts, the base or a lift. A pass that cannot finish (service down, truncated, no octree inside the window) keeps the old boxes until one does. Sim only; removes occupancy: Safety-WG review + hazard-log row owed. |
 | `self_clear_enabled` | `false` | Drop the robot's own padded body from every grid (see "The robot's own body is never world"). Read once. The deploy launch sets it whenever the robot has a collision model. |
-| `self_clear_padding_m` | `0.02` | The body's padding; the launch passes the self-filter's `padding_m`. In [0, 0.10]; otherwise nothing is cleared. |
+| `self_clear_padding_m` | `0.02` | The body's padding. The launch passes the self-filter's `padding_m`, capped at the kernel's `world_voxel_margin_m` + half a cell (7.5 mm in sim; see below). In [0, 0.10]; otherwise nothing is cleared. |
 | `self_clear_max_joint_state_age_s` | `0.1` | The oldest and newest required joint sample must both be within this of now (either way); otherwise nothing is cleared. In (0, 1]. |
 | `collision_*`, `collision_base_dofs`, `joint_states_topic` | — | The self-filter's own model and joint-state parameters (`self_model_params.hpp`, `_bridge_self_clear_params`). |
 | `attach_link_tf_frames` | `[]` | `"link=frame"` renames for the TF lookup of a payload's attach link, when the real TF tree names the body differently from the manifest (OpenArm: `openarm_left_link7` is `openarm_left_ee_base_link`). The launch passes the scene's `vision_attachment.tf_frames`. A malformed or conflicting entry refuses the whole mapping (ERROR) and the payload stays in the map. |
@@ -221,6 +221,15 @@ its tight hull: the self-filter's `SelfMask`). No dilation beyond that padding, 
 padding. Never cleared: a cell a held payload's geometry covers ⊕ half a cell (every
 attachment in the world state, whatever its evidence; identity clearing owns those), and
 declared static geometry (re-marked after the clear).
+
+The padding never reaches past the kernel's stop band: the launch caps it at the kernel's
+`world_voxel_margin_m` + half a cell, so a cell the clear removes already overlaps the band
+the kernel stops in, and the kernel tripped on it as the body came in. Wider, the clear erased
+world the kernel had not reached yet. On the panda_mobile Isaac twin (sim margin 0 mm, 15 mm
+cells, the self-filter's 20 mm), a slowly lowered fingertip removed 33 of 88 floor cells under
+the hand and rested on the floor about 70 ticks before any stop (#869), and the hand pressed a
+bottle's face for 13 ticks with no stop (#868). With the cap, both stop before PhysX contact.
+The self-filter's own `padding_m` (returns dropped before octomap inserts them) is unchanged.
 
 It fails closed: no usable model or padding, a required joint never measured, a joint sample
 older (or further in the future) than `self_clear_max_joint_state_age_s`, no fresh world state

@@ -410,8 +410,9 @@ def test_a_mobile_manipulator_filter_poses_the_model_in_its_base_frame(
 
 
 def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleType) -> None:
-    """The voxel bridge's self-body clear gets exactly the self-filter's model, padding,
-    joint-state stream and base frame (the two-robot aisle's AMR), and is off without a model."""
+    """The voxel bridge's self-body clear gets exactly the self-filter's model, joint-state
+    stream and base frame (the two-robot aisle's AMR), and is off without a model. Its padding
+    is the self-filter's, capped at the kernel's stop band (#868, #869)."""
     pytest.importorskip("openral_safety", reason="the collision lowering lives in openral_safety")
     from openral_core import RobotDescription
     from openral_safety.envelope_loader import collision_params_from_description
@@ -420,16 +421,48 @@ def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleT
     collision = collision_params_from_description(amr)
     base_dofs = launch_module._collision_base_dofs(amr, collision)
     topic = "/openral_hal/joint_states"
+    sim = {
+        "world_margin_m": launch_module._world_voxel_margin_m("sim"),
+        "resolution_m": launch_module._octomap_resolution("sim"),
+    }
     filt = launch_module._self_filter_params(collision, amr, topic, 0.03, base_dofs=base_dofs)
     clear = launch_module._bridge_self_clear_params(
-        collision, amr, topic, 0.03, base_dofs=base_dofs
+        collision, amr, topic, 0.03, base_dofs=base_dofs, **sim
     )
     for key, value in filt.items():
         if key.startswith("collision_") or key in ("base_frame", "joint_states_topic"):
             assert clear[key] == value, key
     assert clear["self_clear_enabled"] is True
-    assert clear["self_clear_padding_m"] == filt["padding_m"] == 0.03
-    assert launch_module._bridge_self_clear_params({}, amr, topic, 0.03) == {}
+    assert filt["padding_m"] == 0.03
+    band = sim["world_margin_m"] + 0.5 * sim["resolution_m"]
+    assert band < 0.03
+    assert clear["self_clear_padding_m"] == pytest.approx(band)
+    assert launch_module._bridge_self_clear_params({}, amr, topic, 0.03, **sim) == {}
+
+
+def test_the_self_clear_never_reaches_past_the_kernels_stop_band(
+    launch_module: ModuleType,
+) -> None:
+    """A cell the clear removes lies inside the kernel's stop band: its centre is at most the
+    world margin + half a cell from the body, so its cube is within the margin (#868, #869)."""
+    from openral_core import RobotDescription
+
+    d = RobotDescription.from_yaml(str(REPO_ROOT / "robots/panda_mobile/robot.yaml"))
+    for mode in ("sim", "real"):
+        margin = launch_module._world_voxel_margin_m(mode)
+        res = launch_module._octomap_resolution(mode)
+        for padding in (0.0, 0.004, 0.02, 0.1):
+            got = launch_module._bridge_self_clear_params(
+                {"collision_n_links": 1},
+                d,
+                "/joint_states",
+                padding,
+                world_margin_m=margin,
+                resolution_m=res,
+            )["self_clear_padding_m"]
+            assert got == min(padding, margin + 0.5 * res), (mode, padding)
+            # Face-on, a cube's surface is half a cell nearer than its centre.
+            assert got - 0.5 * res <= margin + 1e-12, (mode, padding)
 
 
 @pytest.mark.parametrize("robot", ["openamrobot_v2", "panda_mobile", "panda_mobile_vslam"])

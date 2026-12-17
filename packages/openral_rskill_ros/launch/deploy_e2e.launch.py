@@ -1019,6 +1019,8 @@ def _bridge_self_clear_params(
     joint_states_topic: str,
     padding_m: float,
     *,
+    world_margin_m: float,
+    resolution_m: float,
     base_dofs: list[int] | None = None,
     sim_self_filtered: bool = True,
 ) -> dict[str, object]:
@@ -1038,16 +1040,29 @@ def _bridge_self_clear_params(
     clear could only erase real world cells, and the real-hardware path waits on Safety-WG
     review and its hazard-log row.
 
+    The clear's padding is at most ``world_margin_m`` + half a ``resolution_m`` cell (the
+    kernel's ``world_voxel_margin_m`` and the octree cell): a cell whose centre lies that
+    close to the body overlaps the kernel's stop band, so the kernel has already tripped on it
+    as the body came in. A wider padding erased world cells the kernel had not reached yet
+    (#868, #869: with the sim's 0 mm margin, the self-filter's 20 mm padding removed the floor
+    and a bottle's near face under a slowly approaching hand, which then rested on them for
+    up to 70 ticks before any stop).
+
     Example:
         >>> from openral_core import RobotDescription
         >>> d = RobotDescription.from_yaml("robots/openarm/robot.yaml")
-        >>> _bridge_self_clear_params({}, d, "/joint_states", 0.02)
+        >>> band = {"world_margin_m": 0.0, "resolution_m": 0.015}
+        >>> _bridge_self_clear_params({}, d, "/joint_states", 0.02, **band)
         {}
-        >>> p = _bridge_self_clear_params({"collision_n_links": 1}, d, "/joint_states", 0.02)
+        >>> model = {"collision_n_links": 1}
+        >>> p = _bridge_self_clear_params(model, d, "/joint_states", 0.02, **band)
         >>> p["self_clear_enabled"], p["self_clear_padding_m"], p["base_frame"]
-        (True, 0.02, 'openarm_base')
+        (True, 0.0075, 'openarm_base')
+        >>> p = _bridge_self_clear_params(model, d, "/joint_states", 0.004, **band)
+        >>> p["self_clear_padding_m"]
+        0.004
         >>> _bridge_self_clear_params(
-        ...     {"collision_n_links": 1}, d, "/joint_states", 0.02, sim_self_filtered=False
+        ...     model, d, "/joint_states", 0.02, sim_self_filtered=False, **band
         ... )
         {}
     """
@@ -1056,7 +1071,7 @@ def _bridge_self_clear_params(
     return {
         **_posed_model_params(description, collision_params, base_dofs),
         "self_clear_enabled": True,
-        "self_clear_padding_m": padding_m,
+        "self_clear_padding_m": min(padding_m, world_margin_m + 0.5 * resolution_m),
         "joint_states_topic": joint_states_topic,
     }
 
@@ -6449,6 +6464,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         description,
                         runtime_joint_states_topic or "/joint_states",
                         rig.robot_self_filter_padding_m,
+                        world_margin_m=_world_voxel_margin_m(hal_mode),
+                        resolution_m=_octomap_resolution(hal_mode),
                         base_dofs=base_dofs,
                         sim_self_filtered=hal_mode == "sim" and bool(self_filter_nodes),
                     ),
