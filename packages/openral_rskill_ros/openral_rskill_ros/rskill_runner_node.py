@@ -4073,7 +4073,9 @@ if _ROS2_AVAILABLE:
                 return
             with self._goal_lock:  # never interleaved with a goal swapping its prompt
                 self._scene_grade = grade
-                if self._active_goal is not None:
+                # A retreat (`_start_retreat`) runs on a grade already met: frozen, so a regrade
+                # while the hand backs out (the box settling) never rewrites the outcome (r4).
+                if self._active_goal is not None and getattr(self, "_retreat_by_ns", None) is None:
                     self._goal_scene_grade = (
                         goal_scene_grade(grade, self._goal_prompt) or self._goal_scene_grade
                     )
@@ -4136,8 +4138,11 @@ if _ROS2_AVAILABLE:
             )
             return done and not self._start_retreat(skill)
 
-        def _hands_in_place_box(self) -> list[str]:
-            """The hands still inside the goal's placement box (empty: none, or no box)."""
+        def _hands_in_place_box(self) -> list[str] | None:
+            """The hands still inside the goal's placement box (empty: none, or no box).
+
+            ``None`` when the joint state cannot be read: where the hands are is unknown.
+            """
             from openral_core.exceptions import ROSPerceptionStale, ROSRuntimeError
 
             if self._place_box is None or self._description is None or self._hal is None:
@@ -4145,8 +4150,8 @@ if _ROS2_AVAILABLE:
             names = [joint.name for joint in self._description.joints]
             try:
                 q = self._joint_positions_in_manifest_order(self._hal.read_state(), names)
-            except (ROSPerceptionStale, ROSRuntimeError):  # stale: nothing known to be inside
-                return []
+            except (ROSPerceptionStale, ROSRuntimeError):
+                return None
             return hands_in_box(
                 self._description,
                 dict(zip(names, q, strict=True)),
@@ -4162,15 +4167,20 @@ if _ROS2_AVAILABLE:
             or no hand inside it. Otherwise the arms are freed, the grasp declaration (and
             its workspace region) is extended, and the policy is pointed at the scene's home
             prompt when it declares one (a ``SuccessCondition.arms_at_home``); without one it
-            keeps its prompt. The goal then ends when every hand is out of the box or
-            ``retreat_wait_s`` later (`_retreat_over`). The goal's outcome is already latched.
+            keeps its prompt. The goal then ends when every hand is out of the box, or
+            ``retreat_wait_s`` later, or ``DECLARATION_EXPIRY_MARGIN_S`` before the grasp
+            declaration (capped at ``GraspDeclaration.MAX_TIMEOUT_S``) would lapse, whichever
+            is first (`_retreat_over`): the goal's own deadline is off, so the kernel must never
+            drop the workspace under a hand still in the slot. The scene grade is frozen from
+            here (`_on_scene_grade`): the outcome is the grade the placement ended on.
             """
             from openral_core import GraspDeclaration, SuccessCondition
+            from openral_rskill.execution_budget import DECLARATION_EXPIRY_MARGIN_S
             from pydantic import TypeAdapter
 
             inside = self._hands_in_place_box()
             if not inside or still_held(self._held_object_ids, self._tracked_set):
-                return False
+                return False  # unknown (None) or out: end now, as before
             raw = self.get_parameter("success_conditions_json").get_parameter_value().string_value
             try:
                 declared = TypeAdapter(dict[str, SuccessCondition]).validate_json(raw or "{}")
@@ -4178,16 +4188,26 @@ if _ROS2_AVAILABLE:
                 declared = {}
             home = next((p for p, c in declared.items() if c.arms_at_home), None)
             set_prompt = getattr(skill, "set_goal_prompt", None)
-            if home is not None and callable(set_prompt):
-                set_prompt(home)
-            self._placed_hold = None
             self._extend_grasp_declaration(GraspDeclaration.MAX_TIMEOUT_S)
             now_ns = int(self.get_clock().now().nanoseconds)
             wait_s = float(self.get_parameter("retreat_wait_s").value)
-            self._retreat_started_ns, self._retreat_by_ns = now_ns, now_ns + int(wait_s * 1e9)
+            by_ns = now_ns + int(wait_s * 1e9)
+            decl = self._active_grasp_declaration
+            if decl is not None and float(decl.timeout_s) > 0.0:
+                lapse_ns = int(decl.stamp_ns) + int(
+                    (float(decl.timeout_s) - DECLARATION_EXPIRY_MARGIN_S) * 1e9
+                )
+                if lapse_ns <= now_ns:
+                    return False  # the declaration is lapsing already: end now, as before
+                by_ns = min(by_ns, lapse_ns)
+            if home is not None and callable(set_prompt):
+                set_prompt(home)
+            self._placed_hold = None
+            self._retreat_started_ns, self._retreat_by_ns = now_ns, by_ns
             self.get_logger().info(
                 f"rskill_runner.retreat_started rskill={self._active_skill_id} "
-                f"hands_in_box={inside} prompt={home or 'unchanged'!r} wait_s={wait_s:.0f}"
+                f"hands_in_box={inside} prompt={home or 'unchanged'!r} "
+                f"wait_s={(by_ns - now_ns) / 1e9:.1f}"
             )
             return True
 
@@ -4197,15 +4217,16 @@ if _ROS2_AVAILABLE:
             now_ns = int(self.get_clock().now().nanoseconds)
             waited = (now_ns - self._retreat_started_ns) / 1e9
             inside = self._hands_in_place_box()
-            if not inside:
+            if inside == []:
                 self.get_logger().info(f"rskill_runner.retreat_done waited_s={waited:.2f}")
                 return True
             if now_ns < self._retreat_by_ns:
-                return False
+                return False  # still inside, or unknown (a stale read): keep waiting
             # ponytail: no MoveIt from inside the slot (its first waypoint out was a kernel
             # stop, aisle m15/m16); the reasoner decides. Plan out here once the workspace
             # box covers the slot on every robot.
-            note = f"retreat_timeout: {', '.join(inside)} still in the placement box"
+            where = ", ".join(inside) if inside else "hands (no joint state)"
+            note = f"retreat_timeout: {where} still in the placement box"
             self.get_logger().warning(f"rskill_runner.{note} after {waited:.1f} s")
             self._goal_outcome_summary = self._goal_outcome_summary or note
             return True

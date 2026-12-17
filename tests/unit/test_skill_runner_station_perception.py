@@ -1271,6 +1271,7 @@ def _retreat_node(runner: Any, cls: Any, pose: dict[str, float]) -> tuple[Any, d
         _success_condition_met=lambda _t: False,
         _release_wait_over=lambda: False,
         _extend_grasp_declaration=lambda _s: None,
+        _active_grasp_declaration=None,
         get_parameter=lambda n: params[n],
         get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=state["ns"])),
         get_logger=lambda: SimpleNamespace(info=log, warning=log),
@@ -1331,3 +1332,94 @@ def test_no_retreat_with_something_held_or_no_hand_in_the_box() -> None:
     node, _ = _retreat_node(runner, cls, {})
     node._place_box = ((9.0, 9.0, 9.0), (0.0, 0.0, 0.0, 1.0), (0.05, 0.05, 0.05))
     assert node._goal_done(None, skill) is True and node._retreat_by_ns is None
+
+
+def _retreat_cls() -> Any:
+    runner = _load_runner()
+    return runner, next(
+        v for v in vars(runner).values() if isinstance(v, type) and hasattr(v, "_start_retreat")
+    )
+
+
+def test_the_retreat_ends_before_the_grasp_declaration_lapses() -> None:
+    """Review of #875: the goal's deadline is off during a retreat, so the retreat itself ends
+    ``DECLARATION_EXPIRY_MARGIN_S`` before the declaration would lapse; the kernel never drops
+    the workspace under a hand still in the slot. One already lapsing starts no retreat."""
+    from types import SimpleNamespace
+
+    from openral_rskill.execution_budget import DECLARATION_EXPIRY_MARGIN_S
+
+    runner, cls = _retreat_cls()
+    skill = SimpleNamespace(set_goal_prompt=lambda _p: None)
+    node, state = _retreat_node(runner, cls, {})
+    left_s = DECLARATION_EXPIRY_MARGIN_S + 5.0  # 5 s of retreat before the margin
+    node._active_grasp_declaration = SimpleNamespace(
+        stamp_ns=state["ns"] - 100_000_000_000, timeout_s=100.0 + left_s
+    )
+    assert node._goal_done(None, skill) is False
+    assert node._retreat_by_ns == state["ns"] + 5_000_000_000  # not the 15 s wait
+    state["ns"] += 5_000_000_000
+    assert node._goal_done(None, skill) is True
+    assert node._goal_outcome_summary.startswith("retreat_timeout")
+
+    node, state = _retreat_node(runner, cls, {})
+    node._active_grasp_declaration = SimpleNamespace(
+        stamp_ns=state["ns"] - 100_000_000_000, timeout_s=100.0 + DECLARATION_EXPIRY_MARGIN_S
+    )
+    assert node._goal_done(None, skill) is True and node._retreat_by_ns is None
+    assert node._placed_hold is not None  # nothing was changed: the goal ends as before
+
+
+def test_a_stale_joint_state_never_ends_the_retreat_early() -> None:
+    """Review of #875: a stale read says nothing about where the hands are. It neither starts
+    a retreat nor ends one; a retreat that only ever reads stale times out and says so."""
+    from types import SimpleNamespace
+
+    from openral_core.exceptions import ROSPerceptionStale
+
+    runner, cls = _retreat_cls()
+    skill = SimpleNamespace(set_goal_prompt=lambda _p: None)
+    node, state = _retreat_node(runner, cls, {})
+    assert node._goal_done(None, skill) is False  # started on a good read
+
+    def stale() -> None:
+        raise ROSPerceptionStale("joint state 0.4 s old")
+
+    node._hal = SimpleNamespace(read_state=stale)
+    node._joint_positions_in_manifest_order = lambda s, n: s  # read_state raises first
+    assert node._hands_in_place_box() is None
+    assert node._goal_done(None, skill) is False  # unknown: keep waiting
+    state["ns"] += 15_000_000_001
+    assert node._goal_done(None, skill) is True
+    assert "no joint state" in node._goal_outcome_summary
+
+    node, _ = _retreat_node(runner, cls, {})
+    node._hal = SimpleNamespace(read_state=stale)
+    assert node._goal_done(None, skill) is True and node._retreat_by_ns is None
+
+
+def test_a_regrade_during_the_retreat_does_not_rewrite_the_outcome() -> None:
+    """Review of #875 (aisle r4): graded complete, then regraded fail while the hand backed
+    out. The grade the goal ended on is the outcome; the newest grade is still kept."""
+    import json
+    import threading
+    from types import SimpleNamespace
+
+    _runner, cls = _retreat_cls()
+    prompt = "restock box x4 into lower slot 6"
+    complete = {"prompt": prompt, "grade": "complete", "score": 1.0}
+    node: Any = SimpleNamespace(
+        _goal_lock=threading.Lock(),
+        _scene_grade=None,
+        _goal_scene_grade=complete,
+        _active_goal=object(),
+        _goal_prompt=prompt,
+        _retreat_by_ns=123,
+        get_logger=lambda: SimpleNamespace(warning=lambda _m: None),
+    )
+    fail = {"prompt": prompt, "grade": "fail", "score": 0.0}
+    cls._on_scene_grade(node, SimpleNamespace(data=json.dumps(fail)))
+    assert node._goal_scene_grade == complete and node._scene_grade == fail
+    node._retreat_by_ns = None
+    cls._on_scene_grade(node, SimpleNamespace(data=json.dumps(fail)))
+    assert node._goal_scene_grade == fail
