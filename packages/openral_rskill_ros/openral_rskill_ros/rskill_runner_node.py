@@ -3927,8 +3927,17 @@ if _ROS2_AVAILABLE:
                 if msg.grasp_declaration_valid
                 else (0, False)
             )
-            place = msg.place_declaration
-            if msg.place_declaration_valid and place.region_valid:
+            place, goal_place = msg.place_declaration, self._active_place_declaration
+            if (
+                msg.place_declaration_valid
+                and place.region_valid
+                # This goal's own declaration (a late echo of the last goal's is not), in the
+                # frame `hands_in_box` measures the hands in.
+                and goal_place is not None
+                and place.target_id == goal_place.target_id
+                and self._description is not None
+                and place.region.frame_id == self._description.base_frame
+            ):
                 # Kept past the release (the tracker resolves it only while a payload is
                 # held): the base does not move during a manipulation goal.
                 region = place.region
@@ -4136,7 +4145,7 @@ if _ROS2_AVAILABLE:
                 or (self._goal_scene_grade is None and self._success_condition_met(tracked))
                 or self._release_wait_over()
             )
-            return done and not self._start_retreat(skill)
+            return done and not self._start_retreat(skill, tracked)
 
         def _hands_in_place_box(self) -> list[str] | None:
             """The hands still inside the goal's placement box (empty: none, or no box).
@@ -4160,7 +4169,7 @@ if _ROS2_AVAILABLE:
                 pad_m=hand_length_m(self._description),
             )
 
-        def _start_retreat(self, skill: Any) -> bool:
+        def _start_retreat(self, skill: Any, tracked: Any = None) -> bool:
             """Keep the goal running while the policy backs out of the placement box.
 
             False (the goal ends now, as before) with something still held, no placement box
@@ -4179,12 +4188,18 @@ if _ROS2_AVAILABLE:
             from pydantic import TypeAdapter
 
             inside = self._hands_in_place_box()
-            if not inside or still_held(self._held_object_ids, self._tracked_set):
+            # The tick's own snapshot (the one the grade was judged on), else the newest set.
+            tracks = tracked if tracked is not None else self._tracked_set
+            if not inside or still_held(self._held_object_ids, tracks):
                 return False  # unknown (None) or out: end now, as before
             raw = self.get_parameter("success_conditions_json").get_parameter_value().string_value
             try:
                 declared = TypeAdapter(dict[str, SuccessCondition]).validate_json(raw or "{}")
-            except ValueError:
+            except ValueError as exc:
+                self.get_logger().warning(
+                    f"rskill_runner.retreat_home_prompt_unreadable: success_conditions_json "
+                    f"does not validate ({exc}); the retreat keeps the running prompt"
+                )
                 declared = {}
             home = next((p for p, c in declared.items() if c.arms_at_home), None)
             set_prompt = getattr(skill, "set_goal_prompt", None)
@@ -4207,7 +4222,8 @@ if _ROS2_AVAILABLE:
             self.get_logger().info(
                 f"rskill_runner.retreat_started rskill={self._active_skill_id} "
                 f"hands_in_box={inside} prompt={home or 'unchanged'!r} "
-                f"wait_s={(by_ns - now_ns) / 1e9:.1f}"
+                f"wait_s={(by_ns - now_ns) / 1e9:.1f}: the goal's deadline is suspended until "
+                "the hands are out (the outcome is already graded)"
             )
             return True
 
@@ -4219,6 +4235,8 @@ if _ROS2_AVAILABLE:
             inside = self._hands_in_place_box()
             if inside == []:
                 self.get_logger().info(f"rskill_runner.retreat_done waited_s={waited:.2f}")
+                note = f"retreat: hands out of the placement box after {waited:.1f} s"
+                self._goal_outcome_summary = self._goal_outcome_summary or note
                 return True
             if now_ns < self._retreat_by_ns:
                 return False  # still inside, or unknown (a stale read): keep waiting

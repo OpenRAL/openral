@@ -117,6 +117,9 @@ _LATTICE_TOL_M = 1e-6
 
 log = structlog.get_logger(__name__)
 
+# |qw| this close to 1 is an unrotated box (``(0, 0, 0, -1)`` is the identity too).
+_UNROTATED_TOL = 1e-9
+
 _NS = 1_000_000_000
 _R = load_tracking_thresholds().release
 _L = load_tracking_thresholds().late_bind
@@ -548,6 +551,8 @@ class TrackerSession:
         self._zone_state: dict[str, str] = {}  # zone name -> last resolve state (log on change)
         # ``(target_id, grid_stamp_ns, region)``: ``_zone_region`` once per grid, not per publish.
         self._zone_cache: tuple[str, int, PlaceRegion] | None = None
+        # (target_id, why) of the last `object_tracker.workspace_not_grown`: logged on change only.
+        self._not_grown: tuple[str, str] | None = None
         # Station-scoped zone choice (``zone_candidates_target_id``): the robot's manipulation
         # reach in the grid frame, ``(centre, radius_m)`` -- the world map's coverage ball the
         # launch measures from the kernel's collision model (``_coverage_ball``: the moving
@@ -1506,9 +1511,11 @@ class TrackerSession:
         _, covered = region_covers_occupied(grid, box, min_fraction=WORKSPACE_MIN_COVER)
         if not covered:
             return None
-        return self._workspace_over_zone(box).model_copy(update={"stamp_ns": self.grid_stamp_ns})
+        return self._workspace_over_zone(box, grid).model_copy(
+            update={"stamp_ns": self.grid_stamp_ns}
+        )
 
-    def _workspace_over_zone(self, box: PlaceRegion) -> PlaceRegion:
+    def _workspace_over_zone(self, box: PlaceRegion, grid: VoxelLattice) -> PlaceRegion:
         """``box`` grown over the slot the live place declaration names, or ``box`` itself.
 
         The runner grows the declared workspace over a slot it can name in the box's frame
@@ -1517,18 +1524,20 @@ class TrackerSession:
         hull of the box and the zone, the zone padded sideways by the hand's half-width
         (issue #866: a hand at an upper slot's edge was refused 3 mm outside the box). A
         yawed zone counts as its axis-aligned hull. Held or released: the hand leaves the
-        slot inside the same workspace it entered it in. Declared, not measured.
+        slot inside the same workspace it entered it in. The zone is declared, so the map must
+        agree something is there before it widens the kernel's region: the declared box's own
+        rule (``region_covers_occupied``) on a slab two cells thick at the zone's floor, where
+        the shelf board the slot stands on is (a zone resolved off the shelf finds none).
         """
         decl = self.place_declaration
-        if (
-            decl is None
-            or not decl.target_id.startswith(PlaceZone.TARGET_PREFIX)
-            or tuple(box.pose.quat_xyzw) != (0.0, 0.0, 0.0, 1.0)
-        ):
+        if decl is None or not decl.target_id.startswith(PlaceZone.TARGET_PREFIX):
             return box
         zone = self._zone_region(decl.target_id, box.frame_id)
         if zone is None:
             return box
+        refused = self._zone_refused(box, zone, grid)
+        if refused is not None:
+            return self._workspace_not_grown(decl.target_id, refused, box)
         yaw = 2.0 * math.atan2(zone.pose.quat_xyzw[2], zone.pose.quat_xyzw[3])
         c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
         hx, hy, hz = zone.half_extents
@@ -1557,7 +1566,28 @@ class TrackerSession:
                         "evidence_ref": f"{box.evidence_ref} + {zone.evidence_ref}",
                     }
                 )
-        log.warning("object_tracker.workspace_not_grown", target_id=decl.target_id, half_m=half)
+        return self._workspace_not_grown(decl.target_id, f"over_bound half_m={half}", box)
+
+    def _zone_refused(self, box: PlaceRegion, zone: PlaceRegion, grid: VoxelLattice) -> str | None:
+        """Why ``box`` may not grow over ``zone`` (``_workspace_over_zone``), or ``None``."""
+        if abs(abs(box.pose.quat_xyzw[3]) - 1.0) > _UNROTATED_TOL:
+            return "rotated_box"
+        floor = zone.model_copy(
+            update={
+                "pose": zone.pose.model_copy(
+                    update={"xyz": (*zone.pose.xyz[:2], zone.pose.xyz[2] - zone.half_extents[2])}
+                ),
+                "half_extents": (*zone.half_extents[:2], 2.0 * grid.resolution),
+            }
+        )
+        cells, floored = region_covers_occupied(grid, floor, min_fraction=WORKSPACE_MIN_COVER)
+        return None if floored else f"zone_unconfirmed cells={cells}"
+
+    def _workspace_not_grown(self, target_id: str, why: str, box: PlaceRegion) -> PlaceRegion:
+        """``box``, logging why it was not grown over the slot (once per target and reason)."""
+        if self._not_grown != (target_id, why):
+            self._not_grown = (target_id, why)
+            log.warning("object_tracker.workspace_not_grown", target_id=target_id, why=why)
         return box
 
     def place_region(self) -> PlaceRegion | None:

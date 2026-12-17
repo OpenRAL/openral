@@ -221,9 +221,9 @@ def hand_half_width_m(description: RobotDescription) -> float:
 def hand_length_m(description: RobotDescription) -> float:
     """The longest hand link's full length, in metres (``0.0`` with no hand geometry).
 
-    A box's longest extent, a capsule's or sphere's diameter: how far a hand link's volume
-    can reach from its own origin, so a hand whose origin is this far outside a box has no
-    part of that link inside it.
+    A box's longest extent, a capsule's diameter plus its central segment, a sphere's
+    diameter: how far a hand link's volume can reach from its own origin, so a hand whose
+    origin is this far outside a box has no part of that link inside it.
 
     Example:
         >>> from openral_core import RobotDescription
@@ -235,9 +235,12 @@ def hand_length_m(description: RobotDescription) -> float:
     for geo in description.collision_geometry:
         if geo.link_name in hand:
             shape = geo.shape
-            lengths.append(
-                2.0 * (max(shape.half_extents_m) if isinstance(shape, BoxShape) else shape.radius_m)
-            )
+            if isinstance(shape, BoxShape):
+                lengths.append(2.0 * max(shape.half_extents_m))
+            elif isinstance(shape, CapsuleShape):
+                lengths.append(2.0 * shape.radius_m + shape.length_m)
+            else:
+                lengths.append(2.0 * shape.radius_m)
     return max(lengths)
 
 
