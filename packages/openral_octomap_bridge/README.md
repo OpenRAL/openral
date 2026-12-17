@@ -94,8 +94,9 @@ ros2 run octomap_server octomap_server_node \
 | `payload_sweep_clear_period_s` | `0.2` | Period of those clear requests. |
 | `released_clear_timeout_s` | `3.0` | Release window; must equal the tracker's and the kernel's `tracked_release_timeout_s` (the launch passes one value). |
 | `carrier_contents_links`, `carrier_contents_boxes`, `carrier_contents_above_m`, `carrier_strand_clear_service`, `carrier_strand_history_s` | `[]`, `[]`, `[]`, `""` (off), `2.0` | With `self_clear_enabled` and a sim scene carrier (#844): the self-filter's contents boxes, posed through the self model, and how far each reaches over its carrier's rim. Each new octree, the occupied cells a contents box held over the last `carrier_strand_history_s` and no longer holds are cleared from the octree via `~/clear_bbox` and from the grid being published (`stranded_contents_cell`): under the rim, the carrier's own volume, any such cell; over the rim, only one inside an object the tracker had in the carrier, so world geometry reaching over the rim stays. Never a held payload's, a tracked object's or declared static geometry's cell; at most 64 boxes per octree. Any carrier motion counts, the base or a lift. A pass that cannot finish (service down, truncated, no octree inside the window) keeps the old boxes until one does. Sim only; removes occupancy: Safety-WG review + hazard-log row owed. |
-| `self_clear_enabled` | `false` | Drop the robot's own padded body from every grid (see "The robot's own body is never world"). Read once. The deploy launch sets it whenever the robot has a collision model. |
-| `self_clear_padding_m` | `0.02` | The body's padding. The launch passes the self-filter's `padding_m`, capped at the kernel's `world_voxel_margin_m` + half a cell (7.5 mm in sim; see below). In [0, 0.10]; otherwise nothing is cleared. |
+| `self_clear_enabled` | `false` | Drop the robot's own body from every grid (see "The robot's own body is never world"). Read once. The deploy launch sets it whenever the robot has a collision model. |
+| `self_clear_margin_m` | `0.0` | The kernel's `world_voxel_margin_m` (the launch passes it): a cell is cleared when its cube is within this of a primitive by the kernel's own distance (see below). In [0, 0.10]; otherwise nothing is cleared. |
+| `self_clear_unchecked_links` | `[]` | The kernel's `collision_carrier_links` (the launch passes them): links it never checks against the world, which clear nothing. A name that is not a collision link clears nothing at all (ERROR). |
 | `self_clear_max_joint_state_age_s` | `0.1` | The oldest and newest required joint sample must both be within this of now (either way); otherwise nothing is cleared. In (0, 1]. |
 | `collision_*`, `collision_base_dofs`, `joint_states_topic` | — | The self-filter's own model and joint-state parameters (`self_model_params.hpp`, `_bridge_self_clear_params`). |
 | `attach_link_tf_frames` | `[]` | `"link=frame"` renames for the TF lookup of a payload's attach link, when the real TF tree names the body differently from the manifest (OpenArm: `openarm_left_link7` is `openarm_left_ee_base_link`). The launch passes the scene's `vision_attachment.tf_frames`. A malformed or conflicting entry refuses the whole mapping (ERROR) and the payload stays in the map. |
@@ -216,27 +217,32 @@ for the whole skill.
 With `self_clear_enabled` the bridge poses the robot's collision model (the self-filter's
 `collision_*` parameters, `SelfModel`, base dofs held at zero, posed in `base_frame`) at the
 latest measured joint state, never extrapolated, and `clear_self_body_cells` drops every
-occupied cell whose centre lies within `self_clear_padding_m` of a primitive (a box refined by
-its tight hull: the self-filter's `SelfMask`). No dilation beyond that padding, and no velocity
-padding. Never cleared: a cell a held payload's geometry covers ⊕ half a cell (every
-attachment in the world state, whatever its evidence; identity clearing owns those), and
+occupied cell the kernel's world-voxel check would stop the body on: `self_cell_trips`, the
+cell as the cube it is (on the grid's own axes, which turn with the base) within
+`self_clear_margin_m` (the kernel's margin) of a primitive, by the kernel's own distance per
+shape: exact for a sphere, the kernel's ternary search for a capsule, the 15-axis SAT gap for
+a plain box, and for a box with tight geometry the 26-DOP bound, then a GJK certificate that
+some hull point is within reach (a lower bound alone never clears). A link the kernel never
+checks against the world (`self_clear_unchecked_links`) clears nothing. No velocity padding.
+Never cleared: a cell a held payload's geometry covers ⊕ half a cell (every attachment in the
+world state, whatever its evidence; identity clearing owns those), a tracked object's box, and
 declared static geometry (re-marked after the clear).
 
-The padding never reaches past the kernel's stop band: the launch caps it at the kernel's
-`world_voxel_margin_m` + half a cell, so a cell the clear removes already overlaps the band
-the kernel stops in, and the kernel trips on it as the body comes in. That does not hold for a
-link the kernel exempts for that cell (a grasp or workspace region, a provider's tolerance) or
-never checks against the world (a scene carrier link, `collision_carrier_links`): the cell is
-still cleared, and a checked link reaching it later finds it gone. Wider, the clear erased
-world the kernel had not reached yet. On the panda_mobile Isaac twin (sim margin 0 mm, 15 mm
-cells, the self-filter's 20 mm), a slowly lowered fingertip removed 33 of 88 floor cells under
-the hand and rested on the floor about 70 ticks before any stop (#869), and the hand pressed a
-bottle's face for 13 ticks with no stop (#868). With the cap and no object tracked (station
-perception off), both near-misses stopped 11 to 19 mm before PhysX contact. With the segmenter
-and station perception on, the first contact came 7 (floor) and 10 (side) ticks before the
-stop, against 152 ticks and no stop on master. The cap is the face-on distance, so a stale cell
-that overlaps the body only by an edge or corner (centre up to half a cell diagonal away) trips
-the kernel and is no longer cleared.
+The kernel's trip and nothing else. A cell is cleared only once the kernel has stopped on it,
+and every cell it stops on is cleared, so the clear neither erases world ahead of the body nor
+leaves a stale cell inside it. That does not hold for a link the kernel exempts for that cell
+(a grasp or workspace region, a provider's tolerance): the cell is still cleared, and a
+checked link reaching it while the exempt one is in it finds it gone.
+
+Wider erased world the kernel had not reached yet. On the panda_mobile Isaac twin (sim margin
+0 mm, 15 mm cells), the self-filter's 20 mm padding around the cell centre let a slowly lowered
+fingertip remove 33 of 88 floor cells under the hand and rest on the floor about 70 ticks
+before any stop (#869), and the hand pressed a bottle's face for 13 ticks with no stop (#868).
+A centre test capped at the margin + half a cell fixed those, but left the cells the body
+reaches only by an edge or corner (centre up to half a cell diagonal + the margin away), which
+still latch the kernel against the body itself (#796). The cube test closes both: its gtests
+pin it against the kernel's own distance functions on random poses, every shape and every
+panda_mobile tight link, at the sim and real bands.
 The self-filter's own `padding_m` (returns dropped before octomap inserts them) is unchanged.
 
 It fails closed: no usable model or padding, a required joint never measured, a joint sample

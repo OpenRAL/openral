@@ -5,9 +5,11 @@
 // robot's own volume: a cell marked beside the robot before the hand arrived (q5090
 // two-robot aisle: ~15 cells within 5 cm of `openarm_left_ee_link1`, the base having
 // turned in place at spawn) stayed for the whole skill and latched a false world
-// collision. With `self_clear_enabled` the bridge drops every occupied cell whose centre
-// lies inside the robot's collision primitives ⊕ the self-filter's padding, posed from
-// the measured joint state — and clears nothing when it cannot pose the body.
+// collision. With `self_clear_enabled` the bridge drops every occupied cell the kernel's
+// world-voxel check would stop the robot's collision primitives on (the cell cube within
+// `self_clear_margin_m`, the kernel's margin), posed from the measured joint state — and
+// clears nothing when it cannot pose the body. Nothing further out: a cell the kernel has not
+// reached is world (#868, #869).
 //
 // These run the REAL node in-process against a real `octomap::OcTree`, real static TF
 // and real DDS topics.
@@ -46,15 +48,18 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// Octree cell centres (0.05 m lattice). One capsule rides l1 (revolute about z at the
-// base origin): at q = 0 its centre is cell A, its axis +z, radius 35 mm, padding 60 mm,
-// so it claims everything within 95 mm of its axis.
-const octomap::point3d kA(0.225F, 0.025F, 0.525F);    // the capsule's centre: inside the body
-const octomap::point3d kB(0.225F, 0.075F, 0.525F);    // 15 mm off its surface: in the padding
-const octomap::point3d kC(0.225F, 0.125F, 0.525F);    // 65 mm off: 5 mm past the padding
+// Octree cell centres (0.05 m lattice, so 25 mm half cells). One capsule rides l1 (revolute
+// about z at the base origin): at q = 0 its centre is cell A, its axis +z, radius 35 mm.
+const octomap::point3d kA(0.225F, 0.025F, 0.525F);  // the capsule's centre: inside the body
+// The capsule's surface reaches 10 mm into B's cube (centre 15 mm off the surface).
+const octomap::point3d kB(0.225F, 0.075F, 0.525F);
+// C's near face is 40 mm off the surface: the kernel trips on it only at a margin >= 40 mm.
+const octomap::point3d kC(0.225F, 0.125F, 0.525F);
 const octomap::point3d kD(-0.175F, -0.175F, 0.525F);  // a real obstacle far away
 const octomap::point3d kE(-0.025F, 0.225F, 0.525F);   // the capsule's centre at q = pi/2
-constexpr double kPaddingM = 0.06;
+// F is diagonal to A: its nearest CORNER is 25*sqrt(2) = 35.36 mm from the axis, 0.36 mm off
+// the surface, while its centre is 35.7 mm off it. A margin of 1 mm reaches the corner.
+const octomap::point3d kF(0.275F, 0.075F, 0.525F);
 constexpr double kHalfPi = 1.5707963267948966;
 
 class BridgeSelfBodyClearing : public ::testing::Test {
@@ -77,7 +82,7 @@ protected:
         {"coverage_radius_m", 0.4},
         {"publish_rate_hz", 20.0},
         {"self_clear_enabled", true},
-        {"self_clear_padding_m", kPaddingM},
+        {"self_clear_margin_m", 0.0},
         {"joint_states_topic", js_topic_},
         // root (fixed) -> l1 (revolute about z), the self-filter's parameters.
         {"collision_n_links", std::int64_t{2}},
@@ -149,7 +154,7 @@ protected:
 
   void send_octree() {
     octomap::OcTree tree(0.05);
-    for (const auto& p : {kA, kB, kC, kD, kE}) {
+    for (const auto& p : {kA, kB, kC, kD, kE, kF}) {
       tree.updateNode(p, true);
       tree.updateNode(p, true);
     }
@@ -253,14 +258,38 @@ protected:
   std::atomic<int> grids_{0};
 };
 
-TEST_F(BridgeSelfBodyClearing, ACellInsideTheBodyOrItsPaddingIsClearedOneJustOutsideIsKept) {
+TEST_F(BridgeSelfBodyClearing, ACellTheBodyOverlapsIsClearedOneClearOfItIsKept) {
   start();
   run(0.0);
   EXPECT_FALSE(occupied(kA)) << "a cell inside a link primitive is the robot";
-  EXPECT_FALSE(occupied(kB)) << "a cell inside the padding is the robot";
-  EXPECT_TRUE(occupied(kC)) << "5 mm past the padding is world";
+  EXPECT_FALSE(occupied(kB)) << "a cell the body reaches into is the robot";
+  EXPECT_TRUE(occupied(kC)) << "40 mm clear of the body: world the kernel has not reached";
+  EXPECT_TRUE(occupied(kF)) << "0.36 mm clear at its corner: still world at margin 0";
   EXPECT_TRUE(occupied(kD));
   EXPECT_TRUE(occupied(kE));
+}
+
+TEST_F(BridgeSelfBodyClearing, TheMarginIsMeasuredToTheCellCubeNotItsCentre) {
+  // At a 1 mm margin the kernel stops on F by its corner (0.36 mm), though F's centre is
+  // 35.7 mm off the surface: it is cleared. C's face is 40 mm off: kept.
+  start({{"self_clear_margin_m", 0.001}});
+  run(0.0);
+  EXPECT_FALSE(occupied(kF)) << "a cell the kernel trips on by its corner is the robot";
+  EXPECT_FALSE(occupied(kB));
+  EXPECT_TRUE(occupied(kC));
+}
+
+TEST_F(BridgeSelfBodyClearing, ALinkTheKernelNeverChecksAgainstTheWorldClearsNothing) {
+  start({{"self_clear_unchecked_links", std::vector<std::string>{"l1"}}});
+  run(0.0);
+  EXPECT_TRUE(occupied(kA)) << "a carrier link latches nothing, so it claims no cell";
+  EXPECT_TRUE(occupied(kB));
+}
+
+TEST_F(BridgeSelfBodyClearing, AnUnknownUncheckedLinkClearsNothing) {
+  start({{"self_clear_unchecked_links", std::vector<std::string>{"no_such_link"}}});
+  run(0.0);
+  EXPECT_TRUE(occupied(kA)) << "a model the bridge cannot match to the kernel's fails closed";
 }
 
 TEST_F(BridgeSelfBodyClearing, TheBodyIsPosedFromTheMeasuredJointState) {
@@ -291,7 +320,7 @@ TEST_F(BridgeSelfBodyClearing, AStaleJointStateClearsNothing) {
 TEST_F(BridgeSelfBodyClearing, AHeldPayloadsCellsAreNeverClearedAsTheBody) {
   start();
   run(0.0, true);
-  EXPECT_TRUE(occupied(kA)) << "the payload's cell, inside the hand's padding, stays";
+  EXPECT_TRUE(occupied(kA)) << "the payload's cell, inside the hand, stays";
   EXPECT_FALSE(occupied(kB)) << "the rest of the body is still cleared";
   EXPECT_TRUE(occupied(kC));
 }
@@ -299,14 +328,14 @@ TEST_F(BridgeSelfBodyClearing, AHeldPayloadsCellsAreNeverClearedAsTheBody) {
 TEST_F(BridgeSelfBodyClearing, ATrackedObjectsCellsAreNeverClearedAsTheBody) {
   start();
   run(0.0, false, rclcpp::Duration(0, 0), true);
-  // (Without the track, A is cleared: ACellInsideTheBodyOrItsPaddingIsClearedOneJustOutsideIsKept.)
+  // (Without the track, A is cleared: ACellTheBodyOverlapsIsClearedOneClearOfItIsKept.)
   EXPECT_TRUE(occupied(kA)) << "a tracked object's cell, inside the link, stays";
 }
 
 }  // namespace
 
-TEST_F(BridgeSelfBodyClearing, DeclaredMapFrameGeometryInsideThePaddingIsNeverCleared) {
-  // A map-fixed rack cell at B (inside the hand's padding): declared geometry adds
+TEST_F(BridgeSelfBodyClearing, DeclaredMapFrameGeometryTheBodyReachesIsNeverCleared) {
+  // A map-fixed rack cell at B (the body reaches into it): declared geometry adds
   // occupancy and is never cleared, whichever frame it was declared in.
   const std::string path = ::testing::TempDir() + "map_static_points.txt";
   {

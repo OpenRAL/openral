@@ -413,8 +413,9 @@ def test_the_bridge_clears_the_body_the_self_filter_poses(
     launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The voxel bridge's self-body clear gets exactly the self-filter's model, joint-state
-    stream and base frame (the two-robot aisle's AMR), and is off without a model. Its padding
-    is the self-filter's, capped at the kernel's stop band (#868, #869)."""
+    stream and base frame (the two-robot aisle's AMR), and is off without a model. It clears
+    the cells the kernel trips on at the kernel's own margin, not the self-filter's padding
+    (#868, #869)."""
     monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
     pytest.importorskip("openral_safety", reason="the collision lowering lives in openral_safety")
     from openral_core import RobotDescription
@@ -424,57 +425,26 @@ def test_the_bridge_clears_the_body_the_self_filter_poses(
     collision = collision_params_from_description(amr)
     base_dofs = launch_module._collision_base_dofs(amr, collision)
     topic = "/openral_hal/joint_states"
-    sim = {
-        "world_margin_m": launch_module._world_voxel_margin_m("sim"),
-        "resolution_m": launch_module._octomap_resolution("sim"),
-    }
+    margin = launch_module._world_voxel_margin_m("sim")
     filt = launch_module._self_filter_params(collision, amr, topic, 0.03, base_dofs=base_dofs)
     clear = launch_module._bridge_self_clear_params(
-        collision, amr, topic, 0.03, base_dofs=base_dofs, **sim
+        collision, amr, topic, world_margin_m=margin, base_dofs=base_dofs
     )
     for key, value in filt.items():
         if key.startswith("collision_") or key in ("base_frame", "joint_states_topic"):
             assert clear[key] == value, key
     assert clear["self_clear_enabled"] is True
-    assert filt["padding_m"] == 0.03
-    band = sim["world_margin_m"] + 0.5 * sim["resolution_m"]
-    assert band < 0.03
-    assert clear["self_clear_padding_m"] == pytest.approx(band)
-    assert launch_module._bridge_self_clear_params({}, amr, topic, 0.03, **sim) == {}
+    assert clear["self_clear_margin_m"] == margin
+    assert "self_clear_padding_m" not in clear
+    assert launch_module._bridge_self_clear_params({}, amr, topic, world_margin_m=margin) == {}
 
 
-def test_the_self_clear_never_reaches_past_the_kernels_stop_band(
+def test_the_sim_graph_hands_the_bridge_the_kernels_margin_and_carriers(
     launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cell the clear removes lies inside the kernel's stop band: its centre is at most the
-    world margin + half a cell from the body, so face-on its cube is within the margin
-    (#868, #869)."""
-    from openral_core import RobotDescription
-
-    monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
-
-    d = RobotDescription.from_yaml(str(REPO_ROOT / "robots/panda_mobile/robot.yaml"))
-    for mode in ("sim", "real"):
-        margin = launch_module._world_voxel_margin_m(mode)
-        res = launch_module._octomap_resolution(mode)
-        for padding in (0.0, 0.004, 0.02, 0.1):
-            got = launch_module._bridge_self_clear_params(
-                {"collision_n_links": 1},
-                d,
-                "/joint_states",
-                padding,
-                world_margin_m=margin,
-                resolution_m=res,
-            )["self_clear_padding_m"]
-            assert got == min(padding, margin + 0.5 * res), (mode, padding)
-
-
-def test_the_sim_graph_hands_the_bridge_the_capped_padding(
-    launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The composed deploy graph, not just the helper: the Isaac panda_mobile scene (#868,
-    #869) runs the self-filter at its own padding and gives the voxel bridge that padding
-    capped at the sim kernel's stop band."""
+    """The composed deploy graph, not just the helper: on the Isaac panda_mobile scene (#868,
+    #869) the voxel bridge clears at the margin the kernel checks the world at, and skips
+    exactly the links the kernel never checks against it (its carriers)."""
     from launch_ros.utilities import evaluate_parameters
 
     from tests.unit.test_deploy_e2e_camera_wiring import _compose_actions
@@ -498,12 +468,10 @@ def test_the_sim_graph_hands_the_bridge_the_capped_padding(
         return out
 
     bridge = params("openral_octomap_voxel_bridge")
-    band = launch_module._world_voxel_margin_m("sim") + 0.5 * launch_module._octomap_resolution(
-        "sim"
-    )
+    kernel = params("openral_safety_kernel")
     assert bridge["self_clear_enabled"] is True
-    assert bridge["self_clear_padding_m"] == pytest.approx(band)
-    assert params("openral_robot_self_filter")["padding_m"] > band
+    assert bridge["self_clear_margin_m"] == kernel["world_voxel_margin_m"]
+    assert bridge.get("self_clear_unchecked_links", []) == kernel.get("collision_carrier_links", [])
 
 
 @pytest.mark.parametrize("robot", ["openamrobot_v2", "panda_mobile", "panda_mobile_vslam"])
