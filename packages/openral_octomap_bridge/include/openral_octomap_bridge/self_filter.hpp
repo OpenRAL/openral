@@ -134,6 +134,41 @@ double
 self_hull_distance(const SelfHull& hull, const tf2::Vector3& local, double stop_above,
                    double stop_at_or_below = -std::numeric_limits<double>::infinity()) noexcept;
 
+/// How far inside the kernel's stop band `self_cell_trips` needs a cell before it calls it a
+/// trip. The kernel computes the same distance in its own floating-point order (and its
+/// capsule distance by a 48-step ternary search, within ~1e-8 m of the minimum), so a cell
+/// on the band's very boundary could round either way there; this keeps the answer on the
+/// side where the kernel certainly trips.
+inline constexpr double kSelfCellTripSlackM = 1e-6;
+
+/// Does the safety kernel's world-voxel check trip on the occupied cell `center ±
+/// half_side` (an axis-aligned cube in the grid's own axes) against this robot primitive at
+/// `margin` (its `world_voxel_margin_m`)? `prim` is posed in those same grid axes; `hull`,
+/// when non-null, is a box's tight geometry (the kernel's `collision_box_hull`).
+///
+/// The kernel's own distance, mirrored per shape (the bridge is Layer 2 and may not link
+/// the Layer-5 kernel; pinned against it by `test_self_filter.cpp`):
+///
+/// * capsule (and sphere): `box_capsule_distance`, the segment-to-cube distance minus the
+///   radius;
+/// * box without a hull: `box_box_distance`, the 15-axis separating-axis gap;
+/// * box with a hull: `dop_cell_lower_bound` (stage 1); when the hull has vertices, a GJK
+///   on hull-minus-cube. Every GJK iterate's closest simplex point is a point of that
+///   difference set, so its length is an UPPER bound on the hull-to-cube distance. A trip
+///   is reported only when such a point lies within `margin` (or the simplex encloses the
+///   origin): the kernel's own figure is a lower bound on that same distance (or stage 1,
+///   lower still), so it trips too. An iteration cap without that certificate is "no".
+///
+/// True only when the kernel certainly trips: the answer is `<= margin -
+/// kSelfCellTripSlackM` on the mirrored figure. The cell the self-body clear removes is
+/// therefore always one the kernel would have stopped on for this link, and every cell
+/// the kernel stops on by more than the slack is removed: no cell is cleared that the
+/// kernel had not reached (#868, #869), and none is left that latches it (#796).
+/// Allocation-free; bounded by `kSelfGjkMaxIterations * kSelfMaxHullVertices` dot
+/// products.
+bool self_cell_trips(const PayloadPrimitive& prim, const SelfHull* hull, const tf2::Vector3& center,
+                     double half_side, double margin) noexcept;
+
 /// The kernel's `collision_*` parameter arrays, exactly as the launch passes them.
 struct SelfModelParams {
   std::int64_t n_links{0};

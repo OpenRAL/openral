@@ -409,9 +409,14 @@ def test_a_mobile_manipulator_filter_poses_the_model_in_its_base_frame(
     assert fixed["base_frame"] == arm.base_frame == "openarm_base"
 
 
-def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleType) -> None:
-    """The voxel bridge's self-body clear gets exactly the self-filter's model, padding,
-    joint-state stream and base frame (the two-robot aisle's AMR), and is off without a model."""
+def test_the_bridge_clears_the_body_the_self_filter_poses(
+    launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The voxel bridge's self-body clear gets exactly the self-filter's model, joint-state
+    stream and base frame (the two-robot aisle's AMR), and is off without a model. It clears
+    the cells the kernel trips on at the kernel's own margin, not the self-filter's padding
+    (#868, #869)."""
+    monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
     pytest.importorskip("openral_safety", reason="the collision lowering lives in openral_safety")
     from openral_core import RobotDescription
     from openral_safety.envelope_loader import collision_params_from_description
@@ -420,16 +425,53 @@ def test_the_bridge_clears_the_body_the_self_filter_poses(launch_module: ModuleT
     collision = collision_params_from_description(amr)
     base_dofs = launch_module._collision_base_dofs(amr, collision)
     topic = "/openral_hal/joint_states"
+    margin = launch_module._world_voxel_margin_m("sim")
     filt = launch_module._self_filter_params(collision, amr, topic, 0.03, base_dofs=base_dofs)
     clear = launch_module._bridge_self_clear_params(
-        collision, amr, topic, 0.03, base_dofs=base_dofs
+        collision, amr, topic, world_margin_m=margin, base_dofs=base_dofs
     )
     for key, value in filt.items():
         if key.startswith("collision_") or key in ("base_frame", "joint_states_topic"):
             assert clear[key] == value, key
     assert clear["self_clear_enabled"] is True
-    assert clear["self_clear_padding_m"] == filt["padding_m"] == 0.03
-    assert launch_module._bridge_self_clear_params({}, amr, topic, 0.03) == {}
+    assert clear["self_clear_margin_m"] == margin
+    assert "self_clear_padding_m" not in clear
+    assert launch_module._bridge_self_clear_params({}, amr, topic, world_margin_m=margin) == {}
+
+
+def test_the_sim_graph_hands_the_bridge_the_kernels_margin_and_carriers(
+    launch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The composed deploy graph, not just the helper: on the Isaac panda_mobile scene (#868,
+    #869) the voxel bridge clears at the margin the kernel checks the world at, and skips
+    exactly the links the kernel never checks against it (its carriers)."""
+    from launch_ros.utilities import evaluate_parameters
+
+    from tests.unit.test_deploy_e2e_camera_wiring import _compose_actions
+
+    monkeypatch.delenv("OPENRAL_OCTOMAP_RESOLUTION_M", raising=False)
+    actions, context = _compose_actions(
+        launch_module,
+        monkeypatch,
+        robot_yaml=str(REPO_ROOT / "robots/panda_mobile/robot.yaml"),
+        deploy_config=str(REPO_ROOT / "scenes/deploy/isaac_panda_mobile_warehouse.yaml"),
+        hal_mode="sim",
+        enable_octomap="true",
+    )
+    nodes = {n: a for a in actions if (n := getattr(a, "_Node__node_name", None))}
+
+    def params(node: str) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for p in evaluate_parameters(context, nodes[node]._Node__parameters):  # type: ignore[attr-defined]  # reason: launch_ros keeps a Node's parameters private
+            if isinstance(p, dict):
+                out.update(p)
+        return out
+
+    bridge = params("openral_octomap_voxel_bridge")
+    kernel = params("openral_safety_kernel")
+    assert bridge["self_clear_enabled"] is True
+    assert bridge["self_clear_margin_m"] == kernel["world_voxel_margin_m"]
+    assert bridge.get("self_clear_unchecked_links", []) == kernel.get("collision_carrier_links", [])
 
 
 @pytest.mark.parametrize("robot", ["openamrobot_v2", "panda_mobile", "panda_mobile_vslam"])

@@ -26,6 +26,7 @@
 #include <gtest/gtest.h>
 #include <openral_safety_kernel/collision.hpp>
 #include <tf2/LinearMath/Matrix3x3.h>
+#include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
 #include <tf2/LinearMath/Vector3.h>
 #include <yaml-cpp/yaml.h>
@@ -1409,4 +1410,179 @@ TEST(SelfFilterRobotMask, AReturnSeenThroughTheRobotEnvelopeIsNotRobot) {
   EXPECT_EQ(at(render(std::vector<float>(kW * kH, front + 0.02F), 0.0, 0), 32, 24),
             bridge::kRobotMaskRobot);
   EXPECT_EQ(at(render(std::vector<float>(kW * kH, 0.5F), 0.0, 0), 32, 24), bridge::kRobotMaskRobot);
+}
+
+// ---------------------------------------------------------------------------
+// `self_cell_trips`: the self-body clear's cell test is the kernel's world-voxel trip.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+osk::Transform to_kernel(const tf2::Transform& x) {
+  osk::Transform out;
+  const tf2::Matrix3x3& r = x.getBasis();
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      out.r[3 * i + j] = r[i][j];
+    }
+  }
+  out.t = osk::Vec3{x.getOrigin().x(), x.getOrigin().y(), x.getOrigin().z()};
+  return out;
+}
+
+tf2::Transform random_pose(std::mt19937& rng, double spread) {
+  std::uniform_real_distribution<double> a(-M_PI, M_PI);
+  std::uniform_real_distribution<double> p(-spread, spread);
+  tf2::Quaternion q;
+  q.setRPY(a(rng), a(rng), a(rng));
+  return tf2::Transform(q, tf2::Vector3(p(rng), p(rng), p(rng)));
+}
+
+// What the kernel's `check_voxel_collision` computes for one link primitive and one cell
+// (an axis-aligned cube `c ± half` in the grid's axes): `trip_margin` is the margin the
+// tight path runs its stage-2 early exit against (the kernel's own `margin`), `kInfinity`
+// for the converged distance.
+double kernel_cell_distance(const bridge::PayloadPrimitive& prim, const bridge::SelfHull* hull,
+                            const tf2::Vector3& c, double half, double trip_margin) {
+  osk::Transform voxel;
+  voxel.t = osk::Vec3{c.x(), c.y(), c.z()};
+  const osk::Vec3 vh{half, half, half};
+  if (prim.shape_type == Wire::SHAPE_CAPSULE) {
+    return osk::box_capsule_distance(voxel, vh, to_kernel(prim.pose), prim.radius,
+                                     prim.half_length);
+  }
+  const osk::Vec3 he{prim.half_extents.x(), prim.half_extents.y(), prim.half_extents.z()};
+  if (hull == nullptr) {
+    return osk::box_box_distance(to_kernel(prim.pose), he, voxel, vh);
+  }
+  const KernelHull k = kernel_hull(*hull);
+  osk::TightPose pose;
+  osk::tight_pose_init(k.hull, k.vertices.empty() ? nullptr : k.vertices.data(),
+                       to_kernel(prim.pose), half, pose);
+  osk::Vec3 seed{};
+  const double stage1 = osk::dop_cell_lower_bound(pose, voxel.t, half, &seed);
+  if (stage1 > trip_margin || k.vertices.empty()) {
+    return stage1;
+  }
+  osk::GjkWitness witness;
+  return osk::hull_cell_distance(pose, voxel.t, half, seed, trip_margin, stage1, witness);
+}
+
+bridge::PayloadPrimitive capsule(const tf2::Transform& pose, double r, double h) {
+  bridge::PayloadPrimitive p;
+  p.shape_type = Wire::SHAPE_CAPSULE;
+  p.pose = pose;
+  p.radius = r;
+  p.half_length = h;
+  return p;
+}
+
+bridge::PayloadPrimitive box(const tf2::Transform& pose, const tf2::Vector3& he) {
+  bridge::PayloadPrimitive p;
+  p.shape_type = Wire::SHAPE_BOX;
+  p.pose = pose;
+  p.half_extents = he;
+  return p;
+}
+
+// Random cells around `prim` against the kernel, at the sim (0 mm, 15 mm cells) and real
+// (20 mm, 20 mm cells) bands. Sound: every trip it reports, the kernel reports (whatever
+// stage-2 budget the kernel has left). Complete: every cell the kernel's converged distance
+// puts more than 10 um inside the band is reported. Returns the trips counted.
+int expect_the_kernels_trips(const bridge::PayloadPrimitive& prim, const bridge::SelfHull* hull,
+                             unsigned seed, const std::string& what) {
+  std::mt19937 rng(seed);
+  const double reach = bridge::primitive_bounding_radius(prim) + 0.05;
+  std::uniform_real_distribution<double> u(-reach, reach);
+  int trips = 0;
+  for (const auto& [margin, half] : {std::pair{0.0, 0.0075}, std::pair{0.02, 0.01}}) {
+    for (int i = 0; i < 3000; ++i) {
+      const tf2::Vector3 c = prim.pose.getOrigin() + tf2::Vector3(u(rng), u(rng), u(rng));
+      const bool trips_here = bridge::self_cell_trips(prim, hull, c, half, margin);
+      trips += trips_here ? 1 : 0;
+      if (trips_here) {
+        EXPECT_LE(kernel_cell_distance(prim, hull, c, half, margin), margin)
+            << what << ": cleared a cell the kernel does not stop on";
+        // With no stage-2 refinement at all (budget spent): stage 1 alone trips too.
+        if (hull != nullptr) {
+          EXPECT_LE(kernel_cell_distance(prim, hull, c, half, -kInfinity), margin) << what;
+        }
+      }
+      if (kernel_cell_distance(prim, hull, c, half, kInfinity) <= margin - 1e-5) {
+        EXPECT_TRUE(trips_here) << what << ": left a cell the kernel stops on";
+      }
+    }
+  }
+  return trips;
+}
+
+}  // namespace
+
+TEST(SelfCellTrips, ACornerOverlapTripsAndAFaceOnNearMissDoesNot) {
+  // A vertical 4 cm capsule; 15 mm cells (sim, margin 0).
+  const auto cap = capsule(tf2::Transform::getIdentity(), 0.04, 0.1);
+  const double half = 0.0075;
+  // The cell's (-x,-y) edge reaches 2 mm into the capsule along the diagonal: its centre is
+  // 0.0075*sqrt(2) - 0.002 ~ 8.6 mm outside the surface, past a centre test's 7.5 mm.
+  const double out = 0.04 - 0.002 + half * std::sqrt(2.0);
+  const tf2::Vector3 edge(out / std::sqrt(2.0), out / std::sqrt(2.0), 0.0);
+  EXPECT_GT(edge.length() - 0.04, half) << "the centre test would keep it";
+  EXPECT_LT(kernel_cell_distance(cap, nullptr, edge, half, 0.0), 0.0) << "the kernel stops on it";
+  EXPECT_TRUE(bridge::self_cell_trips(cap, nullptr, edge, half, 0.0));
+  // Face-on, 1 mm clear of the surface: the kernel does not stop, nothing is cleared.
+  const tf2::Vector3 face(0.04 + 0.001 + half, 0.0, 0.0);
+  EXPECT_GT(kernel_cell_distance(cap, nullptr, face, half, 0.0), 0.0);
+  EXPECT_FALSE(bridge::self_cell_trips(cap, nullptr, face, half, 0.0));
+}
+
+TEST(SelfCellTrips, EveryShapeIsTheKernelsWorldVoxelTrip) {
+  std::mt19937 rng(11);
+  for (int n = 0; n < 6; ++n) {
+    const auto pose = random_pose(rng, 0.3);
+    EXPECT_GT(expect_the_kernels_trips(capsule(pose, 0.03 + 0.01 * n, 0.02 * n), nullptr, 100 + n,
+                                       "capsule"),
+              0);
+    EXPECT_GT(expect_the_kernels_trips(box(pose, {0.03, 0.05, 0.08}), nullptr, 200 + n, "box"), 0);
+    bridge::SelfHull exact;
+    exact.vertices = irregular_tetrahedron();
+    fit_dop(exact);
+    EXPECT_GT(expect_the_kernels_trips(box(pose, {0.1, 0.1, 0.1}), &exact, 300 + n, "hull"), 0);
+    bridge::SelfHull dop_only = exact;
+    dop_only.vertices.clear();
+    EXPECT_GT(
+        expect_the_kernels_trips(box(pose, {0.1, 0.1, 0.1}), &dop_only, 400 + n, "dop-only hull"),
+        0);
+  }
+}
+
+TEST(SelfCellTrips, PandaMobileTightLinksAreTheKernelsWorldVoxelTrip) {
+  const auto path = repo_root() / "robots" / "panda_mobile" / "robot.yaml";
+  if (!std::filesystem::exists(path)) {
+    GTEST_SKIP() << "no " << path << " (not a source checkout)";
+  }
+  const YAML::Node robot = YAML::LoadFile(path.string());
+  std::mt19937 rng(5);
+  int links = 0;
+  for (const auto& geom : robot["collision_geometry"]) {
+    const auto tight = geom["tight_geometry"];
+    if (!tight || geom["shape"]["shape"].as<std::string>() != "box") {
+      continue;
+    }
+    const auto he = geom["shape"]["half_extents_m"].as<std::vector<double>>();
+    bridge::SelfHull hull;
+    const auto lo = tight["dop_lo_m"].as<std::vector<double>>();
+    const auto hi = tight["dop_hi_m"].as<std::vector<double>>();
+    std::copy(lo.begin(), lo.end(), hull.dop_lo);
+    std::copy(hi.begin(), hi.end(), hull.dop_hi);
+    for (const auto& v : tight["hull_vertices_m"]) {
+      const auto xyz = v.as<std::vector<double>>();
+      hull.vertices.emplace_back(xyz[0], xyz[1], xyz[2]);
+    }
+    const auto link = geom["link_name"].as<std::string>();
+    EXPECT_GT(expect_the_kernels_trips(box(random_pose(rng, 0.5), {he[0], he[1], he[2]}), &hull,
+                                       static_cast<unsigned>(600 + links), link),
+              0);
+    ++links;
+  }
+  EXPECT_EQ(links, 10);
 }

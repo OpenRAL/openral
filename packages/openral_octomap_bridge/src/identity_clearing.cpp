@@ -334,21 +334,40 @@ std::size_t clear_identity_cells(openral_msgs::msg::OccupancyVoxels& grid,
 }
 
 std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
-                                  const std::vector<PayloadPrimitive>& body, const SelfMask& mask,
+                                  const std::vector<PayloadPrimitive>& body,
+                                  const std::vector<const SelfHull*>& hulls,
+                                  const std::vector<std::uint8_t>& unchecked, double margin,
                                   const std::vector<IdentityPiece>& keep,
                                   const IdentityKeepOut& keep_out) {
-  if (body.size() != mask.size()) {
-    return 0;  // the mask was not built from these primitives: clear nothing
+  const tf2::Quaternion q(grid.orientation.x, grid.orientation.y, grid.orientation.z,
+                          grid.orientation.w);
+  if (hulls.size() != body.size() || (!unchecked.empty() && unchecked.size() != body.size()) ||
+      !(margin >= 0.0 && margin <= kMaxSelfFilterPaddingM) || !(grid.resolution > 0.0) ||
+      std::fabs(q.length2() - 1.0) > 1e-6) {
+    return 0;
   }
+  // The cells are cubes on the GRID's axes (the octree's lattice), which turn with the base:
+  // each primitive is carried into them, as the kernel carries each link.
+  const tf2::Transform grid_from_base =
+      tf2::Transform(q, tf2::Vector3(grid.origin.x, grid.origin.y, grid.origin.z)).inverse();
   const double half_cell = 0.5 * grid.resolution;
+  // The broad phase: a cube within `margin` of the primitive has its centre within the
+  // primitive's bounding radius + margin + the cube's half diagonal of its origin.
+  const double cube_reach = margin + half_cell * std::sqrt(3.0);
   std::size_t cleared = 0;
   for (std::size_t i = 0; i < body.size(); ++i) {
-    cleared += clear_cells_near(grid, body[i].pose.getOrigin(),
-                                primitive_bounding_radius(body[i]) + mask.padding(i),
-                                [&](const tf2::Vector3& c) {
-                                  return mask.contains(c) && !identity_covers(keep, c, half_cell) &&
-                                         !identity_keeps(keep_out, c, grid.resolution);
-                                });
+    if (!unchecked.empty() && unchecked[i] != 0) {
+      continue;
+    }
+    PayloadPrimitive in_grid = body[i];
+    in_grid.pose = grid_from_base * body[i].pose;
+    cleared += clear_cells_near(
+        grid, body[i].pose.getOrigin(), primitive_bounding_radius(body[i]) + cube_reach,
+        [&](const tf2::Vector3& c) {
+          return self_cell_trips(in_grid, hulls[i], grid_from_base * c, half_cell, margin) &&
+                 !identity_covers(keep, c, half_cell) &&
+                 !identity_keeps(keep_out, c, grid.resolution);
+        });
   }
   return cleared;
 }

@@ -1017,8 +1017,9 @@ def _bridge_self_clear_params(
     collision_params: Mapping[str, object],
     description: object,
     joint_states_topic: str,
-    padding_m: float,
     *,
+    world_margin_m: float,
+    unchecked_links: Sequence[str] = (),
     base_dofs: list[int] | None = None,
     sim_self_filtered: bool = True,
 ) -> dict[str, object]:
@@ -1028,26 +1029,46 @@ def _bridge_self_clear_params(
     sim depth render shows none), so octomap never ray-clears the robot's own volume, and a
     cell marked there before the arm arrived stays and latches the kernel's world check
     against the arm itself (q5090 two-robot aisle: ~15 stale cells at the parked left hand).
-    The bridge drops every occupied cell whose centre lies inside the robot's collision
-    primitives ⊕ ``padding_m`` (the self-filter's, ``robot_self_filter_padding_m``), posed
-    from ``joint_states_topic`` with the model the self-filter poses
-    (``_posed_model_params``). It fails closed (a missing or stale joint state clears
-    nothing) and never clears a held payload's cells. Empty (off) for a robot with no
-    collision model. Only in sim, and only where the self-filter runs
-    (``sim_self_filtered``): elsewhere octomap already ray-clears the robot's volume, so the
-    clear could only erase real world cells, and the real-hardware path waits on Safety-WG
-    review and its hazard-log row.
+    The bridge drops every occupied cell the kernel's world-voxel check would stop the body
+    on (``self_cell_trips``: the cell's cube within ``world_margin_m``, the kernel's
+    ``world_voxel_margin_m``, of a collision primitive, by the kernel's own distance per
+    shape), posed from ``joint_states_topic`` with the model the self-filter poses
+    (``_posed_model_params``). ``unchecked_links`` (the kernel's ``collision_carrier_links``)
+    are never checked against the world, so they latch nothing and clear nothing. It fails
+    closed (a missing or stale joint state clears nothing) and never clears a held payload's
+    cells. Empty (off) for a robot with no collision model. Only in sim, and only where the
+    self-filter runs (``sim_self_filtered``): elsewhere octomap already ray-clears the
+    robot's volume, so the clear could only erase real world cells, and the real-hardware
+    path waits on Safety-WG review and its hazard-log row.
+
+    The kernel's trip and nothing else: a cell is cleared only once the kernel stops on it,
+    and every cell it stops on is cleared. Wider (the self-filter's 20 mm padding around the
+    cell centre) erased world the kernel had not reached yet (#868, #869: the floor and a
+    bottle's near face under a slowly approaching hand, which then rested on them for up to
+    70 ticks before any stop); a centre test capped at the margin + half a cell left the cells
+    the body reaches only by an edge or corner, which still latch the kernel (#796). A cell
+    is still cleared for a link the kernel exempts there (a grasp or workspace region, a
+    provider's tolerance), and a checked link reaching it while that link is in it finds it
+    gone.
 
     Example:
         >>> from openral_core import RobotDescription
         >>> d = RobotDescription.from_yaml("robots/openarm/robot.yaml")
-        >>> _bridge_self_clear_params({}, d, "/joint_states", 0.02)
+        >>> _bridge_self_clear_params({}, d, "/joint_states", world_margin_m=0.0)
         {}
-        >>> p = _bridge_self_clear_params({"collision_n_links": 1}, d, "/joint_states", 0.02)
-        >>> p["self_clear_enabled"], p["self_clear_padding_m"], p["base_frame"]
-        (True, 0.02, 'openarm_base')
+        >>> model = {"collision_n_links": 1}
+        >>> p = _bridge_self_clear_params(model, d, "/joint_states", world_margin_m=0.0)
+        >>> p["self_clear_enabled"], p["self_clear_margin_m"], p["base_frame"]
+        (True, 0.0, 'openarm_base')
+        >>> "self_clear_unchecked_links" in p
+        False
+        >>> p = _bridge_self_clear_params(
+        ...     model, d, "/joint_states", world_margin_m=0.0, unchecked_links=["tote"]
+        ... )
+        >>> p["self_clear_unchecked_links"]
+        ['tote']
         >>> _bridge_self_clear_params(
-        ...     {"collision_n_links": 1}, d, "/joint_states", 0.02, sim_self_filtered=False
+        ...     model, d, "/joint_states", world_margin_m=0.0, sim_self_filtered=False
         ... )
         {}
     """
@@ -1056,7 +1077,9 @@ def _bridge_self_clear_params(
     return {
         **_posed_model_params(description, collision_params, base_dofs),
         "self_clear_enabled": True,
-        "self_clear_padding_m": padding_m,
+        "self_clear_margin_m": world_margin_m,
+        # An empty list has no ROS parameter type: omitted, the bridge's default is none.
+        **({"self_clear_unchecked_links": list(unchecked_links)} if unchecked_links else {}),
         "joint_states_topic": joint_states_topic,
     }
 
@@ -6498,7 +6521,8 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                         collision_params,
                         description,
                         runtime_joint_states_topic or "/joint_states",
-                        rig.robot_self_filter_padding_m,
+                        world_margin_m=_world_voxel_margin_m(hal_mode),
+                        unchecked_links=carrier_kernel_links,
                         base_dofs=base_dofs,
                         sim_self_filtered=hal_mode == "sim" and bool(self_filter_nodes),
                     ),

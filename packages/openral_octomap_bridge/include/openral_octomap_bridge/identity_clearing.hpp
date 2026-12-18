@@ -175,15 +175,23 @@ std::size_t clear_identity_cells(openral_msgs::msg::OccupancyVoxels& grid,
                                  const IdentityKeepOut& keep);
 
 /// The robot's own body, MoveIt's occupancy-map convention: clear from `grid` every
-/// occupied cell whose centre `mask` contains (within its padding of one of `body`, the
-/// robot's collision primitives posed in the grid's frame, a box refined by its tight
-/// hull) unless a `keep` piece (a held payload) covers it ⊕ half a cell or `keep_out` keeps
-/// it (`identity_keeps`: every tracked object's box). `mask` must have been built from
-/// `body`, in order (`SelfMask::set`); otherwise nothing is cleared.
-/// No dilation past the mask's padding. Never marks. Returns cells cleared.
+/// occupied cell the safety kernel's world-voxel check would stop one of `body` on at
+/// `margin` (its `world_voxel_margin_m`): `self_cell_trips` on the cell cube in the grid's
+/// own axes, against the robot's collision primitives (`body`, posed in the grid's frame,
+/// the base frame; `hulls[i]` box `i`'s tight geometry or null) — unless a `keep` piece (a
+/// held payload) covers it ⊕ half a cell or `keep_out` keeps it (`identity_keeps`: every
+/// tracked object's box). A primitive whose `unchecked[i]` is set (a scene carrier link the
+/// kernel never checks against the world) clears nothing: no cell latches it. So a cell is
+/// cleared only once the kernel has stopped on it and every cell it stops on is cleared:
+/// nothing ahead of the body is erased (#868, #869) and nothing the body sits in latches it
+/// (#796). `hulls` (and a non-empty `unchecked`) must match `body`, the margin be in [0,
+/// kMaxSelfFilterPaddingM] and the grid describe itself; otherwise nothing is cleared.
+/// Never marks. Returns cells cleared.
 /// Hazard row owed, Safety-WG review pending: this removes occupancy.
 std::size_t clear_self_body_cells(openral_msgs::msg::OccupancyVoxels& grid,
-                                  const std::vector<PayloadPrimitive>& body, const SelfMask& mask,
+                                  const std::vector<PayloadPrimitive>& body,
+                                  const std::vector<const SelfHull*>& hulls,
+                                  const std::vector<std::uint8_t>& unchecked, double margin,
                                   const std::vector<IdentityPiece>& keep,
                                   const IdentityKeepOut& keep_out);
 
