@@ -211,9 +211,12 @@ class _Harness:
             Empty, "/robot/set_super_stop", lambda _m: self._count_super_stop(), safety_qos
         )
         self._estop_pub = self.helper.create_publisher(Empty, "/openral/estop", safety_qos)
+        from openral_msgs.msg import EstopCleared
+
         self._cleared_pub = self.helper.create_publisher(
-            Empty, "/openral/estop_cleared", safety_qos
+            EstopCleared, "/openral/estop_cleared", safety_qos
         )
+        self._cleared = EstopCleared
         self._chunk_pub = self.helper.create_publisher(
             ActionChunk, "/openral/safe_action", chunk_qos
         )
@@ -275,8 +278,8 @@ class _Harness:
         self._estop_pub.publish(self._empty())
 
     def estop_cleared(self) -> None:
-        """Publish ``/openral/estop_cleared``."""
-        self._cleared_pub.publish(self._empty())
+        """Publish the kernel's release, covering every stop the HAL holds (ADR-0140)."""
+        self._cleared_pub.publish(self._cleared(stop_epoch=self.node._stop_gate.floor))
 
     # ── observations ───────────────────────────────────────────────────────
 

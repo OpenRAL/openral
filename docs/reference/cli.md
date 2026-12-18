@@ -68,7 +68,7 @@ Guides: [First sim rollout](../tutorials/sim/first-rollout.md), [Run a benchmark
 | `openral deploy sim` | Boot the full ROS graph against a digital-twin HAL from a DeployScene YAML. |
 | `openral deploy run` | Run an rSkill on real hardware through the production ROS graph. |
 | `openral prompt` | Send a one-shot operator prompt to the prompt router (needs a sourced ROS 2). |
-| `openral estop reset` | Reset the safety kernel, then broadcast `/openral/estop_cleared`. |
+| `openral estop reset` | Reset the safety kernel; the kernel then releases the HAL and runner on `/openral/estop_cleared`. |
 | `openral security init` | Generate the robot's SROS2 keystore ([ROS graph security](ros-graph-security.md)). |
 | `openral robot link` | Link this robot to openral.com and install its tunnel ([Dashboard](../quickstart/dashboard.md)). |
 

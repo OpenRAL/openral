@@ -47,7 +47,6 @@ class EstopPublisher:
     """A launch-time-created, always-matched publisher for the e-stop topics."""
 
     ESTOP_TOPIC = "/openral/estop"
-    CLEARED_TOPIC = "/openral/estop_cleared"
     PROMPT_TOPIC = "/openral/prompt_in/dashboard"
     JOG_STEP_TOPIC = "/openral/jog_step"
     OPERATOR_ACTION_TOPIC = "/openral/operator_action"
@@ -60,7 +59,6 @@ class EstopPublisher:
         """Create the node + publishers now (at launch) so discovery happens early."""
         self._node: Any = None
         self._estop_pub: Any = None
-        self._cleared_pub: Any = None
         self._prompt_pub: Any = None
         self._prompt_cls: Any = None
         self._jog_pub: Any = None
@@ -98,7 +96,6 @@ class EstopPublisher:
             depth=10,
         )
         self._estop_pub = self._node.create_publisher(Empty, self.ESTOP_TOPIC, qos)
-        self._cleared_pub = self._node.create_publisher(Empty, self.CLEARED_TOPIC, qos)
         # The operator prompt, with the prompt router's input QoS (RELIABLE, VOLATILE,
         # depth 10, as ``openral prompt``). Without openral_msgs the prompt falls back to
         # the shell-out; E-STOP is unaffected.
@@ -168,10 +165,6 @@ class EstopPublisher:
     def trigger(self) -> bool:
         """Publish /openral/estop instantly. Returns False if unavailable."""
         return self._publish(self._estop_pub)
-
-    def clear(self) -> bool:
-        """Publish /openral/estop_cleared instantly. Returns False if unavailable."""
-        return self._publish(self._cleared_pub)
 
     @property
     def prompts(self) -> bool:
@@ -289,7 +282,6 @@ class EstopPublisher:
                     rclpy.shutdown()
         self._node = None
         self._estop_pub = None
-        self._cleared_pub = None
         self._prompt_pub = None
         self._jog_pub = None
         self._action_pub = None

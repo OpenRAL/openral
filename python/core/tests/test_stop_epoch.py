@@ -1,0 +1,78 @@
+"""StopEpochGate against every arrival order of a stop, the kernel's status and its release.
+
+ADR-0140 (#881 review): DDS orders neither /openral/estop nor /openral/estop_cleared against
+/openral/safety_status, so each case is one interleaving a HAL or runner can see. Epochs are
+the kernel's (wall-clock seeded); nothing is read back from the gate under test.
+"""
+
+from __future__ import annotations
+
+import pytest
+from openral_core.stop_epoch import StopEpochGate
+
+BASE = 1_765_000_000_000_000  # a kernel's wall-clock microsecond seed
+
+
+def _gate() -> StopEpochGate:
+    gate = StopEpochGate()
+    assert not gate.note_status(latched=False, stop_epoch=BASE)  # the running kernel
+    return gate
+
+
+@pytest.mark.parametrize(
+    ("events", "honoured"),
+    [
+        # Stop 1, the kernel's latch, then its reset: status and release in either order.
+        (["stop", ("status", True, 1), ("status", False, 1), ("release", 1)], True),
+        (["stop", ("status", True, 1), ("release", 1), ("status", False, 1)], True),
+        (["stop", ("release", 1)], True),
+        # A late release granted before a newer stop that reached this node.
+        (["stop", ("release", 1), "stop", ("release", 1)], False),
+        # #881 review: stop 2 overtakes the kernel's older unlatched status and its release.
+        (["stop", ("status", True, 1), "stop", ("status", False, 1), ("release", 1)], False),
+        (["stop", "stop", ("status", False, 1), ("release", 2)], True),
+        # A stop that reached the kernel only: its latched status holds this node.
+        ([("status", True, 1), ("release", 0)], False),
+        ([("status", True, 1), ("release", 1)], True),
+        # Two copies of one press: two counts on both sides.
+        (["stop", "stop", ("release", 1)], False),
+        (["stop", "stop", ("release", 2)], True),
+    ],
+)
+def test_a_release_is_honoured_only_when_it_covers_every_stop_received(
+    events: list[object], honoured: bool
+) -> None:
+    gate = _gate()
+    last = None
+    for event in events:
+        if event == "stop":
+            gate.note_stop()
+        elif isinstance(event, tuple) and event[0] == "status":
+            gate.note_status(latched=bool(event[1]), stop_epoch=BASE + int(event[2]))
+        elif isinstance(event, tuple):
+            last = gate.accept_release(BASE + int(event[1]))
+    assert last is honoured
+
+
+def test_a_newer_latched_status_latches_and_a_republished_old_one_does_not() -> None:
+    gate = _gate()
+    assert gate.note_status(latched=True, stop_epoch=BASE + 1)
+    assert gate.accept_release(BASE + 1)
+    assert not gate.note_status(latched=True, stop_epoch=BASE + 1)  # its 1 Hz republish
+    assert gate.note_status(latched=True, stop_epoch=BASE + 2)
+
+
+def test_a_stop_the_kernel_never_counted_holds_the_node_until_restart() -> None:
+    gate = _gate()
+    gate.note_stop()  # the kernel was down: it never counts this one
+    gate.note_stop()  # E-STOP: the kernel counts it as BASE + 1
+    gate.note_status(latched=False, stop_epoch=BASE + 1)
+    assert not gate.accept_release(BASE + 1)
+    assert StopEpochGate().accept_release(BASE + 1), "a restarted node starts clean"
+
+
+def test_a_status_without_the_field_changes_nothing() -> None:
+    gate = _gate()
+    gate.note_stop()
+    assert not gate.note_status(latched=True, stop_epoch=0)
+    assert gate.floor == BASE + 1

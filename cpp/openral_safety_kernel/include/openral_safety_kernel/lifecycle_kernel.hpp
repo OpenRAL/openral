@@ -32,6 +32,7 @@
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <openral_msgs/msg/action_chunk.hpp>
+#include <openral_msgs/msg/estop_cleared.hpp>
 #include <openral_msgs/msg/failure_trigger.hpp>
 #include <openral_msgs/msg/jog_step.hpp>
 #include <openral_msgs/msg/occupancy_voxels.hpp>
@@ -264,7 +265,13 @@ private:
   void on_candidate_action(const openral_msgs::msg::ActionChunk::SharedPtr msg);
   /// `own`: the kernel's own latch publication, heard back on the topic it subscribes to
   /// (not a new stop: it never restarts the reset / jog cooldown).
-  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false);
+  /// `counted`: false when the kernel could not tell whether it was its own (ADR-0140): the
+  /// stop latches as usual but does not advance stop_epoch_ (a low count only refuses).
+  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false,
+                         bool counted = true);
+  /// ADR-0140: tell the HAL and runner the kernel released, naming the newest stop it
+  /// covers (stop_epoch_). `reason`: "estop_reset", "jog_start" or "not_latched".
+  void publish_estop_cleared(const char* reason);
   /// #847: an open session past jog_idle_timeout_s ends here and re-latches; true when it
   /// did. Checked before a step, a Done or a played row takes effect, not only at 1 Hz.
   bool end_jog_if_idle();
@@ -625,6 +632,9 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Empty>::SharedPtr estop_pub_;
   rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::FailureTrigger>::SharedPtr failure_pub_;
   rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::SafetyStatus>::SharedPtr status_pub_;
+  // ADR-0140: the only publisher of /openral/estop_cleared; see publish_estop_cleared().
+  rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::EstopCleared>::SharedPtr
+      estop_cleared_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr attachment_applied_pub_;
   rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnostics_pub_;
@@ -1294,6 +1304,12 @@ private:
   // Latch + counters.
   bool fault_latch_{false};
   std::chrono::steady_clock::time_point last_estop_at_{};
+  // ADR-0140: one count per /openral/estop message on the wire, seeded from the wall clock
+  // (microseconds) at configure so a restarted kernel never counts below its predecessor.
+  // Each self-latch counts the one /openral/estop it publishes (its echo is not counted
+  // again); a foreign /openral/estop counts on receipt. Carried on SafetyStatus.stop_epoch
+  // and every EstopCleared, so a HAL or runner refuses a release older than a stop it holds.
+  std::uint64_t stop_epoch_{0};
   std::uint64_t chunks_passed_{0};
   std::uint64_t chunks_dropped_{0};
   std::uint64_t chunks_scaled_{0};

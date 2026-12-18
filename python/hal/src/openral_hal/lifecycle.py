@@ -810,6 +810,7 @@ if _ROS2_AVAILABLE:
             self._warned_no_applied_action = False
             self._estop_sub: Any = None
             self._estop_reset_sub: Any = None
+            self._safety_status_sub: Any = None
             # Decouple the cheap, latency-sensitive publishers (odom /
             # joint_state / TF) from the single executor thread, which is
             # head-of-line-blocked by env.step + render + scan raycast. They run
@@ -836,6 +837,10 @@ if _ROS2_AVAILABLE:
             self._heartbeat: Any = None
             # CLAUDE.md §1.1 — estop latch.
             self._estopped: bool = False
+            # ADR-0140: which /openral/estop_cleared may release this node's latch.
+            from openral_core.stop_epoch import StopEpochGate
+
+            self._stop_gate = StopEpochGate()
             # Monotonic tick counters stamped on hal.read_state /
             # hal.send_action spans so the dashboard correlates ticks
             # within a single goal lifecycle.
@@ -1245,6 +1250,8 @@ if _ROS2_AVAILABLE:
             """Open the standard publishers + subscribers + timer."""
             from openral_msgs.msg import (
                 ActionChunk,
+                EstopCleared,
+                SafetyStatus,
             )
             from rclpy.qos import (
                 QoSDurabilityPolicy,
@@ -1369,10 +1376,22 @@ if _ROS2_AVAILABLE:
             # TRIGGER is a topic every node latches on, but reset was a
             # kernel-only service, so the HAL stayed latched after
             # /openral/estop_reset — the robot never resumed until a restart.
-            # The reset authority (the kernel via the dashboard, after its
-            # cooldown-gated reset succeeds) publishes here so the HAL clears too.
+            # The safety kernel's release (ADR-0140): published on every reset or jog start
+            # it accepts, naming the newest stop it covers.
             self._estop_reset_sub = self.create_subscription(
-                Empty, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+                EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+            )
+            # ADR-0140: the kernel's latched status carries the stop count a release must
+            # cover, and latches this node for a stop whose /openral/estop never reached it.
+            self._safety_status_sub = self.create_subscription(
+                SafetyStatus,
+                "/openral/safety_status",
+                self._on_safety_status,
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    depth=16,
+                ),
             )
             self._arm_tracking_watch()
             rate_hz: float = (
@@ -1423,15 +1442,16 @@ if _ROS2_AVAILABLE:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
-            if self._safe_action_sub is not None:
-                self.destroy_subscription(self._safe_action_sub)
-                self._safe_action_sub = None
-            if self._estop_sub is not None:
-                self.destroy_subscription(self._estop_sub)
-                self._estop_sub = None
-            if self._estop_reset_sub is not None:
-                self.destroy_subscription(self._estop_reset_sub)
-                self._estop_reset_sub = None
+            for sub in (
+                self._safe_action_sub,
+                self._estop_sub,
+                self._estop_reset_sub,
+                self._safety_status_sub,
+            ):
+                if sub is not None:
+                    self.destroy_subscription(sub)
+            self._safe_action_sub = self._estop_sub = None
+            self._estop_reset_sub = self._safety_status_sub = None
             if self._estop_pub is not None:
                 self.destroy_publisher(self._estop_pub)
                 self._estop_pub = None
@@ -2217,6 +2237,19 @@ if _ROS2_AVAILABLE:
 
         def _on_estop(self, _msg: object) -> None:
             """Latch and invoke downstream stop for HALs that explicitly opt in."""
+            self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
+            self._latch_for_stop()
+
+        def _on_safety_status(self, msg: object) -> None:
+            """Latch for a kernel stop newer than the last release honoured (ADR-0140)."""
+            if self._stop_gate.note_status(
+                latched=bool(getattr(msg, "latched", False)),
+                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+            ):
+                self._latch_for_stop()
+
+        def _latch_for_stop(self) -> None:
+            """Latch and stop; idempotent while latched."""
             if self._estopped:
                 return
             self._estopped = True
@@ -2365,7 +2398,7 @@ if _ROS2_AVAILABLE:
             except Exception as exc:  # reason: telemetry must never disturb the stop path
                 self.get_logger().warning(f"estop telemetry failed: {exc!s}")
 
-        def _on_estop_cleared(self, _msg: object) -> None:
+        def _on_estop_cleared(self, msg: object) -> None:
             """Clear the estop latch when the reset authority broadcasts /openral/estop_cleared.
 
             Recovery is per-HAL policy. HALs without the hardware-estop opt-in
@@ -2383,8 +2416,21 @@ if _ROS2_AVAILABLE:
             A half-staged slot group is dropped first, latched or not: a stop
             whose ``/openral/estop`` this node missed must not leave one behind
             either.
+
+            The release must cover every stop this node holds (ADR-0140): one the kernel
+            granted before a newer stop reached this node is refused, however late it
+            arrives, and this node stays latched.
             """
             self._discard_staged_slots("estop_cleared")
+            stop_epoch = int(getattr(msg, "stop_epoch", 0))
+            if not self._stop_gate.accept_release(stop_epoch):
+                self.get_logger().warning(
+                    f"openral_hal.estop_clear_refused stop_epoch={stop_epoch} "
+                    f"needs>={self._stop_gate.floor}: granted before a stop this node holds; "
+                    "staying latched until a release covers it (restart this node if the "
+                    "kernel never saw that stop)."
+                )
+                return
             if not self._estopped:
                 return
             self._stop_stale_motion("estop_cleared")

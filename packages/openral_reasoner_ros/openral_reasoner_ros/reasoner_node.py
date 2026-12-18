@@ -224,6 +224,7 @@ try:  # pragma: no cover — gated by colcon-built artifact
     # the current name so on_configure does not abort with a misleading
     # "openral_msgs not on PYTHONPATH" when only this symbol moved.
     from openral_msgs.action import ExecuteRskill as IDLExecuteRskill
+    from openral_msgs.msg import EstopCleared as IDLEstopCleared
     from openral_msgs.msg import FailureTrigger as IDLFailureTrigger
     from openral_msgs.msg import ObjectQuery as IDLObjectQuery
     from openral_msgs.msg import PromptStamped as IDLPromptStamped
@@ -231,6 +232,7 @@ try:  # pragma: no cover — gated by colcon-built artifact
     from openral_msgs.msg import WorldStateStamped as IDLWorldStateStamped
 except ImportError:  # pragma: no cover — only firing when openral_msgs absent
     IDLExecuteRskill = None
+    IDLEstopCleared = None
     IDLSafetyStatus = None
     IDLFailureTrigger = None
     IDLObjectQuery = None
@@ -1371,6 +1373,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # Monotonic time of the last Tier-A tick a safety FailureTrigger forced
         # (pairs a kernel stop with its SafetyStatus latch, ``_on_safety_status``).
         self._last_safety_failure_tick_s: float = -float("inf")
+        # ADR-0140: the kernel's stop count, so a release the HAL and runner refuse (granted
+        # before a newer latched stop) does not clear the reasoner's e-stop context either.
+        from openral_core.stop_epoch import StopEpochGate
+
+        self._stop_gate = StopEpochGate()
         # Consecutive queued-tick replays (backstop counter for the
         # trampoline; reset whenever a tick finishes with nothing queued).
         self._tick_replays: int = 0
@@ -1614,8 +1621,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._on_prompt,
             _QOS_PROMPT,
         )
-        # Recovery signal: the operator cleared the safety e-stop (broadcast by
-        # the kernel-reset path, same topic the HAL + runner un-latch on). The
+        # Recovery signal: the operator cleared the safety e-stop (published by
+        # the kernel on a reset it accepts, ADR-0140; the topic the HAL + runner un-latch on). The
         # reasoner is otherwise BLIND to the clear — the e-stop abort stays in its
         # failure context, so after a reset it keeps refusing to retry ("please
         # clear the e-stop") instead of re-dispatching. On clear, drop that stale
@@ -1627,7 +1634,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             depth=10,
         )
         self.create_subscription(
-            IDLEmpty,
+            IDLEstopCleared,
             "/openral/estop_cleared",
             self._on_estop_cleared,
             _estop_qos,
@@ -2751,6 +2758,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             reason = drop_reason_label(code, IDLSafetyStatus)
             if msg.detail:
                 reason += f" ({str(msg.detail)[:160]})"
+        self._stop_gate.note_status(
+            latched=bool(msg.latched), stop_epoch=int(getattr(msg, "stop_epoch", 0))
+        )
         was_latched = self._renderer.safety_latched
         self._renderer.set_safety_status(
             SafetyStateRecord(
@@ -2773,7 +2783,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if msg.latched and not was_latched and not recent_safety_tick:
             self._on_tick(force=True, tier="A", trigger="safety_latched")
 
-    def _on_estop_cleared(self, _msg: Any) -> None:
+    def _on_estop_cleared(self, msg: Any) -> None:
         """Operator cleared the safety e-stop — drop stale failure context.
 
         The e-stop aborts the in-flight skill and records a ``safety_estop``
@@ -2785,6 +2795,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         do NOT auto-dispatch: the operator re-prompts when ready (they may want
         to reposition the arm or the object first).
         """
+        stop_epoch = int(getattr(msg, "stop_epoch", 0))
+        if not self._stop_gate.accept_release(stop_epoch):
+            self.get_logger().warning(
+                f"reasoner.estop_clear_refused stop_epoch={stop_epoch}: granted before a "
+                "newer latched stop; keeping the e-stop failure context."
+            )
+            return
         self._renderer.clear_failures()
         if self._core is not None:
             self._core.reset_kind_streak()

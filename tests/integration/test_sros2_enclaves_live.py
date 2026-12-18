@@ -62,7 +62,7 @@ _SURFACES: list[tuple[str, str]] = [
 #: The interface each surface really carries, so the probes create the deployed endpoints.
 _TYPES: dict[str, str] = {
     "/openral/safe_action": "openral_msgs.msg:ActionChunk",
-    "/openral/estop_cleared": "std_msgs.msg:Empty",
+    "/openral/estop_cleared": "openral_msgs.msg:EstopCleared",
     "/franka_arm_controller/joint_trajectory": "trajectory_msgs.msg:JointTrajectory",
     "/scaled_joint_trajectory_controller/joint_trajectory": "trajectory_msgs.msg:JointTrajectory",
     "/forward_position_controller/commands": "std_msgs.msg:Float64MultiArray",
@@ -106,9 +106,10 @@ _ALLOWED: dict[str, set[str]] = {
     "/openral/safety_kernel": _ALL,
     "/openral/hal": _ALL - {"/openral/safe_action", "/openral/estop_cleared"} - _RESET - _LIFECYCLE,
     "/openral/launch": _ALL - _COMMANDS - _STATES - _ACTION,
+    # ADR-0140: the operator asks the kernel for a release; it never publishes one.
     "/openral/operator": (
         _ALL
-        - (_COMMANDS - {"/openral/estop_cleared"})
+        - _COMMANDS
         - _STATES
         - _ACTION
         - _CONTROLLER

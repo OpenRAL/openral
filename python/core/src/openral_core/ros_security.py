@@ -229,8 +229,9 @@ def default_operator_enclave(env: MutableMapping[str, str]) -> None:
 
 
 #: Publishing these moves or releases the robot without the kernel: the kernel's
-#: output, the stop release, an operator jog step (#847, through the kernel but the
-#: operator's alone), and the ``ros2_control`` command conventions.
+#: output, the stop release (the kernel's alone since ADR-0140), an operator jog step
+#: (#847, through the kernel but the operator's alone), and the ``ros2_control`` command
+#: conventions.
 _COMMAND_TOPICS: Final[tuple[str, ...]] = (
     "/openral/safe_action",
     "/openral/estop_cleared",
@@ -303,13 +304,14 @@ def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
     # #847: opening a jog session clears the latch as a reset does, and its end hands the robot
     # back: the same callers and the same single server (the kernel).
     reset = ["/openral/estop_reset", "/openral/jog_start", "/openral/jog_stop"]
-    operator_topics = ("/openral/safe_action", "/openral/estop_cleared", "/openral/jog_step")
-    hal_only = [t for t in commands if t not in operator_topics]
+    operator_topics = ("/openral/safe_action", "/openral/jog_step")
+    # ADR-0140: only the kernel releases a stop; the operator asks it (estop_reset / jog_start).
+    hal_only = [t for t in commands if t not in (*operator_topics, "/openral/estop_cleared")]
     actions = list(_COMMAND_ACTIONS)
     # Per enclave: publish-denied topics, request-denied services, reply-denied services
     # (serving them would let the enclave answer the real server's callers first: a fake
-    # estop_reset "success" makes `openral estop reset` broadcast estop_cleared while the
-    # kernel stays latched), call-denied and execute-denied actions. Only the kernel
+    # estop_reset "success" makes `openral estop reset` report a reset that never
+    # happened), call-denied and execute-denied actions. Only the kernel
     # serves estop_reset; only the HAL's vendor stack serves the controller manager and
     # the trajectory action.
     denied: dict[str, tuple[list[str], ...]] = {
@@ -323,7 +325,7 @@ def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
         ),
         LAUNCH_ENCLAVE: (commands + states, [], reset + controller, actions, actions),
         OPERATOR_ENCLAVE: (
-            ["/openral/safe_action", *hal_only, *states],
+            ["/openral/safe_action", "/openral/estop_cleared", *hal_only, *states],
             operator_node_services + controller,
             reset + controller,
             actions,

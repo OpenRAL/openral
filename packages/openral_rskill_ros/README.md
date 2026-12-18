@@ -67,7 +67,8 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | pub | `/openral/episode` | `openral_msgs/Episode` |
 | pub | `/openral/reward/active_task` | `std_msgs/String` (instruction being executed) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) |
-| sub | `/openral/estop`, `/openral/estop_cleared` | `std_msgs/Empty` (defense in depth beside the HAL; the second clears the runner latch) |
+| sub | `/openral/estop` | `std_msgs/Empty` (defense in depth beside the HAL) |
+| sub | `/openral/estop_cleared` | `openral_msgs/EstopCleared` (the kernel's release; clears the runner latch only when it covers every stop the runner holds, ADR-0140) |
 | sub | `/openral/safety_status` | `openral_msgs/SafetyStatus` (RELIABLE, TRANSIENT_LOCAL) |
 | sub | `/openral/failure/safety` | typed safety failure report (feeds `evidence_json`) |
 | sub | `/openral/tracked_objects` | `openral_msgs/TrackedObjectSet` (grounding wait, success judge) |

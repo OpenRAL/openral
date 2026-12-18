@@ -4,8 +4,8 @@ The headless twin of the dashboard's ``jog_start`` / ``jog`` / ``jog_stop`` acti
 safety kernel decides everything (``DeployRuntime.operator_jog_enabled``):
 
 * ``openral jog start`` calls ``/openral/jog_start``, which opens a session only from a
-  latched stop (after the reset cooldown) and clears the kernel's latch; the HAL and
-  runner are then un-latched with ``/openral/estop_cleared``, as a reset does. Until the
+  latched stop (after the reset cooldown) and clears the kernel's latch; the kernel then
+  releases the HAL and runner on ``/openral/estop_cleared``, as a reset does. Until the
   session ends the kernel drops every chunk but a jog step. It prints the session's id:
   only its holder steps or ends the session (``--session`` or ``$OPENRAL_JOG_SESSION``),
   and a second start is refused while it is open. An E-STOP ends it, whoever holds it.
@@ -34,7 +34,7 @@ from openral_cli._dds_scope import (
     join_robot_scope_or_exit,
     require_robot_on_graph,
 )
-from openral_cli.estop import _relatch, announce_operator_action, broadcast_estop_cleared
+from openral_cli.estop import _relatch, announce_operator_action
 
 __all__ = ["JOG_SESSION_ENV", "JOG_START_SERVICE", "JOG_STEP_TOPIC", "JOG_STOP_SERVICE", "jog_app"]
 
@@ -155,7 +155,7 @@ def _session_call(
 def jog_start_command(
     operator: str = _OPERATOR, robot: str | None = _ROBOT, wait_s: float = _WAIT
 ) -> None:
-    """Open a jog session from a latched stop, then un-latch the HAL and runner.
+    """Open a jog session from a latched stop; the kernel then releases the HAL and runner.
 
     Prints the session's id: pass it to ``step`` / ``stop`` (``--session`` or
     ``$OPENRAL_JOG_SESSION``). Exit codes: 0 open; 1 refused (nothing latched, the cooldown, a
@@ -177,15 +177,11 @@ def jog_start_command(
             message, session = _session_call(
                 cmd, node, JOG_START_SERVICE, wait_s, progress=progress
             )
-            typer.echo(f"{cmd}: {message}")
-            n = broadcast_estop_cleared(node, wait_s, cmd)
-            typer.echo(
-                f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it."
-            )
+            typer.echo(f"{cmd}: {message}; the kernel published its release to the HAL and runner.")
             typer.echo(f"export {JOG_SESSION_ENV}={session}")
         except BaseException:
-            # From the request on, any exit before the id is printed (unanswered, Ctrl+C, a
-            # release not sent) may leave a session nobody holds: stop again, keeping the
+            # From the request on, any exit before the id is printed (unanswered, Ctrl+C)
+            # may leave a session nobody holds: stop again, keeping the
             # original error (#877 review).
             if _start_may_have_opened(progress):
                 _relatch_keeping_error(node, wait_s, cmd)

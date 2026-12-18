@@ -48,6 +48,7 @@ The base is not checked here (see [Base motion](#what-the-kernel-does-not-check-
 | pub | `/openral/estop` | `std_msgs/Empty` | RELIABLE, VOLATILE, KL=10 |
 | pub | `/openral/failure/safety` | `openral_msgs/FailureTrigger` | RELIABLE, VOLATILE, KL=50 |
 | pub | `/openral/safety_status` | `openral_msgs/SafetyStatus` | RELIABLE, **TRANSIENT_LOCAL**, KL=1 |
+| pub | `/openral/estop_cleared` | `openral_msgs/EstopCleared` (the release, ADR-0140) | RELIABLE, VOLATILE, KL=10 |
 | pub | `/openral/attachment_state_applied` | `std_msgs/UInt64` | RELIABLE, TRANSIENT_LOCAL, KL=1 (`attached_collision_enabled`) |
 | pub | `/openral/safety/external_torque` | `sensor_msgs/JointState` (`effort` = estimate, N·m) | BEST_EFFORT, VOLATILE, KL=5 (`force_observer_enabled`) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray`, 1 Hz | KL=1 |
@@ -201,7 +202,22 @@ On an envelope or collision violation:
 
 An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Recovery is manual:
 `ros2 service call /openral/estop_reset std_srvs/srv/Trigger`. The service refuses until
-`estop_reset_cooldown_s` has passed since the last estop received (a repeated stop while latched restarts it; the kernel's own latch publication does not). `ROSEStopRequested` is never
+`estop_reset_cooldown_s` has passed since the last estop received (a repeated stop while latched restarts it; the kernel's own latch publication does not).
+
+**Release (ADR-0140).** The kernel counts every `/openral/estop` message on the wire: the one it
+publishes when it latches, and every one another node publishes (its own copy, heard back, is not
+counted twice). The count is seeded from the wall clock (microseconds) at configure, so a restarted
+kernel never counts below its predecessor, and goes out as `SafetyStatus.stop_epoch`. On every
+accepted `/openral/estop_reset` (and an accepted `jog_start`) the kernel itself publishes
+`openral_msgs/EstopCleared` on `/openral/estop_cleared` with that count; a reset that finds nothing
+latched publishes one too (`reason: not_latched`). Only the kernel publishes it (the operator enclave
+may not, under SROS2). A HAL or runner counts the stops it receives and refuses a release that does
+not cover them (`openral_core.StopEpochGate`), so a release granted before a newer stop never clears
+it, however late it arrives; a latched status newer than its last release latches it too.
+An unlatched status moves a node's base forward only while it holds no stop it has not seen
+released (a newer stop may overtake the status). A stop the kernel never counted (it was down,
+or lost that message) leaves a node one count ahead of every later release: it stays latched
+(`estop_clear_refused`) until it is restarted. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
 path that bypasses E-stop.
 
@@ -217,7 +233,7 @@ arm out by hand, one joint step at a time, through every open check:
 1. `/openral/jog_start` opens a session only from a latch on an active kernel, after
    `estop_reset_cooldown_s`, and never on a robot with base dofs (configure refuses
    `jog_enabled` there: a jog row commands every dof; mobile jog is a follow-up); it
-   clears the latch like a reset (`openral jog start` and the dashboard then publish
+   clears the latch like a reset (and, like a reset, the kernel publishes
    `/openral/estop_cleared`). It returns a fresh session id (128 random bits): the session
    is its opener's. A second `jog_start` is refused while it is open, a step naming another
    id is ignored (no verdict, and it does not keep the session from idling out), and
