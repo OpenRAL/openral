@@ -626,6 +626,7 @@ async def _estop_reset_response(
     # Trigger response renders as `success=True/False, message='…'`.
     accepted = "success=True" in stdout
     if accepted and not _released_since(store, generation):
+        await _relatch(estop)
         return _stale_release_response(stdout)
     if accepted:
         # The kernel service only clears the KERNEL latch; HAL + runner latch
@@ -652,6 +653,18 @@ async def _estop_reset_response(
 def _jog_owner(principal: Principal, client_ip: str) -> str:
     """Who holds a jog session: the token's user remotely, the client address locally."""
     return principal.sub or client_ip
+
+
+async def _relatch(estop: Any = None) -> None:
+    """Stop again: a release the kernel accepted lost the race to a newer stop (#847 review).
+
+    That stop may have reached the kernel first, so the release cleared it there: the kernel
+    must latch again, not only the HAL and runner stay latched.
+    """
+    if estop is not None and estop.available:
+        estop.trigger()
+    else:
+        await _estop_trigger_response()
 
 
 def _stale_release_response(stdout: str) -> JSONResponse:
@@ -684,8 +697,11 @@ async def _jog_service_response(
     does (``/openral/estop_cleared``); the kernel then drops every chunk but a jog step until
     the session ends. A refusal (nothing latched, the cooldown, a session already open, a
     foreign ``session_id`` on stop) is HTTP 409 with the kernel's message, and so is a start
-    accepted after a newer stop (``generation``, as the reset). Returns the response and, for
-    an accepted start, the new session's id (kept server-side, never sent to the browser).
+    accepted after a newer stop (``generation``, as the reset). A start that may have opened
+    a session nobody will hold (accepted after a newer stop, unanswered, or without an id)
+    stops the robot again (#847 review). Returns the response and, for an accepted start, the
+    new session's id (kept server-side, never sent to the browser). The caller records the
+    session, then un-latches the HAL and runner.
     """
     ros2 = shutil.which("ros2")
     if ros2 is None:
@@ -705,6 +721,8 @@ async def _jog_service_response(
     except TimeoutError:
         proc.kill()
         await proc.wait()
+        if service == "/openral/jog_start":
+            await _relatch(estop)
         return _error(
             504, f"{service} timed out after 15 s — is the jog enabled on the kernel?"
         ), ""
@@ -712,18 +730,16 @@ async def _jog_service_response(
     if proc.returncode != 0:
         return _error(502, f"ros2 service call {service} failed: {stderr_b.decode().strip()}"), ""
     accepted = "success=True" in stdout
-    match = _JOG_SESSION_ID.search(stdout)
+    # `ros2 service call` echoes the request (session_id='' on a start) before the response.
+    match = _JOG_SESSION_ID.search(stdout.rpartition("response:")[2])
     new_id = match.group(1) if accepted and match else ""
     stdout = _JOG_SESSION_ID.sub("session_id='<held by the dashboard>'", stdout)
     if accepted and service == "/openral/jog_start" and not new_id:
+        await _relatch(estop)
         return _error(502, f"{service} returned no session id: {stdout!r}"), ""
     if accepted and service == "/openral/jog_start" and not _released_since(store, generation):
+        await _relatch(estop)
         return _stale_release_response(stdout), ""
-    if accepted and service == "/openral/jog_start":
-        if estop is not None and estop.available:
-            estop.clear()
-        else:
-            await _publish_estop_cleared(store, generation)
     return JSONResponse(
         {
             "ok": accepted,
@@ -1280,9 +1296,17 @@ async def _run_jog_action(
         resp, session_id = await _jog_service_response(
             "/openral/jog_start", app_state.estop, app_state.store, generation
         )
-        if resp.status_code == http.HTTPStatus.OK:
-            app_state.store.clear_estopped_if(generation)
-            app_state.jog_session = (session_id, _jog_owner(principal, client_ip))
+        if resp.status_code != http.HTTPStatus.OK:
+            return resp
+        # Held before the broadcast (which may wait for subscribers): the console shows Jog
+        # once the kernel reads jog-active, and the opener's first press must be theirs.
+        app_state.jog_session = (session_id, _jog_owner(principal, client_ip))
+        if app_state.estop is not None and app_state.estop.available:
+            if _released_since(app_state.store, generation):
+                app_state.estop.clear()
+        else:
+            await _publish_estop_cleared(app_state.store, generation)
+        app_state.store.clear_estopped_if(generation)
         return resp
     held: tuple[str, str] | None = getattr(app_state, "jog_session", None)
     if held is None or held[1] != _jog_owner(principal, client_ip):

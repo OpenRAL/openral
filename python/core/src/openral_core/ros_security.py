@@ -95,6 +95,7 @@ _REQUIRED_DENIALS: Final[dict[str, frozenset[str]]] = {
             {
                 "rq/openral/estop_resetRequest",
                 "rq/openral/jog_startRequest",
+                "rq/openral/jog_stopRequest",
                 "rq/openral_safety_kernel/change_stateRequest",
             }
             if enclave == DEFAULT_ENCLAVE

@@ -273,6 +273,9 @@ private:
   void publish_safe(const openral_msgs::msg::ActionChunk& chunk);
   void play_jog_row();
   void stop_jog_playback() noexcept;
+  /// A stop (E-stop, force trip, any latch) ends the open session: logged, id cleared, its
+  /// unplayed rows dropped. The stop itself latches; this never re-latches or publishes.
+  void end_jog_on_stop(const char* reason);
   void record_jog_hold(const openral_msgs::msg::ActionChunk& chunk);
   // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
   void refuse_jog_step(const std::string& detail);
@@ -1243,9 +1246,17 @@ private:
   std::chrono::steady_clock::time_point jog_last_at_{};
   std::uint64_t jog_steps_admitted_{0};
   std::uint64_t jog_steps_refused_{0};
-  std::vector<int> jog_hold_dofs_;         ///< jog_hold_command_joints as dofs (the grippers)
-  std::vector<double> jog_cmd_q_;          ///< each dof's last accepted command (last row)
-  std::vector<std::uint8_t> jog_cmd_set_;  ///< jog_cmd_q_ holds a command for that dof
+  std::vector<int> jog_hold_dofs_;  ///< jog_hold_command_joints as dofs (the grippers)
+  /// Each held dof's last published command as the span of its chunk's rows (a jog row: one
+  /// value). A HAL may not have reached the last row at a stop, so a jog holds the jaw at
+  /// measured clamped into this span: never outside what was commanded, never a jump to an
+  /// unreached row (#847 review), and a jaw closed on an object keeps its squeeze.
+  std::vector<double> jog_cmd_lo_;
+  std::vector<double> jog_cmd_hi_;
+  std::vector<std::uint8_t> jog_cmd_set_;  ///< jog_cmd_lo_/hi_ hold a command for that dof
+  /// jog_row_ is this session's last played row: a later step holds the joints it does not
+  /// move there (their command), not at measured, so tracking error never accumulates.
+  bool jog_row_valid_{false};
   // #847: an admitted jog ramp, played one row per jog_control_period_s (every HAL holds one
   // command for one control period: ALOHA sends row 0, the MuJoCo twin applies the last row).
   openral_msgs::msg::ActionChunk jog_play_;

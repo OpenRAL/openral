@@ -127,7 +127,7 @@ lowered from the manifest by the launch and not listed):
 | `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a ramp (`step / speed`) over 1 s |
 | `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
 | `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
-| `jog_hold_command_joints` | empty | Joints a jog row holds at their last accepted command, not at measured (the launch passes every `role: gripper` joint: a jaw closed on an object measures open of its command) |
+| `jog_hold_command_joints` | empty | Joints a jog row holds at measured clamped into the span of their last published command's rows, not at measured alone (the launch passes every `role: gripper` joint: a jaw closed on an object measures open of its command) |
 | `chunk_validation_deadline_us` | `1000` | Declared; no check reads it today (unverified use) |
 | `self_collision_enabled`, `self_collision_margin_m` | `false`, `0.0` | Self-collision check |
 | `world_voxel_enabled`, `world_voxel_margin_m` | `false`, `0.0` | Arm links vs `/openral/world_voxels` |
@@ -228,8 +228,12 @@ arm out by hand, one joint step at a time, through every open check:
    at a stop, is held at the limit; further past, the step is refused; the jogged joint's
    correction counts toward its step cap, and no correction may exceed one row at
    `jog_max_speed_rad_s`, since row 0 carries it unramped) at
-   `jog_max_speed_rad_s`, every other joint held at its measured value (a
-   `jog_hold_command_joints` joint, a gripper, at its last accepted joint-position command;
+   `jog_max_speed_rad_s`, every other joint held at its measured value (from the session's
+   second step on, at the session's last played row while measured is within
+   `jog_max_step_rad` of it, so tracking error under load never adds up step by step; a
+   `jog_hold_command_joints` joint, a gripper, at measured clamped into the span of its last
+   published joint-position command's rows: a jaw closed on an object keeps its squeeze, and
+   a jaw stopped mid-chunk is never sent on to a row the HAL had not reached;
    after a gripper-mode command, whose units are the HAL's, every step is refused until a
    joint-position command names the jaw again: measured could release a grasp), and runs
    through `on_candidate_action` unchanged, which also collision-checks the measured pose

@@ -163,3 +163,34 @@ def test_a_stop_during_the_cli_release_wait_is_not_released(ros_init: None) -> N
     finally:
         cli.destroy_node()
         kernel.destroy_node()
+
+
+def test_a_cli_start_nobody_will_hold_stops_the_robot_again(ros_init: None) -> None:
+    """#847 review: a jog start whose id never reaches the operator (no answer in time, or
+    the release refused) publishes /openral/estop, so the kernel latches again rather than
+    stay unlatched in a session nobody holds. Real nodes, the real topic."""
+    import time
+
+    rclpy = pytest.importorskip("rclpy")
+    from openral_cli.jog import _ESTOP_TOPIC, _relatch
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+    from std_msgs.msg import Empty
+
+    kernel = rclpy.create_node("jog_test_kernel_estop")
+    cli = rclpy.create_node("jog_test_cli_relatch")
+    got: list[Empty] = []
+    try:
+        qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=10,
+        )
+        kernel.create_subscription(Empty, _ESTOP_TOPIC, got.append, qos)
+        _relatch(cli, 3.0, "test")
+        deadline = time.monotonic() + 2.0
+        while not got and time.monotonic() < deadline:
+            rclpy.spin_once(kernel, timeout_sec=0.05)
+        assert got, "the kernel saw /openral/estop"
+    finally:
+        cli.destroy_node()
+        kernel.destroy_node()

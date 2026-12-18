@@ -88,7 +88,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
     """Put a `ros2` on PATH that appends its argv to a log and answers like ROS would.
 
     ``mode`` picks the answer to ``action send_goal`` / ``service call``: ``accepted``,
-    ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok`` or ``reset_cooldown``.
+    ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
+    1 s) or ``reset_cooldown``.
     """
 
     def install(mode: str) -> Path:
@@ -112,9 +113,15 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             "    else:\n"
             "        print('  success: True', flush=True)\n"
             "elif sys.argv[1:3] == ['service', 'call']:\n"
-            "    ok = mode == 'reset_ok'\n"
+            "    ok = mode in ('reset_ok', 'slow_ok')\n"
+            "    if mode == 'slow_ok':\n"
+            "        time.sleep(1.0)\n"
             "    if 'openral_msgs/srv/JogSession' in sys.argv:\n"
             "        sid = 'ab' * 16 if ok and sys.argv[3] == '/openral/jog_start' else ''\n"
+            # Like ros2cli: the request is echoed first (session_id='' on a start).
+            "        req = json.loads(sys.argv[5])['session_id']\n"
+            "        print('requester: making request: openral_msgs.srv.'\n"
+            "              f\"JogSession_Request(session_id='{req}')\", flush=True)\n"
             "        print('response:', flush=True)\n"
             '        print(f"openral_msgs.srv.JogSession_Response(success={ok}, "\n'
             "              f\"message='', session_id='{sid}')\", flush=True)\n"
@@ -641,6 +648,36 @@ async def test_only_the_operator_who_started_a_jog_steps_it_or_presses_done(
     calls = _calls(log)
     assert not [c for c in calls if "/openral/jog_step" in c], "no foreign step reached ROS"
     assert sum("/openral/jog_stop" in c for c in calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_jog_start_that_loses_the_race_to_a_stop_stops_the_robot_again(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#847 review: an E-STOP pressed while a jog start is in flight may reach the kernel
+    first, so the start cleared it there: the dashboard refuses the start (409), keeps no
+    session, never un-latches the HAL, and publishes /openral/estop again."""
+    log = ros2("slow_ok")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    app = create_app(store)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+
+        async def stop_meanwhile() -> None:
+            await asyncio.sleep(0.4)
+            store.set_estopped(True)
+
+        resp, _ = await asyncio.gather(
+            c.post("/api/actions/jog_start", json={"args": {}}), stop_meanwhile()
+        )
+    assert resp.status_code == 409, resp.text
+    assert app.state.jog_session is None
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True
+    calls = _calls(log)
+    assert any("/openral/estop" in c for c in calls), "the kernel is told to stop again"
+    assert not any("/openral/estop_cleared" in c for c in calls)
 
 
 @pytest.mark.asyncio

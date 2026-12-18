@@ -14459,7 +14459,7 @@ class DeployRuntime(BaseModel):
     refused step is dropped without a latch. The session is its opener's: only the id
     ``jog_start`` returned steps it or ends it. Nothing else moves the robot meanwhile; an
     idle session re-latches after 60 s, and only the operator's "done" (``/openral/jog_stop``)
-    hands the robot back. Grippers are held at their last command, not at measured.
+    hands the robot back. Grippers are held within their last command, not at measured.
     Refusal-only: the open kernel relaxes no check, so a step out of a real overlap is refused
     (tolerating it is an ADR-0121 exemption provider's). Not for robots with ``base_joints``
     (the launch refuses it). Sim and real. Default off. Backward-compatible addition."""

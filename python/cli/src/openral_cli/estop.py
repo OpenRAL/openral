@@ -176,14 +176,14 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
         depth=1,
     )
     latest: list[bool] = []
-    status_sub = node.create_subscription(  # type: ignore[attr-defined]
+    status_sub = node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
         SafetyStatus, _STATUS_TOPIC, lambda m: latest.append(bool(m.latched)), status_qos
     )
 
     def refuse_if_latched() -> None:
         if latest and not latest[-1]:
             return
-        node.destroy_subscription(status_sub)  # type: ignore[attr-defined]
+        node.destroy_subscription(status_sub)  # type: ignore[attr-defined]  # reason: untyped node
         why = "reads latched again (a newer stop)" if latest else "status could not be read"
         typer.echo(
             f"{who}: the kernel {why} on {_STATUS_TOPIC}; {CLEARED_TOPIC} NOT broadcast — "
@@ -203,7 +203,9 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
         durability=QoSDurabilityPolicy.VOLATILE,
         depth=10,
     )
-    pub = node.create_publisher(Empty, CLEARED_TOPIC, qos)  # type: ignore[attr-defined]
+    pub = node.create_publisher(  # type: ignore[attr-defined]  # reason: node is object
+        Empty, CLEARED_TOPIC, qos
+    )
     deadline = time.monotonic() + discovery_wait_s
     while time.monotonic() < deadline and pub.get_subscription_count() == 0:
         rclpy.spin_once(node, timeout_sec=0.05)
@@ -222,7 +224,7 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
         rclpy.spin_once(node, timeout_sec=0.0)
         refuse_if_latched()
         pub.publish(Empty())
-    node.destroy_subscription(status_sub)  # type: ignore[attr-defined]
+    node.destroy_subscription(status_sub)  # type: ignore[attr-defined]  # reason: node is object
     # Give the RELIABLE writer a moment to deliver before the node dies.
     flush_deadline = time.monotonic() + 0.5
     while time.monotonic() < flush_deadline:
