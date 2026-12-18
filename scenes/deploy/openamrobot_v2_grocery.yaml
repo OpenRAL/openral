@@ -1,0 +1,43 @@
+# OpenAMRobot 2.0 at the pick station of a grocery dark store: the MuJoCo scene of
+# openamr-upperbody-sw #169 (the embodied-ai Gym's `grocery` scene, task
+# grocery-pick-lift), rebuilt around OpenRAL's own openamrobot_v2 twin.
+#
+# Four shelf rows of three 1.2 m units line two 1.5 m aisles; the robot's base_footprint
+# stands at the origin facing +x, 0.30 m from row R1. On R1's 0.82 m board a free tote
+# holds the free `target_product` (35 x 35 x 140 mm, 0.15 kg) on the robot's left. The
+# geometry is scenes/deploy/assets/grocery_dark_store/layout.json, exported from
+# upstream's store.py (`openral_hal._openamrobot_v2_assets.compose_openamrobot_v2_grocery_mjcf`).
+#
+#   openral deploy sim --config scenes/deploy/openamrobot_v2_grocery.yaml \
+#     --initial-task "Pick up the product from the shelf and lift it."
+#
+# To replay one embodied-ai scenario, set composition.params.product_pose to its
+# `object_pose` ([x, y, z, qw, qx, qy, qz]), e.g. train-00000:
+#   product_pose: [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
+#
+# Not upstream's robot: upstream composes its own generated bp000 MJCF (upperbody-sw
+# ea20059 + #169/#109 patches); this is OpenRAL's twin of the same configuration at
+# its own pin (robots/openamrobot_v2/README.md). Upstream's start keyframe L1000_home
+# (lift at L1000, arms home) is not applied: the twin starts at its zero pose.
+scene:
+  id: openamrobot_v2_grocery
+robot_id: openamrobot_v2
+composition:
+  composer: "openral_hal._openamrobot_v2_assets:compose_openamrobot_v2_grocery_mjcf"
+  params: {}
+runtime:
+  enable_slam: false
+  enable_nav2: false
+  enable_octomap: false
+  enable_octomap_kernel_check: true
+  enable_object_detector: false
+  object_detector_onnx: null
+  object_detector_manifest: null
+  object_detector_query: null
+  object_detector_locators: null
+  enable_reward_monitor: false
+  reward_monitor_manifest: null
+  reward_monitor_task: null
+  enable_critic: false
+  spatial_memory_ingest: false
+  approach_skill_id: null

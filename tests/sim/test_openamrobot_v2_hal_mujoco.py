@@ -321,6 +321,40 @@ def test_scan_from_the_lidar_mount_matches_the_walled_room(description: RobotDes
         hal.disconnect()
 
 
+# embodied-ai grocery-pick-lift-train-v2.json, scenario train-00000's object_pose.
+_TRAIN_00000_POSE = [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
+
+
+def test_grocery_scene_holds_the_product_in_the_tote(description: RobotDescription) -> None:
+    """The grocery composer loads under the HAL; the product rests where the scenario put it.
+
+    The twin stands at the pick station clear of shelf R1, and ``target_product`` settles
+    on the tote's bottom at the requested pose instead of falling through it or the board.
+    """
+    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_mjcf
+
+    try:
+        xml, meshdir = compose_openamrobot_v2_grocery_mjcf(product_pose=_TRAIN_00000_POSE)
+    except ROSConfigError as exc:  # pinned mesh clone unreachable (offline host)
+        pytest.skip(f"openamrobot_v2 twin unavailable: {exc}")
+    scene = meshdir.parent / "test_grocery_scene.xml"
+    scene.write_text(xml)
+    hal = OpenAMRobotV2MujocoHAL(description=description, mjcf_path=str(scene))
+    hal.connect()
+    try:
+        _stop(hal)
+        _, data = hal.mujoco_handles()  # type: ignore[misc]  # reason: connected twin
+        product = data.body("target_product").xpos
+        assert product[:2] == pytest.approx(_TRAIN_00000_POSE[:2], abs=0.005)
+        assert product[2] == pytest.approx(_TRAIN_00000_POSE[2], abs=0.005)
+        tote = data.body("tote").xpos
+        assert tote[2] == pytest.approx(0.82, abs=0.005), "the tote left the 0.82 m board"
+        x, _, _ = _truth(hal)
+        assert abs(x) < 0.01, "the base was pushed off the pick station"
+    finally:
+        hal.disconnect()
+
+
 def test_a_ramp_row_naming_the_arms_holds_the_base_and_lift(hal: OpenAMRobotV2MujocoHAL) -> None:
     """The starting-pose ramp of a 16-D OpenArm pose names the 16 joints, zero-padded.
 

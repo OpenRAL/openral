@@ -42,12 +42,15 @@ kernel's job, not the twin's.
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import os
 import re
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import yaml
 from openral_core.exceptions import ROSConfigError
@@ -59,6 +62,7 @@ __all__ = [
     "OPENAMROBOT_V2_URDF",
     "UPSTREAM_URDF",
     "WHEEL_JOINTS",
+    "compose_openamrobot_v2_grocery_mjcf",
     "compose_openamrobot_v2_walls_mjcf",
     "diff_drive_accel_limits",
     "ensure_openamrobot_v2_mjcf",
@@ -429,5 +433,109 @@ def compose_openamrobot_v2_walls_mjcf(
             mass=1.0,
             rgba=[0.85, 0.25, 0.2, 1.0],
         )
+    spec.compile()
+    return str(spec.to_xml()), twin.parent / "meshes"
+
+
+#: The grocery dark store, exported from upstream's ``store.py`` (see the file's ``source``).
+GROCERY_LAYOUT: Path = (
+    Path(__file__).resolve().parents[4] / "scenes/deploy/assets/grocery_dark_store/layout.json"
+)
+# Store geoms touch the robot, each other and the twin's floor (contype 2 / conaffinity
+# 1 robot, 0 / 2 floor); the static ones are world-body geoms, so they skip the floor.
+_STORE_CONTACT = {"contype": 3, "conaffinity": 3}
+_POSE_LEN = 7  # [x, y, z, qw, qx, qy, qz]
+
+
+def compose_openamrobot_v2_grocery_mjcf(
+    product_pose: list[float] | None = None,
+) -> tuple[str, Path]:
+    """The twin at the pick station of upstream's grocery dark store (``composition`` hook).
+
+    Four shelf rows of three 1.2 m units around two 1.5 m aisles, static filler
+    products, a packing table, and on shelf R1's 0.82 m board in front of the robot a
+    free tote holding the free ``target_product`` (0.035 x 0.035 x 0.14 m, 0.15 kg).
+    The robot's ``base_footprint`` starts at the origin facing +x, upstream's pick
+    station. The geometry is ``GROCERY_LAYOUT``, upstream ``openamr-upperbody-sw`` #169's
+    ``store.py`` output; regenerate it as ``robots/openamrobot_v2/README.md`` says.
+
+    Args:
+        product_pose: ``[x, y, z, qw, qx, qy, qz]`` world pose of ``target_product``,
+            an embodied-ai scenario's ``object_pose``. ``None`` keeps the store's start.
+
+    Returns:
+        ``(xml, meshdir)``: the scene MJCF and the twin's mesh-alias dir.
+
+    Raises:
+        ROSConfigError: ``product_pose`` is not 7 numbers.
+    """
+    import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
+
+    if product_pose is not None and len(product_pose) != _POSE_LEN:
+        raise ROSConfigError(f"product_pose needs [x, y, z, qw, qx, qy, qz], got {product_pose}")
+    layout = json.loads(GROCERY_LAYOUT.read_text())
+    twin = Path(ensure_openamrobot_v2_mjcf())
+    spec = mujoco.MjSpec.from_file(str(twin))
+    world = spec.worldbody
+
+    def _geom(parent: mujoco.MjsBody, e: dict[str, Any], **kw: float | list[float]) -> None:
+        yaw = float(e.get("yaw", 0.0))
+        if e.get("kind", "box") == "box":
+            gtype, size = mujoco.mjtGeom.mjGEOM_BOX, [s / 2.0 for s in e["size"]]
+        else:
+            gtype = mujoco.mjtGeom.mjGEOM_CYLINDER
+            size = [e["radius"], e["height"] / 2.0, 0.0]
+        parent.add_geom(
+            name=e["name"],
+            type=gtype,
+            size=size,
+            pos=e["pos"],
+            quat=[math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0)],
+            rgba=e.get("rgba", [0.12, 0.38, 0.72, 1.0]),
+            **kw,
+        )
+
+    for k, light in enumerate(layout["lights"]):
+        world.add_light(name=f"store_light{k}", pos=light["pos"], dir=light["dir"], cutoff=70)
+    for e in layout["static"]:
+        _geom(world, e, **_STORE_CONTACT)
+    for e in layout["markings"]:  # floor tape, visual only
+        _geom(world, e, contype=0, conaffinity=0)
+    for name in ("tote", "product"):
+        obj = layout[name]
+        sx, sy, sz = obj["size"]
+        mass = obj["mass"]
+        body = world.add_body(name=obj["name"], pos=obj["pos"])
+        if name == "product" and product_pose is not None:
+            body.pos, body.quat = product_pose[:3], product_pose[3:]
+        body.add_freejoint(name=f"{obj['name']}_free")
+        # Upstream's inertial: the box inertia of the outer size, the tote's mass a third up.
+        body.ipos = [0.0, 0.0, sz / 3.0] if name == "tote" else [0.0, 0.0, 0.0]
+        body.mass = mass
+        body.inertia = [
+            mass * (sy * sy + sz * sz) / 12.0,
+            mass * (sx * sx + sz * sz) / 12.0,
+            mass * (sx * sx + sy * sy) / 12.0,
+        ]
+        body.explicitinertial = True
+        friction = [obj["friction"], 0.005, 0.0001]
+        if name == "tote":
+            for part in obj["parts"]:
+                _geom(
+                    body,
+                    {**part, "name": f"tote_{part['name']}"},
+                    friction=friction,
+                    **_STORE_CONTACT,
+                )
+        else:
+            # priority 1: the product's friction is the pair coefficient against the fingers.
+            _geom(
+                body,
+                {**obj, "name": f"{obj['name']}_geom", "pos": [0.0, 0.0, 0.0]},
+                friction=friction,
+                priority=1,
+                **_STORE_CONTACT,
+            )
+            body.add_site(name=f"{obj['name']}_site", size=[0.004, 0, 0], rgba=[1, 1, 1, 0])
     spec.compile()
     return str(spec.to_xml()), twin.parent / "meshes"

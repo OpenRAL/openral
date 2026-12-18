@@ -126,6 +126,7 @@ _DEPLOY_STEMS: list[str] = [
     "libero_object",
     "libero_pnp",
     "openamrobot_v2_empty",
+    "openamrobot_v2_grocery",
     "openamrobot_v2_walls",
     "openamrobot_v2_walls_clearing",
     "openarm_bench",

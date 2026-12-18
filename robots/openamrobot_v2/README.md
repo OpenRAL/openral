@@ -118,6 +118,18 @@ carriage masses.
   scrub, about 0.05 rad of odometry yaw drift over a 0.5 rad/s arc). Before
   `/scan` published missed beams as `+inf`, the map under-counted travel by ~14 %
   (3.72 m mapped, 4.31 m driven) and Nav2 overshot, as it did in the Isaac aisle.
+- **MuJoCo, grocery dark store:** `scenes/deploy/openamrobot_v2_grocery.yaml` stands the
+  twin at the pick station of upstream's grocery scene (openamr-upperbody-sw #169, the
+  embodied-ai Gym's `grocery` scene for task `grocery-pick-lift`): a free tote on shelf
+  R1's 0.82 m board holds the free `target_product`. Only the store is upstream's; the
+  robot is this twin, not upstream's generated bp000 MJCF, so upstream's
+  `model_sha256` does not apply. The store is
+  `scenes/deploy/assets/grocery_dark_store/layout.json`, upstream `store.py`'s
+  `layout()` at upperbody-sw `ea20059` + `a9d0451`, exported with no MuJoCo or ROS.
+  To re-export after a `store.yaml` change, check that commit out and dump
+  `store.layout(store.load())` with `tote_parts` expanded, rounded to 6 significant
+  digits; the file's `source` records the pin and `store_yaml_sha256`. Upstream's
+  start keyframe `L1000_home` is not applied.
 - **Isaac Sim:** run `scenes/deploy/isaac_openamrobot_v2_warehouse.yaml`, which
   places the robot in the shelf aisle of `warehouse_multiple_shelves.usd`. The base
   rolls on its wheels here too: the scene reads upstream's Gazebo `DiffDrive` block
