@@ -71,23 +71,28 @@ CAMERA_MOUNTS: dict[str, tuple[str | None, str, str]] = {
 #: The totes on ``openamrobot_v2_upstream``, one under each arm beside the lift column:
 #: upstream's roadmap model (docs.openamrobot.ai/assets/roadmap/robot.html, 2026-12-14:
 #: ``wt = {L: .38, W: .228, H: .2, X0: 0, YIN: .058, WALL: .004}`` on its default 120 mm
-#: riser over the 0.296 m base cover), but with 10 cm walls where upstream draws 20 cm:
-#: in a top-down reach sweep 31 of 45 grasp poses inside clear the walls at 10 cm and
-#: 11 at 20 cm (robots/openamrobot_v2_upstream README "Totes"). The riser is upstream's:
-#: a 2 cm rail frame under the floor on four 2 cm legs. Values: outer x/y extent
-#: (base_link frame), floor top z above base_link, floor and wall thickness, wall
-#: height above the floor, rail/leg side, base cover top z above base_link.
+#: riser), fitted to this URDF's base. Two changes: 10 cm walls where upstream draws
+#: 20 cm (31 of 45 top-down grasp poses inside clear the walls at 10 cm, 11 at 20 cm), and
+#: a 0.33 x 0.207 m footprint: the roadmap's 0.38 x 0.228 m sits on its newer, wider base
+#: CAD, while this base's cover is flat only to x 0.33 and |y| 0.22 and bevels down to
+#: 0.24 m at its edge, its front-outer corner chamfered away (README "Totes"). The riser
+#: is upstream's: a 2 cm rail frame under the floor on four 2 cm legs, the inner pair on
+#: the flat cover, the outer pair longer, down to the bevel. Values: outer x/y extent
+#: (base_link frame), floor top z above base_link, floor and wall thickness, wall height
+#: above the floor, rail/leg side, the cover's top z under the inner and outer legs
+#: (above base_link; measured on the visual mesh by a downward ray).
 TOTE: dict[str, float] = {
     "x_min": 0.0,
-    "x_max": 0.38,
+    "x_max": 0.33,
     "y_inner": 0.058,
-    "y_outer": 0.286,
-    "floor_z": 0.322,  # 0.296 cover + 0.120 riser + 0.004 floor, less base_link's 0.098
+    "y_outer": 0.265,
+    "floor_z": 0.322,  # 0.42 m above the floor: base_link sits 0.098 m up
     "floor": 0.004,
     "wall": 0.004,
     "wall_height": 0.10,
     "rail": 0.02,
-    "cover_z": 0.198,  # base cover top (0.296 m above the floor)
+    "foot_inner_z": 0.197,  # flat cover top, 0.295 m above the floor
+    "foot_outer_z": 0.164,  # the bevel at |y| 0.255, 0.262 m above the floor
 }
 #: Top-level elements that configure ros2_control, not the robot's kinematics.
 NON_DESCRIPTION_TAGS: tuple[str, ...] = ("ros2_control", "transmission")
@@ -128,8 +133,6 @@ def _tote_boxes() -> list[tuple[str, tuple[float, float, float], tuple[float, fl
     lx, ly = t["x_max"] - t["x_min"], t["y_outer"] - t["y_inner"]
     w, h, f, r = t["wall"], t["wall_height"], t["floor"], t["rail"]
     rail_z = -f - r / 2
-    leg_h = t["floor_z"] - f - r - t["cover_z"]
-    leg_z = -f - r - leg_h / 2
     boxes = [
         ("floor", (lx, ly, f), (0.0, 0.0, -f / 2)),
         ("wall_front", (w, ly, h), (lx / 2 - w / 2, 0.0, h / 2)),
@@ -143,7 +146,8 @@ def _tote_boxes() -> list[tuple[str, tuple[float, float, float], tuple[float, fl
     ]
     for fx, fname in ((1, "front"), (-1, "back")):
         for sy, sname in ((1, "outer"), (-1, "inner")):
-            centre = (fx * (lx / 2 - r / 2), sy * (ly / 2 - r / 2), leg_z)
+            leg_h = t["floor_z"] - f - r - t[f"foot_{sname}_z"]
+            centre = (fx * (lx / 2 - r / 2), sy * (ly / 2 - r / 2), -f - r - leg_h / 2)
             boxes.append((f"leg_{fname}_{sname}", (r, r, leg_h), centre))
     return boxes
 

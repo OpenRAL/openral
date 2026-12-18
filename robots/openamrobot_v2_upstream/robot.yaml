@@ -761,12 +761,12 @@ fixed_attachments:
   - name: "left_tote_joint"
     parent_link: "base_link"
     child_link: "left_tote_link"
-    origin_xyz: [0.19, 0.172, 0.322]
+    origin_xyz: [0.165, 0.1615, 0.322]
     origin_rpy: [0, 0, 0]
   - name: "right_tote_joint"
     parent_link: "base_link"
     child_link: "right_tote_link"
-    origin_xyz: [0.19, -0.172, 0.322]
+    origin_xyz: [0.165, -0.1615, 0.322]
     origin_rpy: [0, 0, 0]
 
 # ARMS: imported from robots/openarm/robot.yaml `collision_geometry` (box + hull per
@@ -858,83 +858,83 @@ collision_geometry:
   # Totes: one box per part (floor, four 10 cm walls, rail frame, four legs), +1 mm per
   # side, so the inside stays free: a finger over the floor is no contact, on it is.
   - link_name: "left_tote_link"  # floor
-    shape: { shape: "box", half_extents_m: [0.1910, 0.1150, 0.0030] }
+    shape: { shape: "box", half_extents_m: [0.1660, 0.1045, 0.0030] }
     origin_xyz_rpy: [0.0000, 0.0000, -0.0020, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_front
-    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
-    origin_xyz_rpy: [0.1880, 0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1045, 0.0510] }
+    origin_xyz_rpy: [0.1630, 0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_back
-    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
-    origin_xyz_rpy: [-0.1880, 0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1045, 0.0510] }
+    origin_xyz_rpy: [-0.1630, 0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_outer
-    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
-    origin_xyz_rpy: [0.0000, 0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1620, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, 0.1015, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_inner
-    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
-    origin_xyz_rpy: [0.0000, -0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1620, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, -0.1015, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # rail_outer
-    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
-    origin_xyz_rpy: [0.0000, 0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1660, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, 0.0935, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # rail_inner
-    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
-    origin_xyz_rpy: [0.0000, -0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1660, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, -0.0935, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # rail_front
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
-    origin_xyz_rpy: [0.1800, 0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0845, 0.0110] }
+    origin_xyz_rpy: [0.1550, 0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # rail_back
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
-    origin_xyz_rpy: [-0.1800, 0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0845, 0.0110] }
+    origin_xyz_rpy: [-0.1550, 0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # leg_front_outer
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0680] }
+    origin_xyz_rpy: [0.1550, 0.0935, -0.0910, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # leg_front_inner
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0515] }
+    origin_xyz_rpy: [0.1550, -0.0935, -0.0745, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # leg_back_outer
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [-0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0680] }
+    origin_xyz_rpy: [-0.1550, 0.0935, -0.0910, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # leg_back_inner
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [-0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0515] }
+    origin_xyz_rpy: [-0.1550, -0.0935, -0.0745, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # floor
-    shape: { shape: "box", half_extents_m: [0.1910, 0.1150, 0.0030] }
+    shape: { shape: "box", half_extents_m: [0.1660, 0.1045, 0.0030] }
     origin_xyz_rpy: [0.0000, -0.0000, -0.0020, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_front
-    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
-    origin_xyz_rpy: [0.1880, -0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1045, 0.0510] }
+    origin_xyz_rpy: [0.1630, -0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_back
-    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
-    origin_xyz_rpy: [-0.1880, -0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1045, 0.0510] }
+    origin_xyz_rpy: [-0.1630, -0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_outer
-    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
-    origin_xyz_rpy: [0.0000, -0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1620, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, -0.1015, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_inner
-    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
-    origin_xyz_rpy: [0.0000, 0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1620, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, 0.1015, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # rail_outer
-    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
-    origin_xyz_rpy: [0.0000, -0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1660, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, -0.0935, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # rail_inner
-    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
-    origin_xyz_rpy: [0.0000, 0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1660, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, 0.0935, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # rail_front
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
-    origin_xyz_rpy: [0.1800, -0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0845, 0.0110] }
+    origin_xyz_rpy: [0.1550, -0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # rail_back
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
-    origin_xyz_rpy: [-0.1800, -0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0845, 0.0110] }
+    origin_xyz_rpy: [-0.1550, -0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # leg_front_outer
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0680] }
+    origin_xyz_rpy: [0.1550, -0.0935, -0.0910, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # leg_front_inner
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0515] }
+    origin_xyz_rpy: [0.1550, 0.0935, -0.0745, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # leg_back_outer
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [-0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0680] }
+    origin_xyz_rpy: [-0.1550, -0.0935, -0.0910, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # leg_back_inner
-    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
-    origin_xyz_rpy: [-0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0515] }
+    origin_xyz_rpy: [-0.1550, 0.0935, -0.0745, 0.0000, 0.0000, 0.0000]
 
 schema_version: "0.2"
 

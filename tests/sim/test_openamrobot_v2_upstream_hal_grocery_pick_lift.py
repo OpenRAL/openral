@@ -178,10 +178,10 @@ def test_idle_arms_never_succeed() -> None:
         r.close()
 
 
-@pytest.mark.parametrize("y", [0.172, -0.172])
+@pytest.mark.parametrize("y", [0.1615, -0.1615])
 def test_a_product_rests_in_each_robot_tote(y: float) -> None:
     """Dropped into a robot tote, the product settles on its floor (top 0.42 m), not through it."""
-    r = _rollout(product_pose=[0.19, y, 0.55, 1.0, 0.0, 0.0, 0.0])
+    r = _rollout(product_pose=[0.165, y, 0.55, 1.0, 0.0, 0.0, 0.0])
     try:
         row = r.reset(seed=0)["state"].astype(np.float32)
         for _ in range(60):

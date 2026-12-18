@@ -41,16 +41,16 @@ _Builds `robots/openamrobot_v2_upstream/openamrobot_v2_upstream.urdf` (upstream'
 - `OVERLAID_URDF: Path` (L45) — the overlaid file the manifest loads.
 - `XACRO_ARGS: tuple[str, ...]` (L52) — the only non-default xacro argument, `sim_dynamics:=on`.
 - `CAMERA_MOUNTS: dict[str, tuple[str | None, str, str]]` (L57) — joint → (new parent or `None`, xyz, rpy) for the four camera joints the overlay moves.
-- `NON_DESCRIPTION_TAGS: tuple[str, ...]` (L93) — top-level tags dropped.
-- `MARKERLESS_LINKS: tuple[str, ...]` (L95) — links whose placeholder boxes are dropped.
+- `NON_DESCRIPTION_TAGS: tuple[str, ...]` (L98) — top-level tags dropped.
+- `MARKERLESS_LINKS: tuple[str, ...]` (L100) — links whose placeholder boxes are dropped.
 - const `UPSTREAM_ONLY_URDF: Path` (L48) — `openamrobot_v2_upstream`'s vendored expansion.
 - const `STRIPPED_URDF: Path` (L49) — its stripped URDF.
-- const `TOTE: dict[str, float]` (L80) — the roadmap model's totes: footprint, floor height, wall height (10 cm, upstream 20), rail/leg size.
-- `upstream_robot(upstream_xml) -> str` (L179) — `openamrobot_v2_upstream`'s URDF: `strip` plus the two tote links (thirteen boxes each: floor, walls, rails, legs; fixed to `base_link`).
-- `strip(upstream_xml) -> str` (L98) — upstream's URDF with comments and the ros2_control/transmission blocks dropped.
-- `overlay(upstream_xml) -> str` (L192) — the overlaid URDF text (comments dropped, `ET.indent`). The CLI's `--check` (read-only) and `--expand` (re-vendor: overlays the new expansion in memory before writing either file) are mutually exclusive.
-- `expand(upperbody, platform, openarm_description) -> str` (L219) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
-- `main(argv=None) -> int` (L249) — CLI entry: rewrite (default), `--check`, `--expand`.
+- const `TOTE: dict[str, float]` (L84) — the roadmap model's totes fitted to this base: footprint (0.33 x 0.207 m, upstream 0.38 x 0.228), floor height, wall height (10 cm, upstream 20), rail/leg size, leg foot heights.
+- `upstream_robot(upstream_xml) -> str` (L183) — `openamrobot_v2_upstream`'s URDF: `strip` plus the two tote links (thirteen boxes each: floor, walls, rails, legs; fixed to `base_link`).
+- `strip(upstream_xml) -> str` (L103) — upstream's URDF with comments and the ros2_control/transmission blocks dropped.
+- `overlay(upstream_xml) -> str` (L196) — the overlaid URDF text (comments dropped, `ET.indent`). The CLI's `--check` (read-only) and `--expand` (re-vendor: overlays the new expansion in memory before writing either file) are mutually exclusive.
+- `expand(upperbody, platform, openarm_description) -> str` (L223) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
+- `main(argv=None) -> int` (L253) — CLI entry: rewrite (default), `--check`, `--expand`.
 
 ### `tools/export_grocery_layout.py`
 _Writes `scenes/deploy/assets/grocery_dark_store/layout.json`, the grocery dark store the `openamrobot_v2_upstream_grocery` scene composes, from an openamr-upperbody-sw checkout's `simulation/scenes/grocery/store.py` (`ea20059` + #169's `a9d0451`): `layout()` with the tote parts expanded, floats at 6 significant digits, one entry per line. `--check` compares instead, including the recorded `store_yaml_sha256`. Imports the checkout's `store.py`: trusted clones only._
