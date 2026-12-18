@@ -11353,6 +11353,34 @@ TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsR
   EXPECT_FALSE(rig.node->fault_latched());
 }
 
+// Row 0 carries the limit correction unramped, so it keeps the row speed cap: with one row
+// worth 0.0005 rad, a 0.0003 correction is admitted and a 0.0008 one refused, whether the
+// corrected joint is the jogged one (j0) or a held one (j1 jogged).
+TEST_F(LifecycleKernelTest, ALimitCorrectionKeepsTheRowSpeedCap) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "jog_max_speed_rad_s") {
+      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.005);  // 0.0005 rad per 0.1 s row
+    }
+  }
+  JogRig rig("kernel_jog_correction_rate", params);
+  ASSERT_TRUE(rig.activate());
+  double q0 = -3.0003;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(q0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.5), feed)) << "the measured pose violates";
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j0", 0.005, feed));
+  EXPECT_TRUE(rig.jog("j1", 0.005, feed));
+  q0 = -3.0008;
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.jog("j0", 0.005, feed));
+  EXPECT_FALSE(rig.jog("j1", 0.005, feed));
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+}
+
 // The limit correction never hides a measured contact: the pair touches at |q1| < 0.2, j1
 // rests 0.7 mrad under its 0.2005 limit (in contact), and the jog rows (held at the limit)
 // would all be clear. The measured pose is checked too, so the step is refused.

@@ -4354,6 +4354,7 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
   std::vector<double> q_ref(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof));
   const auto& lo = envelope_.joint_position_min;
   const auto& hi = envelope_.joint_position_max;
+  double max_correction = 0.0;
   for (std::size_t i = 0; i < ndof; ++i) {
     const double held =
         std::clamp(q_ref[i], i < lo.size() ? lo[i] : -std::numeric_limits<double>::infinity(),
@@ -4364,6 +4365,7 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
                       std::to_string(kJogLimitNoiseRad) + " rad");
       return;
     }
+    max_correction = std::max(max_correction, std::abs(held - q_ref[i]));
     q_ref[i] = held;
   }
   // Grippers at their last accepted command (that passed the envelope): a jaw closed on an
@@ -4384,6 +4386,13 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
   // Full rows from that pose (a slot row would be executed zero-padded by an ungrouped HAL),
   // the jogged joint ramped at <= jog_max_speed_rad_s per row period.
   const double per_row = jog_max_speed_rad_s_ * jog_control_period_s_;
+  // Row 0 carries any limit correction, unramped: it must keep the row speed cap too.
+  if (max_correction > per_row + 1e-12) {
+    refuse_jog_step("a limit correction of " + std::to_string(max_correction) +
+                    " rad exceeds one row at jog_max_speed_rad_s (" + std::to_string(per_row) +
+                    " rad)");
+    return;
+  }
   const auto steps = static_cast<std::size_t>(std::ceil(std::abs(delta) / per_row));
   const std::size_t horizon = std::max<std::size_t>(steps, 1) + 1;
   openral_msgs::msg::ActionChunk chunk;

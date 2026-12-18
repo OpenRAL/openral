@@ -223,7 +223,8 @@ arm out by hand, one joint step at a time, through every open check:
    with every joint's own measurement fresh) becomes a ramp from the measured pose (a joint
    resting at most `kJogLimitNoiseRad`, 1 mrad, past its position limit, e.g. encoder noise
    at a stop, is held at the limit; further past, the step is refused; the jogged joint's
-   correction counts toward its step cap) at
+   correction counts toward its step cap, and no correction may exceed one row at
+   `jog_max_speed_rad_s`, since row 0 carries it unramped) at
    `jog_max_speed_rad_s`, every other joint held at its measured value (a
    `jog_hold_command_joints` joint, a gripper, at its last accepted joint-position command;
    at measured again after a gripper-mode command, whose units are the HAL's), and runs
