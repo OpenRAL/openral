@@ -637,7 +637,7 @@ async def _estop_reset_response(
         if estop is not None and estop.available:
             estop.clear()
         else:
-            await _publish_estop_cleared()
+            await _publish_estop_cleared(store, generation)
     return JSONResponse(
         {
             "ok": accepted,
@@ -723,7 +723,7 @@ async def _jog_service_response(
         if estop is not None and estop.available:
             estop.clear()
         else:
-            await _publish_estop_cleared()
+            await _publish_estop_cleared(store, generation)
     return JSONResponse(
         {
             "ok": accepted,
@@ -770,12 +770,14 @@ async def _jog_step_response(session_id: str, joint: str, delta: float) -> JSONR
     return JSONResponse({"ok": True, "accepted": True})
 
 
-async def _publish_estop_cleared() -> None:
+async def _publish_estop_cleared(store: Any = None, generation: int | None = None) -> None:
     """Broadcast /openral/estop_cleared so latching nodes (HAL, runner) resume.
 
     Symmetric to the /openral/estop trigger. Best-effort + swallowed errors:
     the kernel reset has already succeeded by the time we get here, so a failed
-    broadcast must not turn a successful reset into an error response.
+    broadcast must not turn a successful reset into an error response. A stop recorded
+    after ``generation`` while ``ros2 topic pub`` still waits for its subscribers kills it
+    before it publishes (#847 review): a newer stop is never released at the HAL.
     """
     ros2 = shutil.which("ros2")
     if ros2 is None:
@@ -797,12 +799,16 @@ async def _publish_estop_cleared() -> None:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        try:
-            await asyncio.wait_for(proc.communicate(), timeout=10.0)
-        except TimeoutError:
-            # Never leave it behind: a late subscriber would get a release nobody awaits.
-            proc.kill()
-            await proc.wait()
+        deadline = time.monotonic() + 10.0
+        while proc.returncode is None:
+            # Never leave it behind: a late subscriber would get a release nobody awaits,
+            # and a newer stop must not be followed by this release.
+            if time.monotonic() > deadline or not _released_since(store, generation):
+                proc.kill()
+                await proc.wait()
+                break
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), timeout=0.05)
 
 
 async def _estop_trigger_response() -> JSONResponse:

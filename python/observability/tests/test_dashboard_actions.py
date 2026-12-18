@@ -15,6 +15,7 @@ import json
 import os
 import stat
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -640,3 +641,35 @@ async def test_only_the_operator_who_started_a_jog_steps_it_or_presses_done(
     calls = _calls(log)
     assert not [c for c in calls if "/openral/jog_step" in c], "no foreign step reached ROS"
     assert sum("/openral/jog_stop" in c for c in calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_release_waits_for_subscribers_is_not_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#847 review: the fallback publisher still discovering subscribers is killed when a
+    newer stop is recorded, so it never publishes /openral/estop_cleared after it."""
+    from openral_observability.dashboard.app import _publish_estop_cleared
+
+    published = tmp_path / "published"
+    shim = tmp_path / "ros2"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import time\n"
+        "time.sleep(2.0)  # `-w 1`: still waiting for a matching subscriber\n"
+        f"open({str(published)!r}, 'w').write('estop_cleared')\n"
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    store = TelemetryStore()
+    generation = store.estop_generation
+
+    async def stop_meanwhile() -> None:
+        await asyncio.sleep(0.3)
+        store.set_estopped(True)
+
+    started = time.monotonic()
+    await asyncio.gather(_publish_estop_cleared(store, generation), stop_meanwhile())
+    assert time.monotonic() - started < 1.5, "killed on the stop, not left to finish"
+    await asyncio.sleep(2.0)  # long enough for an orphan to have published
+    assert not published.exists()

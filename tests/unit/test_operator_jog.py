@@ -123,3 +123,43 @@ def test_the_cli_release_reads_the_kernel_status_before_broadcasting(
     finally:
         cli.destroy_node()
         kernel.destroy_node()
+
+
+def test_a_stop_during_the_cli_release_wait_is_not_released(ros_init: None) -> None:
+    """#847 review: the kernel latches while the CLI waits for estop_cleared subscribers; the
+    CLI re-reads the status and exits 1 without broadcasting. Real nodes, real topics."""
+    import threading
+
+    rclpy = pytest.importorskip("rclpy")
+    msgs = pytest.importorskip("openral_msgs.msg")
+    import typer
+    from openral_cli.estop import broadcast_estop_cleared
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+
+    kernel = rclpy.create_node("jog_test_kernel_status_late")
+    cli = rclpy.create_node("jog_test_cli_late")
+    try:
+        qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+            depth=1,
+        )
+        pub = kernel.create_publisher(msgs.SafetyStatus, "/openral/safety_status", qos)
+        clear = msgs.SafetyStatus()
+        clear.drop_reason = msgs.SafetyStatus.DROP_JOG_ACTIVE
+        pub.publish(clear)
+        latched = msgs.SafetyStatus()
+        latched.latched = True
+        latched.drop_reason = 4
+        # No estop_cleared subscriber exists, so the CLI waits the whole discovery window.
+        stop = threading.Timer(0.5, pub.publish, args=(latched,))
+        stop.start()
+        try:
+            with pytest.raises(typer.Exit) as exc:
+                broadcast_estop_cleared(cli, 3.0, "test")
+        finally:
+            stop.cancel()
+        assert exc.value.exit_code == 1
+    finally:
+        cli.destroy_node()
+        kernel.destroy_node()

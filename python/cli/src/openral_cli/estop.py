@@ -155,8 +155,10 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
 
     Only after the kernel cleared its own latch (a reset, or a jog session opening), and only
     while it still reads unlatched on ``/openral/safety_status``: a stop that lands between the
-    kernel's answer and this broadcast must not be released at the HAL (#847 review). Exits 1
-    when the kernel reads latched again, or its status cannot be read.
+    kernel's answer and this broadcast must not be released at the HAL (#847 review). The
+    status stays subscribed through the subscriber wait and is re-read before each copy, so a
+    stop during that wait is not released either. Exits 1 when the kernel reads latched
+    again, or its status cannot be read.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: heavy ROS dep deferred
@@ -177,11 +179,11 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
     status_sub = node.create_subscription(  # type: ignore[attr-defined]
         SafetyStatus, _STATUS_TOPIC, lambda m: latest.append(bool(m.latched)), status_qos
     )
-    deadline = time.monotonic() + discovery_wait_s
-    while time.monotonic() < deadline and not latest:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    node.destroy_subscription(status_sub)  # type: ignore[attr-defined]
-    if not latest or latest[-1]:
+
+    def refuse_if_latched() -> None:
+        if latest and not latest[-1]:
+            return
+        node.destroy_subscription(status_sub)  # type: ignore[attr-defined]
         why = "reads latched again (a newer stop)" if latest else "status could not be read"
         typer.echo(
             f"{who}: the kernel {why} on {_STATUS_TOPIC}; {CLEARED_TOPIC} NOT broadcast — "
@@ -189,6 +191,11 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
             err=True,
         )
         raise typer.Exit(code=1)
+
+    deadline = time.monotonic() + discovery_wait_s
+    while time.monotonic() < deadline and not latest:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    refuse_if_latched()
 
     # Same QoS as the HAL/runner subscriptions (safety class), so it matches.
     qos = QoSProfile(
@@ -200,6 +207,7 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
     deadline = time.monotonic() + discovery_wait_s
     while time.monotonic() < deadline and pub.get_subscription_count() == 0:
         rclpy.spin_once(node, timeout_sec=0.05)
+        refuse_if_latched()
     n_subs = int(pub.get_subscription_count())
     if n_subs == 0:
         typer.echo(
@@ -211,7 +219,10 @@ def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> 
     # A few copies: cheap insurance against one lost datagram; the clear
     # is idempotent on every subscriber.
     for _ in range(3):
+        rclpy.spin_once(node, timeout_sec=0.0)
+        refuse_if_latched()
         pub.publish(Empty())
+    node.destroy_subscription(status_sub)  # type: ignore[attr-defined]
     # Give the RELIABLE writer a moment to deliver before the node dies.
     flush_deadline = time.monotonic() + 0.5
     while time.monotonic() < flush_deadline:
