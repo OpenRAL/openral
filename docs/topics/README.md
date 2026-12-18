@@ -46,7 +46,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/grasp_events` | `openral_msgs/GraspEvent` | python/hal/src/openral_hal/vision_attachment_bridge.py (VisionAttachmentBridge.setup) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe) |
 | `/openral/human_estop` | `std_msgs/Empty` | — | packages/openral_human_estop/openral_human_estop/forwarder_node.py (HumanEstopForwarderNode.on_configure) |
 | `/openral/instance_cells` | `openral_msgs/InstanceCells` | packages/world_state/openral_world_state_ros/instance_mask_propagator_node.py (main.Propagator.on_configure) | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._subscribe) |
-| `/openral/jog_step` | `sensor_msgs/JointState` | python/cli/src/openral_cli/jog.py (jog_step_command) | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp |
+| `/openral/jog_step` | `openral_msgs/JogStep` | python/cli/src/openral_cli/jog.py (jog_step_command) | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp |
 | `/openral/nav2/scan` | `sensor_msgs/LaserScan` | packages/openral_nav2_bringup/openral_nav2_bringup/payload_scan_filter_node.py (main.PayloadScanFilterNode.__init__) [param `output_topic`] | — |
 | `/openral/nvblox/depth_filtered/camera_info` | `sensor_msgs/CameraInfo` | packages/openral_slam_bringup/openral_slam_bringup/depth_height_filter_node.py (main.DepthHeightFilterNode.__init__) [param `output_camera_info_topic`] | — |
 | `/openral/nvblox/depth_filtered/image` | `sensor_msgs/Image` | packages/openral_slam_bringup/openral_slam_bringup/depth_height_filter_node.py (main.DepthHeightFilterNode.__init__) [param `output_depth_topic`] | — |
@@ -113,8 +113,8 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `` | `octomap_msgs/BoundingBoxQuery` | — | packages/openral_octomap_bridge/src/octomap_voxel_bridge.hpp [param `carrier_strand_clear_service`]<br>packages/openral_octomap_bridge/src/octomap_voxel_bridge.hpp [param `payload_sweep_clear_service`] |
 | `/check_state_validity` | `moveit_msgs/GetStateValidity` | — | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) |
 | `/openral/estop_reset` | `std_srvs/Trigger` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp<br>packages/openral_safety/openral_safety/supervisor_node.py (SafetyPassthroughNode.on_configure) | python/cli/src/openral_cli/estop.py (estop_reset_command) |
-| `/openral/jog_start` | `std_srvs/Trigger` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp | — |
-| `/openral/jog_stop` | `std_srvs/Trigger` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp | — |
+| `/openral/jog_start` | `openral_msgs/JogSession` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp | — |
+| `/openral/jog_stop` | `openral_msgs/JogSession` | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp | — |
 | `/openral/object_tracker/station_perception` | `std_srvs/SetBool` | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._create_outputs) | — |
 | `/openral/perception/locate_in_view` | `openral_msgs/LocateInView` | packages/openral_perception_ros/openral_perception_ros/ros_image_detector_node.py (_detector_node_class.RosImageObjectDetectorNode.on_configure) [param `locate_in_view_service`] | — |
 | `/openral/perception/query_scene` | `openral_msgs/QueryScene` | packages/openral_perception_ros/openral_perception_ros/scene_vlm_node.py (main.SceneVlmNode.__init__) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode._dispatch_query_scene) |
@@ -160,9 +160,9 @@ caller's argument). Shown as their source expression.
 | action | client | `self._integration.interface_name` | `type_obj` | python/rskill/src/openral_rskill/ros_action_rskill.py (ROSActionRskill._configure_impl) |
 | service | client | `self._config.service_name` | `openral_msgs/SegmentInView` | python/hal/src/openral_hal/vision_attachment_bridge.py (VisionAttachmentBridge.setup) |
 | service | client | `self._integration.interface_name` | `type_obj` | python/rskill/src/openral_rskill/ros_action_rskill.py (ROSActionRskill._configure_impl) |
+| service | client | `service` | `openral_msgs/JogSession` | python/cli/src/openral_cli/jog.py (_session_call) |
 | service | client | `service` | `openral_msgs/LocateInView` | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode._dispatch_locate_in_view) |
 | service | client | `service` | `std_srvs/SetBool` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode._station_switch) |
-| service | client | `service` | `std_srvs/Trigger` | python/cli/src/openral_cli/jog.py (_trigger) |
 | service | client | `service` | `std_srvs/Trigger` | python/hal/src/openral_hal/ros_control_transport.py (RosControlTransport.__init__) |
 | service | client | `service_name` | `srv_type` | tools/lifecycle_autostart.py (_wait_for_service) |
 | service | client | `str(self._p('locate_service'))` | `openral_msgs/LocateInView` | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._create_outputs) |

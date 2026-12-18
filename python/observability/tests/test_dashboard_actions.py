@@ -112,7 +112,13 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             "        print('  success: True', flush=True)\n"
             "elif sys.argv[1:3] == ['service', 'call']:\n"
             "    ok = mode == 'reset_ok'\n"
-            "    print(f\"response: success={ok}, message=''\", flush=True)\n"
+            "    if 'openral_msgs/srv/JogSession' in sys.argv:\n"
+            "        sid = 'ab' * 16 if ok and sys.argv[3] == '/openral/jog_start' else ''\n"
+            "        print('response:', flush=True)\n"
+            '        print(f"openral_msgs.srv.JogSession_Response(success={ok}, "\n'
+            "              f\"message='', session_id='{sid}')\", flush=True)\n"
+            "    else:\n"
+            "        print(f\"response: success={ok}, message=''\", flush=True)\n"
         )
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
@@ -570,11 +576,15 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
     assert step.status_code == 200, step.text
     assert stop.status_code == 200, stop.text
     calls = _calls(log)
-    assert ["service", "call", "/openral/jog_start", "std_srvs/srv/Trigger", "{}"] in calls
-    assert ["service", "call", "/openral/jog_stop", "std_srvs/srv/Trigger", "{}"] in calls
+    sid = "ab" * 16  # the id the kernel returned, kept server-side and sent back with each call
+    start_call = ["service", "call", "/openral/jog_start", "openral_msgs/srv/JogSession"]
+    assert [*start_call, json.dumps({"session_id": ""})] in calls
+    stop_call = ["service", "call", "/openral/jog_stop", "openral_msgs/srv/JogSession"]
+    assert [*stop_call, json.dumps({"session_id": sid})] in calls
+    assert sid not in start.text, "the session id never reaches the browser"
     pub = next(c for c in calls if "/openral/jog_step" in c)
-    assert pub[-2] == "sensor_msgs/msg/JointState"
-    assert json.loads(pub[-1]) == {"name": [joint.name], "position": [-0.01]}
+    assert pub[-2] == "openral_msgs/msg/JogStep"
+    assert json.loads(pub[-1]) == {"session_id": sid, "joint": joint.name, "delta": -0.01}
     # Opening clears the latch (filed as a reset); each step and the stop are announced.
     assert [(a["action"], a["detail"]) for a in _announced(log)] == [
         ("estop_reset", "jog_start"),
@@ -593,3 +603,40 @@ async def test_a_refused_jog_start_leaves_the_robot_latched(ros2: Callable[[str]
         resp = await client.post("/api/actions/jog_start", json={"args": {}})
     assert resp.status_code == 409, resp.text
     assert store.snapshot()["topics"]["safety"]["estopped"] is True
+
+
+@pytest.mark.asyncio
+async def test_only_the_operator_who_started_a_jog_steps_it_or_presses_done(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#847 review: a second operator can neither step nor end another's session."""
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+
+    def client(host: str) -> httpx.AsyncClient:
+        transport = httpx.ASGITransport(app=app, client=(host, 50000))
+        return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318")
+
+    async with client("127.0.0.1") as owner, client("127.0.0.2") as other:
+        await owner.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        before = await other.post(
+            "/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}}
+        )
+        assert (await owner.post("/api/actions/jog_start", json={"args": {}})).status_code == 200
+        foreign = [
+            await other.post(
+                "/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}}
+            ),
+            await other.post("/api/actions/jog_stop", json={"args": {}}),
+        ]
+        mine = await owner.post("/api/actions/jog_stop", json={"args": {}})
+    assert before.status_code == 409, "no session: nothing to step"
+    assert [r.status_code for r in foreign] == [409, 409]
+    assert "not yours" in foreign[0].json()["error"]
+    assert mine.status_code == 200, mine.text
+    calls = _calls(log)
+    assert not [c for c in calls if "/openral/jog_step" in c], "no foreign step reached ROS"
+    assert sum("/openral/jog_stop" in c for c in calls) == 1

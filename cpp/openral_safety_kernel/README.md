@@ -52,8 +52,8 @@ The base is not checked here (see [Base motion](#what-the-kernel-does-not-check-
 | pub | `/openral/safety/external_torque` | `sensor_msgs/JointState` (`effort` = estimate, N·m) | BEST_EFFORT, VOLATILE, KL=5 (`force_observer_enabled`) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray`, 1 Hz | KL=1 |
 | srv | `/openral/estop_reset` | `std_srvs/Trigger` | — |
-| srv | `/openral/jog_start`, `/openral/jog_stop` | `std_srvs/Trigger` | — (`jog_enabled`) |
-| sub | `/openral/jog_step` | `sensor_msgs/JointState` (one name, `position` = signed step, rad) | RELIABLE, VOLATILE, KL=1 (`jog_enabled`) |
+| srv | `/openral/jog_start`, `/openral/jog_stop` | `openral_msgs/JogSession` (start returns the session id; stop names it) | — (`jog_enabled`) |
+| sub | `/openral/jog_step` | `openral_msgs/JogStep` (session id, joint, signed step in rad) | RELIABLE, VOLATILE, KL=1 (`jog_enabled`) |
 
 `/openral/candidate_action` and `/openral/safe_action` deliberately use `KEEP_LAST=50`, not
 CLAUDE.md §2's control profile (`KEEP_LAST=1`): several slots (arm, gripper, base) are published
@@ -217,8 +217,11 @@ arm out by hand, one joint step at a time, through every open check:
    `estop_reset_cooldown_s`, and never on a robot with base dofs (configure refuses
    `jog_enabled` there: a jog row commands every dof; mobile jog is a follow-up); it
    clears the latch like a reset (`openral jog start` and the dashboard then publish
-   `/openral/estop_cleared`). While it is open every policy chunk drops (`DROP_JOG_ACTIVE`,
-   no latch).
+   `/openral/estop_cleared`). It returns a fresh session id (128 random bits): the session
+   is its opener's. A second `jog_start` is refused while it is open, a step naming another
+   id is ignored (no verdict, and it does not keep the session from idling out), and
+   `jog_stop` with another id is refused; an E-STOP ends it whoever holds it. While it is
+   open every policy chunk drops (`DROP_JOG_ACTIVE`, no latch).
 2. Each `/openral/jog_step` (one joint, a signed step ≤ `jog_max_step_rad`, never a base dof,
    with every joint's own measurement fresh) becomes a ramp from the measured pose (a joint
    resting at most `kJogLimitNoiseRad`, 1 mrad, past its position limit, e.g. encoder noise

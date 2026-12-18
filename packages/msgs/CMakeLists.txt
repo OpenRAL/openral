@@ -20,6 +20,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   # ADR-0096 — latched current safety state on /openral/safety_status.
   msg/SafetyStatus.msg
   msg/OperatorAction.msg
+  # issue #847: an operator jog step, keyed to the session that /openral/jog_start opened.
+  msg/JogStep.msg
   # generic per-frame critic/reward score on /openral/critic/score.
   msg/CriticScore.msg
   # bounded world obstacles for the kernel's world-collision check.
@@ -73,6 +75,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   # HAL's vision attachment-evidence producer asking a kind:"segmenter" rSkill
   # (SAM 2.1) which wrist-frame pixels are the grasped payload. Raw mono8 mask.
   srv/SegmentInView.srv
+  # issue #847: open (/openral/jog_start) or end (/openral/jog_stop) an operator jog session.
+  srv/JogSession.srv
   DEPENDENCIES builtin_interfaces std_msgs geometry_msgs sensor_msgs
 )
 

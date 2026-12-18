@@ -33,9 +33,11 @@
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <openral_msgs/msg/action_chunk.hpp>
 #include <openral_msgs/msg/failure_trigger.hpp>
+#include <openral_msgs/msg/jog_step.hpp>
 #include <openral_msgs/msg/occupancy_voxels.hpp>
 #include <openral_msgs/msg/safety_status.hpp>
 #include <openral_msgs/msg/world_state_stamped.hpp>
+#include <openral_msgs/srv/jog_session.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
@@ -260,12 +262,13 @@ private:
   // full-row JOINT_POSITION chunk from the measured pose and runs it through every
   // check `on_candidate_action` runs, where a refusal drops the step without
   // latching. `end_jog` closes the session; `relatch` re-latches the stop.
-  void on_jog_start(const std_srvs::srv::Trigger::Request::SharedPtr request,
-                    const std_srvs::srv::Trigger::Response::SharedPtr response);
-  void on_jog_stop(const std_srvs::srv::Trigger::Request::SharedPtr request,
-                   const std_srvs::srv::Trigger::Response::SharedPtr response);
-  void on_jog_step(const sensor_msgs::msg::JointState::SharedPtr msg);
+  void on_jog_start(const openral_msgs::srv::JogSession::Request::SharedPtr request,
+                    const openral_msgs::srv::JogSession::Response::SharedPtr response);
+  void on_jog_stop(const openral_msgs::srv::JogSession::Request::SharedPtr request,
+                   const openral_msgs::srv::JogSession::Response::SharedPtr response);
+  void on_jog_step(const openral_msgs::msg::JogStep::SharedPtr msg);
   void end_jog(const char* reason, bool relatch);
+  static std::string new_jog_session_id();
   // An accepted chunk to the HAL; under a jog step, its rows are played one per period.
   void publish_safe(const openral_msgs::msg::ActionChunk& chunk);
   void play_jog_row();
@@ -607,9 +610,9 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnostics_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr estop_reset_srv_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr jog_start_srv_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr jog_stop_srv_;
-  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr jog_step_sub_;
+  rclcpp::Service<openral_msgs::srv::JogSession>::SharedPtr jog_start_srv_;
+  rclcpp::Service<openral_msgs::srv::JogSession>::SharedPtr jog_stop_srv_;
+  rclcpp::Subscription<openral_msgs::msg::JogStep>::SharedPtr jog_step_sub_;
   rclcpp::TimerBase::SharedPtr diagnostics_timer_;
 
   // Every parameter is configuration, fixed once the node leaves UNCONFIGURED:
@@ -1234,6 +1237,8 @@ private:
   double jog_control_period_s_{0.0};  ///< the HAL's row period; required when enabled
   double jog_idle_timeout_s_{60.0};
   bool jog_active_{false};
+  /// The open session's id: only its holder steps or ends it (#847 review). Empty when none.
+  std::string jog_session_id_;
   bool jog_in_flight_{false};  ///< on_candidate_action is checking a jog step
   std::chrono::steady_clock::time_point jog_last_at_{};
   std::uint64_t jog_steps_admitted_{0};

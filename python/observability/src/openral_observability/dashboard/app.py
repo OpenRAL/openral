@@ -649,6 +649,11 @@ async def _estop_reset_response(
     )
 
 
+def _jog_owner(principal: Principal, client_ip: str) -> str:
+    """Who holds a jog session: the token's user remotely, the client address locally."""
+    return principal.sub or client_ip
+
+
 def _stale_release_response(stdout: str) -> JSONResponse:
     """409 for a release the kernel accepted after a newer stop was recorded (#847 review)."""
     return JSONResponse(
@@ -662,27 +667,36 @@ def _stale_release_response(stdout: str) -> JSONResponse:
     )
 
 
+_JOG_SESSION_ID = re.compile(r"session_id='([0-9a-f]*)'")
+
+
 async def _jog_service_response(
-    service: str, estop: Any = None, store: Any = None, generation: int | None = None
-) -> JSONResponse:
+    service: str,
+    estop: Any = None,
+    store: Any = None,
+    generation: int | None = None,
+    session_id: str = "",
+) -> tuple[JSONResponse, str]:
     """Call the kernel's ``/openral/jog_start`` or ``/openral/jog_stop`` (#847).
 
-    ``std_srvs/Trigger`` through ``ros2 service call``, like the reset. Opening a session
-    clears the kernel's latch, so the HAL and runner are un-latched the way a reset does
-    (``/openral/estop_cleared``); the kernel then drops every chunk but a jog step until the
-    session ends. A refusal (nothing latched, the cooldown) is HTTP 409 with the kernel's
-    message, and so is a start accepted after a newer stop (``generation``, as the reset).
+    ``openral_msgs/JogSession`` through ``ros2 service call``, like the reset. Opening a
+    session clears the kernel's latch, so the HAL and runner are un-latched the way a reset
+    does (``/openral/estop_cleared``); the kernel then drops every chunk but a jog step until
+    the session ends. A refusal (nothing latched, the cooldown, a session already open, a
+    foreign ``session_id`` on stop) is HTTP 409 with the kernel's message, and so is a start
+    accepted after a newer stop (``generation``, as the reset). Returns the response and, for
+    an accepted start, the new session's id (kept server-side, never sent to the browser).
     """
     ros2 = shutil.which("ros2")
     if ros2 is None:
-        return _error(503, "`ros2` not on PATH; source the workspace install first")
+        return _error(503, "`ros2` not on PATH; source the workspace install first"), ""
     proc = await asyncio.create_subprocess_exec(
         ros2,
         "service",
         "call",
         service,
-        "std_srvs/srv/Trigger",
-        "{}",
+        "openral_msgs/srv/JogSession",
+        json.dumps({"session_id": session_id}),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -691,13 +705,20 @@ async def _jog_service_response(
     except TimeoutError:
         proc.kill()
         await proc.wait()
-        return _error(504, f"{service} timed out after 15 s — is the jog enabled on the kernel?")
+        return _error(
+            504, f"{service} timed out after 15 s — is the jog enabled on the kernel?"
+        ), ""
     stdout = stdout_b.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
-        return _error(502, f"ros2 service call {service} failed: {stderr_b.decode().strip()}")
+        return _error(502, f"ros2 service call {service} failed: {stderr_b.decode().strip()}"), ""
     accepted = "success=True" in stdout
+    match = _JOG_SESSION_ID.search(stdout)
+    new_id = match.group(1) if accepted and match else ""
+    stdout = _JOG_SESSION_ID.sub("session_id='<held by the dashboard>'", stdout)
+    if accepted and service == "/openral/jog_start" and not new_id:
+        return _error(502, f"{service} returned no session id: {stdout!r}"), ""
     if accepted and service == "/openral/jog_start" and not _released_since(store, generation):
-        return _stale_release_response(stdout)
+        return _stale_release_response(stdout), ""
     if accepted and service == "/openral/jog_start":
         if estop is not None and estop.available:
             estop.clear()
@@ -711,10 +732,10 @@ async def _jog_service_response(
             **({} if accepted else {"error": f"the kernel refused {service}"}),
         },
         status_code=200 if accepted else 409,
-    )
+    ), new_id
 
 
-async def _jog_step_response(joint: str, delta: float) -> JSONResponse:
+async def _jog_step_response(session_id: str, joint: str, delta: float) -> JSONResponse:
     """Send one jog step to the safety kernel's ``/openral/jog_step`` (#847).
 
     The kernel turns it into a ramp from the measured pose and runs every open check;
@@ -724,7 +745,7 @@ async def _jog_step_response(joint: str, delta: float) -> JSONResponse:
     ros2 = shutil.which("ros2")
     if ros2 is None:
         return _error(503, "`ros2` not on PATH; source the workspace install first")
-    payload = json.dumps({"name": [joint], "position": [delta]})
+    payload = json.dumps({"session_id": session_id, "joint": joint, "delta": delta})
     proc = await asyncio.create_subprocess_exec(
         ros2,
         "topic",
@@ -733,7 +754,7 @@ async def _jog_step_response(joint: str, delta: float) -> JSONResponse:
         "--wait-matching-subscriptions",
         "1",
         "/openral/jog_step",
-        "sensor_msgs/msg/JointState",
+        "openral_msgs/msg/JogStep",
         payload,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
@@ -1242,6 +1263,48 @@ def _action_refusal(action: ManifestAction, principal: Principal) -> str | None:
     return None
 
 
+async def _run_jog_action(
+    app_state: Any, kind: str, args: dict[str, Any], principal: Principal, client_ip: str
+) -> JSONResponse:
+    """Open, step or end an operator jog session (#847); only its opener steps or ends it."""
+    if kind == "jog_start":
+        # Opening a session clears the latch: the recorder files it as a reset by this actor.
+        generation = app_state.store.estop_generation
+        await _announce_operator_action("estop_reset", principal, client_ip, "jog_start")
+        resp, session_id = await _jog_service_response(
+            "/openral/jog_start", app_state.estop, app_state.store, generation
+        )
+        if resp.status_code == http.HTTPStatus.OK:
+            app_state.store.clear_estopped_if(generation)
+            app_state.jog_session = (session_id, _jog_owner(principal, client_ip))
+        return resp
+    held: tuple[str, str] | None = getattr(app_state, "jog_session", None)
+    if held is None or held[1] != _jog_owner(principal, client_ip):
+        return _error(
+            409,
+            "the jog session is not yours: only the operator who started it steps it or "
+            "presses Done (an E-STOP ends it, whoever holds it)",
+        )
+    if kind == "jog_stop":
+        await _announce_operator_action("jog", principal, client_ip, "stop")
+        resp, _ = await _jog_service_response("/openral/jog_stop", session_id=held[0])
+        if resp.status_code == http.HTTPStatus.OK:
+            app_state.jog_session = None
+        return resp
+    joint, delta = args.get("joint"), args.get("delta")
+    # Checked here too: a manifest action may carry no ``args_schema``.
+    if (
+        not isinstance(joint, str)
+        or not joint
+        or isinstance(delta, bool)
+        or not isinstance(delta, int | float)
+        or not math.isfinite(delta)
+    ):
+        return _error(400, "invalid args: 'joint' must be a name and 'delta' a finite number")
+    await _announce_operator_action("jog", principal, client_ip, f"{joint} {delta}")
+    return await _jog_step_response(held[0], joint, float(delta))
+
+
 async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per action kind / failure
     request: Request, action: ManifestAction
 ) -> JSONResponse:
@@ -1283,32 +1346,8 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
         if resp.status_code == http.HTTPStatus.OK:
             app_state.store.clear_estopped_if(generation)
         return resp
-    if action.kind == "jog_start":
-        # Opening a session clears the latch: the recorder files it as a reset by this actor.
-        generation = app_state.store.estop_generation
-        await _announce_operator_action("estop_reset", principal, client_ip, "jog_start")
-        resp = await _jog_service_response(
-            "/openral/jog_start", app_state.estop, app_state.store, generation
-        )
-        if resp.status_code == http.HTTPStatus.OK:
-            app_state.store.clear_estopped_if(generation)
-        return resp
-    if action.kind == "jog_stop":
-        await _announce_operator_action("jog", principal, client_ip, "stop")
-        return await _jog_service_response("/openral/jog_stop")
-    if action.kind == "jog":
-        joint, delta = args.get("joint"), args.get("delta")
-        # Checked here too: a manifest action may carry no ``args_schema``.
-        if (
-            not isinstance(joint, str)
-            or not joint
-            or isinstance(delta, bool)
-            or not isinstance(delta, int | float)
-            or not math.isfinite(delta)
-        ):
-            return _error(400, "invalid args: 'joint' must be a name and 'delta' a finite number")
-        await _announce_operator_action("jog", principal, client_ip, f"{joint} {delta}")
-        return await _jog_step_response(joint, float(delta))
+    if action.kind in ("jog_start", "jog_stop", "jog"):
+        return await _run_jog_action(app_state, action.kind, args, principal, client_ip)
     if action.kind == "prompt":
         text = args.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -1746,6 +1785,8 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     app.state.viz_dir = None
     app.state.viz_lock = asyncio.Lock()
     app.state.stt_lock = asyncio.Lock()
+    # #847: the open jog session's (kernel id, owner), held server-side; None when none.
+    app.state.jog_session = None
     # Set by run_dashboard when mDNS discovery is wired; None in tests / when
     # the 'mdns' extra is absent. The /api/robots endpoint tolerates both.
     app.state.discovery = None

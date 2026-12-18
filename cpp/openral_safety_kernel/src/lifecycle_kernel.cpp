@@ -15,6 +15,7 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1466,17 +1467,17 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       envelope_loaded_ = false;
       return CallbackReturn::FAILURE;
     }
-    jog_start_srv_ = this->create_service<std_srvs::srv::Trigger>(
+    jog_start_srv_ = this->create_service<openral_msgs::srv::JogSession>(
         "/openral/jog_start", std::bind(&SafetyKernelLifecycleNode::on_jog_start, this,
                                         std::placeholders::_1, std::placeholders::_2));
-    jog_stop_srv_ = this->create_service<std_srvs::srv::Trigger>(
+    jog_stop_srv_ = this->create_service<openral_msgs::srv::JogSession>(
         "/openral/jog_stop", std::bind(&SafetyKernelLifecycleNode::on_jog_stop, this,
                                        std::placeholders::_1, std::placeholders::_2));
     // Control-class QoS: one step is one command, never replayed late.
     rclcpp::QoS jog_qos(rclcpp::KeepLast(1));
     jog_qos.reliable();
     jog_qos.durability_volatile();
-    jog_step_sub_ = this->create_subscription<sensor_msgs::msg::JointState>(
+    jog_step_sub_ = this->create_subscription<openral_msgs::msg::JogStep>(
         "/openral/jog_step", jog_qos,
         std::bind(&SafetyKernelLifecycleNode::on_jog_step, this, std::placeholders::_1));
     jog_play_timer_ =
@@ -4197,11 +4198,12 @@ void SafetyKernelLifecycleNode::clear_latch() {
 }
 
 void SafetyKernelLifecycleNode::on_jog_start(
-    const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
-    const std_srvs::srv::Trigger::Response::SharedPtr response) {
+    const openral_msgs::srv::JogSession::Request::SharedPtr /*request*/,
+    const openral_msgs::srv::JogSession::Response::SharedPtr response) {
+  // One session at a time, held by its opener: never handed to a second caller.
   if (jog_active_ && !fault_latch_) {
-    response->success = true;
-    response->message = "jog already active";
+    response->success = false;
+    response->message = "a jog session is already open (an E-STOP ends it, whoever holds it)";
     return;
   }
   if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
@@ -4224,6 +4226,7 @@ void SafetyKernelLifecycleNode::on_jog_start(
   const std::string latched_by = last_drop_reason_.empty() ? "-" : last_drop_reason_;
   clear_latch();
   stop_jog_playback();  // a new session never plays an earlier session's rows
+  jog_session_id_ = new_jog_session_id();
   jog_active_ = true;
   jog_last_at_ = std::chrono::steady_clock::now();
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
@@ -4231,17 +4234,24 @@ void SafetyKernelLifecycleNode::on_jog_start(
                     kNoCorrelationId);
   response->success = true;
   response->message = "jog active";
+  response->session_id = jog_session_id_;
   RCLCPP_WARN(this->get_logger(),
               "safety.jog_started latched_by=%s max_step_rad=%g idle_timeout_s=%g",
               latched_by.c_str(), jog_max_step_rad_, jog_idle_timeout_s_);
 }
 
 void SafetyKernelLifecycleNode::on_jog_stop(
-    const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
-    const std_srvs::srv::Trigger::Response::SharedPtr response) {
+    const openral_msgs::srv::JogSession::Request::SharedPtr request,
+    const openral_msgs::srv::JogSession::Response::SharedPtr response) {
   if (!jog_active_) {
     response->success = true;
     response->message = "no jog active";
+    return;
+  }
+  if (request->session_id.empty() || request->session_id != jog_session_id_) {
+    response->success = false;
+    response->message = "not this session's id: only its opener ends it (an E-STOP ends any)";
+    RCLCPP_WARN(this->get_logger(), "safety.jog_stop refused: a foreign session id");
     return;
   }
   end_jog("operator", false);
@@ -4338,8 +4348,21 @@ void SafetyKernelLifecycleNode::stop_jog_playback() noexcept {
   }
 }
 
+std::string SafetyKernelLifecycleNode::new_jog_session_id() {
+  // 128 random bits as hex: a key a caller cannot guess, not a secret against the graph
+  // (SROS2 is what keeps non-operators off /openral/jog_step and the jog services).
+  std::random_device rd;
+  std::ostringstream oss;
+  oss << std::hex << std::setfill('0');
+  for (int i = 0; i < 4; ++i) {
+    oss << std::setw(8) << static_cast<std::uint32_t>(rd());
+  }
+  return oss.str();
+}
+
 void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
   stop_jog_playback();
+  jog_session_id_.clear();
   if (!jog_active_) {
     return;
   }
@@ -4379,7 +4402,7 @@ void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
   RCLCPP_WARN(this->get_logger(), "safety.jog_refused %s (no latch)", detail.c_str());
 }
 
-void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::SharedPtr msg) {
+void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::SharedPtr msg) {
   if (msg == nullptr) {
     return;
   }
@@ -4391,6 +4414,13 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
                          "safety.jog_step ignored: no jog session (call /openral/jog_start)");
     return;
   }
+  // Only the session's opener moves the robot. A foreign step is ignored, never a verdict
+  // on the holder's status, and never keeps the session from idling out.
+  if (msg->session_id.empty() || msg->session_id != jog_session_id_) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "safety.jog_step ignored: not the open session's id");
+    return;
+  }
   jog_last_at_ = std::chrono::steady_clock::now();
   if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
     refuse_jog_step("the safety kernel is not active");
@@ -4400,15 +4430,14 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     refuse_jog_step("the previous step is still playing");
     return;
   }
-  // One joint, one finite step within the cap. Anything else is refused whole.
-  if (msg->name.size() != 1 || msg->position.size() != 1 || !std::isfinite(msg->position[0]) ||
-      msg->position[0] == 0.0 || std::abs(msg->position[0]) > jog_max_step_rad_) {
-    refuse_jog_step("a jog step is one joint name and one finite non-zero delta within +-" +
+  // One finite non-zero step within the cap. Anything else is refused whole.
+  if (!std::isfinite(msg->delta) || msg->delta == 0.0 || std::abs(msg->delta) > jog_max_step_rad_) {
+    refuse_jog_step("a jog step is one finite non-zero delta within +-" +
                     std::to_string(jog_max_step_rad_) + " rad");
     return;
   }
-  const std::string& joint = msg->name[0];
-  const double delta = msg->position[0];
+  const std::string& joint = msg->joint;
+  const double delta = msg->delta;
   const auto it = joint_name_to_dof_.find(joint);
   const std::size_t ndof = envelope_.n_dof;
   if (it == joint_name_to_dof_.end() || it->second < 0 ||

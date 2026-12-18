@@ -14456,7 +14456,8 @@ class DeployRuntime(BaseModel):
     safety kernel's ``/openral/jog_start`` opens a session from a stop, each
     ``/openral/jog_step`` (one joint, at most 0.02 rad, ramped from the measured pose at
     <= 0.1 rad/s per ``action_spec.control_freq_hz`` row) runs every open check, and a
-    refused step is dropped without a latch. Nothing else moves the robot meanwhile; an
+    refused step is dropped without a latch. The session is its opener's: only the id
+    ``jog_start`` returned steps it or ends it. Nothing else moves the robot meanwhile; an
     idle session re-latches after 60 s, and only the operator's "done" (``/openral/jog_stop``)
     hands the robot back. Grippers are held at their last command, not at measured.
     Refusal-only: the open kernel relaxes no check, so a step out of a real overlap is refused

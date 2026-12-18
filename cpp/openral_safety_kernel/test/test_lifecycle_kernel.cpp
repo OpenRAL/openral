@@ -11125,25 +11125,31 @@ std::vector<rclcpp::Parameter> jog_params(double idle_timeout_s = 60.0) {
 
 // The jog services and step topic on top of an OfferRig.
 struct JogRig : OfferRig {
-  rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr start;
-  rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr stop;
-  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr step_pub;
+  using JogSession = openral_msgs::srv::JogSession;
+  rclcpp::Client<JogSession>::SharedPtr start;
+  rclcpp::Client<JogSession>::SharedPtr stop;
+  rclcpp::Publisher<openral_msgs::msg::JogStep>::SharedPtr step_pub;
+  std::string session;  ///< the id the last successful jog_start returned
 
   JogRig(const std::string& name, const std::vector<rclcpp::Parameter>& params)
       : OfferRig(name, params) {
-    start = helper->create_client<std_srvs::srv::Trigger>("/openral/jog_start");
-    stop = helper->create_client<std_srvs::srv::Trigger>("/openral/jog_stop");
+    start = helper->create_client<JogSession>("/openral/jog_start");
+    stop = helper->create_client<JogSession>("/openral/jog_stop");
     rclcpp::QoS q(rclcpp::KeepLast(1));
     q.reliable();
-    step_pub = helper->create_publisher<sensor_msgs::msg::JointState>("/openral/jog_step", q);
+    step_pub = helper->create_publisher<openral_msgs::msg::JogStep>("/openral/jog_step", q);
   }
 
-  std::optional<std_srvs::srv::Trigger::Response>
-  call(const rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr& client) {
+  // Call jog_start / jog_stop with `id` (default: the session this rig opened last); a
+  // successful start remembers the new session's id.
+  std::optional<JogSession::Response> call(const rclcpp::Client<JogSession>::SharedPtr& client,
+                                           const std::optional<std::string>& id = std::nullopt) {
     if (!client->wait_for_service(std::chrono::seconds(2))) {
       return std::nullopt;
     }
-    auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+    auto req = std::make_shared<JogSession::Request>();
+    req->session_id = id.value_or(session);
+    auto fut = client->async_send_request(req);
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
            std::chrono::steady_clock::now() < until) {
@@ -11152,7 +11158,11 @@ struct JogRig : OfferRig {
     if (fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
       return std::nullopt;
     }
-    return *fut.get();
+    const JogSession::Response r = *fut.get();
+    if (client == start && r.success) {
+      session = r.session_id;
+    }
+    return r;
   }
 
   // Spin until the kernel has played every row of the last admitted step.
@@ -11166,13 +11176,15 @@ struct JogRig : OfferRig {
 
   // Wait for the previous step's rows to finish playing, then publish one step until the
   // kernel admits or refuses it; true = admitted.
-  bool jog(const std::string& joint, double delta, const std::function<void()>& feed) {
+  bool jog(const std::string& joint, double delta, const std::function<void()>& feed,
+           const std::optional<std::string>& id = std::nullopt) {
     wait_played(feed);
     const auto admitted = node->jog_steps_admitted();
     const auto refused = node->jog_steps_refused();
-    sensor_msgs::msg::JointState step;
-    step.name = {joint};
-    step.position = {delta};
+    openral_msgs::msg::JogStep step;
+    step.session_id = id.value_or(session);
+    step.joint = joint;
+    step.delta = delta;
     feed_for(feed, 50);
     step_pub->publish(step);
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
@@ -11328,9 +11340,10 @@ TEST_F(LifecycleKernelTest, AJogRampIsPlayedOneRowPerControlPeriod) {
   EXPECT_TRUE(rig.jog("j1", 0.02, feed));  // 4 rows of 0.005 + row 0
   EXPECT_TRUE(rig.node->jog_playing());
   // A step while the ramp plays is refused (not queued, not merged).
-  sensor_msgs::msg::JointState step;
-  step.name = {"j1"};
-  step.position = {0.01};
+  openral_msgs::msg::JogStep step;
+  step.session_id = rig.session;
+  step.joint = "j1";
+  step.delta = 0.01;
   const auto refused = rig.node->jog_steps_refused();
   rig.step_pub->publish(step);
   rig.feed_for(feed, 60);
@@ -11652,6 +11665,53 @@ TEST_F(LifecycleKernelTest, ACutShortJogRampHoldsTheJawAtTheLastPlayedRow) {
   ASSERT_EQ(rows.size(), 2U);
   EXPECT_DOUBLE_EQ(rows[0][0], 0.03) << "the jaw's last played command, not 0.05";
   EXPECT_DOUBLE_EQ(rows[1][0], 0.03);
+}
+
+// A session belongs to its opener (#847 review): a second jog_start is refused while it is
+// open, a step or "done" with another id is ignored / refused (and keeps nothing alive), and
+// an E-STOP still ends it whoever holds it, after which a new opener gets a new id.
+TEST_F(LifecycleKernelTest, OnlyTheSessionOpenerStepsOrEndsIt) {
+  JogRig rig("kernel_jog_owner", jog_params());
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(5));
+    }
+  };
+  rig.feed_for(feed, 100);
+  latch();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  const std::string owner = rig.session;
+  ASSERT_EQ(owner.size(), 32U);
+  const auto second = rig.call(rig.start);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_FALSE(second->success) << "an open session is never handed to a second caller";
+  EXPECT_TRUE(second->session_id.empty());
+  EXPECT_EQ(rig.session, owner);
+  const auto admitted = rig.node->jog_steps_admitted();
+  const auto refused = rig.node->jog_steps_refused();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed, std::string("not-the-owner")));
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed, std::string("")));
+  EXPECT_EQ(rig.node->jog_steps_admitted(), admitted);
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused) << "a foreign step is ignored, no verdict";
+  const auto foreign_done = rig.call(rig.stop, std::string("not-the-owner"));
+  ASSERT_TRUE(foreign_done.has_value());
+  EXPECT_FALSE(foreign_done->success);
+  EXPECT_TRUE(rig.node->jog_active());
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed)) << "the opener still steps";
+  latch();  // an E-STOP ends it, whoever holds it
+  EXPECT_FALSE(rig.node->jog_active());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_NE(rig.session, owner) << "a new session, a new id";
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed, owner)) << "the old id is dead";
+  ASSERT_TRUE(rig.call(rig.stop).value().success);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched());
 }
 
 // An E-stop cancels a ramp's unplayed rows at once: a session opened before the next
