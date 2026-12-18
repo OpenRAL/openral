@@ -1357,11 +1357,16 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       "/openral/estop", estop_qos(),
       [this](const std_msgs::msg::Empty::SharedPtr msg, const rclcpp::MessageInfo& info) {
         bool own = false;
-        if (estop_pub_ != nullptr) {
-          (void)rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
-                                       &estop_pub_->get_gid(), &own);
+        // ADR-0140: a comparison that fails cannot tell the kernel's own copy from a new
+        // stop. Not counting it keeps the count low, which only makes a HAL refuse a release.
+        bool counted = true;
+        if (estop_pub_ != nullptr &&
+            rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
+                                   &estop_pub_->get_gid(), &own) != RMW_RET_OK) {
+          own = false;
+          counted = false;
         }
-        on_external_estop(msg, own);
+        on_external_estop(msg, own, counted);
       });
 
   // Subscribe /joint_states only when a geometric check (or the #847 jog, whose rows are
@@ -4162,14 +4167,14 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
 }
 
 void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/,
-                                                  bool own) {
+                                                  bool own, bool counted) {
   end_jog_on_stop("estop");  // #847: any stop ends a jog session, and its unplayed rows
   // The reset / jog cooldown runs from the newest stop received, latched already or not
   // (#877 review); the kernel's own latch publication started it when it latched.
   if (!own || !fault_latch_) {
     last_estop_at_ = std::chrono::steady_clock::now();
   }
-  if (!own) {
+  if (!own && counted) {
     ++stop_epoch_;  // ADR-0140: a foreign stop; the kernel's own was counted when it latched
   }
   if (!fault_latch_) {

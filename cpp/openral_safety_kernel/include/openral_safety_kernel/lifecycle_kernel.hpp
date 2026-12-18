@@ -265,7 +265,10 @@ private:
   void on_candidate_action(const openral_msgs::msg::ActionChunk::SharedPtr msg);
   /// `own`: the kernel's own latch publication, heard back on the topic it subscribes to
   /// (not a new stop: it never restarts the reset / jog cooldown).
-  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false);
+  /// `counted`: false when the kernel could not tell whether it was its own (ADR-0140): the
+  /// stop latches as usual but does not advance stop_epoch_ (a low count only refuses).
+  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false,
+                         bool counted = true);
   /// ADR-0140: tell the HAL and runner the kernel released, naming the newest stop it
   /// covers (stop_epoch_). `reason`: "estop_reset", "jog_start" or "not_latched".
   void publish_estop_cleared(const char* reason);
