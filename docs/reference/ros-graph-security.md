@@ -13,6 +13,7 @@ anyone on the same network as the robot host can:
 | --- | --- |
 | publish `ActionChunk` on `/openral/safe_action` | the HAL executes it; the safety kernel is bypassed |
 | call `/openral/estop_reset` | clears a latched E-stop once the cooldown has passed |
+| call `/openral/jog_start`, publish `/openral/jog_step` | clears a latched E-stop and moves one joint at a time through the kernel's checks (#847, when `operator_jog_enabled`) |
 | `ros2 param set` on the safety kernel | relaxed `joint_velocity_max`, `workspace_box_*`, … would apply on the next configure |
 | `ros2 param set /safety_controller blend_ratio` (Unitree G1) | blends the S0 locomotion policy in, up to 1.0 at ≤ 1 /s (`max_blend_ratio_speed` is refused at runtime); see below |
 | publish `/openral/prompt` | instructs the reasoner |
@@ -211,12 +212,13 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
 | Enclave | Who | Denied |
 | --- | --- | --- |
 | `/openral/safety_kernel` | the C++ kernel | nothing |
-| `/openral/hal` | the HAL, the vendor `ros2_control` bringup, scene `drivers:` | publishing `safe_action` / `estop_cleared`; calling `estop_reset`; lifecycle and parameter writes on protected nodes |
+| `/openral/hal` | the HAL, the vendor `ros2_control` bringup, scene `drivers:` | publishing `safe_action` / `estop_cleared` / `jog_step`; calling `estop_reset` / `jog_start` / `jog_stop`; lifecycle and parameter writes on protected nodes |
 | `/openral/launch` | `ros2 launch` and `tools/lifecycle_autostart.py` | publishing command and state topics; the trajectory action |
-| `/openral/operator` | the dashboard, `openral estop reset`, `openral prompt` | publishing `safe_action`, controller commands and state topics; the trajectory action; `/controller_manager/*`; lifecycle and parameter writes on protected nodes except `/safety_controller` parameters (the G1 blend-in) |
+| `/openral/operator` | the dashboard, `openral estop reset`, `openral jog`, `openral prompt` | publishing `safe_action`, controller commands and state topics; the trajectory action; `/controller_manager/*`; lifecycle and parameter writes on protected nodes except `/safety_controller` parameters (the G1 blend-in) |
 | `/` (default) | everything else, including any peer given the default key | all of the above |
 
-- **Command topics:** `/openral/safe_action`, `/openral/estop_cleared`, `/*/commands`,
+- **Command topics:** `/openral/safe_action`, `/openral/estop_cleared`, `/openral/jog_step`
+  (the operator keeps it), `/*/commands`,
   `/*/joint_trajectory`, the action `/*/follow_joint_trajectory`, and the manifest's
   `onboard_compute.command_topic` / `gripper_command_topic`.
 - **State topics:** `/joint_states`, `/openral_hal_*/joint_states`, and
@@ -228,8 +230,9 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
 
 Every enclave may subscribe to every topic and publish `/openral/estop`.
 **Serving** is denied where a fake server could answer the real one's callers
-first: only the kernel may serve `/openral/estop_reset` (a fake "success" would make
-`openral estop reset` broadcast `estop_cleared` while the kernel stays latched), and
+first: only the kernel may serve `/openral/estop_reset`, `/openral/jog_start` and
+`/openral/jog_stop` (a fake "success" would make `openral estop reset` or `openral jog start`
+broadcast `estop_cleared` while the kernel stays latched), and
 only the HAL and kernel enclaves may serve `/controller_manager/*` and the
 trajectory action. A protected node's own `change_state` / `set_parameters` stay
 servable wherever it runs.
@@ -273,4 +276,11 @@ under encryption vs 26.6 Hz without, with 18 % more subscriber CPU.
   so the policy names it, then re-run `openral security init --force`.
 - **Rotation.** sros2 certificates last ten years and cannot be revoked; regenerate
   and redistribute to rotate.
+- **Policy upgrades.** A release that adds a protected surface (e.g. `/openral/jog_step`,
+  #847) refuses a keystore signed before it, whether or not the robot uses that surface: an
+  older policy lets every enclave publish it. Generate the new one beside it
+  (`openral security init <robot_id> --keystore <new dir>`), copy it to every host of the
+  cell, point `ROS_SECURITY_KEYSTORE` at it and restart all of them together (nodes on
+  different keystores cannot talk to each other); delete the previous keystore only once
+  every host runs the new one.
 - **Zenoh.** `rmw_zenoh_cpp` stays refused on a networked real cell.

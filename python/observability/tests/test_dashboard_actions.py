@@ -15,6 +15,7 @@ import json
 import os
 import stat
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -87,7 +88,10 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
     """Put a `ros2` on PATH that appends its argv to a log and answers like ROS would.
 
     ``mode`` picks the answer to ``action send_goal`` / ``service call``: ``accepted``,
-    ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok`` or ``reset_cooldown``.
+    ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
+    1 s), ``clear_fails`` (``reset_ok``, but publishing ``/openral/estop_cleared`` fails) or
+    ``reset_cooldown``. Each call is logged before it answers, so a test can wait for one
+    to be pending.
     """
 
     def install(mode: str) -> Path:
@@ -111,8 +115,22 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             "    else:\n"
             "        print('  success: True', flush=True)\n"
             "elif sys.argv[1:3] == ['service', 'call']:\n"
-            "    ok = mode == 'reset_ok'\n"
-            "    print(f\"response: success={ok}, message=''\", flush=True)\n"
+            "    ok = mode in ('reset_ok', 'slow_ok', 'clear_fails')\n"
+            "    if mode == 'slow_ok':\n"
+            "        time.sleep(1.0)\n"
+            "    if 'openral_msgs/srv/JogSession' in sys.argv:\n"
+            "        sid = 'ab' * 16 if ok and sys.argv[3] == '/openral/jog_start' else ''\n"
+            # Like ros2cli: the request is echoed first (session_id='' on a start).
+            "        req = json.loads(sys.argv[5])['session_id']\n"
+            "        print('requester: making request: openral_msgs.srv.'\n"
+            "              f\"JogSession_Request(session_id='{req}')\", flush=True)\n"
+            "        print('response:', flush=True)\n"
+            '        print(f"openral_msgs.srv.JogSession_Response(success={ok}, "\n'
+            "              f\"message='', session_id='{sid}')\", flush=True)\n"
+            "    else:\n"
+            "        print(f\"response: success={ok}, message=''\", flush=True)\n"
+            "elif mode == 'clear_fails' and '/openral/estop_cleared' in sys.argv:\n"
+            "    sys.exit(1)\n"
         )
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
@@ -123,6 +141,14 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
 
 def _calls(log: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+async def _until(pending: Callable[[], bool], timeout_s: float = 5.0) -> None:
+    """Wait until ``pending()`` holds: a subprocess double signalled it got there."""
+    deadline = time.monotonic() + timeout_s
+    while not pending():
+        assert time.monotonic() < deadline, "the double never got there"
+        await asyncio.sleep(0.01)
 
 
 def _announced(log: Path) -> list[dict[str, str]]:
@@ -525,3 +551,333 @@ async def test_prompts_go_through_the_persistent_publisher(
     assert none.status_code == 503
     assert "prompt router" in none.json()["error"]
     assert not [c for c in _calls(log) if c[:1] == ["prompt"]]  # the CLI never ran
+
+
+# ── #847 operator jog ─────────────────────────────────────────────────────────
+
+
+async def _kernel_verdict(store: TelemetryStore, log: Path, verdict: str, steps: int = 1) -> None:
+    """The safety kernel's verdict on the ``steps``-th jog step, echoing its ``step_id``.
+
+    ``verdict`` is ``"admitted: ..."`` or ``"refused: ..."``. The status subscriber is the
+    process boundary: this feeds the store as it would, once that step is out.
+    """
+    await _until(lambda: sum("/openral/jog_step" in c for c in _calls(log)) >= steps)
+    pubs = [c for c in _calls(log) if "/openral/jog_step" in c]
+    step_id = json.loads(pubs[steps - 1][-1])["step_id"] if steps else "0" * 32
+    admitted = verdict.startswith("admitted: ")
+    store.set_safety_status(
+        latched=False,
+        drop_reason=112 if admitted else 113,
+        drop_reason_label="DROP_JOG_ACTIVE" if admitted else "DROP_JOG_REFUSED",
+        detail=f"jog step {steps} id={step_id} {verdict}",
+        rskill_id="",
+        trace_id="",
+        stamp_unix=time.time(),
+    )
+
+
+def _jog_manifest() -> RobotManifest:
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml"))
+    return build_robot_manifest(
+        robot,
+        DeployRuntime(enable_reasoner=True, operator_jog_enabled=True),
+        [],
+        bridge_on=False,
+        write_controls=False,
+        remote_control=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Path]) -> None:
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    async with _client(store) as client:
+        resp = await client.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        assert resp.status_code == 200, resp.text
+        start = await client.post("/api/actions/jog_start", json={"args": {}})
+        bad = [
+            await client.post("/api/actions/jog", json={"args": args})
+            for args in (
+                {"joint": joint.name, "delta": 0.5},  # over the step the manifest offers
+                {"joint": joint.name, "delta": 0},
+                {"joint": "no_such_joint", "delta": 0.01},
+                {"joint": joint.name},
+            )
+        ]
+        step_args = {"joint": joint.name, "delta": -0.01}
+        step, _ = await asyncio.gather(
+            client.post("/api/actions/jog", json={"args": step_args}),
+            _kernel_verdict(store, log, f"admitted: {joint.name} -0.010000 rad"),
+        )
+        refused, _ = await asyncio.gather(
+            client.post("/api/actions/jog", json={"args": step_args}),
+            _kernel_verdict(store, log, "refused: dof 0 ... (no latch)", steps=2),
+        )
+        stop = await client.post("/api/actions/jog_stop", json={"args": {}})
+    assert start.status_code == 200, start.text
+    assert store.snapshot()["topics"]["safety"]["estopped"] is False
+    assert [r.status_code for r in bad] == [400, 400, 400, 400]
+    # Each step answers with the kernel's own verdict, never a bare "delivered".
+    assert step.status_code == 200, step.text
+    assert step.json()["detail"] == f"{joint.name} -0.010000 rad"
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"] == "jog step refused: dof 0 ... (no latch)"
+    assert stop.status_code == 200, stop.text
+    calls = _calls(log)
+    sid = "ab" * 16  # the id the kernel returned, kept server-side and sent back with each call
+    start_call = ["service", "call", "/openral/jog_start", "openral_msgs/srv/JogSession"]
+    assert [*start_call, json.dumps({"session_id": ""})] in calls
+    stop_call = ["service", "call", "/openral/jog_stop", "openral_msgs/srv/JogSession"]
+    assert [*stop_call, json.dumps({"session_id": sid})] in calls
+    assert sid not in start.text, "the session id never reaches the browser"
+    pub = next(c for c in calls if "/openral/jog_step" in c)
+    assert pub[-2] == "openral_msgs/msg/JogStep"
+    sent = json.loads(pub[-1])
+    assert len(sent.pop("step_id")) == 32, "each step carries its own id"
+    assert sent == {"session_id": sid, "joint": joint.name, "delta": -0.01}
+    # Opening clears the latch (filed as a reset); each step and the stop are announced.
+    assert [(a["action"], a["detail"]) for a in _announced(log)] == [
+        ("estop_reset", "jog_start"),
+        ("jog", f"{joint.name} -0.01"),
+        ("jog", f"{joint.name} -0.01"),
+        ("jog", "stop"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_jog_step_without_a_kernel_verdict_is_not_reported_done(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step the kernel never answers is a 504, never "done": another step's verdict
+    (an earlier one, or one from before a kernel restart) is never taken for its own."""
+    import openral_observability.dashboard.app as dashboard_app
+
+    monkeypatch.setattr(dashboard_app, "_JOG_VERDICT_WAIT_S", 0.3)
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        app.state.jog_session = ("a" * 32, "127.0.0.1")
+        await _kernel_verdict(store, log, "admitted: another step", steps=0)
+        resp = await c.post("/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}})
+    assert resp.status_code == 504, resp.text
+    assert [c for c in _calls(log) if "/openral/jog_step" in c], "the step was sent"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_jog_start_leaves_the_robot_latched(ros2: Callable[[str], Path]) -> None:
+    ros2("reset_cooldown")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    async with _client(store) as client:
+        await client.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        resp = await client.post("/api/actions/jog_start", json={"args": {}})
+    assert resp.status_code == 409, resp.text
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True
+
+
+@pytest.mark.asyncio
+async def test_only_the_operator_who_started_a_jog_steps_it_or_presses_done(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#847 review: a second operator can neither step nor end another's session."""
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+
+    def client(host: str) -> httpx.AsyncClient:
+        transport = httpx.ASGITransport(app=app, client=(host, 50000))
+        return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318")
+
+    async with client("127.0.0.1") as owner, client("127.0.0.2") as other:
+        await owner.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        before = await other.post(
+            "/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}}
+        )
+        assert (await owner.post("/api/actions/jog_start", json={"args": {}})).status_code == 200
+        foreign = [
+            await other.post(
+                "/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}}
+            ),
+            await other.post("/api/actions/jog_stop", json={"args": {}}),
+        ]
+        mine = await owner.post("/api/actions/jog_stop", json={"args": {}})
+    assert before.status_code == 409, "no session: nothing to step"
+    assert [r.status_code for r in foreign] == [409, 409]
+    assert "not yours" in foreign[0].json()["error"]
+    assert mine.status_code == 200, mine.text
+    calls = _calls(log)
+    assert not [c for c in calls if "/openral/jog_step" in c], "no foreign step reached ROS"
+    assert sum("/openral/jog_stop" in c for c in calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_jog_start_that_loses_the_race_to_a_stop_stops_the_robot_again(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#847 review: an E-STOP pressed while a jog start is in flight may reach the kernel
+    first, so the start cleared it there: the dashboard refuses the start (409), keeps no
+    session, never un-latches the HAL, and publishes /openral/estop again."""
+    log = ros2("slow_ok")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    app = create_app(store)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+
+        async def stop_meanwhile() -> None:
+            # Once the kernel call is pending (the double logs it before it answers).
+            await _until(lambda: any("/openral/jog_start" in c for c in _calls(log)))
+            store.set_estopped(True)
+
+        resp, _ = await asyncio.gather(
+            c.post("/api/actions/jog_start", json={"args": {}}), stop_meanwhile()
+        )
+    assert resp.status_code == 409, resp.text
+    assert app.state.jog_session is None
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True
+    calls = _calls(log)
+    assert any("/openral/estop" in c for c in calls), "the kernel is told to stop again"
+    assert not any("/openral/estop_cleared" in c for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_release_waits_for_subscribers_is_not_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#847 review: the fallback publisher still discovering subscribers is killed when a
+    newer stop is recorded, so it never publishes /openral/estop_cleared after it."""
+    from openral_observability.dashboard.app import _publish_estop_cleared
+
+    published = tmp_path / "published"
+    waiting = tmp_path / "waiting"
+    shim = tmp_path / "ros2"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import time\n"
+        f"open({str(waiting)!r}, 'w').write('waiting')\n"
+        "time.sleep(2.0)  # `-w 1`: still waiting for a matching subscriber\n"
+        f"open({str(published)!r}, 'w').write('estop_cleared')\n"
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    store = TelemetryStore()
+    generation = store.estop_generation
+
+    async def stop_meanwhile() -> None:
+        await _until(waiting.exists)  # the publisher is waiting for its subscribers
+        store.set_estopped(True)
+
+    started = time.monotonic()
+    released, _ = await asyncio.gather(_publish_estop_cleared(store, generation), stop_meanwhile())
+    assert released == "stale"
+    assert time.monotonic() - started < 1.5, "killed on the stop, not left to finish"
+    await asyncio.sleep(2.0)  # long enough for an orphan to have published
+    assert not published.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_jog_start_whose_release_is_not_sent_is_stopped_again(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#877 review: the kernel opened the session but /openral/estop_cleared failed, so the
+    HAL stays latched: the dashboard answers 502 (never a ready session), holds no session,
+    and stops the kernel again so every layer agrees."""
+    log = ros2("clear_fails")
+    store = TelemetryStore()
+    store.set_estopped(True)
+    app = create_app(store)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        resp = await c.post("/api/actions/jog_start", json={"args": {}})
+    assert resp.status_code == 502, resp.text
+    assert "not sent" in resp.json()["error"]
+    assert app.state.jog_session is None
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True
+    assert any("/openral/estop" in c for c in _calls(log)), "the kernel is told to stop again"
+
+
+@pytest.mark.asyncio
+async def test_a_late_done_never_clears_a_newer_sessions_holder(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#877 review: a Done for session A answered after session B opened leaves B's holder."""
+    log = ros2("slow_ok")
+    store = TelemetryStore()
+    app = create_app(store)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        app.state.jog_session = ("a" * 32, "127.0.0.1")
+        newer = ("b" * 32, "127.0.0.1")
+
+        async def next_session_meanwhile() -> None:
+            await _until(lambda: any("/openral/jog_stop" in c for c in _calls(log)))
+            app.state.jog_session = newer
+
+        resp, _ = await asyncio.gather(
+            c.post("/api/actions/jog_stop", json={"args": {}}), next_session_meanwhile()
+        )
+    assert resp.status_code == 200, resp.text
+    assert app.state.jog_session == newer
+
+
+@pytest.mark.asyncio
+async def test_a_jog_delta_too_big_for_a_float_is_a_bad_request(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#877 review: an int past float range is a 400, never an unhandled OverflowError."""
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        app.state.jog_session = ("a" * 32, "127.0.0.1")
+        resp = await c.post(
+            "/api/actions/jog", json={"args": {"joint": joint.name, "delta": 10**400}}
+        )
+    assert resp.status_code == 400, resp.text
+    assert not [c for c in _calls(log) if "/openral/jog_step" in c]
+
+
+@pytest.mark.asyncio
+async def test_two_steps_in_flight_each_get_their_own_verdict(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#877 review: the kernel admits one step and refuses the other (still playing); both
+    verdicts land before either request reads, and each request still reports its own."""
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    args = {"args": {"joint": joint.name, "delta": 0.01}}
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        app.state.jog_session = ("a" * 32, "127.0.0.1")
+
+        async def kernel() -> None:
+            await _until(lambda: sum("/openral/jog_step" in c for c in _calls(log)) >= 2)
+            await _kernel_verdict(store, log, "admitted: first", steps=1)
+            await _kernel_verdict(store, log, "refused: the previous step is still playing", 2)
+
+        first, second, _ = await asyncio.gather(
+            c.post("/api/actions/jog", json=args), c.post("/api/actions/jog", json=args), kernel()
+        )
+    pubs = [json.loads(c[-1])["step_id"] for c in _calls(log) if "/openral/jog_step" in c]
+    assert len(set(pubs)) == 2
+    codes = sorted([first.status_code, second.status_code])
+    assert codes == [200, 409], (first.text, second.text)

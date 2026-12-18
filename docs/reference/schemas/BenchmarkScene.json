@@ -799,6 +799,11 @@
           "title": "Payload World Contact Refuses",
           "type": "boolean"
         },
+        "operator_jog_enabled": {
+          "default": false,
+          "title": "Operator Jog Enabled",
+          "type": "boolean"
+        },
         "payload_sweep_clear_enabled": {
           "default": false,
           "title": "Payload Sweep Clear Enabled",

@@ -49,6 +49,10 @@ class EstopPublisher:
     ESTOP_TOPIC = "/openral/estop"
     CLEARED_TOPIC = "/openral/estop_cleared"
     PROMPT_TOPIC = "/openral/prompt_in/dashboard"
+    JOG_STEP_TOPIC = "/openral/jog_step"
+    OPERATOR_ACTION_TOPIC = "/openral/operator_action"
+    JOG_START_SERVICE = "/openral/jog_start"
+    JOG_STOP_SERVICE = "/openral/jog_stop"
     # The node that forwards the dashboard's prompts to the reasoner (openral_prompt_router).
     ROUTER_NODE = "openral_prompt_router"
 
@@ -59,6 +63,12 @@ class EstopPublisher:
         self._cleared_pub: Any = None
         self._prompt_pub: Any = None
         self._prompt_cls: Any = None
+        self._jog_pub: Any = None
+        self._jog_cls: Any = None
+        self._action_pub: Any = None
+        self._action_cls: Any = None
+        self._jog_session_cls: Any = None
+        self._jog_clients: dict[str, Any] = {}
         self._executor: Any = None
         self._thread: threading.Thread | None = None
         self._empty_cls: Any = None
@@ -99,6 +109,44 @@ class EstopPublisher:
             self._prompt_pub = self._node.create_publisher(PromptStamped, self.PROMPT_TOPIC, qos)
         except ImportError:
             self._prompt_pub = None
+        # #847: operator jog steps, with the kernel's control-class QoS (RELIABLE, VOLATILE,
+        # depth 1): a shell-out ``ros2 topic pub`` per step took seconds and raced discovery.
+        try:
+            from openral_msgs.msg import JogStep
+
+            jog_qos = QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.VOLATILE,
+                depth=1,
+            )
+            self._jog_cls = JogStep
+            self._jog_pub = self._node.create_publisher(JogStep, self.JOG_STEP_TOPIC, jog_qos)
+        except ImportError:
+            self._jog_pub = None
+        # Operator-action announcements (#468) for the jog's actions (#847), at the recorder's
+        # QoS: a ``ros2 topic pub --wait-matching-subscriptions`` per action waited up to 3 s
+        # whenever no recorder was up, and every jog step waited with it.
+        try:
+            from openral_msgs.msg import OperatorAction
+
+            self._action_cls = OperatorAction
+            self._action_pub = self._node.create_publisher(
+                OperatorAction, self.OPERATOR_ACTION_TOPIC, qos
+            )
+        except ImportError:
+            self._action_pub = None
+        # #847: the kernel's jog start / Done services. A ``ros2 service call`` shell-out per
+        # call started a fresh node and waited on discovery: 5-10 s on a busy graph.
+        try:
+            from openral_msgs.srv import JogSession
+
+            self._jog_session_cls = JogSession
+            self._jog_clients = {
+                name: self._node.create_client(JogSession, name)
+                for name in (self.JOG_START_SERVICE, self.JOG_STOP_SERVICE)
+            }
+        except ImportError:
+            self._jog_clients = {}
         # Spin in a daemon thread so DDS discovery / liveliness run continuously
         # from launch; publishing itself happens from the request thread (rclpy
         # publishers are thread-safe), so a press never waits on the executor.
@@ -152,6 +200,67 @@ class EstopPublisher:
         self._prompt_pub.publish(msg)  # once: a prompt is not idempotent like the e-stop latch
         return matched
 
+    def jog_step(self, session_id: str, joint: str, delta: float, step_id: str = "") -> int | None:
+        """Publish one operator jog step (#847) on ``/openral/jog_step``.
+
+        Returns how many subscribers it reached (0: none, so nothing was sent), or ``None``
+        when this node carries no jog steps (use the shell-out). Published once: a step is
+        a motion, not an idempotent latch.
+        """
+        if self._jog_pub is None or self._jog_cls is None:
+            return None
+        matched = int(self._jog_pub.get_subscription_count())
+        if matched:
+            msg = self._jog_cls()
+            msg.session_id, msg.joint, msg.delta = session_id, joint, float(delta)
+            msg.step_id = step_id
+            self._jog_pub.publish(msg)
+        return matched
+
+    def jog_session(
+        self, service: str, session_id: str, timeout_s: float
+    ) -> tuple[bool, str, str] | None:
+        """Call the kernel's ``/openral/jog_start`` or ``/openral/jog_stop`` once (#847).
+
+        Returns ``(success, message, session_id)`` from the kernel, or ``None`` when this node
+        cannot make the call now (no client, or the kernel's service not discovered yet: use
+        the shell-out). Blocks the calling thread, never the executor's.
+
+        Raises:
+            TimeoutError: the kernel did not answer within ``timeout_s``; the request may
+                still have been served.
+        """
+        client = self._jog_clients.get(service)
+        if client is None or self._jog_session_cls is None or not client.service_is_ready():
+            return None
+        request = self._jog_session_cls.Request()
+        request.session_id = session_id
+        answered = threading.Event()
+        future = client.call_async(request)
+        future.add_done_callback(lambda _f: answered.set())
+        if not answered.wait(timeout_s):
+            client.remove_pending_request(future)
+            raise TimeoutError(f"{service} did not answer within {timeout_s} s")
+        result = future.result()
+        return bool(result.success), str(result.message), str(result.session_id)
+
+    def operator_action(self, action: str, channel_label: str, actor_id: str, detail: str) -> bool:
+        """Announce one operator action on ``/openral/operator_action`` (#468), once.
+
+        Returns ``False`` when this node carries no announcements (use the shell-out).
+        """
+        if self._action_pub is None or self._action_cls is None:
+            return False
+        msg = self._action_cls()
+        msg.action, msg.channel_label, msg.actor_id, msg.detail = (
+            action,
+            channel_label,
+            actor_id,
+            detail,
+        )
+        self._action_pub.publish(msg)
+        return True
+
     def _publish(self, pub: Any) -> bool:
         if pub is None or self._empty_cls is None:
             return False
@@ -182,4 +291,7 @@ class EstopPublisher:
         self._estop_pub = None
         self._cleared_pub = None
         self._prompt_pub = None
+        self._jog_pub = None
+        self._action_pub = None
+        self._jog_clients = {}
         self._executor = None

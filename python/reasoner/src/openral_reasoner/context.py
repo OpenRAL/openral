@@ -349,6 +349,19 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "anything else: never send the arms home or drive while holding it. If the hand is "
         "empty, the hold is stale: drop it with clear_hold (tell the operator if refused)."
     ),
+    "drop_jog_active": (
+        "an operator is jogging the robot by hand out of a safety stop (#847); the safety "
+        "kernel refuses every skill until they end the jog — do not dispatch or retry, wait "
+        "for the operator."
+    ),
+    "drop_jog_refused": (
+        "an operator's jog step was refused by the safety kernel; the operator is still "
+        "jogging — do not dispatch, wait for the operator."
+    ),
+    "drop_jog_idle": (
+        "an operator jog session was left idle and the safety kernel latched the stop again; "
+        "report it to the operator: they must reset or jog again."
+    ),
     "drop_attached_overflow": (
         "the safety kernel cannot track what the robot is carrying (attachment over "
         "capacity), so it refuses every motion — report it to the operator; retrying will "

@@ -784,11 +784,18 @@ struct OfferRig {
   OfferRig(const OfferRig&) = delete;
   OfferRig& operator=(const OfferRig&) = delete;
 
-  bool activate() {
+  bool configure() {
     rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
-    rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
     configured_ =
         node->on_configure(unconf) == osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+    return configured_;
+  }
+
+  bool activate() {
+    rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+    if (!configured_) {
+      configure();
+    }
     active_ = configured_ && node->on_activate(inactive) ==
                                  osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
     return active_;
@@ -11104,4 +11111,1192 @@ TEST_F(LifecycleKernelTest, ACarriedPayloadInAPeerCellStops) {
   EXPECT_NE(rig.collision_evidence.find("attached"), std::string::npos) << rig.collision_evidence;
   EXPECT_NE(rig.collision_evidence.find(R"("collision_kind":"peer")"), std::string::npos)
       << rig.collision_evidence;
+}
+
+// ── #847 operator jog ─────────────────────────────────────────────────────────
+//
+// The prismatic pair (link1 at x = q0 + q1, the links collide when |q1| < 0.2) with a
+// jog session enabled: a 0.025 rad row at 0.1 s per row, a step of at most 0.05 rad.
+namespace {
+
+std::vector<rclcpp::Parameter> jog_params(double idle_timeout_s = 60.0) {
+  auto p = prismatic_pair_params();
+  p.emplace_back("estop_reset_cooldown_s", 0.0);
+  p.emplace_back("jog_enabled", true);
+  p.emplace_back("jog_max_step_rad", 0.05);
+  p.emplace_back("jog_max_speed_rad_s", 0.25);
+  p.emplace_back("jog_control_period_s", 0.1);
+  p.emplace_back("jog_idle_timeout_s", idle_timeout_s);
+  return p;
+}
+
+// The jog services and step topic on top of an OfferRig.
+struct JogRig : OfferRig {
+  using JogSession = openral_msgs::srv::JogSession;
+  rclcpp::Client<JogSession>::SharedPtr start;
+  rclcpp::Client<JogSession>::SharedPtr stop;
+  rclcpp::Publisher<openral_msgs::msg::JogStep>::SharedPtr step_pub;
+  std::string session;  ///< the id the last successful jog_start returned
+
+  JogRig(const std::string& name, const std::vector<rclcpp::Parameter>& params)
+      : OfferRig(name, params) {
+    start = helper->create_client<JogSession>("/openral/jog_start");
+    stop = helper->create_client<JogSession>("/openral/jog_stop");
+    rclcpp::QoS q(rclcpp::KeepLast(1));
+    q.reliable();
+    step_pub = helper->create_publisher<openral_msgs::msg::JogStep>("/openral/jog_step", q);
+  }
+
+  // Call jog_start / jog_stop with `id` (default: the session this rig opened last); a
+  // successful start remembers the new session's id.
+  std::optional<JogSession::Response> call(const rclcpp::Client<JogSession>::SharedPtr& client,
+                                           const std::optional<std::string>& id = std::nullopt) {
+    if (!client->wait_for_service(std::chrono::seconds(2))) {
+      return std::nullopt;
+    }
+    auto req = std::make_shared<JogSession::Request>();
+    req->session_id = id.value_or(session);
+    auto fut = client->async_send_request(req);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < until) {
+      exec.spin_some(std::chrono::milliseconds(10));
+    }
+    if (fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+      return std::nullopt;
+    }
+    const JogSession::Response r = *fut.get();
+    if (client == start && r.success) {
+      session = r.session_id;
+    }
+    return r;
+  }
+
+  // Spin until the kernel has played every row of the last admitted step.
+  void wait_played(const std::function<void()>& feed) {
+    const auto played = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (node->jog_playing() && std::chrono::steady_clock::now() < played) {
+      feed();
+      exec.spin_some(std::chrono::milliseconds(10));
+    }
+  }
+
+  // Wait for the previous step's rows to finish playing, then publish one step until the
+  // kernel admits or refuses it; true = admitted.
+  std::string next_step_id;  // JogStep.step_id of the next jog()
+
+  bool jog(const std::string& joint, double delta, const std::function<void()>& feed,
+           const std::optional<std::string>& id = std::nullopt) {
+    wait_played(feed);
+    const auto admitted = node->jog_steps_admitted();
+    const auto refused = node->jog_steps_refused();
+    openral_msgs::msg::JogStep step;
+    step.session_id = id.value_or(session);
+    step.joint = joint;
+    step.delta = delta;
+    step.step_id = next_step_id;
+    feed_for(feed, 50);
+    step_pub->publish(step);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+    while (node->jog_steps_admitted() == admitted && node->jog_steps_refused() == refused &&
+           std::chrono::steady_clock::now() < until) {
+      feed();
+      exec.spin_some(std::chrono::milliseconds(10));
+    }
+    return node->jog_steps_admitted() > admitted;
+  }
+};
+
+// The operator_jog rows a spy saw, in order (each published chunk is one row).
+std::vector<std::vector<double>> jog_rows(const std::vector<openral_msgs::msg::ActionChunk>& seen) {
+  std::vector<std::vector<double>> rows;
+  for (const auto& c : seen) {
+    if (c.rskill_id == "operator_jog") {
+      EXPECT_EQ(c.horizon, 1) << "a jog ramp is played one row per period";
+      rows.emplace_back(c.flat.begin(), c.flat.end());
+    }
+  }
+  return rows;
+}
+
+openral_msgs::msg::ActionChunk pair_position_chunk(double q0, double q1) {
+  openral_msgs::msg::ActionChunk c;
+  c.control_mode = 0;  // JOINT_POSITION
+  c.horizon = 1;
+  c.n_dof = 2;
+  c.flat = {q0, q1};
+  return c;
+}
+
+}  // namespace
+
+// The issue's case: a policy chunk stops predictively while the measured pose is clear.
+// The operator opens a jog session; a policy chunk cannot move the robot meanwhile; a step
+// toward the contact is refused without a latch; a step away is admitted. However clear the
+// arm ends up, the session stays open until the operator says done (/openral/jog_stop); only
+// then do policies move it again.
+TEST_F(LifecycleKernelTest, AJogStepLeavesAStopAndAStepDeeperIsRefusedWithoutALatch) {
+  JogRig rig("kernel_jog_recovers", jog_params());
+  ASSERT_TRUE(rig.activate());
+  double q1 = 0.21;  // clear by 0.01 m
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, q1)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed)) << "a chunk into contact";
+  ASSERT_TRUE(rig.node->fault_latched());
+
+  const auto started = rig.call(rig.start);
+  ASSERT_TRUE(started.has_value());
+  EXPECT_TRUE(started->success) << started->message;
+  EXPECT_TRUE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched());
+
+  // A policy chunk, even a clear one, does not move a robot the operator is jogging.
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed, 300));
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+
+  // Deeper: 0.21 -> 0.19 crosses into contact. Refused, nothing latched, still jogging.
+  const int safe_before = rig.safe_count.load();
+  EXPECT_FALSE(rig.jog("j1", -0.02, feed));
+  EXPECT_EQ(rig.node->jog_steps_refused(), 1U);
+  EXPECT_EQ(rig.safe_count.load(), safe_before) << "a refused step publishes nothing";
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+
+  // A step over the cap is refused whole.
+  EXPECT_FALSE(rig.jog("j1", 0.06, feed));
+  EXPECT_EQ(rig.node->jog_steps_refused(), 2U);
+
+  // Away: 0.21 -> 0.26, clear by 0.06 m. Admitted; the session stays open.
+  EXPECT_TRUE(rig.jog("j1", 0.05, feed));
+  EXPECT_TRUE(rig.node->jog_active()) << "clearance alone never ends the session";
+  EXPECT_FALSE(rig.node->fault_latched());
+  q1 = 0.26;
+  rig.wait_played(feed);
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed, 300))
+      << "a policy chunk still waits for done";
+
+  // Done: the session ends unlatched and normal checks resume.
+  const auto done = rig.call(rig.stop);
+  ASSERT_TRUE(done.has_value());
+  EXPECT_TRUE(done->success) << done->message;
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.5), feed)) << "normal checks resume";
+}
+
+// An admitted step's chunk is the ramp from the measured pose: 0.05 rad in 0.025 rad rows.
+TEST_F(LifecycleKernelTest, AJogStepIsARampFromTheMeasuredPoseAndKeepsTheSessionWhileClose) {
+  JogRig rig("kernel_jog_ramp", jog_params());
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.1, 0.21)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.1, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));  // 0.22: clear by 0.02
+  EXPECT_TRUE(rig.node->jog_active());
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], 0.1);  // j0 held at its measured value on every row
+  EXPECT_DOUBLE_EQ(rows[1][0], 0.1);
+  EXPECT_DOUBLE_EQ(rows[0][1], 0.21);  // row 0 is the measured pose
+  EXPECT_NEAR(rows[1][1], 0.22, 1e-12);
+  const auto stopped = rig.call(rig.stop);
+  ASSERT_TRUE(stopped.has_value());
+  EXPECT_TRUE(stopped->success);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// Every HAL holds one command for one control period (ALOHA sends row 0 of a chunk, the
+// MuJoCo twin applies its last row), so the kernel plays an admitted ramp itself: one
+// single-row chunk per jog_control_period_s. A step while a ramp plays is refused, and an
+// E-stop drops the rows not yet played.
+TEST_F(LifecycleKernelTest, AJogRampIsPlayedOneRowPerControlPeriod) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "jog_max_speed_rad_s") {
+      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.05);  // 0.005 rad per 0.1 s row
+    } else if (prm.get_name() == "jog_max_step_rad") {
+      prm = rclcpp::Parameter("jog_max_step_rad", 0.04);  // a full ramp within the headroom
+    }
+  }
+  JogRig rig("kernel_jog_playback", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::uint8_t last_drop = 255;
+  auto status_sub = rig.helper->create_subscription<openral_msgs::msg::SafetyStatus>(
+      "/openral/safety_status", rclcpp::QoS(10).reliable().transient_local(),
+      [&](const openral_msgs::msg::SafetyStatus::SharedPtr m) { last_drop = m->drop_reason; });
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  std::vector<std::chrono::steady_clock::time_point> at;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(20)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) {
+        published.push_back(*m);
+        at.push_back(std::chrono::steady_clock::now());
+      });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));  // 4 rows of 0.005 + row 0
+  EXPECT_TRUE(rig.node->jog_playing());
+  // A step while the ramp plays is refused (not queued, not merged).
+  openral_msgs::msg::JogStep step;
+  step.session_id = rig.session;
+  step.joint = "j1";
+  step.delta = 0.01;
+  const auto refused = rig.node->jog_steps_refused();
+  rig.step_pub->publish(step);
+  rig.feed_for(feed, 60);
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
+  rig.feed_for(feed, 700);
+  EXPECT_FALSE(rig.node->jog_playing());
+  EXPECT_EQ(last_drop, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE)
+      << "the ramp's end restores the session status after a refusal while it played";
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 5U);
+  for (std::size_t s = 0; s < rows.size(); ++s) {
+    EXPECT_NEAR(rows[s][1], 0.5 + 0.005 * static_cast<double>(s), 1e-12) << "row " << s;
+    EXPECT_DOUBLE_EQ(rows[s][0], 0.0);
+  }
+  const double span_s = std::chrono::duration<double>(at.back() - at.front()).count();
+  EXPECT_GT(span_s, 0.3) << "4 periods of 0.1 s, not one burst";
+
+  // An E-stop mid-ramp drops the rows not yet played.
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 700);
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_FALSE(rig.node->jog_playing());
+  EXPECT_LT(jog_rows(published).size(), 5U) << "the stop cut the ramp";
+}
+
+// The console's flow: the operator presses E-STOP, then chooses to jog instead of releasing.
+// A jog opens from that latch, steps move the arm, and only "done" (/openral/jog_stop) hands
+// it back to the policy, already unlatched. A second E-STOP during the session ends it latched.
+TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnlatched) {
+  JogRig rig("kernel_jog_from_estop", jog_params());
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  double q1 = 0.5;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, q1)); };
+  rig.feed_for(feed, 100);
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(10));
+    }
+  };
+  latch();
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  q1 = 0.52;
+  rig.wait_played(feed);
+  rig.feed_for(feed, 100);
+  EXPECT_TRUE(rig.node->jog_active());
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.6), feed, 300)) << "no policy until done";
+  ASSERT_TRUE(rig.call(rig.stop).value().success);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched()) << "done leaves the robot unlatched";
+  EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.6), feed)) << "the policy runs again";
+
+  // E-STOP mid-session ends the session latched; no step moves the arm after it.
+  latch();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  latch();
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.jog("j1", 0.02, feed));
+}
+
+// The open kernel relaxes nothing: from a MEASURED contact (row 0 of every step is in
+// contact) every step is refused, toward or away, and nothing latches. Tolerating the
+// latched pair is an exemption provider's (ADR-0121, OpenRAL Pro).
+// A joint resting a hair past its limit (encoder noise on an arm parked at a stop: the
+// OpenArm's elbow settles 4 urad under its 0 rad limit in sim) made every chunk holding it at
+// its measured value an envelope violation, so no jog step could leave the stop. A jog holds
+// such a joint at the limit instead, when it is at most kJogLimitNoiseRad (1 mrad) past it;
+// further past (the OpenArm sim's arms hang 3-26 mrad past joint3's limit at a stop) it is
+// held where it measures: a step may hold it or bring it back in, never take it further out.
+TEST_F(LifecycleKernelTest, AJointPastItsLimitIsHeldAndOnlyEverSteppedBackIn) {
+  JogRig rig("kernel_jog_at_limit", jog_params());
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  double q0 = -3.0001;  // 1e-4 under joint_position_min
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(q0, 0.21)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.21), feed)) << "the measured pose violates";
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.005, feed));  // clear by 0.015
+  EXPECT_TRUE(rig.node->jog_active());
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], -3.0);  // held at the limit, not at -3.0001
+  EXPECT_DOUBLE_EQ(rows[1][0], -3.0);
+
+  // On a session's first step (later ones start at the session's command) the jogged
+  // joint's own correction counts toward its travel: 0.0001 + 0.05 > 0.05.
+  const auto restart = [&] {  // Done, then the measured pose stops the robot again
+    ASSERT_TRUE(rig.call(rig.stop).value().success);
+    EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.21), feed));
+    ASSERT_TRUE(rig.call(rig.start).value().success);
+  };
+  restart();
+  EXPECT_FALSE(rig.jog("j0", 0.05, feed));
+  EXPECT_TRUE(rig.jog("j0", 0.049, feed));
+  restart();
+
+  // Past by 2 mrad: no longer encoder noise (kJogLimitNoiseRad), so held where it measures.
+  // Another joint's step is admitted; this joint's step further out is refused, back in
+  // admitted. Nothing latches.
+  q0 = -3.002;
+  rig.feed_for(feed, 100);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.005, feed));
+  rig.feed_for(feed, 400);
+  const auto held = jog_rows(published);
+  ASSERT_FALSE(held.empty());
+  for (const auto& row : held) {
+    EXPECT_DOUBLE_EQ(row[0], -3.002);  // held, not corrected to -3.0 and not further out
+  }
+  restart();
+  const std::uint64_t refused = rig.node->jog_steps_refused();
+  EXPECT_FALSE(rig.jog("j0", -0.005, feed)) << "further past its limit";
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
+  EXPECT_TRUE(rig.jog("j0", 0.005, feed)) << "back toward its range";
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// Row 0 carries the limit correction unramped, so it keeps the row speed cap: with one row
+// worth 0.0005 rad, a 0.0003 correction is admitted and a 0.0008 one refused, whether the
+// corrected joint is the jogged one (j0) or a held one (j1 jogged).
+TEST_F(LifecycleKernelTest, ALimitCorrectionKeepsTheRowSpeedCap) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "jog_max_speed_rad_s") {
+      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.005);  // 0.0005 rad per 0.1 s row
+    } else if (prm.get_name() == "jog_max_step_rad") {
+      prm = rclcpp::Parameter("jog_max_step_rad", 0.0045);  // a 0.9 s ramp, within the cap
+    }
+  }
+  JogRig rig("kernel_jog_correction_rate", params);
+  ASSERT_TRUE(rig.activate());
+  double q0 = -3.0003;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(q0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.5), feed)) << "the measured pose violates";
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  // Each a session's first step (later ones start at the session's command, no correction).
+  const auto restart = [&] {  // Done, then the measured pose stops the robot again
+    ASSERT_TRUE(rig.call(rig.stop).value().success);
+    EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.5), feed));
+    ASSERT_TRUE(rig.call(rig.start).value().success);
+  };
+  // 0.004: the jogged j0's travel from measured, correction included, stays within 0.0045.
+  EXPECT_TRUE(rig.jog("j0", 0.004, feed));
+  restart();
+  EXPECT_TRUE(rig.jog("j1", 0.004, feed));
+  restart();
+  q0 = -3.0008;
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.jog("j0", 0.004, feed));
+  EXPECT_FALSE(rig.jog("j1", 0.004, feed));
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+}
+
+// The limit correction never hides a measured contact: the pair touches at |q1| < 0.2, j1
+// rests 0.7 mrad under its 0.2005 limit (in contact), and the jog rows (held at the limit)
+// would all be clear. The measured pose is checked too, so the step is refused.
+TEST_F(LifecycleKernelTest, ALimitCorrectionNeverHidesAMeasuredContact) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "joint_position_min") {
+      prm = rclcpp::Parameter("joint_position_min", std::vector<double>{-3.0, 0.2005});
+    }
+  }
+  JogRig rig("kernel_jog_clamp_contact", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.1998)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "rows from 0.2005 are clear; measured 0.1998 is not";
+  EXPECT_FALSE(rig.jog("j0", 0.01, feed));
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+}
+
+TEST_F(LifecycleKernelTest, FromAMeasuredContactEveryOpenJogStepIsRefused) {
+  JogRig rig("kernel_jog_measured_contact", jog_params());
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.15), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", 0.05, feed));
+  EXPECT_FALSE(rig.jog("j1", -0.05, feed));
+  EXPECT_EQ(rig.node->jog_steps_refused(), 2U);
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+}
+
+// A jog session is a recovery from a stop: not from a running robot. An unknown joint is
+// refused, and a session nobody drives re-latches after jog_idle_timeout_s.
+TEST_F(LifecycleKernelTest, AJogNeedsAStopAndAnIdleSessionReLatches) {
+  JogRig rig("kernel_jog_idle", jog_params(1.0));
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  const auto refused = rig.call(rig.start);
+  ASSERT_TRUE(refused.has_value());
+  EXPECT_FALSE(refused->success) << "nothing latched";
+  EXPECT_FALSE(rig.node->jog_active());
+
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("no_such_joint", 0.01, feed));
+  EXPECT_TRUE(rig.node->jog_active());
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3500);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    rig.exec.spin_some(std::chrono::milliseconds(50));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  EXPECT_TRUE(rig.node->fault_latched()) << "an idle jog session re-latches";
+  EXPECT_FALSE(rig.node->jog_active());
+}
+
+// A gripper closed on an object measures open of its command. A jog row holds every
+// jog_hold_command_joints dof at its last accepted command, not at measured, or the first
+// jog step would let go of the object.
+TEST_F(LifecycleKernelTest, AJogHoldsTheGripperAtItsLastCommandNotAtMeasured) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_holds_jaw", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };  // jaw blocked at 0
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed)) << "the jaw commanded to 0.03";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], 0.03) << "row 0 holds the jaw at its command";
+  EXPECT_DOUBLE_EQ(rows[1][0], 0.03);
+}
+
+// The jaw's command is recorded where it is published, whatever checks ran: with every
+// geometric check off, a jog still holds the jaw at its last command, not at measured.
+TEST_F(LifecycleKernelTest, AJogHoldsTheGripperCommandWithNoGeometricCheck) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "self_collision_enabled") {
+      prm = rclcpp::Parameter("self_collision_enabled", false);
+    }
+  }
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_holds_jaw_no_geom", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };  // jaw blocked at 0
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed)) << "the jaw commanded to 0.03";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], 0.03) << "held at its command, not at measured 0";
+}
+
+// A ramp cut short (an E-stop after row 0) leaves the HAL commanded at the last PLAYED row:
+// the next session holds the jaw there, not at the unplayed ramp end (an unramped jump).
+TEST_F(LifecycleKernelTest, ACutShortJogRampHoldsTheJawAtTheLastPlayedRow) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_cut_short", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };  // jaw blocked at 0
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed)) << "the jaw commanded to 0.03";
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(5));
+    }
+  };
+  latch();
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  ASSERT_TRUE(rig.jog("j0", 0.02, feed));  // rows 0.03, 0.05; the E-stop lands before row 1
+  latch();
+  ASSERT_TRUE(rig.node->fault_latched());
+  rig.feed_for(feed, 300);
+  ASSERT_EQ(jog_rows(published).size(), 1U) << "row 1 (0.05) was never played";
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], 0.03) << "the jaw's last played command, not 0.05";
+  EXPECT_DOUBLE_EQ(rows[1][0], 0.03);
+}
+
+// A policy chunk is a future the HAL may not reach (#847 review): a jaw stopped mid-chunk
+// (here at 0.01 of a 0.01 -> 0.03 ramp) is held where it is, never sent on to the chunk's
+// last row in the jog's first row.
+// Any difference counts, a sub-millirad one too: 0.0100 vs 0.0105 is not one target.
+TEST_F(LifecycleKernelTest, AJawWhoseRowsDifferByAHairStillHasNoKnownTarget) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_jaw_hair", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0105, 0.5)); };
+  rig.feed_for(feed, 100);
+  openral_msgs::msg::ActionChunk ramp = pair_position_chunk(0.01, 0.5);
+  ramp.horizon = 2;
+  ramp.flat = {0.01, 0.5, 0.0105, 0.5};
+  ASSERT_TRUE(rig.offer(ramp, feed));
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "the jaw's target is 0.0100 or 0.0105";
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+TEST_F(LifecycleKernelTest, AJawWhoseLastChunkMovedHasNoKnownTargetUntilItIsJogged) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_jaw_mid_chunk", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.01, 0.5)); };
+  rig.feed_for(feed, 100);
+  openral_msgs::msg::ActionChunk ramp = pair_position_chunk(0.01, 0.5);
+  ramp.horizon = 3;
+  ramp.flat = {0.01, 0.5, 0.02, 0.5, 0.03, 0.5};
+  ASSERT_TRUE(rig.offer(ramp, feed)) << "the jaw commanded along 0.01 -> 0.03";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  // ALOHA executes row 0 (0.01), the MuJoCo twin the last (0.03): the kernel cannot tell
+  // which target the HAL holds, so an arm step that would hold the jaw is refused.
+  const std::uint64_t refused = rig.node->jog_steps_refused();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed));
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
+  EXPECT_FALSE(rig.node->fault_latched()) << "a refusal never latches";
+  // A step of the jaw itself starts where it is measured and leaves it a known command.
+  published.clear();
+  EXPECT_TRUE(rig.jog("j0", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto jaw = jog_rows(published);
+  ASSERT_GE(jaw.size(), 2U);
+  EXPECT_DOUBLE_EQ(jaw.front()[0], 0.01) << "where the jaw is, not an unreached row";
+  EXPECT_NEAR(jaw.back()[0], 0.02, 1e-12);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed)) << "the jaw's target is known again";
+  rig.feed_for(feed, 400);
+  const auto arm = jog_rows(published);
+  ASSERT_GE(arm.size(), 2U);
+  EXPECT_NEAR(arm.front()[0], 0.02, 1e-12) << "the jaw held at its played command";
+  EXPECT_NEAR(arm.back()[0], 0.02, 1e-12);
+}
+
+// A chunk the inactive lifecycle publisher never sent is never a jaw command to hold
+// (#877 review): before activation the jaw has no command, so a jog holds it at measured.
+TEST_F(LifecycleKernelTest, AnUnpublishedChunkBeforeActivationIsNotAJawCommand) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_inactive_hold", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.configure());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.03, 0.5), feed, 300)) << "inactive: nothing out";
+  ASSERT_TRUE(rig.activate());
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_GE(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows.front()[0], 0.0) << "measured, not the never-published 0.03";
+}
+
+// A step that reaches the kernel after the idle deadline (before the 1 Hz check) re-latches
+// instead of renewing the session, and a foreign id's steps never keep a session open.
+TEST_F(LifecycleKernelTest, AnExpiredOrForeignStepNeverRenewsAnIdleJogSession) {
+  JogRig rig("kernel_jog_expiry", jog_params(1.0));
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  // Control: a matching step inside the deadline is admitted and renews it.
+  rig.feed_for(feed, 500);
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  EXPECT_TRUE(rig.node->jog_active());
+  // Foreign steps across the deadline: the session still re-latches.
+  openral_msgs::msg::JogStep foreign;
+  foreign.session_id = std::string(32, '0');
+  foreign.joint = "j1";
+  foreign.delta = 0.01;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    rig.step_pub->publish(foreign);
+    rig.feed_for(feed, 100);
+  }
+  EXPECT_TRUE(rig.node->fault_latched()) << "foreign steps never postpone the idle re-latch";
+  EXPECT_FALSE(rig.node->jog_active());
+
+  // A matching step late by 0.5 s, processed before the 1 Hz check could: re-latched, not
+  // admitted.
+  JogRig late("kernel_jog_expiry_late", jog_params(0.3));
+  auto late_estop = late.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(late.activate());
+  const auto feed2 = [&] { late.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  late.feed_for(feed2, 100);
+  late_estop->publish(std_msgs::msg::Empty{});
+  late.feed_for(feed2, 100);
+  ASSERT_TRUE(late.call(late.start).value().success);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));  // nothing spun: no 1 Hz tick
+  const std::uint64_t admitted = late.node->jog_steps_admitted();
+  EXPECT_FALSE(late.jog("j1", 0.01, feed2));
+  EXPECT_EQ(late.node->jog_steps_admitted(), admitted);
+  EXPECT_TRUE(late.node->fault_latched()) << "an expired session re-latches, never renews";
+  EXPECT_FALSE(late.node->jog_active());
+}
+
+// The jog cooldown runs from the newest stop received, even one that arrives already
+// latched (#877 review): an old latch past its cooldown does not let a jog clear a fresh stop.
+TEST_F(LifecycleKernelTest, ARepeatedEStopRestartsTheJogCooldown) {
+  auto params = jog_params();
+  for (auto& p : params) {
+    if (p.get_name() == "estop_reset_cooldown_s") {
+      p = rclcpp::Parameter("estop_reset_cooldown_s", 1.0);
+    }
+  }
+  JogRig rig("kernel_jog_cooldown", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 1300);  // the first stop's cooldown has passed
+  ASSERT_TRUE(rig.node->fault_latched());
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  const auto early = rig.call(rig.start);
+  ASSERT_TRUE(early.has_value());
+  EXPECT_FALSE(early->success) << "within the newest stop's cooldown";
+  EXPECT_TRUE(rig.node->fault_latched());
+  rig.feed_for(feed, 1200);
+  EXPECT_TRUE(rig.call(rig.start).value().success);
+}
+
+// Within a session, a later step holds the joints at the last played row (their command),
+// not at measured (#847 review): a joint that sags under load between steps is not
+// re-commanded lower each step, so tracking error never accumulates.
+TEST_F(LifecycleKernelTest, ALaterJogStepHoldsTheSessionsLastRowNotASaggedMeasurement) {
+  JogRig rig("kernel_jog_session_hold", jog_params());
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  double q0 = 0.0;
+  double q1 = 0.5;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(q0, q1)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  ASSERT_TRUE(rig.jog("j1", 0.01, feed));  // ends commanding (0.0, 0.51)
+  rig.wait_played(feed);
+  q0 = -0.004;  // both joints settle short of their command
+  q1 = 0.506;
+  rig.feed_for(feed, 100);
+  published.clear();
+  ASSERT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], 0.0) << "j0 at its command, not the sagged -0.004";
+  EXPECT_DOUBLE_EQ(rows[0][1], 0.51) << "the ramp starts at the command: no jump back";
+  EXPECT_NEAR(rows[1][1], 0.52, 1e-12);
+  // An arm that does not follow (blocked 0.022 short of its 0.52 command): the next step
+  // still starts at the command, never jumps to measured (the sim's 0.02 rad row-0 jump).
+  rig.wait_played(feed);
+  q1 = 0.498;
+  rig.feed_for(feed, 100);
+  published.clear();
+  ASSERT_TRUE(rig.jog("j1", -0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto back = jog_rows(published);
+  ASSERT_EQ(back.size(), 2U);
+  EXPECT_DOUBLE_EQ(back[0][1], 0.52) << "row 0 is the HAL's command, not measured 0.498";
+  // An arm more than one step behind its command: no further step, either way, so the
+  // command never winds up ahead of an arm that does not follow.
+  rig.wait_played(feed);
+  q1 = 0.45;
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "0.51 commanded, 0.06 from measured 0.45";
+  EXPECT_FALSE(rig.jog("j1", -0.01, feed));
+}
+
+// A refusal is the operator's verdict: a policy chunk dropped while the session is open
+// never overwrites it with DROP_JOG_ACTIVE (#847 review).
+TEST_F(LifecycleKernelTest, APolicyDropNeverHidesAJogRefusal) {
+  JogRig rig("kernel_jog_refusal_stands", jog_params());
+  StatusSpy spy(*rig.helper);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.21)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", -0.02, feed)) << "into contact: refused";
+  rig.feed_for(feed, 50);
+  ASSERT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 1 refused: ", 0), 0U) << spy.latest().detail;
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed, 300)) << "a policy chunk";
+  rig.feed_for(feed, 50);
+  EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  rig.wait_played(feed);
+  rig.feed_for(feed, 50);
+  EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE);
+  // Every verdict is published and numbered, admissions in a row included: the console
+  // tells its own step's verdict from an earlier one by the number.
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 2 admitted: j1", 0), 0U) << spy.latest().detail;
+  // The sender's step id is echoed, so it matches its own verdict whatever else was
+  // published; an id that is not a short token is dropped, never written into the verdict.
+  rig.next_step_id = "a1-b2_c3";
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  rig.wait_played(feed);
+  rig.feed_for(feed, 50);
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 3 id=a1-b2_c3 admitted: j1", 0), 0U)
+      << spy.latest().detail;
+  rig.next_step_id = "x admitted: forged";
+  EXPECT_FALSE(rig.jog("j1", 0.5, feed)) << "over the step cap";
+  rig.feed_for(feed, 50);
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 4 refused: ", 0), 0U) << spy.latest().detail;
+}
+
+// A session belongs to its opener (#847 review): a second jog_start is refused while it is
+// open, a step or "done" with another id is ignored / refused (and keeps nothing alive), and
+// an E-STOP still ends it whoever holds it, after which a new opener gets a new id.
+TEST_F(LifecycleKernelTest, OnlyTheSessionOpenerStepsOrEndsIt) {
+  JogRig rig("kernel_jog_owner", jog_params());
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(5));
+    }
+  };
+  rig.feed_for(feed, 100);
+  latch();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  const std::string owner = rig.session;
+  ASSERT_EQ(owner.size(), 32U);
+  const auto second = rig.call(rig.start);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_FALSE(second->success) << "an open session is never handed to a second caller";
+  EXPECT_TRUE(second->session_id.empty());
+  EXPECT_EQ(rig.session, owner);
+  const auto admitted = rig.node->jog_steps_admitted();
+  const auto refused = rig.node->jog_steps_refused();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed, std::string("not-the-owner")));
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed, std::string("")));
+  EXPECT_EQ(rig.node->jog_steps_admitted(), admitted);
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused) << "a foreign step is ignored, no verdict";
+  const auto foreign_done = rig.call(rig.stop, std::string("not-the-owner"));
+  ASSERT_TRUE(foreign_done.has_value());
+  EXPECT_FALSE(foreign_done->success);
+  EXPECT_TRUE(rig.node->jog_active());
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed)) << "the opener still steps";
+  latch();  // an E-STOP ends it, whoever holds it
+  EXPECT_FALSE(rig.node->jog_active());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_NE(rig.session, owner) << "a new session, a new id";
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed, owner)) << "the old id is dead";
+  ASSERT_TRUE(rig.call(rig.stop).value().success);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// An E-stop cancels a ramp's unplayed rows at once: a session opened before the next
+// period never plays the earlier session's rows (one row per 1 s here).
+TEST_F(LifecycleKernelTest, AnEstopCancelsAQueuedJogRampAcrossSessions) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "jog_control_period_s") {
+      prm = rclcpp::Parameter("jog_control_period_s", 0.9);
+    } else if (prm.get_name() == "jog_max_speed_rad_s") {
+      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.06);  // rows 0.5, 0.55: row 1 at +0.9 s
+    }
+  }
+  JogRig rig("kernel_jog_estop_cancels", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(5));
+    }
+  };
+  rig.feed_for(feed, 100);
+  latch();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  ASSERT_TRUE(rig.jog("j1", 0.05, feed));
+  latch();
+  EXPECT_FALSE(rig.node->jog_playing()) << "the E-stop cancelled the rest at once";
+  ASSERT_TRUE(rig.call(rig.start).value().success);  // a new session within the period
+  rig.feed_for(feed, 1300);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 1U) << "row 1 belonged to the earlier session";
+  EXPECT_DOUBLE_EQ(rows[0][1], 0.5);
+}
+
+// A gripper-mode command is in the HAL's gripper units: after one, the kernel cannot hold the
+// jaw at its command, and measured would loosen a grasp. Every jog step is refused (no
+// motion, no latch) until a joint-position command names the jaw again.
+TEST_F(LifecycleKernelTest, AfterAGripperModeCommandAJogIsRefused) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  params.emplace_back("gripper_ee_names", std::vector<std::string>{"hand"});
+  params.emplace_back("gripper_command_min", std::vector<double>{0.0});
+  params.emplace_back("gripper_command_max", std::vector<double>{1.0});
+  JogRig rig("kernel_jog_gripper_mode", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed));
+  openral_msgs::msg::ActionChunk grip;
+  grip.control_mode = 10;  // GRIPPER_POSITION
+  grip.horizon = 1;
+  grip.n_dof = 1;
+  grip.flat = {0.8};
+  ASSERT_TRUE(rig.offer(grip, feed)) << "a gripper-mode command is accepted";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "the jaw's command is unknown in joint units";
+  rig.feed_for(feed, 100);
+  EXPECT_TRUE(published.empty()) << "nothing moves: not the old 0.03, not measured";
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+}
+
+// A jog step whose inputs are unavailable is refused like any other jog verdict, with no
+// FailureTrigger (an operator's probe; nothing autonomous reacts). An ordinary candidate
+// dropped for the same reason still sends one.
+TEST_F(LifecycleKernelTest, AnUnavailableInputJogRefusalSendsNoFailureTrigger) {
+  auto params = jog_params();
+  params.emplace_back("world_voxel_enabled", true);
+  params.emplace_back("world_voxel_deadline_ms", 2000.0);
+  params.emplace_back("world_voxel_max_cells", std::int64_t{4096});
+  JogRig rig("kernel_jog_unavailable", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  int triggers = 0;
+  auto failure_sub = rig.helper->create_subscription<openral_msgs::msg::FailureTrigger>(
+      "/openral/failure/safety", rclcpp::QoS(10).reliable(),
+      [&](const openral_msgs::msg::FailureTrigger::SharedPtr) { ++triggers; });
+  std::vector<std::uint8_t> drops;
+  auto status_sub = rig.helper->create_subscription<openral_msgs::msg::SafetyStatus>(
+      "/openral/safety_status", rclcpp::QoS(10).reliable().transient_local(),
+      [&](const openral_msgs::msg::SafetyStatus::SharedPtr m) { drops.push_back(m->drop_reason); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed)) << "no world grid: dropped";
+  rig.feed_for(feed, 100);
+  EXPECT_GE(triggers, 1) << "an ordinary unavailable-input drop sends a FailureTrigger";
+  EXPECT_FALSE(rig.node->fault_latched());
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  const int triggers_before = triggers;
+  const int safe_before = rig.safe_count.load();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 200);
+  EXPECT_EQ(triggers, triggers_before) << "a jog refusal sends no FailureTrigger";
+  EXPECT_EQ(rig.safe_count.load(), safe_before) << "nothing published";
+  ASSERT_FALSE(drops.empty());
+  EXPECT_EQ(drops.back(), openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// The operator reads each step's verdict on /openral/safety_status: every refusal is
+// published (not only the first of a run), and an admitted step never reads DROP_NONE while
+// the session is open (that reads as the robot handed back to the policy).
+TEST_F(LifecycleKernelTest, EveryJogVerdictIsPublishedAndASessionNeverReadsNominal) {
+  JogRig rig("kernel_jog_status", jog_params());
+  StatusSpy spy(*rig.helper);
+  ASSERT_TRUE(rig.activate());
+  double q1 = 0.21;
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, q1)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  rig.feed_for(feed, 100);
+  const std::size_t from = spy.size();
+  EXPECT_FALSE(rig.jog("j1", -0.02, feed));
+  EXPECT_FALSE(rig.jog("j1", -0.02, feed));
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  q1 = 0.23;
+  rig.feed_for(feed, 200);
+  std::size_t refused = 0;
+  for (std::size_t i = from; i < spy.size(); ++i) {
+    const auto& m = spy.all()[i];
+    refused += m.drop_reason == openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED ? 1U : 0U;
+    EXPECT_NE(m.drop_reason, openral_msgs::msg::SafetyStatus::DROP_NONE)
+        << "a jog session read nominal: " << m.detail;
+  }
+  EXPECT_EQ(refused, 2U) << "each refusal is published";
+  EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE);
+}
+
+// A deactivated kernel publishes nothing, so an open session ends latched (the HAL is told
+// while the estop publisher is still up), and no session opens on an inactive kernel.
+TEST_F(LifecycleKernelTest, DeactivatingTheKernelEndsAJogLatched) {
+  JogRig rig("kernel_jog_deactivate", jog_params());
+  int estops = 0;
+  auto estop_spy = rig.helper->create_subscription<std_msgs::msg::Empty>(
+      "/openral/estop", rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+      [&](const std_msgs::msg::Empty::SharedPtr) { ++estops; });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.21)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  rig.feed_for(feed, 200);
+  const int estops_before = estops;
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");
+  rig.node->on_deactivate(active);
+  rig.feed_for(feed, 200);
+  EXPECT_FALSE(rig.node->jog_active());
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_GT(estops, estops_before) << "the HAL is told to stop";
+  const auto refused = rig.call(rig.start);
+  ASSERT_TRUE(refused.has_value());
+  EXPECT_FALSE(refused->success) << "no session on an inactive kernel";
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  rig.node->on_activate(inactive);  // the rig's teardown deactivates an active node
+}
+
+// A jog row commands every dof, and a base column is not a hold on every HAL: a robot with
+// base dofs refuses the jog at configure, and so does a hold joint the kernel cannot place.
+TEST_F(LifecycleKernelTest, AJogRefusesConfigureOnABaseOrAnUnknownHoldJoint) {
+  auto with_base = jog_params();
+  with_base.emplace_back("collision_base_dofs", std::vector<std::int64_t>{0});
+  JogRig base_rig("kernel_jog_base", with_base);
+  EXPECT_FALSE(base_rig.activate());
+  auto unknown_hold = jog_params();
+  unknown_hold.emplace_back("jog_hold_command_joints", std::vector<std::string>{"no_such_jaw"});
+  JogRig hold_rig("kernel_jog_hold_unknown", unknown_hold);
+  EXPECT_FALSE(hold_rig.activate());
+}
+
+// Every jog bound is refused at configure outside its range, never clamped.
+TEST_F(LifecycleKernelTest, JogBoundsOutsideTheirCapsRefuseConfigure) {
+  const std::vector<std::pair<std::string, double>> bad = {
+      {"jog_max_step_rad", 0.06},     {"jog_max_step_rad", 0.0},
+      {"jog_max_speed_rad_s", 0.3},   {"jog_control_period_s", 0.0},
+      {"jog_idle_timeout_s", 301.0},  {"jog_max_speed_rad_s", 1e-9},  // too many rows per step
+      {"jog_max_speed_rad_s", 0.04},   // 0.05 / 0.04: a ramp over 1 s
+      {"jog_control_period_s", 1e-5},  // 0.05 / (0.25 * 1e-5): over 1000 rows
+  };
+  for (const auto& [name, value] : bad) {
+    auto params = jog_params();
+    for (auto& p : params) {
+      if (p.get_name() == name) {
+        p = rclcpp::Parameter(name, value);
+      }
+    }
+    JogRig rig("kernel_jog_bounds", params);
+    EXPECT_FALSE(rig.activate()) << name << "=" << value;
+  }
+  // The ramp cap counts the rows' due times, rounded up to whole periods (#877 review):
+  // 0.05 / 0.05 rad/s is 1 s, but at a 0.3 s period the last row is due at 4 * 0.3 = 1.2 s.
+  const auto with = [](double speed, double period) {
+    auto params = jog_params();
+    for (auto& p : params) {
+      if (p.get_name() == "jog_max_speed_rad_s") {
+        p = rclcpp::Parameter("jog_max_speed_rad_s", speed);
+      } else if (p.get_name() == "jog_control_period_s") {
+        p = rclcpp::Parameter("jog_control_period_s", period);
+      }
+    }
+    return params;
+  };
+  JogRig late_row("kernel_jog_ramp_rounded", with(0.05, 0.3));
+  EXPECT_FALSE(late_row.activate()) << "the last row is due at 1.2 s";
+  JogRig no_headroom("kernel_jog_ramp_exact", with(0.05, 0.25));
+  EXPECT_FALSE(no_headroom.activate()) << "due at 1.0 s: no room for timer latency";
+}
+
+// An accepted full step plays every row, its last one included: configure leaves headroom
+// inside the 1 s cap for ordinary timer latency (#877 review).
+TEST_F(LifecycleKernelTest, AnAcceptedFullJogStepPlaysToItsLastRow) {
+  auto params = jog_params();
+  for (auto& p : params) {
+    if (p.get_name() == "jog_max_speed_rad_s") {
+      p = rclcpp::Parameter("jog_max_speed_rad_s", 0.06);
+    } else if (p.get_name() == "jog_control_period_s") {
+      p = rclcpp::Parameter("jog_control_period_s", 0.18);  // 5 rows: the last due at 0.9 s
+    }
+  }
+  JogRig rig("kernel_jog_full_ramp", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(20)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  ASSERT_TRUE(rig.jog("j1", 0.05, feed));
+  rig.wait_played(feed);
+  rig.feed_for(feed, 300);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 6U);
+  EXPECT_NEAR(rows.back()[1], 0.55, 1e-12) << "the full step, not cut at the cap";
+}
+
+// Done for a session past its idle deadline (before the 1 Hz check) re-latches; it never
+// hands the robot back unlatched (#877 review).
+TEST_F(LifecycleKernelTest, ADoneAfterTheIdleDeadlineReLatches) {
+  JogRig rig("kernel_jog_done_expired", jog_params(0.3));
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));  // nothing spun: no 1 Hz tick
+  const auto done = rig.call(rig.stop);
+  ASSERT_TRUE(done.has_value());
+  EXPECT_FALSE(done->success) << done->message;
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_FALSE(rig.node->jog_active());
 }

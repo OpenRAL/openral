@@ -75,6 +75,7 @@ from openral_cli.dataset import dataset_app
 from openral_cli.deploy_sim import deploy_sim_command
 from openral_cli.estop import estop_app
 from openral_cli.install import install_app
+from openral_cli.jog import jog_app
 from openral_cli.prompt import prompt_command
 from openral_cli.security import security_app
 
@@ -3936,6 +3937,7 @@ app.command(
 # `openral estop reset` clears the kernel latch, then (only on success) every
 # HAL/runner latch via /openral/estop_cleared — the dashboard's reset sequence.
 app.add_typer(estop_app, name="estop")
+app.add_typer(jog_app, name="jog")
 app.add_typer(security_app, name="security")
 
 # `openral compliance` — the on-robot compliance log (issue #469).
