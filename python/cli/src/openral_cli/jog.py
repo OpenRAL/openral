@@ -104,17 +104,30 @@ def _relatch_keeping_error(node: object, wait_s: float, cmd: str) -> None:
         )
 
 
+def _start_may_have_opened(progress: set[str]) -> bool:
+    """Whether a start sent and not refused may have opened a session.
+
+    Before the request went out, or after the kernel refused it, none is open (#877 review):
+    stopping then would end another operator's session or restart the cooldown.
+    """
+    return "dispatched" in progress and "refused" not in progress
+
+
 def _session_call(
     cmd: str,
     node: object,
     service: str,
     wait_s: float,
     session: str = "",
+    progress: set[str] | None = None,
 ) -> tuple[str, str]:
     """Call an ``openral_msgs/JogSession``; exit 3 unanswered, 1 refused.
 
     Returns the kernel's message and the response's ``session_id`` (a start's new id).
+    ``progress`` gains ``"dispatched"`` once the request is out and ``"refused"`` once the
+    kernel refused it, so a caller interrupted anywhere knows whether a session may be open.
     """
+    progress = set() if progress is None else progress
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from openral_msgs.srv import JogSession  # noqa: PLC0415  # reason: heavy ROS dep deferred
 
@@ -124,6 +137,7 @@ def _session_call(
     if not client.wait_for_service(timeout_sec=wait_s):
         typer.echo(f"{cmd}: {service} not offered — is operator_jog_enabled on?", err=True)
         raise typer.Exit(code=3)
+    progress.add("dispatched")
     future = client.call_async(JogSession.Request(session_id=session))
     rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
     response = future.result() if future.done() else None
@@ -131,6 +145,7 @@ def _session_call(
         typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
         raise typer.Exit(code=3)
     if not response.success:
+        progress.add("refused")
         typer.echo(f"{cmd}: the kernel refused ({response.message!r}).", err=True)
         raise typer.Exit(code=1)
     return str(response.message), str(response.session_id)
@@ -157,22 +172,22 @@ def jog_start_command(
     try:
         # Opening a session clears the latch: the recorder files it as a reset.
         announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
-        session: str | None = None
+        progress: set[str] = set()
         try:
-            message, session = _session_call(cmd, node, JOG_START_SERVICE, wait_s)
+            message, session = _session_call(
+                cmd, node, JOG_START_SERVICE, wait_s, progress=progress
+            )
             typer.echo(f"{cmd}: {message}")
             n = broadcast_estop_cleared(node, wait_s, cmd)
             typer.echo(
                 f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it."
             )
             typer.echo(f"export {JOG_SESSION_ENV}={session}")
-        except BaseException as exc:
+        except BaseException:
             # From the request on, any exit before the id is printed (unanswered, Ctrl+C, a
             # release not sent) may leave a session nobody holds: stop again, keeping the
-            # original error (#877 review). Only the kernel's own refusal opened nothing,
-            # and a stop then would restart its cooldown.
-            refused = session is None and isinstance(exc, typer.Exit) and exc.exit_code == 1
-            if not refused:
+            # original error (#877 review).
+            if _start_may_have_opened(progress):
                 _relatch_keeping_error(node, wait_s, cmd)
             raise
     finally:

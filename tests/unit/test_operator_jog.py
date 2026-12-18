@@ -206,3 +206,14 @@ def test_a_failed_relatch_never_replaces_the_original_error(
 
     _relatch_keeping_error(object(), 0.1, "test")  # no ROS node: the stop cannot be sent
     assert "press the independent E-STOP" in capsys.readouterr().err
+
+
+def test_a_start_stops_again_only_if_it_may_have_opened_a_session() -> None:
+    """#877 review: no stop before the request went out (discovery timed out or was
+    interrupted) nor after the kernel refused it (Ctrl+C during the refusal message)."""
+    pytest.importorskip("rclpy")
+    from openral_cli.jog import _start_may_have_opened
+
+    assert not _start_may_have_opened(set())
+    assert not _start_may_have_opened({"dispatched", "refused"})
+    assert _start_may_have_opened({"dispatched"})
