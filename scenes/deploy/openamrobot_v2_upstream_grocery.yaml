@@ -17,8 +17,10 @@
 #
 # The robot is upstream's at the recordings' pin (upperbody-sw ea20059 + #169/#109
 # patches), built from its own URDF into OpenRAL's MuJoCo twin (upstream composes its
-# generated bp000 MJCF; the kinematics and the four cameras are the same). Its zero pose
-# is upstream's start keyframe L1000_home (lift 0.0, every arm and finger joint 0).
+# generated bp000 MJCF; the kinematics and the four cameras are the same), plus the
+# totes of upstream's roadmap model. It starts in the roadmap's arm home (MJCF keyframe
+# "home", the manifest's arms_down_pose), not upstream's grocery keyframe L1000_home
+# (every arm joint 0), whose fingers would sit in the tote floors.
 # Lights, headlight, skybox and visual floor are upstream's.
 scene:
   id: openamrobot_v2_upstream_grocery

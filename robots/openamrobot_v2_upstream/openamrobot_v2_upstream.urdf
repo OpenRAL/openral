@@ -1976,170 +1976,338 @@
   </joint>
   <link name="left_tote_link">
     <inertial>
-      <origin xyz="0 0 -0.1" rpy="0 0 0" />
+      <origin xyz="0 0 -0.04" rpy="0 0 0" />
       <mass value="0.8" />
       <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.005" />
     </inertial>
     <visual name="tote_floor">
-      <origin xyz="0 0 -0.005" rpy="0 0 0" />
+      <origin xyz="0 0 -0.002" rpy="0 0 0" />
       <geometry>
-        <box size="0.22 0.18 0.01" />
+        <box size="0.38 0.228 0.004" />
       </geometry>
     </visual>
     <collision name="tote_floor">
-      <origin xyz="0 0 -0.005" rpy="0 0 0" />
+      <origin xyz="0 0 -0.002" rpy="0 0 0" />
       <geometry>
-        <box size="0.22 0.18 0.01" />
+        <box size="0.38 0.228 0.004" />
       </geometry>
     </collision>
     <visual name="tote_wall_front">
-      <origin xyz="0.1075 0 0.01" rpy="0 0 0" />
+      <origin xyz="0.188 0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_front">
-      <origin xyz="0.1075 0 0.01" rpy="0 0 0" />
+      <origin xyz="0.188 0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </collision>
     <visual name="tote_wall_back">
-      <origin xyz="-0.1075 0 0.01" rpy="0 0 0" />
+      <origin xyz="-0.188 0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_back">
-      <origin xyz="-0.1075 0 0.01" rpy="0 0 0" />
+      <origin xyz="-0.188 0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </collision>
     <visual name="tote_wall_outer">
-      <origin xyz="0 0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_outer">
-      <origin xyz="0 0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </collision>
     <visual name="tote_wall_inner">
-      <origin xyz="0 -0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 -0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_inner">
-      <origin xyz="0 -0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 -0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </collision>
-    <visual name="tote_post">
-      <origin xyz="-0.095 -0.075 -0.1575" rpy="0 0 0" />
+    <visual name="tote_rail_outer">
+      <origin xyz="0 0.104 -0.014" rpy="0 0 0" />
       <geometry>
-        <box size="0.03 0.03 0.295" />
+        <box size="0.38 0.02 0.02" />
       </geometry>
     </visual>
-    <collision name="tote_post">
-      <origin xyz="-0.095 -0.075 -0.1575" rpy="0 0 0" />
+    <collision name="tote_rail_outer">
+      <origin xyz="0 0.104 -0.014" rpy="0 0 0" />
       <geometry>
-        <box size="0.03 0.03 0.295" />
+        <box size="0.38 0.02 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_rail_inner">
+      <origin xyz="0 -0.104 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.38 0.02 0.02" />
+      </geometry>
+    </visual>
+    <collision name="tote_rail_inner">
+      <origin xyz="0 -0.104 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.38 0.02 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_rail_front">
+      <origin xyz="0.18 0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </visual>
+    <collision name="tote_rail_front">
+      <origin xyz="0.18 0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_rail_back">
+      <origin xyz="-0.18 0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </visual>
+    <collision name="tote_rail_back">
+      <origin xyz="-0.18 0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_front_outer">
+      <origin xyz="0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_front_outer">
+      <origin xyz="0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_front_inner">
+      <origin xyz="0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_front_inner">
+      <origin xyz="0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_back_outer">
+      <origin xyz="-0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_back_outer">
+      <origin xyz="-0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_back_inner">
+      <origin xyz="-0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_back_inner">
+      <origin xyz="-0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
       </geometry>
     </collision>
   </link>
   <joint name="left_tote_joint" type="fixed">
     <parent link="base_link" />
     <child link="left_tote_link" />
-    <origin xyz="0.03 0.14 0.502" rpy="0 0 0" />
+    <origin xyz="0.19 0.172 0.322" rpy="0 0 0" />
   </joint>
   <link name="right_tote_link">
     <inertial>
-      <origin xyz="0 0 -0.1" rpy="0 0 0" />
+      <origin xyz="0 0 -0.04" rpy="0 0 0" />
       <mass value="0.8" />
       <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.005" />
     </inertial>
     <visual name="tote_floor">
-      <origin xyz="0 -0 -0.005" rpy="0 0 0" />
+      <origin xyz="0 -0 -0.002" rpy="0 0 0" />
       <geometry>
-        <box size="0.22 0.18 0.01" />
+        <box size="0.38 0.228 0.004" />
       </geometry>
     </visual>
     <collision name="tote_floor">
-      <origin xyz="0 -0 -0.005" rpy="0 0 0" />
+      <origin xyz="0 -0 -0.002" rpy="0 0 0" />
       <geometry>
-        <box size="0.22 0.18 0.01" />
+        <box size="0.38 0.228 0.004" />
       </geometry>
     </collision>
     <visual name="tote_wall_front">
-      <origin xyz="0.1075 -0 0.01" rpy="0 0 0" />
+      <origin xyz="0.188 -0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_front">
-      <origin xyz="0.1075 -0 0.01" rpy="0 0 0" />
+      <origin xyz="0.188 -0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </collision>
     <visual name="tote_wall_back">
-      <origin xyz="-0.1075 -0 0.01" rpy="0 0 0" />
+      <origin xyz="-0.188 -0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_back">
-      <origin xyz="-0.1075 -0 0.01" rpy="0 0 0" />
+      <origin xyz="-0.188 -0 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.005 0.18 0.02" />
+        <box size="0.004 0.228 0.1" />
       </geometry>
     </collision>
     <visual name="tote_wall_outer">
-      <origin xyz="0 -0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 -0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_outer">
-      <origin xyz="0 -0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 -0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </collision>
     <visual name="tote_wall_inner">
-      <origin xyz="0 0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </visual>
     <collision name="tote_wall_inner">
-      <origin xyz="0 0.0875 0.01" rpy="0 0 0" />
+      <origin xyz="0 0.112 0.05" rpy="0 0 0" />
       <geometry>
-        <box size="0.21 0.005 0.02" />
+        <box size="0.372 0.004 0.1" />
       </geometry>
     </collision>
-    <visual name="tote_post">
-      <origin xyz="-0.095 0.075 -0.1575" rpy="0 0 0" />
+    <visual name="tote_rail_outer">
+      <origin xyz="0 -0.104 -0.014" rpy="0 0 0" />
       <geometry>
-        <box size="0.03 0.03 0.295" />
+        <box size="0.38 0.02 0.02" />
       </geometry>
     </visual>
-    <collision name="tote_post">
-      <origin xyz="-0.095 0.075 -0.1575" rpy="0 0 0" />
+    <collision name="tote_rail_outer">
+      <origin xyz="0 -0.104 -0.014" rpy="0 0 0" />
       <geometry>
-        <box size="0.03 0.03 0.295" />
+        <box size="0.38 0.02 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_rail_inner">
+      <origin xyz="0 0.104 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.38 0.02 0.02" />
+      </geometry>
+    </visual>
+    <collision name="tote_rail_inner">
+      <origin xyz="0 0.104 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.38 0.02 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_rail_front">
+      <origin xyz="0.18 -0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </visual>
+    <collision name="tote_rail_front">
+      <origin xyz="0.18 -0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_rail_back">
+      <origin xyz="-0.18 -0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </visual>
+    <collision name="tote_rail_back">
+      <origin xyz="-0.18 -0 -0.014" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.188 0.02" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_front_outer">
+      <origin xyz="0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_front_outer">
+      <origin xyz="0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_front_inner">
+      <origin xyz="0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_front_inner">
+      <origin xyz="0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_back_outer">
+      <origin xyz="-0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_back_outer">
+      <origin xyz="-0.18 -0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </collision>
+    <visual name="tote_leg_back_inner">
+      <origin xyz="-0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
+      </geometry>
+    </visual>
+    <collision name="tote_leg_back_inner">
+      <origin xyz="-0.18 0.104 -0.074" rpy="0 0 0" />
+      <geometry>
+        <box size="0.02 0.02 0.1" />
       </geometry>
     </collision>
   </link>
   <joint name="right_tote_joint" type="fixed">
     <parent link="base_link" />
     <child link="right_tote_link" />
-    <origin xyz="0.03 -0.14 0.502" rpy="0 0 0" />
+    <origin xyz="0.19 -0.172 0.322" rpy="0 0 0" />
   </joint>
 </robot>

@@ -4,7 +4,9 @@
 # 415817f) in upstream's grocery dark store (openamr-upperbody-sw #169, the same store as
 # scenes/deploy/openamrobot_v2_upstream_grocery.yaml), with upstream's own robot
 # (robots/openamrobot_v2_upstream) and its four cameras, rendered at the Gym's 640x480.
-# The twin starts in upstream's L1000_home keyframe (lift 0.0, every arm joint 0).
+# The twin starts in the roadmap arm home (lift 0.0, elbows bent; the robot's
+# arms_down_pose), not upstream's L1000_home (every arm joint 0): the robot carries the
+# roadmap model's totes, and hanging arms would reach into them.
 #
 # Action: one target per robots/openamrobot_v2_upstream/robot.yaml joint, 20 values per 30 Hz tick:
 # base_x, base_y, base_yaw (unactuated, ignored), lift_joint, left_joint1..7, left_gripper,

@@ -9,11 +9,11 @@
 # (oa_embodied_ai gym config robots/bp000). upstream/combined_robot.urdf is its
 # `combined_robot.xacro` expansion (defaults + sim_dynamics:=on), vendored byte-for-byte;
 # openamrobot_v2_upstream.urdf drops its <ros2_control>/<transmission> blocks and adds
-# the side totes (tools/openamrobot_v2_urdf.py). The xacro pins openarm_description@14ff67b and
+# the roadmap model's totes (tools/openamrobot_v2_urdf.py). The xacro pins openarm_description@14ff67b and
 # openamr-platform-sw@2ac4070.
 #
 # This differs from robots/openamrobot_v2 (OpenRAL's restock robot) in the cameras and in
-# OpenRAL's two side totes (below; tools/openamrobot_v2_urdf.py TOTE). The cameras:
+# the totes and arm home of upstream's roadmap model (below; README "Totes"). The cameras:
 # that one moves the wrist cameras to OpenArm's wrist mount and the head ZED onto the
 # OpenArm shelf cell's view, and renders OpenArm's calibrated intrinsics, the views the
 # OpenArm rSkills were trained on. Here the four cameras are upstream's, with the fields
@@ -49,24 +49,27 @@ footprint_polygon:
   - [0.315, 0.29]
 base_kinematics: "differential"
 
-# Arms hanging beside the column, lift down: inside the footprint. The runner parks the arms here before every drive; the reasoner may ask for
-# it before a manipulation skill. The Isaac aisle scenes spawn in this pose (their
-# initial_joint_positions). Grippers are never commanded by it.
+# Upstream's roadmap home (docs.openamrobot.ai/assets/roadmap/robot.html ARM_POSE), lift
+# down: elbows bent, hands forward over the base front, 0.2 m clear of the totes. Arms
+# hanging straight down (every joint 0, upstream's grocery keyframe L1000_home) would put
+# the fingers 26 mm into the tote floors. The twin starts here (MJCF keyframe "home",
+# keyframe_index below) and the runner parks the arms here before every drive. Grippers
+# are never commanded by it.
 arms_down_pose:
   lift_joint: 0.0
-  left_joint1: 0.0
-  left_joint2: -0.45
+  left_joint1: 0.25
+  left_joint2: -0.12
   left_joint3: 0.0
-  left_joint4: 0.0
+  left_joint4: 1.9
   left_joint5: 0.0
-  left_joint6: 0.0
+  left_joint6: -0.78
   left_joint7: 0.0
-  right_joint1: 0.0
-  right_joint2: 0.45
+  right_joint1: -0.25
+  right_joint2: 0.12
   right_joint3: 0.0
-  right_joint4: 0.0
+  right_joint4: 1.9
   right_joint5: 0.0
-  right_joint6: 0.0
+  right_joint6: 0.78
   right_joint7: 0.0
 
 # Where the restock policy's "go to home position" prompt leaves the arms: the median end
@@ -636,6 +639,7 @@ sim:
       read_mode: "passthrough"
       write_mode: "passthrough"
   seed_ctrl_from_qpos: true
+  keyframe_index: 0  # "home": arms_down_pose (_openamrobot_v2_assets._UPSTREAM_HOME)
 
 mimic_joints:
   - name: "openarm_left_finger_joint2"
@@ -753,16 +757,16 @@ fixed_attachments:
     child_link: "openarm_right_base_link"
     origin_xyz: [0.18, -0.031, 0.166]
     origin_rpy: [0, 0, 0]
-  # OpenRAL's side totes (tools/openamrobot_v2_urdf.py TOTE), rigid on base_link.
+  # Upstream's roadmap totes (tools/openamrobot_v2_urdf.py TOTE), rigid on base_link.
   - name: "left_tote_joint"
     parent_link: "base_link"
     child_link: "left_tote_link"
-    origin_xyz: [0.03, 0.14, 0.502]
+    origin_xyz: [0.19, 0.172, 0.322]
     origin_rpy: [0, 0, 0]
   - name: "right_tote_joint"
     parent_link: "base_link"
     child_link: "right_tote_link"
-    origin_xyz: [0.03, -0.14, 0.502]
+    origin_xyz: [0.19, -0.172, 0.322]
     origin_rpy: [0, 0, 0]
 
 # ARMS: imported from robots/openarm/robot.yaml `collision_geometry` (box + hull per
@@ -851,44 +855,86 @@ collision_geometry:
   - link_name: "lift_carriage_link"
     shape: { shape: "box", half_extents_m: [0.1058, 0.0277, 0.2360] }
     origin_xyz_rpy: [0.0000, 0.0000, -0.2350, 0.0000, 0.0000, 0.0000]
-  # Side totes: one box per part (floor, four 2 cm walls, post), +1 mm per side, so the
-  # inside stays free: a finger over the floor is not a contact, a finger on it is.
+  # Totes: one box per part (floor, four 10 cm walls, rail frame, four legs), +1 mm per
+  # side, so the inside stays free: a finger over the floor is no contact, on it is.
   - link_name: "left_tote_link"  # floor
-    shape: { shape: "box", half_extents_m: [0.1110, 0.0910, 0.0060] }
-    origin_xyz_rpy: [0.0000, 0.0000, -0.0050, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1910, 0.1150, 0.0030] }
+    origin_xyz_rpy: [0.0000, 0.0000, -0.0020, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_front
-    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
-    origin_xyz_rpy: [0.1075, 0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
+    origin_xyz_rpy: [0.1880, 0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_back
-    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
-    origin_xyz_rpy: [-0.1075, 0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
+    origin_xyz_rpy: [-0.1880, 0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_outer
-    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
-    origin_xyz_rpy: [0.0000, 0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, 0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "left_tote_link"  # wall_inner
-    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
-    origin_xyz_rpy: [0.0000, -0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
-  - link_name: "left_tote_link"  # post
-    shape: { shape: "box", half_extents_m: [0.0160, 0.0160, 0.1485] }
-    origin_xyz_rpy: [-0.0950, -0.0750, -0.1575, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, -0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # rail_outer
+    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, 0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # rail_inner
+    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, -0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # rail_front
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
+    origin_xyz_rpy: [0.1800, 0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # rail_back
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
+    origin_xyz_rpy: [-0.1800, 0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # leg_front_outer
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # leg_front_inner
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # leg_back_outer
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [-0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # leg_back_inner
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [-0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # floor
-    shape: { shape: "box", half_extents_m: [0.1110, 0.0910, 0.0060] }
-    origin_xyz_rpy: [0.0000, -0.0000, -0.0050, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1910, 0.1150, 0.0030] }
+    origin_xyz_rpy: [0.0000, -0.0000, -0.0020, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_front
-    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
-    origin_xyz_rpy: [0.1075, -0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
+    origin_xyz_rpy: [0.1880, -0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_back
-    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
-    origin_xyz_rpy: [-0.1075, -0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.0030, 0.1150, 0.0510] }
+    origin_xyz_rpy: [-0.1880, -0.0000, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_outer
-    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
-    origin_xyz_rpy: [0.0000, -0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, -0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
   - link_name: "right_tote_link"  # wall_inner
-    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
-    origin_xyz_rpy: [0.0000, 0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
-  - link_name: "right_tote_link"  # post
-    shape: { shape: "box", half_extents_m: [0.0160, 0.0160, 0.1485] }
-    origin_xyz_rpy: [-0.0950, 0.0750, -0.1575, 0.0000, 0.0000, 0.0000]
+    shape: { shape: "box", half_extents_m: [0.1870, 0.0030, 0.0510] }
+    origin_xyz_rpy: [0.0000, 0.1120, 0.0500, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # rail_outer
+    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, -0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # rail_inner
+    shape: { shape: "box", half_extents_m: [0.1910, 0.0110, 0.0110] }
+    origin_xyz_rpy: [0.0000, 0.1040, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # rail_front
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
+    origin_xyz_rpy: [0.1800, -0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # rail_back
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0950, 0.0110] }
+    origin_xyz_rpy: [-0.1800, -0.0000, -0.0140, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # leg_front_outer
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # leg_front_inner
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # leg_back_outer
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [-0.1800, -0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # leg_back_inner
+    shape: { shape: "box", half_extents_m: [0.0110, 0.0110, 0.0510] }
+    origin_xyz_rpy: [-0.1800, 0.1040, -0.0740, 0.0000, 0.0000, 0.0000]
 
 schema_version: "0.2"
 

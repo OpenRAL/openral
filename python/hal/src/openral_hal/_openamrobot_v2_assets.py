@@ -99,6 +99,18 @@ _UPSTREAM_CAMERAS: tuple[tuple[str, str, float], ...] = (
     ("left_wrist_camera", "left_wrist_camera_optical_frame", 45.0),
     ("right_wrist_camera", "right_wrist_camera_optical_frame", 45.0),
 )
+#: ``openamrobot_v2_upstream``'s start pose, its MJCF keyframe ``home`` (the manifest's
+#: ``arms_down_pose``, ``keyframe_index: 0``): upstream's roadmap home (ARM_POSE of
+#: docs.openamrobot.ai/assets/roadmap/robot.html), elbows bent over the base front and
+#: 0.2 m clear of the totes. Every joint at 0 would put the fingers into the tote floors.
+_UPSTREAM_HOME: tuple[tuple[str, float], ...] = tuple(
+    (f"openarm_{side}_joint{i + 1}", v)
+    for side, pose in (
+        ("left", (0.25, -0.12, 0.0, 1.9, 0.0, -0.78, 0.0)),
+        ("right", (-0.25, 0.12, 0.0, 1.9, 0.0, 0.78, 0.0)),
+    )
+    for i, v in enumerate(pose)
+)
 
 # Upstream's simulator joint dynamics (openamr-upperbody-sw
 # config/sim_dynamics/openarm_v2.yaml, vendored unchanged). The URDF is expanded with
@@ -218,7 +230,31 @@ def _mujoco_urdf(urdf_xml: str, alias_dir: Path) -> str:
     return re.sub(r"(<robot\b[^>]*>)", r"\1" + compiler, xml, count=1)
 
 
-def _build(urdf_xml: str, alias_dir: Path, cameras: tuple[tuple[str, str, float], ...]) -> str:
+def _set_home_key(spec: Any, home: tuple[tuple[str, float], ...]) -> None:  # noqa: ANN401  # reason: mujoco.MjSpec
+    """Make ``home`` the spec's only keyframe: its ``qpos0`` with the ``home`` joints set.
+
+    Rebuilt whole after every body is added: MuJoCo pads a short keyframe with zeros,
+    which would teleport a free body (a store product) to the origin.
+    """
+    import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
+
+    for key in list(spec.keys):
+        spec.delete(key)
+    if not home:
+        return
+    model = spec.compile()
+    qpos = model.qpos0.copy()
+    for joint, value in home:
+        qpos[model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint)]] = value
+    spec.add_key(name="home", qpos=qpos.tolist())
+
+
+def _build(
+    urdf_xml: str,
+    alias_dir: Path,
+    cameras: tuple[tuple[str, str, float], ...],
+    home: tuple[tuple[str, float], ...] = (),
+) -> str:
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
 
     spec = mujoco.MjSpec.from_string(_mujoco_urdf(urdf_xml, alias_dir))
@@ -330,6 +366,7 @@ def _build(urdf_xml: str, alias_dir: Path, cameras: tuple[tuple[str, str, float]
     spec.worldbody.add_light(
         pos=[0, 0, 4], dir=[0, 0, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL
     )
+    _set_home_key(spec, home)
     spec.compile()
     return str(spec.to_xml())
 
@@ -338,20 +375,26 @@ def ensure_openamrobot_v2_upstream_mjcf() -> str:
     """Return the cached MJCF of upstream's own robot (``openarm:openamrobot_v2_upstream``).
 
     The same twin build as ``ensure_openamrobot_v2_mjcf`` from upstream's URDF, with
-    upstream's four cameras (``base_camera``, ``head_camera``, ``left/right_wrist_camera``).
+    upstream's four cameras (``base_camera``, ``head_camera``, ``left/right_wrist_camera``)
+    and one keyframe, ``home`` (``_UPSTREAM_HOME``), which the twin starts in.
 
     Example:
         >>> import mujoco
         >>> m = mujoco.MjModel.from_xml_path(ensure_openamrobot_v2_upstream_mjcf())
         >>> [m.camera(i).name for i in range(m.ncam)]
         ['base_camera', 'head_camera', 'left_wrist_camera', 'right_wrist_camera']
+        >>> m.nkey, m.key(0).name
+        (1, 'home')
     """
-    return ensure_openamrobot_v2_mjcf(OPENAMROBOT_V2_UPSTREAM_URDF, _UPSTREAM_CAMERAS)
+    return ensure_openamrobot_v2_mjcf(
+        OPENAMROBOT_V2_UPSTREAM_URDF, _UPSTREAM_CAMERAS, _UPSTREAM_HOME
+    )
 
 
 def ensure_openamrobot_v2_mjcf(
     urdf_path: Path = OPENAMROBOT_V2_URDF,
     cameras: tuple[tuple[str, str, float], ...] = _OPENRAL_CAMERAS,
+    home: tuple[tuple[str, float], ...] = (),
 ) -> str:
     """Return the cached OpenAMRobot 2.0 MJCF path, building it on first use.
 
@@ -378,7 +421,7 @@ def ensure_openamrobot_v2_mjcf(
     # The mesh aliases point into the pinned clones: a bumped pin is a new entry.
     pins = f"{_openarm_description_assets._PINNED_SHA}:{_openamrobot_platform_assets._PINNED_SHA}"
     key = hashlib.sha256(
-        builder + urdf_xml.encode() + pins.encode() + repr(cameras).encode()
+        builder + urdf_xml.encode() + pins.encode() + repr((cameras, home)).encode()
     ).hexdigest()[:16]
     base = Path(os.environ.get("OPENRAL_CACHE_DIR") or Path.home() / ".cache" / "openral")
     out = base / "openamrobot_v2" / key / "openamrobot_v2.xml"
@@ -390,7 +433,7 @@ def ensure_openamrobot_v2_mjcf(
     staging = out.parent.with_name(f".{key}.{uuid.uuid4().hex}")
     (staging / "meshes").mkdir(parents=True)
     try:
-        xml = _build(urdf_xml, staging / "meshes", cameras)
+        xml = _build(urdf_xml, staging / "meshes", cameras, home)
         (staging / out.name).write_text(xml.replace(str(staging), str(out.parent)))
         try:
             staging.rename(out.parent)
@@ -685,5 +728,6 @@ with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
                 **_OBJECT_CONTACT,
             )
             body.add_site(name=f"{obj['name']}_site", size=[0.004, 0, 0], rgba=[1, 1, 1, 0])
+    _set_home_key(spec, _UPSTREAM_HOME)  # the twin's, rebuilt over the store's bodies
     spec.compile()
     return str(spec.to_xml()), twin.parent / "meshes"

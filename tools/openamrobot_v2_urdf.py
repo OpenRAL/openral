@@ -1,9 +1,8 @@
 """Build the two OpenAMRobot 2.0 URDFs from upstream's vendored expansions.
 
 ``openamrobot_v2_upstream`` is upstream's robot as upstream ships it, its expansion with
-the ``<ros2_control>``/``<transmission>`` blocks dropped (see below), plus OpenRAL's two
-side totes (``TOTE``): flat 2 cm-lipped trays beside the lift column for the arms to set
-products on. The rest of
+the ``<ros2_control>``/``<transmission>`` blocks dropped (see below), plus the two totes
+of upstream's roadmap model (``TOTE``), one under each arm on a riser over the base. The rest of
 this docstring is about ``openamrobot_v2``, upstream's URDF plus OpenRAL's camera overlay.
 
 ``robots/openamrobot_v2/upstream/combined_robot.urdf`` is upstream's own expansion of
@@ -69,23 +68,26 @@ CAMERA_MOUNTS: dict[str, tuple[str | None, str, str]] = {
     "head_camera_mount_joint": (None, "0.258568 0.027277 0.267553", "-0.028403 0.621812 -0.00224"),
     "head_camera_optical_joint": (None, "0.0025 0 0", "-1.5707963267948966 0 -1.5707963267948966"),
 }
-#: The side totes on ``openamrobot_v2_upstream`` (OpenRAL's addition, not upstream's), one
-#: per side, fixed to ``base_link`` beside the lift column. Floor top 0.60 m above the
-#: floor, inside 0.21 x 0.17 m, 2 cm walls 5 mm thick, on one 3 cm post from the base deck.
-#: Sized by a top-down reach sweep of the arms at lift 0 (robots/openamrobot_v2_upstream
-#: README "Side totes"). Values: outer x/y extent (base_link frame), floor top z above
-#: base_link, floor and wall thickness, wall height, post side.
+#: The totes on ``openamrobot_v2_upstream``, one under each arm beside the lift column:
+#: upstream's roadmap model (docs.openamrobot.ai/assets/roadmap/robot.html, 2026-12-14:
+#: ``wt = {L: .38, W: .228, H: .2, X0: 0, YIN: .058, WALL: .004}`` on its default 120 mm
+#: riser over the 0.296 m base cover), but with 10 cm walls where upstream draws 20 cm:
+#: in a top-down reach sweep 31 of 45 grasp poses inside clear the walls at 10 cm and
+#: 11 at 20 cm (robots/openamrobot_v2_upstream README "Totes"). The riser is upstream's:
+#: a 2 cm rail frame under the floor on four 2 cm legs. Values: outer x/y extent
+#: (base_link frame), floor top z above base_link, floor and wall thickness, wall
+#: height above the floor, rail/leg side, base cover top z above base_link.
 TOTE: dict[str, float] = {
-    "x_min": -0.08,
-    "x_max": 0.14,
-    "y_inner": 0.05,
-    "y_outer": 0.23,
-    "floor_z": 0.502,  # 0.60 m above the floor: base_link sits 0.098 m up
-    "floor": 0.01,
-    "wall": 0.005,
-    "wall_height": 0.02,
-    "post": 0.03,
-    "deck_z": 0.197,  # base deck top (0.295 m above the floor)
+    "x_min": 0.0,
+    "x_max": 0.38,
+    "y_inner": 0.058,
+    "y_outer": 0.286,
+    "floor_z": 0.322,  # 0.296 cover + 0.120 riser + 0.004 floor, less base_link's 0.098
+    "floor": 0.004,
+    "wall": 0.004,
+    "wall_height": 0.10,
+    "rail": 0.02,
+    "cover_z": 0.198,  # base cover top (0.296 m above the floor)
 }
 #: Top-level elements that configure ros2_control, not the robot's kinematics.
 NON_DESCRIPTION_TAGS: tuple[str, ...] = ("ros2_control", "transmission")
@@ -124,21 +126,26 @@ def _tote_boxes() -> list[tuple[str, tuple[float, float, float], tuple[float, fl
     """
     t = TOTE
     lx, ly = t["x_max"] - t["x_min"], t["y_outer"] - t["y_inner"]
-    w, h = t["wall"], t["wall_height"]
-    post_h = t["floor_z"] - t["floor"] - t["deck_z"]
-    return [
-        ("floor", (lx, ly, t["floor"]), (0.0, 0.0, -t["floor"] / 2)),
+    w, h, f, r = t["wall"], t["wall_height"], t["floor"], t["rail"]
+    rail_z = -f - r / 2
+    leg_h = t["floor_z"] - f - r - t["cover_z"]
+    leg_z = -f - r - leg_h / 2
+    boxes = [
+        ("floor", (lx, ly, f), (0.0, 0.0, -f / 2)),
         ("wall_front", (w, ly, h), (lx / 2 - w / 2, 0.0, h / 2)),
         ("wall_back", (w, ly, h), (-lx / 2 + w / 2, 0.0, h / 2)),
         ("wall_outer", (lx - 2 * w, w, h), (0.0, ly / 2 - w / 2, h / 2)),
         ("wall_inner", (lx - 2 * w, w, h), (0.0, -ly / 2 + w / 2, h / 2)),
-        # Under the inner back corner: clear of the arms reaching in from the front.
-        (
-            "post",
-            (t["post"], t["post"], post_h),
-            (-lx / 2 + t["post"] / 2, -ly / 2 + t["post"] / 2, -t["floor"] - post_h / 2),
-        ),
+        ("rail_outer", (lx, r, r), (0.0, ly / 2 - r / 2, rail_z)),
+        ("rail_inner", (lx, r, r), (0.0, -ly / 2 + r / 2, rail_z)),
+        ("rail_front", (r, ly - 2 * r, r), (lx / 2 - r / 2, 0.0, rail_z)),
+        ("rail_back", (r, ly - 2 * r, r), (-lx / 2 + r / 2, 0.0, rail_z)),
     ]
+    for fx, fname in ((1, "front"), (-1, "back")):
+        for sy, sname in ((1, "outer"), (-1, "inner")):
+            centre = (fx * (lx / 2 - r / 2), sy * (ly / 2 - r / 2), leg_z)
+            boxes.append((f"leg_{fname}_{sname}", (r, r, leg_h), centre))
+    return boxes
 
 
 def _fmt(values: tuple[float, ...]) -> str:
@@ -152,7 +159,7 @@ def _add_totes(root: ET.Element) -> None:
     for side, sign in (("left", 1.0), ("right", -1.0)):
         link = ET.SubElement(root, "link", name=f"{side}_tote_link")
         inertial = ET.SubElement(link, "inertial")
-        ET.SubElement(inertial, "origin", xyz="0 0 -0.1", rpy="0 0 0")
+        ET.SubElement(inertial, "origin", xyz="0 0 -0.04", rpy="0 0 0")
         ET.SubElement(inertial, "mass", value="0.8")
         ET.SubElement(
             inertial, "inertia", ixx="0.005", ixy="0", ixz="0", iyy="0.005", iyz="0", izz="0.005"

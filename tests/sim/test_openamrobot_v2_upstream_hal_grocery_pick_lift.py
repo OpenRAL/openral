@@ -178,10 +178,10 @@ def test_idle_arms_never_succeed() -> None:
         r.close()
 
 
-@pytest.mark.parametrize("y", [0.14, -0.14])
-def test_a_product_rests_in_each_side_tote(y: float) -> None:
-    """Dropped over a side tote, the product settles on its floor (top 0.60 m), not through it."""
-    r = _rollout(product_pose=[0.03, y, 0.68, 1.0, 0.0, 0.0, 0.0])
+@pytest.mark.parametrize("y", [0.172, -0.172])
+def test_a_product_rests_in_each_robot_tote(y: float) -> None:
+    """Dropped into a robot tote, the product settles on its floor (top 0.42 m), not through it."""
+    r = _rollout(product_pose=[0.19, y, 0.55, 1.0, 0.0, 0.0, 0.0])
     try:
         row = r.reset(seed=0)["state"].astype(np.float32)
         for _ in range(60):
@@ -189,7 +189,45 @@ def test_a_product_rests_in_each_side_tote(y: float) -> None:
         m, d = r._twin.model, r._twin.data
         assert m is not None and d is not None
         z = float(d.xpos[m.body("target_product").id][2])
-        assert z == pytest.approx(0.60 + 0.07, abs=0.002)  # half the 0.14 m product up
+        assert z == pytest.approx(0.42 + 0.07, abs=0.002)  # half the 0.14 m product up
+    finally:
+        r.close()
+
+
+def test_the_arms_start_in_the_roadmap_home_clear_of_the_totes() -> None:
+    """The twin starts in the manifest's arms_down_pose, every arm geom clear of the totes.
+
+    Conservative: each arm geom's bounding sphere against each tote box (robot geoms
+    raise no contacts with each other, and mj_geomDistance misjudges mesh-box pairs).
+    """
+    r = _rollout(product_pose=_TRAIN_00000)
+    try:
+        state = r.reset(seed=0)["state"]
+        description = r._twin.description
+        assert description.arms_down_pose is not None
+        names = [j.name for j in description.joints]
+        for joint, value in description.arms_down_pose.items():
+            assert state[names.index(joint)] == pytest.approx(value, abs=0.02), joint
+        m, d = r._twin.model, r._twin.data
+        assert m is not None and d is not None
+        body = [m.body(m.geom_bodyid[g]).name for g in range(m.ngeom)]
+        boxes = [g for g in range(m.ngeom) if body[g] in ("left_tote_link", "right_tote_link")]
+        arms = [g for g in range(m.ngeom) if body[g].startswith("openarm_")]
+        gap = min(
+            float(
+                np.linalg.norm(
+                    np.maximum(
+                        np.abs(d.geom_xmat[t].reshape(3, 3).T @ (d.geom_xpos[g] - d.geom_xpos[t]))
+                        - m.geom_size[t],
+                        0.0,
+                    )
+                )
+                - m.geom_rbound[g]
+            )
+            for g in arms
+            for t in boxes
+        )
+        assert gap > 0.05
     finally:
         r.close()
 

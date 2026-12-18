@@ -244,6 +244,11 @@ _UNADJUDICATED: dict[str, str] = {
     # one), so the kernel trips correctly. The twin rests at keyframe 0 instead, checked
     # below; a declared rest pose (an SRDF home) is the WG item that retires this entry.
     "aloha_bimanual": "q = 0 crosses the two arms (meshes 45 mm deep); its rest is keyframe 0",
+    # q = 0 hangs both arms straight down into the totes of upstream's roadmap model: the
+    # finger links sit 29 mm into the tote floors, so the kernel trips correctly. The
+    # robot never rests there: its twin starts and its runner parks in arms_down_pose
+    # (MJCF keyframe "home"), checked below.
+    "openamrobot_v2_upstream": "q = 0 puts the fingers in the tote floors; rests at arms_down_pose",
 }
 
 
@@ -519,4 +524,12 @@ def test_aloha_rests_clear_at_its_twins_keyframe() -> None:
             (u0, x0), (u1, x1) = joint.urdf_curve[0], joint.urdf_curve[-1]
             value = u0 + (value - x0) * (u1 - u0) / (x1 - x0)
         q[joint.name] = value
+    assert _tripping_pairs(robot, q) == []
+
+
+def test_openamrobot_v2_upstream_rests_clear_at_its_arms_down_pose() -> None:
+    """Where the twin starts and the runner parks (``arms_down_pose``) nothing trips."""
+    robot = _load("openamrobot_v2_upstream")
+    assert robot.arms_down_pose is not None
+    q = {j.name: 0.0 for j in robot.joints} | robot.arms_down_pose
     assert _tripping_pairs(robot, q) == []
