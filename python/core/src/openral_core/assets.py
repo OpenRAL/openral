@@ -358,6 +358,10 @@ def _resolve_openarm(variant: str, kind: AssetKind) -> Path:
         try:
             return Path(build())
         except ROSConfigError as exc:  # a mesh fetch, missing URDF or MuJoCo compile error
+            # A mesh clone that could not be fetched stays a fetch failure (offline hosts
+            # skip on it); anything else is a broken asset.
+            if isinstance(exc.__cause__, AssetFetchError):
+                raise AssetFetchError(f"openarm:{variant}: {exc}") from exc
             raise AssetRefError(f"openarm:{variant}: {exc}") from exc
     raise AssetRefError(
         f"unknown openarm variant {variant!r}; expected 'bimanual', 'anvil_v2_bimanual', "
