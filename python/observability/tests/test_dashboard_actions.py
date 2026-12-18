@@ -556,6 +556,24 @@ async def test_prompts_go_through_the_persistent_publisher(
 # ── #847 operator jog ─────────────────────────────────────────────────────────
 
 
+async def _kernel_verdict(store: TelemetryStore, log: Path, detail: str, steps: int = 1) -> None:
+    """The safety kernel's numbered verdict on ``/openral/safety_status``, once the step is out.
+
+    The status subscriber is the process boundary: this feeds the store as it would.
+    """
+    await _until(lambda: sum("/openral/jog_step" in c for c in _calls(log)) >= steps)
+    admitted = " admitted: " in detail
+    store.set_safety_status(
+        latched=False,
+        drop_reason=112 if admitted else 113,
+        drop_reason_label="DROP_JOG_ACTIVE" if admitted else "DROP_JOG_REFUSED",
+        detail=detail,
+        rskill_id="",
+        trace_id="",
+        stamp_unix=time.time(),
+    )
+
+
 def _jog_manifest() -> RobotManifest:
     robot = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml"))
     return build_robot_manifest(
@@ -588,12 +606,23 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
             )
         ]
         step_args = {"joint": joint.name, "delta": -0.01}
-        step = await client.post("/api/actions/jog", json={"args": step_args})
+        step, _ = await asyncio.gather(
+            client.post("/api/actions/jog", json={"args": step_args}),
+            _kernel_verdict(store, log, f"jog step 1 admitted: {joint.name} -0.010000 rad"),
+        )
+        refused, _ = await asyncio.gather(
+            client.post("/api/actions/jog", json={"args": step_args}),
+            _kernel_verdict(store, log, "jog step 2 refused: dof 0 ... (no latch)", steps=2),
+        )
         stop = await client.post("/api/actions/jog_stop", json={"args": {}})
     assert start.status_code == 200, start.text
     assert store.snapshot()["topics"]["safety"]["estopped"] is False
     assert [r.status_code for r in bad] == [400, 400, 400, 400]
+    # Each step answers with the kernel's own verdict, never a bare "delivered".
     assert step.status_code == 200, step.text
+    assert step.json()["detail"] == f"step 1: {joint.name} -0.010000 rad"
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"] == "jog step refused: dof 0 ... (no latch)"
     assert stop.status_code == 200, stop.text
     calls = _calls(log)
     sid = "ab" * 16  # the id the kernel returned, kept server-side and sent back with each call
@@ -609,8 +638,31 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
     assert [(a["action"], a["detail"]) for a in _announced(log)] == [
         ("estop_reset", "jog_start"),
         ("jog", f"{joint.name} -0.01"),
+        ("jog", f"{joint.name} -0.01"),
         ("jog", "stop"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_jog_step_without_a_kernel_verdict_is_not_reported_done(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step the kernel never answers (an old verdict only) is a 504, never "done"."""
+    import openral_observability.dashboard.app as dashboard_app
+
+    monkeypatch.setattr(dashboard_app, "_JOG_VERDICT_WAIT_S", 0.3)
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        app.state.jog_session = ("a" * 32, "127.0.0.1")
+        await _kernel_verdict(store, log, "jog step 7 admitted: an earlier step", steps=0)
+        resp = await c.post("/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}})
+    assert resp.status_code == 504, resp.text
+    assert [c for c in _calls(log) if "/openral/jog_step" in c], "the step was sent"
 
 
 @pytest.mark.asyncio

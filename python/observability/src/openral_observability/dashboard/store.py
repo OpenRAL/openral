@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import json
 import math
+import re
 import statistics
 import sys
 import threading
@@ -245,6 +246,10 @@ _UNIT_IDENTITY_KEYS = (semconv.UNIT_SERIAL, semconv.ORG_ID, semconv.SITE_ID)
 """Resource attributes carried onto each dashboard log event (issue #467)."""
 
 
+#: #847: a jog-step verdict in ``SafetyStatus.detail`` (``TelemetryStore.jog_verdict``).
+_JOG_VERDICT = re.compile(r"jog step (?P<n>\d+) (?P<outcome>admitted|refused): (?P<text>.*)", re.S)
+
+
 @dataclass(frozen=True)
 class TelemetryEvent:
     """One event surfaced on the dashboard event log.
@@ -414,6 +419,8 @@ class TelemetryStore:
         # (``set_safety_status``): a release awaited across a newer stop must not clear it
         # (``clear_estopped_if``, and the HAL release in ``app``).
         self._estop_generation = 0
+        # #847: the safety kernel's last numbered jog verdict (``jog_verdict``).
+        self._jog_verdict: tuple[int, bool, str] | None = None
         # All distinct service.name values seen this run. A deploy graph has
         # many nodes (openral.runtime, openral.hal.<robot>, openral.reasoner,
         # …), each its own OTLP resource; the Identity card's "service" must
@@ -681,6 +688,17 @@ class TelemetryStore:
         self._publish(payload)
 
     @property
+    def jog_verdict(self) -> tuple[int, bool, str] | None:
+        """The safety kernel's last jog-step verdict: ``(number, admitted, text)``, or ``None``.
+
+        #847. The kernel publishes every verdict on ``/openral/safety_status`` as
+        ``jog step <n> admitted: ...`` or ``jog step <n> refused: ...``; ``n`` counts every
+        verdict, so a step's sender tells its own from an earlier one.
+        """
+        with self._lock:
+            return self._jog_verdict
+
+    @property
     def estop_generation(self) -> int:
         """How many stops were recorded: E-STOP presses and kernel latch edges.
 
@@ -814,6 +832,13 @@ class TelemetryStore:
             # /openral/estop_reset`) clears it, but only as a latched -> released
             # transition. A publisher that never latches (one that does not follow
             # /openral/estop) cannot clear an operator E-STOP the dashboard recorded.
+            verdict = _JOG_VERDICT.match(str(detail))
+            if verdict is not None:
+                self._jog_verdict = (
+                    int(verdict["n"]),
+                    verdict["outcome"] == "admitted",
+                    verdict["text"],
+                )
             if latched:
                 self._topics["safety"]["estopped"] = True
                 if not was_latched:  # a new stop: a release awaited across it must not clear it

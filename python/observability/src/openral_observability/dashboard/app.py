@@ -773,39 +773,70 @@ async def _jog_service_response(
     ), new_id
 
 
-async def _jog_step_response(session_id: str, joint: str, delta: float) -> JSONResponse:
-    """Send one jog step to the safety kernel's ``/openral/jog_step`` (#847).
+#: #847: how long a jog step waits for the safety kernel's verdict on ``/openral/safety_status``.
+_JOG_VERDICT_WAIT_S = 3.0
 
-    The kernel turns it into a ramp from the measured pose and runs every open check;
-    whether it moved is on ``/openral/safety_status`` (``DROP_JOG_REFUSED`` when not).
-    ``accepted`` here means delivered to the kernel, never admitted.
+
+async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
+    session_id: str, joint: str, delta: float, estop: Any = None, store: Any = None
+) -> JSONResponse:
+    """Send one jog step to the safety kernel's ``/openral/jog_step`` and return its verdict.
+
+    #847. The kernel turns the step into a ramp, runs every open check, and publishes a
+    numbered verdict on ``/openral/safety_status`` (``jog step <n> admitted|refused: ...``,
+    ``TelemetryStore.jog_verdict``). With ``store``: 200 when admitted, 409 with the
+    kernel's reason when refused, 504 when no verdict comes (a step the kernel ignores, as
+    one with another session's id, has none). Without ``store``, ``accepted`` only means
+    delivered. Sent on the dashboard's persistent node (``estop``) when it carries jog steps,
+    else by a ``ros2 topic pub`` shell-out.
     """
-    ros2 = shutil.which("ros2")
-    if ros2 is None:
-        return _error(503, "`ros2` not on PATH; source the workspace install first")
-    payload = json.dumps({"session_id": session_id, "joint": joint, "delta": delta})
-    proc = await asyncio.create_subprocess_exec(
-        ros2,
-        "topic",
-        "pub",
-        "--once",
-        "--wait-matching-subscriptions",
-        "1",
-        "/openral/jog_step",
-        "openral_msgs/msg/JogStep",
-        payload,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
+    before = store.jog_verdict if store is not None else None
+    sent = estop.jog_step(session_id, joint, delta) if estop is not None else None
+    if sent == 0:
+        return _error(503, "no safety kernel subscribes to /openral/jog_step — is the jog enabled?")
+    if sent is None:
+        ros2 = shutil.which("ros2")
+        if ros2 is None:
+            return _error(503, "`ros2` not on PATH; source the workspace install first")
+        payload = json.dumps({"session_id": session_id, "joint": joint, "delta": delta})
+        proc = await asyncio.create_subprocess_exec(
+            ros2,
+            "topic",
+            "pub",
+            "--once",
+            "--wait-matching-subscriptions",
+            "1",
+            "/openral/jog_step",
+            "openral_msgs/msg/JogStep",
+            payload,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return _error(504, "jog step not delivered in 10 s — is the jog enabled on the kernel?")
+        if proc.returncode != 0:
+            msg = stderr_b.decode().strip()
+            return _error(502, f"ros2 topic pub /openral/jog_step failed: {msg}")
+    if store is None:
+        return JSONResponse({"ok": True, "accepted": True})
+    deadline = time.monotonic() + _JOG_VERDICT_WAIT_S
+    while time.monotonic() < deadline:
+        verdict = store.jog_verdict
+        if verdict is not None and (before is None or verdict[0] > before[0]):
+            number, admitted, text = verdict
+            if not admitted:
+                return _error(409, f"jog step refused: {text}")
+            return JSONResponse({"ok": True, "admitted": True, "detail": f"step {number}: {text}"})
+        await asyncio.sleep(0.05)
+    return _error(
+        504,
+        f"no verdict from the safety kernel in {_JOG_VERDICT_WAIT_S:g} s (is the session "
+        "still open?)",
     )
-    try:
-        _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=10.0)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        return _error(504, "jog step not delivered in 10 s — is the jog enabled on the kernel?")
-    if proc.returncode != 0:
-        return _error(502, f"ros2 topic pub /openral/jog_step failed: {stderr_b.decode().strip()}")
-    return JSONResponse({"ok": True, "accepted": True})
 
 
 async def _publish_estop_cleared(
@@ -1117,7 +1148,7 @@ def _camera_thumb(store: TelemetryStore, source: str) -> str | None:
 
 
 async def _announce_operator_action(
-    action: str, principal: Principal, client_ip: str, detail: str = ""
+    action: str, principal: Principal, client_ip: str, detail: str = "", estop: Any = None
 ) -> None:
     """Announce a dashboard action on ``/openral/operator_action`` (issue #468), best effort.
 
@@ -1125,23 +1156,23 @@ async def _announce_operator_action(
     clearing); this says it came through the dashboard and from whom. The identity is
     the openral.com user (the token's ``sub``, its ``jti`` in ``detail``) on the remote
     listener, else the client IP; either way only its HMAC under ``$OPENRAL_ACTOR_KEY``
-    is sent, never the identity in clear. The channel is ``remote`` for the tunnel.
+    is sent, never the identity in clear. The channel is ``remote`` for the tunnel. With
+    ``estop`` (the dashboard's persistent node, ``EstopPublisher``) it is published at once;
+    otherwise by a ``ros2 topic pub`` shell-out that waits up to 3 s for a recorder.
     """
-    ros2 = shutil.which("ros2")
-    if ros2 is None:
-        return
     key = os.environ.get(ACTOR_KEY_ENV, "")
     identity = principal.sub or client_ip
     actor_id = pseudonymous_actor_id(identity, key) if key and identity else ""
     if principal.jti:
         detail = f"{detail} jti={principal.jti}".strip()
+    channel = "remote" if principal.mode == "remote" else "dashboard"
+    if estop is not None and estop.operator_action(action, channel, actor_id, detail):
+        return
+    ros2 = shutil.which("ros2")
+    if ros2 is None:
+        return
     payload = json.dumps(
-        {
-            "action": action,
-            "channel_label": "remote" if principal.mode == "remote" else "dashboard",
-            "actor_id": actor_id,
-            "detail": detail,
-        }
+        {"action": action, "channel_label": channel, "actor_id": actor_id, "detail": detail}
     )
     proc = await asyncio.create_subprocess_exec(
         ros2,
@@ -1326,7 +1357,9 @@ async def _run_jog_start(app_state: Any, principal: Principal, client_ip: str) -
     """Open a jog session (#847), then release the HAL and runner, or stop again."""
     # Opening a session clears the latch: the recorder files it as a reset by this actor.
     generation = app_state.store.estop_generation
-    await _announce_operator_action("estop_reset", principal, client_ip, "jog_start")
+    await _announce_operator_action(
+        "estop_reset", principal, client_ip, "jog_start", getattr(app_state, "estop", None)
+    )
     resp, session_id = await _jog_service_response(
         "/openral/jog_start", app_state.estop, app_state.store, generation
     )
@@ -1371,7 +1404,9 @@ async def _run_jog_action(
             "presses Done (an E-STOP ends it, whoever holds it)",
         )
     if kind == "jog_stop":
-        await _announce_operator_action("jog", principal, client_ip, "stop")
+        await _announce_operator_action(
+            "jog", principal, client_ip, "stop", getattr(app_state, "estop", None)
+        )
         resp, _ = await _jog_service_response("/openral/jog_stop", session_id=held[0])
         # Only the session this Done ended: a late answer never clears a newer one's holder.
         if resp.status_code == http.HTTPStatus.OK and app_state.jog_session == held:
@@ -1385,8 +1420,9 @@ async def _run_jog_action(
             delta = float(raw)
     if not isinstance(joint, str) or not joint or not math.isfinite(delta):
         return _error(400, "invalid args: 'joint' must be a name and 'delta' a finite number")
-    await _announce_operator_action("jog", principal, client_ip, f"{joint} {delta}")
-    return await _jog_step_response(held[0], joint, delta)
+    estop = getattr(app_state, "estop", None)
+    await _announce_operator_action("jog", principal, client_ip, f"{joint} {delta}", estop)
+    return await _jog_step_response(held[0], joint, delta, estop, getattr(app_state, "store", None))
 
 
 async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per action kind / failure
