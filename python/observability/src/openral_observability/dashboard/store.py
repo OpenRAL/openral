@@ -703,9 +703,21 @@ class TelemetryStore:
         with self._lock:
             return self._jog_verdicts.get(step_id)
 
+    def note_stop(self) -> None:
+        """Record a stop seen on ``/openral/estop``: a release awaited across it is refused.
+
+        #877 review. The kernel's latched status is depth-1 TRANSIENT_LOCAL, so a quick
+        released -> latched pair can reach the store as one long latch and no latch edge
+        is seen. Every stop (an E-STOP from any node, the kernel's own latch) is
+        published on ``/openral/estop``, and the kernel's 1 Hz status republish is not, so
+        a pending release is never refused by a repeat.
+        """
+        with self._lock:
+            self._estop_generation += 1
+
     @property
     def estop_generation(self) -> int:
-        """How many stops were recorded: E-STOP presses and kernel latch edges.
+        """How many stops were recorded: presses, ``/openral/estop`` and kernel latch edges.
 
         Read before awaiting a release, which must not clear a newer one.
         """

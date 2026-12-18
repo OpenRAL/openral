@@ -266,3 +266,54 @@ def test_a_kernel_latch_edge_is_a_newer_stop_but_its_republish_is_not() -> None:
     assert _released_since(store, before) is False
     assert store.clear_estopped_if(before) is False
     assert store.snapshot()["topics"]["safety"]["estopped"] is True
+
+
+def test_a_stop_whose_status_edge_was_missed_still_refuses_a_pending_release() -> None:
+    """#877 review: the kernel's depth-1 status can lose the unlatched sample of a quick
+    released -> latched pair; the stop itself, seen on /openral/estop, still counts."""
+    from openral_observability.dashboard.app import _released_since
+
+    store = TelemetryStore()
+    _set(store, latched=True, drop_reason=4, drop_reason_label="estop_latched")
+    before = store.estop_generation
+    # The jog start's released sample never arrived; the new stop did, on both topics.
+    store.note_stop()
+    _set(store, latched=True, drop_reason=4, drop_reason_label="estop_latched")
+    assert _released_since(store, before) is False
+    assert store.clear_estopped_if(before) is False
+
+
+def test_the_subscriber_counts_every_estop_publication() -> None:
+    """A real /openral/estop publication reaches the store's stop generation over DDS."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    import time
+
+    from openral_observability.dashboard.safety_status_subscriber import (
+        ESTOP_TOPIC,
+        SafetyStatusSubscriber,
+    )
+    from rclpy.qos import QoSProfile, QoSReliabilityPolicy
+    from std_msgs.msg import Empty
+
+    store = TelemetryStore()
+    subscriber = SafetyStatusSubscriber(store)
+    if not subscriber.available:
+        subscriber.close()
+        pytest.skip("no ROS graph for the safety status subscriber")
+    stopper = rclpy.create_node("test_estop_stopper")
+    try:
+        pub = stopper.create_publisher(
+            Empty, ESTOP_TOPIC, QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10)
+        )
+        deadline = time.monotonic() + 5.0
+        while pub.get_subscription_count() == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        before = store.estop_generation
+        pub.publish(Empty())
+        while store.estop_generation == before and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert store.estop_generation == before + 1
+    finally:
+        stopper.destroy_node()
+        subscriber.close()

@@ -56,6 +56,9 @@ SAFETY_FAILURE_TOPIC = topic_for(FailureSource.SAFETY)
 # The HAL lifecycle node's 1 Hz heartbeat carries its own e-stop latch (``estopped``):
 # a kernel release does not release a HAL that needs a restart, or whose re-arm failed.
 DIAGNOSTICS_TOPIC = "/diagnostics"
+# Every stop, whoever raised it (the kernel publishes its own latch here too): the store's
+# stop generation follows it, not only the status topic's latch edges (#877 review).
+ESTOP_TOPIC = "/openral/estop"
 # The reasoner's node name (``ReasonerNode``); the console disables prompting once it leaves.
 REASONER_NODE = "openral_reasoner"
 _GRAPH_POLL_S = 1.0
@@ -103,6 +106,7 @@ class SafetyStatusSubscriber:
         self._subscription: Any = None
         self._diagnostics: Any = None
         self._failures: Any = None  # reason: rclpy Subscription; rclpy is imported lazily
+        self._stops: Any = None  # reason: rclpy Subscription; rclpy is imported lazily
         self._executor: Any = None
         self._thread: threading.Thread | None = None
         self._owns_rclpy = False
@@ -148,6 +152,15 @@ class SafetyStatusSubscriber:
             SAFETY_FAILURE_TOPIC,
             self._on_failure,
             QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=50),
+        )
+        from std_msgs.msg import Empty
+
+        # The kernel's e-stop profile (RELIABLE, VOLATILE, KEEP_LAST 10).
+        self._stops = self._node.create_subscription(
+            Empty,
+            ESTOP_TOPIC,
+            lambda _msg: self._store.note_stop(),
+            QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10),
         )
         try:
             from diagnostic_msgs.msg import DiagnosticArray
