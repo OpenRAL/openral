@@ -148,7 +148,7 @@ class _GroceryPickLiftRollout:
 
     def step(self, action: NDArray[np.float32]) -> StepResult:
         """Apply one target row for one control period, then judge the task."""
-        row = np.asarray(action, dtype=np.float64).reshape(-1)
+        row = np.array(action, dtype=np.float64).reshape(-1)  # a copy: base slots get replaced
         if row.shape != (self.action_dim,) or not np.all(np.isfinite(row)):
             raise ROSConfigError(
                 f"grocery_pick_lift expects {self.action_dim} finite joint targets "

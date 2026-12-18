@@ -66,3 +66,19 @@ def test_a_missing_mujoco_is_a_broken_reference(
     with pytest.raises(AssetRefError, match="openarm:openamrobot_v2_upstream") as info:
         resolve_asset("openarm:openamrobot_v2_upstream", "mjcf")
     assert not isinstance(info.value, AssetFetchError)
+
+
+def test_an_unfetchable_finger_clone_is_a_fetch_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openral_core.exceptions import ROSConfigError
+    from openral_hal import _openamrobot_v2_assets
+
+    empty = tmp_path / "empty.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(empty)], check=True)
+    monkeypatch.setenv("OPENRAL_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(_openamrobot_v2_assets, "_ENACTIC_URL", empty.as_uri())
+    with pytest.raises(ROSConfigError, match="finger collision") as info:
+        _openamrobot_v2_assets._enactic_collision_dir()
+    # resolve_asset's openarm branch turns exactly this cause into AssetFetchError.
+    assert isinstance(info.value.__cause__, AssetFetchError)
