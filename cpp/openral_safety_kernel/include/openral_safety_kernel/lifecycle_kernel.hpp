@@ -64,6 +64,8 @@ inline constexpr double kJogMaxRows = 1000.0;
 /// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
 /// correction of at most 1 mrad. Further past, the step is refused.
 inline constexpr double kJogLimitNoiseRad = 1e-3;
+/// #847: a jog_cmd_set_ value: the jaw's last command was gripper-mode, in HAL units.
+inline constexpr std::uint8_t kJogHoldUnknown = 2;
 
 /// Hard caps on the world-voxel freshness parameters, enforced at configure
 /// whenever `world_voxel_enabled` (hazard log Entries 033/034). Mirror

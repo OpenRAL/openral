@@ -227,7 +227,8 @@ arm out by hand, one joint step at a time, through every open check:
    `jog_max_speed_rad_s`, since row 0 carries it unramped) at
    `jog_max_speed_rad_s`, every other joint held at its measured value (a
    `jog_hold_command_joints` joint, a gripper, at its last accepted joint-position command;
-   at measured again after a gripper-mode command, whose units are the HAL's), and runs
+   after a gripper-mode command, whose units are the HAL's, every step is refused until a
+   joint-position command names the jaw again: measured could release a grasp), and runs
    through `on_candidate_action` unchanged, which also collision-checks the measured pose
    itself, so a limit correction never hides a contact. Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact

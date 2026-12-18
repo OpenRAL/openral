@@ -11484,9 +11484,10 @@ TEST_F(LifecycleKernelTest, AJogHoldsTheGripperAtItsLastCommandNotAtMeasured) {
   EXPECT_DOUBLE_EQ(published.back().flat[2], 0.03);
 }
 
-// A gripper-mode command is in the HAL's gripper units: after one, a jog no longer holds the
-// jaw at the older joint-position command (which would re-open it) but at measured.
-TEST_F(LifecycleKernelTest, AGripperModeCommandDropsTheOlderJawHold) {
+// A gripper-mode command is in the HAL's gripper units: after one, the kernel cannot hold the
+// jaw at its command, and measured would loosen a grasp. Every jog step is refused (no
+// motion, no latch) until a joint-position command names the jaw again.
+TEST_F(LifecycleKernelTest, AfterAGripperModeCommandAJogIsRefused) {
   auto params = jog_params();
   params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
   params.emplace_back("gripper_ee_names", std::vector<std::string>{"hand"});
@@ -11517,10 +11518,55 @@ TEST_F(LifecycleKernelTest, AGripperModeCommandDropsTheOlderJawHold) {
   ASSERT_TRUE(rig.node->fault_latched());
   ASSERT_TRUE(rig.call(rig.start).value().success);
   published.clear();
-  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "the jaw's command is unknown in joint units";
   rig.feed_for(feed, 100);
-  ASSERT_FALSE(published.empty());
-  EXPECT_DOUBLE_EQ(published.back().flat[0], 0.0) << "not the older 0.03 position command";
+  EXPECT_TRUE(published.empty()) << "nothing moves: not the old 0.03, not measured";
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
+}
+
+// A jog step whose inputs are unavailable is refused like any other jog verdict, with no
+// FailureTrigger (an operator's probe; nothing autonomous reacts). An ordinary candidate
+// dropped for the same reason still sends one.
+TEST_F(LifecycleKernelTest, AnUnavailableInputJogRefusalSendsNoFailureTrigger) {
+  auto params = jog_params();
+  params.emplace_back("world_voxel_enabled", true);
+  params.emplace_back("world_voxel_deadline_ms", 2000.0);
+  params.emplace_back("world_voxel_max_cells", std::int64_t{4096});
+  JogRig rig("kernel_jog_unavailable", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  int triggers = 0;
+  auto failure_sub = rig.helper->create_subscription<openral_msgs::msg::FailureTrigger>(
+      "/openral/failure/safety", rclcpp::QoS(10).reliable(),
+      [&](const openral_msgs::msg::FailureTrigger::SharedPtr) { ++triggers; });
+  std::vector<std::uint8_t> drops;
+  auto status_sub = rig.helper->create_subscription<openral_msgs::msg::SafetyStatus>(
+      "/openral/safety_status", rclcpp::QoS(10).reliable().transient_local(),
+      [&](const openral_msgs::msg::SafetyStatus::SharedPtr m) { drops.push_back(m->drop_reason); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed)) << "no world grid: dropped";
+  rig.feed_for(feed, 100);
+  EXPECT_GE(triggers, 1) << "an ordinary unavailable-input drop sends a FailureTrigger";
+  EXPECT_FALSE(rig.node->fault_latched());
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  const int triggers_before = triggers;
+  const int safe_before = rig.safe_count.load();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 200);
+  EXPECT_EQ(triggers, triggers_before) << "a jog refusal sends no FailureTrigger";
+  EXPECT_EQ(rig.safe_count.load(), safe_before) << "nothing published";
+  ASSERT_FALSE(drops.empty());
+  EXPECT_EQ(drops.back(), openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
+  EXPECT_FALSE(rig.node->fault_latched());
 }
 
 // The operator reads each step's verdict on /openral/safety_status: every refusal is

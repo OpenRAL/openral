@@ -3496,11 +3496,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       }
       safe_pub_->publish(*msg);
     }
-    // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: a jog can
-    // no longer hold the jaw at an older joint-position command, so it falls back to measured.
+    // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: the
+    // kernel no longer knows the jaw's command in joint units, and measured would loosen a
+    // grip, so a jog is refused until a joint-position command names the jaw again.
     if (mode == ControlMode::kGripperBinary || mode == ControlMode::kGripperPosition) {
       for (const int d : jog_hold_dofs_) {
-        jog_cmd_set_[static_cast<std::size_t>(d)] = 0;
+        jog_cmd_set_[static_cast<std::size_t>(d)] = kJogHoldUnknown;
       }
     }
     ++chunks_passed_;
@@ -4372,6 +4373,12 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
   // object keeps its squeeze. Never commanded since configure: measured, as above.
   for (const int d : jog_hold_dofs_) {
     const auto i = static_cast<std::size_t>(d);
+    if (jog_cmd_set_[i] == kJogHoldUnknown) {
+      refuse_jog_step("dof " + std::to_string(i) +
+                      "'s last command was gripper-mode (HAL units): the kernel cannot hold the "
+                      "jaw at it, and holding it at measured could release a grasp");
+      return;
+    }
     if (jog_cmd_set_[i] != 0) {
       q_ref[i] = jog_cmd_q_[i];
     }
