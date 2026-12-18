@@ -87,3 +87,39 @@ def test_the_reasoner_waits_for_an_operator_who_is_jogging() -> None:
     for state in ("drop_jog_active", "drop_jog_refused"):
         assert "wait for the operator" in _CONTROLLER_STATE_REFLECTIONS[state]
     assert "reset" in _CONTROLLER_STATE_REFLECTIONS["drop_jog_idle"]
+
+
+@pytest.mark.parametrize("latched", [True, False])
+def test_the_cli_release_reads_the_kernel_status_before_broadcasting(
+    ros_init: None, latched: bool
+) -> None:
+    """#847 review: a stop landing between the kernel's answer and the CLI's estop_cleared
+    broadcast keeps the HAL latched. The real latched status topic, a real node."""
+    rclpy = pytest.importorskip("rclpy")
+    msgs = pytest.importorskip("openral_msgs.msg")
+    import typer
+    from openral_cli.estop import broadcast_estop_cleared
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+
+    kernel = rclpy.create_node("jog_test_kernel_status")
+    cli = rclpy.create_node("jog_test_cli")
+    try:
+        qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+            depth=1,
+        )
+        pub = kernel.create_publisher(msgs.SafetyStatus, "/openral/safety_status", qos)
+        status = msgs.SafetyStatus()
+        status.latched = latched
+        status.drop_reason = 4 if latched else msgs.SafetyStatus.DROP_JOG_ACTIVE
+        pub.publish(status)
+        if latched:
+            with pytest.raises(typer.Exit) as exc:
+                broadcast_estop_cleared(cli, 2.0, "test")
+            assert exc.value.exit_code == 1
+        else:
+            assert broadcast_estop_cleared(cli, 0.5, "test") >= 0
+    finally:
+        cli.destroy_node()
+        kernel.destroy_node()

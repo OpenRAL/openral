@@ -410,8 +410,9 @@ class TelemetryStore:
     def __init__(self) -> None:
         """Initialise an empty store with no subscribers."""
         self._lock = threading.Lock()
-        # Bumped by every ``set_estopped(True)``: a release awaited across a newer stop
-        # must not clear it (``clear_estopped_if``).
+        # Bumped by every ``set_estopped(True)`` and every kernel latch edge
+        # (``set_safety_status``): a release awaited across a newer stop must not clear it
+        # (``clear_estopped_if``, and the HAL release in ``app``).
         self._estop_generation = 0
         # All distinct service.name values seen this run. A deploy graph has
         # many nodes (openral.runtime, openral.hal.<robot>, openral.reasoner,
@@ -681,7 +682,10 @@ class TelemetryStore:
 
     @property
     def estop_generation(self) -> int:
-        """How many times the latch flag was set: read before awaiting a release."""
+        """How many stops were recorded: E-STOP presses and kernel latch edges.
+
+        Read before awaiting a release, which must not clear a newer one.
+        """
         with self._lock:
             return self._estop_generation
 
@@ -812,6 +816,8 @@ class TelemetryStore:
             # /openral/estop) cannot clear an operator E-STOP the dashboard recorded.
             if latched:
                 self._topics["safety"]["estopped"] = True
+                if not was_latched:  # a new stop: a release awaited across it must not clear it
+                    self._estop_generation += 1
             elif was_latched:
                 self._topics["safety"]["estopped"] = False
             payload = self._snapshot_locked()

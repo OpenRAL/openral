@@ -249,3 +249,20 @@ def test_a_release_awaited_across_a_newer_estop_keeps_the_stop_shown() -> None:
     now = store.estop_generation
     assert store.clear_estopped_if(now) is True
     assert store.snapshot()["topics"]["safety"]["estopped"] is False
+
+
+def test_a_kernel_latch_edge_is_a_newer_stop_but_its_republish_is_not() -> None:
+    """#847 review: a kernel latch is a stop a pending release must not clear; the kernel's
+    1 Hz republish of the same latch is not a new one (or no release could ever land)."""
+    from openral_observability.dashboard.app import _released_since
+
+    store = TelemetryStore()
+    _set(store, latched=True, drop_reason=4, drop_reason_label="estop_latched")
+    before = store.estop_generation
+    _set(store, latched=True, drop_reason=4, drop_reason_label="estop_latched")  # republish
+    assert _released_since(store, before) is True
+    _set(store, latched=False, drop_reason=112, drop_reason_label="jog_active")  # jog started
+    _set(store, latched=True, drop_reason=4, drop_reason_label="estop_latched")  # a new stop
+    assert _released_since(store, before) is False
+    assert store.clear_estopped_if(before) is False
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True

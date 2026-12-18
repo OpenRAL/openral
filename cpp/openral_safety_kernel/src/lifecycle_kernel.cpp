@@ -3276,18 +3276,6 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (view.horizon > 0) {
           record_workspace_hold(view.flat_data, view.horizon, robot_ndof, msg->joint_names.empty());
           hold_recorded = true;
-          // #847: each commanded joint's last row, kept across latches: a jog holds the
-          // jog_hold_command_joints (the grippers) there rather than at measured.
-          const double* last =
-              view.flat_data + static_cast<std::size_t>(view.horizon - 1) * robot_ndof;
-          const bool full_row = msg->joint_names.empty();
-          for (const int d : jog_hold_dofs_) {
-            const auto i = static_cast<std::size_t>(d);
-            if (i < robot_ndof && i < jog_cmd_q_.size() && (full_row || slot_commanded_[i] != 0)) {
-              jog_cmd_q_[i] = last[i];
-              jog_cmd_set_[i] = 1;
-            }
-          }
         }
         // ADR-0121: tell the provider which command was accepted (its chain's next row 0).
         if (provider_ != nullptr && view.horizon > 0) {
@@ -4112,7 +4100,8 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
   const std::string& joint = external_torque_msg_.name[dof];
   last_drop_reason_ = "force";
   fault_latch_ = true;
-  jog_active_ = false;  // #847: any stop ends a jog session
+  jog_active_ = false;  // #847: any stop ends a jog session, and its unplayed rows
+  stop_jog_playback();
   last_estop_at_ = std::chrono::steady_clock::now();
   clear_workspace_commands(ResetReason::kLatch);
 
@@ -4139,7 +4128,8 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
 }
 
 void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/) {
-  jog_active_ = false;  // #847: any stop ends a jog session
+  jog_active_ = false;  // #847: any stop ends a jog session, and its unplayed rows
+  stop_jog_playback();
   if (!fault_latch_) {
     fault_latch_ = true;
     last_estop_at_ = std::chrono::steady_clock::now();
@@ -4233,6 +4223,7 @@ void SafetyKernelLifecycleNode::on_jog_start(
   }
   const std::string latched_by = last_drop_reason_.empty() ? "-" : last_drop_reason_;
   clear_latch();
+  stop_jog_playback();  // a new session never plays an earlier session's rows
   jog_active_ = true;
   jog_last_at_ = std::chrono::steady_clock::now();
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
@@ -4261,6 +4252,7 @@ void SafetyKernelLifecycleNode::on_jog_stop(
 void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChunk& chunk) {
   if (!jog_in_flight_) {
     safe_pub_->publish(chunk);
+    record_jog_hold(chunk);
     return;
   }
   // A whole checked ramp is not one command on every HAL (ALOHA plays row 0, the MuJoCo
@@ -4295,19 +4287,47 @@ void SafetyKernelLifecycleNode::play_jog_row() {
   // What the HAL was last commanded is this row, not the ramp's end: a stop before the end
   // (E-stop, done, idle) must not leave a gripper hold or a workspace hold at an unplayed row.
   record_workspace_hold(jog_row_.flat.data(), 1, n, true);
-  for (const int d : jog_hold_dofs_) {
-    const auto i = static_cast<std::size_t>(d);
-    if (i < n && jog_cmd_set_[i] != kJogHoldUnknown) {
-      jog_cmd_q_[i] = jog_row_.flat[i];
-      jog_cmd_set_[i] = 1;
-    }
-  }
+  record_jog_hold(jog_row_);
   if (++jog_play_next_ >= jog_play_.horizon) {
     stop_jog_playback();
     // A step refused while this one played left DROP_JOG_REFUSED up; the session is open.
     set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
                       "operator jog active: only /openral/jog_step moves the robot",
                       kNoCorrelationId, kNoCorrelationId);
+  }
+}
+
+void SafetyKernelLifecycleNode::record_jog_hold(const openral_msgs::msg::ActionChunk& chunk) {
+  // #847: each held joint's last PUBLISHED position command (its last row), kept across
+  // latches: a jog holds the jog_hold_command_joints (the grippers) there, not at measured.
+  // Recorded at publication, whatever checks ran, so a row never sent is never held.
+  if (jog_hold_dofs_.empty() || chunk.horizon == 0 ||
+      (chunk.control_mode != static_cast<std::uint8_t>(ControlMode::kJointPosition) &&
+       chunk.control_mode != static_cast<std::uint8_t>(ControlMode::kJointTrajectory))) {
+    return;
+  }
+  const std::size_t n = chunk.n_dof;
+  if (chunk.flat.size() < static_cast<std::size_t>(chunk.horizon) * n) {
+    return;
+  }
+  const double* last = chunk.flat.data() + static_cast<std::size_t>(chunk.horizon - 1) * n;
+  for (const int d : jog_hold_dofs_) {
+    const auto i = static_cast<std::size_t>(d);
+    if (i >= n || i >= jog_cmd_q_.size()) {
+      continue;
+    }
+    bool commanded = chunk.joint_names.empty();   // a full row commands every dof
+    for (const auto& name : chunk.joint_names) {  // a slot row: only the joints it names
+      const auto it = joint_name_to_dof_.find(name);
+      if (it != joint_name_to_dof_.end() && it->second == d) {
+        commanded = true;
+        break;
+      }
+    }
+    if (commanded) {
+      jog_cmd_q_[i] = last[i];
+      jog_cmd_set_[i] = 1;
+    }
   }
 }
 

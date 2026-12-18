@@ -270,6 +270,7 @@ private:
   void publish_safe(const openral_msgs::msg::ActionChunk& chunk);
   void play_jog_row();
   void stop_jog_playback() noexcept;
+  void record_jog_hold(const openral_msgs::msg::ActionChunk& chunk);
   // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
   void refuse_jog_step(const std::string& detail);
   // Clear the latch exactly as /openral/estop_reset does (cooldown checked by the caller).

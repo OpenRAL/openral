@@ -11576,6 +11576,42 @@ TEST_F(LifecycleKernelTest, AJogHoldsTheGripperAtItsLastCommandNotAtMeasured) {
   EXPECT_DOUBLE_EQ(rows[1][0], 0.03);
 }
 
+// The jaw's command is recorded where it is published, whatever checks ran: with every
+// geometric check off, a jog still holds the jaw at its last command, not at measured.
+TEST_F(LifecycleKernelTest, AJogHoldsTheGripperCommandWithNoGeometricCheck) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "self_collision_enabled") {
+      prm = rclcpp::Parameter("self_collision_enabled", false);
+    }
+  }
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_holds_jaw_no_geom", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };  // jaw blocked at 0
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed)) << "the jaw commanded to 0.03";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows[0][0], 0.03) << "held at its command, not at measured 0";
+}
+
 // A ramp cut short (an E-stop after row 0) leaves the HAL commanded at the last PLAYED row:
 // the next session holds the jaw there, not at the unplayed ramp end (an unramped jump).
 TEST_F(LifecycleKernelTest, ACutShortJogRampHoldsTheJawAtTheLastPlayedRow) {
@@ -11616,6 +11652,46 @@ TEST_F(LifecycleKernelTest, ACutShortJogRampHoldsTheJawAtTheLastPlayedRow) {
   ASSERT_EQ(rows.size(), 2U);
   EXPECT_DOUBLE_EQ(rows[0][0], 0.03) << "the jaw's last played command, not 0.05";
   EXPECT_DOUBLE_EQ(rows[1][0], 0.03);
+}
+
+// An E-stop cancels a ramp's unplayed rows at once: a session opened before the next
+// period never plays the earlier session's rows (one row per 1 s here).
+TEST_F(LifecycleKernelTest, AnEstopCancelsAQueuedJogRampAcrossSessions) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "jog_control_period_s") {
+      prm = rclcpp::Parameter("jog_control_period_s", 1.0);
+    } else if (prm.get_name() == "jog_max_speed_rad_s") {
+      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.05);  // rows 0.5, 0.55: row 1 at +1 s
+    }
+  }
+  JogRig rig("kernel_jog_estop_cancels", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  const auto latch = [&] {
+    estop_pub->publish(std_msgs::msg::Empty{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+      feed();
+      rig.exec.spin_some(std::chrono::milliseconds(5));
+    }
+  };
+  rig.feed_for(feed, 100);
+  latch();
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  ASSERT_TRUE(rig.jog("j1", 0.05, feed));
+  latch();
+  EXPECT_FALSE(rig.node->jog_playing()) << "the E-stop cancelled the rest at once";
+  ASSERT_TRUE(rig.call(rig.start).value().success);  // a new session within the period
+  rig.feed_for(feed, 1300);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 1U) << "row 1 belonged to the earlier session";
+  EXPECT_DOUBLE_EQ(rows[0][1], 0.5);
 }
 
 // A gripper-mode command is in the HAL's gripper units: after one, the kernel cannot hold the

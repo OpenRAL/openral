@@ -41,6 +41,7 @@ __all__ = [
 ]
 
 RESET_SERVICE = "/openral/estop_reset"
+_STATUS_TOPIC = "/openral/safety_status"
 OPERATOR_ACTION_TOPIC = "/openral/operator_action"
 CLEARED_TOPIC = "/openral/estop_cleared"
 
@@ -152,15 +153,42 @@ def estop_reset_command(
 def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> int:
     """Broadcast ``/openral/estop_cleared`` so the HAL and runner un-latch; matched subscribers.
 
-    Only after the kernel cleared its own latch (a reset, or a jog session opening).
+    Only after the kernel cleared its own latch (a reset, or a jog session opening), and only
+    while it still reads unlatched on ``/openral/safety_status``: a stop that lands between the
+    kernel's answer and this broadcast must not be released at the HAL (#847 review). Exits 1
+    when the kernel reads latched again, or its status cannot be read.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
         QoSDurabilityPolicy,
         QoSProfile,
         QoSReliabilityPolicy,
     )
     from std_msgs.msg import Empty  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    # The kernel's status is RELIABLE + TRANSIENT_LOCAL: the latest value arrives on join.
+    status_qos = QoSProfile(
+        reliability=QoSReliabilityPolicy.RELIABLE,
+        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+        depth=1,
+    )
+    latest: list[bool] = []
+    status_sub = node.create_subscription(  # type: ignore[attr-defined]
+        SafetyStatus, _STATUS_TOPIC, lambda m: latest.append(bool(m.latched)), status_qos
+    )
+    deadline = time.monotonic() + discovery_wait_s
+    while time.monotonic() < deadline and not latest:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    node.destroy_subscription(status_sub)  # type: ignore[attr-defined]
+    if not latest or latest[-1]:
+        why = "reads latched again (a newer stop)" if latest else "status could not be read"
+        typer.echo(
+            f"{who}: the kernel {why} on {_STATUS_TOPIC}; {CLEARED_TOPIC} NOT broadcast — "
+            "the HAL and runner stay latched.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
     # Same QoS as the HAL/runner subscriptions (safety class), so it matches.
     qos = QoSProfile(
