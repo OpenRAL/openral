@@ -1847,6 +1847,15 @@ const CROSS = [
     schemas: ["DeployScene", "DeployRuntime", "VisionAttachmentRuntime", "SimScene", "SceneSpec", "TaskSpec"],
   },
   {
+    title: "OpenAMRobot 2.0 grocery-pick-lift scene",
+    pkg: "python/sim · openral_sim.backends.grocery_pick_lift",
+    status: "green",
+    desc: "Upstream's embodied-ai grocery-pick-lift task on the openamrobot_v2 MuJoCo twin, registered as @SCENES.register('grocery_pick_lift', fixed_robot='openamrobot_v2', sequential_init=True, sim_clock=True). The world is compose_openamrobot_v2_grocery_mjcf (upstream's grocery dark store, stiff tote/product contacts); the robot is the twin's own rollout, so an action is one target per manifest joint (20) per 30 Hz tick. info[is_success] is upstream's rule: both fingers of one hand on the product, nothing else touching it, its lowest point 3 cm above its start for 1 s. Start pose drawn from upstream's start region per seed or pinned (product_pose). Sim-tested in tests/sim/test_openamrobot_v2_hal_grocery_pick_lift.py (scripted grasp succeeds with < 6 mm finger penetration; idle never succeeds).",
+    inputs: ["openamrobot_v2 RobotDescription", "scenes/deploy/assets/grocery_dark_store/layout.json", "GroceryPickLiftOptions (from scene.backend_options)"],
+    outputs: ["SimRollout (grocery_pick_lift)", "info[is_success] / [lift_m] / [held_steps]"],
+    schemas: ["SimScene", "SceneSpec", "TaskSpec"],
+  },
+  {
     title: "MakerMods Metal pick-and-place scene (photoreal twin)",
     pkg: "python/sim · openral_sim.backends.metal_pick_place",
     status: "green",

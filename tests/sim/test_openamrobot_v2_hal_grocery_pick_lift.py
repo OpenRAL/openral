@@ -1,0 +1,189 @@
+"""``grocery_pick_lift`` on the OpenAMRobot 2.0 twin: a scripted grasp succeeds, idling does not.
+
+The scripted grasp is upstream's expert path (embodied-ai ``gym/expert.py`` and
+``config/expert.yaml``: via pose, pre-grasp 8 cm back, straight approach, close, raise
+5 cm) with a damped least-squares IK on the twin's ``openarm_left_grasp_frame``.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+import numpy as np
+import pytest
+from openral_core import SimEnvironment, SimScene, VLASpec
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+    from openral_sim.backends.grocery_pick_lift import _GroceryPickLiftRollout
+
+pytest.importorskip("mujoco")
+
+_ROOT = Path(__file__).resolve().parents[2]
+_TRAIN_00000 = [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
+_LEFT_ARM = slice(4, 11)  # left_joint1..7 in the manifest row
+_LEFT_GRIPPER = 11
+_OPEN, _CLOSED = 0.6, 0.0  # upstream expert.yaml open_rad / closed_rad
+_MAX_FINGER_PENETRATION_M = 0.006
+
+
+def _rollout(**opts: Any) -> _GroceryPickLiftRollout:
+    from openral_sim import SCENES
+
+    sc = SimScene.from_yaml(str(_ROOT / "scenes/sim/openamrobot_v2_grocery_pick_lift.yaml"))
+    scene = sc.scene.model_copy(
+        update={
+            "backend_options": {**(sc.scene.backend_options or {}), **opts},
+            "cameras": ["head_zed"],
+            "observation_width": 64,
+            "observation_height": 48,
+        }
+    )
+    env = SimEnvironment(
+        robot_id="openamrobot_v2",
+        scene=scene,
+        task=sc.task,
+        vla=VLASpec(id="zero", weights_uri="zero", device="cpu"),
+        seed=0,
+    )
+    return cast("_GroceryPickLiftRollout", SCENES.get("grocery_pick_lift")(env))
+
+
+def _ik(
+    r: _GroceryPickLiftRollout, pos: NDArray[Any], yaw: float, q0: NDArray[Any]
+) -> NDArray[Any]:
+    """Left-arm joints putting the grasp frame at ``pos`` facing ``yaw`` (x ahead, z up)."""
+    import mujoco
+
+    model, data = r.mujoco_handles()
+    ik = mujoco.MjData(model)
+    ik.qpos[:] = data.qpos
+    names = [f"openarm_left_joint{i}" for i in range(1, 8)]
+    qadr = [int(model.joint(n).qposadr[0]) for n in names]
+    vadr = [int(model.joint(n).dofadr[0]) for n in names]
+    lo = np.array([model.joint(n).range[0] for n in names]) + 1e-3
+    hi = np.array([model.joint(n).range[1] for n in names]) - 1e-3
+    frame = model.body("openarm_left_grasp_frame").id
+    c, s = math.cos(yaw), math.sin(yaw)
+    target = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    jp, jr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    ik.qpos[qadr] = q0
+    for _ in range(300):
+        mujoco.mj_kinematics(model, ik)
+        mujoco.mj_comPos(model, ik)
+        rot = ik.xmat[frame].reshape(3, 3)
+        err = np.concatenate(
+            [pos - ik.xpos[frame], 0.5 * sum(np.cross(rot[:, k], target[:, k]) for k in range(3))]
+        )
+        if np.linalg.norm(err[:3]) < 5e-4 and np.linalg.norm(err[3:]) < 5e-3:
+            return np.asarray(ik.qpos[qadr]).copy()
+        mujoco.mj_jacBody(model, ik, jp, jr, frame)
+        jac = np.vstack([jp[:, vadr], jr[:, vadr]])
+        ik.qpos[qadr] = np.clip(
+            ik.qpos[qadr] + jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), err), lo, hi
+        )
+    pytest.fail(f"IK did not reach {pos} at yaw {yaw:.3f}")
+
+
+def _smooth(points: list[NDArray[Any]], steps: int) -> NDArray[Any]:
+    pts = np.array(points)
+    along = (1 - np.cos(np.pi * np.arange(1, steps + 1) / steps)) / 2 * (len(pts) - 1)
+    return np.stack([np.interp(along, np.arange(len(pts)), col) for col in pts.T], axis=1)
+
+
+def _finger_penetration(r: _GroceryPickLiftRollout) -> float:
+    model, data = r.mujoco_handles()
+    product = model.body("target_product").id
+    fingers = {model.body(f"openarm_left_ee_link{k}").id for k in (1, 2)}
+    deepest = 0.0
+    for c in data.contact[: data.ncon]:
+        bodies = {int(model.geom_bodyid[c.geom1]), int(model.geom_bodyid[c.geom2])}
+        if product in bodies and bodies & fingers:
+            deepest = max(deepest, -float(c.dist))
+    return deepest
+
+
+def test_scripted_grasp_lifts_and_holds_the_product() -> None:
+    r = _rollout(product_pose=_TRAIN_00000)
+    try:
+        obs = r.reset(seed=0)
+        assert obs["state"].shape == (20,)
+        assert obs["images"]["head_zed"].shape == (48, 64, 3)
+        model, data = r.mujoco_handles()
+        pose = data.xpos[model.body("target_product").id].copy()
+        w, z = _TRAIN_00000[3], _TRAIN_00000[6]
+        yaw = math.atan2(2 * w * z, 1 - 2 * z * z)
+        ahead, up = np.array([math.cos(yaw), math.sin(yaw), 0.0]), np.array([0.0, 0.0, 1.0])
+        grasp = pose + 0.035 * up  # expert.yaml grasp_above_centre_m
+        bent = np.array([-0.5, 0.0, 0.0, 1.6, 0.0, -0.5, 0.0])  # expert.py IK_START
+        via = _ik(r, np.array([0.59, 0.16, 0.93]), 0.0, bent)
+        approach, q = [], via
+        for f in np.linspace(0.0, 1.0, 21):
+            q = _ik(r, grasp - (1 - f) * 0.08 * ahead, yaw, q)
+            approach.append(q)
+        lift = []
+        for f in np.linspace(0.0, 1.0, 21):
+            q = _ik(r, grasp + f * 0.05 * up, yaw, q)
+            lift.append(q)
+        home = obs["state"][_LEFT_ARM].astype(np.float64)
+        # expert.yaml phase_s (via 3.0, pregrasp 1.5, approach 1.5, close 1.0, raise 2.7) at 30 Hz.
+        plan = [
+            (_smooth([home, via], 90), _OPEN),
+            (_smooth([via, approach[0]], 45), _OPEN),
+            (_smooth(approach, 45), _OPEN),
+            (_smooth([approach[-1]], 30), _CLOSED),
+            (_smooth(lift, 81), _CLOSED),
+            (_smooth([lift[-1]], 60), _CLOSED),
+        ]
+        row = obs["state"].astype(np.float64)
+        deepest, result = 0.0, None
+        for joints, grip in plan:
+            for target in joints:
+                row[_LEFT_ARM], row[_LEFT_GRIPPER] = target, grip
+                result = r.step(row.astype(np.float32))
+                deepest = max(deepest, _finger_penetration(r))
+                if result.terminated:
+                    break
+            if result is not None and result.terminated:
+                break
+        assert result is not None
+        assert result.info["is_success"], result.info
+        assert result.terminated and r.task_success()
+        assert result.info["lift_m"] >= 0.03
+        # The stiff product contacts keep the fingers out of it (26 mm at MuJoCo's defaults).
+        assert deepest < _MAX_FINGER_PENETRATION_M, deepest
+    finally:
+        r.close()
+
+
+def test_idle_arms_never_succeed() -> None:
+    r = _rollout(product_pose=_TRAIN_00000)
+    try:
+        row = r.reset(seed=0)["state"].astype(np.float32)
+        for _ in range(45):
+            result = r.step(row)
+            assert not result.info["is_success"]
+            assert not result.terminated
+        assert abs(result.info["lift_m"]) < 0.002  # resting in the tote
+    finally:
+        r.close()
+
+
+def test_start_pose_is_seeded_and_inside_upstreams_region() -> None:
+    r = _rollout()
+    try:
+        model, data = r.mujoco_handles()
+        product = model.body("target_product").id
+        starts = []
+        for seed in (3, 3, 4):
+            r.reset(seed=seed)
+            starts.append(data.xpos[product].copy())
+        np.testing.assert_allclose(starts[0], starts[1])
+        assert not np.allclose(starts[0], starts[2])
+        for x, y, _ in starts:
+            assert 0.75 - 0.005 - 0.005 <= x <= 0.75 + 0.03 + 0.005  # settle drift
+            assert 0.16 - 0.11 - 0.005 <= y <= 0.16 + 0.01 + 0.005
+    finally:
+        r.close()

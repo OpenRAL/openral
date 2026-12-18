@@ -1,0 +1,48 @@
+# OpenAMRobot 2.0 — grocery-pick-lift: grasp the product in the tote and lift it.
+#
+# Upstream's task (OpenAMRobot embodied-ai, gym/config/tasks/grocery-pick-lift/task.yaml at
+# 415817f) in upstream's grocery dark store (openamr-upperbody-sw #169, the same store as
+# scenes/deploy/openamrobot_v2_grocery.yaml), with OpenRAL's openamrobot_v2 twin as the robot.
+# The twin starts in upstream's L1000_home keyframe (lift 0.0, every arm joint 0).
+#
+# Action: one target per robots/openamrobot_v2/robot.yaml joint, 20 values per 30 Hz tick:
+# base_x, base_y, base_yaw (unactuated, ignored), lift_joint, left_joint1..7, left_gripper,
+# right_joint1..7, right_gripper; radians / metres, grippers in their manifest units.
+#
+# Success (step info `is_success`, upstream's rule): both fingers of one hand touch the
+# product, it touches nothing outside the robot, and its lowest point stays >= 0.03 m above
+# its start for 1 s (30 ticks) without a break; the episode then ends. Upstream's
+# prohibited-collision failures are not judged here.
+#
+# Start pose: drawn per episode from upstream's start region (nominal_position + offsets +
+# yaw), seeded by the episode seed. To replay one of upstream's scenarios exactly, pin its
+# object_pose, e.g. train-00000:
+#   backend_options: {product_pose: [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]}
+#
+# No rSkill is trained for this robot and task yet; drive it from a script or a policy
+# whose action_contract is the 20-joint row above.
+#
+#   openral sim run --config scenes/sim/openamrobot_v2_grocery_pick_lift.yaml --rskill <rskill>
+
+robot_id: openamrobot_v2
+
+scene:
+  id: grocery_pick_lift         # @SCENES.register("grocery_pick_lift", fixed_robot="openamrobot_v2")
+  backend: mujoco
+  observation_height: 480
+  observation_width: 640
+  cameras: ["head_zed", "wrist_left", "wrist_right"]
+  backend_options:
+    lift_height_m: 0.03
+    hold_s: 1.0
+
+task:
+  id: grocery_pick_lift/pick_lift
+  scene_id: grocery_pick_lift
+  instruction: "Pick up the product from the shelf and lift it."
+  max_steps: 600                # upstream's max_episode_s 20 s at 30 Hz
+  success_key: is_success
+
+seed: 0
+n_episodes: 1
+record_video: true

@@ -96,6 +96,7 @@ _SIM_STEMS: list[str] = [
     "libero_spatial",
     "makermods_metal_pen_holder",
     "makermods_metal_pick_place",
+    "openamrobot_v2_grocery_pick_lift",
     "openarm_tabletop",
     "pusht",
     "robocasa_gr1_pnp_cup_to_drawer",

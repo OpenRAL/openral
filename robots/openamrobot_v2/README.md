@@ -128,7 +128,15 @@ carriage masses.
   `layout()` at upperbody-sw `ea20059` + `a9d0451`, exported with no MuJoCo or ROS.
   Re-export it with `python tools/export_grocery_layout.py <upperbody-sw checkout>`
   (`--check` compares instead, including the recorded `store_yaml_sha256`). The twin's zero
-  pose is upstream's start keyframe `L1000_home` (lift 0.0, all arm joints 0).
+  pose is upstream's start keyframe `L1000_home` (lift 0.0, all arm joints 0). The tote
+  and product contacts are stiff (solref 0.004, priority 1) and the scene runs elliptic
+  friction cones with noslip, so the fingers pinch the product instead of sinking through it.
+- **MuJoCo, grocery-pick-lift task:** `scenes/sim/openamrobot_v2_grocery_pick_lift.yaml`
+  (`openral sim run`, scene id `grocery_pick_lift`) is upstream's embodied-ai task in the
+  same store: one target per manifest joint (20) per 30 Hz tick, `is_success` once one
+  hand has held the product 3 cm up, clear of the tote, for 1 s.
+  `tests/sim/test_openamrobot_v2_hal_grocery_pick_lift.py` grasps it with upstream's
+  scripted path.
 - **Isaac Sim:** run `scenes/deploy/isaac_openamrobot_v2_warehouse.yaml`, which
   places the robot in the shelf aisle of `warehouse_multiple_shelves.usd`. The base
   rolls on its wheels here too: the scene reads upstream's Gazebo `DiffDrive` block
