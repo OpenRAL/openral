@@ -50,12 +50,15 @@ import shutil
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from openral_core.exceptions import ROSConfigError
 
 from openral_hal import _openamrobot_platform_assets, _openarm_description_assets
+
+if TYPE_CHECKING:
+    import mujoco
 
 __all__ = [
     "BASE_Z_JOINT",
@@ -444,6 +447,15 @@ GROCERY_LAYOUT: Path = (
 # Store geoms touch the robot, each other and the twin's floor (contype 2 / conaffinity
 # 1 robot, 0 / 2 floor); the static ones are world-body geoms, so they skip the floor.
 _STORE_CONTACT = {"contype": 3, "conaffinity": 3}
+# The tote and product are stiff: at MuJoCo's default (solref 0.02) the OpenArm fingers'
+# 30 Nm/rad squeeze sank 26 mm into the 35 mm product and it never left the tote. 0.004 s
+# is the stiffest MuJoCo honours at the twin's ~2 ms step (2 x timestep); priority 1
+# makes these parameters, not the fingers' defaults, the pair's.
+_OBJECT_CONTACT: dict[str, float | list[float]] = {
+    "solref": [0.004, 1.0],
+    "solimp": [0.95, 0.99, 0.001, 0.5, 2.0],
+    "priority": 1,
+}
 _POSE_LEN = 7  # [x, y, z, qw, qx, qy, qz]
 _MIN_QUAT_NORM = 1e-9
 
@@ -457,6 +469,63 @@ def _check_pose(pose: list[float] | None) -> None:
     if not ok or math.hypot(*pose[3:]) < _MIN_QUAT_NORM:
         raise ROSConfigError(
             f"product_pose needs [x, y, z, qw, qx, qy, qz] with a nonzero quaternion, got {pose}"
+        )
+
+
+def _add_store_look(spec: mujoco.MjSpec, lights: list[dict[str, Any]]) -> None:
+    """Upstream's <visual>, <statistic>, skybox, visual floor and lights (compose_mujoco.py)."""
+    import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
+
+    world = spec.worldbody
+    # Upstream's <visual>, <statistic>, skybox and visual floor (compose_mujoco.py), so
+    # cameras see what the embodied-ai recordings saw.
+    head = spec.visual.headlight
+    head.ambient, head.diffuse, head.specular = [0.25] * 3, [0.35] * 3, [0.05] * 3
+    spec.visual.quality.shadowsize, spec.visual.quality.offsamples = 2048, 4
+    spec.visual.map.znear, spec.visual.map.zfar, spec.visual.map.shadowclip = 0.005, 8.0, 1.2
+    spec.stat.extent, spec.stat.center = 8.0, [1.2, 0.0, 0.7]
+    spec.add_texture(
+        name="store_sky",
+        type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
+        rgb1=[0.82, 0.85, 0.90],
+        rgb2=[0.35, 0.38, 0.44],
+        width=256,
+        height=256,
+    )
+    spec.add_texture(
+        name="store_floor_tex",
+        type=mujoco.mjtTexture.mjTEXTURE_2D,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
+        rgb1=[0.46, 0.47, 0.48],
+        rgb2=[0.43, 0.44, 0.45],
+        width=512,
+        height=512,
+    )
+    floor_mat = spec.add_material(
+        name="store_floor", texrepeat=[100, 100], reflectance=0.12, specular=0.3
+    )
+    floor_mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "store_floor_tex"
+    world.add_geom(
+        name="store_floor_visual",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        size=[50, 50, 0.001],
+        pos=[1.4, 0, 0.001],
+        material="store_floor",
+        contype=0,
+        conaffinity=0,
+    )
+    # Upstream's lights (compose_mujoco.py): only the first casts shadows.
+    for k, light in enumerate(lights):
+        world.add_light(
+            name=f"store_light{k}",
+            pos=light["pos"],
+            dir=light["dir"],
+            diffuse=[0.45, 0.45, 0.43],
+            specular=[0.1, 0.1, 0.1],
+            castshadow=k == 0,
+            cutoff=70,
+            exponent=2,
         )
 
 
@@ -519,56 +588,14 @@ with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
             **kw,
         )
 
-    # Upstream's <visual>, <statistic>, skybox and visual floor (compose_mujoco.py), so
-    # cameras see what the embodied-ai recordings saw.
-    head = spec.visual.headlight
-    head.ambient, head.diffuse, head.specular = [0.25] * 3, [0.35] * 3, [0.05] * 3
-    spec.visual.quality.shadowsize, spec.visual.quality.offsamples = 2048, 4
-    spec.visual.map.znear, spec.visual.map.zfar, spec.visual.map.shadowclip = 0.005, 8.0, 1.2
-    spec.stat.extent, spec.stat.center = 8.0, [1.2, 0.0, 0.7]
-    spec.add_texture(
-        name="store_sky",
-        type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
-        builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
-        rgb1=[0.82, 0.85, 0.90],
-        rgb2=[0.35, 0.38, 0.44],
-        width=256,
-        height=256,
-    )
-    spec.add_texture(
-        name="store_floor_tex",
-        type=mujoco.mjtTexture.mjTEXTURE_2D,
-        builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
-        rgb1=[0.46, 0.47, 0.48],
-        rgb2=[0.43, 0.44, 0.45],
-        width=512,
-        height=512,
-    )
-    floor_mat = spec.add_material(
-        name="store_floor", texrepeat=[100, 100], reflectance=0.12, specular=0.3
-    )
-    floor_mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "store_floor_tex"
-    world.add_geom(
-        name="store_floor_visual",
-        type=mujoco.mjtGeom.mjGEOM_BOX,
-        size=[50, 50, 0.001],
-        pos=[1.4, 0, 0.001],
-        material="store_floor",
-        contype=0,
-        conaffinity=0,
-    )
-    # Upstream's lights (compose_mujoco.py): only the first casts shadows.
-    for k, light in enumerate(layout["lights"]):
-        world.add_light(
-            name=f"store_light{k}",
-            pos=light["pos"],
-            dir=light["dir"],
-            diffuse=[0.45, 0.45, 0.43],
-            specular=[0.1, 0.1, 0.1],
-            castshadow=k == 0,
-            cutoff=70,
-            exponent=2,
-        )
+    # A pinch holds: with pyramidal cones and no noslip pass the hinged fingertips squeezed
+    # the product forward out of the grip (it slid, the hulls crossed it by 33 mm for
+    # ~40 ms, and it dropped); elliptic cones, impratio 10 and 5 noslip iterations hold it
+    # (4 mm peak, 0.1 mm while held, lifted 45 mm by a scripted left-arm grasp).
+    spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+    spec.option.impratio = 10.0
+    spec.option.noslip_iterations = 5
+    _add_store_look(spec, layout["lights"])
     for e in layout["static"]:
         _geom(world, e, **_STORE_CONTACT)
     for e in layout["markings"]:  # floor tape, visual only
@@ -598,15 +625,18 @@ with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
                     {**part, "name": f"tote_{part['name']}"},
                     friction=friction,
                     **_STORE_CONTACT,
+                    **_OBJECT_CONTACT,
                 )
         else:
-            # priority 1: the product's friction is the pair coefficient against the fingers.
+            # priority 1 (_OBJECT_CONTACT): the product's friction is the pair coefficient
+            # against the fingers; condim 4 adds torsional friction against a pinch spin.
             _geom(
                 body,
                 {**obj, "name": f"{obj['name']}_geom", "pos": [0.0, 0.0, 0.0]},
                 friction=friction,
-                priority=1,
+                condim=4,
                 **_STORE_CONTACT,
+                **_OBJECT_CONTACT,
             )
             body.add_site(name=f"{obj['name']}_site", size=[0.004, 0, 0], rgba=[1, 1, 1, 0])
     spec.compile()
