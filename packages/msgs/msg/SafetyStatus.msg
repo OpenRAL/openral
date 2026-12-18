@@ -121,3 +121,12 @@ string detail
 # `trace_id` is a W3C traceparent.
 string rskill_id
 string trace_id
+
+# stop_epoch — the kernel's count of /openral/estop messages: the one it publishes when it
+# latches, and every one it receives from another publisher. Seeded from the wall clock
+# (microseconds) at configure, so a restarted kernel never counts below its predecessor;
+# never decreases while it runs. /openral/estop_cleared carries the value at the grant
+# (openral_msgs/EstopCleared). A HAL or runner latches on a latched status whose
+# stop_epoch is past the last release it honoured (ADR-0140). 0 from a publisher that
+# predates the field.
+uint64 stop_epoch

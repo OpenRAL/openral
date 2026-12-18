@@ -224,6 +224,7 @@ try:  # pragma: no cover — gated by colcon-built artifact
     # the current name so on_configure does not abort with a misleading
     # "openral_msgs not on PYTHONPATH" when only this symbol moved.
     from openral_msgs.action import ExecuteRskill as IDLExecuteRskill
+    from openral_msgs.msg import EstopCleared as IDLEstopCleared
     from openral_msgs.msg import FailureTrigger as IDLFailureTrigger
     from openral_msgs.msg import ObjectQuery as IDLObjectQuery
     from openral_msgs.msg import PromptStamped as IDLPromptStamped
@@ -231,6 +232,7 @@ try:  # pragma: no cover — gated by colcon-built artifact
     from openral_msgs.msg import WorldStateStamped as IDLWorldStateStamped
 except ImportError:  # pragma: no cover — only firing when openral_msgs absent
     IDLExecuteRskill = None
+    IDLEstopCleared = None
     IDLSafetyStatus = None
     IDLFailureTrigger = None
     IDLObjectQuery = None
@@ -1614,8 +1616,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._on_prompt,
             _QOS_PROMPT,
         )
-        # Recovery signal: the operator cleared the safety e-stop (broadcast by
-        # the kernel-reset path, same topic the HAL + runner un-latch on). The
+        # Recovery signal: the operator cleared the safety e-stop (published by
+        # the kernel on a reset it accepts, ADR-0140; the topic the HAL + runner un-latch on). The
         # reasoner is otherwise BLIND to the clear — the e-stop abort stays in its
         # failure context, so after a reset it keeps refusing to retry ("please
         # clear the e-stop") instead of re-dispatching. On clear, drop that stale
@@ -1627,7 +1629,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             depth=10,
         )
         self.create_subscription(
-            IDLEmpty,
+            IDLEstopCleared,
             "/openral/estop_cleared",
             self._on_estop_cleared,
             _estop_qos,

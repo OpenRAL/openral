@@ -209,6 +209,8 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         self._candidate_sub: Any = None
         self._safe_pub: Any = None
         self._estop_pub: Any = None
+        self._estop_cleared_pub: Any = None
+        self._estop_cleared_cls: Any = None
         self._estop_sub: Any = None
         self._reset_srv: Any = None
         self._heartbeat: Any = None
@@ -220,6 +222,11 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         # State.
         self._estopped: bool = False
         self._last_estop_ns: int = 0
+        # ADR-0140 — the kernel's count of /openral/estop messages (SafetyStatus.stop_epoch):
+        # each one this node publishes, counted at publish, and each foreign one received.
+        # Its own copies come back on its subscription; they are not counted twice.
+        self._stop_epoch: int = 0
+        self._own_estops_unheard: int = 0
         self._chunks_passed: int = 0
         self._chunks_dropped: int = 0
         self._last_drop_reason: str = ""
@@ -239,13 +246,15 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         """Open publishers, subscribers, service, and diagnostics heartbeat."""
         del state
         from diagnostic_msgs.msg import DiagnosticArray  # noqa: F401  # ensure available
-        from openral_msgs.msg import ActionChunk, SafetyStatus
+        from openral_msgs.msg import ActionChunk, EstopCleared, SafetyStatus
         from openral_observability import DiagnosticsHeartbeat, Level
         from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
         from std_msgs.msg import Empty
         from std_srvs.srv import Trigger
 
         self._status_msg_cls = SafetyStatus
+        self._estop_cleared_cls = EstopCleared
+        self._stop_epoch = time.time_ns() // 1000  # never below a predecessor's count
         chunk_qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.VOLATILE,
@@ -272,6 +281,9 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
 
         self._safe_pub = self.create_publisher(ActionChunk, "/openral/safe_action", chunk_qos)
         self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos)
+        self._estop_cleared_pub = self.create_publisher(
+            EstopCleared, "/openral/estop_cleared", estop_qos
+        )
         self._status_pub = self.create_publisher(SafetyStatus, SAFETY_STATUS_TOPIC, status_qos)
         self._candidate_sub = self.create_subscription(
             ActionChunk,
@@ -388,6 +400,9 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         if self._estop_pub is not None:
             self.destroy_publisher(self._estop_pub)
             self._estop_pub = None
+        if self._estop_cleared_pub is not None:
+            self.destroy_publisher(self._estop_cleared_pub)
+            self._estop_cleared_pub = None
         if self._status_timer is not None:
             self.destroy_timer(self._status_timer)
             self._status_timer = None
@@ -739,6 +754,8 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         self._estopped = True
         self._last_estop_ns = time.time_ns()
         assert self._estop_pub is not None  # invariant on active state
+        self._stop_epoch += 1  # ADR-0140: the /openral/estop published here
+        self._own_estops_unheard += 1
         self._estop_pub.publish(Empty())
         # ADR-0096 — the same latch, now also as durable typed current state.
         # This node never had a FailureTrigger producer at all, so before this
@@ -765,8 +782,13 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         Note that the node publishes ``/openral/estop`` itself on internal
         envelope violation, so it will see its own message — but
         ``self._estopped`` is already True by the time this callback
-        fires, so the latch is idempotent.
+        fires, so the latch is idempotent. That copy is not counted again
+        (``_own_estops_unheard``); every other one advances ``_stop_epoch`` (ADR-0140).
         """
+        if self._own_estops_unheard > 0:
+            self._own_estops_unheard -= 1
+        else:
+            self._stop_epoch += 1
         if not self._estopped:
             self._estopped = True
             self._last_estop_ns = time.time_ns()
@@ -790,6 +812,7 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         """Service callback: clear the estop latch after the cooldown."""
         del request
         if not self._estopped:
+            self._publish_estop_cleared("not_latched")
             response.success = True
             response.message = "no estop to reset"
             return response
@@ -814,10 +837,21 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
             rskill_id="",
             trace_id="",
         )
+        self._publish_estop_cleared("estop_reset")
         self.get_logger().info("safety.estop_reset succeeded")
         response.success = True
         response.message = "estop cleared"
         return response
+
+    def _publish_estop_cleared(self, reason: str) -> None:
+        """Release the HAL and runner up to the newest stop counted here (ADR-0140)."""
+        if self._estop_cleared_pub is None or self._estop_cleared_cls is None:
+            return
+        msg = self._estop_cleared_cls()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.stop_epoch = self._stop_epoch
+        msg.reason = reason
+        self._estop_cleared_pub.publish(msg)
 
     # ── ADR-0096: latched SafetyStatus ───────────────────────────────────────
 
@@ -866,6 +900,7 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         msg.detail = self._status_detail
         msg.rskill_id = self._status_rskill_id
         msg.trace_id = self._status_trace_id
+        msg.stop_epoch = self._stop_epoch
         self._status_pub.publish(msg)
 
 

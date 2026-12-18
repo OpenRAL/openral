@@ -1339,6 +1339,11 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   // only reports the decision that was already made.
   status_pub_ = this->create_publisher<openral_msgs::msg::SafetyStatus>("/openral/safety_status",
                                                                         safety_status_qos());
+  estop_cleared_pub_ = this->create_publisher<openral_msgs::msg::EstopCleared>(
+      "/openral/estop_cleared", estop_qos());
+  stop_epoch_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               std::chrono::system_clock::now().time_since_epoch())
+                                               .count());
   diagnostics_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "/diagnostics", rclcpp::QoS(rclcpp::KeepLast(1)));
 
@@ -1527,6 +1532,7 @@ SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
   failure_pub_->on_activate();
   diagnostics_pub_->on_activate();
   status_pub_->on_activate();
+  estop_cleared_pub_->on_activate();
   // Hazard-log HZ-0096-1 mitigation 1 — publish a fresh SafetyStatus on
   // EVERY activation, not only on the next fault. TRANSIENT_LOCAL means a
   // consumer that was already connected before this process restarted keeps
@@ -1553,6 +1559,7 @@ SafetyKernelLifecycleNode::on_deactivate(const rclcpp_lifecycle::State& state) {
   end_jog("deactivated", true);
   safe_pub_->on_deactivate();
   estop_pub_->on_deactivate();
+  estop_cleared_pub_->on_deactivate();
   failure_pub_->on_deactivate();
   diagnostics_pub_->on_deactivate();
   status_pub_->on_deactivate();
@@ -1588,6 +1595,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   estop_pub_.reset();
   failure_pub_.reset();
   status_pub_.reset();
+  estop_cleared_pub_.reset();
   attachment_applied_pub_.reset();
   diagnostics_pub_.reset();
   envelope_loaded_ = false;
@@ -2174,6 +2182,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
         last_drop_reason_ = "collision";
         fault_latch_ = true;
+        ++stop_epoch_;  // ADR-0140: the /openral/estop published below
         last_estop_at_ = std::chrono::steady_clock::now();
         publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
         set_safety_status(true, openral_msgs::msg::SafetyStatus::KIND_COLLISION, kind,
@@ -3555,6 +3564,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
   ++chunks_dropped_;
   last_drop_reason_ = violation_kind_field(v.kind);
   fault_latch_ = true;
+  ++stop_epoch_;  // ADR-0140: the /openral/estop published below
   last_estop_at_ = std::chrono::steady_clock::now();
 
   publish_failure_trigger(*msg, v);
@@ -4124,6 +4134,7 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
   const std::string& joint = external_torque_msg_.name[dof];
   last_drop_reason_ = "force";
   fault_latch_ = true;
+  ++stop_epoch_;             // ADR-0140: the /openral/estop published below
   end_jog_on_stop("force");  // #847: any stop ends a jog session, and its unplayed rows
   last_estop_at_ = std::chrono::steady_clock::now();
   clear_workspace_commands(ResetReason::kLatch);
@@ -4158,6 +4169,9 @@ void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::Sh
   if (!own || !fault_latch_) {
     last_estop_at_ = std::chrono::steady_clock::now();
   }
+  if (!own) {
+    ++stop_epoch_;  // ADR-0140: a foreign stop; the kernel's own was counted when it latched
+  }
   if (!fault_latch_) {
     fault_latch_ = true;
     last_drop_reason_ = "external_estop";
@@ -4178,6 +4192,9 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
     const std_srvs::srv::Trigger::Response::SharedPtr response) {
   if (!fault_latch_) {
+    // A HAL or runner may hold a stop this kernel never latched for: release what the
+    // kernel has seen; a stop it never saw keeps them latched (ADR-0140).
+    publish_estop_cleared("not_latched");
     response->success = true;
     response->message = "no estop to reset";
     return;
@@ -4193,6 +4210,7 @@ void SafetyKernelLifecycleNode::on_estop_reset(
   // late-joining consumer would read a cleared kernel as still latched.
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
                     "estop cleared via /openral/estop_reset", kNoCorrelationId, kNoCorrelationId);
+  publish_estop_cleared("estop_reset");
   response->success = true;
   response->message = "estop cleared";
   RCLCPP_INFO(this->get_logger(), "safety.estop_reset succeeded");
@@ -4210,6 +4228,17 @@ bool SafetyKernelLifecycleNode::reset_cooldown_elapsed(std::string& why) const {
   oss << "cooldown not elapsed (" << sec << "s < " << estop_reset_cooldown_s_ << "s)";
   why = oss.str();
   return false;
+}
+
+void SafetyKernelLifecycleNode::publish_estop_cleared(const char* reason) {
+  if (estop_cleared_pub_ == nullptr || !estop_cleared_pub_->is_activated()) {
+    return;  // services exist only while active; nothing to release before that
+  }
+  openral_msgs::msg::EstopCleared msg;
+  msg.header.stamp = this->now();
+  msg.stop_epoch = stop_epoch_;
+  msg.reason = reason;
+  estop_cleared_pub_->publish(msg);
 }
 
 void SafetyKernelLifecycleNode::clear_latch() {
@@ -4268,6 +4297,7 @@ void SafetyKernelLifecycleNode::on_jog_start(
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
                     "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
                     kNoCorrelationId);
+  publish_estop_cleared("jog_start");
   response->success = true;
   response->message = "jog active";
   response->session_id = jog_session_id_;
@@ -4485,6 +4515,7 @@ void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
   if (relatch) {
     fault_latch_ = true;
     last_drop_reason_ = "jog_idle";
+    ++stop_epoch_;  // ADR-0140: the /openral/estop published below
     last_estop_at_ = std::chrono::steady_clock::now();
     clear_workspace_commands(ResetReason::kLatch);
     set_safety_status(true, openral_msgs::msg::SafetyStatus::DROP_JOG_IDLE,
@@ -4838,6 +4869,7 @@ void SafetyKernelLifecycleNode::publish_safety_status_now() {
     return;
   }
   status_msg_.header.stamp = this->now();
+  status_msg_.stop_epoch = stop_epoch_;
   status_pub_->publish(status_msg_);
 }
 

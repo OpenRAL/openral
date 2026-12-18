@@ -2845,6 +2845,80 @@ TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
   EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_NONE);
 }
 
+// ADR-0140: every foreign /openral/estop advances SafetyStatus.stop_epoch by one, and an
+// accepted reset publishes /openral/estop_cleared naming the newest stop it covers. Only
+// the kernel publishes the release; a HAL or runner holding a newer stop refuses it.
+TEST_F(LifecycleKernelTest, AnAcceptedResetPublishesAReleaseNamingTheStopsItCovers) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stop_epoch", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  ASSERT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  ASSERT_EQ(node->on_activate(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+
+  rclcpp::Node helper("stop_epoch_helper");
+  StatusSpy spy(helper);
+  std::vector<openral_msgs::msg::EstopCleared> releases;
+  auto release_sub = helper.create_subscription<openral_msgs::msg::EstopCleared>(
+      "/openral/estop_cleared", rclcpp::QoS(10).reliable(),
+      [&releases](const openral_msgs::msg::EstopCleared::SharedPtr m) { releases.push_back(*m); });
+  auto estop_pub = helper.create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  spin_until(exec, [&] { return estop_pub->get_subscription_count() > 0; });
+
+  auto reset = [&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+    auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+    spin_until(
+        exec,
+        [&] { return fut.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
+        std::chrono::milliseconds(2000));
+    EXPECT_EQ(fut.wait_for(std::chrono::milliseconds(0)), std::future_status::ready);
+    return fut.get()->success;
+  };
+
+  // Seeded from the wall clock: a restarted kernel never counts below its predecessor.
+  ASSERT_TRUE(reset());  // nothing latched: a release of what the kernel has seen
+  spin_until(exec, [&] { return !releases.empty(); });
+  ASSERT_EQ(releases.size(), 1U);
+  EXPECT_EQ(releases.back().reason, "not_latched");
+  const std::uint64_t base = releases.back().stop_epoch;
+  EXPECT_GT(base, 1'000'000'000'000'000ULL) << "seeded from wall-clock microseconds";
+
+  // Two foreign stops (a dashboard publishes several copies): two counts.
+  estop_pub->publish(std_msgs::msg::Empty{});
+  estop_pub->publish(std_msgs::msg::Empty{});
+  spin_until(exec, [&] { return spy.latest().latched && spy.latest().stop_epoch == base + 2; });
+  EXPECT_TRUE(spy.latest().latched);
+  EXPECT_EQ(spy.latest().stop_epoch, base + 2) << "one count per /openral/estop message";
+
+  ASSERT_TRUE(reset());
+  spin_until(exec, [&] { return releases.size() == 2; });
+  ASSERT_EQ(releases.size(), 2U);
+  EXPECT_EQ(releases.back().reason, "estop_reset");
+  EXPECT_EQ(releases.back().stop_epoch, base + 2) << "the release covers both stops";
+  spin_until(exec, [&] { return !spy.latest().latched; });
+  EXPECT_EQ(spy.latest().stop_epoch, base + 2) << "a release never changes the count";
+
+  // A refused reset (inside the cooldown) publishes no release.
+  estop_pub->publish(std_msgs::msg::Empty{});
+  spin_until(exec, [&] { return node->fault_latched(); });
+  auto early = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] {
+    return early.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+  });
+  ASSERT_FALSE(early.get()->success);
+  spin_until(exec, [] { return false; }, std::chrono::milliseconds(100));
+  EXPECT_EQ(releases.size(), 2U) << "no release without an accepted reset";
+}
+
 // A non-latching upstream-unavailability drop reports a DROP_* code (NOT a
 // latch), and the recovery back to accepting chunks clears it.
 TEST_F(LifecycleKernelTest, StateUnavailableDropAndRecoveryPublishSafetyStatus) {
@@ -11389,6 +11463,10 @@ TEST_F(LifecycleKernelTest, AJogRampIsPlayedOneRowPerControlPeriod) {
 TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnlatched) {
   JogRig rig("kernel_jog_from_estop", jog_params());
   auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::EstopCleared> releases;
+  auto release_sub = rig.helper->create_subscription<openral_msgs::msg::EstopCleared>(
+      "/openral/estop_cleared", rclcpp::QoS(10).reliable(),
+      [&releases](const openral_msgs::msg::EstopCleared::SharedPtr m) { releases.push_back(*m); });
   ASSERT_TRUE(rig.activate());
   double q1 = 0.5;
   const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, q1)); };
@@ -11405,6 +11483,11 @@ TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnla
   ASSERT_TRUE(rig.node->fault_latched());
   ASSERT_TRUE(rig.call(rig.start).value().success);
   EXPECT_FALSE(rig.node->fault_latched());
+  // ADR-0140: the kernel itself releases the HAL and runner when the session opens.
+  rig.feed_for(feed, 100);
+  ASSERT_EQ(releases.size(), 1U);
+  EXPECT_EQ(releases.back().reason, "jog_start");
+  EXPECT_GT(releases.back().stop_epoch, 0U);
   EXPECT_TRUE(rig.jog("j1", 0.02, feed));
   q1 = 0.52;
   rig.wait_played(feed);
@@ -11417,8 +11500,12 @@ TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnla
   EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.6), feed)) << "the policy runs again";
 
   // E-STOP mid-session ends the session latched; no step moves the arm after it.
+  const std::uint64_t first = releases.back().stop_epoch;
   latch();
   ASSERT_TRUE(rig.call(rig.start).value().success);
+  rig.feed_for(feed, 100);
+  ASSERT_EQ(releases.size(), 2U);
+  EXPECT_GT(releases.back().stop_epoch, first) << "a later stop, a later release";
   latch();
   EXPECT_TRUE(rig.node->fault_latched());
   EXPECT_FALSE(rig.node->jog_active());

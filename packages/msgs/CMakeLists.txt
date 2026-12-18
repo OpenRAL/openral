@@ -19,6 +19,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   msg/FailureTrigger.msg
   # ADR-0096 — latched current safety state on /openral/safety_status.
   msg/SafetyStatus.msg
+  msg/EstopCleared.msg
   msg/OperatorAction.msg
   # issue #847: an operator jog step, keyed to the session that /openral/jog_start opened.
   msg/JogStep.msg

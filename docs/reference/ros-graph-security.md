@@ -217,7 +217,9 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
 | `/openral/operator` | the dashboard, `openral estop reset`, `openral jog`, `openral prompt` | publishing `safe_action`, controller commands and state topics; the trajectory action; `/controller_manager/*`; lifecycle and parameter writes on protected nodes except `/safety_controller` parameters (the G1 blend-in) |
 | `/` (default) | everything else, including any peer given the default key | all of the above |
 
-- **Command topics:** `/openral/safe_action`, `/openral/estop_cleared`, `/openral/jog_step`
+- **Command topics:** `/openral/safe_action`, `/openral/estop_cleared`, `/openral/jog_step`.
+  Only the kernel publishes `/openral/estop_cleared` (ADR-0140): the operator enclave asks it
+  for a release through `estop_reset` / `jog_start` and may not publish one itself
   (the operator keeps it), `/*/commands`,
   `/*/joint_trajectory`, the action `/*/follow_joint_trajectory`, and the manifest's
   `onboard_compute.command_topic` / `gripper_command_topic`.
@@ -232,7 +234,7 @@ Every enclave may subscribe to every topic and publish `/openral/estop`.
 **Serving** is denied where a fake server could answer the real one's callers
 first: only the kernel may serve `/openral/estop_reset`, `/openral/jog_start` and
 `/openral/jog_stop` (a fake "success" would make `openral estop reset` or `openral jog start`
-broadcast `estop_cleared` while the kernel stays latched), and
+report a release that never happened), and
 only the HAL and kernel enclaves may serve `/controller_manager/*` and the
 trajectory action. A protected node's own `change_state` / `set_parameters` stay
 servable wherever it runs.

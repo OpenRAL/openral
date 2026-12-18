@@ -16,7 +16,7 @@ the real CLI as a subprocess from that fresh environment:
 3. an exported ``ROS_DOMAIN_ID`` still wins over ``--robot`` and is reported as
    overriding the robot's domain;
 4. with ``--robot`` and the robot's HAL node up, the prompt arrives, the kernel
-   clears and the clear is broadcast.
+   clears and the kernel publishes its release.
 
 The HAL is represented by its graph identity only: a node named
 ``openral_hal_<robot_id>`` (what the deploy names it), which also carries the
@@ -128,7 +128,7 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
     pytest.importorskip("std_srvs.srv")
     pytest.importorskip("openral_msgs.msg")
     from openral_cli._dds_scope import hal_node_name, real_domain_id
-    from openral_msgs.msg import PromptStamped
+    from openral_msgs.msg import EstopCleared, PromptStamped
     from openral_safety.supervisor_node import SafetyPassthroughNode
     from rclpy.executors import MultiThreadedExecutor
     from rclpy.lifecycle import TransitionCallbackReturn
@@ -166,7 +166,9 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
     helper.create_subscription(
         PromptStamped, "/openral/prompt_in/cli", lambda m: prompts.append(m.text), qos
     )
-    helper.create_subscription(Empty, "/openral/estop_cleared", lambda _m: cleared.append(1), qos)
+    helper.create_subscription(
+        EstopCleared, "/openral/estop_cleared", lambda _m: cleared.append(1), qos
+    )
     estop_pub = helper.create_publisher(Empty, "/openral/estop", 10)
     executor = MultiThreadedExecutor(num_threads=4)
     for node in (safety, helper):

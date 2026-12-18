@@ -3934,8 +3934,8 @@ app.command(
     ),
 )(prompt_command)
 
-# `openral estop reset` clears the kernel latch, then (only on success) every
-# HAL/runner latch via /openral/estop_cleared — the dashboard's reset sequence.
+# `openral estop reset` clears the kernel latch; the kernel then releases every
+# HAL/runner latch on /openral/estop_cleared (ADR-0140) — the dashboard's reset.
 app.add_typer(estop_app, name="estop")
 app.add_typer(jog_app, name="jog")
 app.add_typer(security_app, name="security")
