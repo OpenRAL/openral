@@ -1,7 +1,8 @@
 """``resolve_asset("openarm:openamrobot_v2*")`` classifies a failed twin build.
 
 A mesh clone that cannot be fetched is ``AssetFetchError`` (an offline host may skip on
-it); any other build failure is a plain ``AssetRefError``. The fetch case points the
+it); any other build failure (a missing URDF, no ``mujoco``, an unwritable cache) is a
+plain ``AssetRefError``. The fetch case points the
 pinned clones at an empty local repository in a fresh cache, a real ``git`` failure.
 """
 
@@ -40,5 +41,28 @@ def test_a_missing_urdf_is_a_broken_reference_not_a_fetch_error(
         _openamrobot_v2_assets, "OPENAMROBOT_V2_UPSTREAM_URDF", tmp_path / "missing.urdf"
     )
     with pytest.raises(AssetRefError, match="URDF not found") as info:
+        resolve_asset("openarm:openamrobot_v2_upstream", "mjcf")
+    assert not isinstance(info.value, AssetFetchError)
+
+
+def test_an_unwritable_cache_is_a_broken_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("")
+    monkeypatch.setenv("OPENRAL_CACHE_DIR", str(blocker / "cache"))
+    with pytest.raises(AssetRefError, match="openarm:openamrobot_v2_upstream") as info:
+        resolve_asset("openarm:openamrobot_v2_upstream", "mjcf")
+    assert not isinstance(info.value, AssetFetchError)
+
+
+def test_a_missing_mujoco_is_a_broken_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    monkeypatch.setenv("OPENRAL_CACHE_DIR", str(tmp_path / "cache"))  # no cached MJCF
+    monkeypatch.setitem(sys.modules, "mujoco", None)  # import mujoco raises ImportError
+    with pytest.raises(AssetRefError, match="openarm:openamrobot_v2_upstream") as info:
         resolve_asset("openarm:openamrobot_v2_upstream", "mjcf")
     assert not isinstance(info.value, AssetFetchError)

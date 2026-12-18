@@ -363,6 +363,8 @@ def _resolve_openarm(variant: str, kind: AssetKind) -> Path:
             if isinstance(exc.__cause__, AssetFetchError):
                 raise AssetFetchError(f"openarm:{variant}: {exc}") from exc
             raise AssetRefError(f"openarm:{variant}: {exc}") from exc
+        except (ImportError, OSError) as exc:  # no mujoco, or the cache dir is not writable
+            raise AssetRefError(f"openarm:{variant}: {exc}") from exc
     raise AssetRefError(
         f"unknown openarm variant {variant!r}; expected 'bimanual', 'anvil_v2_bimanual', "
         "'openamrobot_v2' or 'openamrobot_v2_upstream'"
