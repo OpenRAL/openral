@@ -178,6 +178,22 @@ def test_idle_arms_never_succeed() -> None:
         r.close()
 
 
+@pytest.mark.parametrize("y", [0.14, -0.14])
+def test_a_product_rests_in_each_side_tote(y: float) -> None:
+    """Dropped over a side tote, the product settles on its floor (top 0.60 m), not through it."""
+    r = _rollout(product_pose=[0.03, y, 0.68, 1.0, 0.0, 0.0, 0.0])
+    try:
+        row = r.reset(seed=0)["state"].astype(np.float32)
+        for _ in range(60):
+            r.step(row)
+        m, d = r._twin.model, r._twin.data
+        assert m is not None and d is not None
+        z = float(d.xpos[m.body("target_product").id][2])
+        assert z == pytest.approx(0.60 + 0.07, abs=0.002)  # half the 0.14 m product up
+    finally:
+        r.close()
+
+
 def test_base_targets_are_ignored() -> None:
     """The base slots of a row are unactuated: a target off the measured base is no error."""
     r = _rollout(product_pose=_TRAIN_00000)

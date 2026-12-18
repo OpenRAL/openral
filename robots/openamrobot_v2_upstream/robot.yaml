@@ -8,11 +8,12 @@
 # provisional), the robot embodied-ai's grocery-pick-lift recordings were made on
 # (oa_embodied_ai gym config robots/bp000). upstream/combined_robot.urdf is its
 # `combined_robot.xacro` expansion (defaults + sim_dynamics:=on), vendored byte-for-byte;
-# openamrobot_v2_upstream.urdf drops only its <ros2_control>/<transmission> blocks
-# (tools/openamrobot_v2_urdf.py). The xacro pins openarm_description@14ff67b and
+# openamrobot_v2_upstream.urdf drops its <ros2_control>/<transmission> blocks and adds
+# the side totes (tools/openamrobot_v2_urdf.py). The xacro pins openarm_description@14ff67b and
 # openamr-platform-sw@2ac4070.
 #
-# This differs from robots/openamrobot_v2 (OpenRAL's restock robot) ONLY in the cameras:
+# This differs from robots/openamrobot_v2 (OpenRAL's restock robot) in the cameras and in
+# OpenRAL's two side totes (below; tools/openamrobot_v2_urdf.py TOTE). The cameras:
 # that one moves the wrist cameras to OpenArm's wrist mount and the head ZED onto the
 # OpenArm shelf cell's view, and renders OpenArm's calibrated intrinsics, the views the
 # OpenArm rSkills were trained on. Here the four cameras are upstream's, with the fields
@@ -752,6 +753,17 @@ fixed_attachments:
     child_link: "openarm_right_base_link"
     origin_xyz: [0.18, -0.031, 0.166]
     origin_rpy: [0, 0, 0]
+  # OpenRAL's side totes (tools/openamrobot_v2_urdf.py TOTE), rigid on base_link.
+  - name: "left_tote_joint"
+    parent_link: "base_link"
+    child_link: "left_tote_link"
+    origin_xyz: [0.03, 0.14, 0.502]
+    origin_rpy: [0, 0, 0]
+  - name: "right_tote_joint"
+    parent_link: "base_link"
+    child_link: "right_tote_link"
+    origin_xyz: [0.03, -0.14, 0.502]
+    origin_rpy: [0, 0, 0]
 
 # ARMS: imported from robots/openarm/robot.yaml `collision_geometry` (box + hull per
 # link, fitted to the union of the OpenArm MJCF twin's and openarm_description's
@@ -839,6 +851,44 @@ collision_geometry:
   - link_name: "lift_carriage_link"
     shape: { shape: "box", half_extents_m: [0.1058, 0.0277, 0.2360] }
     origin_xyz_rpy: [0.0000, 0.0000, -0.2350, 0.0000, 0.0000, 0.0000]
+  # Side totes: one box per part (floor, four 2 cm walls, post), +1 mm per side, so the
+  # inside stays free: a finger over the floor is not a contact, a finger on it is.
+  - link_name: "left_tote_link"  # floor
+    shape: { shape: "box", half_extents_m: [0.1110, 0.0910, 0.0060] }
+    origin_xyz_rpy: [0.0000, 0.0000, -0.0050, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # wall_front
+    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
+    origin_xyz_rpy: [0.1075, 0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # wall_back
+    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
+    origin_xyz_rpy: [-0.1075, 0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # wall_outer
+    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
+    origin_xyz_rpy: [0.0000, 0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # wall_inner
+    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
+    origin_xyz_rpy: [0.0000, -0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "left_tote_link"  # post
+    shape: { shape: "box", half_extents_m: [0.0160, 0.0160, 0.1485] }
+    origin_xyz_rpy: [-0.0950, -0.0750, -0.1575, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # floor
+    shape: { shape: "box", half_extents_m: [0.1110, 0.0910, 0.0060] }
+    origin_xyz_rpy: [0.0000, -0.0000, -0.0050, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # wall_front
+    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
+    origin_xyz_rpy: [0.1075, -0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # wall_back
+    shape: { shape: "box", half_extents_m: [0.0035, 0.0910, 0.0110] }
+    origin_xyz_rpy: [-0.1075, -0.0000, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # wall_outer
+    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
+    origin_xyz_rpy: [0.0000, -0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # wall_inner
+    shape: { shape: "box", half_extents_m: [0.1060, 0.0035, 0.0110] }
+    origin_xyz_rpy: [0.0000, 0.0875, 0.0100, 0.0000, 0.0000, 0.0000]
+  - link_name: "right_tote_link"  # post
+    shape: { shape: "box", half_extents_m: [0.0160, 0.0160, 0.1485] }
+    origin_xyz_rpy: [-0.0950, 0.0750, -0.1575, 0.0000, 0.0000, 0.0000]
 
 schema_version: "0.2"
 
@@ -853,6 +903,8 @@ allowed_collision_pairs:
   - [arm_profile_link, head_light_link]
   - [arm_profile_link, openarm_left_base_link]
   - [arm_profile_link, openarm_right_base_link]
+  - [base_link, left_tote_link]
+  - [base_link, right_tote_link]
   - [head_camera_bracket_link, head_camera_link]
   - [lift_carriage_link, lift_column_base_link]
   - [lift_carriage_link, openarm_left_base_link]

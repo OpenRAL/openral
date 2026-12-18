@@ -1,7 +1,9 @@
 """Build the two OpenAMRobot 2.0 URDFs from upstream's vendored expansions.
 
-``openamrobot_v2_upstream`` is upstream's robot as upstream ships it: its expansion with
-only the ``<ros2_control>``/``<transmission>`` blocks dropped (see below). The rest of
+``openamrobot_v2_upstream`` is upstream's robot as upstream ships it, its expansion with
+the ``<ros2_control>``/``<transmission>`` blocks dropped (see below), plus OpenRAL's two
+side totes (``TOTE``): flat 2 cm-lipped trays beside the lift column for the arms to set
+products on. The rest of
 this docstring is about ``openamrobot_v2``, upstream's URDF plus OpenRAL's camera overlay.
 
 ``robots/openamrobot_v2/upstream/combined_robot.urdf`` is upstream's own expansion of
@@ -67,6 +69,24 @@ CAMERA_MOUNTS: dict[str, tuple[str | None, str, str]] = {
     "head_camera_mount_joint": (None, "0.258568 0.027277 0.267553", "-0.028403 0.621812 -0.00224"),
     "head_camera_optical_joint": (None, "0.0025 0 0", "-1.5707963267948966 0 -1.5707963267948966"),
 }
+#: The side totes on ``openamrobot_v2_upstream`` (OpenRAL's addition, not upstream's), one
+#: per side, fixed to ``base_link`` beside the lift column. Floor top 0.60 m above the
+#: floor, inside 0.21 x 0.17 m, 2 cm walls 5 mm thick, on one 3 cm post from the base deck.
+#: Sized by a top-down reach sweep of the arms at lift 0 (robots/openamrobot_v2_upstream
+#: README "Side totes"). Values: outer x/y extent (base_link frame), floor top z above
+#: base_link, floor and wall thickness, wall height, post side.
+TOTE: dict[str, float] = {
+    "x_min": -0.08,
+    "x_max": 0.14,
+    "y_inner": 0.05,
+    "y_outer": 0.23,
+    "floor_z": 0.502,  # 0.60 m above the floor: base_link sits 0.098 m up
+    "floor": 0.01,
+    "wall": 0.005,
+    "wall_height": 0.02,
+    "post": 0.03,
+    "deck_z": 0.197,  # base deck top (0.295 m above the floor)
+}
 #: Top-level elements that configure ros2_control, not the robot's kinematics.
 NON_DESCRIPTION_TAGS: tuple[str, ...] = ("ros2_control", "transmission")
 #: Links whose upstream placeholder visual/collision boxes are dropped.
@@ -95,6 +115,71 @@ def _stripped(upstream_xml: str) -> ET.Element:
 def _tostring(root: ET.Element) -> str:
     ET.indent(root, space="  ")
     return '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+
+
+def _tote_boxes() -> list[tuple[str, tuple[float, float, float], tuple[float, float, float]]]:
+    """(name, size xyz, centre xyz) of each box of the left tote, in its link frame.
+
+    The link frame is the floor's top centre; the right tote mirrors it in y.
+    """
+    t = TOTE
+    lx, ly = t["x_max"] - t["x_min"], t["y_outer"] - t["y_inner"]
+    w, h = t["wall"], t["wall_height"]
+    post_h = t["floor_z"] - t["floor"] - t["deck_z"]
+    return [
+        ("floor", (lx, ly, t["floor"]), (0.0, 0.0, -t["floor"] / 2)),
+        ("wall_front", (w, ly, h), (lx / 2 - w / 2, 0.0, h / 2)),
+        ("wall_back", (w, ly, h), (-lx / 2 + w / 2, 0.0, h / 2)),
+        ("wall_outer", (lx - 2 * w, w, h), (0.0, ly / 2 - w / 2, h / 2)),
+        ("wall_inner", (lx - 2 * w, w, h), (0.0, -ly / 2 + w / 2, h / 2)),
+        # Under the inner back corner: clear of the arms reaching in from the front.
+        (
+            "post",
+            (t["post"], t["post"], post_h),
+            (-lx / 2 + t["post"] / 2, -ly / 2 + t["post"] / 2, -t["floor"] - post_h / 2),
+        ),
+    ]
+
+
+def _fmt(values: tuple[float, ...]) -> str:
+    return " ".join(f"{x:.6g}" for x in values)
+
+
+def _add_totes(root: ET.Element) -> None:
+    t = TOTE
+    xc = (t["x_min"] + t["x_max"]) / 2
+    yc = (t["y_inner"] + t["y_outer"]) / 2
+    for side, sign in (("left", 1.0), ("right", -1.0)):
+        link = ET.SubElement(root, "link", name=f"{side}_tote_link")
+        inertial = ET.SubElement(link, "inertial")
+        ET.SubElement(inertial, "origin", xyz="0 0 -0.1", rpy="0 0 0")
+        ET.SubElement(inertial, "mass", value="0.8")
+        ET.SubElement(
+            inertial, "inertia", ixx="0.005", ixy="0", ixz="0", iyy="0.005", iyz="0", izz="0.005"
+        )
+        for name, size, centre in _tote_boxes():
+            pos = (centre[0], sign * centre[1], centre[2])
+            for tag in ("visual", "collision"):
+                el = ET.SubElement(link, tag, name=f"tote_{name}")
+                ET.SubElement(el, "origin", xyz=_fmt(pos), rpy="0 0 0")
+                ET.SubElement(ET.SubElement(el, "geometry"), "box", size=_fmt(size))
+        joint = ET.SubElement(root, "joint", name=f"{side}_tote_joint", type="fixed")
+        ET.SubElement(joint, "parent", link="base_link")
+        ET.SubElement(joint, "child", link=f"{side}_tote_link")
+        ET.SubElement(joint, "origin", xyz=_fmt((xc, sign * yc, t["floor_z"])), rpy="0 0 0")
+
+
+def upstream_robot(upstream_xml: str) -> str:
+    """Return ``openamrobot_v2_upstream``'s URDF: ``strip(upstream_xml)`` plus the totes.
+
+    Example:
+        >>> out = upstream_robot(UPSTREAM_ONLY_URDF.read_text())
+        >>> '<joint name="left_tote_joint" type="fixed">' in out, "<ros2_control" in out
+        (True, False)
+    """
+    root = _stripped(upstream_xml)
+    _add_totes(root)
+    return _tostring(root)
 
 
 def overlay(upstream_xml: str) -> str:
@@ -171,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     builds = {
         "openamrobot_v2": (UPSTREAM_URDF, OVERLAID_URDF, overlay),
-        "openamrobot_v2_upstream": (UPSTREAM_ONLY_URDF, STRIPPED_URDF, strip),
+        "openamrobot_v2_upstream": (UPSTREAM_ONLY_URDF, STRIPPED_URDF, upstream_robot),
     }
     if args.expand:
         source, target, build = builds[args.robot]
