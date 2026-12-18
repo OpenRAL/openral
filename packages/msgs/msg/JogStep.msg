@@ -10,7 +10,12 @@
 #              the robot. An E-STOP ends any session, whoever holds it.
 # joint      — a manifest joint name (a collision joint of the kernel).
 # delta      — signed travel in rad, non-zero, within the kernel's jog_max_step_rad.
+# step_id    — optional, the sender's id for this step (up to 64 of [A-Za-z0-9_-]; anything
+#              else is dropped). The kernel echoes it in the step's verdict on
+#              /openral/safety_status (`jog step <n> id=<step_id> admitted|refused: ...`), so
+#              the sender matches its own verdict whatever else was published.
 
 string session_id
 string joint
 float64 delta
+string step_id

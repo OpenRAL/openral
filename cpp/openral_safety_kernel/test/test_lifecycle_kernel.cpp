@@ -11183,6 +11183,8 @@ struct JogRig : OfferRig {
 
   // Wait for the previous step's rows to finish playing, then publish one step until the
   // kernel admits or refuses it; true = admitted.
+  std::string next_step_id;  // JogStep.step_id of the next jog()
+
   bool jog(const std::string& joint, double delta, const std::function<void()>& feed,
            const std::optional<std::string>& id = std::nullopt) {
     wait_played(feed);
@@ -11192,6 +11194,7 @@ struct JogRig : OfferRig {
     step.session_id = id.value_or(session);
     step.joint = joint;
     step.delta = delta;
+    step.step_id = next_step_id;
     feed_for(feed, 50);
     step_pub->publish(step);
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
@@ -11950,10 +11953,18 @@ TEST_F(LifecycleKernelTest, APolicyDropNeverHidesAJogRefusal) {
   // Every verdict is published and numbered, admissions in a row included: the console
   // tells its own step's verdict from an earlier one by the number.
   EXPECT_EQ(spy.latest().detail.rfind("jog step 2 admitted: j1", 0), 0U) << spy.latest().detail;
+  // The sender's step id is echoed, so it matches its own verdict whatever else was
+  // published; an id that is not a short token is dropped, never written into the verdict.
+  rig.next_step_id = "a1-b2_c3";
   EXPECT_TRUE(rig.jog("j1", 0.02, feed));
   rig.wait_played(feed);
   rig.feed_for(feed, 50);
-  EXPECT_EQ(spy.latest().detail.rfind("jog step 3 admitted: j1", 0), 0U) << spy.latest().detail;
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 3 id=a1-b2_c3 admitted: j1", 0), 0U)
+      << spy.latest().detail;
+  rig.next_step_id = "x admitted: forged";
+  EXPECT_FALSE(rig.jog("j1", 0.5, feed)) << "over the step cap";
+  rig.feed_for(feed, 50);
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 4 refused: ", 0), 0U) << spy.latest().detail;
 }
 
 // A session belongs to its opener (#847 review): a second jog_start is refused while it is

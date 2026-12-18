@@ -782,23 +782,25 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
 ) -> JSONResponse:
     """Send one jog step to the safety kernel's ``/openral/jog_step`` and return its verdict.
 
-    #847. The kernel turns the step into a ramp, runs every open check, and publishes a
-    numbered verdict on ``/openral/safety_status`` (``jog step <n> admitted|refused: ...``,
-    ``TelemetryStore.jog_verdict``). With ``store``: 200 when admitted, 409 with the
-    kernel's reason when refused, 504 when no verdict comes (a step the kernel ignores, as
-    one with another session's id, has none). Without ``store``, ``accepted`` only means
-    delivered. Sent on the dashboard's persistent node (``estop``) when it carries jog steps,
-    else by a ``ros2 topic pub`` shell-out.
+    #847. The step carries a fresh ``step_id``; the kernel runs every open check and echoes
+    the id in the step's verdict on ``/openral/safety_status`` (``TelemetryStore.jog_verdict``).
+    With ``store``: 200 when admitted, 409 with the kernel's reason when refused, 504 when no
+    verdict comes (a step the kernel ignores, as one with another session's id, has none).
+    Matching by id, a verdict is this step's own, across concurrent steps and kernel restarts.
+    Without ``store``, ``accepted`` only means delivered. Sent on the dashboard's persistent
+    node (``estop``) when it carries jog steps, else by a ``ros2 topic pub`` shell-out.
     """
-    before = store.jog_verdict if store is not None else None
-    sent = estop.jog_step(session_id, joint, delta) if estop is not None else None
+    step_id = uuid.uuid4().hex
+    sent = estop.jog_step(session_id, joint, delta, step_id) if estop is not None else None
     if sent == 0:
         return _error(503, "no safety kernel subscribes to /openral/jog_step — is the jog enabled?")
     if sent is None:
         ros2 = shutil.which("ros2")
         if ros2 is None:
             return _error(503, "`ros2` not on PATH; source the workspace install first")
-        payload = json.dumps({"session_id": session_id, "joint": joint, "delta": delta})
+        payload = json.dumps(
+            {"session_id": session_id, "joint": joint, "delta": delta, "step_id": step_id}
+        )
         proc = await asyncio.create_subprocess_exec(
             ros2,
             "topic",
@@ -825,12 +827,12 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
         return JSONResponse({"ok": True, "accepted": True})
     deadline = time.monotonic() + _JOG_VERDICT_WAIT_S
     while time.monotonic() < deadline:
-        verdict = store.jog_verdict
-        if verdict is not None and (before is None or verdict[0] > before[0]):
-            number, admitted, text = verdict
+        verdict = store.jog_verdict(step_id)
+        if verdict is not None:
+            admitted, text = verdict
             if not admitted:
                 return _error(409, f"jog step refused: {text}")
-            return JSONResponse({"ok": True, "admitted": True, "detail": f"step {number}: {text}"})
+            return JSONResponse({"ok": True, "admitted": True, "detail": text})
         await asyncio.sleep(0.05)
     return _error(
         504,

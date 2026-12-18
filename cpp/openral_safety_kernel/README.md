@@ -81,8 +81,8 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
 | jog session open (policy chunks dropped) | `false` | `DROP_JOG_ACTIVE` |
-| jog step refused (every refusal; `detail` is `jog step <n> refused: <reason>`) | `false` | `DROP_JOG_REFUSED` |
-| jog step admitted (every admission; `detail` is `jog step <n> admitted: <joint> <delta> rad`) | `false` | `DROP_JOG_ACTIVE` |
+| jog step refused (every refusal; `detail` is `jog step <n>[ id=<step_id>] refused: <reason>`) | `false` | `DROP_JOG_REFUSED` |
+| jog step admitted (every admission; `detail` is `jog step <n>[ id=<step_id>] admitted: <joint> <delta> rad`; `step_id` is the step's `JogStep.step_id` when it is a token of up to 64 `[A-Za-z0-9_-]`) | `false` | `DROP_JOG_ACTIVE` |
 | jog session left idle | `true` | `DROP_JOG_IDLE` |
 
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in

@@ -556,18 +556,21 @@ async def test_prompts_go_through_the_persistent_publisher(
 # ── #847 operator jog ─────────────────────────────────────────────────────────
 
 
-async def _kernel_verdict(store: TelemetryStore, log: Path, detail: str, steps: int = 1) -> None:
-    """The safety kernel's numbered verdict on ``/openral/safety_status``, once the step is out.
+async def _kernel_verdict(store: TelemetryStore, log: Path, verdict: str, steps: int = 1) -> None:
+    """The safety kernel's verdict on the ``steps``-th jog step, echoing its ``step_id``.
 
-    The status subscriber is the process boundary: this feeds the store as it would.
+    ``verdict`` is ``"admitted: ..."`` or ``"refused: ..."``. The status subscriber is the
+    process boundary: this feeds the store as it would, once that step is out.
     """
     await _until(lambda: sum("/openral/jog_step" in c for c in _calls(log)) >= steps)
-    admitted = " admitted: " in detail
+    pubs = [c for c in _calls(log) if "/openral/jog_step" in c]
+    step_id = json.loads(pubs[steps - 1][-1])["step_id"] if steps else "0" * 32
+    admitted = verdict.startswith("admitted: ")
     store.set_safety_status(
         latched=False,
         drop_reason=112 if admitted else 113,
         drop_reason_label="DROP_JOG_ACTIVE" if admitted else "DROP_JOG_REFUSED",
-        detail=detail,
+        detail=f"jog step {steps} id={step_id} {verdict}",
         rskill_id="",
         trace_id="",
         stamp_unix=time.time(),
@@ -608,11 +611,11 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
         step_args = {"joint": joint.name, "delta": -0.01}
         step, _ = await asyncio.gather(
             client.post("/api/actions/jog", json={"args": step_args}),
-            _kernel_verdict(store, log, f"jog step 1 admitted: {joint.name} -0.010000 rad"),
+            _kernel_verdict(store, log, f"admitted: {joint.name} -0.010000 rad"),
         )
         refused, _ = await asyncio.gather(
             client.post("/api/actions/jog", json={"args": step_args}),
-            _kernel_verdict(store, log, "jog step 2 refused: dof 0 ... (no latch)", steps=2),
+            _kernel_verdict(store, log, "refused: dof 0 ... (no latch)", steps=2),
         )
         stop = await client.post("/api/actions/jog_stop", json={"args": {}})
     assert start.status_code == 200, start.text
@@ -620,7 +623,7 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
     assert [r.status_code for r in bad] == [400, 400, 400, 400]
     # Each step answers with the kernel's own verdict, never a bare "delivered".
     assert step.status_code == 200, step.text
-    assert step.json()["detail"] == f"step 1: {joint.name} -0.010000 rad"
+    assert step.json()["detail"] == f"{joint.name} -0.010000 rad"
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"] == "jog step refused: dof 0 ... (no latch)"
     assert stop.status_code == 200, stop.text
@@ -633,7 +636,9 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
     assert sid not in start.text, "the session id never reaches the browser"
     pub = next(c for c in calls if "/openral/jog_step" in c)
     assert pub[-2] == "openral_msgs/msg/JogStep"
-    assert json.loads(pub[-1]) == {"session_id": sid, "joint": joint.name, "delta": -0.01}
+    sent = json.loads(pub[-1])
+    assert len(sent.pop("step_id")) == 32, "each step carries its own id"
+    assert sent == {"session_id": sid, "joint": joint.name, "delta": -0.01}
     # Opening clears the latch (filed as a reset); each step and the stop are announced.
     assert [(a["action"], a["detail"]) for a in _announced(log)] == [
         ("estop_reset", "jog_start"),
@@ -647,7 +652,8 @@ async def test_jog_start_step_and_stop_reach_the_kernel(ros2: Callable[[str], Pa
 async def test_a_jog_step_without_a_kernel_verdict_is_not_reported_done(
     ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A step the kernel never answers (an old verdict only) is a 504, never "done"."""
+    """A step the kernel never answers is a 504, never "done": another step's verdict
+    (an earlier one, or one from before a kernel restart) is never taken for its own."""
     import openral_observability.dashboard.app as dashboard_app
 
     monkeypatch.setattr(dashboard_app, "_JOG_VERDICT_WAIT_S", 0.3)
@@ -659,7 +665,7 @@ async def test_a_jog_step_without_a_kernel_verdict_is_not_reported_done(
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
         await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
         app.state.jog_session = ("a" * 32, "127.0.0.1")
-        await _kernel_verdict(store, log, "jog step 7 admitted: an earlier step", steps=0)
+        await _kernel_verdict(store, log, "admitted: another step", steps=0)
         resp = await c.post("/api/actions/jog", json={"args": {"joint": joint.name, "delta": 0.01}})
     assert resp.status_code == 504, resp.text
     assert [c for c in _calls(log) if "/openral/jog_step" in c], "the step was sent"
@@ -845,3 +851,33 @@ async def test_a_jog_delta_too_big_for_a_float_is_a_bad_request(
         )
     assert resp.status_code == 400, resp.text
     assert not [c for c in _calls(log) if "/openral/jog_step" in c]
+
+
+@pytest.mark.asyncio
+async def test_two_steps_in_flight_each_get_their_own_verdict(
+    ros2: Callable[[str], Path],
+) -> None:
+    """#877 review: the kernel admits one step and refuses the other (still playing); both
+    verdicts land before either request reads, and each request still reports its own."""
+    log = ros2("reset_ok")
+    store = TelemetryStore()
+    app = create_app(store)
+    joint = RobotDescription.from_yaml(str(_REPO / "robots/so101_follower/robot.yaml")).joints[0]
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    args = {"args": {"joint": joint.name, "delta": 0.01}}
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        await c.post("/v1/logs", content=_manifest_logs(_jog_manifest()))
+        app.state.jog_session = ("a" * 32, "127.0.0.1")
+
+        async def kernel() -> None:
+            await _until(lambda: sum("/openral/jog_step" in c for c in _calls(log)) >= 2)
+            await _kernel_verdict(store, log, "admitted: first", steps=1)
+            await _kernel_verdict(store, log, "refused: the previous step is still playing", 2)
+
+        first, second, _ = await asyncio.gather(
+            c.post("/api/actions/jog", json=args), c.post("/api/actions/jog", json=args), kernel()
+        )
+    pubs = [json.loads(c[-1])["step_id"] for c in _calls(log) if "/openral/jog_step" in c]
+    assert len(set(pubs)) == 2
+    codes = sorted([first.status_code, second.status_code])
+    assert codes == [200, 409], (first.text, second.text)

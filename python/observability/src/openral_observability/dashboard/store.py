@@ -246,8 +246,13 @@ _UNIT_IDENTITY_KEYS = (semconv.UNIT_SERIAL, semconv.ORG_ID, semconv.SITE_ID)
 """Resource attributes carried onto each dashboard log event (issue #467)."""
 
 
-#: #847: a jog-step verdict in ``SafetyStatus.detail`` (``TelemetryStore.jog_verdict``).
-_JOG_VERDICT = re.compile(r"jog step (?P<n>\d+) (?P<outcome>admitted|refused): (?P<text>.*)", re.S)
+#: #847: a jog-step verdict carrying its sender's step id in ``SafetyStatus.detail``
+#: (``TelemetryStore.jog_verdict``).
+_JOG_VERDICT = re.compile(
+    r"jog step \d+ id=(?P<id>[A-Za-z0-9_-]+) (?P<outcome>admitted|refused): (?P<text>.*)", re.S
+)
+#: How many jog verdicts the store keeps (a step waits seconds for its own).
+_JOG_VERDICTS_KEPT = 64
 
 
 @dataclass(frozen=True)
@@ -419,8 +424,9 @@ class TelemetryStore:
         # (``set_safety_status``): a release awaited across a newer stop must not clear it
         # (``clear_estopped_if``, and the HAL release in ``app``).
         self._estop_generation = 0
-        # #847: the safety kernel's last numbered jog verdict (``jog_verdict``).
-        self._jog_verdict: tuple[int, bool, str] | None = None
+        # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
+        # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
+        self._jog_verdicts: dict[str, tuple[bool, str]] = {}
         # All distinct service.name values seen this run. A deploy graph has
         # many nodes (openral.runtime, openral.hal.<robot>, openral.reasoner,
         # …), each its own OTLP resource; the Identity card's "service" must
@@ -687,16 +693,15 @@ class TelemetryStore:
             payload = self._snapshot_locked()
         self._publish(payload)
 
-    @property
-    def jog_verdict(self) -> tuple[int, bool, str] | None:
-        """The safety kernel's last jog-step verdict: ``(number, admitted, text)``, or ``None``.
+    def jog_verdict(self, step_id: str) -> tuple[bool, str] | None:
+        """The safety kernel's verdict on the jog step sent as ``step_id``: ``(admitted, text)``.
 
         #847. The kernel publishes every verdict on ``/openral/safety_status`` as
-        ``jog step <n> admitted: ...`` or ``jog step <n> refused: ...``; ``n`` counts every
-        verdict, so a step's sender tells its own from an earlier one.
+        ``jog step <n> id=<step_id> admitted|refused: ...``, echoing the step's
+        ``JogStep.step_id``; ``None`` until that step's verdict arrives.
         """
         with self._lock:
-            return self._jog_verdict
+            return self._jog_verdicts.get(step_id)
 
     @property
     def estop_generation(self) -> int:
@@ -834,11 +839,12 @@ class TelemetryStore:
             # /openral/estop) cannot clear an operator E-STOP the dashboard recorded.
             verdict = _JOG_VERDICT.match(str(detail))
             if verdict is not None:
-                self._jog_verdict = (
-                    int(verdict["n"]),
+                self._jog_verdicts[verdict["id"]] = (
                     verdict["outcome"] == "admitted",
                     verdict["text"],
                 )
+                while len(self._jog_verdicts) > _JOG_VERDICTS_KEPT:
+                    del self._jog_verdicts[next(iter(self._jog_verdicts))]
             if latched:
                 self._topics["safety"]["estopped"] = True
                 if not was_latched:  # a new stop: a release awaited across it must not clear it

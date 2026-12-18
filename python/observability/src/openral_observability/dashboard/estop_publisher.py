@@ -184,7 +184,7 @@ class EstopPublisher:
         self._prompt_pub.publish(msg)  # once: a prompt is not idempotent like the e-stop latch
         return matched
 
-    def jog_step(self, session_id: str, joint: str, delta: float) -> int | None:
+    def jog_step(self, session_id: str, joint: str, delta: float, step_id: str = "") -> int | None:
         """Publish one operator jog step (#847) on ``/openral/jog_step``.
 
         Returns how many subscribers it reached (0: none, so nothing was sent), or ``None``
@@ -197,6 +197,7 @@ class EstopPublisher:
         if matched:
             msg = self._jog_cls()
             msg.session_id, msg.joint, msg.delta = session_id, joint, float(delta)
+            msg.step_id = step_id
             self._jog_pub.publish(msg)
         return matched
 

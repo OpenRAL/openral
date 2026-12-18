@@ -6,6 +6,7 @@
 #include "openral_safety_kernel/otel.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -4500,12 +4501,19 @@ void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
   status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED;
   // "jog step <n> refused: ..." / "jog step <n> admitted: ...": n counts every verdict, so a
   // client that sent one step tells its own verdict from an earlier one (the dashboard does).
-  status_msg_.detail = "jog step " + std::to_string(jog_steps_admitted_ + jog_steps_refused_) +
-                       " refused: " + detail;
+  status_msg_.detail = jog_verdict_label() + " refused: " + detail;
   status_msg_.rskill_id = kNoCorrelationId;
   status_msg_.trace_id = kNoCorrelationId;
   publish_safety_status_now();
   RCLCPP_WARN(this->get_logger(), "safety.jog_refused %s (no latch)", detail.c_str());
+}
+
+std::string SafetyKernelLifecycleNode::jog_verdict_label() const {
+  std::string label = "jog step " + std::to_string(jog_steps_admitted_ + jog_steps_refused_);
+  if (!jog_step_tag_.empty()) {
+    label += " id=" + jog_step_tag_;
+  }
+  return label;
 }
 
 void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::SharedPtr msg) {
@@ -4526,6 +4534,15 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                          "safety.jog_step ignored: not the open session's id");
     return;
+  }
+  // The sender's step id, echoed in this step's verdict: kept only if it is a short token,
+  // so it can never forge or garble the verdict text.
+  jog_step_tag_.clear();
+  if (msg->step_id.size() <= 64 &&
+      std::all_of(msg->step_id.begin(), msg->step_id.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-';
+      })) {
+    jog_step_tag_ = msg->step_id;
   }
   // An expired session is never renewed by a step that beats the 1 Hz idle check to it.
   if (end_jog_if_idle()) {
@@ -4698,6 +4715,11 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     }
     return;
   }
+  // The checks can outlast the idle deadline: then the first row's playback ended the session
+  // and re-latched (end_jog_if_idle), and that verdict stands, not an admission (#877 review).
+  if (!jog_active_ || fault_latch_) {
+    return;
+  }
   ++jog_steps_admitted_;
   RCLCPP_INFO(this->get_logger(), "safety.jog_admitted joint=%s delta_rad=%g rows=%zu",
               joint.c_str(), delta, horizon);
@@ -4706,8 +4728,8 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   // every admission, like every refusal: each step's verdict, numbered (refuse_jog_step).
   status_msg_.latched = false;
   status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE;
-  status_msg_.detail = "jog step " + std::to_string(jog_steps_admitted_ + jog_steps_refused_) +
-                       " admitted: " + joint + " " + std::to_string(delta) + " rad";
+  status_msg_.detail =
+      jog_verdict_label() + " admitted: " + joint + " " + std::to_string(delta) + " rad";
   status_msg_.rskill_id = kNoCorrelationId;
   status_msg_.trace_id = kNoCorrelationId;
   publish_safety_status_now();

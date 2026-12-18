@@ -293,6 +293,8 @@ private:
   void record_jog_hold(const openral_msgs::msg::ActionChunk& chunk);
   // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
   void refuse_jog_step(const std::string& detail);
+  // #847: "jog step <n>" plus " id=<step_id>" when the step carried one: a verdict's label.
+  std::string jog_verdict_label() const;
   // Clear the latch exactly as /openral/estop_reset does (cooldown checked by the caller).
   void clear_latch();
   // Whether the post-stop cooldown has elapsed; `why` names the shortfall when not.
@@ -1261,6 +1263,9 @@ private:
   bool jog_active_{false};
   /// The open session's id: only its holder steps or ends it (#847 review). Empty when none.
   std::string jog_session_id_;
+  // #847: the step being judged's JogStep.step_id (validated; empty if none), echoed in its
+  // verdict so the sender matches its own (the dashboard does).
+  std::string jog_step_tag_;
   bool jog_in_flight_{false};  ///< on_candidate_action is checking a jog step
   std::chrono::steady_clock::time_point jog_last_at_{};
   std::uint64_t jog_steps_admitted_{0};
