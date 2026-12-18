@@ -32,6 +32,7 @@ EXPECTED = {
     "makermods_metal": "top",
     "makermods_metal_station": "top",
     "openamrobot_v2": "top",
+    "openamrobot_v2_upstream": "head_camera",
     "openarm": "top",
     "panda_mobile": "shoulder_left",
     "panda_mobile_vslam": "shoulder_left",

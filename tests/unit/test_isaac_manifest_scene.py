@@ -1893,7 +1893,9 @@ def test_a_urdf_without_a_diff_drive_declares_none(_manifest_scene_mod: object) 
     """Every other vendored robot URDF declares no DiffDrive: those bases stay as they are."""
     mod: Any = _manifest_scene_mod
     others = [
-        p for p in (_repo_root() / "robots").glob("*/*.urdf") if p.parent.name != "openamrobot_v2"
+        p
+        for p in (_repo_root() / "robots").glob("*/*.urdf")
+        if p.parent.name not in ("openamrobot_v2", "openamrobot_v2_upstream")
     ]
     assert others
     for path in others:

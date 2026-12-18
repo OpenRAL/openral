@@ -536,6 +536,8 @@ hal:
 # Cameras: upstream's four, each on its URDF optical frame (REP-103), at the field of view
 # upstream's MuJoCo generator sets and the 640x480 the embodied-ai Gym renders every camera
 # at. fx = fy = 240 / tan(fovy / 2), the principal point at the centre (MuJoCo's pinhole).
+# head_camera is listed first: the perception legs default to the first optical-framed RGB
+# sensor, and the head is the context view (the MJCF keeps upstream's model order).
 #  - base_camera: Orbbec Gemini 336L color on base_camera_link (10 deg up, base_tilt bt10),
 #    68 deg vertical from its datasheet (1280x800 sensor, 94.4 deg horizontal).
 #  - head_camera: ZED Mini on the lift carriage, pitched 30 deg down (head_pitch hp30).
@@ -543,21 +545,6 @@ hal:
 #  The head and wrist fields of view are unknown upstream; its generator leaves MuJoCo's
 #  default 45 deg. None is calibrated.
 sensors:
-  - name: "base_camera"
-    modality: "rgb"
-    frame_id: "base_camera_color_optical_frame"
-    rate_hz: 30.0
-    intrinsics:
-      width: 640
-      height: 480
-      fx: 355.815
-      fy: 355.815
-      cx: 320.0
-      cy: 240.0
-    encoding: "rgb8"
-    vla_feature_key: "observation.images.base_camera"
-    vendor: "sim"
-    model: "mujoco_base_camera"
   - name: "head_camera"
     modality: "rgb"
     frame_id: "head_camera_optical_frame"
@@ -573,6 +560,21 @@ sensors:
     vla_feature_key: "observation.images.head_camera"
     vendor: "sim"
     model: "mujoco_head_camera"
+  - name: "base_camera"
+    modality: "rgb"
+    frame_id: "base_camera_color_optical_frame"
+    rate_hz: 30.0
+    intrinsics:
+      width: 640
+      height: 480
+      fx: 355.815
+      fy: 355.815
+      cx: 320.0
+      cy: 240.0
+    encoding: "rgb8"
+    vla_feature_key: "observation.images.base_camera"
+    vendor: "sim"
+    model: "mujoco_base_camera"
   - name: "left_wrist_camera"
     modality: "rgb"
     frame_id: "left_wrist_camera_optical_frame"
