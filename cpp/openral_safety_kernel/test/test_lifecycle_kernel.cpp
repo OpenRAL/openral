@@ -11442,9 +11442,17 @@ TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsR
   EXPECT_DOUBLE_EQ(rows[0][0], -3.0);  // held at the limit, not at -3.0001
   EXPECT_DOUBLE_EQ(rows[1][0], -3.0);
 
-  // The jogged joint's own correction counts toward its travel: 0.0001 + 0.05 > 0.05.
+  // On a session's first step (later ones start at the session's command) the jogged
+  // joint's own correction counts toward its travel: 0.0001 + 0.05 > 0.05.
+  const auto restart = [&] {  // Done, then the measured pose stops the robot again
+    ASSERT_TRUE(rig.call(rig.stop).value().success);
+    EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.21), feed));
+    ASSERT_TRUE(rig.call(rig.start).value().success);
+  };
+  restart();
   EXPECT_FALSE(rig.jog("j0", 0.05, feed));
   EXPECT_TRUE(rig.jog("j0", 0.049, feed));
+  restart();
 
   // Past by 2 mrad: within the step cap, but no longer encoder noise (kJogLimitNoiseRad).
   q0 = -3.002;
@@ -11475,9 +11483,17 @@ TEST_F(LifecycleKernelTest, ALimitCorrectionKeepsTheRowSpeedCap) {
   EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.5), feed)) << "the measured pose violates";
   ASSERT_TRUE(rig.node->fault_latched());
   ASSERT_TRUE(rig.call(rig.start).value().success);
+  // Each a session's first step (later ones start at the session's command, no correction).
+  const auto restart = [&] {  // Done, then the measured pose stops the robot again
+    ASSERT_TRUE(rig.call(rig.stop).value().success);
+    EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.5), feed));
+    ASSERT_TRUE(rig.call(rig.start).value().success);
+  };
   // 0.004: the jogged j0's travel from measured, correction included, stays within 0.005.
   EXPECT_TRUE(rig.jog("j0", 0.004, feed));
+  restart();
   EXPECT_TRUE(rig.jog("j1", 0.004, feed));
+  restart();
   q0 = -3.0008;
   rig.feed_for(feed, 100);
   EXPECT_FALSE(rig.jog("j0", 0.004, feed));
@@ -11731,6 +11747,24 @@ TEST_F(LifecycleKernelTest, ALaterJogStepHoldsTheSessionsLastRowNotASaggedMeasur
   EXPECT_DOUBLE_EQ(rows[0][0], 0.0) << "j0 at its command, not the sagged -0.004";
   EXPECT_DOUBLE_EQ(rows[0][1], 0.51) << "the ramp starts at the command: no jump back";
   EXPECT_NEAR(rows[1][1], 0.52, 1e-12);
+  // An arm that does not follow (blocked 0.022 short of its 0.52 command): the next step
+  // still starts at the command, never jumps to measured (the sim's 0.02 rad row-0 jump).
+  rig.wait_played(feed);
+  q1 = 0.498;
+  rig.feed_for(feed, 100);
+  published.clear();
+  ASSERT_TRUE(rig.jog("j1", -0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto back = jog_rows(published);
+  ASSERT_EQ(back.size(), 2U);
+  EXPECT_DOUBLE_EQ(back[0][1], 0.52) << "row 0 is the HAL's command, not measured 0.498";
+  // An arm more than one step behind its command: no further step, either way, so the
+  // command never winds up ahead of an arm that does not follow.
+  rig.wait_played(feed);
+  q1 = 0.45;
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "0.51 commanded, 0.06 from measured 0.45";
+  EXPECT_FALSE(rig.jog("j1", -0.01, feed));
 }
 
 // A refusal is the operator's verdict: a policy chunk dropped while the session is open

@@ -229,8 +229,10 @@ arm out by hand, one joint step at a time, through every open check:
    correction counts toward its step cap, and no correction may exceed one row at
    `jog_max_speed_rad_s`, since row 0 carries it unramped) at
    `jog_max_speed_rad_s`, every other joint held at its measured value (from the session's
-   second step on, at the session's last played row while measured is within
-   `jog_max_step_rad` of it, so tracking error under load never adds up step by step; a
+   second step on, every joint starts at the session's last played row, the HAL's command:
+   no row-0 jump, and tracking error under load never adds up step by step; such a step
+   starts only while the jogged joint measures within `jog_max_step_rad` of its command, so
+   a command never winds up ahead of an arm that is blocked or not following; a
    `jog_hold_command_joints` joint, a gripper, at measured clamped into the span of its last
    published joint-position command's rows: a jaw closed on an object keeps its squeeze, and
    a jaw stopped mid-chunk is never sent on to a row the HAL had not reached;

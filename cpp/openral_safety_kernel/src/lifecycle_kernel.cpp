@@ -4518,18 +4518,16 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     max_correction = std::max(max_correction, std::abs(held - q_ref[i]));
     q_ref[i] = held;
   }
-  // Within a session every other joint stays at this session's last played row (its command)
-  // while measured is within one step of it: re-holding at measured each step would let a
-  // joint's tracking error under load add up, a step at a time (#847 review). The row passed
-  // the envelope, and the measured pose is still checked (check_rows).
+  // From a session's second step on, every joint starts at this session's last played row:
+  // that is what the HAL is commanded, so row 0 never jumps, and re-holding at measured each
+  // step would let tracking error under load add up a step at a time (#847 review). The row
+  // passed the envelope; the measured pose is still checked (check_rows), and the jogged
+  // joint's travel from measured stays capped below, so a command never runs ahead of an
+  // arm that does not follow. (A threshold falling back to measured would itself jump.)
   if (jog_row_valid_ && jog_row_.flat.size() >= ndof) {
-    for (std::size_t i = 0; i < ndof; ++i) {
-      const bool gripper = std::find(jog_hold_dofs_.begin(), jog_hold_dofs_.end(),
-                                     static_cast<int>(i)) != jog_hold_dofs_.end();
-      if (!gripper && std::abs(jog_row_.flat[i] - q_meas_[i]) <= jog_max_step_rad_) {
-        q_ref[i] = jog_row_.flat[i];
-      }
-    }
+    max_correction = 0.0;
+    std::copy(jog_row_.flat.begin(), jog_row_.flat.begin() + static_cast<std::ptrdiff_t>(ndof),
+              q_ref.begin());
   }
   // Grippers at measured clamped into the span of their last published command's rows (it
   // passed the envelope): a jaw closed on an object keeps its squeeze, and a jaw stopped
@@ -4547,11 +4545,19 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
       q_ref[i] = std::clamp(q_ref[i], jog_cmd_lo_[i], jog_cmd_hi_[i]);
     }
   }
-  // The jogged joint's travel from where it is measured, correction included, stays within
-  // the step cap.
-  if (std::abs(q_ref[dof] + delta - q_meas_[dof]) > jog_max_step_rad_ + 1e-12) {
+  // A session's first step: the jogged joint's travel from measured, its limit correction
+  // included, stays within the step cap. Later steps start at the HAL's command, so a step
+  // starts only while the arm is within one step of it: the command leads the arm by at most
+  // two steps and never winds up ahead of an arm that does not follow (blocked, or sagging).
+  if (!jog_row_valid_ && std::abs(q_ref[dof] + delta - q_meas_[dof]) > jog_max_step_rad_ + 1e-12) {
     refuse_jog_step("joint " + joint + "'s travel from measured, its limit correction " +
                     "included, exceeds +-" + std::to_string(jog_max_step_rad_) + " rad");
+    return;
+  }
+  if (jog_row_valid_ && std::abs(q_ref[dof] - q_meas_[dof]) > jog_max_step_rad_ + 1e-12) {
+    refuse_jog_step("joint " + joint + " measures " + std::to_string(q_meas_[dof]) + ", over +-" +
+                    std::to_string(jog_max_step_rad_) + " rad from its command " +
+                    std::to_string(q_ref[dof]) + ": it is not following (blocked?)");
     return;
   }
   // Full rows from that pose (a slot row would be executed zero-padded by an ungrouped HAL),
