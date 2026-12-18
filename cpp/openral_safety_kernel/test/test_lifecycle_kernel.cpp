@@ -11429,8 +11429,9 @@ TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnla
 // OpenArm's elbow settles 4 urad under its 0 rad limit in sim) made every chunk holding it at
 // its measured value an envelope violation, so no jog step could leave the stop. A jog holds
 // such a joint at the limit instead, when it is at most kJogLimitNoiseRad (1 mrad) past it;
-// further past, the step is refused (commanding it to the limit would be a jump).
-TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsRefused) {
+// further past (the OpenArm sim's arms hang 3-26 mrad past joint3's limit at a stop) it is
+// held where it measures: a step may hold it or bring it back in, never take it further out.
+TEST_F(LifecycleKernelTest, AJointPastItsLimitIsHeldAndOnlyEverSteppedBackIn) {
   JogRig rig("kernel_jog_at_limit", jog_params());
   std::vector<openral_msgs::msg::ActionChunk> published;
   auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
@@ -11463,12 +11464,24 @@ TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsR
   EXPECT_TRUE(rig.jog("j0", 0.049, feed));
   restart();
 
-  // Past by 2 mrad: within the step cap, but no longer encoder noise (kJogLimitNoiseRad).
+  // Past by 2 mrad: no longer encoder noise (kJogLimitNoiseRad), so held where it measures.
+  // Another joint's step is admitted; this joint's step further out is refused, back in
+  // admitted. Nothing latches.
   q0 = -3.002;
   rig.feed_for(feed, 100);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.005, feed));
+  rig.feed_for(feed, 400);
+  const auto held = jog_rows(published);
+  ASSERT_FALSE(held.empty());
+  for (const auto& row : held) {
+    EXPECT_DOUBLE_EQ(row[0], -3.002);  // held, not corrected to -3.0 and not further out
+  }
+  restart();
   const std::uint64_t refused = rig.node->jog_steps_refused();
-  EXPECT_FALSE(rig.jog("j1", 0.005, feed));
+  EXPECT_FALSE(rig.jog("j0", -0.005, feed)) << "further past its limit";
   EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
+  EXPECT_TRUE(rig.jog("j0", 0.005, feed)) << "back toward its range";
   EXPECT_FALSE(rig.node->fault_latched());
 }
 
@@ -11926,6 +11939,7 @@ TEST_F(LifecycleKernelTest, APolicyDropNeverHidesAJogRefusal) {
   EXPECT_FALSE(rig.jog("j1", -0.02, feed)) << "into contact: refused";
   rig.feed_for(feed, 50);
   ASSERT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 1 refused: ", 0), 0U) << spy.latest().detail;
   EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.5), feed, 300)) << "a policy chunk";
   rig.feed_for(feed, 50);
   EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED);
@@ -11933,6 +11947,13 @@ TEST_F(LifecycleKernelTest, APolicyDropNeverHidesAJogRefusal) {
   rig.wait_played(feed);
   rig.feed_for(feed, 50);
   EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE);
+  // Every verdict is published and numbered, admissions in a row included: the console
+  // tells its own step's verdict from an earlier one by the number.
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 2 admitted: j1", 0), 0U) << spy.latest().detail;
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  rig.wait_played(feed);
+  rig.feed_for(feed, 50);
+  EXPECT_EQ(spy.latest().detail.rfind("jog step 3 admitted: j1", 0), 0U) << spy.latest().detail;
 }
 
 // A session belongs to its opener (#847 review): a second jog_start is refused while it is

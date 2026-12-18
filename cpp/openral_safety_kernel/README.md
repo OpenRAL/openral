@@ -81,7 +81,8 @@ transition-gated on `(latched, drop_reason)` and observability only; it changes 
 | workspace brake: refused command past the hold cap | `false` | `DROP_WORKSPACE_HOLD_EXHAUSTED` |
 | chunk accepted after a drop, or `/openral/estop_reset` succeeded | `false` | `DROP_NONE` |
 | jog session open (policy chunks dropped) | `false` | `DROP_JOG_ACTIVE` |
-| jog step refused | `false` | `DROP_JOG_REFUSED` |
+| jog step refused (every refusal; `detail` is `jog step <n> refused: <reason>`) | `false` | `DROP_JOG_REFUSED` |
+| jog step admitted (every admission; `detail` is `jog step <n> admitted: <joint> <delta> rad`) | `false` | `DROP_JOG_ACTIVE` |
 | jog session left idle | `true` | `DROP_JOG_IDLE` |
 
 Values `101` and `104` are reserved and never reused (retired by ADR-0109; they still appear in
@@ -225,7 +226,9 @@ arm out by hand, one joint step at a time, through every open check:
 2. Each `/openral/jog_step` (one joint, a signed step ≤ `jog_max_step_rad`, never a base dof,
    with every joint's own measurement fresh) becomes a ramp from the measured pose (a joint
    resting at most `kJogLimitNoiseRad`, 1 mrad, past its position limit, e.g. encoder noise
-   at a stop, is held at the limit; further past, the step is refused; the jogged joint's
+   at a stop, is held at the limit; further past, it is held where it measures, and the
+   step's rows are checked against the envelope widened to that pose, so such a joint is
+   held or stepped back in, never commanded further out; the jogged joint's
    correction counts toward its step cap, and no correction may exceed one row at
    `jog_max_speed_rad_s`, since row 0 carries it unramped) at
    `jog_max_speed_rad_s`, every other joint held at its measured value (from the session's

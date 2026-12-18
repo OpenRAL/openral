@@ -71,7 +71,8 @@ inline constexpr double kJogMaxRampS = 1.0;
 inline constexpr double kJogRampHeadroomS = 0.05;
 /// #847: how far past its position limit a jog holds a joint at the limit (encoder noise at a
 /// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
-/// correction of at most 1 mrad. Further past, the step is refused.
+/// correction of at most 1 mrad. Further past, the joint is held where it measures, and no
+/// jog row may command it further out (jog_envelope_).
 inline constexpr double kJogLimitNoiseRad = 1e-3;
 /// #847: a jog_cmd_set_ value: the jaw's last command was gripper-mode, in HAL units.
 inline constexpr std::uint8_t kJogHoldUnknown = 2;
@@ -644,6 +645,11 @@ private:
 
   // Loaded envelope (populated on_configure).
   EnvelopeIntersection envelope_;
+  // #847: the envelope a jog step's rows are validated against: envelope_, each joint's
+  // position range widened to include the step's row-0 value, so a joint resting past its
+  // limit may be held there (or stepped back in), never commanded further out. Sized at
+  // configure; written per step without allocating.
+  EnvelopeIntersection jog_envelope_;
   bool envelope_loaded_{false};
 
   // Self-collision model (populated on_configure; disabled by

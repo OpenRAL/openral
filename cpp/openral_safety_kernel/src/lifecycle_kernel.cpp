@@ -803,6 +803,7 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
     return CallbackReturn::FAILURE;
   }
   envelope_loaded_ = true;
+  jog_envelope_ = envelope_;
   RCLCPP_INFO(this->get_logger(), "envelope loaded from ROS params: robot=%s rskill=%s n_dof=%zu",
               envelope_.robot_name.c_str(), envelope_.rskill_id.c_str(), envelope_.n_dof);
 
@@ -1751,7 +1752,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
   view.ee_name = msg->ee_name.data();
   view.ee_name_size = msg->ee_name.size();
 
-  const auto result = validate(view, envelope_);
+  const auto result = validate(view, jog_in_flight_ ? jog_envelope_ : envelope_);
   if (result) {
     // Geometric collision over the chunk horizon (self + world).
     // Runs only for absolute joint-position chunks (the rows are full joint
@@ -4497,7 +4498,10 @@ void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
   // only): the operator reads each step's verdict here. Operator-paced, so never a flood.
   status_msg_.latched = false;
   status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED;
-  status_msg_.detail = "jog step refused: " + detail;
+  // "jog step <n> refused: ..." / "jog step <n> admitted: ...": n counts every verdict, so a
+  // client that sent one step tells its own verdict from an earlier one (the dashboard does).
+  status_msg_.detail = "jog step " + std::to_string(jog_steps_admitted_ + jog_steps_refused_) +
+                       " refused: " + detail;
   status_msg_.rskill_id = kNoCorrelationId;
   status_msg_.trace_id = kNoCorrelationId;
   publish_safety_status_now();
@@ -4578,10 +4582,11 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     return;
   }
   // The pose every row holds: the measured one, but a joint resting a hair past its position
-  // limit (encoder noise on an arm parked at a stop) is held at the limit, or every row would
-  // violate the envelope and nothing could leave the stop. Further past than
-  // kJogLimitNoiseRad it is refused: that correction is an unramped jump, not noise. (The
-  // measured pose itself is still collision-checked, see check_rows.)
+  // limit (encoder noise on an arm parked at a stop) is held at the limit. Further past than
+  // kJogLimitNoiseRad the correction would be an unramped jump, so the joint is held where it
+  // measures: jog_envelope_ lets a row hold it there or step it back in, never further out
+  // (an arm hanging past its limit at a stop is a pose jog must recover). The measured pose
+  // itself is still collision-checked, see check_rows.
   std::vector<double> q_ref(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof));
   const auto& lo = envelope_.joint_position_min;
   const auto& hi = envelope_.joint_position_max;
@@ -4591,10 +4596,7 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
         std::clamp(q_ref[i], i < lo.size() ? lo[i] : -std::numeric_limits<double>::infinity(),
                    i < hi.size() ? hi[i] : std::numeric_limits<double>::infinity());
     if (std::abs(held - q_ref[i]) > kJogLimitNoiseRad) {
-      refuse_jog_step("dof " + std::to_string(i) + " measured " + std::to_string(q_ref[i]) +
-                      " is past its position limit by more than " +
-                      std::to_string(kJogLimitNoiseRad) + " rad");
-      return;
+      continue;  // held where it measures (jog_envelope_)
     }
     max_correction = std::max(max_correction, std::abs(held - q_ref[i]));
     q_ref[i] = held;
@@ -4677,6 +4679,14 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     chunk.flat[s * ndof + dof] =
         q0 + delta * static_cast<double>(s) / static_cast<double>(horizon - 1);
   }
+  // Rows are validated against the envelope widened to row 0: a joint past its limit may be
+  // held where it is or stepped back in, never commanded further out.
+  for (std::size_t i = 0; i < ndof && i < jog_envelope_.joint_position_min.size() &&
+                          i < jog_envelope_.joint_position_max.size();
+       ++i) {
+    jog_envelope_.joint_position_min[i] = std::min(envelope_.joint_position_min[i], q_ref[i]);
+    jog_envelope_.joint_position_max[i] = std::max(envelope_.joint_position_max[i], q_ref[i]);
+  }
   const std::uint64_t passed_before = chunks_passed_;
   jog_in_flight_ = true;
   on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
@@ -4692,10 +4702,15 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   RCLCPP_INFO(this->get_logger(), "safety.jog_admitted joint=%s delta_rad=%g rows=%zu",
               joint.c_str(), delta, horizon);
   // The session stays open until the operator says done (/openral/jog_stop), an E-stop, or
-  // the idle timeout: clearance alone never hands the robot back to a policy.
-  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
-                    "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
-                    kNoCorrelationId);
+  // the idle timeout: clearance alone never hands the robot back to a policy. Published on
+  // every admission, like every refusal: each step's verdict, numbered (refuse_jog_step).
+  status_msg_.latched = false;
+  status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE;
+  status_msg_.detail = "jog step " + std::to_string(jog_steps_admitted_ + jog_steps_refused_) +
+                       " admitted: " + joint + " " + std::to_string(delta) + " rad";
+  status_msg_.rskill_id = kNoCorrelationId;
+  status_msg_.trace_id = kNoCorrelationId;
+  publish_safety_status_now();
 }
 
 void SafetyKernelLifecycleNode::publish_diagnostics() {
