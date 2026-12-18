@@ -60,6 +60,13 @@ _Writes `scenes/deploy/assets/grocery_store/layout.json`, the grocery store the 
 - `export(checkout) -> str` (L47) — the `layout.json` text for that checkout.
 - `main() -> int` (L92) — CLI entry: write (default) or `--check`.
 
+### `tools/export_real_grocery_shop.py`
+_Exports the OpenAMRobot roadmap's three.js dark store (docs.openamrobot.ai/assets/roadmap/robot.html, CC-BY-4.0) into `scenes/deploy/assets/real_grocery_shop/` and writes `scenes/deploy/openamrobot_v2_upstream_real_grocery_shop.yaml`. The live scene is dumped in a browser with `DUMP_JS`; `--dump`/`--page` convert it, a bare run rebuilds the layout and the deploy scene from the committed assets._
+
+- `convert(dump, page, out=OUT) -> dict` (L201) — textured OBJ meshes per material (static store, each product variant, a hull per variant), PNG textures, `store.json` and `plan.json`.
+- `build_layout(out, robot_yaml) -> dict` (L383) — `layout.json`: each page placement's aisle, side, bay, board and depth row; products the gripper cannot take (grip width vs the page's jaw, mass vs the manifest's payload) fixed; graspable ones thinned to `GRASP_GAP_M`, front row free.
+- `zones_and_goals(layout, plan, tote) -> tuple[list[dict], list[dict]]` (L463) — a map-frame `PlaceZone` around each graspable product group and on the tote; nav goals at the dock, each bay face and the packing table.
+
 ### `tools/derive_scene_inputs.py`
 
 Derive a deploy scene's safety inputs from the simulator instead of by hand (#349): the declared static geometry and the grasp declaration's `search_box` / `workspace_box`. Backend-neutral (Isaac sidecar or MuJoCo); explicit scene values win unless `--replace`, and both are printed for comparison.

@@ -706,6 +706,12 @@ _Build the OpenAMRobot 2.0 MJCF from the vendored `robots/openamrobot_v2/openamr
 - const `WHEEL_JOINTS: tuple[str, str]` (L161) — upstream's drive-wheel joints, left then right.
 - `diff_drive_accel_limits(urdf_path=UPSTREAM_URDF) -> tuple[float, float]` (L183) — `(m/s², rad/s²)` from upstream's Gazebo DiffDrive plugin in the vendored upstream URDF; the twin ramps wheel commands by them. `ROSConfigError` when the file cannot be read or parsed, or the plugin or a limit is missing. Read at the twin's load, not construction.
 
+### `python/hal/src/openral_hal/_real_grocery_shop_assets.py`
+_Real Grocery Shop: the OpenAMRobot roadmap's dark store (`scenes/deploy/assets/real_grocery_shop/`, exported by `tools/export_real_grocery_shop.py`, CC-BY-4.0) around the upstream twin. Graspable products keep a 10 cm gap; their front row is free and present per seed, the rest fixed._
+
+- `REAL_GROCERY_SHOP: Path` (L36) — the exported store: meshes, textures, `store.json`, `plan.json`, `layout.json`.
+- `compose_real_grocery_shop_mjcf(seed=0, front_fill=0.6) -> tuple[str, Path]` (L118) — Scene `composition` hook: the store's textured meshes and box colliders shifted so the dock (the spawn) is the origin, fixed products as world geoms, each free front-row product present with probability `front_fill` from `seed` (a free body on its mesh's convex hull, the catalogue's mass), and a free tote on the packing table. Returns `(xml, meshdir)`. Used by `scenes/deploy/openamrobot_v2_upstream_real_grocery_shop.yaml`.
+
 ### `python/hal/src/openral_hal/_openamrobot_platform_assets.py`
 _Fetch `openamrobot_description` (the OpenAMRobot base meshes) from `openAMRobot/openamr-platform-sw` (MIT code, CERN-OHL-P-2.0 CAD)._
 
