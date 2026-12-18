@@ -236,3 +236,16 @@ def test_the_hal_heartbeat_latch_is_recorded_per_hal() -> None:
     assert (
         store.snapshot()["topics"]["hal_estop"]["openral_hal_so101_follower"]["estopped"] is False
     )
+
+
+def test_a_release_awaited_across_a_newer_estop_keeps_the_stop_shown() -> None:
+    """#847 review: a reset / jog start reads the generation, awaits the kernel, then clears."""
+    store = TelemetryStore()
+    store.set_estopped(True)
+    before = store.estop_generation
+    store.set_estopped(True)  # E-STOP pressed while the release was awaited
+    assert store.clear_estopped_if(before) is False
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True
+    now = store.estop_generation
+    assert store.clear_estopped_if(now) is True
+    assert store.snapshot()["topics"]["safety"]["estopped"] is False

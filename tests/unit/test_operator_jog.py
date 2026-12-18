@@ -51,6 +51,22 @@ def test_the_launch_takes_the_jog_row_period_from_the_manifest(launch_module: An
     assert params["jog_hold_command_joints"] == grippers
 
 
+def test_the_launch_omits_an_empty_gripper_hold_list(launch_module: Any) -> None:
+    """launch_ros refuses an empty list param: a robot without grippers passes none."""
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/openarm/robot.yaml"))
+    gripperless = robot.model_copy(
+        update={
+            "joints": [
+                j.model_copy(update={"role": None}) if j.role == "gripper" else j
+                for j in robot.joints
+            ]
+        }
+    )
+    params = launch_module._operator_jog_kernel_params(True, gripperless)
+    assert params["jog_enabled"] is True
+    assert "jog_hold_command_joints" not in params
+
+
 def test_the_launch_refuses_a_jog_on_a_mobile_robot(launch_module: Any) -> None:
     robot = RobotDescription.from_yaml(str(_REPO / "robots/openamrobot_v2/robot.yaml"))
     assert robot.base_joints

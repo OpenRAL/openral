@@ -3117,11 +3117,11 @@ def _operator_jog_kernel_params(enabled: bool, description: RobotDescription) ->
             f"operator_jog_enabled: robot {description.name!r} declares no "
             "action_spec.control_freq_hz, so a jog step's row period is unknown."
         )
-    return {
-        "jog_enabled": True,
-        "jog_control_period_s": 1.0 / float(rate_hz),
-        "jog_hold_command_joints": [j.name for j in description.joints if j.role == "gripper"],
-    }
+    params: dict[str, object] = {"jog_enabled": True, "jog_control_period_s": 1.0 / float(rate_hz)}
+    grippers = [j.name for j in description.joints if j.role == "gripper"]
+    if grippers:  # launch_ros refuses an empty list; the kernel's default is empty
+        params["jog_hold_command_joints"] = grippers
+    return params
 
 
 def _depth_camera(description: RobotDescription) -> str:
@@ -4738,13 +4738,14 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 f"hal_mode={hal_mode!r}."
             )
         kernel_params = {**kernel_params, "payload_world_contact_refuses": True}
-    # Operator jog recovery from a latched stop (#847). Sim and real; refusal-only.
+    # Operator jog recovery from a latched stop (#847). Sim and real; refusal-only. Resolved
+    # once: the kernel and the robot manifest (the dashboard's jog actions) read the same flag.
+    operator_jog_enabled = (
+        LaunchConfiguration("operator_jog_enabled").perform(context).lower() == "true"
+    )
     kernel_params = {
         **kernel_params,
-        **_operator_jog_kernel_params(
-            LaunchConfiguration("operator_jog_enabled").perform(context).lower() == "true",
-            description,
-        ),
+        **_operator_jog_kernel_params(operator_jog_enabled, description),
     }
     # Grasp-target exemption (real pick-and-place design §2.1; ADR draft in
     # docs/reference/real-pick-place-adr-drafts.md). The allowlist is ALWAYS the manifest's
@@ -4913,6 +4914,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         enable_octomap=enable_octomap,
         enable_reward_monitor=enable_reward_monitor,
         enable_object_detector=enable_object_detector,
+        operator_jog_enabled=operator_jog_enabled,
     )
     dashboard_cmd = [
         _RAL_EXECUTABLE,

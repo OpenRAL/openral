@@ -220,12 +220,15 @@ arm out by hand, one joint step at a time, through every open check:
    `/openral/estop_cleared`). While it is open every policy chunk drops (`DROP_JOG_ACTIVE`,
    no latch).
 2. Each `/openral/jog_step` (one joint, a signed step ≤ `jog_max_step_rad`, never a base dof,
-   with a fresh measured state) becomes a ramp from the measured pose (a joint resting at most
-   one step past its position limit, e.g. encoder noise at a stop, is held at the limit;
-   further past, the step is refused) at
+   with every joint's own measurement fresh) becomes a ramp from the measured pose (a joint
+   resting at most `kJogLimitNoiseRad`, 1 mrad, past its position limit, e.g. encoder noise
+   at a stop, is held at the limit; further past, the step is refused; the jogged joint's
+   correction counts toward its step cap) at
    `jog_max_speed_rad_s`, every other joint held at its measured value (a
-   `jog_hold_command_joints` joint, a gripper, at its last accepted command), and runs through
-   `on_candidate_action` unchanged. Any violation refuses the step without a latch
+   `jog_hold_command_joints` joint, a gripper, at its last accepted joint-position command;
+   at measured again after a gripper-mode command, whose units are the HAL's), and runs
+   through `on_candidate_action` unchanged, which also collision-checks the measured pose
+   itself, so a limit correction never hides a contact. Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
    is refused, a step out is admitted. Every verdict is published on `/openral/safety_status`
    (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`

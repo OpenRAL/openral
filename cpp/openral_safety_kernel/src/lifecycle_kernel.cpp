@@ -1347,10 +1347,11 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       "/openral/estop", estop_qos(),
       std::bind(&SafetyKernelLifecycleNode::on_external_estop, this, std::placeholders::_1));
 
-  // Subscribe /joint_states only when a geometric check is enabled
-  // and the joint-name map is plumbed (otherwise there is nothing to seed).
+  // Subscribe /joint_states only when a geometric check (or the #847 jog, whose rows are
+  // built from the measured pose) is enabled and the joint-name map is plumbed (otherwise
+  // there is nothing to seed).
   if ((self_collision_enabled_ || world_voxel_enabled_ || attached_collision_enabled_ ||
-       force_observer_enabled_) &&
+       force_observer_enabled_ || this->get_parameter("jog_enabled").as_bool()) &&
       !collision_joint_names_.empty()) {
     rclcpp::QoS js_qos(rclcpp::KeepLast(1));
     js_qos.best_effort();
@@ -1785,7 +1786,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         v.set_field(stale_input != nullptr ? stale_input : reason);
         v.offending_value = age_ms;
         v.limit_value = limit_ms;
-        publish_failure_trigger(*msg, v);
+        // #847: a jog step's unavailable input is the operator's probe, not an autonomous
+        // fault: nothing autonomous reacts to it (as on the collision and envelope paths).
+        if (!jog_in_flight_) {
+          publish_failure_trigger(*msg, v);
+        }
         // ADR-0096 — the FailureTrigger above is VOLATILE, so a subscriber
         // that connects after the fact misses it entirely and it carries no
         // notion of current state. The latched status carries both, and its
@@ -2816,6 +2821,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           return check_config(q_check_.data(), step, 0.0, ws_partner);
         };
         const auto check_rows = [&]() -> bool {
+          // #847: a jog row may hold a joint a hair past its limit at the limit; the
+          // measured pose itself is checked too, so that correction never hides a contact.
+          if (jog_in_flight_ && check_config(q_meas_.data(), 0, 0.0, ws_plain)) {
+            return true;
+          }
           for (std::uint16_t s = 0; s < view.horizon; ++s) {
             const double* row = view.flat_data + static_cast<std::size_t>(s) * robot_ndof;
             if (!slot_row) {
@@ -3485,6 +3495,13 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         RCLCPP_INFO(this->get_logger(), "safety.collision_scaled scale=1 (cleared the band)");
       }
       safe_pub_->publish(*msg);
+    }
+    // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: a jog can
+    // no longer hold the jaw at an older joint-position command, so it falls back to measured.
+    if (mode == ControlMode::kGripperBinary || mode == ControlMode::kGripperPosition) {
+      for (const int d : jog_hold_dofs_) {
+        jog_cmd_set_[static_cast<std::size_t>(d)] = 0;
+      }
     }
     ++chunks_passed_;
     // An accepted chunk is what "the payload backed off" looks like from here,
@@ -4310,17 +4327,30 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     refuse_jog_step("joint " + joint + " is a base dof; base jog is not supported");
     return;
   }
-  // Every other joint is held at its measured value, so every one must be measured now.
-  if (!measured_state_fresh() ||
-      !std::all_of(q_meas_seen_.begin(), q_meas_seen_.begin() + static_cast<std::ptrdiff_t>(ndof),
-                   [](bool seen) { return seen; })) {
+  // Every other joint is held at its measured value, so every one must be measured now:
+  // each dof's own receipt within the state deadline, not only the FK dofs'.
+  const std::int64_t now_ns = this->now().nanoseconds();
+  const bool every_dof_fresh = [&] {
+    for (std::size_t i = 0; i < ndof; ++i) {
+      if (i >= q_meas_seen_.size() || !q_meas_seen_[i] || i >= dq_meas_stamp_ns_.size()) {
+        return false;
+      }
+      const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[i];
+      if (age_ns < 0 || static_cast<double>(age_ns) > collision_state_deadline_s_ * 1e9) {
+        return false;
+      }
+    }
+    return true;
+  }();
+  if (!measured_state_fresh() || !every_dof_fresh) {
     refuse_jog_step("measured joint state is stale or incomplete");
     return;
   }
   // The pose every row holds: the measured one, but a joint resting a hair past its position
   // limit (encoder noise on an arm parked at a stop) is held at the limit, or every row would
-  // violate the envelope and nothing could leave the stop. Further past than one step, it is
-  // refused: commanding it to the limit would be a jump, not a jog.
+  // violate the envelope and nothing could leave the stop. Further past than
+  // kJogLimitNoiseRad it is refused: that correction is an unramped jump, not noise. (The
+  // measured pose itself is still collision-checked, see check_rows.)
   std::vector<double> q_ref(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof));
   const auto& lo = envelope_.joint_position_min;
   const auto& hi = envelope_.joint_position_max;
@@ -4328,9 +4358,10 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     const double held =
         std::clamp(q_ref[i], i < lo.size() ? lo[i] : -std::numeric_limits<double>::infinity(),
                    i < hi.size() ? hi[i] : std::numeric_limits<double>::infinity());
-    if (std::abs(held - q_ref[i]) > jog_max_step_rad_) {
+    if (std::abs(held - q_ref[i]) > kJogLimitNoiseRad) {
       refuse_jog_step("dof " + std::to_string(i) + " measured " + std::to_string(q_ref[i]) +
-                      " is past its position limit by more than one step");
+                      " is past its position limit by more than " +
+                      std::to_string(kJogLimitNoiseRad) + " rad");
       return;
     }
     q_ref[i] = held;
@@ -4342,6 +4373,13 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
     if (jog_cmd_set_[i] != 0) {
       q_ref[i] = jog_cmd_q_[i];
     }
+  }
+  // The jogged joint's travel from where it is measured, correction included, stays within
+  // the step cap.
+  if (std::abs(q_ref[dof] + delta - q_meas_[dof]) > jog_max_step_rad_ + 1e-12) {
+    refuse_jog_step("joint " + joint + "'s travel from measured, its limit correction " +
+                    "included, exceeds +-" + std::to_string(jog_max_step_rad_) + " rad");
+    return;
   }
   // Full rows from that pose (a slot row would be executed zero-padded by an ungrouped HAL),
   // the jogged joint ramped at <= jog_max_speed_rad_s per row period.

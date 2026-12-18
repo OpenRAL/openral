@@ -11318,8 +11318,8 @@ TEST_F(LifecycleKernelTest, AnOperatorEstopOpensAJogAndDoneHandsTheRobotBackUnla
 // A joint resting a hair past its limit (encoder noise on an arm parked at a stop: the
 // OpenArm's elbow settles 4 urad under its 0 rad limit in sim) made every chunk holding it at
 // its measured value an envelope violation, so no jog step could leave the stop. A jog holds
-// such a joint at the limit instead, when it is at most one step past it; further past, the
-// step is refused (commanding it to the limit would be a jump).
+// such a joint at the limit instead, when it is at most kJogLimitNoiseRad (1 mrad) past it;
+// further past, the step is refused (commanding it to the limit would be a jump).
 TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsRefused) {
   JogRig rig("kernel_jog_at_limit", jog_params());
   std::vector<openral_msgs::msg::ActionChunk> published;
@@ -11340,12 +11340,46 @@ TEST_F(LifecycleKernelTest, AJointAHairPastItsLimitIsHeldAtTheLimitAndFurtherIsR
   EXPECT_DOUBLE_EQ(published.back().flat[0], -3.0);  // held at the limit, not at -3.0001
   EXPECT_DOUBLE_EQ(published.back().flat[2], -3.0);
 
-  q0 = -3.1;  // past the limit by more than jog_max_step_rad (0.05)
+  // The jogged joint's own correction counts toward its travel: 0.0001 + 0.05 > 0.05.
+  EXPECT_FALSE(rig.jog("j0", 0.05, feed));
+  EXPECT_TRUE(rig.jog("j0", 0.049, feed));
+
+  // Past by 2 mrad: within the step cap, but no longer encoder noise (kJogLimitNoiseRad).
+  q0 = -3.002;
   rig.feed_for(feed, 100);
   const std::uint64_t refused = rig.node->jog_steps_refused();
   EXPECT_FALSE(rig.jog("j1", 0.005, feed));
   EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
   EXPECT_FALSE(rig.node->fault_latched());
+}
+
+// The limit correction never hides a measured contact: the pair touches at |q1| < 0.2, j1
+// rests 0.7 mrad under its 0.2005 limit (in contact), and the jog rows (held at the limit)
+// would all be clear. The measured pose is checked too, so the step is refused.
+TEST_F(LifecycleKernelTest, ALimitCorrectionNeverHidesAMeasuredContact) {
+  auto params = jog_params();
+  for (auto& prm : params) {
+    if (prm.get_name() == "joint_position_min") {
+      prm = rclcpp::Parameter("joint_position_min", std::vector<double>{-3.0, 0.2005});
+    }
+  }
+  JogRig rig("kernel_jog_clamp_contact", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.1998)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "rows from 0.2005 are clear; measured 0.1998 is not";
+  EXPECT_FALSE(rig.jog("j0", 0.01, feed));
+  EXPECT_FALSE(rig.node->fault_latched());
+  EXPECT_TRUE(rig.node->jog_active());
 }
 
 TEST_F(LifecycleKernelTest, FromAMeasuredContactEveryOpenJogStepIsRefused) {
@@ -11420,6 +11454,45 @@ TEST_F(LifecycleKernelTest, AJogHoldsTheGripperAtItsLastCommandNotAtMeasured) {
   EXPECT_EQ(published.back().rskill_id, "operator_jog");
   EXPECT_DOUBLE_EQ(published.back().flat[0], 0.03) << "row 0 holds the jaw at its command";
   EXPECT_DOUBLE_EQ(published.back().flat[2], 0.03);
+}
+
+// A gripper-mode command is in the HAL's gripper units: after one, a jog no longer holds the
+// jaw at the older joint-position command (which would re-open it) but at measured.
+TEST_F(LifecycleKernelTest, AGripperModeCommandDropsTheOlderJawHold) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  params.emplace_back("gripper_ee_names", std::vector<std::string>{"hand"});
+  params.emplace_back("gripper_command_min", std::vector<double>{0.0});
+  params.emplace_back("gripper_command_max", std::vector<double>{1.0});
+  JogRig rig("kernel_jog_gripper_mode", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.offer(pair_position_chunk(0.03, 0.5), feed));
+  openral_msgs::msg::ActionChunk grip;
+  grip.control_mode = 10;  // GRIPPER_POSITION
+  grip.horizon = 1;
+  grip.n_dof = 1;
+  grip.flat = {0.8};
+  ASSERT_TRUE(rig.offer(grip, feed)) << "a gripper-mode command is accepted";
+  estop_pub->publish(std_msgs::msg::Empty{});
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    feed();
+    rig.exec.spin_some(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  rig.feed_for(feed, 100);
+  ASSERT_FALSE(published.empty());
+  EXPECT_DOUBLE_EQ(published.back().flat[0], 0.0) << "not the older 0.03 position command";
 }
 
 // The operator reads each step's verdict on /openral/safety_status: every refusal is

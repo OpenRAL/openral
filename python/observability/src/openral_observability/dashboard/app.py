@@ -1242,19 +1242,21 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
         except jsonschema.ValidationError as exc:
             return _error(400, f"invalid args: {exc.message}")
     if action.kind == "estop_reset":
+        generation = app_state.store.estop_generation
         await _announce_operator_action("estop_reset", principal, client_ip)
         resp = await _estop_reset_response(app_state.estop)
-        # Clear the latch flag only when the kernel accepted the reset; a cooldown
-        # rejection (409) leaves the robot latched.
+        # Clear the latch flag only when the kernel accepted the reset (a cooldown
+        # rejection, 409, leaves the robot latched) and no E-STOP came in meanwhile.
         if resp.status_code == http.HTTPStatus.OK:
-            app_state.store.set_estopped(False)
+            app_state.store.clear_estopped_if(generation)
         return resp
     if action.kind == "jog_start":
         # Opening a session clears the latch: the recorder files it as a reset by this actor.
+        generation = app_state.store.estop_generation
         await _announce_operator_action("estop_reset", principal, client_ip, "jog_start")
         resp = await _jog_service_response("/openral/jog_start", app_state.estop)
         if resp.status_code == http.HTTPStatus.OK:
-            app_state.store.set_estopped(False)
+            app_state.store.clear_estopped_if(generation)
         return resp
     if action.kind == "jog_stop":
         await _announce_operator_action("jog", principal, client_ip, "stop")

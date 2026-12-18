@@ -410,6 +410,9 @@ class TelemetryStore:
     def __init__(self) -> None:
         """Initialise an empty store with no subscribers."""
         self._lock = threading.Lock()
+        # Bumped by every ``set_estopped(True)``: a release awaited across a newer stop
+        # must not clear it (``clear_estopped_if``).
+        self._estop_generation = 0
         # All distinct service.name values seen this run. A deploy graph has
         # many nodes (openral.runtime, openral.hal.<robot>, openral.reasoner,
         # …), each its own OTLP resource; the Identity card's "service" must
@@ -671,8 +674,37 @@ class TelemetryStore:
         """
         with self._lock:
             self._topics["safety"]["estopped"] = bool(value)
+            if value:
+                self._estop_generation += 1
             payload = self._snapshot_locked()
         self._publish(payload)
+
+    @property
+    def estop_generation(self) -> int:
+        """How many times the latch flag was set: read before awaiting a release."""
+        with self._lock:
+            return self._estop_generation
+
+    def clear_estopped_if(self, generation: int) -> bool:
+        """Clear the latch flag unless a stop was set after ``generation`` was read.
+
+        A reset or jog start awaits the kernel; an E-STOP pressed meanwhile must stay
+        shown. Returns whether the flag was cleared.
+
+        Example:
+            >>> store = TelemetryStore()
+            >>> g = store.estop_generation
+            >>> store.set_estopped(True)
+            >>> store.clear_estopped_if(g)
+            False
+        """
+        with self._lock:
+            if self._estop_generation != generation:
+                return False
+            self._topics["safety"]["estopped"] = False
+            payload = self._snapshot_locked()
+        self._publish(payload)
+        return True
 
     def set_hal_estop(self, name: str, estopped: bool) -> None:
         """Record one HAL's own e-stop latch from its ``/diagnostics`` heartbeat.

@@ -60,6 +60,10 @@ inline constexpr double kJogMaxSpeedCapRadS = 0.25;  ///< a jog row's joint spee
 inline constexpr double kJogIdleTimeoutCapS = 300.0;
 /// Rows per jog step at most: bounds `jog_max_step_rad / (speed * period)`.
 inline constexpr double kJogMaxRows = 1000.0;
+/// #847: how far past its position limit a jog holds a joint at the limit (encoder noise at a
+/// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
+/// correction of at most 1 mrad. Further past, the step is refused.
+inline constexpr double kJogLimitNoiseRad = 1e-3;
 
 /// Hard caps on the world-voxel freshness parameters, enforced at configure
 /// whenever `world_voxel_enabled` (hazard log Entries 033/034). Mirror

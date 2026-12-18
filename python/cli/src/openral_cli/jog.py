@@ -105,10 +105,10 @@ def jog_start_command(
 
         openral jog start --robot openarm
     """
+    cmd = "openral jog start"
+    node = _node(cmd, robot, wait_s)  # exits 2 with a diagnostic when ROS is not sourced
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
 
-    cmd = "openral jog start"
-    node = _node(cmd, robot, wait_s)
     try:
         # Opening a session clears the latch: the recorder files it as a reset.
         announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
@@ -135,6 +135,11 @@ def jog_step_command(
 
         openral jog step openarm_left_joint4 -- -0.02
     """
+    cmd = "openral jog step"
+    if not math.isfinite(delta) or delta == 0.0:
+        typer.echo(f"{cmd}: delta must be a finite non-zero number.", err=True)
+        raise typer.Exit(code=2)
+    node = _node(cmd, robot, wait_s)  # exits 2 with a diagnostic when ROS is not sourced
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
         QoSDurabilityPolicy,
@@ -143,11 +148,6 @@ def jog_step_command(
     )
     from sensor_msgs.msg import JointState  # noqa: PLC0415  # reason: heavy ROS dep deferred
 
-    cmd = "openral jog step"
-    if not math.isfinite(delta) or delta == 0.0:
-        typer.echo(f"{cmd}: delta must be a finite non-zero number.", err=True)
-        raise typer.Exit(code=2)
-    node = _node(cmd, robot, wait_s)
     try:
         announce_operator_action(node, "jog", operator, wait_s, detail=f"{joint} {delta}")
         # The kernel's QoS: control class, one command, never replayed late.
@@ -186,10 +186,10 @@ def jog_stop_command(
 
         openral jog stop --robot openarm
     """
+    cmd = "openral jog stop"
+    node = _node(cmd, robot, wait_s)  # exits 2 with a diagnostic when ROS is not sourced
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
 
-    cmd = "openral jog stop"
-    node = _node(cmd, robot, wait_s)
     try:
         announce_operator_action(node, "jog", operator, wait_s, detail="stop")
         typer.echo(f"{cmd}: {_trigger(cmd, node, JOG_STOP_SERVICE, wait_s)}")
