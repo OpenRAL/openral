@@ -217,3 +217,61 @@ def test_a_start_stops_again_only_if_it_may_have_opened_a_session() -> None:
     assert not _start_may_have_opened(set())
     assert not _start_may_have_opened({"dispatched", "refused"})
     assert _start_may_have_opened({"dispatched"})
+
+
+def test_the_dashboard_opens_and_ends_a_jog_on_its_own_node(ros_init: None) -> None:
+    """#847: jog start / Done go through the dashboard's persistent node (a fresh
+    ``ros2 service call`` waited 5-10 s on discovery), and the session id stays server-side.
+    A node serving the kernel's JogSession over DDS stands in for the kernel."""
+    import asyncio
+    import time
+
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.srv import JogSession
+    from openral_observability.dashboard.app import _jog_service_response
+    from openral_observability.dashboard.estop_publisher import EstopPublisher
+    from rclpy.executors import SingleThreadedExecutor
+
+    calls: list[tuple[str, str]] = []
+
+    def serve(name: str, new_id: str) -> object:
+        def handle(req: Any, res: Any) -> Any:
+            calls.append((name, req.session_id))
+            res.success, res.message, res.session_id = True, f"{name} ok", new_id
+            return res
+
+        return handle
+
+    kernel = rclpy.create_node("jog_test_kernel_services")
+    kernel.create_service(JogSession, "/openral/jog_start", serve("start", "ab" * 16))
+    kernel.create_service(JogSession, "/openral/jog_stop", serve("stop", ""))
+    executor = SingleThreadedExecutor()
+    executor.add_node(kernel)
+    estop = EstopPublisher()
+    try:
+        assert estop.jog_session("/openral/not_a_jog_service", "", 1.0) is None
+        deadline = time.monotonic() + 5.0
+        while not all(c.service_is_ready() for c in estop._jog_clients.values()):
+            executor.spin_once(timeout_sec=0.05)
+            assert time.monotonic() < deadline, "the dashboard never discovered the service"
+
+        async def call(service: str, sid: str) -> Any:
+            task = asyncio.create_task(_jog_service_response(service, estop, session_id=sid))
+            while not task.done():
+                executor.spin_once(timeout_sec=0.01)
+                await asyncio.sleep(0)
+            return task.result()
+
+        calls.clear()
+        started = time.monotonic()
+        resp, new_id = asyncio.run(call("/openral/jog_start", ""))
+        assert resp.status_code == 200 and new_id == "ab" * 16
+        assert "ab" * 16 not in resp.body.decode(), "the id never reaches the browser"
+        resp, _ = asyncio.run(call("/openral/jog_stop", new_id))
+        assert resp.status_code == 200
+        assert calls == [("start", ""), ("stop", "ab" * 16)]
+        assert time.monotonic() - started < 2.0
+    finally:
+        estop.close()
+        executor.shutdown()
+        kernel.destroy_node()

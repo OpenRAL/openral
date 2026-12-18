@@ -150,7 +150,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/execute_rskill` | `openral_msgs/ExecuteRskill` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure)<br>tools/_validation_matrix_dispatch.py (main) |
 | `navigate_to_pose` | `nav2_msgs/NavigateToPose` | — | tools/_nav2_costmap_silhouette_probe.py (_drive)<br>tools/_nav2_mppi_loop_probe.py (Probe.__init__) |
 
-## Unresolved endpoints (51)
+## Unresolved endpoints (52)
 
 Names only known at runtime (built from a manifest, a robot id or a
 caller's argument). Shown as their source expression.
@@ -158,6 +158,7 @@ caller's argument). Shown as their source expression.
 | Kind | Role | Name expression | Type | Where |
 |---|---|---|---|---|
 | action | client | `self._integration.interface_name` | `type_obj` | python/rskill/src/openral_rskill/ros_action_rskill.py (ROSActionRskill._configure_impl) |
+| service | client | `name` | `openral_msgs/JogSession` | python/observability/src/openral_observability/dashboard/estop_publisher.py (EstopPublisher._start) |
 | service | client | `self._config.service_name` | `openral_msgs/SegmentInView` | python/hal/src/openral_hal/vision_attachment_bridge.py (VisionAttachmentBridge.setup) |
 | service | client | `self._integration.interface_name` | `type_obj` | python/rskill/src/openral_rskill/ros_action_rskill.py (ROSActionRskill._configure_impl) |
 | service | client | `service` | `openral_msgs/JogSession` | python/cli/src/openral_cli/jog.py (_session_call) |

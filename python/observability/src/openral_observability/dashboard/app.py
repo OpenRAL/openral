@@ -707,7 +707,7 @@ def _release_failed_response(stdout: str, relatch_note: str = "") -> JSONRespons
 _JOG_SESSION_ID = re.compile(r"session_id='([0-9a-f]*)'")
 
 
-async def _jog_service_response(
+async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outcome
     service: str,
     estop: Any = None,
     store: Any = None,
@@ -716,7 +716,9 @@ async def _jog_service_response(
 ) -> tuple[JSONResponse, str]:
     """Call the kernel's ``/openral/jog_start`` or ``/openral/jog_stop`` (#847).
 
-    ``openral_msgs/JogSession`` through ``ros2 service call``, like the reset. Opening a
+    ``openral_msgs/JogSession`` on the dashboard's persistent node (``estop``) once it has
+    discovered the kernel's service, else through ``ros2 service call`` like the reset (a
+    fresh node per call, 5-10 s of discovery on a busy graph). Opening a
     session clears the kernel's latch, so the HAL and runner are un-latched the way a reset
     does (``/openral/estop_cleared``); the kernel then drops every chunk but a jog step until
     the session ends. A refusal (nothing latched, the cooldown, a session already open, a
@@ -727,36 +729,53 @@ async def _jog_service_response(
     new session's id (kept server-side, never sent to the browser). The caller records the
     session, then un-latches the HAL and runner.
     """
-    ros2 = shutil.which("ros2")
-    if ros2 is None:
-        return _error(503, "`ros2` not on PATH; source the workspace install first"), ""
-    proc = await asyncio.create_subprocess_exec(
-        ros2,
-        "service",
-        "call",
-        service,
-        "openral_msgs/srv/JogSession",
-        json.dumps({"session_id": session_id}),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        note = await _relatch(estop) if service == "/openral/jog_start" else ""
-        return _error(
-            504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
-        ), ""
-    stdout = stdout_b.decode("utf-8", errors="replace").strip()
-    if proc.returncode != 0:
-        return _error(502, f"ros2 service call {service} failed: {stderr_b.decode().strip()}"), ""
-    accepted = "success=True" in stdout
-    # `ros2 service call` echoes the request (session_id='' on a start) before the response.
-    match = _JOG_SESSION_ID.search(stdout.rpartition("response:")[2])
-    new_id = match.group(1) if accepted and match else ""
-    stdout = _JOG_SESSION_ID.sub("session_id='<held by the dashboard>'", stdout)
+    answer: tuple[bool, str, str] | None = None
+    if estop is not None and hasattr(estop, "jog_session"):
+        try:
+            answer = await asyncio.to_thread(estop.jog_session, service, session_id, 15.0)
+        except TimeoutError:
+            note = await _relatch(estop) if service == "/openral/jog_start" else ""
+            return _error(
+                504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
+            ), ""
+    if answer is not None:
+        # The dashboard's persistent node made the call (no discovery wait).
+        accepted, message, answered_id = answer
+        new_id = answered_id if accepted else ""
+        stdout = f"response: success={accepted}, message={message!r}"
+    else:
+        ros2 = shutil.which("ros2")
+        if ros2 is None:
+            return _error(503, "`ros2` not on PATH; source the workspace install first"), ""
+        proc = await asyncio.create_subprocess_exec(
+            ros2,
+            "service",
+            "call",
+            service,
+            "openral_msgs/srv/JogSession",
+            json.dumps({"session_id": session_id}),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            note = await _relatch(estop) if service == "/openral/jog_start" else ""
+            return _error(
+                504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
+            ), ""
+        stdout = stdout_b.decode("utf-8", errors="replace").strip()
+        if proc.returncode != 0:
+            return _error(
+                502, f"ros2 service call {service} failed: {stderr_b.decode().strip()}"
+            ), ""
+        accepted = "success=True" in stdout
+        # `ros2 service call` echoes the request (session_id='' on a start) before the response.
+        match = _JOG_SESSION_ID.search(stdout.rpartition("response:")[2])
+        new_id = match.group(1) if accepted and match else ""
+        stdout = _JOG_SESSION_ID.sub("session_id='<held by the dashboard>'", stdout)
     if accepted and service == "/openral/jog_start" and not new_id:
         note = await _relatch(estop)
         return _error(502, f"{service} returned no session id: {stdout!r}{note}"), ""
@@ -1409,7 +1428,9 @@ async def _run_jog_action(
         await _announce_operator_action(
             "jog", principal, client_ip, "stop", getattr(app_state, "estop", None)
         )
-        resp, _ = await _jog_service_response("/openral/jog_stop", session_id=held[0])
+        resp, _ = await _jog_service_response(
+            "/openral/jog_stop", getattr(app_state, "estop", None), session_id=held[0]
+        )
         # Only the session this Done ended: a late answer never clears a newer one's holder.
         if resp.status_code == http.HTTPStatus.OK and app_state.jog_session == held:
             app_state.jog_session = None
