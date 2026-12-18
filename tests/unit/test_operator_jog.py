@@ -172,7 +172,7 @@ def test_a_cli_start_nobody_will_hold_stops_the_robot_again(ros_init: None) -> N
     import time
 
     rclpy = pytest.importorskip("rclpy")
-    from openral_cli.jog import _ESTOP_TOPIC, _relatch
+    from openral_cli.estop import _ESTOP_TOPIC, _relatch
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
     from std_msgs.msg import Empty
 

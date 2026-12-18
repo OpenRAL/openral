@@ -80,7 +80,10 @@ def estop_reset_command(
     inside its cooldown — retry); 2 ``rclpy`` not importable, or a networked ROS
     scope without the opt-in; 3 the kernel's reset service never answered, or
     ``--robot``'s HAL node is not on the graph. On 1, 2 and 3 nothing is
-    broadcast. Prints the ROS domain and range it used first.
+    broadcast. A reset the kernel accepted whose clear is then not broadcast (the kernel
+    reads latched again, its status cannot be read, or the CLI is interrupted) publishes
+    ``/openral/estop`` again and exits 1: every layer stays stopped, retry. Prints the ROS
+    domain and range it used first.
 
     Example::
 
@@ -140,7 +143,13 @@ def estop_reset_command(
             )
             raise typer.Exit(code=1)
         typer.echo(f"openral estop reset: kernel latch cleared ({response.message!r})")
-        n_subs = broadcast_estop_cleared(node, discovery_wait_s, "openral estop reset")
+        try:
+            n_subs = broadcast_estop_cleared(node, discovery_wait_s, "openral estop reset")
+        except BaseException:
+            # The kernel is clear, the HAL and runner are not: stop the kernel again, so a
+            # retry starts from one consistent stop (#877 review).
+            _relatch(node, discovery_wait_s, "openral estop reset")
+            raise
         typer.echo(
             f"openral estop reset: broadcast {CLEARED_TOPIC} (matched_subs={n_subs}); "
             "HAL and runner accept new goals."
@@ -148,6 +157,44 @@ def estop_reset_command(
         node.destroy_node()
     finally:
         rclpy.try_shutdown()
+
+
+_ESTOP_TOPIC = "/openral/estop"
+
+
+def _relatch(node: object, wait_s: float, cmd: str) -> None:
+    """Stop again: the kernel cleared its latch but the HAL and runner were not un-latched.
+
+    A jog start that may have opened a session nobody holds (no answer in time, an
+    interrupted or refused release), or a reset whose clear was not broadcast (#847/#877
+    review): ``/openral/estop`` latches the kernel again so every layer agrees the robot is
+    stopped, rather than leave the kernel clear (or a session open until the idle timeout).
+    """
+    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        QoSDurabilityPolicy,
+        QoSProfile,
+        QoSReliabilityPolicy,
+    )
+    from std_msgs.msg import Empty  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    qos = QoSProfile(
+        reliability=QoSReliabilityPolicy.RELIABLE,
+        durability=QoSDurabilityPolicy.VOLATILE,
+        depth=10,
+    )
+    pub = node.create_publisher(  # type: ignore[attr-defined]  # reason: node is object
+        Empty, _ESTOP_TOPIC, qos
+    )
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline and pub.get_subscription_count() == 0:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    for _ in range(3):  # idempotent: a latch
+        pub.publish(Empty())
+    flush_deadline = time.monotonic() + 0.5
+    while time.monotonic() < flush_deadline:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    typer.echo(f"{cmd}: published {_ESTOP_TOPIC}: the robot stays stopped.", err=True)
 
 
 def broadcast_estop_cleared(node: object, discovery_wait_s: float, who: str) -> int:

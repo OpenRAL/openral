@@ -130,10 +130,14 @@ class SafetyStatusSubscriber:
         # Must MATCH the publishers' profile. A VOLATILE subscriber would
         # never match a TRANSIENT_LOCAL publisher at all — the card would sit
         # empty forever with no error anywhere to explain it.
+        # Depth > 1 (a late joiner still gets the publisher's one kept sample): every
+        # latch transition is seen, not only the newest sample after a busy spin, so a
+        # released -> latched pair never reads as one long latch and the store's stop
+        # generation advances (a release awaited across that stop is refused, #877 review).
         qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-            depth=1,
+            depth=50,
         )
         self._subscription = self._node.create_subscription(
             SafetyStatus, SAFETY_STATUS_TOPIC, self._on_status, qos

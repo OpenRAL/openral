@@ -62,8 +62,9 @@ inline constexpr double kJogMaxSpeedCapRadS = 0.25;  ///< a jog row's joint spee
 inline constexpr double kJogIdleTimeoutCapS = 300.0;
 /// Rows per jog step at most: bounds `jog_max_step_rad / (speed * period)`.
 inline constexpr double kJogMaxRows = 1000.0;
-/// One jog step's ramp at most (`jog_max_step_rad / jog_max_speed_rad_s`, s): its rows are
-/// checked once, at admission, so a world change while they play is only seen by the next step.
+/// One jog step's ramp at most (its last row's due time, `ceil(step / (speed * period)) *
+/// period`, s): its rows are checked once, at admission, so a world change while they play is
+/// only seen by the next step. A row that would publish later than this is never played.
 inline constexpr double kJogMaxRampS = 1.0;
 /// #847: how far past its position limit a jog holds a joint at the limit (encoder noise at a
 /// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
@@ -71,6 +72,10 @@ inline constexpr double kJogMaxRampS = 1.0;
 inline constexpr double kJogLimitNoiseRad = 1e-3;
 /// #847: a jog_cmd_set_ value: the jaw's last command was gripper-mode, in HAL units.
 inline constexpr std::uint8_t kJogHoldUnknown = 2;
+/// #847: a jog_cmd_set_ value: the jaw's last command moved within one multi-row chunk, and
+/// HALs execute different rows of a chunk (ALOHA row 0, the MuJoCo twin the last), so the
+/// kernel cannot tell which target the HAL holds (#877 review).
+inline constexpr std::uint8_t kJogHoldAmbiguous = 3;
 
 /// Hard caps on the world-voxel freshness parameters, enforced at configure
 /// whenever `world_voxel_enabled` (hazard log Entries 033/034). Mirror
@@ -253,7 +258,9 @@ public:
 private:
   // Topic callbacks.
   void on_candidate_action(const openral_msgs::msg::ActionChunk::SharedPtr msg);
-  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg);
+  /// `own`: the kernel's own latch publication, heard back on the topic it subscribes to
+  /// (not a new stop: it never restarts the reset / jog cooldown).
+  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false);
   void on_estop_reset(const std_srvs::srv::Trigger::Request::SharedPtr request,
                       const std_srvs::srv::Trigger::Response::SharedPtr response);
 
@@ -1247,10 +1254,10 @@ private:
   std::uint64_t jog_steps_admitted_{0};
   std::uint64_t jog_steps_refused_{0};
   std::vector<int> jog_hold_dofs_;  ///< jog_hold_command_joints as dofs (the grippers)
-  /// Each held dof's last published command as the span of its chunk's rows (a jog row: one
-  /// value). A HAL may not have reached the last row at a stop, so a jog holds the jaw at
-  /// measured clamped into this span: never outside what was commanded, never a jump to an
-  /// unreached row (#847 review), and a jaw closed on an object keeps its squeeze.
+  /// Each held dof's last published command (a single value: a one-row chunk, a played jog
+  /// row, or a chunk whose rows all agree). A chunk whose jaw rows differ leaves the target
+  /// the HAL executes unknown (kJogHoldAmbiguous): a jog of any other joint is then refused,
+  /// never held at a guess that could loosen a grip (#877 review).
   std::vector<double> jog_cmd_lo_;
   std::vector<double> jog_cmd_hi_;
   std::vector<std::uint8_t> jog_cmd_set_;  ///< jog_cmd_lo_/hi_ hold a command for that dof
@@ -1263,6 +1270,8 @@ private:
   openral_msgs::msg::ActionChunk jog_row_;  ///< the row being played, sized once per step
   std::size_t jog_play_next_{0};
   bool jog_playing_{false};
+  /// When the playing ramp was admitted: no row publishes after this + kJogMaxRampS.
+  std::chrono::steady_clock::time_point jog_play_admitted_at_{};
   rclcpp::TimerBase::SharedPtr jog_play_timer_;
 
   // Latch + counters.

@@ -784,11 +784,18 @@ struct OfferRig {
   OfferRig(const OfferRig&) = delete;
   OfferRig& operator=(const OfferRig&) = delete;
 
-  bool activate() {
+  bool configure() {
     rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
-    rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
     configured_ =
         node->on_configure(unconf) == osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+    return configured_;
+  }
+
+  bool activate() {
+    rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+    if (!configured_) {
+      configure();
+    }
     active_ = configured_ && node->on_activate(inactive) ==
                                  osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
     return active_;
@@ -11686,7 +11693,7 @@ TEST_F(LifecycleKernelTest, ACutShortJogRampHoldsTheJawAtTheLastPlayedRow) {
 // A policy chunk is a future the HAL may not reach (#847 review): a jaw stopped mid-chunk
 // (here at 0.01 of a 0.01 -> 0.03 ramp) is held where it is, never sent on to the chunk's
 // last row in the jog's first row.
-TEST_F(LifecycleKernelTest, AJogHoldsAJawStoppedMidChunkWhereItIsNotAtTheChunksEnd) {
+TEST_F(LifecycleKernelTest, AJawWhoseLastChunkMovedHasNoKnownTargetUntilItIsJogged) {
   auto params = jog_params();
   params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
   JogRig rig("kernel_jog_jaw_mid_chunk", params);
@@ -11706,13 +11713,129 @@ TEST_F(LifecycleKernelTest, AJogHoldsAJawStoppedMidChunkWhereItIsNotAtTheChunksE
   rig.feed_for(feed, 100);
   ASSERT_TRUE(rig.node->fault_latched());
   ASSERT_TRUE(rig.call(rig.start).value().success);
+  // ALOHA executes row 0 (0.01), the MuJoCo twin the last (0.03): the kernel cannot tell
+  // which target the HAL holds, so an arm step that would hold the jaw is refused.
+  const std::uint64_t refused = rig.node->jog_steps_refused();
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed));
+  EXPECT_EQ(rig.node->jog_steps_refused(), refused + 1);
+  EXPECT_FALSE(rig.node->fault_latched()) << "a refusal never latches";
+  // A step of the jaw itself starts where it is measured and leaves it a known command.
+  published.clear();
+  EXPECT_TRUE(rig.jog("j0", 0.01, feed));
+  rig.feed_for(feed, 400);
+  const auto jaw = jog_rows(published);
+  ASSERT_GE(jaw.size(), 2U);
+  EXPECT_DOUBLE_EQ(jaw.front()[0], 0.01) << "where the jaw is, not an unreached row";
+  EXPECT_NEAR(jaw.back()[0], 0.02, 1e-12);
+  published.clear();
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed)) << "the jaw's target is known again";
+  rig.feed_for(feed, 400);
+  const auto arm = jog_rows(published);
+  ASSERT_GE(arm.size(), 2U);
+  EXPECT_NEAR(arm.front()[0], 0.02, 1e-12) << "the jaw held at its played command";
+  EXPECT_NEAR(arm.back()[0], 0.02, 1e-12);
+}
+
+// A chunk the inactive lifecycle publisher never sent is never a jaw command to hold
+// (#877 review): before activation the jaw has no command, so a jog holds it at measured.
+TEST_F(LifecycleKernelTest, AnUnpublishedChunkBeforeActivationIsNotAJawCommand) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_inactive_hold", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(5)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.configure());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.03, 0.5), feed, 300)) << "inactive: nothing out";
+  ASSERT_TRUE(rig.activate());
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
   published.clear();
   EXPECT_TRUE(rig.jog("j1", 0.01, feed));
   rig.feed_for(feed, 400);
   const auto rows = jog_rows(published);
-  ASSERT_EQ(rows.size(), 2U);
-  EXPECT_DOUBLE_EQ(rows[0][0], 0.01) << "where the jaw is, not the unreached 0.03";
-  EXPECT_DOUBLE_EQ(rows[1][0], 0.01);
+  ASSERT_GE(rows.size(), 2U);
+  EXPECT_DOUBLE_EQ(rows.front()[0], 0.0) << "measured, not the never-published 0.03";
+}
+
+// A step that reaches the kernel after the idle deadline (before the 1 Hz check) re-latches
+// instead of renewing the session, and a foreign id's steps never keep a session open.
+TEST_F(LifecycleKernelTest, AnExpiredOrForeignStepNeverRenewsAnIdleJogSession) {
+  JogRig rig("kernel_jog_expiry", jog_params(1.0));
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  // Control: a matching step inside the deadline is admitted and renews it.
+  rig.feed_for(feed, 500);
+  EXPECT_TRUE(rig.jog("j1", 0.01, feed));
+  EXPECT_TRUE(rig.node->jog_active());
+  // Foreign steps across the deadline: the session still re-latches.
+  openral_msgs::msg::JogStep foreign;
+  foreign.session_id = std::string(32, '0');
+  foreign.joint = "j1";
+  foreign.delta = 0.01;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+  while (!rig.node->fault_latched() && std::chrono::steady_clock::now() < until) {
+    rig.step_pub->publish(foreign);
+    rig.feed_for(feed, 100);
+  }
+  EXPECT_TRUE(rig.node->fault_latched()) << "foreign steps never postpone the idle re-latch";
+  EXPECT_FALSE(rig.node->jog_active());
+
+  // A matching step late by 0.5 s, processed before the 1 Hz check could: re-latched, not
+  // admitted.
+  JogRig late("kernel_jog_expiry_late", jog_params(0.3));
+  auto late_estop = late.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(late.activate());
+  const auto feed2 = [&] { late.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  late.feed_for(feed2, 100);
+  late_estop->publish(std_msgs::msg::Empty{});
+  late.feed_for(feed2, 100);
+  ASSERT_TRUE(late.call(late.start).value().success);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));  // nothing spun: no 1 Hz tick
+  const std::uint64_t admitted = late.node->jog_steps_admitted();
+  EXPECT_FALSE(late.jog("j1", 0.01, feed2));
+  EXPECT_EQ(late.node->jog_steps_admitted(), admitted);
+  EXPECT_TRUE(late.node->fault_latched()) << "an expired session re-latches, never renews";
+  EXPECT_FALSE(late.node->jog_active());
+}
+
+// The jog cooldown runs from the newest stop received, even one that arrives already
+// latched (#877 review): an old latch past its cooldown does not let a jog clear a fresh stop.
+TEST_F(LifecycleKernelTest, ARepeatedEStopRestartsTheJogCooldown) {
+  auto params = jog_params();
+  for (auto& p : params) {
+    if (p.get_name() == "estop_reset_cooldown_s") {
+      p = rclcpp::Parameter("estop_reset_cooldown_s", 1.0);
+    }
+  }
+  JogRig rig("kernel_jog_cooldown", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 1300);  // the first stop's cooldown has passed
+  ASSERT_TRUE(rig.node->fault_latched());
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  const auto early = rig.call(rig.start);
+  ASSERT_TRUE(early.has_value());
+  EXPECT_FALSE(early->success) << "within the newest stop's cooldown";
+  EXPECT_TRUE(rig.node->fault_latched());
+  rig.feed_for(feed, 1200);
+  EXPECT_TRUE(rig.call(rig.start).value().success);
 }
 
 // Within a session, a later step holds the joints at the last played row (their command),
@@ -12054,4 +12177,21 @@ TEST_F(LifecycleKernelTest, JogBoundsOutsideTheirCapsRefuseConfigure) {
     JogRig rig("kernel_jog_bounds", params);
     EXPECT_FALSE(rig.activate()) << name << "=" << value;
   }
+  // The ramp cap counts the rows' due times, rounded up to whole periods (#877 review):
+  // 0.05 / 0.05 rad/s is 1 s, but at a 0.3 s period the last row is due at 4 * 0.3 = 1.2 s.
+  const auto with = [](double speed, double period) {
+    auto params = jog_params();
+    for (auto& p : params) {
+      if (p.get_name() == "jog_max_speed_rad_s") {
+        p = rclcpp::Parameter("jog_max_speed_rad_s", speed);
+      } else if (p.get_name() == "jog_control_period_s") {
+        p = rclcpp::Parameter("jog_control_period_s", period);
+      }
+    }
+    return params;
+  };
+  JogRig late_row("kernel_jog_ramp_rounded", with(0.05, 0.3));
+  EXPECT_FALSE(late_row.activate()) << "the last row is due at 1.2 s";
+  JogRig on_time("kernel_jog_ramp_exact", with(0.05, 0.25));
+  EXPECT_TRUE(on_time.activate()) << "the last row is due at 4 * 0.25 = 1.0 s";
 }

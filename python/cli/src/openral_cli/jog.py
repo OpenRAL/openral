@@ -34,7 +34,7 @@ from openral_cli._dds_scope import (
     join_robot_scope_or_exit,
     require_robot_on_graph,
 )
-from openral_cli.estop import announce_operator_action, broadcast_estop_cleared
+from openral_cli.estop import _relatch, announce_operator_action, broadcast_estop_cleared
 
 __all__ = ["JOG_SESSION_ENV", "JOG_START_SERVICE", "JOG_STEP_TOPIC", "JOG_STOP_SERVICE", "jog_app"]
 
@@ -42,7 +42,6 @@ JOG_START_SERVICE = "/openral/jog_start"
 JOG_STOP_SERVICE = "/openral/jog_stop"
 JOG_STEP_TOPIC = "/openral/jog_step"
 JOG_SESSION_ENV = "OPENRAL_JOG_SESSION"
-_ESTOP_TOPIC = "/openral/estop"
 
 jog_app = typer.Typer(
     name="jog",
@@ -94,40 +93,6 @@ def _node(cmd: str, robot: str | None, wait_s: float) -> object:
     return node
 
 
-def _relatch(node: object, wait_s: float, cmd: str) -> None:
-    """Stop again: a start that may have opened a session nobody holds (#847 review).
-
-    The kernel may have cleared its latch for a session whose id was never printed (no
-    answer in time, or a newer stop before the HAL was un-latched): ``/openral/estop``
-    latches it again rather than leave it unlatched until the idle timeout.
-    """
-    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
-    from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
-        QoSDurabilityPolicy,
-        QoSProfile,
-        QoSReliabilityPolicy,
-    )
-    from std_msgs.msg import Empty  # noqa: PLC0415  # reason: heavy ROS dep deferred
-
-    qos = QoSProfile(
-        reliability=QoSReliabilityPolicy.RELIABLE,
-        durability=QoSDurabilityPolicy.VOLATILE,
-        depth=10,
-    )
-    pub = node.create_publisher(  # type: ignore[attr-defined]  # reason: node is object
-        Empty, _ESTOP_TOPIC, qos
-    )
-    deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline and pub.get_subscription_count() == 0:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    for _ in range(3):  # idempotent: a latch
-        pub.publish(Empty())
-    flush_deadline = time.monotonic() + 0.5
-    while time.monotonic() < flush_deadline:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    typer.echo(f"{cmd}: published {_ESTOP_TOPIC}: the robot stays stopped.", err=True)
-
-
 def _session_call(
     cmd: str,
     node: object,
@@ -152,7 +117,13 @@ def _session_call(
         typer.echo(f"{cmd}: {service} not offered — is operator_jog_enabled on?", err=True)
         raise typer.Exit(code=3)
     future = client.call_async(JogSession.Request(session_id=session))
-    rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
+    try:
+        rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
+    except BaseException:
+        # Interrupted with the request out: a start may have opened a session (#877 review).
+        if relatch_unanswered:
+            _relatch(node, wait_s, cmd)
+        raise
     response = future.result() if future.done() else None
     if response is None:
         typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
@@ -192,8 +163,9 @@ def jog_start_command(
         typer.echo(f"{cmd}: {message}")
         try:
             n = broadcast_estop_cleared(node, wait_s, cmd)
-        except typer.Exit:
-            # Not un-latched, and the id is not printed: nobody would hold the open session.
+        except BaseException:
+            # Refused, failed or interrupted (Ctrl+C): not un-latched, and the id is not
+            # printed, so nobody would hold the open session. The original error stands.
             _relatch(node, wait_s, cmd)
             raise
         typer.echo(f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it.")
