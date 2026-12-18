@@ -20,7 +20,8 @@ once per URDF revision and caches the result under
 * add one ``<position>`` actuator per manifest joint but the base, in manifest order. Arm and
   finger gains come from ``enactic/openarm_mujoco`` v2 (``openarm_bimanual.xml``
   @ 1daab06: DM8009 kp 230 kv 2.7, DM4340 kp 190 kv 2.2, DM4310 kp 30 kv 1.5,
-  finger kp 30 kv 0.2). Joint damping and frictionloss come from the URDF's
+  finger kp 30 kv 0.2; the twin's fingers run softer, kp 20 kv 0.4). Joint damping
+  and frictionloss come from the URDF's
   ``<dynamics>`` (upstream's ``sim_dynamics:=on`` expansion) and armature from the
   vendored ``sim_dynamics_openarm_v2.yaml``. The lift takes that file's ``position_lifter`` kv and
   forcerange with a stiffer kp (see ``_LIFT_KP``). The wheel gain (``_WHEEL_KV``) is a
@@ -56,6 +57,7 @@ import yaml
 from openral_core.exceptions import ROSConfigError
 
 from openral_hal import _openamrobot_platform_assets, _openarm_description_assets
+from openral_hal._pinned_clone import fetch_pinned_clone
 
 if TYPE_CHECKING:
     import mujoco
@@ -122,7 +124,34 @@ _SIM_DYNAMICS: Path = OPENAMROBOT_V2_URDF.with_name("sim_dynamics_openarm_v2.yam
 _DM8009 = (230.0, 2.7)
 _DM4340 = (190.0, 2.2)
 _DM4310 = (30.0, 1.5)
-_FINGER = (30.0, 0.2)
+# Fingers: softer and better damped than openarm_mujoco's kp 30 kv 0.2. With the soft
+# finger contacts below, kp 20 kv 0.4 held and carried all six grocery classes
+# (0.15-1 kg) through a 0.25 m lift and a +-0.4 rad shoulder swing; kp 30 did no better.
+_FINGER = (20.0, 0.4)
+# Finger collision: the OpenArm finger is a C-shaped claw, and MuJoCo collides a mesh as
+# its convex hull, so one hull per finger turns the claw's inner face into a slanted
+# wedge that squeezes a pinched object out (no grocery object held at any setting).
+# enactic/openarm_mujoco splits each finger into four convex parts that keep the claw's
+# shape; they are the twin's finger meshes cut up (bounding boxes agree within 0.1 mm).
+_ENACTIC_SHA = "1daab06716b779376dbe7f01fb0548f8b539bb35"  # the sim_dynamics profile's source
+_ENACTIC_URL = "https://github.com/enactic/openarm_mujoco.git"
+_FINGER_PARTS = 4
+# (twin finger body, Enactic part stem): ee_link1 is the inner finger, ee_link2 the outer.
+_FINGER_LINKS = (("ee_link1", "finger_inner"), ("ee_link2", "finger_outer"))
+# Grip contacts are soft and decide the finger-object pair (priority 2 beats the store
+# objects' stiff priority 1): a 20 ms time constant and a 4 mm impedance ramp let the
+# fingertip pad give a little, like rubber, so the squeeze spreads over several contacts
+# instead of one stiff point. Friction 1.5 with torsional friction (condim 4) against a
+# pinch spin. A scene that grasps also wants elliptic cones and impratio 10 on its
+# option (the grocery scene sets them); the bare twin keeps pyramidal cones, which its
+# wheel-drive tuning assumes.
+_FINGER_CONTACT: dict[str, Any] = {
+    "condim": 4,
+    "priority": 2,
+    "friction": [1.5, 0.01, 0.01],
+    "solref": [0.02, 1.0],
+    "solimp": [0.7, 0.95, 0.004, 0.5, 2.0],
+}
 _ARM_GAINS = (_DM8009, _DM8009, _DM4340, _DM4340, _DM4310, _DM4310, _DM4310)
 #: The passive slide on ``base_footprint`` (after the manifest's planar ``base_joints``)
 #: that lets gravity load the wheels.
@@ -181,6 +210,47 @@ def diff_drive_accel_limits(urdf_path: Path = UPSTREAM_URDF) -> tuple[float, flo
             except ValueError as exc:
                 raise ROSConfigError(f"{urdf_path}: DiffDrive acceleration limits: {exc}") from exc
     raise ROSConfigError(f"{urdf_path}: no DiffDrive plugin")
+
+
+def _enactic_collision_dir() -> Path:
+    """Enactic's OpenArm v2 collision meshes (``v2/assets/collision``), cloned on first use."""
+    base = Path(os.environ.get("OPENRAL_CACHE_DIR") or Path.home() / ".cache" / "openral")
+    repo = base / "openarm_mujoco" / _ENACTIC_SHA
+    out = repo / "v2" / "assets" / "collision"
+    if not (out / "finger_outer_part_03_left.stl").is_file():
+        fetch_pinned_clone(_ENACTIC_URL, _ENACTIC_SHA, repo, what="OpenArm v2 finger collision")
+    return out
+
+
+def _split_finger_collision(spec: Any, alias_dir: Path) -> None:  # noqa: ANN401  # reason: mujoco.MjSpec
+    """Replace each finger's one-hull collision geom with Enactic's four convex parts."""
+    import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
+
+    parts = _enactic_collision_dir()
+    for side, suffix in (("left", "_left"), ("right", "")):
+        for link, stem in _FINGER_LINKS:
+            body = spec.body(f"openarm_{side}_{link}")
+            for geom in list(body.geoms):
+                if geom.contype or geom.conaffinity:
+                    spec.delete(geom)
+            for i in range(_FINGER_PARTS):
+                src = parts / f"{stem}_part_{i:02d}{suffix}.stl"
+                if not src.is_file():
+                    raise ROSConfigError(f"OpenArm finger collision part missing: {src}")
+                alias = alias_dir / f"{side}_{src.name}"
+                alias.symlink_to(src)
+                mesh = f"openarm_{side}_{stem}_part_{i}"
+                spec.add_mesh(name=mesh, file=str(alias))
+                body.add_geom(
+                    name=f"openarm_{side}_{link}_collision_{i}",
+                    type=mujoco.mjtGeom.mjGEOM_MESH,
+                    meshname=mesh,
+                    contype=2,
+                    conaffinity=1,
+                    group=3,
+                    density=0.0,  # the URDF inertial already carries the finger's mass
+                    **_FINGER_CONTACT,
+                )
 
 
 def _actuated_joints() -> list[tuple[str, tuple[float, float]]]:
@@ -270,6 +340,8 @@ def _build(
             # (the chassis box hid the base meshes). Contacts and mj_ray (lidar,
             # depth ray-cast) ignore groups unless asked, so they still hit these.
             geom.group = 3
+
+    _split_finger_collision(spec, alias_dir)
 
     base = spec.body("base_footprint")
     slide, hinge = mujoco.mjtJoint.mjJNT_SLIDE, mujoco.mjtJoint.mjJNT_HINGE
@@ -419,7 +491,10 @@ def ensure_openamrobot_v2_mjcf(
     # An edited builder or dynamics profile never serves a stale twin.
     builder = Path(__file__).read_bytes() + _SIM_DYNAMICS.read_bytes()
     # The mesh aliases point into the pinned clones: a bumped pin is a new entry.
-    pins = f"{_openarm_description_assets._PINNED_SHA}:{_openamrobot_platform_assets._PINNED_SHA}"
+    pins = (
+        f"{_openarm_description_assets._PINNED_SHA}:{_openamrobot_platform_assets._PINNED_SHA}"
+        f":{_ENACTIC_SHA}"
+    )
     key = hashlib.sha256(
         builder + urdf_xml.encode() + pins.encode() + repr((cameras, home)).encode()
     ).hexdigest()[:16]
@@ -532,7 +607,8 @@ _STORE_CONTACT = {"contype": 3, "conaffinity": 3}
 # The tote and product are stiff: at MuJoCo's default (solref 0.02) the OpenArm fingers'
 # 30 Nm/rad squeeze sank 26 mm into the 35 mm product and it never left the tote. 0.004 s
 # is the stiffest MuJoCo honours at the twin's ~2 ms step (2 x timestep); priority 1
-# makes these parameters, not the fingers' defaults, the pair's.
+# makes these parameters the pair's against the store. Against the fingers the twin's
+# soft finger contact (priority 2, ``_FINGER_CONTACT``) decides instead.
 _OBJECT_CONTACT: dict[str, float | list[float]] = {
     "solref": [0.004, 1.0],
     "solimp": [0.95, 0.99, 0.001, 0.5, 2.0],
@@ -718,7 +794,8 @@ with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
                 )
         else:
             # priority 1 (_OBJECT_CONTACT): the product's friction is the pair coefficient
-            # against the fingers; condim 4 adds torsional friction against a pinch spin.
+            # against the tote (the fingers' priority 2 sets theirs); condim 4 adds
+            # torsional friction against a spin.
             _geom(
                 body,
                 {**obj, "name": f"{obj['name']}_geom", "pos": [0.0, 0.0, 0.0]},
