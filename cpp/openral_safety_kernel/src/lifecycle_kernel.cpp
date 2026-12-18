@@ -4446,9 +4446,16 @@ void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
 }
 
 void SafetyKernelLifecycleNode::stop_jog_playback() noexcept {
+  const bool cut_short = jog_playing_;
   jog_playing_ = false;
   if (jog_play_timer_ != nullptr) {
     jog_play_timer_->cancel();
+  }
+  // A ramp cut short never published its last row, yet the provider saw that row as the
+  // accepted candidate's end (end_candidate at admission): it forgets its chain, as on a
+  // refusal, so its next check never starts from an unplayed command (#877 review).
+  if (cut_short && provider_ != nullptr) {
+    provider_->on_reset(ResetReason::kOther);
   }
 }
 

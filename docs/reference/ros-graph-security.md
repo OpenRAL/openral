@@ -276,4 +276,11 @@ under encryption vs 26.6 Hz without, with 18 % more subscriber CPU.
   so the policy names it, then re-run `openral security init --force`.
 - **Rotation.** sros2 certificates last ten years and cannot be revoked; regenerate
   and redistribute to rotate.
+- **Policy upgrades.** A release that adds a protected surface (e.g. `/openral/jog_step`,
+  #847) refuses a keystore signed before it, whether or not the robot uses that surface: an
+  older policy lets every enclave publish it. Generate the new one beside it
+  (`openral security init <robot_id> --keystore <new dir>`), copy it to every host of the
+  cell, point `ROS_SECURITY_KEYSTORE` at it and restart all of them together (nodes on
+  different keystores cannot talk to each other); delete the previous keystore only once
+  every host runs the new one.
 - **Zenoh.** `rmw_zenoh_cpp` stays refused on a networked real cell.
