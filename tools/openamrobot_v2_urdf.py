@@ -265,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         help="which robot --expand re-vendors (each has its own upstream pin)",
     )
     args = parser.parse_args(argv)
+    if args.robot != "openamrobot_v2" and not args.expand:
+        parser.error("--robot picks the URDF --expand re-vendors; without --expand both are built")
     builds = {
         "openamrobot_v2": (UPSTREAM_URDF, OVERLAID_URDF, overlay),
         "openamrobot_v2_upstream": (UPSTREAM_ONLY_URDF, STRIPPED_URDF, upstream_robot),

@@ -129,8 +129,10 @@ carriage masses.
   `scenes/deploy/assets/grocery_store/layout.json`, upstream `store.py`'s
   `layout()` at upperbody-sw `ea20059` + `a9d0451`, exported with no MuJoCo or ROS.
   Re-export it with `python tools/export_grocery_store_layout.py <upperbody-sw checkout>`
-  (`--check` compares instead, including the recorded `store_yaml_sha256`). The twin's zero
-  pose is upstream's start keyframe `L1000_home` (lift 0.0, all arm joints 0). The tote
+  (`--check` compares instead, including the recorded `store_yaml_sha256`). The twin starts in
+  the roadmap arm home (MJCF keyframe `home`, the manifest's `arms_down_pose`), not
+  upstream's grocery keyframe `L1000_home` (every arm joint 0), whose fingers would sit
+  in the robot's tote floors. The tote
   and product contacts are stiff (solref 0.004, priority 1) and the scene runs elliptic
   friction cones with noslip, so the fingers pinch the product instead of sinking through it.
   The task there is upstream's embodied-ai grocery-pick-lift: one target per manifest joint (20) per 30 Hz tick, `is_success` once one

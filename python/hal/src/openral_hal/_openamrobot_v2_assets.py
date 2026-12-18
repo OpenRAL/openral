@@ -331,7 +331,10 @@ def _set_home_key(spec: Any, home: tuple[tuple[str, float], ...]) -> None:  # no
     model = spec.compile()
     qpos = model.qpos0.copy()
     for joint, value in home:
-        qpos[model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint)]] = value
+        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint)
+        if jid < 0:  # -1 would index the last joint: a store body's free joint
+            raise ROSConfigError(f"home keyframe joint {joint!r} is not in the model")
+        qpos[model.jnt_qposadr[jid]] = value
     spec.add_key(name="home", qpos=qpos.tolist())
 
 
@@ -486,8 +489,9 @@ def ensure_openamrobot_v2_mjcf(
 ) -> str:
     """Return the cached OpenAMRobot 2.0 MJCF path, building it on first use.
 
-    The cache key hashes the URDF, this module's source and both mesh-clone pins,
-    so an edited URDF or builder, or a bumped pin, never serves a stale twin. The
+    The cache key hashes the URDF, this module's source, the three mesh-clone pins
+    (openarm_description, openamr-platform-sw, openarm_mujoco) and ``cameras`` /
+    ``home``, so an edited URDF or builder, or a bumped pin, never serves a stale twin. The
     entry (MJCF plus mesh aliases) is built in a staging dir and renamed into place,
     so concurrent workers never read a partial one.
 
@@ -621,8 +625,9 @@ GROCERY_STORE_LAYOUT: Path = (
 # 1 robot, 0 / 2 floor); the static ones are world-body geoms, so they skip the floor.
 _STORE_CONTACT = {"contype": 3, "conaffinity": 3}
 # The tote and product are stiff: at MuJoCo's default (solref 0.02) the OpenArm fingers'
-# 30 Nm/rad squeeze sank 26 mm into the 35 mm product and it never left the tote. 0.004 s
-# is the stiffest MuJoCo honours at the twin's ~2 ms step (2 x timestep); priority 1
+# squeeze (kp 30 then, one hull per finger) sank 26 mm into the 35 mm product and it
+# never left the tote. 0.004 s is the stiffest MuJoCo honours at the twin's ~2 ms step
+# (2 x timestep); priority 1
 # makes these parameters the pair's against the store. Against the fingers the twin's
 # soft finger contact (priority 2, ``_FINGER_CONTACT``) decides instead.
 _OBJECT_CONTACT: dict[str, float | list[float]] = {

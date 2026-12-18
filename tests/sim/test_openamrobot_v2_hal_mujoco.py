@@ -325,21 +325,26 @@ def test_scan_from_the_lidar_mount_matches_the_walled_room(description: RobotDes
 _TRAIN_00000_POSE = [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
 
 
-def test_grocery_scene_holds_the_product_in_the_tote(description: RobotDescription) -> None:
+def test_grocery_scene_holds_the_product_in_the_tote(tmp_path: Path) -> None:
     """The grocery composer loads under the HAL; the product rests where the scenario put it.
 
-    The twin stands at the pick station clear of shelf R1, and ``target_product`` settles
-    on the tote's bottom at the requested pose instead of falling through it or the board.
+    The scene's robot is ``openamrobot_v2_upstream``, so the HAL runs that manifest (its
+    ``home`` keyframe, its cameras). The twin stands at the pick station clear of shelf R1,
+    and ``target_product`` settles on the tote's bottom at the requested pose instead of
+    falling through it or the board.
     """
     from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_store_mjcf
 
     try:
-        xml, meshdir = compose_openamrobot_v2_grocery_store_mjcf(product_pose=_TRAIN_00000_POSE)
+        xml, _ = compose_openamrobot_v2_grocery_store_mjcf(product_pose=_TRAIN_00000_POSE)
     except ROSConfigError as exc:  # pinned mesh clone unreachable (offline host)
         pytest.skip(f"openamrobot_v2 twin unavailable: {exc}")
-    scene = meshdir.parent / "test_grocery_scene.xml"
+    scene = tmp_path / "grocery_store.xml"  # mesh paths are absolute: any dir loads it
     scene.write_text(xml)
-    hal = OpenAMRobotV2MujocoHAL(description=description, mjcf_path=str(scene))
+    upstream = RobotDescription.from_yaml(
+        str(_MANIFEST.parents[1] / "openamrobot_v2_upstream/robot.yaml")
+    )
+    hal = OpenAMRobotV2MujocoHAL(description=upstream, mjcf_path=str(scene))
     hal.connect()
     try:
         _stop(hal)
