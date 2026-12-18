@@ -230,7 +230,11 @@ arm out by hand, one joint step at a time, through every open check:
    after a gripper-mode command, whose units are the HAL's, every step is refused until a
    joint-position command names the jaw again: measured could release a grasp), and runs
    through `on_candidate_action` unchanged, which also collision-checks the measured pose
-   itself, so a limit correction never hides a contact. Any violation refuses the step without a latch
+   itself, so a limit correction never hides a contact. An admitted ramp is played by the kernel, one single-row
+   chunk per `jog_control_period_s` (every HAL holds one command for one control period:
+   ALOHA sends a chunk's row 0, the MuJoCo twin applies its last row, ros2_control reaches it
+   in `horizon / control_freq_hz`). A step while a ramp plays is refused, and any stop
+   (E-stop, latch, done, deactivate) drops the rows not yet played. Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
    is refused, a step out is admitted. Every verdict is published on `/openral/safety_status`
    (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`

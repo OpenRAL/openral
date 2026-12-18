@@ -241,6 +241,7 @@ public:
   }
   /// #847: an operator jog session is open (only `/openral/jog_step` moves the robot).
   bool jog_active() const noexcept { return jog_active_; }
+  bool jog_playing() const noexcept { return jog_playing_; }
   std::uint64_t jog_steps_admitted() const noexcept { return jog_steps_admitted_; }
   std::uint64_t jog_steps_refused() const noexcept { return jog_steps_refused_; }
 
@@ -262,6 +263,10 @@ private:
                    const std_srvs::srv::Trigger::Response::SharedPtr response);
   void on_jog_step(const sensor_msgs::msg::JointState::SharedPtr msg);
   void end_jog(const char* reason, bool relatch);
+  // An accepted chunk to the HAL; under a jog step, its rows are played one per period.
+  void publish_safe(const openral_msgs::msg::ActionChunk& chunk);
+  void play_jog_row();
+  void stop_jog_playback() noexcept;
   // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
   void refuse_jog_step(const std::string& detail);
   // Clear the latch exactly as /openral/estop_reset does (cooldown checked by the caller).
@@ -1232,6 +1237,12 @@ private:
   std::vector<int> jog_hold_dofs_;         ///< jog_hold_command_joints as dofs (the grippers)
   std::vector<double> jog_cmd_q_;          ///< each dof's last accepted command (last row)
   std::vector<std::uint8_t> jog_cmd_set_;  ///< jog_cmd_q_ holds a command for that dof
+  // #847: an admitted jog ramp, played one row per jog_control_period_s (every HAL holds one
+  // command for one control period: ALOHA sends row 0, the MuJoCo twin applies the last row).
+  openral_msgs::msg::ActionChunk jog_play_;
+  std::size_t jog_play_next_{0};
+  bool jog_playing_{false};
+  rclcpp::TimerBase::SharedPtr jog_play_timer_;
 
   // Latch + counters.
   bool fault_latch_{false};

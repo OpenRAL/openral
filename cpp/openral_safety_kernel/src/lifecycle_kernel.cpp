@@ -1476,6 +1476,11 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
     jog_step_sub_ = this->create_subscription<sensor_msgs::msg::JointState>(
         "/openral/jog_step", jog_qos,
         std::bind(&SafetyKernelLifecycleNode::on_jog_step, this, std::placeholders::_1));
+    jog_play_timer_ =
+        this->create_wall_timer(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::duration<double>(jog_control_period_s_)),
+                                std::bind(&SafetyKernelLifecycleNode::play_jog_row, this));
+    jog_play_timer_->cancel();
     RCLCPP_INFO(this->get_logger(),
                 "safety.jog_enabled max_step_rad=%g max_speed_rad_s=%g period_s=%g "
                 "idle_timeout_s=%g",
@@ -3160,7 +3165,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                 }
               }
             }
-            safe_pub_->publish(scaled_chunk_);
+            publish_safe(scaled_chunk_);
             ++workspace_brakes_;
             // A brake is an accept of the scaled chunk: the status says so, and the
             // tick's later slots are checked against what this slot now commits
@@ -3469,7 +3474,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           value *= scale;
         }
       }
-      safe_pub_->publish(scaled_chunk_);
+      publish_safe(scaled_chunk_);
       ++chunks_scaled_;
       // Transition-gated, not per chunk. This is the accept path, which runs at
       // 30-200 Hz and whose pass-through case is documented as touching no
@@ -3494,7 +3499,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         last_logged_scale_ = 1.0;
         RCLCPP_INFO(this->get_logger(), "safety.collision_scaled scale=1 (cleared the band)");
       }
-      safe_pub_->publish(*msg);
+      publish_safe(*msg);
     }
     // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: the
     // kernel no longer knows the jaw's command in joint units, and measured would loosen a
@@ -4248,7 +4253,53 @@ void SafetyKernelLifecycleNode::on_jog_stop(
   response->message = "jog ended";
 }
 
+void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChunk& chunk) {
+  if (!jog_in_flight_) {
+    safe_pub_->publish(chunk);
+    return;
+  }
+  // A whole checked ramp is not one command on every HAL (ALOHA plays row 0, the MuJoCo
+  // twin applies the last row for one period): the kernel plays it, one row per period.
+  jog_play_ = chunk;
+  jog_play_next_ = 0;
+  jog_playing_ = true;
+  play_jog_row();
+  if (jog_playing_ && jog_play_timer_ != nullptr) {
+    jog_play_timer_->reset();
+  }
+}
+
+void SafetyKernelLifecycleNode::play_jog_row() {
+  if (!jog_playing_) {
+    return;
+  }
+  // Every row was checked with the chunk; a stop since (E-stop, latch, session end,
+  // deactivate) drops the rest unplayed.
+  if (!jog_active_ || fault_latch_ || safe_pub_ == nullptr || !safe_pub_->is_activated()) {
+    stop_jog_playback();
+    return;
+  }
+  const std::size_t n = jog_play_.n_dof;
+  openral_msgs::msg::ActionChunk row = jog_play_;
+  row.header.stamp = this->now();
+  row.horizon = 1;
+  row.flat.assign(jog_play_.flat.begin() + static_cast<std::ptrdiff_t>(jog_play_next_ * n),
+                  jog_play_.flat.begin() + static_cast<std::ptrdiff_t>((jog_play_next_ + 1) * n));
+  safe_pub_->publish(row);
+  if (++jog_play_next_ >= jog_play_.horizon) {
+    stop_jog_playback();
+  }
+}
+
+void SafetyKernelLifecycleNode::stop_jog_playback() noexcept {
+  jog_playing_ = false;
+  if (jog_play_timer_ != nullptr) {
+    jog_play_timer_->cancel();
+  }
+}
+
 void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
+  stop_jog_playback();
   if (!jog_active_) {
     return;
   }
@@ -4303,6 +4354,10 @@ void SafetyKernelLifecycleNode::on_jog_step(const sensor_msgs::msg::JointState::
   jog_last_at_ = std::chrono::steady_clock::now();
   if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
     refuse_jog_step("the safety kernel is not active");
+    return;
+  }
+  if (jog_playing_) {
+    refuse_jog_step("the previous step is still playing");
     return;
   }
   // One joint, one finite step within the cap. Anything else is refused whole.
