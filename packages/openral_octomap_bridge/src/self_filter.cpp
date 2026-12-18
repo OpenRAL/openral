@@ -373,6 +373,178 @@ double self_hull_distance(const SelfHull& hull, const tf2::Vector3& local, doubl
   return std::max(lower, best);
 }
 
+namespace {
+
+// The kernel's `point_aabb_distance`: `p` relative to a cube's centre.
+double cube_point_distance(const tf2::Vector3& p, double half_side) noexcept {
+  const double ox = std::max(std::fabs(p.x()) - half_side, 0.0);
+  const double oy = std::max(std::fabs(p.y()) - half_side, 0.0);
+  const double oz = std::max(std::fabs(p.z()) - half_side, 0.0);
+  return std::sqrt(ox * ox + oy * oy + oz * oz);
+}
+
+// The kernel's `box_capsule_distance` with the box an axis-aligned cube: the central
+// segment (`a` to `b`, relative to the cube's centre) by ternary search, since the
+// point-to-cube distance is convex along it. Every value it evaluates is the distance of an
+// actual segment point, so the result is never below the true minimum.
+double cube_segment_distance(const tf2::Vector3& a, const tf2::Vector3& b,
+                             double half_side) noexcept {
+  const tf2::Vector3 ab = b - a;
+  double lo = 0.0;
+  double hi = 1.0;
+  for (int it = 0; it < 48; ++it) {
+    const double m1 = lo + (hi - lo) / 3.0;
+    const double m2 = hi - (hi - lo) / 3.0;
+    if (cube_point_distance(a + ab * m1, half_side) < cube_point_distance(a + ab * m2, half_side)) {
+      hi = m2;
+    } else {
+      lo = m1;
+    }
+  }
+  return cube_point_distance(a + ab * (0.5 * (lo + hi)), half_side);
+}
+
+// The kernel's `box_box_distance` (separating-axis gap) between an oriented box and an
+// axis-aligned cube.
+double box_cube_sat_gap(const tf2::Transform& box, const tf2::Vector3& he,
+                        const tf2::Vector3& center, double half_side) noexcept {
+  const tf2::Matrix3x3& r = box.getBasis();
+  const tf2::Vector3 ax[3] = {r.getColumn(0), r.getColumn(1), r.getColumn(2)};
+  const tf2::Vector3 bx[3] = {tf2::Vector3(1.0, 0.0, 0.0), tf2::Vector3(0.0, 1.0, 0.0),
+                              tf2::Vector3(0.0, 0.0, 1.0)};
+  const double ahv[3] = {he.x(), he.y(), he.z()};
+  const tf2::Vector3 dc = center - box.getOrigin();
+  double best = -std::numeric_limits<double>::infinity();
+  for (int idx = 0; idx < 15; ++idx) {
+    const tf2::Vector3 axis =
+        idx < 3 ? ax[idx] : (idx < 6 ? bx[idx - 3] : ax[(idx - 6) / 3].cross(bx[(idx - 6) % 3]));
+    const double len = axis.length();
+    if (len < 1e-9) {
+      continue;  // parallel edges: covered by the face axes
+    }
+    const tf2::Vector3 n = axis / len;
+    double ra = 0.0;
+    for (int k = 0; k < 3; ++k) {
+      ra += ahv[k] * std::fabs(ax[k].dot(n));
+    }
+    const double rb = half_side * (std::fabs(n.x()) + std::fabs(n.y()) + std::fabs(n.z()));
+    best = std::max(best, std::fabs(dc.dot(n)) - ra - rb);
+  }
+  return best;
+}
+
+// The kernel's `tight_pose_init` + `dop_cell_lower_bound`: stage 1 of the tight narrow
+// phase for a cube, with the slab of largest violation (outward) in `axis`.
+double dop_cube_lower_bound(const SelfHull& hull, const tf2::Transform& box,
+                            const tf2::Vector3& center, double half_side,
+                            tf2::Vector3& axis) noexcept {
+  const tf2::Matrix3x3& r = box.getBasis();
+  const tf2::Vector3& t = box.getOrigin();
+  const tf2::Vector3 mid(0.5 * (hull.dop_lo[0] + hull.dop_hi[0]),
+                         0.5 * (hull.dop_lo[1] + hull.dop_hi[1]),
+                         0.5 * (hull.dop_lo[2] + hull.dop_hi[2]));
+  const tf2::Vector3 halfw(0.5 * (hull.dop_hi[0] - hull.dop_lo[0]),
+                           0.5 * (hull.dop_hi[1] - hull.dop_lo[1]),
+                           0.5 * (hull.dop_hi[2] - hull.dop_lo[2]));
+  double best = -std::numeric_limits<double>::infinity();
+  for (int k = 0; k < 3; ++k) {
+    const tf2::Vector3 row = r.getRow(k);
+    const double slab_center = t[k] + row.dot(mid);
+    const double slab_extent = std::fabs(row.x()) * halfw.x() + std::fabs(row.y()) * halfw.y() +
+                               std::fabs(row.z()) * halfw.z();
+    const double gap = std::fabs(center[k] - slab_center) - slab_extent - half_side;
+    if (gap > best) {
+      best = gap;
+      axis = tf2::Vector3(0.0, 0.0, 0.0);
+      axis[k] = center[k] >= slab_center ? 1.0 : -1.0;
+    }
+  }
+  for (int i = 0; i < kSelfDopAxes; ++i) {
+    const tf2::Vector3 n =
+        r * tf2::Vector3(kSelfDopAxis[i][0], kSelfDopAxis[i][1], kSelfDopAxis[i][2]);
+    const double s = n.dot(center) - n.dot(t);
+    const double above = s - hull.dop_hi[i];
+    const double below = hull.dop_lo[i] - s;
+    const double radius = half_side * (std::fabs(n.x()) + std::fabs(n.y()) + std::fabs(n.z()));
+    const double gap = (above > below ? above : below) - radius;
+    if (gap > best) {
+      best = gap;
+      axis = above > below ? n : -n;
+    }
+  }
+  return best;
+}
+
+// Is some point of hull-minus-cube within `reach` of the origin (or the origin inside it)?
+// GJK on the Minkowski difference; each iterate's closest simplex point is in the set, so its
+// length bounds the distance from ABOVE. "No" on a separating bound past `reach`, on
+// convergence beyond it, or at the iteration cap: never a guess.
+bool hull_cube_within(const SelfHull& hull, const tf2::Transform& box, const tf2::Vector3& center,
+                      double half_side, double reach, const tf2::Vector3& seed) noexcept {
+  const tf2::Matrix3x3& r = box.getBasis();
+  // The difference set's support along `dir`: the hull's along `dir`, minus the cube's
+  // along `-dir` (the corner with -half_side where `dir` is positive).
+  const auto support = [&](const tf2::Vector3& dir) {
+    const tf2::Vector3 hp = box * hull_support(hull, dir * r);
+    const tf2::Vector3 corner(center.x() + (dir.x() >= 0.0 ? -half_side : half_side),
+                              center.y() + (dir.y() >= 0.0 ? -half_side : half_side),
+                              center.z() + (dir.z() >= 0.0 ? -half_side : half_side));
+    return hp - corner;
+  };
+  Simplex s;
+  s.p[0] = support(seed);
+  s.n = 1;
+  double lower = -std::numeric_limits<double>::infinity();
+  for (int it = 0; it < kSelfGjkMaxIterations; ++it) {
+    bool contains = false;
+    const tf2::Vector3 v = simplex_closest(s, contains);
+    const double vlen2 = v.dot(v);
+    if (contains || vlen2 <= 1e-24) {
+      return true;  // the hull and the cube overlap
+    }
+    const double vlen = std::sqrt(vlen2);
+    if (vlen <= reach) {
+      return true;  // a hull point within `reach` of a cube point
+    }
+    const tf2::Vector3 w = support(-v / vlen);
+    lower = std::max(lower, v.dot(w) / vlen);
+    if (lower > reach || vlen - lower <= kSelfGjkTolerance || s.n == 4) {
+      return false;
+    }
+    s.p[s.n++] = w;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool self_cell_trips(const PayloadPrimitive& prim, const SelfHull* hull, const tf2::Vector3& center,
+                     double half_side, double margin) noexcept {
+  const double reach = margin - kSelfCellTripSlackM;
+  switch (prim.shape_type) {
+  case Wire::SHAPE_SPHERE:
+    return cube_point_distance(prim.pose.getOrigin() - center, half_side) - prim.radius <= reach;
+  case Wire::SHAPE_CAPSULE: {
+    const tf2::Vector3 z = prim.pose.getBasis().getColumn(2) * prim.half_length;
+    const tf2::Vector3 o = prim.pose.getOrigin() - center;
+    return cube_segment_distance(o - z, o + z, half_side) - prim.radius <= reach;
+  }
+  case Wire::SHAPE_BOX:
+  default: {
+    if (hull == nullptr) {
+      return box_cube_sat_gap(prim.pose, prim.half_extents, center, half_side) <= reach;
+    }
+    tf2::Vector3 axis(1.0, 0.0, 0.0);
+    if (dop_cube_lower_bound(*hull, prim.pose, center, half_side, axis) > reach) {
+      return false;  // stage 1 already separates them
+    }
+    // A DOP-only hull is the kernel's whole check; with vertices it refines it.
+    return hull->vertices.empty() ||
+           hull_cube_within(*hull, prim.pose, center, half_side, reach, axis);
+  }
+  }
+}
+
 int SelfModel::link_index(const std::string& name) const noexcept {
   for (std::size_t i = 0; i < link_names.size(); ++i) {
     if (link_names[i] == name) {

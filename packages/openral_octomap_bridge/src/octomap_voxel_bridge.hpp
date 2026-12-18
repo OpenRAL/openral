@@ -424,10 +424,14 @@ private:
     // Read once here: a later `ros2 param set` would report a value the node ignores.
     rcl_interfaces::msg::ParameterDescriptor startup_only;
     startup_only.read_only = true;
-    // The self-filter's `padding_m` (DeployRuntime.robot_self_filter_padding_m): the
-    // same blind shell, no wider.
-    self_clear_padding_m_ =
-        this->declare_parameter<double>("self_clear_padding_m", 0.02, startup_only);
+    // The kernel's `world_voxel_margin_m`: a cell is cleared exactly when the kernel's
+    // world-voxel check would stop the body on it (`clear_self_body_cells`).
+    self_clear_margin_m_ =
+        this->declare_parameter<double>("self_clear_margin_m", 0.0, startup_only);
+    // The kernel's `collision_carrier_links`: never checked against the world, so a cell
+    // beside one latches nothing and is not cleared.
+    const auto unchecked_links = this->declare_parameter<std::vector<std::string>>(
+        "self_clear_unchecked_links", std::vector<std::string>{}, startup_only);
     // How old the newest AND the oldest required joint sample may be (either way: a
     // future stamp is a disagreeing clock). The body is posed where it was measured,
     // never extrapolated.
@@ -446,15 +450,31 @@ private:
     const bool base_dof_out_of_range = std::any_of(
         base_dofs.begin(), base_dofs.end(), [&](std::size_t d) { return d >= names.size(); });
     if (names.size() < self_model_.required_dof || base_dof_out_of_range ||
-        !valid_self_filter_padding(self_clear_padding_m_) ||
+        !valid_self_filter_padding(self_clear_margin_m_) ||
         !(self_clear_max_age_s_ > 0.0 && self_clear_max_age_s_ <= 1.0)) {
       RCLCPP_ERROR(this->get_logger(),
                    "self-body clear: %zu collision_joint_names for %zu dofs, a base dof out of "
-                   "range, self_clear_padding_m=%g outside [0, %g] or "
+                   "range, self_clear_margin_m=%g outside [0, %g] or "
                    "self_clear_max_joint_state_age_s=%g outside (0, 1]: clearing NOTHING",
-                   names.size(), self_model_.required_dof, self_clear_padding_m_,
+                   names.size(), self_model_.required_dof, self_clear_margin_m_,
                    kMaxSelfFilterPaddingM, self_clear_max_age_s_);
       return;
+    }
+    std::vector<std::uint8_t> unchecked_link(self_model_.link_names.size(), 0);
+    for (const auto& name : unchecked_links) {
+      const int link = self_model_.link_index(name);
+      if (link < 0) {
+        RCLCPP_ERROR(this->get_logger(),
+                     "self-body clear: self_clear_unchecked_links names %s, which is not a "
+                     "collision link: clearing NOTHING",
+                     name.c_str());
+        return;
+      }
+      unchecked_link[static_cast<std::size_t>(link)] = 1;
+    }
+    self_unchecked_.clear();
+    for (const auto link : self_model_.primitive_link) {
+      self_unchecked_.push_back(unchecked_link[static_cast<std::size_t>(link)]);
     }
     const auto is_base = [&](std::size_t d) {
       return std::find(base_dofs.begin(), base_dofs.end(), d) != base_dofs.end();
@@ -483,11 +503,14 @@ private:
         [this](sensor_msgs::msg::JointState::SharedPtr msg) { on_self_joint_state(*msg); });
     self_clear_ok_ = true;
     setup_carrier_strand_clear();
-    RCLCPP_WARN(this->get_logger(),
-                "self-body clear ON: %zu primitives padded %.3f m, posed from %s (age <= %.3f "
-                "s); Safety-WG review + hazard-log row owed",
-                self_model_.primitives.size(), self_clear_padding_m_, joint_states_topic.c_str(),
-                self_clear_max_age_s_);
+    RCLCPP_WARN(
+        this->get_logger(),
+        "self-body clear ON: %zu primitives (%zu unchecked), cells the kernel trips on "
+        "at margin %.3f m, posed from %s (age <= %.3f s); Safety-WG review + "
+        "hazard-log row owed",
+        self_model_.primitives.size(),
+        static_cast<std::size_t>(std::count(self_unchecked_.begin(), self_unchecked_.end(), 1)),
+        self_clear_margin_m_, joint_states_topic.c_str(), self_clear_max_age_s_);
   }
 
   void on_self_joint_state(const sensor_msgs::msg::JointState& msg) {
@@ -605,9 +628,9 @@ private:
     self_hulls_.clear();
     place_self_primitives(self_model_, self_link_world_, tf2::Transform::getIdentity(), self_body_,
                           &self_hulls_);
-    self_mask_.set(self_body_, self_clear_padding_m_, self_hulls_);
     const std::size_t cleared =
-        clear_self_body_cells(grid, self_body_, self_mask_, self_keep_, self_keep_out_);
+        clear_self_body_cells(grid, self_body_, self_hulls_, self_unchecked_, self_clear_margin_m_,
+                              self_keep_, self_keep_out_);
     if (cleared > 0) {
       // Declared static geometry is never cleared.
       remark_static_points(grid);
@@ -1310,7 +1333,8 @@ private:
   // Self-body clearing (setup_self_clear / clear_self_body). Scratch reused every tick.
   bool self_clear_enabled_{false};
   bool self_clear_ok_{false};
-  double self_clear_padding_m_{0.02};
+  double self_clear_margin_m_{0.0};
+  std::vector<std::uint8_t> self_unchecked_;  ///< per model primitive: a carrier link's
   double self_clear_max_age_s_{0.1};
   SelfModel self_model_;
   std::unordered_map<std::string, int> self_dof_of_;
@@ -1320,7 +1344,6 @@ private:
   std::vector<tf2::Transform> self_link_world_;
   std::vector<PayloadPrimitive> self_body_;
   std::vector<const SelfHull*> self_hulls_;
-  SelfMask self_mask_;
   std::vector<IdentityPiece> self_pieces_;
   std::vector<IdentityPiece> self_keep_;
   IdentityKeepOut self_keep_out_;  ///< every tracked object's box (self-body clear)
