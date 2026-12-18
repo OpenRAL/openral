@@ -1847,12 +1847,12 @@ const CROSS = [
     schemas: ["DeployScene", "DeployRuntime", "VisionAttachmentRuntime", "SimScene", "SceneSpec", "TaskSpec"],
   },
   {
-    title: "OpenAMRobot 2.0 grocery-pick-lift scene",
-    pkg: "python/sim · openral_sim.backends.grocery_pick_lift",
+    title: "OpenAMRobot 2.0 store scene",
+    pkg: "python/sim · openral_sim.backends.store",
     status: "green",
-    desc: "Upstream's embodied-ai grocery-pick-lift task on openamrobot_v2_upstream (upstream's own URDF and four cameras, built into the OpenAMRobot 2.0 MuJoCo twin by ensure_openamrobot_v2_upstream_mjcf, with the totes of upstream's roadmap model and starting in its arm home), registered as @SCENES.register('grocery_pick_lift', fixed_robot='openamrobot_v2_upstream', sequential_init=True, sim_clock=True). The world is compose_openamrobot_v2_grocery_mjcf (upstream's grocery dark store, stiff tote/product contacts); the robot is the twin's own rollout, so an action is one target per manifest joint (20) per 30 Hz tick. info[is_success] is upstream's rule: both fingers of one hand on the product, nothing else touching it, its lowest point 3 cm above its start for 1 s. Start pose drawn from upstream's start region per seed or pinned (product_pose). Sim-tested in tests/sim/test_openamrobot_v2_upstream_hal_grocery_pick_lift.py (scripted grasp succeeds with < 6 mm finger penetration; idle never succeeds).",
-    inputs: ["openamrobot_v2_upstream RobotDescription", "scenes/deploy/assets/grocery_dark_store/layout.json", "GroceryPickLiftOptions (from scene.backend_options)"],
-    outputs: ["SimRollout (grocery_pick_lift)", "info[is_success] / [lift_m] / [held_steps]"],
+    desc: "Upstream's embodied-ai grocery-pick-lift task on openamrobot_v2_upstream (upstream's own URDF and four cameras, built into the OpenAMRobot 2.0 MuJoCo twin by ensure_openamrobot_v2_upstream_mjcf, with the totes of upstream's roadmap model and starting in its arm home), registered as @SCENES.register('store', fixed_robot='openamrobot_v2_upstream', sequential_init=True, sim_clock=True). The world is compose_openamrobot_v2_grocery_mjcf (upstream's grocery store, stiff tote/product contacts); the robot is the twin's own rollout, so an action is one target per manifest joint (20) per 30 Hz tick. info[is_success] is upstream's rule: both fingers of one hand on the product, nothing else touching it, its lowest point 3 cm above its start for 1 s. Start pose drawn from upstream's start region per seed or pinned (product_pose). Sim-tested in tests/sim/test_openamrobot_v2_upstream_hal_store.py (scripted grasp succeeds with < 6 mm finger penetration; idle never succeeds).",
+    inputs: ["openamrobot_v2_upstream RobotDescription", "scenes/deploy/assets/grocery_dark_store/layout.json", "StoreOptions (from scene.backend_options)"],
+    outputs: ["SimRollout (store)", "info[is_success] / [lift_m] / [held_steps]"],
     schemas: ["SimScene", "SceneSpec", "TaskSpec"],
   },
   {

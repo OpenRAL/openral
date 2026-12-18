@@ -1,6 +1,6 @@
-"""``grocery_pick_lift``: upstream's grocery-pick-lift task on upstream's OpenAMRobot 2.0.
+"""``store``: upstream's grocery-pick-lift task on upstream's OpenAMRobot 2.0.
 
-The world is ``compose_openamrobot_v2_grocery_mjcf`` (the grocery dark store of
+The world is ``compose_openamrobot_v2_grocery_mjcf`` (the grocery store of
 openamr-upperbody-sw #169 around ``openamrobot_v2_upstream``, upstream's robot and
 cameras) and the robot is the OpenAMRobot 2.0 twin's own rollout
 (``openral_hal.openamrobot_v2``), so an action is one target per
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
     from openral_sim.rollout import Observation
 
-__all__ = ["GroceryPickLiftOptions", "build_grocery_pick_lift_scene"]
+__all__ = ["StoreOptions", "build_store_scene"]
 
 _PRODUCT = "target_product"
 _FINGERS = {
@@ -52,8 +52,8 @@ _DEFAULT_CAMERAS = ("base_camera", "head_camera", "left_wrist_camera", "right_wr
 _DEFAULT_MAX_STEPS = 600  # upstream's max_episode_s 20 s at 30 Hz
 
 
-class GroceryPickLiftOptions(BaseModel):
-    """``scene.backend_options`` of ``grocery_pick_lift``; defaults are upstream's.
+class StoreOptions(BaseModel):
+    """``scene.backend_options`` of ``store``; defaults are upstream's.
 
     Attributes:
         product_pose: ``[x, y, z, qw, qx, qy, qz]`` world start pose of the product
@@ -80,7 +80,7 @@ class GroceryPickLiftOptions(BaseModel):
     settle_s: float = Field(default=0.4, ge=0.0)
 
 
-class _GroceryPickLiftRollout:
+class _StoreRollout:
     """The twin's rollout plus the task: start pose, held count and success."""
 
     def __init__(
@@ -89,7 +89,7 @@ class _GroceryPickLiftRollout:
         scene: SceneSpec,
         task: TaskSpec,
         twin: MujocoTwinRollout,
-        options: GroceryPickLiftOptions,
+        options: StoreOptions,
         cameras: tuple[str, ...],
         height: int,
         width: int,
@@ -151,7 +151,7 @@ class _GroceryPickLiftRollout:
         row = np.array(action, dtype=np.float64).reshape(-1)  # a copy: base slots get replaced
         if row.shape != (self.action_dim,) or not np.all(np.isfinite(row)):
             raise ROSConfigError(
-                f"grocery_pick_lift expects {self.action_dim} finite joint targets "
+                f"store expects {self.action_dim} finite joint targets "
                 f"(robots/openamrobot_v2_upstream/robot.yaml joint order); got shape {row.shape}"
             )
         # The base joints are unactuated and the twin refuses a base target off its
@@ -192,7 +192,7 @@ class _GroceryPickLiftRollout:
         """The twin's live model and data (``openral sim run --view``)."""
         model, data = self._twin.model, self._twin.data
         if model is None or data is None:
-            raise ROSConfigError("grocery_pick_lift: the twin is closed")
+            raise ROSConfigError("store: the twin is closed")
         return model, data
 
     def sim_time_ns(self) -> int | None:
@@ -251,13 +251,13 @@ class _GroceryPickLiftRollout:
 
 
 @SCENES.register(
-    "grocery_pick_lift",
+    "store",
     fixed_robot="openamrobot_v2_upstream",
-    options_model=GroceryPickLiftOptions,
+    options_model=StoreOptions,
     sequential_init=True,  # openral_hal._base pulls transformers
     sim_clock=True,
 )
-def build_grocery_pick_lift_scene(env_cfg: SimEnvironment) -> _GroceryPickLiftRollout:
+def build_store_scene(env_cfg: SimEnvironment) -> _StoreRollout:
     """Build the grocery-pick-lift rollout on the OpenAMRobot 2.0 twin.
 
     Raises:
@@ -273,18 +273,16 @@ def build_grocery_pick_lift_scene(env_cfg: SimEnvironment) -> _GroceryPickLiftRo
 
     from openral_sim.factory import make_robot  # reason: import cycle
 
-    options = GroceryPickLiftOptions.model_validate(env_cfg.scene.backend_options or {})
+    options = StoreOptions.model_validate(env_cfg.scene.backend_options or {})
     description = make_robot(env_cfg)
     if description is None:
-        raise ROSConfigError("grocery_pick_lift needs the openamrobot_v2_upstream manifest")
+        raise ROSConfigError("store needs the openamrobot_v2_upstream manifest")
     xml, meshdir = compose_openamrobot_v2_grocery_mjcf(
         product_pose=list(options.product_pose) if options.product_pose else None
     )
     # A file of this build's own, next to meshdir so the twin's relative mesh paths
     # resolve; the loaded model keeps no reference to it.
-    fd, path = tempfile.mkstemp(
-        prefix="grocery_pick_lift_", suffix=".xml", dir=Path(meshdir).parent
-    )
+    fd, path = tempfile.mkstemp(prefix="store_", suffix=".xml", dir=Path(meshdir).parent)
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(xml)
@@ -301,10 +299,8 @@ def build_grocery_pick_lift_scene(env_cfg: SimEnvironment) -> _GroceryPickLiftRo
     missing = [c for c in cameras if c not in have]
     if missing:
         twin.close()
-        raise ROSConfigError(
-            f"grocery_pick_lift: no camera {missing}; the model has {sorted(have)}"
-        )
-    return _GroceryPickLiftRollout(
+        raise ROSConfigError(f"store: no camera {missing}; the model has {sorted(have)}")
+    return _StoreRollout(
         scene=env_cfg.scene,
         task=env_cfg.task,
         twin=twin,

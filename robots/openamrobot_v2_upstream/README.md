@@ -3,9 +3,8 @@
 The OpenAMRobot 2.0 (open-source differential base, 350 mm DOLD lift, two Enactic OpenArm
 v2.0 arms) with upstream's own URDF and its four cameras, plus the two totes and the arm
 home pose of upstream's roadmap model ("Totes").
-It is the robot of upstream's embodied-ai grocery-pick-lift recordings, and the grocery
-scenes run on it (`scenes/deploy/openamrobot_v2_upstream_grocery.yaml`,
-`scenes/sim/openamrobot_v2_upstream_grocery_pick_lift.yaml`). Sim-only.
+It is the robot of upstream's embodied-ai grocery-pick-lift recordings, and the store
+scene runs on it (`scenes/sim/openamrobot_v2_upstream_store.yaml`). Sim-only.
 
 [`robots/openamrobot_v2`](../openamrobot_v2/README.md) is OpenRAL's restock robot: the same
 robot with the cameras moved to the views the OpenArm rSkills were trained on. Everything
@@ -87,7 +86,7 @@ legs, +1 mm per side), so the inside stays free: a finger over the floor is no c
 a finger on the floor or a wall is. The only allowed pairs are `base_link` against each
 tote (the legs stand on the cover). In the MuJoCo twin the totes collide with world
 objects: a product dropped in settles on the floor
-(`tests/sim/test_openamrobot_v2_upstream_hal_grocery_pick_lift.py`).
+(`tests/sim/test_openamrobot_v2_upstream_hal_store.py`).
 
 ## Collision
 

@@ -118,8 +118,8 @@ carriage masses.
   scrub, about 0.05 rad of odometry yaw drift over a 0.5 rad/s arc). Before
   `/scan` published missed beams as `+inf`, the map under-counted travel by ~14 %
   (3.72 m mapped, 4.31 m driven) and Nav2 overshot, as it did in the Isaac aisle.
-- **MuJoCo, grocery dark store:** `scenes/deploy/openamrobot_v2_upstream_grocery.yaml` stands the
-  robot at the pick station of upstream's grocery scene (openamr-upperbody-sw #169, the
+- **MuJoCo, store:** `scenes/sim/openamrobot_v2_upstream_store.yaml` (`openral sim run`,
+  scene id `store`) stands the robot at the pick station of upstream's grocery scene (openamr-upperbody-sw #169, the
   embodied-ai Gym's `grocery` scene for task `grocery-pick-lift`): a free tote on shelf
   R1's 0.82 m board holds the free `target_product`. The robot there is
   `robots/openamrobot_v2_upstream`, upstream's own URDF and cameras built into this
@@ -132,11 +132,9 @@ carriage masses.
   pose is upstream's start keyframe `L1000_home` (lift 0.0, all arm joints 0). The tote
   and product contacts are stiff (solref 0.004, priority 1) and the scene runs elliptic
   friction cones with noslip, so the fingers pinch the product instead of sinking through it.
-- **MuJoCo, grocery-pick-lift task:** `scenes/sim/openamrobot_v2_upstream_grocery_pick_lift.yaml`
-  (`openral sim run`, scene id `grocery_pick_lift`) is upstream's embodied-ai task in the
-  same store: one target per manifest joint (20) per 30 Hz tick, `is_success` once one
+  The task there is upstream's embodied-ai grocery-pick-lift: one target per manifest joint (20) per 30 Hz tick, `is_success` once one
   hand has held the product 3 cm up, clear of the tote, for 1 s.
-  `tests/sim/test_openamrobot_v2_upstream_hal_grocery_pick_lift.py` grasps it with upstream's
+  `tests/sim/test_openamrobot_v2_upstream_hal_store.py` grasps it with upstream's
   scripted path.
 - **Isaac Sim:** run `scenes/deploy/isaac_openamrobot_v2_warehouse.yaml`, which
   places the robot in the shelf aisle of `warehouse_multiple_shelves.usd`. The base

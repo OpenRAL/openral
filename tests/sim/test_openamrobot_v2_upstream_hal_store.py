@@ -1,4 +1,4 @@
-"""``grocery_pick_lift`` on the OpenAMRobot 2.0 twin: a scripted grasp succeeds, idling does not.
+"""``store`` on the OpenAMRobot 2.0 twin: a scripted grasp succeeds, idling does not.
 
 The scripted grasp is upstream's expert path (embodied-ai ``gym/expert.py`` and
 ``config/expert.yaml``: via pose, pre-grasp 8 cm back, straight approach, close, raise
@@ -17,7 +17,7 @@ from openral_core import SimEnvironment, SimScene, VLASpec
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
-    from openral_sim.backends.grocery_pick_lift import _GroceryPickLiftRollout
+    from openral_sim.backends.store import _StoreRollout
 
 pytest.importorskip("mujoco")
 from tests.sim.conftest import mujoco_renderer_probe_error
@@ -35,10 +35,10 @@ _OPEN, _CLOSED = 0.6, 0.0  # upstream expert.yaml open_rad / closed_rad
 _MAX_FINGER_PENETRATION_M = 0.006
 
 
-def _rollout(**opts: Any) -> _GroceryPickLiftRollout:
+def _rollout(**opts: Any) -> _StoreRollout:
     from openral_sim import SCENES
 
-    path = _ROOT / "scenes/sim/openamrobot_v2_upstream_grocery_pick_lift.yaml"
+    path = _ROOT / "scenes/sim/openamrobot_v2_upstream_store.yaml"
     sc = SimScene.from_yaml(str(path))
     scene = sc.scene.model_copy(
         update={
@@ -55,12 +55,10 @@ def _rollout(**opts: Any) -> _GroceryPickLiftRollout:
         vla=VLASpec(id="zero", weights_uri="zero", device="cpu"),
         seed=0,
     )
-    return cast("_GroceryPickLiftRollout", SCENES.get("grocery_pick_lift")(env))
+    return cast("_StoreRollout", SCENES.get("store")(env))
 
 
-def _ik(
-    r: _GroceryPickLiftRollout, pos: NDArray[Any], yaw: float, q0: NDArray[Any]
-) -> NDArray[Any]:
+def _ik(r: _StoreRollout, pos: NDArray[Any], yaw: float, q0: NDArray[Any]) -> NDArray[Any]:
     """Left-arm joints putting the grasp frame at ``pos`` facing ``yaw`` (x ahead, z up)."""
     import mujoco
 
@@ -100,7 +98,7 @@ def _smooth(points: list[NDArray[Any]], steps: int) -> NDArray[Any]:
     return np.stack([np.interp(along, np.arange(len(pts)), col) for col in pts.T], axis=1)
 
 
-def _finger_penetration(r: _GroceryPickLiftRollout) -> float:
+def _finger_penetration(r: _StoreRollout) -> float:
     model, data = r.mujoco_handles()
     product = model.body("target_product").id
     fingers = {model.body(f"openarm_left_ee_link{k}").id for k in (1, 2)}

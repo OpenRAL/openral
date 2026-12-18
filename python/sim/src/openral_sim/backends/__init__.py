@@ -34,7 +34,7 @@ every ``<prefix>/<task>`` scene id resolves to it, so a new task is YAML.
   ``simpler_env`` (widowx — the only MS3-registered bridge robot),
   ``openarm_tabletop_pnp`` (openarm), ``metal_pick_place`` (makermods_metal —
   the calibrated MakerMods rig), ``metal_pen_holder`` (makermods_metal_station —
-  the measured two-arm station), ``grocery_pick_lift`` (openamrobot_v2_upstream — upstream's
+  the measured two-arm station), ``store`` (openamrobot_v2_upstream — upstream's
   grocery store composed around upstream's robot), ``aloha``, ``pusht``, ``so101_box`` (so101 — the
   box/tube task is coupled to the so_arm101 MJCF schema),
   ``rlbench`` (franka_panda — CoppeliaSim/PyRep tasks behind an out-of-process
@@ -77,7 +77,6 @@ def _register_backends() -> None:
     from openral_sim.backends import (
         aloha,
         behavior,
-        grocery_pick_lift,
         isaac_sim,
         libero,
         maniskill3,
@@ -91,6 +90,7 @@ def _register_backends() -> None:
         robotwin,
         simpler_env,
         so101_box,
+        store,
         tabletop_push,
         vlabench,
     )
