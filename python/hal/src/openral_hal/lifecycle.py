@@ -69,6 +69,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from openral_core import check_urdf_curve, curve_slope, curve_value
+from openral_core.estop_release import DEFAULT_ESTOP_RESET_COOLDOWN_S, estop_release_is_stale
 
 from openral_hal.mobile_base_bridge import describes_mobile_base, platform_owns_navigation
 
@@ -879,6 +880,11 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("tracking_fault_tolerance_rad", 0.05)
             self.declare_parameter("tracking_fault_tolerance_m", 0.01)
             self._tracking: Any = None
+            # A release seen sooner than the kernel's reset cooldown after this node's own
+            # last /openral/estop is stale and refused (``openral_core.estop_release``).
+            # Set it to the kernel's ``estop_reset_cooldown_s`` when that is changed.
+            self.declare_parameter("estop_reset_cooldown_s", DEFAULT_ESTOP_RESET_COOLDOWN_S)
+            self._last_estop_at: float | None = None
             # /openral/estop out of this node: the tracking watch's fault and an e-stop
             # the HAL raised from send_action, so the whole graph stops with it.
             self._estop_pub: Any = None
@@ -2217,6 +2223,9 @@ if _ROS2_AVAILABLE:
 
         def _on_estop(self, _msg: object) -> None:
             """Latch and invoke downstream stop for HALs that explicitly opt in."""
+            # Every stop restarts the window a release is refused in, as it restarts the
+            # kernel's reset cooldown, the repeats of a latched stop included.
+            self._last_estop_at = monotonic()
             if self._estopped:
                 return
             self._estopped = True
@@ -2383,9 +2392,23 @@ if _ROS2_AVAILABLE:
             A half-staged slot group is dropped first, latched or not: a stop
             whose ``/openral/estop`` this node missed must not leave one behind
             either.
+
+            A release seen sooner than ``estop_reset_cooldown_s`` after this node's last
+            ``/openral/estop`` is refused and the latch kept: the kernel could not have
+            granted it after that stop, so it was sent before the stop and delivered after
+            it (``openral_core.estop_release``). On a resettable HAL it would otherwise
+            re-enable torque after a newer stop.
             """
             self._discard_staged_slots("estop_cleared")
             if not self._estopped:
+                return
+            cooldown_s = float(self.get_parameter("estop_reset_cooldown_s").value)
+            if estop_release_is_stale(self._last_estop_at, monotonic(), cooldown_s):
+                self.get_logger().error(
+                    "openral_hal.estop_clear_refused; a release arrived within "
+                    f"{cooldown_s:.2f} s of the last /openral/estop, so it predates that "
+                    "stop. Staying latched; reset again once the cooldown has passed."
+                )
                 return
             self._stop_stale_motion("estop_cleared")
 

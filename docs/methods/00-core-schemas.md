@@ -723,6 +723,12 @@ _Optional OpenUSD reader for deploy scene declarations; it never imports or star
 - `USD_OBJECT_CATALOG_CUSTOM_DATA_KEY: str` — Namespaced USD customData key `openral:object_catalog_json`; on a prim, USD stores it as a nested `openral` dictionary, while `prim_path: "/"` reads the equivalent namespaced entry from root-layer `customLayerData`. (L19)
 - `def load_usd_object_catalog(scene: DeployScene, *, scene_path: str | Path) -> USDObjectCatalog | None` — Resolves a scene-relative local USD path, lazily imports `pxr.Usd` by default or invokes the configured `reader_python` worker, decodes/validates bounded JSON, checks its pinned revision and every referenced prim path, and returns plain typed records. Does not read xforms or simulator state. Requires `just sync --group scene-usd` only when a scene opts in without an external reader. (L173)
 
+### `python/core/src/openral_core/estop_release.py`
+_When a node latched on `/openral/estop` may honour `/openral/estop_cleared` (#847 review): a release sooner than the kernel's reset cooldown after the node's own last stop predates that stop and is refused. Used by `ManifestHALLifecycleNode._on_estop_cleared` and `RskillRunnerNode._on_estop_cleared`._
+
+- `DEFAULT_ESTOP_RESET_COOLDOWN_S: float` — `0.5`, the kernel's `kDefaultEstopResetCooldownSec` (pinned equal by `tests/unit/test_estop_release.py`). `openral_safety.supervisor_node.DEFAULT_ESTOP_RESET_COOLDOWN_S` is the same value for the Python supervisor. (L20)
+- `estop_release_is_stale(last_estop_at: float | None, now: float, cooldown_s: float) -> bool` — `now - last_estop_at < cooldown_s` on one monotonic clock; no stop seen is never stale; a negative or non-finite cooldown falls back to the default, never disabling the check. (L23)
+
 ### `python/core/src/openral_core/tracking_thresholds.py`
 _The one home of the object-tracking and pick-and-place thresholds: `python/core/src/openral_core/data/tracking_thresholds.yaml`, shipped as `openral_core` package data so it resolves in a wheel install (every entry commented with units and calibration history). Modules read it; none hard-codes these numbers._
 

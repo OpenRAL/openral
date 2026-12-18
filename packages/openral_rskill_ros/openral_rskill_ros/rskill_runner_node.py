@@ -59,6 +59,7 @@ from openral_core import (
     sensor_name_to_slot,
     success_condition_for_prompt,
 )
+from openral_core.estop_release import DEFAULT_ESTOP_RESET_COOLDOWN_S, estop_release_is_stale
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
 from openral_core.schemas import ControlMode, JointType
@@ -807,6 +808,9 @@ if _ROS2_AVAILABLE:
             # runner must tick at the same value), else 30 Hz.
             self.declare_parameter("rate_hz", 0.0)
             self.declare_parameter("action_applied_timeout_s", 5.0)
+            # A release seen sooner than the kernel's reset cooldown after this node's own
+            # last /openral/estop is stale and refused (``openral_core.estop_release``).
+            self.declare_parameter("estop_reset_cooldown_s", DEFAULT_ESTOP_RESET_COOLDOWN_S)
             # Wall-clock backstops on a graph-clock execution budget (``use_sim_time``):
             # the goal still ends when /clock stops or crawls. Read by
             # ``node_execution_budget`` for this node's goals AND every wrapped skill's
@@ -1110,6 +1114,7 @@ if _ROS2_AVAILABLE:
             self._resident_key: tuple[str, ...] = ()
             self._chunks_published: int = 0
             self._estop_latched: bool = False
+            self._last_estop_at: float | None = None
             # (skill name, result future) of a wrapped goal whose cancel was never
             # confirmed: it may still be driving the robot, so no goal is accepted until
             # the future completes. An e-stop reset does not clear it.
@@ -5991,7 +5996,9 @@ if _ROS2_AVAILABLE:
             races), so only the FIRST message of a latch aborts + logs. Without
             this guard one e-stop click logged one "aborting in-flight goal" per
             published message, which read as several skill failures.
+            Every message still restarts the window a stale release is refused in.
             """
+            self._last_estop_at = time.monotonic()
             if self._estop_latched:
                 return
             # The in-flight goal aborts at its next guard: the per-tick check, or, for a
@@ -6013,9 +6020,19 @@ if _ROS2_AVAILABLE:
 
             Without this the runner stayed latched after a reset (every goal
             aborted immediately), mirroring the HAL gap. The reset authority's
-            cooldown gate has already passed by the time this fires.
+            cooldown gate has already passed by the time this fires, so a release
+            seen sooner than ``estop_reset_cooldown_s`` after this node's last
+            ``/openral/estop`` predates that stop and is refused
+            (``openral_core.estop_release``).
             """
             if not self._estop_latched:
+                return
+            cooldown_s = float(self.get_parameter("estop_reset_cooldown_s").value)
+            if estop_release_is_stale(self._last_estop_at, time.monotonic(), cooldown_s):
+                self.get_logger().error(
+                    "rskill_runner.estop_clear_refused; a release arrived within "
+                    f"{cooldown_s:.2f} s of the last /openral/estop, so it predates that stop."
+                )
                 return
             self._estop_latched = False
             self.get_logger().info("rskill_runner.estop_cleared; accepting new goals.")

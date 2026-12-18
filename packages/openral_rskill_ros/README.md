@@ -67,7 +67,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | pub | `/openral/episode` | `openral_msgs/Episode` |
 | pub | `/openral/reward/active_task` | `std_msgs/String` (instruction being executed) |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) |
-| sub | `/openral/estop`, `/openral/estop_cleared` | `std_msgs/Empty` (defense in depth beside the HAL; the second clears the runner latch) |
+| sub | `/openral/estop`, `/openral/estop_cleared` | `std_msgs/Empty` (defense in depth beside the HAL; the second clears the runner latch, unless it arrives within `estop_reset_cooldown_s` of the node's own last stop: then it predates that stop and is refused) |
 | sub | `/openral/safety_status` | `openral_msgs/SafetyStatus` (RELIABLE, TRANSIENT_LOCAL) |
 | sub | `/openral/failure/safety` | typed safety failure report (feeds `evidence_json`) |
 | sub | `/openral/tracked_objects` | `openral_msgs/TrackedObjectSet` (grounding wait, success judge) |
@@ -76,7 +76,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | srv | `/openral/rskill/hold` (`SetBool`), `/openral/rskill/complete` (`Trigger`) | hold the last action; end the goal as completed |
 
 ROS parameters (declared by the node; the launch sets most from its arguments):
-`rate_hz`, `action_applied_timeout_s`, `execution_wall_cap_factor`, `graph_clock_stall_s`,
+`rate_hz`, `action_applied_timeout_s`, `estop_reset_cooldown_s`, `execution_wall_cap_factor`, `graph_clock_stall_s`,
 `gripper_convention`, `joint_state_staleness_limit_s`, `starting_pose_max_delta_per_s`,
 `starting_pose_tolerance`, `estop_topic`, `reset_to_pose_service`, `joint_states_topic`,
 `approach_skill_id` / `approach_skill_revision`, `preload_rskill_id` / `_revision` /

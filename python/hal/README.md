@@ -213,6 +213,15 @@ after `reset_estop()` succeeds; `RESTART_REQUIRED` adapters reject
 `/openral/estop_cleared` and need a fresh lifecycle start and alignment — the
 procedure is in each `robots/<robot>/README.md` under "E-stop and recovery".
 
+A release seen sooner than the node's `estop_reset_cooldown_s` (default 0.5 s, the kernel's
+default) after its own last `/openral/estop` is refused and the latch kept
+(`openral_core.estop_release`). The kernel refuses a reset inside that cooldown, so such a
+release was sent before the stop and delivered after it: DDS does not order the two topics,
+which come from different publishers. Without this check a `RESETTABLE` HAL would re-arm
+(the SO-100 re-enables torque) after a newer stop. Every `/openral/estop`, a repeat of a
+latched one included, restarts the window, as it restarts the kernel's cooldown. A release
+refused because this node saw the stop late is fixed by resetting again.
+
 ### SO-100/SO-101: torque off when the HAL process dies
 
 `estop()` and `disconnect()` cut torque from inside the HAL process, so a

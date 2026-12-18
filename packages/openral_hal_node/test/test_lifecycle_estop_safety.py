@@ -13,6 +13,7 @@ from openral_core.exceptions import ROSEStopRequested
 from openral_hal.lifecycle import ManifestHALLifecycleNode
 from openral_hal.protocol import HAL, EStopRecovery, HALHealthReport
 from openral_observability import Level
+from rclpy.parameter import Parameter
 
 
 class _FakeRealHAL:
@@ -185,7 +186,11 @@ def test_diagnostics_include_cached_a1_health() -> None:
 def test_hal_without_lifecycle_estop_extension_keeps_latch_only_behavior() -> None:
     rclpy.init()
     try:
-        node = ManifestHALLifecycleNode("openral_hal_legacy")
+        node = ManifestHALLifecycleNode(
+            "openral_hal_legacy",
+            # The release right after the stop below is not the stale one under test.
+            parameter_overrides=[Parameter("estop_reset_cooldown_s", value=0.0)],
+        )
         hal = _FakeLatchOnlyHAL()
         node._hal = cast(HAL, hal)
         try:
@@ -204,7 +209,11 @@ def test_hal_without_lifecycle_estop_extension_keeps_latch_only_behavior() -> No
 def test_resettable_lifecycle_estop_clears_only_after_hal_reset() -> None:
     rclpy.init()
     try:
-        node = ManifestHALLifecycleNode("openral_hal_resettable")
+        node = ManifestHALLifecycleNode(
+            "openral_hal_resettable",
+            # The release right after the stop below is not the stale one under test.
+            parameter_overrides=[Parameter("estop_reset_cooldown_s", value=0.0)],
+        )
         hal = _FakeResettableHAL()
         node._hal = cast(HAL, hal)
         try:
@@ -314,7 +323,11 @@ def test_estopped_observable_real_hal_keeps_publishing_and_a_release_resumes_it(
 
     rclpy.init()
     try:
-        node = ManifestHALLifecycleNode("openral_hal_so101_observable_estop")
+        node = ManifestHALLifecycleNode(
+            "openral_hal_so101_observable_estop",
+            # The release right after the stop below is not the stale one under test.
+            parameter_overrides=[Parameter("estop_reset_cooldown_s", value=0.0)],
+        )
         listener = rclpy.create_node("t_observable_estop_listener")
         received: list[RosJointState] = []
         listener.create_subscription(RosJointState, "/t_observable_estop_js", received.append, 5)
@@ -343,6 +356,65 @@ def test_estopped_observable_real_hal_keeps_publishing_and_a_release_resumes_it(
             assert bus.torque == dict.fromkeys(SO_FOLLOWER_MOTORS, 1)
         finally:
             listener.destroy_node()
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_release_inside_the_reset_cooldown_is_stale_and_keeps_the_latch() -> None:
+    """#847 review: a release sent before a newer stop and delivered after it must not re-arm
+    a resettable HAL (on the SO-100 that re-enables torque). The kernel refuses a reset inside
+    ``estop_reset_cooldown_s`` of its last stop, so a release this soon after this node's own
+    last ``/openral/estop`` cannot belong to that stop. Once the cooldown has passed, a
+    release is honoured again."""
+    import time
+
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode(
+            "openral_hal_stale_release",
+            parameter_overrides=[Parameter("estop_reset_cooldown_s", value=0.3)],
+        )
+        hal = _FakeResettableHAL()
+        node._hal = cast(HAL, hal)
+        try:
+            node._on_estop(object())
+            node._on_estop_cleared(object())  # the stale release: right behind the stop
+            assert node._estopped
+            assert hal.reset_calls == 0, "a stale release re-armed the hardware"
+
+            time.sleep(0.2)
+            node._on_estop(object())  # a repeat of the latched stop restarts the window
+            time.sleep(0.2)  # 0.4 s after the first stop, 0.2 s after the repeat
+            node._on_estop_cleared(object())
+            assert node._estopped
+            assert hal.reset_calls == 0
+
+            time.sleep(0.15)  # past the cooldown since the repeat
+            node._on_estop_cleared(object())
+            assert not node._estopped
+            assert hal.reset_calls == 1
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_release_before_a_stop_leaves_the_stop_latched() -> None:
+    """The other delivery order: a release that lands first changes nothing, and the stop
+    that follows latches as always."""
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_release_then_stop")
+        hal = _FakeResettableHAL()
+        node._hal = cast(HAL, hal)
+        try:
+            node._on_estop_cleared(object())
+            node._on_estop(object())
+            assert node._estopped
+            assert hal.estop_calls == 1
+            assert hal.reset_calls == 0
+        finally:
             node.destroy_node()
     finally:
         rclpy.try_shutdown()

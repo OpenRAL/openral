@@ -23,6 +23,7 @@ from openral_hal.protocol import HAL
 from openral_hal.sim_transport import SimTransport
 from openral_hal.ur_real import UR5eRealHAL
 from openral_observability import Level
+from rclpy.parameter import Parameter
 
 _UR_CONTROLLER = "scaled_joint_trajectory_controller"
 
@@ -96,7 +97,11 @@ def test_openarm_clears_only_after_all_four_controllers_are_reactivated() -> Non
 
     rclpy.init()
     try:
-        node = ManifestHALLifecycleNode("openral_hal_openarm_estop")
+        node = ManifestHALLifecycleNode(
+            "openral_hal_openarm_estop",
+            # A release right after a stop here is not the stale one under test.
+            parameter_overrides=[Parameter("estop_reset_cooldown_s", value=0.0)],
+        )
         hal = OpenArmRealHAL(require_can_links=False)
         names = hal.controller_names()
         transport = SimTransport(n_joints=16, controllers=names)

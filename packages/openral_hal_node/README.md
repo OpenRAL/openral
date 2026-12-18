@@ -50,7 +50,10 @@ file) — `ros2 param set` and any DDS peer's `~/set_parameters` are refused, be
 `on_configure` re-reads the parameters that name code, files and hardware
 addresses. Publishes `/joint_states` + `~/joint_states` and `/openral/action_applied`;
 subscribes `/openral/safe_action`, `/openral/estop` and `/openral/estop_cleared` (the
-reset broadcast that releases the HAL's own stop latch); mobile bases also publish `/odom`,
+reset broadcast that releases the HAL's own stop latch; one seen sooner than
+`estop_reset_cooldown_s`, default 0.5 s like the kernel's, after the node's own last
+`/openral/estop` predates that stop and is refused, so set it to the kernel's value when that
+changes); mobile bases also publish `/odom`,
 the `odom -> base_link` TF and consume `/cmd_vel`. A lifecycle transition the current
 state lacks (a repeated deactivate) is refused and logged rather than killing the node.
 

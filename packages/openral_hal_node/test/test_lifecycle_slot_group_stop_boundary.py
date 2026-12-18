@@ -21,6 +21,7 @@ from openral_core.schemas import Action, ControlMode
 from openral_hal.lifecycle import ManifestHALLifecycleNode
 from openral_hal.openarm import OpenArmMujocoHAL
 from openral_hal.protocol import HAL, LifecycleEStopHAL
+from rclpy.parameter import Parameter
 
 _SESSION = 0x5E55
 
@@ -55,7 +56,11 @@ def _tick(tick: int) -> list[Action]:
 @pytest.fixture
 def node_and_hal() -> object:
     rclpy.init()
-    node = ManifestHALLifecycleNode("openral_hal_openarm_twin")
+    node = ManifestHALLifecycleNode(
+        "openral_hal_openarm_twin",
+        # A release right after a stop here is not the stale one under test.
+        parameter_overrides=[Parameter("estop_reset_cooldown_s", value=0.0)],
+    )
     hal = OpenArmMujocoHAL()
     hal.connect()
     # The precondition the bug needed: the twin's HAL never receives estop().

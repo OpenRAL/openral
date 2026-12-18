@@ -117,7 +117,7 @@ lowered from the manifest by the launch and not listed):
 | `workspace_box_min_xyz` / `_max_xyz` | empty | Cartesian workspace box |
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
-| `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted |
+| `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted. The HAL and the rSkill runner refuse an `/openral/estop_cleared` this soon after their own last stop (stale); give them the same value when changing it |
 | `chunk_validation_deadline_us` | `1000` | Declared; no check reads it today (unverified use) |
 | `self_collision_enabled`, `self_collision_margin_m` | `false`, `0.0` | Self-collision check |
 | `world_voxel_enabled`, `world_voxel_margin_m` | `false`, `0.0` | Arm links vs `/openral/world_voxels` |
