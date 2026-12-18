@@ -126,10 +126,9 @@ carriage masses.
   `model_sha256` does not apply. The store is
   `scenes/deploy/assets/grocery_dark_store/layout.json`, upstream `store.py`'s
   `layout()` at upperbody-sw `ea20059` + `a9d0451`, exported with no MuJoCo or ROS.
-  To re-export after a `store.yaml` change, check that commit out and dump
-  `store.layout(store.load())` with `tote_parts` expanded, rounded to 6 significant
-  digits; the file's `source` records the pin and `store_yaml_sha256`. Upstream's
-  start keyframe `L1000_home` is not applied.
+  Re-export it with `python tools/export_grocery_layout.py <upperbody-sw checkout>`
+  (`--check` compares instead, including the recorded `store_yaml_sha256`). The twin's zero
+  pose is upstream's start keyframe `L1000_home` (lift 0.0, all arm joints 0).
 - **Isaac Sim:** run `scenes/deploy/isaac_openamrobot_v2_warehouse.yaml`, which
   places the robot in the shelf aisle of `warehouse_multiple_shelves.usd`. The base
   rolls on its wheels here too: the scene reads upstream's Gazebo `DiffDrive` block

@@ -445,6 +445,19 @@ GROCERY_LAYOUT: Path = (
 # 1 robot, 0 / 2 floor); the static ones are world-body geoms, so they skip the floor.
 _STORE_CONTACT = {"contype": 3, "conaffinity": 3}
 _POSE_LEN = 7  # [x, y, z, qw, qx, qy, qz]
+_MIN_QUAT_NORM = 1e-9
+
+
+def _check_pose(pose: list[float] | None) -> None:
+    """Refuse a ``product_pose`` that is not 7 finite numbers with a nonzero quaternion."""
+    if pose is None:
+        return
+    ok = isinstance(pose, list | tuple) and len(pose) == _POSE_LEN
+    ok = ok and all(isinstance(v, int | float) and math.isfinite(v) for v in pose)
+    if not ok or math.hypot(*pose[3:]) < _MIN_QUAT_NORM:
+        raise ROSConfigError(
+            f"product_pose needs [x, y, z, qw, qx, qy, qz] with a nonzero quaternion, got {pose}"
+        )
 
 
 def compose_openamrobot_v2_grocery_mjcf(
@@ -467,18 +480,29 @@ def compose_openamrobot_v2_grocery_mjcf(
         ``(xml, meshdir)``: the scene MJCF and the twin's mesh-alias dir.
 
     Raises:
-        ROSConfigError: ``product_pose`` is not 7 numbers.
+        ROSConfigError: ``product_pose`` is not 7 finite numbers with a nonzero
+            quaternion, or ``GROCERY_LAYOUT`` is missing (no repo checkout).
+
+    Example:
+        >>> compose_openamrobot_v2_grocery_mjcf(product_pose=[0.77, 0.08, 0.895, 0, 0, 0, 0])
+        Traceback (most recent call last):
+        ...
+        openral_core.exceptions.ROSConfigError: product_pose needs [x, y, z, qw, qx, qy, qz] \
+with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
     """
+    _check_pose(product_pose)
+    if not GROCERY_LAYOUT.is_file():
+        raise ROSConfigError(f"grocery store layout not found: {GROCERY_LAYOUT}")
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
 
-    if product_pose is not None and len(product_pose) != _POSE_LEN:
-        raise ROSConfigError(f"product_pose needs [x, y, z, qw, qx, qy, qz], got {product_pose}")
     layout = json.loads(GROCERY_LAYOUT.read_text())
     twin = Path(ensure_openamrobot_v2_mjcf())
     spec = mujoco.MjSpec.from_file(str(twin))
     world = spec.worldbody
 
-    def _geom(parent: mujoco.MjsBody, e: dict[str, Any], **kw: float | list[float]) -> None:
+    def _geom(  # reason: e is a JSON layout entry (dict[str, Any])
+        parent: mujoco.MjsBody, e: dict[str, Any], **kw: float | list[float]
+    ) -> None:
         yaw = float(e.get("yaw", 0.0))
         if e.get("kind", "box") == "box":
             gtype, size = mujoco.mjtGeom.mjGEOM_BOX, [s / 2.0 for s in e["size"]]
@@ -495,8 +519,56 @@ def compose_openamrobot_v2_grocery_mjcf(
             **kw,
         )
 
+    # Upstream's <visual>, <statistic>, skybox and visual floor (compose_mujoco.py), so
+    # cameras see what the embodied-ai recordings saw.
+    head = spec.visual.headlight
+    head.ambient, head.diffuse, head.specular = [0.25] * 3, [0.35] * 3, [0.05] * 3
+    spec.visual.quality.shadowsize, spec.visual.quality.offsamples = 2048, 4
+    spec.visual.map.znear, spec.visual.map.zfar, spec.visual.map.shadowclip = 0.005, 8.0, 1.2
+    spec.stat.extent, spec.stat.center = 8.0, [1.2, 0.0, 0.7]
+    spec.add_texture(
+        name="store_sky",
+        type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
+        rgb1=[0.82, 0.85, 0.90],
+        rgb2=[0.35, 0.38, 0.44],
+        width=256,
+        height=256,
+    )
+    spec.add_texture(
+        name="store_floor_tex",
+        type=mujoco.mjtTexture.mjTEXTURE_2D,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
+        rgb1=[0.46, 0.47, 0.48],
+        rgb2=[0.43, 0.44, 0.45],
+        width=512,
+        height=512,
+    )
+    floor_mat = spec.add_material(
+        name="store_floor", texrepeat=[100, 100], reflectance=0.12, specular=0.3
+    )
+    floor_mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "store_floor_tex"
+    world.add_geom(
+        name="store_floor_visual",
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        size=[50, 50, 0.001],
+        pos=[1.4, 0, 0.001],
+        material="store_floor",
+        contype=0,
+        conaffinity=0,
+    )
+    # Upstream's lights (compose_mujoco.py): only the first casts shadows.
     for k, light in enumerate(layout["lights"]):
-        world.add_light(name=f"store_light{k}", pos=light["pos"], dir=light["dir"], cutoff=70)
+        world.add_light(
+            name=f"store_light{k}",
+            pos=light["pos"],
+            dir=light["dir"],
+            diffuse=[0.45, 0.45, 0.43],
+            specular=[0.1, 0.1, 0.1],
+            castshadow=k == 0,
+            cutoff=70,
+            exponent=2,
+        )
     for e in layout["static"]:
         _geom(world, e, **_STORE_CONTACT)
     for e in layout["markings"]:  # floor tape, visual only

@@ -47,6 +47,14 @@ _Builds `robots/openamrobot_v2/openamrobot_v2.urdf` from upstream's vendored exp
 - `expand(upperbody, platform, openarm_description) -> str` (L99) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
 - `main(argv=None) -> int` (L129) — CLI entry: rewrite (default), `--check`, `--expand`.
 
+### `tools/export_grocery_layout.py`
+_Writes `scenes/deploy/assets/grocery_dark_store/layout.json`, the grocery dark store the `openamrobot_v2_grocery` scene composes, from an openamr-upperbody-sw checkout's `simulation/scenes/grocery/store.py` (`ea20059` + #169's `a9d0451`): `layout()` with the tote parts expanded, floats at 6 significant digits, one entry per line. `--check` compares instead, including the recorded `store_yaml_sha256`. Imports the checkout's `store.py`: trusted clones only._
+
+- `LAYOUT: Path` (L26) — the committed layout file.
+- `SOURCE: dict[str, object]` (L27) — the `source` block: upstream repository, pin, patches, licence and copyright.
+- `export(checkout) -> str` (L47) — the `layout.json` text for that checkout.
+- `main() -> int` (L92) — CLI entry: write (default) or `--check`.
+
 ### `tools/derive_scene_inputs.py`
 
 Derive a deploy scene's safety inputs from the simulator instead of by hand (#349): the declared static geometry and the grasp declaration's `search_box` / `workspace_box`. Backend-neutral (Isaac sidecar or MuJoCo); explicit scene values win unless `--replace`, and both are printed for comparison.

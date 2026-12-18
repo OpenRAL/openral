@@ -1,5 +1,5 @@
 {
- "source": {"repository": "openAMRobot/openamr-upperbody-sw", "commit": "ea2005923d28b5c8f98ebd5c4deacb77b2c3cfd8", "patches": ["a9d0451420ce46c589dd16d5f6fa40cc1362b059"], "generator": "simulation/scenes/grocery/store.py layout()", "store_yaml_sha256": "d560da4d1320560f1b92c8b8ec357f55ce2a7d0478d376aab550d98a93d385d2", "licence": "MIT"},
+ "source": {"repository": "openAMRobot/openamr-upperbody-sw", "commit": "ea2005923d28b5c8f98ebd5c4deacb77b2c3cfd8", "patches": ["a9d0451420ce46c589dd16d5f6fa40cc1362b059"], "generator": "simulation/scenes/grocery/store.py layout()", "licence": "MIT", "copyright": "Copyright (c) 2021-2026 OpenAMRobot (Botshare LTD)", "store_yaml_sha256": "d560da4d1320560f1b92c8b8ec357f55ce2a7d0478d376aab550d98a93d385d2"},
  "static": [
   {"name": "R0u0_board0", "kind": "box", "size": [0.4, 1.2, 0.02], "pos": [-0.985, -1.2, 0.14], "yaw": 0.0, "rgba": [0.82, 0.83, 0.85, 1.0]},
   {"name": "R0u0_board1", "kind": "box", "size": [0.4, 1.2, 0.02], "pos": [-0.985, -1.2, 0.81], "yaw": 0.0, "rgba": [0.82, 0.83, 0.85, 1.0]},

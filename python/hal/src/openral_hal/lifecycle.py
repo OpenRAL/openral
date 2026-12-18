@@ -58,8 +58,10 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import logging
 import math
+import os
 import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -2757,8 +2759,13 @@ if _ROS2_AVAILABLE:
                 setting="composition.composer",
             )
             xml, meshdir = composer(**composition.params)  # type: ignore[attr-defined,operator]  # reason: import_code_ref returns object; the composer contract is (xml, meshdir)
-            scene_path = meshdir.parent / f"{description.name}_composed_scene.xml"
-            scene_path.write_text(xml)
+            # One file per scene content, written atomically: two nodes on one host
+            # composing different scenes (or params) never load each other's.
+            digest = hashlib.sha256(xml.encode()).hexdigest()[:16]
+            scene_path = meshdir.parent / f"{description.name}_composed_scene_{digest}.xml"
+            tmp = scene_path.with_name(f".{scene_path.name}.{os.getpid()}")
+            tmp.write_text(xml)
+            tmp.replace(scene_path)
             self.get_logger().info(
                 f"composed scene MJCF for {description.name} at {scene_path} "
                 f"via {composition.composer}"  # type: ignore[attr-defined]

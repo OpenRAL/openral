@@ -17,8 +17,10 @@
 #
 # Not upstream's robot: upstream composes its own generated bp000 MJCF (upperbody-sw
 # ea20059 + #169/#109 patches); this is OpenRAL's twin of the same configuration at
-# its own pin (robots/openamrobot_v2/README.md). Upstream's start keyframe L1000_home
-# (lift at L1000, arms home) is not applied: the twin starts at its zero pose.
+# its own pin (robots/openamrobot_v2/README.md). Its kinematics are the same, and its
+# zero pose is upstream's start keyframe L1000_home (lift 0.0, every arm and finger joint
+# 0). The wrist cameras sit on OpenArm's mount, ~16 mm from #109's poses. Lights,
+# headlight, skybox and visual floor are upstream's.
 scene:
   id: openamrobot_v2_grocery
 robot_id: openamrobot_v2
