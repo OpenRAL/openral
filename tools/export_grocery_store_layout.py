@@ -1,6 +1,6 @@
-"""Export upstream's grocery dark store layout to ``scenes/deploy/assets/grocery_dark_store/``.
+"""Export upstream's grocery store layout to ``scenes/deploy/assets/grocery_store/``.
 
-The OpenAMRobot 2.0 grocery scene (``compose_openamrobot_v2_grocery_mjcf``) reads
+The OpenAMRobot 2.0 grocery scene (``compose_openamrobot_v2_grocery_store_mjcf``) reads
 ``layout.json``: upstream ``openamr-upperbody-sw``'s ``simulation/scenes/grocery/store.py``
 ``layout()`` output, with the tote's parts expanded and floats rounded to 6 significant
 digits. This script writes it from an upstream checkout at the pinned commit (``ea20059``
@@ -8,7 +8,7 @@ with #169's ``a9d0451`` cherry-picked), or with ``--check`` compares it to the c
 file, including the recorded ``store_yaml_sha256``.
 
 Usage:
-    python tools/export_grocery_layout.py <upperbody-sw checkout> [--check]
+    python tools/export_grocery_store_layout.py <upperbody-sw checkout> [--check]
 
 It imports the checkout's ``store.py``: point it only at a clone you trust.
 """
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-LAYOUT = Path(__file__).resolve().parents[1] / "scenes/deploy/assets/grocery_dark_store/layout.json"
+LAYOUT = Path(__file__).resolve().parents[1] / "scenes/deploy/assets/grocery_store/layout.json"
 SOURCE = {
     "repository": "openAMRobot/openamr-upperbody-sw",
     "commit": "ea2005923d28b5c8f98ebd5c4deacb77b2c3cfd8",

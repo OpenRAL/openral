@@ -331,10 +331,10 @@ def test_grocery_scene_holds_the_product_in_the_tote(description: RobotDescripti
     The twin stands at the pick station clear of shelf R1, and ``target_product`` settles
     on the tote's bottom at the requested pose instead of falling through it or the board.
     """
-    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_mjcf
+    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_store_mjcf
 
     try:
-        xml, meshdir = compose_openamrobot_v2_grocery_mjcf(product_pose=_TRAIN_00000_POSE)
+        xml, meshdir = compose_openamrobot_v2_grocery_store_mjcf(product_pose=_TRAIN_00000_POSE)
     except ROSConfigError as exc:  # pinned mesh clone unreachable (offline host)
         pytest.skip(f"openamrobot_v2 twin unavailable: {exc}")
     scene = meshdir.parent / "test_grocery_scene.xml"

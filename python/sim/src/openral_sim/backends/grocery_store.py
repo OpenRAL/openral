@@ -1,6 +1,6 @@
-"""``store``: upstream's grocery-pick-lift task on upstream's OpenAMRobot 2.0.
+"""``grocery_store``: upstream's grocery-pick-lift task on upstream's OpenAMRobot 2.0.
 
-The world is ``compose_openamrobot_v2_grocery_mjcf`` (the grocery store of
+The world is ``compose_openamrobot_v2_grocery_store_mjcf`` (the grocery store of
 openamr-upperbody-sw #169 around ``openamrobot_v2_upstream``, upstream's robot and
 cameras) and the robot is the OpenAMRobot 2.0 twin's own rollout
 (``openral_hal.openamrobot_v2``), so an action is one target per
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
     from openral_sim.rollout import Observation
 
-__all__ = ["StoreOptions", "build_store_scene"]
+__all__ = ["GroceryStoreOptions", "build_grocery_store_scene"]
 
 _PRODUCT = "target_product"
 _FINGERS = {
@@ -52,8 +52,8 @@ _DEFAULT_CAMERAS = ("base_camera", "head_camera", "left_wrist_camera", "right_wr
 _DEFAULT_MAX_STEPS = 600  # upstream's max_episode_s 20 s at 30 Hz
 
 
-class StoreOptions(BaseModel):
-    """``scene.backend_options`` of ``store``; defaults are upstream's.
+class GroceryStoreOptions(BaseModel):
+    """``scene.backend_options`` of ``grocery_store``; defaults are upstream's.
 
     Attributes:
         product_pose: ``[x, y, z, qw, qx, qy, qz]`` world start pose of the product
@@ -80,7 +80,7 @@ class StoreOptions(BaseModel):
     settle_s: float = Field(default=0.4, ge=0.0)
 
 
-class _StoreRollout:
+class _GroceryStoreRollout:
     """The twin's rollout plus the task: start pose, held count and success."""
 
     def __init__(
@@ -89,7 +89,7 @@ class _StoreRollout:
         scene: SceneSpec,
         task: TaskSpec,
         twin: MujocoTwinRollout,
-        options: StoreOptions,
+        options: GroceryStoreOptions,
         cameras: tuple[str, ...],
         height: int,
         width: int,
@@ -251,13 +251,13 @@ class _StoreRollout:
 
 
 @SCENES.register(
-    "store",
+    "grocery_store",
     fixed_robot="openamrobot_v2_upstream",
-    options_model=StoreOptions,
+    options_model=GroceryStoreOptions,
     sequential_init=True,  # openral_hal._base pulls transformers
     sim_clock=True,
 )
-def build_store_scene(env_cfg: SimEnvironment) -> _StoreRollout:
+def build_grocery_store_scene(env_cfg: SimEnvironment) -> _GroceryStoreRollout:
     """Build the grocery-pick-lift rollout on the OpenAMRobot 2.0 twin.
 
     Raises:
@@ -267,17 +267,17 @@ def build_store_scene(env_cfg: SimEnvironment) -> _StoreRollout:
     import mujoco as mj  # reason: optional sim-only dep
     from openral_hal._mujoco_arm import MujocoArmHAL  # reason: lazy heavy import
     from openral_hal._openamrobot_v2_assets import (  # reason: lazy heavy import
-        compose_openamrobot_v2_grocery_mjcf,
+        compose_openamrobot_v2_grocery_store_mjcf,
     )
     from openral_hal.openamrobot_v2 import _OpenAMRobotV2Twin  # reason: lazy heavy import
 
     from openral_sim.factory import make_robot  # reason: import cycle
 
-    options = StoreOptions.model_validate(env_cfg.scene.backend_options or {})
+    options = GroceryStoreOptions.model_validate(env_cfg.scene.backend_options or {})
     description = make_robot(env_cfg)
     if description is None:
         raise ROSConfigError("store needs the openamrobot_v2_upstream manifest")
-    xml, meshdir = compose_openamrobot_v2_grocery_mjcf(
+    xml, meshdir = compose_openamrobot_v2_grocery_store_mjcf(
         product_pose=list(options.product_pose) if options.product_pose else None
     )
     # A file of this build's own, next to meshdir so the twin's relative mesh paths
@@ -300,7 +300,7 @@ def build_store_scene(env_cfg: SimEnvironment) -> _StoreRollout:
     if missing:
         twin.close()
         raise ROSConfigError(f"store: no camera {missing}; the model has {sorted(have)}")
-    return _StoreRollout(
+    return _GroceryStoreRollout(
         scene=env_cfg.scene,
         task=env_cfg.task,
         twin=twin,

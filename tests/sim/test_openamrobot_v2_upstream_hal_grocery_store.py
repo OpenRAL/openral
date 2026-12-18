@@ -1,4 +1,4 @@
-"""``store`` on the OpenAMRobot 2.0 twin: a scripted grasp succeeds, idling does not.
+"""``grocery_store`` on the OpenAMRobot 2.0 twin: a scripted grasp succeeds, idling does not.
 
 The scripted grasp is upstream's expert path (embodied-ai ``gym/expert.py`` and
 ``config/expert.yaml``: via pose, pre-grasp 8 cm back, straight approach, close, raise
@@ -17,7 +17,7 @@ from openral_core import SimEnvironment, SimScene, VLASpec
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
-    from openral_sim.backends.store import _StoreRollout
+    from openral_sim.backends.grocery_store import _GroceryStoreRollout
 
 pytest.importorskip("mujoco")
 from tests.sim.conftest import mujoco_renderer_probe_error
@@ -35,10 +35,10 @@ _OPEN, _CLOSED = 0.6, 0.0  # upstream expert.yaml open_rad / closed_rad
 _MAX_FINGER_PENETRATION_M = 0.006
 
 
-def _rollout(**opts: Any) -> _StoreRollout:
+def _rollout(**opts: Any) -> _GroceryStoreRollout:
     from openral_sim import SCENES
 
-    path = _ROOT / "scenes/sim/openamrobot_v2_upstream_store.yaml"
+    path = _ROOT / "scenes/sim/openamrobot_v2_upstream_grocery_store.yaml"
     sc = SimScene.from_yaml(str(path))
     scene = sc.scene.model_copy(
         update={
@@ -55,10 +55,10 @@ def _rollout(**opts: Any) -> _StoreRollout:
         vla=VLASpec(id="zero", weights_uri="zero", device="cpu"),
         seed=0,
     )
-    return cast("_StoreRollout", SCENES.get("store")(env))
+    return cast("_GroceryStoreRollout", SCENES.get("grocery_store")(env))
 
 
-def _ik(r: _StoreRollout, pos: NDArray[Any], yaw: float, q0: NDArray[Any]) -> NDArray[Any]:
+def _ik(r: _GroceryStoreRollout, pos: NDArray[Any], yaw: float, q0: NDArray[Any]) -> NDArray[Any]:
     """Left-arm joints putting the grasp frame at ``pos`` facing ``yaw`` (x ahead, z up)."""
     import mujoco
 
@@ -98,7 +98,7 @@ def _smooth(points: list[NDArray[Any]], steps: int) -> NDArray[Any]:
     return np.stack([np.interp(along, np.arange(len(pts)), col) for col in pts.T], axis=1)
 
 
-def _finger_penetration(r: _StoreRollout) -> float:
+def _finger_penetration(r: _GroceryStoreRollout) -> float:
     model, data = r.mujoco_handles()
     product = model.body("target_product").id
     fingers = {model.body(f"openarm_left_ee_link{k}").id for k in (1, 2)}
@@ -244,10 +244,10 @@ def test_base_targets_are_ignored() -> None:
 
 def test_an_oversized_pose_integer_is_a_config_error() -> None:
     from openral_core.exceptions import ROSConfigError
-    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_mjcf
+    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_store_mjcf
 
     with pytest.raises(ROSConfigError, match="product_pose"):
-        compose_openamrobot_v2_grocery_mjcf(product_pose=[10**400, 0, 0.9, 1, 0, 0, 0])
+        compose_openamrobot_v2_grocery_store_mjcf(product_pose=[10**400, 0, 0.9, 1, 0, 0, 0])
 
 
 def test_start_pose_is_seeded_and_inside_upstreams_region() -> None:

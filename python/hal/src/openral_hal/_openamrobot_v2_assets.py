@@ -68,7 +68,7 @@ __all__ = [
     "OPENAMROBOT_V2_URDF",
     "UPSTREAM_URDF",
     "WHEEL_JOINTS",
-    "compose_openamrobot_v2_grocery_mjcf",
+    "compose_openamrobot_v2_grocery_store_mjcf",
     "compose_openamrobot_v2_walls_mjcf",
     "diff_drive_accel_limits",
     "ensure_openamrobot_v2_mjcf",
@@ -613,9 +613,9 @@ def compose_openamrobot_v2_walls_mjcf(
     return str(spec.to_xml()), twin.parent / "meshes"
 
 
-#: The grocery dark store, exported from upstream's ``store.py`` (see the file's ``source``).
-GROCERY_LAYOUT: Path = (
-    Path(__file__).resolve().parents[4] / "scenes/deploy/assets/grocery_dark_store/layout.json"
+#: The grocery store, exported from upstream's ``store.py`` (see the file's ``source``).
+GROCERY_STORE_LAYOUT: Path = (
+    Path(__file__).resolve().parents[4] / "scenes/deploy/assets/grocery_store/layout.json"
 )
 # Store geoms touch the robot, each other and the twin's floor (contype 2 / conaffinity
 # 1 robot, 0 / 2 floor); the static ones are world-body geoms, so they skip the floor.
@@ -707,10 +707,10 @@ def _add_store_look(spec: mujoco.MjSpec, lights: list[dict[str, Any]]) -> None:
         )
 
 
-def compose_openamrobot_v2_grocery_mjcf(
+def compose_openamrobot_v2_grocery_store_mjcf(
     product_pose: list[float] | None = None,
 ) -> tuple[str, Path]:
-    """Upstream's robot at the pick station of its grocery dark store (``composition`` hook).
+    """Upstream's robot at the pick station of its grocery store (``composition`` hook).
 
     The robot is ``openamrobot_v2_upstream`` (``ensure_openamrobot_v2_upstream_mjcf``):
     upstream's own URDF and cameras, as the embodied-ai recordings saw them.
@@ -719,7 +719,7 @@ def compose_openamrobot_v2_grocery_mjcf(
     products, a packing table, and on shelf R1's 0.82 m board in front of the robot a
     free tote holding the free ``target_product`` (0.035 x 0.035 x 0.14 m, 0.15 kg).
     The robot's ``base_footprint`` starts at the origin facing +x, upstream's pick
-    station. The geometry is ``GROCERY_LAYOUT``, upstream ``openamr-upperbody-sw`` #169's
+    station. The geometry is ``GROCERY_STORE_LAYOUT``, upstream ``openamr-upperbody-sw`` #169's
     ``store.py`` output; regenerate it as ``robots/openamrobot_v2/README.md`` says.
 
     Args:
@@ -731,21 +731,21 @@ def compose_openamrobot_v2_grocery_mjcf(
 
     Raises:
         ROSConfigError: ``product_pose`` is not 7 finite numbers with a nonzero
-            quaternion, or ``GROCERY_LAYOUT`` is missing (no repo checkout).
+            quaternion, or ``GROCERY_STORE_LAYOUT`` is missing (no repo checkout).
 
     Example:
-        >>> compose_openamrobot_v2_grocery_mjcf(product_pose=[0.77, 0.08, 0.895, 0, 0, 0, 0])
+        >>> compose_openamrobot_v2_grocery_store_mjcf(product_pose=[0.77, 0.08, 0.895, 0, 0, 0, 0])
         Traceback (most recent call last):
         ...
         openral_core.exceptions.ROSConfigError: product_pose needs [x, y, z, qw, qx, qy, qz] \
 with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
     """
     _check_pose(product_pose)
-    if not GROCERY_LAYOUT.is_file():
-        raise ROSConfigError(f"grocery store layout not found: {GROCERY_LAYOUT}")
+    if not GROCERY_STORE_LAYOUT.is_file():
+        raise ROSConfigError(f"grocery store layout not found: {GROCERY_STORE_LAYOUT}")
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
 
-    layout = json.loads(GROCERY_LAYOUT.read_text())
+    layout = json.loads(GROCERY_STORE_LAYOUT.read_text())
     twin = Path(ensure_openamrobot_v2_upstream_mjcf())
     spec = mujoco.MjSpec.from_file(str(twin))
     world = spec.worldbody

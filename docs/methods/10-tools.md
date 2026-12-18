@@ -52,8 +52,8 @@ _Builds `robots/openamrobot_v2_upstream/openamrobot_v2_upstream.urdf` (upstream'
 - `expand(upperbody, platform, openarm_description) -> str` (L223) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
 - `main(argv=None) -> int` (L253) — CLI entry: rewrite (default), `--check`, `--expand`.
 
-### `tools/export_grocery_layout.py`
-_Writes `scenes/deploy/assets/grocery_dark_store/layout.json`, the grocery store the `store` sim scene composes, from an openamr-upperbody-sw checkout's `simulation/scenes/grocery/store.py` (`ea20059` + #169's `a9d0451`): `layout()` with the tote parts expanded, floats at 6 significant digits, one entry per line. `--check` compares instead, including the recorded `store_yaml_sha256`. Imports the checkout's `store.py`: trusted clones only._
+### `tools/export_grocery_store_layout.py`
+_Writes `scenes/deploy/assets/grocery_store/layout.json`, the grocery store the `grocery_store` sim scene composes, from an openamr-upperbody-sw checkout's `simulation/scenes/grocery/store.py` (`ea20059` + #169's `a9d0451`): `layout()` with the tote parts expanded, floats at 6 significant digits, one entry per line. `--check` compares instead, including the recorded `store_yaml_sha256`. Imports the checkout's `store.py`: trusted clones only._
 
 - `LAYOUT: Path` (L26) — the committed layout file.
 - `SOURCE: dict[str, object]` (L27) — the `source` block: upstream repository, pin, patches, licence and copyright.
