@@ -24,6 +24,7 @@ else:
     _MUJOCO_ERROR = None
 
 from openral_core import Action, ControlMode, RobotDescription, ROSConfigError
+from openral_core.assets import AssetFetchError
 from openral_hal import build_hal
 from openral_hal.openamrobot_v2 import OpenAMRobotV2MujocoHAL
 
@@ -337,7 +338,9 @@ def test_grocery_scene_holds_the_product_in_the_tote(tmp_path: Path) -> None:
 
     try:
         xml, _ = compose_openamrobot_v2_grocery_store_mjcf(product_pose=_TRAIN_00000_POSE)
-    except ROSConfigError as exc:  # pinned mesh clone unreachable (offline host)
+    except ROSConfigError as exc:
+        if not isinstance(exc.__cause__, AssetFetchError):
+            raise  # a broken scene fails; only an unreachable mesh clone skips
         pytest.skip(f"openamrobot_v2 twin unavailable: {exc}")
     scene = tmp_path / "grocery_store.xml"  # mesh paths are absolute: any dir loads it
     scene.write_text(xml)

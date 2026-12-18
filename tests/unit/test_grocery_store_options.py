@@ -64,3 +64,9 @@ def test_json_schema_names_every_field_and_forbids_extras() -> None:
         GroceryStoreOptions.model_validate({"hold_s": 0.0})
     with pytest.raises(ValidationError):
         GroceryStoreOptions.model_validate({"unknown": 1})
+
+
+@pytest.mark.parametrize("field", ["hold_s", "settle_s", "lift_height_m"])
+def test_infinity_is_refused_before_any_twin_loads(field: str) -> None:
+    with pytest.raises(ValidationError):
+        GroceryStoreOptions.model_validate({field: float("inf")})

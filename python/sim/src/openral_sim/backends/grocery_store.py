@@ -68,7 +68,7 @@ class GroceryStoreOptions(BaseModel):
         settle_s: Physics run at reset before the first observation, s.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     product_pose: tuple[float, float, float, float, float, float, float] | None = None
     nominal_position: tuple[float, float, float] = (0.75, 0.16, 0.895)
@@ -175,6 +175,14 @@ class _GroceryStoreRollout:
             info=info,
         )
 
+    def idle_step(self, wall_dt_s: float | None = None) -> bool:
+        """A tick with no command: the twin holds its last targets (``SimAttachedHAL``).
+
+        Without it the idle tick steps a zero row, and zero arm targets drive the hands
+        down into the robot's tote floors.
+        """
+        return self._twin.idle_step(wall_dt_s)
+
     def task_success(self) -> bool:
         """Live verdict: the product has been held ``hold_s`` up to this step."""
         return self._held >= self._hold_steps
@@ -275,8 +283,11 @@ def build_grocery_store_scene(env_cfg: SimEnvironment) -> _GroceryStoreRollout:
 
     options = GroceryStoreOptions.model_validate(env_cfg.scene.backend_options or {})
     description = make_robot(env_cfg)
-    if description is None:
-        raise ROSConfigError("grocery_store needs the openamrobot_v2_upstream manifest")
+    if description is None or description.name != "openamrobot_v2_upstream":
+        raise ROSConfigError(
+            "grocery_store needs the openamrobot_v2_upstream manifest, got "
+            f"{None if description is None else description.name!r}"
+        )
     xml, meshdir = compose_openamrobot_v2_grocery_store_mjcf(
         product_pose=list(options.product_pose) if options.product_pose else None
     )
