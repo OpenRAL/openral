@@ -86,3 +86,11 @@ def test_compose_seeds_the_front_row_and_settles() -> None:
     for _ in range(500):  # 1 s
         mujoco.mj_step(m, d)
     assert np.linalg.norm(d.xpos[bodies] - start, axis=1).max() < 0.005
+
+
+def test_swaps_move_their_groups_to_the_new_product(layout: dict) -> None:
+    swaps = json.loads((ASSETS / "swaps.json").read_text())
+    groups = {i["group"] for i in layout["items"]}
+    for old, new in swaps.items():
+        assert old not in groups
+        assert f"{old.rsplit('_', 1)[0]}_{new}" in groups

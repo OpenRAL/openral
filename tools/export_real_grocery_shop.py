@@ -380,6 +380,14 @@ def _gap(a: dict[str, Any], b: dict[str, Any]) -> float:
     return float(max(dx, dy))
 
 
+def _board(it: dict[str, Any]) -> tuple[Any, ...]:
+    return it["aisle"], it["side"], it["level"]
+
+
+def _group(it: dict[str, Any]) -> str:
+    return f"a{it['aisle']}_{it['side']}_b{it['bay'] + 1}_s{it['level'] + 1}_{it['variant']}"
+
+
 def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
     """``layout.json``: every kept product with its slot, row, group and role.
 
@@ -389,6 +397,12 @@ def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
     to ``GRASP_GAP_M`` from every kept neighbour on their shelf board. Of those, the front
     row is free (the composer drops each in or leaves its slot empty from the seed), the
     rows behind it are fixed.
+
+    ``swaps.json`` (``tools/real_grocery_shop_swaps.py``), when present, maps a product
+    group to another variant: every item of that group takes the new product, keeping its
+    slot, and records the page's variant in ``swapped_from``; its rows behind that lose the
+    ``GRASP_GAP_M`` to a neighbour are dropped. It moves products the robot cannot reach
+    (top boards) onto reachable boards.
     """
     store = json.loads((out / "store.json").read_text())
     plan = json.loads((out / "plan.json").read_text())
@@ -429,14 +443,26 @@ def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
         board = kept.setdefault((it["aisle"], it["side"], it["level"]), [])
         if not it["graspable"] or all(_gap(it, k) >= GRASP_GAP_M for k in board):
             board.append(it)
+    swaps_path = out / "swaps.json"
+    swaps = json.loads(swaps_path.read_text()) if swaps_path.exists() else {}
     layout: list[dict[str, Any]] = []
     for board in kept.values():
         for it in board:
             it["free"] = it["graspable"] and it["row"] == 0
-            it["group"] = (
-                f"a{it['aisle']}_{it['side']}_b{it['bay'] + 1}_s{it['level'] + 1}_{it['variant']}"
-            )
+            it["group"] = _group(it)
+            if it["group"] in swaps:
+                new = swaps[it["group"]]
+                kind = cat[store["products"][new]["type"]]
+                it["swapped_from"] = it["variant"]
+                it.update(variant=new, type=store["products"][new]["type"], fx=kind["fx"])
+                it.update(d=kind["d"], h=kind["h"], group=_group(it))
             layout.append({k: (round(v, 4) if isinstance(v, float) else v) for k, v in it.items()})
+    # A swapped product is a different size: drop the rows behind it that lose the gap.
+    for it in sorted(layout, key=lambda i: i["row"]):
+        if it.get("swapped_from") and it["row"] > 0:
+            board = [o for o in layout if o is not it and _board(o) == _board(it)]
+            if any(_gap(it, o) < GRASP_GAP_M - 1e-6 for o in board):
+                layout.remove(it)
     layout.sort(key=lambda i: (i["group"], i["row"], i["xy"][0]))
     doc = {
         "source": plan["source"],
