@@ -93,6 +93,17 @@ def _node(cmd: str, robot: str | None, wait_s: float) -> object:
     return node
 
 
+def _relatch_keeping_error(node: object, wait_s: float, cmd: str) -> None:
+    """Stop again while another error unwinds: a failed stop never replaces that error."""
+    try:
+        _relatch(node, wait_s, cmd)
+    except BaseException as exc:  # the caller re-raises its own error
+        typer.echo(
+            f"{cmd}: stopping the robot again FAILED ({exc!r}): press the independent E-STOP.",
+            err=True,
+        )
+
+
 def _session_call(
     cmd: str,
     node: object,
@@ -122,13 +133,13 @@ def _session_call(
     except BaseException:
         # Interrupted with the request out: a start may have opened a session (#877 review).
         if relatch_unanswered:
-            _relatch(node, wait_s, cmd)
+            _relatch_keeping_error(node, wait_s, cmd)
         raise
     response = future.result() if future.done() else None
     if response is None:
         typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
         if relatch_unanswered:
-            _relatch(node, wait_s, cmd)
+            _relatch_keeping_error(node, wait_s, cmd)
         raise typer.Exit(code=3)
     if not response.success:
         typer.echo(f"{cmd}: the kernel refused ({response.message!r}).", err=True)
@@ -160,16 +171,18 @@ def jog_start_command(
         message, session = _session_call(
             cmd, node, JOG_START_SERVICE, wait_s, relatch_unanswered=True
         )
-        typer.echo(f"{cmd}: {message}")
         try:
+            typer.echo(f"{cmd}: {message}")
             n = broadcast_estop_cleared(node, wait_s, cmd)
+            typer.echo(
+                f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it."
+            )
+            typer.echo(f"export {JOG_SESSION_ENV}={session}")
         except BaseException:
-            # Refused, failed or interrupted (Ctrl+C): not un-latched, and the id is not
-            # printed, so nobody would hold the open session. The original error stands.
-            _relatch(node, wait_s, cmd)
+            # Refused, failed or interrupted (Ctrl+C) before the id is printed: nobody would
+            # hold the open session, so stop again. The original error stands (#877 review).
+            _relatch_keeping_error(node, wait_s, cmd)
             raise
-        typer.echo(f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it.")
-        typer.echo(f"export {JOG_SESSION_ENV}={session}")
     finally:
         rclpy.try_shutdown()
 

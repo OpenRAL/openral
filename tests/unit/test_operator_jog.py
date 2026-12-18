@@ -194,3 +194,15 @@ def test_a_cli_start_nobody_will_hold_stops_the_robot_again(ros_init: None) -> N
     finally:
         cli.destroy_node()
         kernel.destroy_node()
+
+
+def test_a_failed_relatch_never_replaces_the_original_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#877 review: stopping again while an error unwinds reports its own failure (press the
+    independent E-STOP) and leaves the original error to propagate."""
+    pytest.importorskip("rclpy")
+    from openral_cli.jog import _relatch_keeping_error
+
+    _relatch_keeping_error(object(), 0.1, "test")  # no ROS node: the stop cannot be sent
+    assert "press the independent E-STOP" in capsys.readouterr().err
