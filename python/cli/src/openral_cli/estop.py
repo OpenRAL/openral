@@ -132,7 +132,8 @@ def estop_reset_command(
             raise typer.Exit(code=1)
         typer.echo(
             f"openral estop reset: kernel latch cleared ({response.message!r}); the kernel "
-            f"released the HAL and runner on {CLEARED_TOPIC}."
+            f"published its release on {CLEARED_TOPIC} (a HAL or runner holding a newer "
+            "stop stays latched)."
         )
         node.destroy_node()
     finally:

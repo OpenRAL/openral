@@ -255,6 +255,7 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         self._status_msg_cls = SafetyStatus
         self._estop_cleared_cls = EstopCleared
         self._stop_epoch = time.time_ns() // 1000  # never below a predecessor's count
+        self._own_estops_unheard = 0  # a copy published before a cleanup never counts later
         chunk_qos = QoSProfile(
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.VOLATILE,

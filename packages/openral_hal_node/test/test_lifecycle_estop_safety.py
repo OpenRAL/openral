@@ -396,3 +396,26 @@ def test_a_newer_latched_status_latches_a_node_that_missed_the_stop() -> None:
             node.destroy_node()
     finally:
         rclpy.try_shutdown()
+
+
+def test_a_stop_that_overtakes_the_kernels_unlatched_status_keeps_the_node_latched() -> None:
+    """#881 review: stop 2 reaches the node before the kernel's unlatched status for stop 1
+    and the release that went out with it: that release does not cover stop 2."""
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_overtaking_stop")
+        try:
+            node._on_safety_status(SimpleNamespace(latched=False, stop_epoch=900))
+            node._on_estop(object())  # stop 901
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=901))
+            node._on_estop(object())  # stop 902 overtakes the reset's status and release
+            node._on_safety_status(SimpleNamespace(latched=False, stop_epoch=901))
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=901))
+            assert node._estopped, "a release for stop 901 cleared stop 902"
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=902))
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=902))
+            assert not node._estopped
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()

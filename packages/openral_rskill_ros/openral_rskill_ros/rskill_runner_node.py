@@ -1966,9 +1966,9 @@ if _ROS2_AVAILABLE:
                 # (2026-10-04 twin pass).
                 self.get_logger().warning(
                     "rskill_runner.goal_rejected: e-stop latched (/openral/estop) — clear "
-                    "it with `openral estop reset` (kernel /openral/estop_reset, then "
-                    "/openral/estop_cleared); the kernel service alone leaves the runner "
-                    "and HAL latched"
+                    "it with `openral estop reset`; if the runner stays latched after a "
+                    "reset, it holds a stop the kernel's release did not cover "
+                    "(rskill_runner.estop_clear_refused)"
                 )
                 return GoalResponse.REJECT
             if self._unterminated_wrapped is not None:

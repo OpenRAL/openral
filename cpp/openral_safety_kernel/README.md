@@ -213,7 +213,11 @@ accepted `/openral/estop_reset` (and an accepted `jog_start`) the kernel itself 
 latched publishes one too (`reason: not_latched`). Only the kernel publishes it (the operator enclave
 may not, under SROS2). A HAL or runner counts the stops it receives and refuses a release that does
 not cover them (`openral_core.StopEpochGate`), so a release granted before a newer stop never clears
-it, however late it arrives; a latched status newer than its last release latches it too. `ROSEStopRequested` is never
+it, however late it arrives; a latched status newer than its last release latches it too.
+An unlatched status moves a node's base forward only while it holds no stop it has not seen
+released (a newer stop may overtake the status). A stop the kernel never counted (it was down,
+or lost that message) leaves a node one count ahead of every later release: it stays latched
+(`estop_clear_refused`) until it is restarted. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
 path that bypasses E-stop.
 

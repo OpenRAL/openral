@@ -11,10 +11,16 @@ holds carries a lower epoch and is refused, however late it arrives. DDS does no
 (#847 review). A latched status newer than the last release honoured latches the node too,
 so a stop that reaches the kernel but not this node still holds it.
 
-Refusals fail safe. A stop this node received that the kernel never counted (the kernel
-was down) keeps this node latched; E-STOP then Release recovers, because the kernel counts
-that stop and its release covers both. A kernel restarted after the wall clock stepped back
-counts below what this node knows: restart this node too.
+An unlatched kernel status (``stop_epoch`` E) tells a node that every stop up to E was
+released, but not which of the stops it received since its last release are among them: a
+newer stop may overtake the older status on the wire. So it moves the node's base forward only
+while the node holds no stop it has not seen released; otherwise only a release covering every
+stop the node received frees it (#881 review).
+
+Refusals fail safe. A stop this node received that the kernel never counted (the kernel was
+down, or lost that message) leaves this node one count ahead of every later release: it stays
+latched until it is restarted. A kernel restarted after the wall clock stepped back counts
+below what this node knows: restart this node too.
 """
 
 from __future__ import annotations
@@ -39,6 +45,11 @@ class StopEpochGate:
         False
         >>> gate.accept_release(102)
         True
+        >>> gate.note_stop()  # stop 103 overtakes the kernel's older unlatched status...
+        >>> gate.note_status(latched=False, stop_epoch=102)
+        False
+        >>> gate.accept_release(102)  # ...so the release it went out with is still refused
+        False
     """
 
     def __init__(self) -> None:
@@ -60,14 +71,17 @@ class StopEpochGate:
     def note_status(self, *, latched: bool, stop_epoch: int) -> bool:
         """Record a kernel ``SafetyStatus``; ``True`` when this node must latch for it.
 
-        A status without the field (``stop_epoch`` 0) changes nothing.
+        A status without the field (``stop_epoch`` 0) changes nothing. An unlatched status
+        moves the base forward only while no stop received here is unreleased: the status may
+        predate a stop that reached this node first.
         """
         if stop_epoch <= 0:
             return False
         if latched:
             self._status_floor = max(self._status_floor, stop_epoch)
             return stop_epoch > self._honoured
-        self._advance(stop_epoch)
+        if self._stops_since == 0:
+            self._advance(stop_epoch)
         return False
 
     def accept_release(self, stop_epoch: int) -> bool:

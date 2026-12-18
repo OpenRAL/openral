@@ -177,7 +177,7 @@ def jog_start_command(
             message, session = _session_call(
                 cmd, node, JOG_START_SERVICE, wait_s, progress=progress
             )
-            typer.echo(f"{cmd}: {message}; the kernel released the HAL and runner.")
+            typer.echo(f"{cmd}: {message}; the kernel published its release to the HAL and runner.")
             typer.echo(f"export {JOG_SESSION_ENV}={session}")
         except BaseException:
             # From the request on, any exit before the id is printed (unanswered, Ctrl+C)

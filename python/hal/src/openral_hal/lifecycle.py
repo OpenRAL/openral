@@ -1376,8 +1376,8 @@ if _ROS2_AVAILABLE:
             # TRIGGER is a topic every node latches on, but reset was a
             # kernel-only service, so the HAL stayed latched after
             # /openral/estop_reset — the robot never resumed until a restart.
-            # The reset authority (the kernel via the dashboard, after its
-            # cooldown-gated reset succeeds) publishes here so the HAL clears too.
+            # The safety kernel's release (ADR-0140): published on every reset or jog start
+            # it accepts, naming the newest stop it covers.
             self._estop_reset_sub = self.create_subscription(
                 EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
             )
@@ -2427,7 +2427,8 @@ if _ROS2_AVAILABLE:
                 self.get_logger().warning(
                     f"openral_hal.estop_clear_refused stop_epoch={stop_epoch} "
                     f"needs>={self._stop_gate.floor}: granted before a stop this node holds; "
-                    "staying latched (E-STOP then Release to recover)."
+                    "staying latched until a release covers it (restart this node if the "
+                    "kernel never saw that stop)."
                 )
                 return
             if not self._estopped:
