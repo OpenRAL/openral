@@ -18,6 +18,10 @@ string ACTION_PARAM_SET     = "param_set"
 string ACTION_ESTOP         = "estop"
 string ACTION_PROMPT        = "prompt"
 string ACTION_SKILL_EXECUTE = "skill_execute"
+# #847 operator jog: one step or the end of a session (detail: "<joint> <delta>" or "stop").
+# Opening a session clears the latch, so it is announced as ACTION_ESTOP_RESET
+# (detail "jog_start").
+string ACTION_JOG           = "jog"
 string action
 
 # The channel as configured on the publisher: "cli", "dashboard", "pendant", ...

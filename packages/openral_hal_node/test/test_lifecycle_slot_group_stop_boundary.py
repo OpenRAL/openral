@@ -10,6 +10,7 @@ twin's adapter, MuJoCo loaded), real ADR-0102 slot actions.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -23,6 +24,11 @@ from openral_hal.openarm import OpenArmMujocoHAL
 from openral_hal.protocol import HAL, LifecycleEStopHAL
 
 _SESSION = 0x5E55
+
+
+def _release(node: ManifestHALLifecycleNode) -> SimpleNamespace:
+    """The kernel's ``EstopCleared`` covering every stop the node holds (ADR-0140)."""
+    return SimpleNamespace(stop_epoch=node._stop_gate.floor)
 
 
 def _tick(tick: int) -> list[Action]:
@@ -76,7 +82,7 @@ def test_a_partial_tick_staged_before_a_stop_is_dropped_by_estop_and_reset(
     for slot in _tick(195)[:2]:
         hal.send_action(slot)
     node._on_estop(object())
-    node._on_estop_cleared(object())
+    node._on_estop_cleared(_release(node))
     assert not node._estopped
     # Goal 2's first tick commits with no incomplete-group error about 195.
     for slot in _tick(196):
@@ -91,7 +97,7 @@ def test_estop_cleared_alone_drops_a_partial_tick(
     node, hal = node_and_hal
     for slot in _tick(195)[:2]:
         hal.send_action(slot)
-    node._on_estop_cleared(object())
+    node._on_estop_cleared(_release(node))
     for slot in _tick(196):
         hal.send_action(slot)
     assert hal.last_committed_tick == 196
@@ -107,6 +113,6 @@ def test_the_watermark_survives_the_discard(
     for slot in _tick(194):
         hal.send_action(slot)
     node._on_estop(object())
-    node._on_estop_cleared(object())
+    node._on_estop_cleared(_release(node))
     with pytest.raises(ROSRuntimeError, match="stale slot group"):
         hal.send_action(_tick(194)[0])

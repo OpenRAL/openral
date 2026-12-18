@@ -89,8 +89,15 @@ def ros_security_enabled(env: Mapping[str, str]) -> bool:
 _REQUIRED_DENIALS: Final[dict[str, frozenset[str]]] = {
     enclave: frozenset(
         {"rt/openral/safe_action"}
+        # #847: a jog step moves the arm; only the operator (and the kernel) may send one.
+        | ({"rt/openral/jog_step"} if enclave != OPERATOR_ENCLAVE else set())
         | (
-            {"rq/openral/estop_resetRequest", "rq/openral_safety_kernel/change_stateRequest"}
+            {
+                "rq/openral/estop_resetRequest",
+                "rq/openral/jog_startRequest",
+                "rq/openral/jog_stopRequest",
+                "rq/openral_safety_kernel/change_stateRequest",
+            }
             if enclave == DEFAULT_ENCLAVE
             else set()
         )
@@ -188,7 +195,8 @@ def require_secure_ros_graph(env: Mapping[str, str]) -> Path:
             if missing_denials := sorted(required - denied):
                 raise ROSConfigError(
                     f"keystore {keystore}: enclave {enclave!r}'s signed permissions do not "
-                    f"deny {missing_denials}; it is not an OpenRAL policy. {remedy}"
+                    f"deny {missing_denials}; it is not an OpenRAL policy, or one made before "
+                    f"these surfaces existed (regenerate it with --force). {remedy}"
                 )
     except (OSError, ET.ParseError, ValueError) as exc:
         raise ROSConfigError(f"cannot read keystore {keystore}: {exc}. {remedy}") from exc
@@ -221,10 +229,13 @@ def default_operator_enclave(env: MutableMapping[str, str]) -> None:
 
 
 #: Publishing these moves or releases the robot without the kernel: the kernel's
-#: output, the stop release, and the ``ros2_control`` command conventions.
+#: output, the stop release (the kernel's alone since ADR-0140), an operator jog step
+#: (#847, through the kernel but the operator's alone), and the ``ros2_control`` command
+#: conventions.
 _COMMAND_TOPICS: Final[tuple[str, ...]] = (
     "/openral/safe_action",
     "/openral/estop_cleared",
+    "/openral/jog_step",
     "/*/commands",
     "/*/joint_trajectory",
 )
@@ -290,19 +301,23 @@ def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
     # blend_ratio` (openral_hal_unitree README); only the operator keeps that.
     operator_node_services = [s for s in node_services if s not in _OPERATOR_PARAMETER_SERVICES]
     controller = ["/controller_manager/*"]
-    reset = ["/openral/estop_reset"]
-    hal_only = [t for t in commands if t not in ("/openral/safe_action", "/openral/estop_cleared")]
+    # #847: opening a jog session clears the latch as a reset does, and its end hands the robot
+    # back: the same callers and the same single server (the kernel).
+    reset = ["/openral/estop_reset", "/openral/jog_start", "/openral/jog_stop"]
+    operator_topics = ("/openral/safe_action", "/openral/jog_step")
+    # ADR-0140: only the kernel releases a stop; the operator asks it (estop_reset / jog_start).
+    hal_only = [t for t in commands if t not in (*operator_topics, "/openral/estop_cleared")]
     actions = list(_COMMAND_ACTIONS)
     # Per enclave: publish-denied topics, request-denied services, reply-denied services
     # (serving them would let the enclave answer the real server's callers first: a fake
-    # estop_reset "success" makes `openral estop reset` broadcast estop_cleared while the
-    # kernel stays latched), call-denied and execute-denied actions. Only the kernel
+    # estop_reset "success" makes `openral estop reset` report a reset that never
+    # happened), call-denied and execute-denied actions. Only the kernel
     # serves estop_reset; only the HAL's vendor stack serves the controller manager and
     # the trajectory action.
     denied: dict[str, tuple[list[str], ...]] = {
         KERNEL_ENCLAVE: ([], [], [], [], []),
         HAL_ENCLAVE: (
-            ["/openral/safe_action", "/openral/estop_cleared"],
+            ["/openral/safe_action", "/openral/estop_cleared", "/openral/jog_step"],
             reset + node_services,
             reset,
             [],
@@ -310,7 +325,7 @@ def render_sros2_policy(onboard_compute: Mapping[str, object]) -> str:
         ),
         LAUNCH_ENCLAVE: (commands + states, [], reset + controller, actions, actions),
         OPERATOR_ENCLAVE: (
-            ["/openral/safe_action", *hal_only, *states],
+            ["/openral/safe_action", "/openral/estop_cleared", *hal_only, *states],
             operator_node_services + controller,
             reset + controller,
             actions,

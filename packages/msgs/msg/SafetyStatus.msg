@@ -88,6 +88,16 @@ uint8 DROP_WORKSPACE_HOLD_EXHAUSTED = 110
 # e-stop is kept for the robot's own links touching the world, itself or a peer.
 uint8 DROP_PAYLOAD_WORLD          = 111
 
+# #847 operator jog. While a jog session is open (`/openral/jog_start` from a
+# latched stop), only `/openral/jog_step` moves the robot: every other chunk is
+# dropped with DROP_JOG_ACTIVE (latched false). A jog step that fails any open
+# check is dropped with DROP_JOG_REFUSED and nothing latches. A session left idle
+# past `jog_idle_timeout_s` re-latches with DROP_JOG_IDLE (latched true); a reset
+# or a new jog session is needed.
+uint8 DROP_JOG_ACTIVE             = 112
+uint8 DROP_JOG_REFUSED            = 113
+uint8 DROP_JOG_IDLE               = 114
+
 # Not a drop: the kernel is publishing a hold in place of a refused command and
 # has done so for half the cap above. Nothing is dropped and nothing is latched;
 # the next accepted chunk publishes DROP_NONE.
@@ -111,3 +121,12 @@ string detail
 # `trace_id` is a W3C traceparent.
 string rskill_id
 string trace_id
+
+# stop_epoch — the kernel's count of /openral/estop messages: the one it publishes when it
+# latches, and every one it receives from another publisher. Seeded from the wall clock
+# (microseconds) at configure, so a restarted kernel never counts below its predecessor;
+# never decreases while it runs. /openral/estop_cleared carries the value at the grant
+# (openral_msgs/EstopCleared). A HAL or runner latches on a latched status whose
+# stop_epoch is past the last release it honoured (ADR-0140). 0 from a publisher that
+# predates the field.
+uint64 stop_epoch

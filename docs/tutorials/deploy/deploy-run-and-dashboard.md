@@ -287,8 +287,9 @@ uv run openral estop reset --robot so101_follower
 ```
 
 Like the dashboard's reset button, it calls the kernel's `/openral/estop_reset`
-first and broadcasts `/openral/estop_cleared` only if the kernel accepted, which
-un-latches the HAL and the rSkill runner. A bare `ros2 service call
+first; if the kernel accepts, it releases the HAL and the rSkill runner itself on
+`/openral/estop_cleared`, naming the newest stop it covers (a HAL or runner holding a newer
+stop stays latched). A bare `ros2 service call
 /openral/estop_reset ...` clears the kernel alone and the runner keeps rejecting
 goals. Exit code 1 means the kernel refused the reset (often its cooldown).
 

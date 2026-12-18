@@ -155,10 +155,12 @@ def motor_actuator_names_from_description(desc: RobotDescription) -> list[str]:
 
 _SCENE_BODIES = dedent(
     """\
-    <!-- Table — flat tabletop centred 60 cm in front of the OpenArm base.
-         Matches a typical bimanual workspace; the OpenArm's ~70 cm reach
-         envelope reaches the back row of cubes. -->
-    <body name="table" pos="0.55 0 0.0">
+    <!-- Table — flat tabletop, its near edge at x=0.30. The arms hang
+         straight down at their zero start pose (bases at x~0.20 in the
+         deploy scenes): a nearer edge put link5 6 cm inside the top, so the
+         safety kernel latched at birth (#847). The OpenArm's ~70 cm reach
+         envelope still reaches the back row of cubes. -->
+    <body name="table" pos="0.75 0 0.0">
       <geom name="table_top" type="box" size="0.45 0.6 0.02" rgba="0.7 0.5 0.3 1" friction="1 0.005 0.0001"/>
       <geom name="table_legFL" type="box" pos="0.40 0.55 -0.40" size="0.02 0.02 0.40" rgba="0.4 0.3 0.2 1"/>
       <geom name="table_legFR" type="box" pos="0.40 -0.55 -0.40" size="0.02 0.02 0.40" rgba="0.4 0.3 0.2 1"/>

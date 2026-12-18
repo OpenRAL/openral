@@ -1110,6 +1110,10 @@ if _ROS2_AVAILABLE:
             self._resident_key: tuple[str, ...] = ()
             self._chunks_published: int = 0
             self._estop_latched: bool = False
+            # ADR-0140: which /openral/estop_cleared may release the latch.
+            from openral_core.stop_epoch import StopEpochGate
+
+            self._stop_gate = StopEpochGate()
             # (skill name, result future) of a wrapped goal whose cancel was never
             # confirmed: it may still be driving the robot, so no goal is accepted until
             # the future completes. An e-stop reset does not clear it.
@@ -1332,8 +1336,10 @@ if _ROS2_AVAILABLE:
             # Reset-cleared broadcast — clear the runner latch so a new goal runs
             # after the operator resets (symmetric to /openral/estop; see
             # ManifestHALLifecycleNode._on_estop_cleared).
+            from openral_msgs.msg import EstopCleared
+
             self._estop_reset_sub = self.create_subscription(
-                Empty, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+                EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
             )
             # ADR-0096 — the latched safety-state topic. Consumed through the
             # EXISTING ``safety_abort_getter`` seam, so a blocked apply-wait
@@ -1960,9 +1966,9 @@ if _ROS2_AVAILABLE:
                 # (2026-10-04 twin pass).
                 self.get_logger().warning(
                     "rskill_runner.goal_rejected: e-stop latched (/openral/estop) — clear "
-                    "it with `openral estop reset` (kernel /openral/estop_reset, then "
-                    "/openral/estop_cleared); the kernel service alone leaves the runner "
-                    "and HAL latched"
+                    "it with `openral estop reset`; if the runner stays latched after a "
+                    "reset, it holds a stop the kernel's release did not cover "
+                    "(rskill_runner.estop_clear_refused)"
                 )
                 return GoalResponse.REJECT
             if self._unterminated_wrapped is not None:
@@ -5692,6 +5698,13 @@ if _ROS2_AVAILABLE:
             """
             self._safety_status = msg
             self._safety_status_recv_monotonic = time.monotonic()
+            # ADR-0140: a latched status names a stop a release must cover, and latches
+            # this runner for a stop whose /openral/estop never reached it.
+            if self._stop_gate.note_status(
+                latched=bool(getattr(msg, "latched", False)),
+                stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+            ):
+                self._latch_for_stop()
             code = int(getattr(msg, "drop_reason", 0))
             key = (code, bool(getattr(msg, "latched", False)))
             # The kernel republishes the standing status every second (its diagnostics
@@ -5992,6 +6005,11 @@ if _ROS2_AVAILABLE:
             this guard one e-stop click logged one "aborting in-flight goal" per
             published message, which read as several skill failures.
             """
+            self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
+            self._latch_for_stop()
+
+        def _latch_for_stop(self) -> None:
+            """Latch and abort the active goal; idempotent while latched."""
             if self._estop_latched:
                 return
             # The in-flight goal aborts at its next guard: the per-tick check, or, for a
@@ -6008,13 +6026,21 @@ if _ROS2_AVAILABLE:
             self._retract_place_declaration()
             self._retract_grasp_declaration()
 
-        def _on_estop_cleared(self, _msg: object) -> None:
+        def _on_estop_cleared(self, msg: object) -> None:
             """Clear the runner latch on /openral/estop_cleared so a new goal runs.
 
             Without this the runner stayed latched after a reset (every goal
-            aborted immediately), mirroring the HAL gap. The reset authority's
-            cooldown gate has already passed by the time this fires.
+            aborted immediately), mirroring the HAL gap. The kernel publishes it
+            only once its cooldown gate has passed, and a release that does not
+            cover every stop this runner holds is refused (ADR-0140).
             """
+            stop_epoch = int(getattr(msg, "stop_epoch", 0))
+            if not self._stop_gate.accept_release(stop_epoch):
+                self.get_logger().warning(
+                    f"rskill_runner.estop_clear_refused stop_epoch={stop_epoch} "
+                    f"needs>={self._stop_gate.floor}: granted before a stop this runner holds."
+                )
+                return
             if not self._estop_latched:
                 return
             self._estop_latched = False

@@ -602,15 +602,15 @@ _Custom MJCF composer + `SCENES.register("openarm_tabletop_pnp")` adapter for th
   - `load_openarm_description() -> RobotDescription` — Resolves the canonical `robots/openarm/robot.yaml` manifest as the single source of truth for actuator metadata. (_assets.py L65)
   - `actuator_specs_from_description(desc) -> list[ActuatorSpec]` — Build the ordered list of MJCF actuator specs (name, joint, ctrlrange, gear, side) from `desc.joints` + `desc.sim.grippers`. Mirrors the OpenArm v2 actuator block but stays robot-data-driven so adding a new joint in `robot.yaml` is enough — no edit here. (_assets.py L104)
   - `motor_actuator_names_from_description(desc) -> list[str]` — Convenience wrapper returning just the actuator names in MJCF order; used by the env's action wiring. Replaces the removed `MOTOR_ACTUATOR_NAMES` module-level tuple. (_assets.py L151)
-  - `_render_actuator_block(specs) -> str` — Render an `<actuator>` XML block from the spec list (motor actuators with per-actuator ctrlrange + gear). (_assets.py L242)
-  - `compose_openarm_tabletop_mjcf(env_cfg) -> str` — Compose the scene MJCF: pulls the v2 bimanual MJCF, substitutes position actuators with the motor block from `_render_actuator_block`, injects scene bodies (table / target / base sites) + the top camera, and lifts the robot bases. (_assets.py L402)
+  - `_render_actuator_block(specs) -> str` — Render an `<actuator>` XML block from the spec list (motor actuators with per-actuator ctrlrange + gear). (_assets.py L244)
+  - `compose_openarm_tabletop_mjcf(env_cfg) -> str` — Compose the scene MJCF: pulls the v2 bimanual MJCF, substitutes position actuators with the motor block from `_render_actuator_block`, injects scene bodies (table / target / base sites) + the top camera, and lifts the robot bases. (_assets.py L404)
   - Module constants `_FALLBACK_TOP_CAMERA_POS / _FALLBACK_TOP_CAMERA_TARGET / _FALLBACK_TOP_CAMERA_FOVY` (L251–L1) — Fallbacks used only when neither `RobotDescription.scene_defaults.top_camera` nor `scene.backend_options.top_camera_*` is set; the canonical defaults live on the robot manifest (`SceneDefaults`/`TopCameraDefaults`).
   - Private helpers: `_look_at_quat`, `_inject_base_center_sites`, `_lift_robot_bases`, `_rename_upstream_wrist_cameras`, `_inject_white_skybox`, `_strip_position_actuators`.
   - `const _SCENE_BODIES` (`_assets.py` L156)
-  - `const _FALLBACK_TOP_CAMERA_TARGET: tuple[float, float, float] = (0.65, 0.0, 0.05)` (`_assets.py` L232)
-  - `const _FALLBACK_TOP_CAMERA_FOVY: float = 65.0` (`_assets.py` L233)
-  - `const _BASE_CENTER_SITES` (`_assets.py` L258)
-  - `const _WHITE_SKYBOX_ASSET` (`_assets.py` L330)
+  - `const _FALLBACK_TOP_CAMERA_TARGET: tuple[float, float, float] = (0.65, 0.0, 0.05)` (`_assets.py` L234)
+  - `const _FALLBACK_TOP_CAMERA_FOVY: float = 65.0` (`_assets.py` L235)
+  - `const _BASE_CENTER_SITES` (`_assets.py` L260)
+  - `const _WHITE_SKYBOX_ASSET` (`_assets.py` L332)
 - `env.py`:
   - `_resolve_state_dim(env_cfg, rskill_manifest=None) -> int` — Derive the observation-state dim from the rSkill manifest's `state_contract.dim` when present, else from `OPENARM_DESCRIPTION.observation_spec.state_shape`. Replaces the removed `_OBS_STATE_DIM` module-level constant so the scene is self-consistent when the rSkill ships a different state contract. (env.py L185)
   - `_resolve_initial_pose_from_rskill(rskill_manifest)` — Read the per-rSkill initial joint pose if the manifest pins one. (env.py L254)

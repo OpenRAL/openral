@@ -6,6 +6,7 @@
 #include "openral_safety_kernel/otel.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -24,6 +26,7 @@
 #include <opentelemetry/trace/scope.h>
 #include <opentelemetry/trace/span.h>
 #include <opentelemetry/trace/tracer.h>
+#include <rmw/rmw.h>
 
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_msgs/msg/key_value.hpp>
@@ -373,6 +376,20 @@ SafetyKernelLifecycleNode::SafetyKernelLifecycleNode(const std::string& node_nam
   // CLAUDE.md §1.4: declare parameters at construction; don't depend on
   // launch-file presence.
   this->declare_parameter<double>("estop_reset_cooldown_s", kDefaultEstopResetCooldownSec);
+  // #847 operator jog: a person moves one joint at a time out of a latched stop,
+  // every step through every open check, a refused step dropped without a latch.
+  // Off by default; sim and real. `jog_control_period_s` is the HAL's row period
+  // (the jog speed cap is per row) and is required when enabled.
+  this->declare_parameter<bool>("jog_enabled", false);
+  this->declare_parameter<double>("jog_max_step_rad", 0.02);
+  this->declare_parameter<double>("jog_max_speed_rad_s", 0.1);
+  this->declare_parameter<double>("jog_control_period_s", 0.0);
+  this->declare_parameter<double>("jog_idle_timeout_s", 60.0);
+  // Joints a jog row holds within their last published command's rows, not at measured:
+  // the grippers (the launch passes every `role: gripper` joint). A jaw closed on an object
+  // measures open of its command; holding it at measured would let go of the object.
+  this->declare_parameter<std::vector<std::string>>("jog_hold_command_joints",
+                                                    std::vector<std::string>{});
   this->declare_parameter<std::int64_t>("chunk_validation_deadline_us",
                                         kDefaultChunkValidationDeadlineUs);
 
@@ -787,6 +804,7 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
     return CallbackReturn::FAILURE;
   }
   envelope_loaded_ = true;
+  jog_envelope_ = envelope_;
   RCLCPP_INFO(this->get_logger(), "envelope loaded from ROS params: robot=%s rskill=%s n_dof=%zu",
               envelope_.robot_name.c_str(), envelope_.rskill_id.c_str(), envelope_.n_dof);
 
@@ -1104,6 +1122,9 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   const std::size_t ndof = envelope_.n_dof;
   q_meas_.assign(ndof, 0.0);
   q_meas_seen_.assign(ndof, false);
+  jog_cmd_lo_.assign(ndof, 0.0);
+  jog_cmd_hi_.assign(ndof, 0.0);
+  jog_cmd_set_.assign(ndof, 0);
   dq_meas_.assign(ndof, 0.0);
   dq_meas_seen_.assign(ndof, 0);
   dq_meas_stamp_ns_.assign(ndof, 0);
@@ -1318,6 +1339,11 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
   // only reports the decision that was already made.
   status_pub_ = this->create_publisher<openral_msgs::msg::SafetyStatus>("/openral/safety_status",
                                                                         safety_status_qos());
+  estop_cleared_pub_ = this->create_publisher<openral_msgs::msg::EstopCleared>(
+      "/openral/estop_cleared", estop_qos());
+  stop_epoch_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               std::chrono::system_clock::now().time_since_epoch())
+                                               .count());
   diagnostics_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "/diagnostics", rclcpp::QoS(rclcpp::KeepLast(1)));
 
@@ -1329,12 +1355,25 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       std::bind(&SafetyKernelLifecycleNode::on_candidate_action, this, std::placeholders::_1));
   estop_sub_ = this->create_subscription<std_msgs::msg::Empty>(
       "/openral/estop", estop_qos(),
-      std::bind(&SafetyKernelLifecycleNode::on_external_estop, this, std::placeholders::_1));
+      [this](const std_msgs::msg::Empty::SharedPtr msg, const rclcpp::MessageInfo& info) {
+        bool own = false;
+        // ADR-0140: a comparison that fails cannot tell the kernel's own copy from a new
+        // stop. Not counting it keeps the count low, which only makes a HAL refuse a release.
+        bool counted = true;
+        if (estop_pub_ != nullptr &&
+            rmw_compare_gids_equal(&info.get_rmw_message_info().publisher_gid,
+                                   &estop_pub_->get_gid(), &own) != RMW_RET_OK) {
+          own = false;
+          counted = false;
+        }
+        on_external_estop(msg, own, counted);
+      });
 
-  // Subscribe /joint_states only when a geometric check is enabled
-  // and the joint-name map is plumbed (otherwise there is nothing to seed).
+  // Subscribe /joint_states only when a geometric check (or the #847 jog, whose rows are
+  // built from the measured pose) is enabled and the joint-name map is plumbed (otherwise
+  // there is nothing to seed).
   if ((self_collision_enabled_ || world_voxel_enabled_ || attached_collision_enabled_ ||
-       force_observer_enabled_) &&
+       force_observer_enabled_ || this->get_parameter("jog_enabled").as_bool()) &&
       !collision_joint_names_.empty()) {
     rclcpp::QoS js_qos(rclcpp::KeepLast(1));
     js_qos.best_effort();
@@ -1394,6 +1433,93 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       "/openral/estop_reset", std::bind(&SafetyKernelLifecycleNode::on_estop_reset, this,
                                         std::placeholders::_1, std::placeholders::_2));
 
+  // #847 operator jog. Every bound is refused outside its range, never clamped.
+  jog_enabled_ = this->get_parameter("jog_enabled").as_bool();
+  jog_max_step_rad_ = this->get_parameter("jog_max_step_rad").as_double();
+  jog_max_speed_rad_s_ = this->get_parameter("jog_max_speed_rad_s").as_double();
+  jog_control_period_s_ = this->get_parameter("jog_control_period_s").as_double();
+  jog_idle_timeout_s_ = this->get_parameter("jog_idle_timeout_s").as_double();
+  jog_active_ = false;
+  jog_in_flight_ = false;
+  if (jog_enabled_) {
+    std::string why;
+    const auto in = [](double v, double lo_excl, double hi) {
+      return std::isfinite(v) && v > lo_excl && v <= hi;
+    };
+    if (!in(jog_max_step_rad_, 0.0, kJogMaxStepCapRad)) {
+      why = "jog_max_step_rad must be in (0, " + std::to_string(kJogMaxStepCapRad) + "]";
+    } else if (!in(jog_max_speed_rad_s_, 0.0, kJogMaxSpeedCapRadS)) {
+      why = "jog_max_speed_rad_s must be in (0, " + std::to_string(kJogMaxSpeedCapRadS) + "]";
+    } else if (!in(jog_control_period_s_, 0.0, 1.0)) {
+      why = "jog_control_period_s must be in (0, 1] (the HAL's row period)";
+    } else if (std::ceil(jog_max_step_rad_ / (jog_max_speed_rad_s_ * jog_control_period_s_)) *
+                   jog_control_period_s_ >
+               kJogMaxRampS - kJogRampHeadroomS + 1e-9) {
+      // The same interval count a full step's ramp is built with (on_jog_step): its last row
+      // is due that many periods after admission.
+      why = "a full jog step's last row, ceil(jog_max_step_rad / (jog_max_speed_rad_s * "
+            "jog_control_period_s)) periods after admission, is due later than " +
+            std::to_string(kJogMaxRampS - kJogRampHeadroomS) +
+            " s (a ramp's rows are checked once, at admission, and none plays after " +
+            std::to_string(kJogMaxRampS) + " s)";
+    } else if (jog_max_step_rad_ / (jog_max_speed_rad_s_ * jog_control_period_s_) > kJogMaxRows) {
+      why = "jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s) exceeds " +
+            std::to_string(static_cast<int>(kJogMaxRows)) + " rows";
+    } else if (!in(jog_idle_timeout_s_, 0.0, kJogIdleTimeoutCapS)) {
+      why = "jog_idle_timeout_s must be in (0, " + std::to_string(kJogIdleTimeoutCapS) + "]";
+    } else if (joint_name_to_dof_.empty()) {
+      why = "it needs collision_joint_names (a jog step names its joint)";
+    } else if (!collision_base_dofs_.empty()) {
+      // A jog row commands every dof; a base column is not a hold on every HAL (a base
+      // that takes only twists refuses the row). Base and mobile-arm jog: #847 follow-up.
+      why = "a robot with base dofs (collision_base_dofs) cannot be jogged yet";
+    }
+    jog_hold_dofs_.clear();
+    // A named copy: range-for over the temporary Parameter's array would dangle (see
+    // collision_base_dofs above).
+    const std::vector<std::string> hold_names =
+        this->get_parameter("jog_hold_command_joints").as_string_array();
+    for (const auto& name : hold_names) {
+      const auto it = joint_name_to_dof_.find(name);
+      if (it == joint_name_to_dof_.end() || it->second < 0 ||
+          static_cast<std::size_t>(it->second) >= envelope_.n_dof) {
+        if (why.empty()) {
+          why = "jog_hold_command_joints names " + name + ", not a collision joint";
+        }
+        break;
+      }
+      jog_hold_dofs_.push_back(it->second);
+    }
+    if (!why.empty()) {
+      RCLCPP_ERROR(this->get_logger(), "jog_enabled refused: %s", why.c_str());
+      envelope_loaded_ = false;
+      return CallbackReturn::FAILURE;
+    }
+    jog_start_srv_ = this->create_service<openral_msgs::srv::JogSession>(
+        "/openral/jog_start", std::bind(&SafetyKernelLifecycleNode::on_jog_start, this,
+                                        std::placeholders::_1, std::placeholders::_2));
+    jog_stop_srv_ = this->create_service<openral_msgs::srv::JogSession>(
+        "/openral/jog_stop", std::bind(&SafetyKernelLifecycleNode::on_jog_stop, this,
+                                       std::placeholders::_1, std::placeholders::_2));
+    // Control-class QoS: one step is one command, never replayed late.
+    rclcpp::QoS jog_qos(rclcpp::KeepLast(1));
+    jog_qos.reliable();
+    jog_qos.durability_volatile();
+    jog_step_sub_ = this->create_subscription<openral_msgs::msg::JogStep>(
+        "/openral/jog_step", jog_qos,
+        std::bind(&SafetyKernelLifecycleNode::on_jog_step, this, std::placeholders::_1));
+    jog_play_timer_ =
+        this->create_wall_timer(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::duration<double>(jog_control_period_s_)),
+                                std::bind(&SafetyKernelLifecycleNode::play_jog_row, this));
+    jog_play_timer_->cancel();
+    RCLCPP_INFO(this->get_logger(),
+                "safety.jog_enabled max_step_rad=%g max_speed_rad_s=%g period_s=%g "
+                "idle_timeout_s=%g",
+                jog_max_step_rad_, jog_max_speed_rad_s_, jog_control_period_s_,
+                jog_idle_timeout_s_);
+  }
+
   diagnostics_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), std::bind(&SafetyKernelLifecycleNode::publish_diagnostics, this));
 
@@ -1411,6 +1537,7 @@ SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
   failure_pub_->on_activate();
   diagnostics_pub_->on_activate();
   status_pub_->on_activate();
+  estop_cleared_pub_->on_activate();
   // Hazard-log HZ-0096-1 mitigation 1 — publish a fresh SafetyStatus on
   // EVERY activation, not only on the next fault. TRANSIENT_LOCAL means a
   // consumer that was already connected before this process restarted keeps
@@ -1432,8 +1559,12 @@ SafetyKernelLifecycleNode::on_activate(const rclcpp_lifecycle::State& state) {
 
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::on_deactivate(const rclcpp_lifecycle::State& state) {
+  // #847: an open jog session ends latched, while the estop and status publishers can still
+  // tell the HAL; an inactive kernel publishes nothing a jog step could move.
+  end_jog("deactivated", true);
   safe_pub_->on_deactivate();
   estop_pub_->on_deactivate();
+  estop_cleared_pub_->on_deactivate();
   failure_pub_->on_deactivate();
   diagnostics_pub_->on_deactivate();
   status_pub_->on_deactivate();
@@ -1450,6 +1581,13 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   provider_links_.clear();
   provider_status_ = "none";
   estop_reset_srv_.reset();
+  jog_start_srv_.reset();
+  jog_stop_srv_.reset();
+  jog_step_sub_.reset();
+  stop_jog_playback();
+  jog_play_timer_.reset();
+  jog_active_ = false;
+  jog_in_flight_ = false;
   candidate_sub_.reset();
   estop_sub_.reset();
   voxel_sub_.reset();
@@ -1462,6 +1600,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   estop_pub_.reset();
   failure_pub_.reset();
   status_pub_.reset();
+  estop_cleared_pub_.reset();
   attachment_applied_pub_.reset();
   diagnostics_pub_.reset();
   envelope_loaded_ = false;
@@ -1580,6 +1719,23 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     span->End();
     return;
   }
+  // #847: while an operator jog session is open, the operator owns the robot. Any chunk
+  // that is not a jog step (a policy, a homing skill) is dropped without a latch.
+  if (jog_active_ && !jog_in_flight_) {
+    ++chunks_dropped_;
+    last_drop_reason_ = "jog_active";
+    // A standing refusal is the operator's last verdict: a policy drop never hides it (#847
+    // review). The next admitted step or played ramp puts DROP_JOG_ACTIVE back.
+    if (status_msg_.drop_reason != openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED) {
+      set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                        "operator jog active: only /openral/jog_step moves the robot",
+                        msg->rskill_id, msg->trace_id);
+    }
+    span->SetAttribute("safety.severity", "warn");
+    span->SetAttribute("safety.drop_reason", "jog_active");
+    span->End();
+    return;
+  }
   if (!envelope_loaded_) {
     // No envelope; every chunk is a failure but we treat it as a
     // configuration error rather than a runtime estop trigger — the
@@ -1610,7 +1766,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
   view.ee_name = msg->ee_name.data();
   view.ee_name_size = msg->ee_name.size();
 
-  const auto result = validate(view, envelope_);
+  const auto result = validate(view, jog_in_flight_ ? jog_envelope_ : envelope_);
   if (result) {
     // Geometric collision over the chunk horizon (self + world).
     // Runs only for absolute joint-position chunks (the rows are full joint
@@ -1676,7 +1832,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         v.set_field(stale_input != nullptr ? stale_input : reason);
         v.offending_value = age_ms;
         v.limit_value = limit_ms;
-        publish_failure_trigger(*msg, v);
+        // #847: a jog step's unavailable input is the operator's probe, not an autonomous
+        // fault: nothing autonomous reacts to it (as on the collision and envelope paths).
+        if (!jog_in_flight_) {
+          publish_failure_trigger(*msg, v);
+        }
         // ADR-0096 — the FailureTrigger above is VOLATILE, so a subscriber
         // that connects after the fact misses it entirely and it carries no
         // notion of current state. The latched status carries both, and its
@@ -1954,6 +2114,19 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
         const std::string a = name_str(na);
         const std::string b = name_str(nb);
+        if (jog_in_flight_) {
+          // #847: a jog step that fails a collision check never moved anything, and
+          // the operator owns the robot: dropped, logged, never latched. No
+          // FailureTrigger: nothing autonomous should react to an operator's probe.
+          ++chunks_dropped_;
+          span->SetAttribute("safety.severity", "warn");
+          span->SetAttribute("safety.drop_reason", "jog_refused");
+          set_distance_attribute(span, "safety.violation_value", hit.min_distance);
+          span->End();
+          refuse_jog_step(std::string(kind) + " " + a + " " + b + " step=" + std::to_string(step) +
+                          " min_distance_m=" + std::to_string(hit.min_distance));
+          return;
+        }
         ++chunks_dropped_;
         // Advisory band (#176): a declared payload's own receptacle contact is
         // refused, not latched — chunk dropped, skill may retry, instead of an
@@ -2014,6 +2187,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         }
         last_drop_reason_ = "collision";
         fault_latch_ = true;
+        ++stop_epoch_;  // ADR-0140: the /openral/estop published below
         last_estop_at_ = std::chrono::steady_clock::now();
         publish_collision_failure(*msg, kind, a, b, step, hit, q_fk_);
         set_safety_status(true, openral_msgs::msg::SafetyStatus::KIND_COLLISION, kind,
@@ -2694,6 +2868,11 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           return check_config(q_check_.data(), step, 0.0, ws_partner);
         };
         const auto check_rows = [&]() -> bool {
+          // #847: a jog row may hold a joint a hair past its limit at the limit; the
+          // measured pose itself is checked too, so that correction never hides a contact.
+          if (jog_in_flight_ && check_config(q_meas_.data(), 0, 0.0, ws_plain)) {
+            return true;
+          }
           for (std::uint16_t s = 0; s < view.horizon; ++s) {
             const double* row = view.flat_data + static_cast<std::size_t>(s) * robot_ndof;
             if (!slot_row) {
@@ -2756,7 +2935,8 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // latch, and the next chunk is judged afresh. Jaw joints keep their command
         // (a hold must not drop the payload). Any other reason stops as before.
         bool rows_checked = false;
-        if (workspace_brake_enabled_ &&
+        // #847: never for a jog step: a hold in its place is not the step the operator asked for.
+        if (workspace_brake_enabled_ && !jog_in_flight_ &&
             (voxel_grid_.workspace_region.valid || ws_provider_measure_) &&
             workspace_speed_measured_) {
           // Holds are counted per commanded joint (#349 review): with slot dispatch the
@@ -3027,7 +3207,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
                 }
               }
             }
-            safe_pub_->publish(scaled_chunk_);
+            publish_safe(scaled_chunk_);
             ++workspace_brakes_;
             // A brake is an accept of the scaled chunk: the status says so, and the
             // tick's later slots are checked against what this slot now commits
@@ -3245,7 +3425,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
     // overwhelmingly common case) is two integer comparisons inside
     // set_safety_status, no string touched, no publish, no allocation.
     // (A hold standing on other joints keeps its HOLD_WORKSPACE: this chunk is another arm's.)
-    if (!workspace_hold_standing(msg->trace_id)) {
+    // #847: not for a jog step: the session is still open (on_jog_step publishes
+    // DROP_JOG_ACTIVE), and a DROP_NONE in between reads as the robot handed back.
+    if (!jog_in_flight_ && !workspace_hold_standing(msg->trace_id)) {
       set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE, "chunk accepted",
                         msg->rskill_id, msg->trace_id);
     }
@@ -3322,7 +3504,7 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           value *= scale;
         }
       }
-      safe_pub_->publish(scaled_chunk_);
+      publish_safe(scaled_chunk_);
       ++chunks_scaled_;
       // Transition-gated, not per chunk. This is the accept path, which runs at
       // 30-200 Hz and whose pass-through case is documented as touching no
@@ -3347,7 +3529,16 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         last_logged_scale_ = 1.0;
         RCLCPP_INFO(this->get_logger(), "safety.collision_scaled scale=1 (cleared the band)");
       }
-      safe_pub_->publish(*msg);
+      publish_safe(*msg);
+    }
+    // #847: a gripper-mode command is in the HAL's gripper units, not the joint's: the
+    // kernel no longer knows the jaw's command in joint units, and measured would loosen a
+    // grip, so a jog is refused until a joint-position command names the jaw again.
+    if ((mode == ControlMode::kGripperBinary || mode == ControlMode::kGripperPosition) &&
+        safe_pub_ != nullptr && safe_pub_->is_activated()) {
+      for (const int d : jog_hold_dofs_) {
+        jog_cmd_set_[static_cast<std::size_t>(d)] = kJogHoldUnknown;
+      }
     }
     ++chunks_passed_;
     // An accepted chunk is what "the payload backed off" looks like from here,
@@ -3363,9 +3554,22 @@ void SafetyKernelLifecycleNode::on_candidate_action(
 
   // Violation: drop + publish failure + fire estop + latch.
   const Violation& v = result.error();
+  if (jog_in_flight_) {
+    // #847: an out-of-envelope jog step is dropped without a latch (see report()).
+    ++chunks_dropped_;
+    span->SetAttribute("safety.severity", "warn");
+    span->SetAttribute("safety.drop_reason", "jog_refused");
+    span->SetAttribute("safety.violation_reason", v.field);
+    span->End();
+    refuse_jog_step(std::string("envelope ") + v.field + " joint=" + std::to_string(v.joint_index) +
+                    " value=" + std::to_string(v.offending_value) +
+                    " limit=" + std::to_string(v.limit_value));
+    return;
+  }
   ++chunks_dropped_;
   last_drop_reason_ = violation_kind_field(v.kind);
   fault_latch_ = true;
+  ++stop_epoch_;  // ADR-0140: the /openral/estop published below
   last_estop_at_ = std::chrono::steady_clock::now();
 
   publish_failure_trigger(*msg, v);
@@ -3935,6 +4139,8 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
   const std::string& joint = external_torque_msg_.name[dof];
   last_drop_reason_ = "force";
   fault_latch_ = true;
+  ++stop_epoch_;             // ADR-0140: the /openral/estop published below
+  end_jog_on_stop("force");  // #847: any stop ends a jog session, and its unplayed rows
   last_estop_at_ = std::chrono::steady_clock::now();
   clear_workspace_commands(ResetReason::kLatch);
 
@@ -3960,10 +4166,19 @@ void SafetyKernelLifecycleNode::trip_force_limit(std::size_t dof, double residua
                joint.c_str(), residual_nm, limit_nm, envelope_.rskill_id.c_str());
 }
 
-void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/) {
+void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::SharedPtr /*msg*/,
+                                                  bool own, bool counted) {
+  end_jog_on_stop("estop");  // #847: any stop ends a jog session, and its unplayed rows
+  // The reset / jog cooldown runs from the newest stop received, latched already or not
+  // (#877 review); the kernel's own latch publication started it when it latched.
+  if (!own || !fault_latch_) {
+    last_estop_at_ = std::chrono::steady_clock::now();
+  }
+  if (!own && counted) {
+    ++stop_epoch_;  // ADR-0140: a foreign stop; the kernel's own was counted when it latched
+  }
   if (!fault_latch_) {
     fault_latch_ = true;
-    last_estop_at_ = std::chrono::steady_clock::now();
     last_drop_reason_ = "external_estop";
     clear_workspace_commands(ResetReason::kExternalEstop);
     // ADR-0096 — /openral/estop is a bare std_msgs/Empty, so the publisher
@@ -3982,22 +4197,56 @@ void SafetyKernelLifecycleNode::on_estop_reset(
     const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
     const std_srvs::srv::Trigger::Response::SharedPtr response) {
   if (!fault_latch_) {
+    // A HAL or runner may hold a stop this kernel never latched for: release what the
+    // kernel has seen; a stop it never saw keeps them latched (ADR-0140).
+    publish_estop_cleared("not_latched");
     response->success = true;
     response->message = "no estop to reset";
     return;
   }
-  const auto now = std::chrono::steady_clock::now();
-  const auto elapsed = now - last_estop_at_;
-  const auto cooldown = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-      std::chrono::duration<double>(estop_reset_cooldown_s_));
-  if (elapsed < cooldown) {
+  std::string why;
+  if (!reset_cooldown_elapsed(why)) {
     response->success = false;
-    std::ostringstream oss;
-    const double sec = std::chrono::duration<double>(elapsed).count();
-    oss << "cooldown not elapsed (" << sec << "s < " << estop_reset_cooldown_s_ << "s)";
-    response->message = oss.str();
+    response->message = why;
     return;
   }
+  clear_latch();
+  // ADR-0096 clear transition — the durable value must follow recovery, or a
+  // late-joining consumer would read a cleared kernel as still latched.
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
+                    "estop cleared via /openral/estop_reset", kNoCorrelationId, kNoCorrelationId);
+  publish_estop_cleared("estop_reset");
+  response->success = true;
+  response->message = "estop cleared";
+  RCLCPP_INFO(this->get_logger(), "safety.estop_reset succeeded");
+}
+
+bool SafetyKernelLifecycleNode::reset_cooldown_elapsed(std::string& why) const {
+  const auto elapsed = std::chrono::steady_clock::now() - last_estop_at_;
+  const auto cooldown = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(estop_reset_cooldown_s_));
+  if (elapsed >= cooldown) {
+    return true;
+  }
+  std::ostringstream oss;
+  const double sec = std::chrono::duration<double>(elapsed).count();
+  oss << "cooldown not elapsed (" << sec << "s < " << estop_reset_cooldown_s_ << "s)";
+  why = oss.str();
+  return false;
+}
+
+void SafetyKernelLifecycleNode::publish_estop_cleared(const char* reason) {
+  if (estop_cleared_pub_ == nullptr || !estop_cleared_pub_->is_activated()) {
+    return;  // services exist only while active; nothing to release before that
+  }
+  openral_msgs::msg::EstopCleared msg;
+  msg.header.stamp = this->now();
+  msg.stop_epoch = stop_epoch_;
+  msg.reason = reason;
+  estop_cleared_pub_->publish(msg);
+}
+
+void SafetyKernelLifecycleNode::clear_latch() {
   fault_latch_ = false;
   last_drop_reason_.clear();
   clear_workspace_commands(ResetReason::kEstopReset);
@@ -4006,16 +4255,532 @@ void SafetyKernelLifecycleNode::on_estop_reset(
   // again; the residual that latched is not carried across the reset.
   reset_force_observer(force_state_);
   force_last_sample_ns_ = 0;
-  // ADR-0096 clear transition — the durable value must follow recovery, or a
-  // late-joining consumer would read a cleared kernel as still latched.
-  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
-                    "estop cleared via /openral/estop_reset", kNoCorrelationId, kNoCorrelationId);
+}
+
+void SafetyKernelLifecycleNode::on_jog_start(
+    const openral_msgs::srv::JogSession::Request::SharedPtr /*request*/,
+    const openral_msgs::srv::JogSession::Response::SharedPtr response) {
+  // One session at a time, held by its opener: never handed to a second caller.
+  if (jog_active_ && !fault_latch_) {
+    response->success = false;
+    response->message = "a jog session is already open (an E-STOP ends it, whoever holds it)";
+    return;
+  }
+  if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
+    response->success = false;
+    response->message = "the safety kernel is not active";
+    return;
+  }
+  // A jog is a recovery from a stop, never a way around a running policy.
+  if (!fault_latch_) {
+    response->success = false;
+    response->message = "nothing latched: a jog session opens only from a stop";
+    return;
+  }
+  std::string why;
+  if (!reset_cooldown_elapsed(why)) {
+    response->success = false;
+    response->message = why;
+    return;
+  }
+  // The id first: if it cannot be made, the latch stays set and nothing opens.
+  std::string session_id;
+  try {
+    session_id = new_jog_session_id();
+  } catch (const std::exception& e) {
+    response->success = false;
+    response->message = std::string("could not make a session id: ") + e.what();
+    return;
+  }
+  const std::string latched_by = last_drop_reason_.empty() ? "-" : last_drop_reason_;
+  clear_latch();
+  stop_jog_playback();     // a new session never plays an earlier session's rows
+  jog_row_valid_ = false;  // nor holds at an earlier session's row
+  jog_session_id_ = std::move(session_id);
+  jog_active_ = true;
+  jog_last_at_ = std::chrono::steady_clock::now();
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                    "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
+                    kNoCorrelationId);
+  publish_estop_cleared("jog_start");
   response->success = true;
-  response->message = "estop cleared";
-  RCLCPP_INFO(this->get_logger(), "safety.estop_reset succeeded");
+  response->message = "jog active";
+  response->session_id = jog_session_id_;
+  RCLCPP_WARN(this->get_logger(),
+              "safety.jog_started latched_by=%s max_step_rad=%g idle_timeout_s=%g",
+              latched_by.c_str(), jog_max_step_rad_, jog_idle_timeout_s_);
+}
+
+void SafetyKernelLifecycleNode::on_jog_stop(
+    const openral_msgs::srv::JogSession::Request::SharedPtr request,
+    const openral_msgs::srv::JogSession::Response::SharedPtr response) {
+  if (!jog_active_) {
+    response->success = true;
+    response->message = "no jog active";
+    return;
+  }
+  if (request->session_id.empty() || request->session_id != jog_session_id_) {
+    response->success = false;
+    response->message = "not this session's id: only its opener ends it (an E-STOP ends any)";
+    RCLCPP_WARN(this->get_logger(), "safety.jog_stop refused: a foreign session id");
+    return;
+  }
+  if (end_jog_if_idle()) {  // expired before Done arrived: never handed back unlatched
+    response->success = false;
+    response->message = "the session had idled out: re-latched (reset or start a new jog)";
+    return;
+  }
+  end_jog("operator", false);
+  response->success = true;
+  response->message = "jog ended";
+}
+
+bool SafetyKernelLifecycleNode::end_jog_if_idle() {
+  if (!jog_active_ ||
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - jog_last_at_).count() <=
+          jog_idle_timeout_s_) {
+    return false;
+  }
+  end_jog("idle_timeout", true);
+  return true;
+}
+
+void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChunk& chunk) {
+  if (!jog_in_flight_) {
+    safe_pub_->publish(chunk);
+    if (safe_pub_->is_activated()) {  // an inactive lifecycle publisher sends nothing
+      record_jog_hold(chunk);
+    }
+    return;
+  }
+  // A whole checked ramp is not one command on every HAL (ALOHA plays row 0, the MuJoCo
+  // twin applies the last row for one period): the kernel plays it, one row per period.
+  jog_play_ = chunk;
+  jog_row_ = chunk;  // sized here, once per step: a played row copies values, never allocates
+  jog_row_.horizon = 1;
+  jog_row_.flat.resize(chunk.n_dof);
+  jog_play_next_ = 0;
+  jog_playing_ = true;
+  jog_play_admitted_at_ = std::chrono::steady_clock::now();
+  play_jog_row();
+}
+
+void SafetyKernelLifecycleNode::play_jog_row() {
+  if (!jog_playing_) {
+    return;
+  }
+  // Every row was checked with the chunk; a stop since (E-stop, latch, session end,
+  // deactivate) drops the rest unplayed.
+  if (end_jog_if_idle() || !jog_active_ || fault_latch_ || safe_pub_ == nullptr ||
+      !safe_pub_->is_activated()) {
+    stop_jog_playback();
+    return;
+  }
+  // The rows' collision check is admission-time evidence for kJogMaxRampS: a row the timer
+  // would publish later (a late executor) is dropped with the rest, never played stale.
+  if (std::chrono::duration<double>(std::chrono::steady_clock::now() - jog_play_admitted_at_)
+          .count() > kJogMaxRampS) {
+    stop_jog_playback();
+    RCLCPP_WARN(this->get_logger(),
+                "safety.jog_ramp_truncated played=%zu of %u rows (past the %g s ramp)",
+                jog_play_next_, static_cast<unsigned>(jog_play_.horizon), kJogMaxRampS);
+    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                      "operator jog active: only /openral/jog_step moves the robot",
+                      kNoCorrelationId, kNoCorrelationId);
+    return;
+  }
+  const std::size_t n = jog_play_.n_dof;
+  const auto first = jog_play_.flat.begin() + static_cast<std::ptrdiff_t>(jog_play_next_ * n);
+  std::copy(first, first + static_cast<std::ptrdiff_t>(n), jog_row_.flat.begin());
+  jog_row_.header.stamp = this->now();
+  safe_pub_->publish(jog_row_);
+  // What the HAL was last commanded is this row, not the ramp's end: a stop before the end
+  // (E-stop, done, idle) must not leave a gripper hold or a workspace hold at an unplayed row.
+  record_workspace_hold(jog_row_.flat.data(), 1, n, true);
+  // The workspace command cache too: admission recorded the ramp's end, due once it has
+  // played; a ramp cut short (Done, a stop, the 1 s cap) must not leave that unplayed end
+  // as the next chunk's previous row (#877 review).
+  if (workspace_contact_enabled_) {
+    const std::int64_t played_ns = this->now().nanoseconds();
+    for (std::size_t d = 0; d < n && d < workspace_cmd_q_.size(); ++d) {
+      workspace_cmd_q_[d] = jog_row_.flat[d];
+      workspace_cmd_due_ns_[d] = played_ns;
+      workspace_cmd_set_[d] = 1;
+    }
+  }
+  record_jog_hold(jog_row_);
+  jog_row_valid_ = true;
+  // The next row is due one period after this publication, not after the timer's previous
+  // deadline (a late callback would otherwise be followed at once by the next row).
+  if (jog_play_timer_ != nullptr) {
+    jog_play_timer_->reset();
+  }
+  if (++jog_play_next_ >= jog_play_.horizon) {
+    stop_jog_playback();
+    // A step refused while this one played left DROP_JOG_REFUSED up; the session is open.
+    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                      "operator jog active: only /openral/jog_step moves the robot",
+                      kNoCorrelationId, kNoCorrelationId);
+  }
+}
+
+void SafetyKernelLifecycleNode::record_jog_hold(const openral_msgs::msg::ActionChunk& chunk) {
+  // #847: each held joint's last PUBLISHED position command (its last row), kept across
+  // latches: a jog holds the jog_hold_command_joints (the grippers) there, not at measured.
+  // Recorded at publication, whatever checks ran, so a row never sent is never held.
+  if (jog_hold_dofs_.empty() || chunk.horizon == 0 ||
+      (chunk.control_mode != static_cast<std::uint8_t>(ControlMode::kJointPosition) &&
+       chunk.control_mode != static_cast<std::uint8_t>(ControlMode::kJointTrajectory))) {
+    return;
+  }
+  const std::size_t n = chunk.n_dof;
+  if (chunk.flat.size() < static_cast<std::size_t>(chunk.horizon) * n) {
+    return;
+  }
+  const double* rows = chunk.flat.data();
+  for (const int d : jog_hold_dofs_) {
+    const auto i = static_cast<std::size_t>(d);
+    if (i >= n || i >= jog_cmd_lo_.size()) {
+      continue;
+    }
+    bool commanded = chunk.joint_names.empty();   // a full row commands every dof
+    for (const auto& name : chunk.joint_names) {  // a slot row: only the joints it names
+      const auto it = joint_name_to_dof_.find(name);
+      if (it != joint_name_to_dof_.end() && it->second == d) {
+        commanded = true;
+        break;
+      }
+    }
+    if (commanded) {
+      double lo = rows[i];
+      double hi = rows[i];
+      for (std::size_t s = 1; s < static_cast<std::size_t>(chunk.horizon); ++s) {
+        lo = std::min(lo, rows[s * n + i]);
+        hi = std::max(hi, rows[s * n + i]);
+      }
+      jog_cmd_lo_[i] = lo;
+      jog_cmd_hi_[i] = hi;
+      // Rows that differ at all: which one the HAL executes is the HAL's (row 0, the last,
+      // or each in turn), so the jaw's target is unknown (#877 review).
+      jog_cmd_set_[i] = hi != lo ? kJogHoldAmbiguous : 1;
+    }
+  }
+}
+
+void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
+  stop_jog_playback();
+  jog_session_id_.clear();
+  if (!jog_active_) {
+    return;
+  }
+  jog_active_ = false;
+  RCLCPP_WARN(this->get_logger(),
+              "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=0 (the stop latched)",
+              reason, static_cast<unsigned long long>(jog_steps_admitted_),
+              static_cast<unsigned long long>(jog_steps_refused_));
+}
+
+void SafetyKernelLifecycleNode::stop_jog_playback() noexcept {
+  const bool cut_short = jog_playing_;
+  jog_playing_ = false;
+  if (jog_play_timer_ != nullptr) {
+    jog_play_timer_->cancel();
+  }
+  // A ramp cut short never published its last row, yet the provider saw that row as the
+  // accepted candidate's end (end_candidate at admission): it forgets its chain, as on a
+  // refusal, so its next check never starts from an unplayed command (#877 review).
+  if (cut_short && provider_ != nullptr) {
+    provider_->on_reset(ResetReason::kOther);
+  }
+}
+
+std::string SafetyKernelLifecycleNode::new_jog_session_id() {
+  // 128 random bits as hex: a key a caller cannot guess, not a secret against the graph
+  // (SROS2 is what keeps non-operators off /openral/jog_step and the jog services).
+  std::random_device rd;
+  std::ostringstream oss;
+  oss << std::hex << std::setfill('0');
+  for (int i = 0; i < 4; ++i) {
+    oss << std::setw(8) << static_cast<std::uint32_t>(rd());
+  }
+  return oss.str();
+}
+
+void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
+  stop_jog_playback();
+  jog_session_id_.clear();
+  if (!jog_active_) {
+    return;
+  }
+  jog_active_ = false;
+  RCLCPP_WARN(this->get_logger(),
+              "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=%d", reason,
+              static_cast<unsigned long long>(jog_steps_admitted_),
+              static_cast<unsigned long long>(jog_steps_refused_), static_cast<int>(relatch));
+  if (relatch) {
+    fault_latch_ = true;
+    last_drop_reason_ = "jog_idle";
+    ++stop_epoch_;  // ADR-0140: the /openral/estop published below
+    last_estop_at_ = std::chrono::steady_clock::now();
+    clear_workspace_commands(ResetReason::kLatch);
+    set_safety_status(true, openral_msgs::msg::SafetyStatus::DROP_JOG_IDLE,
+                      (std::string("operator jog ended: ") + reason + "; re-latched").c_str(),
+                      kNoCorrelationId, kNoCorrelationId);
+    std_msgs::msg::Empty estop_msg;
+    estop_pub_->publish(estop_msg);
+    return;
+  }
+  set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_NONE,
+                    (std::string("operator jog ended: ") + reason).c_str(), kNoCorrelationId,
+                    kNoCorrelationId);
+}
+
+void SafetyKernelLifecycleNode::refuse_jog_step(const std::string& detail) {
+  ++jog_steps_refused_;
+  last_drop_reason_ = "jog_refused";
+  // Every refusal, not only the first of a run (set_safety_status publishes transitions
+  // only): the operator reads each step's verdict here. Operator-paced, so never a flood.
+  status_msg_.latched = false;
+  status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_REFUSED;
+  // "jog step <n> refused: ..." / "jog step <n> admitted: ...": n counts every verdict, so a
+  // client that sent one step tells its own verdict from an earlier one (the dashboard does).
+  status_msg_.detail = jog_verdict_label() + " refused: " + detail;
+  status_msg_.rskill_id = kNoCorrelationId;
+  status_msg_.trace_id = kNoCorrelationId;
+  publish_safety_status_now();
+  RCLCPP_WARN(this->get_logger(), "safety.jog_refused %s (no latch)", detail.c_str());
+}
+
+std::string SafetyKernelLifecycleNode::jog_verdict_label() const {
+  std::string label = "jog step " + std::to_string(jog_steps_admitted_ + jog_steps_refused_);
+  if (!jog_step_tag_.empty()) {
+    label += " id=" + jog_step_tag_;
+  }
+  return label;
+}
+
+void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::SharedPtr msg) {
+  if (msg == nullptr) {
+    return;
+  }
+  if (fault_latch_) {
+    end_jog_on_stop("latched");
+  }
+  if (!jog_active_) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "safety.jog_step ignored: no jog session (call /openral/jog_start)");
+    return;
+  }
+  // Only the session's opener moves the robot. A foreign step is ignored, never a verdict
+  // on the holder's status, and never keeps the session from idling out.
+  if (msg->session_id.empty() || msg->session_id != jog_session_id_) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                         "safety.jog_step ignored: not the open session's id");
+    return;
+  }
+  // The sender's step id, echoed in this step's verdict: kept only if it is a short token,
+  // so it can never forge or garble the verdict text.
+  jog_step_tag_.clear();
+  if (msg->step_id.size() <= 64 &&
+      std::all_of(msg->step_id.begin(), msg->step_id.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-';
+      })) {
+    jog_step_tag_ = msg->step_id;
+  }
+  // An expired session is never renewed by a step that beats the 1 Hz idle check to it.
+  if (end_jog_if_idle()) {
+    return;
+  }
+  jog_last_at_ = std::chrono::steady_clock::now();
+  if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
+    refuse_jog_step("the safety kernel is not active");
+    return;
+  }
+  if (jog_playing_) {
+    refuse_jog_step("the previous step is still playing");
+    return;
+  }
+  // One finite non-zero step within the cap. Anything else is refused whole.
+  if (!std::isfinite(msg->delta) || msg->delta == 0.0 || std::abs(msg->delta) > jog_max_step_rad_) {
+    refuse_jog_step("a jog step is one finite non-zero delta within +-" +
+                    std::to_string(jog_max_step_rad_) + " rad");
+    return;
+  }
+  const std::string& joint = msg->joint;
+  const double delta = msg->delta;
+  const auto it = joint_name_to_dof_.find(joint);
+  const std::size_t ndof = envelope_.n_dof;
+  if (it == joint_name_to_dof_.end() || it->second < 0 ||
+      static_cast<std::size_t>(it->second) >= ndof) {
+    refuse_jog_step("unknown joint " + joint);
+    return;
+  }
+  const auto dof = static_cast<std::size_t>(it->second);
+  // FK zeroes the base dofs, so no check here sees a base step: refused (#847 follow-up).
+  if (std::find(collision_base_dofs_.begin(), collision_base_dofs_.end(), it->second) !=
+      collision_base_dofs_.end()) {
+    refuse_jog_step("joint " + joint + " is a base dof; base jog is not supported");
+    return;
+  }
+  // Every other joint is held at its measured value, so every one must be measured now:
+  // each dof's own receipt within the state deadline, not only the FK dofs'.
+  const std::int64_t now_ns = this->now().nanoseconds();
+  const bool every_dof_fresh = [&] {
+    for (std::size_t i = 0; i < ndof; ++i) {
+      if (i >= q_meas_seen_.size() || !q_meas_seen_[i] || i >= dq_meas_stamp_ns_.size()) {
+        return false;
+      }
+      const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[i];
+      if (age_ns < 0 || static_cast<double>(age_ns) > collision_state_deadline_s_ * 1e9) {
+        return false;
+      }
+    }
+    return true;
+  }();
+  if (!measured_state_fresh() || !every_dof_fresh) {
+    refuse_jog_step("measured joint state is stale or incomplete");
+    return;
+  }
+  // The pose every row holds: the measured one, but a joint resting a hair past its position
+  // limit (encoder noise on an arm parked at a stop) is held at the limit. Further past than
+  // kJogLimitNoiseRad the correction would be an unramped jump, so the joint is held where it
+  // measures: jog_envelope_ lets a row hold it there or step it back in, never further out
+  // (an arm hanging past its limit at a stop is a pose jog must recover). The measured pose
+  // itself is still collision-checked, see check_rows.
+  std::vector<double> q_ref(q_meas_.begin(), q_meas_.begin() + static_cast<std::ptrdiff_t>(ndof));
+  const auto& lo = envelope_.joint_position_min;
+  const auto& hi = envelope_.joint_position_max;
+  double max_correction = 0.0;
+  for (std::size_t i = 0; i < ndof; ++i) {
+    const double held =
+        std::clamp(q_ref[i], i < lo.size() ? lo[i] : -std::numeric_limits<double>::infinity(),
+                   i < hi.size() ? hi[i] : std::numeric_limits<double>::infinity());
+    if (std::abs(held - q_ref[i]) > kJogLimitNoiseRad) {
+      continue;  // held where it measures (jog_envelope_)
+    }
+    max_correction = std::max(max_correction, std::abs(held - q_ref[i]));
+    q_ref[i] = held;
+  }
+  // From a session's second step on, every joint starts at this session's last played row:
+  // that is what the HAL is commanded, so row 0 never jumps, and re-holding at measured each
+  // step would let tracking error under load add up a step at a time (#847 review). The row
+  // passed the envelope; the measured pose is still checked (check_rows), and the jogged
+  // joint's travel from measured stays capped below, so a command never runs ahead of an
+  // arm that does not follow. (A threshold falling back to measured would itself jump.)
+  if (jog_row_valid_ && jog_row_.flat.size() >= ndof) {
+    max_correction = 0.0;
+    std::copy(jog_row_.flat.begin(), jog_row_.flat.begin() + static_cast<std::ptrdiff_t>(ndof),
+              q_ref.begin());
+  }
+  // Grippers held at their last published command (it passed the envelope): a jaw closed on
+  // an object keeps its squeeze. Never commanded since configure: measured, as above. A
+  // jaw whose last chunk moved has no known target: only a step of that jaw itself is
+  // admitted (from measured), which leaves it a known one-row command (#877 review).
+  for (const int d : jog_hold_dofs_) {
+    const auto i = static_cast<std::size_t>(d);
+    if (jog_cmd_set_[i] == kJogHoldAmbiguous) {
+      if (i == dof) {
+        continue;
+      }
+      refuse_jog_step("dof " + std::to_string(i) +
+                      "'s last chunk moved the jaw across rows, and which row a HAL executes "
+                      "is the HAL's: the kernel cannot tell the jaw's target, and holding it "
+                      "elsewhere could release a grasp. Jog the jaw itself first");
+      return;
+    }
+    if (jog_cmd_set_[i] == kJogHoldUnknown) {
+      refuse_jog_step("dof " + std::to_string(i) +
+                      "'s last command was gripper-mode (HAL units): the kernel cannot hold the "
+                      "jaw at it, and holding it at measured could release a grasp");
+      return;
+    }
+    if (jog_cmd_set_[i] != 0) {
+      q_ref[i] = std::clamp(q_ref[i], jog_cmd_lo_[i], jog_cmd_hi_[i]);
+    }
+  }
+  // A session's first step: the jogged joint's travel from measured, its limit correction
+  // included, stays within the step cap. Later steps start at the HAL's command, so a step
+  // starts only while the arm is within one step of it: the command leads the arm by at most
+  // two steps and never winds up ahead of an arm that does not follow (blocked, or sagging).
+  if (!jog_row_valid_ && std::abs(q_ref[dof] + delta - q_meas_[dof]) > jog_max_step_rad_ + 1e-12) {
+    refuse_jog_step("joint " + joint + "'s travel from measured, its limit correction " +
+                    "included, exceeds +-" + std::to_string(jog_max_step_rad_) + " rad");
+    return;
+  }
+  if (jog_row_valid_ && std::abs(q_ref[dof] - q_meas_[dof]) > jog_max_step_rad_ + 1e-12) {
+    refuse_jog_step("joint " + joint + " measures " + std::to_string(q_meas_[dof]) + ", over +-" +
+                    std::to_string(jog_max_step_rad_) + " rad from its command " +
+                    std::to_string(q_ref[dof]) + ": it is not following (blocked?)");
+    return;
+  }
+  // Full rows from that pose (a slot row would be executed zero-padded by an ungrouped HAL),
+  // the jogged joint ramped at <= jog_max_speed_rad_s per row period.
+  const double per_row = jog_max_speed_rad_s_ * jog_control_period_s_;
+  // Row 0 carries any limit correction, unramped: it must keep the row speed cap too.
+  if (max_correction > per_row + 1e-12) {
+    refuse_jog_step("a limit correction of " + std::to_string(max_correction) +
+                    " rad exceeds one row at jog_max_speed_rad_s (" + std::to_string(per_row) +
+                    " rad)");
+    return;
+  }
+  const auto steps = static_cast<std::size_t>(std::ceil(std::abs(delta) / per_row));
+  const std::size_t horizon = std::max<std::size_t>(steps, 1) + 1;
+  openral_msgs::msg::ActionChunk chunk;
+  chunk.header.stamp = this->now();
+  chunk.control_mode = static_cast<std::uint8_t>(ControlMode::kJointPosition);
+  chunk.horizon = static_cast<decltype(chunk.horizon)>(horizon);
+  chunk.n_dof = static_cast<decltype(chunk.n_dof)>(ndof);
+  chunk.rskill_id = "operator_jog";
+  chunk.flat.resize(horizon * ndof);
+  const double q0 = q_ref[dof];
+  for (std::size_t s = 0; s < horizon; ++s) {
+    std::copy(q_ref.begin(), q_ref.end(),
+              chunk.flat.begin() + static_cast<std::ptrdiff_t>(s * ndof));
+    chunk.flat[s * ndof + dof] =
+        q0 + delta * static_cast<double>(s) / static_cast<double>(horizon - 1);
+  }
+  // Rows are validated against the envelope widened to row 0: a joint past its limit may be
+  // held where it is or stepped back in, never commanded further out.
+  for (std::size_t i = 0; i < ndof && i < jog_envelope_.joint_position_min.size() &&
+                          i < jog_envelope_.joint_position_max.size();
+       ++i) {
+    jog_envelope_.joint_position_min[i] = std::min(envelope_.joint_position_min[i], q_ref[i]);
+    jog_envelope_.joint_position_max[i] = std::max(envelope_.joint_position_max[i], q_ref[i]);
+  }
+  const std::uint64_t passed_before = chunks_passed_;
+  jog_in_flight_ = true;
+  on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
+  jog_in_flight_ = false;
+  if (chunks_passed_ == passed_before) {
+    // Refused (logged by the refusing path) or dropped as unavailable: nothing moved.
+    if (last_drop_reason_ != "jog_refused") {
+      refuse_jog_step("not checkable now: " + last_drop_reason_);
+    }
+    return;
+  }
+  // The checks can outlast the idle deadline: then the first row's playback ended the session
+  // and re-latched (end_jog_if_idle), and that verdict stands, not an admission (#877 review).
+  if (!jog_active_ || fault_latch_) {
+    return;
+  }
+  ++jog_steps_admitted_;
+  RCLCPP_INFO(this->get_logger(), "safety.jog_admitted joint=%s delta_rad=%g rows=%zu",
+              joint.c_str(), delta, horizon);
+  // The session stays open until the operator says done (/openral/jog_stop), an E-stop, or
+  // the idle timeout: clearance alone never hands the robot back to a policy. Published on
+  // every admission, like every refusal: each step's verdict, numbered (refuse_jog_step).
+  status_msg_.latched = false;
+  status_msg_.drop_reason = openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE;
+  status_msg_.detail =
+      jog_verdict_label() + " admitted: " + joint + " " + std::to_string(delta) + " rad";
+  status_msg_.rskill_id = kNoCorrelationId;
+  status_msg_.trace_id = kNoCorrelationId;
+  publish_safety_status_now();
 }
 
 void SafetyKernelLifecycleNode::publish_diagnostics() {
+  // #847: an open jog session nobody drives re-latches (checked at this 1 Hz tick).
+  end_jog_if_idle();
   diagnostic_msgs::msg::DiagnosticArray arr;
   arr.header.stamp = this->now();
   diagnostic_msgs::msg::DiagnosticStatus status;
@@ -4042,6 +4807,11 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
   add_kv("n_dof", std::to_string(envelope_.n_dof));
   add_kv("exemption_provider", provider_status_);
   add_kv("exemption_provider_pairs", std::to_string(provider_pairs_total_));
+  if (jog_enabled_) {
+    add_kv("jog", jog_active_ ? "active" : "idle");
+    add_kv("jog_admitted", std::to_string(jog_steps_admitted_));
+    add_kv("jog_refused", std::to_string(jog_steps_refused_));
+  }
   // Standing place-declaration state. The refusal logs are transition-gated, so
   // this heartbeat is what makes a persistent refusal (or a live allowance)
   // observable without re-warning at the attachment rate.
@@ -4104,6 +4874,7 @@ void SafetyKernelLifecycleNode::publish_safety_status_now() {
     return;
   }
   status_msg_.header.stamp = this->now();
+  status_msg_.stop_epoch = stop_epoch_;
   status_pub_->publish(status_msg_);
 }
 

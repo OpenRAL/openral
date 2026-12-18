@@ -448,3 +448,57 @@ def test_the_manifest_carries_the_instance_id() -> None:
     assert (manifest.robot_id, manifest.instance_id) == ("so101_follower", "57fcd495c9")
     wire = json.loads(manifest.model_dump_json(by_alias=True))
     assert wire["instance_id"] == "57fcd495c9"
+
+
+def test_jog_actions_follow_the_runtime_switch() -> None:
+    """#847: the jog actions appear only with ``operator_jog_enabled``, behind the attestation."""
+    robot = _robot("so101_follower")
+
+    def actions(**runtime: bool) -> dict[str, ManifestAction]:
+        m = build_robot_manifest(
+            robot,
+            DeployRuntime(**runtime),
+            [],
+            bridge_on=False,
+            write_controls=False,
+            remote_control=True,
+        )
+        return {a.id: a for a in m.actions}
+
+    assert not {"jog_start", "jog", "jog_stop"} & set(actions())
+    on = actions(operator_jog_enabled=True)
+    ids = ("jog_start", "jog", "jog_stop")
+    assert [on[i].kind for i in ids] == list(ids)
+    assert all(on[i].min_role == "operator" and on[i].remote for i in ids)
+    assert on["jog_start"].confirm is not None and "camera" in on["jog_start"].confirm
+    schema = on["jog"].args_schema
+    assert schema is not None
+    joint = robot.joints[0].name
+    jsonschema.validate({"joint": joint, "delta": -0.02}, schema)
+    for bad in (
+        {"joint": joint, "delta": 0.021},
+        {"joint": joint, "delta": 0},
+        {"joint": "not_a_joint", "delta": 0.01},
+        {"joint": joint, "delta": 0.01, "extra": 1},
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(bad, schema)
+
+
+def test_the_jog_offers_no_base_joint() -> None:
+    """#847: the kernel refuses a base dof, so the console never offers one."""
+    robot = _robot("openamrobot_v2")
+    assert robot.base_joints
+    m = build_robot_manifest(
+        robot,
+        DeployRuntime(operator_jog_enabled=True),
+        [],
+        bridge_on=False,
+        write_controls=False,
+        remote_control=True,
+    )
+    schema = next(a for a in m.actions if a.id == "jog").args_schema
+    assert schema is not None
+    offered = set(schema["properties"]["joint"]["enum"])
+    assert offered
+    assert not offered & set(robot.base_joints)
