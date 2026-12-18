@@ -63,8 +63,8 @@ _openral CLI entry point — `openral` command (typer-based)._
 - `JOG_STEP_TOPIC: str` (`jog.py` L43) — `/openral/jog_step`.
 - `JOG_SESSION_ENV: str` (`jog.py` L44) — `OPENRAL_JOG_SESSION`, the env fallback of `step` / `stop`'s `--session`.
 - `jog_start_command(--operator, --robot, --wait-s)` (`jog.py` L140) — `openral jog start`; prints the new session's id.
-- `jog_step_command(JOINT, DELTA, --operator, --robot, --wait-s, --session)` (`jog.py` L178) — `openral jog step`.
-- `jog_stop_command(--operator, --robot, --wait-s, --session)` (`jog.py` L235) — `openral jog stop`.
+- `jog_step_command(JOINT, DELTA, --operator, --robot, --wait-s, --session)` (`jog.py` L183) — `openral jog step`.
+- `jog_stop_command(--operator, --robot, --wait-s, --session)` (`jog.py` L240) — `openral jog stop`.
 - `OPERATOR_ACTION_TOPIC: str` (`estop.py` L45) — `"/openral/operator_action"`; `openral estop reset --operator NAME` announces an `OperatorAction(estop_reset, channel_label="cli", actor_id=HMAC(NAME, $OPENRAL_ACTOR_KEY))` there before calling the reset (the name is never sent; without the key the reset is announced anonymously).
 - `RESET_SERVICE: str` (`estop.py` L43) — `"/openral/estop_reset"`, the kernel's `std_srvs/Trigger` reset.
 - `CLEARED_TOPIC: str` (`estop.py` L46) — `"/openral/estop_cleared"`, the HAL/runner un-latch broadcast.

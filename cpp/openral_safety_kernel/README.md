@@ -124,7 +124,7 @@ lowered from the manifest by the launch and not listed):
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
 | `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted |
 | `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
-| `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a full step whose last row is due after 1 s (`ceil(step / (speed * period)) * period`) |
+| `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a full step whose last row is due after 0.95 s (headroom inside the 1 s cap) (`ceil(step / (speed * period)) * period`) |
 | `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
 | `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
 | `jog_hold_command_joints` | empty | Joints a jog row holds at their last published command, not at measured (the launch passes every `role: gripper` joint: a jaw closed on an object measures open of its command); after a chunk whose jaw rows differ, the target the HAL executes is unknown and only a step of that jaw itself is admitted |
@@ -248,7 +248,7 @@ arm out by hand, one joint step at a time, through every open check:
    (E-stop, latch, done, deactivate) drops the rows not yet played; the gripper and
    workspace holds then follow the last row played, not the ramp's end. Rows are checked
    once, at admission, so a ramp is capped at 1 s: configure refuses a full step whose last
-   row is due later (`ceil(jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s))`
+   row is due after 0.95 s (`ceil(jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s))`
    periods), each row is due one period after the last one actually published, and a row a
    late executor would publish after 1 s is dropped with the rest. Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
@@ -258,7 +258,7 @@ arm out by hand, one joint step at a time, through every open check:
 3. The session ends on the operator's "done" (`/openral/jog_stop`), which leaves the kernel
    unlatched so the policy runs again; on any E-stop (latched); when the kernel is
    deactivated (latched, `/openral/estop` published first); or it re-latches (`DROP_JOG_IDLE`)
-   after `jog_idle_timeout_s` without a step (a step arriving after that re-latches instead of renewing it; a foreign id's step never renews it). Clearance alone never ends it:
+   after `jog_idle_timeout_s` without a step (a step, a Done or a queued row arriving after that re-latches instead; a foreign id's step never renews it). Clearance alone never ends it:
    the operator, who can see the arm, decides when it is clear.
 
 The open jog relaxes nothing: a pose that is in measured contact refuses every step. Moving a

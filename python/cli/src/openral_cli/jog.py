@@ -110,13 +110,10 @@ def _session_call(
     service: str,
     wait_s: float,
     session: str = "",
-    relatch_unanswered: bool = False,
 ) -> tuple[str, str]:
     """Call an ``openral_msgs/JogSession``; exit 3 unanswered, 1 refused.
 
-    Returns the kernel's message and the response's ``session_id`` (a start's new id). With
-    ``relatch_unanswered``, an offered service that does not answer in time stops the robot
-    again before exiting: the call may have opened a session whose id never arrived.
+    Returns the kernel's message and the response's ``session_id`` (a start's new id).
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from openral_msgs.srv import JogSession  # noqa: PLC0415  # reason: heavy ROS dep deferred
@@ -128,18 +125,10 @@ def _session_call(
         typer.echo(f"{cmd}: {service} not offered — is operator_jog_enabled on?", err=True)
         raise typer.Exit(code=3)
     future = client.call_async(JogSession.Request(session_id=session))
-    try:
-        rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
-    except BaseException:
-        # Interrupted with the request out: a start may have opened a session (#877 review).
-        if relatch_unanswered:
-            _relatch_keeping_error(node, wait_s, cmd)
-        raise
+    rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
     response = future.result() if future.done() else None
     if response is None:
         typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
-        if relatch_unanswered:
-            _relatch_keeping_error(node, wait_s, cmd)
         raise typer.Exit(code=3)
     if not response.success:
         typer.echo(f"{cmd}: the kernel refused ({response.message!r}).", err=True)
@@ -168,20 +157,23 @@ def jog_start_command(
     try:
         # Opening a session clears the latch: the recorder files it as a reset.
         announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
-        message, session = _session_call(
-            cmd, node, JOG_START_SERVICE, wait_s, relatch_unanswered=True
-        )
+        session: str | None = None
         try:
+            message, session = _session_call(cmd, node, JOG_START_SERVICE, wait_s)
             typer.echo(f"{cmd}: {message}")
             n = broadcast_estop_cleared(node, wait_s, cmd)
             typer.echo(
                 f"{cmd}: HAL and runner un-latched (matched_subs={n}); only jog steps move it."
             )
             typer.echo(f"export {JOG_SESSION_ENV}={session}")
-        except BaseException:
-            # Refused, failed or interrupted (Ctrl+C) before the id is printed: nobody would
-            # hold the open session, so stop again. The original error stands (#877 review).
-            _relatch_keeping_error(node, wait_s, cmd)
+        except BaseException as exc:
+            # From the request on, any exit before the id is printed (unanswered, Ctrl+C, a
+            # release not sent) may leave a session nobody holds: stop again, keeping the
+            # original error (#877 review). Only the kernel's own refusal opened nothing,
+            # and a stop then would restart its cooldown.
+            refused = session is None and isinstance(exc, typer.Exit) and exc.exit_code == 1
+            if not refused:
+                _relatch_keeping_error(node, wait_s, cmd)
             raise
     finally:
         rclpy.try_shutdown()

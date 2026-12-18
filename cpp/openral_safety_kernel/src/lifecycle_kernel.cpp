@@ -1442,12 +1442,14 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       why = "jog_control_period_s must be in (0, 1] (the HAL's row period)";
     } else if (std::ceil(jog_max_step_rad_ / (jog_max_speed_rad_s_ * jog_control_period_s_)) *
                    jog_control_period_s_ >
-               kJogMaxRampS + 1e-9) {
+               kJogMaxRampS - kJogRampHeadroomS + 1e-9) {
       // The same interval count a full step's ramp is built with (on_jog_step): its last row
       // is due that many periods after admission.
       why = "a full jog step's last row, ceil(jog_max_step_rad / (jog_max_speed_rad_s * "
-            "jog_control_period_s)) periods after admission, is due after a " +
-            std::to_string(kJogMaxRampS) + " s ramp (its rows are checked once, at admission)";
+            "jog_control_period_s)) periods after admission, is due later than " +
+            std::to_string(kJogMaxRampS - kJogRampHeadroomS) +
+            " s (a ramp's rows are checked once, at admission, and none plays after " +
+            std::to_string(kJogMaxRampS) + " s)";
     } else if (jog_max_step_rad_ / (jog_max_speed_rad_s_ * jog_control_period_s_) > kJogMaxRows) {
       why = "jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s) exceeds " +
             std::to_string(static_cast<int>(kJogMaxRows)) + " rows";
@@ -4286,9 +4288,24 @@ void SafetyKernelLifecycleNode::on_jog_stop(
     RCLCPP_WARN(this->get_logger(), "safety.jog_stop refused: a foreign session id");
     return;
   }
+  if (end_jog_if_idle()) {  // expired before Done arrived: never handed back unlatched
+    response->success = false;
+    response->message = "the session had idled out: re-latched (reset or start a new jog)";
+    return;
+  }
   end_jog("operator", false);
   response->success = true;
   response->message = "jog ended";
+}
+
+bool SafetyKernelLifecycleNode::end_jog_if_idle() {
+  if (!jog_active_ ||
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - jog_last_at_).count() <=
+          jog_idle_timeout_s_) {
+    return false;
+  }
+  end_jog("idle_timeout", true);
+  return true;
 }
 
 void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChunk& chunk) {
@@ -4317,7 +4334,8 @@ void SafetyKernelLifecycleNode::play_jog_row() {
   }
   // Every row was checked with the chunk; a stop since (E-stop, latch, session end,
   // deactivate) drops the rest unplayed.
-  if (!jog_active_ || fault_latch_ || safe_pub_ == nullptr || !safe_pub_->is_activated()) {
+  if (end_jog_if_idle() || !jog_active_ || fault_latch_ || safe_pub_ == nullptr ||
+      !safe_pub_->is_activated()) {
     stop_jog_playback();
     return;
   }
@@ -4342,6 +4360,17 @@ void SafetyKernelLifecycleNode::play_jog_row() {
   // What the HAL was last commanded is this row, not the ramp's end: a stop before the end
   // (E-stop, done, idle) must not leave a gripper hold or a workspace hold at an unplayed row.
   record_workspace_hold(jog_row_.flat.data(), 1, n, true);
+  // The workspace command cache too: admission recorded the ramp's end, due once it has
+  // played; a ramp cut short (Done, a stop, the 1 s cap) must not leave that unplayed end
+  // as the next chunk's previous row (#877 review).
+  if (workspace_contact_enabled_) {
+    const std::int64_t played_ns = this->now().nanoseconds();
+    for (std::size_t d = 0; d < n && d < workspace_cmd_q_.size(); ++d) {
+      workspace_cmd_q_[d] = jog_row_.flat[d];
+      workspace_cmd_due_ns_[d] = played_ns;
+      workspace_cmd_set_[d] = 1;
+    }
+  }
   record_jog_hold(jog_row_);
   jog_row_valid_ = true;
   // The next row is due one period after this publication, not after the timer's previous
@@ -4394,9 +4423,9 @@ void SafetyKernelLifecycleNode::record_jog_hold(const openral_msgs::msg::ActionC
       }
       jog_cmd_lo_[i] = lo;
       jog_cmd_hi_[i] = hi;
-      // Rows that differ: which one the HAL executes is the HAL's (row 0, the last, or each
-      // in turn), so the jaw's target is unknown (#877 review).
-      jog_cmd_set_[i] = hi - lo > kJogLimitNoiseRad ? kJogHoldAmbiguous : 1;
+      // Rows that differ at all: which one the HAL executes is the HAL's (row 0, the last,
+      // or each in turn), so the jaw's target is unknown (#877 review).
+      jog_cmd_set_[i] = hi != lo ? kJogHoldAmbiguous : 1;
     }
   }
 }
@@ -4495,12 +4524,10 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
     return;
   }
   // An expired session is never renewed by a step that beats the 1 Hz idle check to it.
-  const auto step_at = std::chrono::steady_clock::now();
-  if (std::chrono::duration<double>(step_at - jog_last_at_).count() > jog_idle_timeout_s_) {
-    end_jog("idle_timeout", true);
+  if (end_jog_if_idle()) {
     return;
   }
-  jog_last_at_ = step_at;
+  jog_last_at_ = std::chrono::steady_clock::now();
   if (safe_pub_ == nullptr || !safe_pub_->is_activated()) {
     refuse_jog_step("the safety kernel is not active");
     return;
@@ -4673,11 +4700,7 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
 
 void SafetyKernelLifecycleNode::publish_diagnostics() {
   // #847: an open jog session nobody drives re-latches (checked at this 1 Hz tick).
-  if (jog_active_ &&
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - jog_last_at_).count() >
-          jog_idle_timeout_s_) {
-    end_jog("idle_timeout", true);
-  }
+  end_jog_if_idle();
   diagnostic_msgs::msg::DiagnosticArray arr;
   arr.header.stamp = this->now();
   diagnostic_msgs::msg::DiagnosticStatus status;

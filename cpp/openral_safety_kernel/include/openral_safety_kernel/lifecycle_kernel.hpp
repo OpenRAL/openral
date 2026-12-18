@@ -66,6 +66,9 @@ inline constexpr double kJogMaxRows = 1000.0;
 /// period`, s): its rows are checked once, at admission, so a world change while they play is
 /// only seen by the next step. A row that would publish later than this is never played.
 inline constexpr double kJogMaxRampS = 1.0;
+/// Configure keeps a full step's last row this far inside kJogMaxRampS, so ordinary timer
+/// latency never drops the last row of an accepted ramp (#877 review).
+inline constexpr double kJogRampHeadroomS = 0.05;
 /// #847: how far past its position limit a jog holds a joint at the limit (encoder noise at a
 /// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
 /// correction of at most 1 mrad. Further past, the step is refused.
@@ -261,6 +264,9 @@ private:
   /// `own`: the kernel's own latch publication, heard back on the topic it subscribes to
   /// (not a new stop: it never restarts the reset / jog cooldown).
   void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false);
+  /// #847: an open session past jog_idle_timeout_s ends here and re-latches; true when it
+  /// did. Checked before a step, a Done or a played row takes effect, not only at 1 Hz.
+  bool end_jog_if_idle();
   void on_estop_reset(const std_srvs::srv::Trigger::Request::SharedPtr request,
                       const std_srvs::srv::Trigger::Response::SharedPtr response);
 

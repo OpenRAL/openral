@@ -858,7 +858,10 @@ async def _publish_estop_cleared(
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
-    return "ok" if proc.returncode == 0 else "failed"
+    if proc.returncode != 0:
+        return "failed"
+    # A stop recorded during the last wait may have preceded the final release (#877 review).
+    return "ok" if _released_since(store, generation) else "stale"
 
 
 async def _estop_trigger_response() -> JSONResponse:

@@ -11321,6 +11321,8 @@ TEST_F(LifecycleKernelTest, AJogRampIsPlayedOneRowPerControlPeriod) {
   for (auto& prm : params) {
     if (prm.get_name() == "jog_max_speed_rad_s") {
       prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.05);  // 0.005 rad per 0.1 s row
+    } else if (prm.get_name() == "jog_max_step_rad") {
+      prm = rclcpp::Parameter("jog_max_step_rad", 0.04);  // a full ramp within the headroom
     }
   }
   JogRig rig("kernel_jog_playback", params);
@@ -11479,7 +11481,7 @@ TEST_F(LifecycleKernelTest, ALimitCorrectionKeepsTheRowSpeedCap) {
     if (prm.get_name() == "jog_max_speed_rad_s") {
       prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.005);  // 0.0005 rad per 0.1 s row
     } else if (prm.get_name() == "jog_max_step_rad") {
-      prm = rclcpp::Parameter("jog_max_step_rad", 0.005);  // a 1 s ramp, the cap
+      prm = rclcpp::Parameter("jog_max_step_rad", 0.0045);  // a 0.9 s ramp, within the cap
     }
   }
   JogRig rig("kernel_jog_correction_rate", params);
@@ -11496,7 +11498,7 @@ TEST_F(LifecycleKernelTest, ALimitCorrectionKeepsTheRowSpeedCap) {
     EXPECT_FALSE(rig.offer(pair_position_chunk(q0, 0.5), feed));
     ASSERT_TRUE(rig.call(rig.start).value().success);
   };
-  // 0.004: the jogged j0's travel from measured, correction included, stays within 0.005.
+  // 0.004: the jogged j0's travel from measured, correction included, stays within 0.0045.
   EXPECT_TRUE(rig.jog("j0", 0.004, feed));
   restart();
   EXPECT_TRUE(rig.jog("j1", 0.004, feed));
@@ -11693,6 +11695,26 @@ TEST_F(LifecycleKernelTest, ACutShortJogRampHoldsTheJawAtTheLastPlayedRow) {
 // A policy chunk is a future the HAL may not reach (#847 review): a jaw stopped mid-chunk
 // (here at 0.01 of a 0.01 -> 0.03 ramp) is held where it is, never sent on to the chunk's
 // last row in the jog's first row.
+// Any difference counts, a sub-millirad one too: 0.0100 vs 0.0105 is not one target.
+TEST_F(LifecycleKernelTest, AJawWhoseRowsDifferByAHairStillHasNoKnownTarget) {
+  auto params = jog_params();
+  params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
+  JogRig rig("kernel_jog_jaw_hair", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0105, 0.5)); };
+  rig.feed_for(feed, 100);
+  openral_msgs::msg::ActionChunk ramp = pair_position_chunk(0.01, 0.5);
+  ramp.horizon = 2;
+  ramp.flat = {0.01, 0.5, 0.0105, 0.5};
+  ASSERT_TRUE(rig.offer(ramp, feed));
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_FALSE(rig.jog("j1", 0.01, feed)) << "the jaw's target is 0.0100 or 0.0105";
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
 TEST_F(LifecycleKernelTest, AJawWhoseLastChunkMovedHasNoKnownTargetUntilItIsJogged) {
   auto params = jog_params();
   params.emplace_back("jog_hold_command_joints", std::vector<std::string>{"j0"});
@@ -11966,9 +11988,9 @@ TEST_F(LifecycleKernelTest, AnEstopCancelsAQueuedJogRampAcrossSessions) {
   auto params = jog_params();
   for (auto& prm : params) {
     if (prm.get_name() == "jog_control_period_s") {
-      prm = rclcpp::Parameter("jog_control_period_s", 1.0);
+      prm = rclcpp::Parameter("jog_control_period_s", 0.9);
     } else if (prm.get_name() == "jog_max_speed_rad_s") {
-      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.05);  // rows 0.5, 0.55: row 1 at +1 s
+      prm = rclcpp::Parameter("jog_max_speed_rad_s", 0.06);  // rows 0.5, 0.55: row 1 at +0.9 s
     }
   }
   JogRig rig("kernel_jog_estop_cancels", params);
@@ -12192,6 +12214,57 @@ TEST_F(LifecycleKernelTest, JogBoundsOutsideTheirCapsRefuseConfigure) {
   };
   JogRig late_row("kernel_jog_ramp_rounded", with(0.05, 0.3));
   EXPECT_FALSE(late_row.activate()) << "the last row is due at 1.2 s";
-  JogRig on_time("kernel_jog_ramp_exact", with(0.05, 0.25));
-  EXPECT_TRUE(on_time.activate()) << "the last row is due at 4 * 0.25 = 1.0 s";
+  JogRig no_headroom("kernel_jog_ramp_exact", with(0.05, 0.25));
+  EXPECT_FALSE(no_headroom.activate()) << "due at 1.0 s: no room for timer latency";
+}
+
+// An accepted full step plays every row, its last one included: configure leaves headroom
+// inside the 1 s cap for ordinary timer latency (#877 review).
+TEST_F(LifecycleKernelTest, AnAcceptedFullJogStepPlaysToItsLastRow) {
+  auto params = jog_params();
+  for (auto& p : params) {
+    if (p.get_name() == "jog_max_speed_rad_s") {
+      p = rclcpp::Parameter("jog_max_speed_rad_s", 0.06);
+    } else if (p.get_name() == "jog_control_period_s") {
+      p = rclcpp::Parameter("jog_control_period_s", 0.18);  // 5 rows: the last due at 0.9 s
+    }
+  }
+  JogRig rig("kernel_jog_full_ramp", params);
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  std::vector<openral_msgs::msg::ActionChunk> published;
+  auto spy = rig.helper->create_subscription<openral_msgs::msg::ActionChunk>(
+      "/openral/safe_action", rclcpp::QoS(rclcpp::KeepLast(20)).reliable(),
+      [&](const openral_msgs::msg::ActionChunk::SharedPtr m) { published.push_back(*m); });
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  published.clear();
+  ASSERT_TRUE(rig.jog("j1", 0.05, feed));
+  rig.wait_played(feed);
+  rig.feed_for(feed, 300);
+  const auto rows = jog_rows(published);
+  ASSERT_EQ(rows.size(), 6U);
+  EXPECT_NEAR(rows.back()[1], 0.55, 1e-12) << "the full step, not cut at the cap";
+}
+
+// Done for a session past its idle deadline (before the 1 Hz check) re-latches; it never
+// hands the robot back unlatched (#877 review).
+TEST_F(LifecycleKernelTest, ADoneAfterTheIdleDeadlineReLatches) {
+  JogRig rig("kernel_jog_done_expired", jog_params(0.3));
+  auto estop_pub = rig.helper->create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.5)); };
+  rig.feed_for(feed, 100);
+  estop_pub->publish(std_msgs::msg::Empty{});
+  rig.feed_for(feed, 100);
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));  // nothing spun: no 1 Hz tick
+  const auto done = rig.call(rig.stop);
+  ASSERT_TRUE(done.has_value());
+  EXPECT_FALSE(done->success) << done->message;
+  EXPECT_TRUE(rig.node->fault_latched());
+  EXPECT_FALSE(rig.node->jog_active());
 }
