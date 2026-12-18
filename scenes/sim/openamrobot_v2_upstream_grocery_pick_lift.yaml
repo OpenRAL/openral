@@ -2,10 +2,11 @@
 #
 # Upstream's task (OpenAMRobot embodied-ai, gym/config/tasks/grocery-pick-lift/task.yaml at
 # 415817f) in upstream's grocery dark store (openamr-upperbody-sw #169, the same store as
-# scenes/deploy/openamrobot_v2_grocery.yaml), with OpenRAL's openamrobot_v2 twin as the robot.
+# scenes/deploy/openamrobot_v2_upstream_grocery.yaml), with upstream's own robot
+# (robots/openamrobot_v2_upstream) and its four cameras, rendered at the Gym's 640x480.
 # The twin starts in upstream's L1000_home keyframe (lift 0.0, every arm joint 0).
 #
-# Action: one target per robots/openamrobot_v2/robot.yaml joint, 20 values per 30 Hz tick:
+# Action: one target per robots/openamrobot_v2_upstream/robot.yaml joint, 20 values per 30 Hz tick:
 # base_x, base_y, base_yaw (unactuated, ignored), lift_joint, left_joint1..7, left_gripper,
 # right_joint1..7, right_gripper; radians / metres, grippers in their manifest units.
 #
@@ -22,16 +23,16 @@
 # No rSkill is trained for this robot and task yet; drive it from a script or a policy
 # whose action_contract is the 20-joint row above.
 #
-#   openral sim run --config scenes/sim/openamrobot_v2_grocery_pick_lift.yaml --rskill <rskill>
+#   openral sim run --config scenes/sim/openamrobot_v2_upstream_grocery_pick_lift.yaml --rskill <rskill>
 
-robot_id: openamrobot_v2
+robot_id: openamrobot_v2_upstream
 
 scene:
-  id: grocery_pick_lift         # @SCENES.register("grocery_pick_lift", fixed_robot="openamrobot_v2")
+  id: grocery_pick_lift         # @SCENES.register("grocery_pick_lift", fixed_robot="openamrobot_v2_upstream")
   backend: mujoco
   observation_height: 480
   observation_width: 640
-  cameras: ["head_zed", "wrist_left", "wrist_right"]
+  cameras: ["base_camera", "head_camera", "left_wrist_camera", "right_wrist_camera"]  # upstream renders every camera, in model order
   backend_options:
     lift_height_m: 0.03
     hold_s: 1.0

@@ -69,6 +69,7 @@ __all__ = [
     "compose_openamrobot_v2_walls_mjcf",
     "diff_drive_accel_limits",
     "ensure_openamrobot_v2_mjcf",
+    "ensure_openamrobot_v2_upstream_mjcf",
 ]
 
 #: The vendored, xacro-expanded URDF (repo checkout layout, as ``panda_mobile``).
@@ -77,6 +78,27 @@ OPENAMROBOT_V2_URDF: Path = (
 )
 #: Upstream's own expansion, vendored unmodified (``tools/openamrobot_v2_urdf.py``).
 UPSTREAM_URDF: Path = OPENAMROBOT_V2_URDF.with_name("upstream") / "combined_robot.urdf"
+#: ``robots/openamrobot_v2_upstream``: upstream's robot as it ships, at the grocery scene's
+#: pin (ros2_control blocks dropped, ``tools/openamrobot_v2_urdf.py``).
+OPENAMROBOT_V2_UPSTREAM_URDF: Path = (
+    OPENAMROBOT_V2_URDF.parents[1] / "openamrobot_v2_upstream/openamrobot_v2_upstream.urdf"
+)
+# (MJCF camera, URDF optical frame, vertical fovy deg). openamrobot_v2: OpenArm's wrist
+# Arducams on OpenArm's mount (the head ZED comes from the manifest's camera rig).
+_OPENRAL_CAMERAS: tuple[tuple[str, str, float], ...] = (
+    ("wrist_left", "left_wrist_camera_optical_frame", 55.4),
+    ("wrist_right", "right_wrist_camera_optical_frame", 55.4),
+)
+# openamrobot_v2_upstream: upstream's generator (upperbody-sw simulation/openamr_sim/mjcf.py)
+# puts one camera on each optical frame, in this model order: the base Orbbec Gemini 336L at
+# its datasheet's 68 deg vertical, and the head ZED Mini and the wrists, whose field of view
+# upstream does not know, at MuJoCo's default 45 deg.
+_UPSTREAM_CAMERAS: tuple[tuple[str, str, float], ...] = (
+    ("base_camera", "base_camera_color_optical_frame", 68.0),
+    ("head_camera", "head_camera_optical_frame", 45.0),
+    ("left_wrist_camera", "left_wrist_camera_optical_frame", 45.0),
+    ("right_wrist_camera", "right_wrist_camera_optical_frame", 45.0),
+)
 
 # Upstream's simulator joint dynamics (openamr-upperbody-sw
 # config/sim_dynamics/openarm_v2.yaml, vendored unchanged). The URDF is expanded with
@@ -196,7 +218,7 @@ def _mujoco_urdf(urdf_xml: str, alias_dir: Path) -> str:
     return re.sub(r"(<robot\b[^>]*>)", r"\1" + compiler, xml, count=1)
 
 
-def _build(urdf_xml: str, alias_dir: Path) -> str:
+def _build(urdf_xml: str, alias_dir: Path, cameras: tuple[tuple[str, str, float], ...]) -> str:
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
 
     spec = mujoco.MjSpec.from_string(_mujoco_urdf(urdf_xml, alias_dir))
@@ -280,11 +302,8 @@ def _build(urdf_xml: str, alias_dir: Path) -> str:
 
     # Optical frames are REP-103 (z forward, y down); a MuJoCo camera looks
     # down -z with +y up, so a half-turn about x maps one onto the other.
-    for camera, frame_body in (
-        ("wrist_left", "left_wrist_camera_optical_frame"),
-        ("wrist_right", "right_wrist_camera_optical_frame"),
-    ):
-        spec.body(frame_body).add_camera(name=camera, pos=[0, 0, 0], quat=[0, 1, 0, 0], fovy=55.4)
+    for camera, frame_body, fovy in cameras:
+        spec.body(frame_body).add_camera(name=camera, pos=[0, 0, 0], quat=[0, 1, 0, 0], fovy=fovy)
 
     # A 1 m checker so camera frames show the base moving.
     spec.add_texture(
@@ -315,7 +334,25 @@ def _build(urdf_xml: str, alias_dir: Path) -> str:
     return str(spec.to_xml())
 
 
-def ensure_openamrobot_v2_mjcf(urdf_path: Path = OPENAMROBOT_V2_URDF) -> str:
+def ensure_openamrobot_v2_upstream_mjcf() -> str:
+    """Return the cached MJCF of upstream's own robot (``openarm:openamrobot_v2_upstream``).
+
+    The same twin build as ``ensure_openamrobot_v2_mjcf`` from upstream's URDF, with
+    upstream's four cameras (``base_camera``, ``head_camera``, ``left/right_wrist_camera``).
+
+    Example:
+        >>> import mujoco
+        >>> m = mujoco.MjModel.from_xml_path(ensure_openamrobot_v2_upstream_mjcf())
+        >>> [m.camera(i).name for i in range(m.ncam)]
+        ['base_camera', 'head_camera', 'left_wrist_camera', 'right_wrist_camera']
+    """
+    return ensure_openamrobot_v2_mjcf(OPENAMROBOT_V2_UPSTREAM_URDF, _UPSTREAM_CAMERAS)
+
+
+def ensure_openamrobot_v2_mjcf(
+    urdf_path: Path = OPENAMROBOT_V2_URDF,
+    cameras: tuple[tuple[str, str, float], ...] = _OPENRAL_CAMERAS,
+) -> str:
     """Return the cached OpenAMRobot 2.0 MJCF path, building it on first use.
 
     The cache key hashes the URDF, this module's source and both mesh-clone pins,
@@ -340,7 +377,9 @@ def ensure_openamrobot_v2_mjcf(urdf_path: Path = OPENAMROBOT_V2_URDF) -> str:
     builder = Path(__file__).read_bytes() + _SIM_DYNAMICS.read_bytes()
     # The mesh aliases point into the pinned clones: a bumped pin is a new entry.
     pins = f"{_openarm_description_assets._PINNED_SHA}:{_openamrobot_platform_assets._PINNED_SHA}"
-    key = hashlib.sha256(builder + urdf_xml.encode() + pins.encode()).hexdigest()[:16]
+    key = hashlib.sha256(
+        builder + urdf_xml.encode() + pins.encode() + repr(cameras).encode()
+    ).hexdigest()[:16]
     base = Path(os.environ.get("OPENRAL_CACHE_DIR") or Path.home() / ".cache" / "openral")
     out = base / "openamrobot_v2" / key / "openamrobot_v2.xml"
     if out.is_file():
@@ -351,7 +390,7 @@ def ensure_openamrobot_v2_mjcf(urdf_path: Path = OPENAMROBOT_V2_URDF) -> str:
     staging = out.parent.with_name(f".{key}.{uuid.uuid4().hex}")
     (staging / "meshes").mkdir(parents=True)
     try:
-        xml = _build(urdf_xml, staging / "meshes")
+        xml = _build(urdf_xml, staging / "meshes", cameras)
         (staging / out.name).write_text(xml.replace(str(staging), str(out.parent)))
         try:
             staging.rename(out.parent)
@@ -532,7 +571,10 @@ def _add_store_look(spec: mujoco.MjSpec, lights: list[dict[str, Any]]) -> None:
 def compose_openamrobot_v2_grocery_mjcf(
     product_pose: list[float] | None = None,
 ) -> tuple[str, Path]:
-    """The twin at the pick station of upstream's grocery dark store (``composition`` hook).
+    """Upstream's robot at the pick station of its grocery dark store (``composition`` hook).
+
+    The robot is ``openamrobot_v2_upstream`` (``ensure_openamrobot_v2_upstream_mjcf``):
+    upstream's own URDF and cameras, as the embodied-ai recordings saw them.
 
     Four shelf rows of three 1.2 m units around two 1.5 m aisles, static filler
     products, a packing table, and on shelf R1's 0.82 m board in front of the robot a
@@ -565,7 +607,7 @@ with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
 
     layout = json.loads(GROCERY_LAYOUT.read_text())
-    twin = Path(ensure_openamrobot_v2_mjcf())
+    twin = Path(ensure_openamrobot_v2_upstream_mjcf())
     spec = mujoco.MjSpec.from_file(str(twin))
     world = spec.worldbody
 

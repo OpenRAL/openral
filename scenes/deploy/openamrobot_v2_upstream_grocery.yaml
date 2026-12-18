@@ -1,6 +1,6 @@
 # OpenAMRobot 2.0 at the pick station of a grocery dark store: the MuJoCo scene of
 # openamr-upperbody-sw #169 (the embodied-ai Gym's `grocery` scene, task
-# grocery-pick-lift), rebuilt around OpenRAL's own openamrobot_v2 twin.
+# grocery-pick-lift), with upstream's own robot (robots/openamrobot_v2_upstream).
 #
 # Four shelf rows of three 1.2 m units line two 1.5 m aisles; the robot's base_footprint
 # stands at the origin facing +x, 0.30 m from row R1. On R1's 0.82 m board a free tote
@@ -8,22 +8,21 @@
 # geometry is scenes/deploy/assets/grocery_dark_store/layout.json, exported from
 # upstream's store.py (`openral_hal._openamrobot_v2_assets.compose_openamrobot_v2_grocery_mjcf`).
 #
-#   openral deploy sim --config scenes/deploy/openamrobot_v2_grocery.yaml \
+#   openral deploy sim --config scenes/deploy/openamrobot_v2_upstream_grocery.yaml \
 #     --initial-task "Pick up the product from the shelf and lift it."
 #
 # To replay one embodied-ai scenario, set composition.params.product_pose to its
 # `object_pose` ([x, y, z, qw, qx, qy, qz]), e.g. train-00000:
 #   product_pose: [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
 #
-# Not upstream's robot: upstream composes its own generated bp000 MJCF (upperbody-sw
-# ea20059 + #169/#109 patches); this is OpenRAL's twin of the same configuration at
-# its own pin (robots/openamrobot_v2/README.md). Its kinematics are the same, and its
-# zero pose is upstream's start keyframe L1000_home (lift 0.0, every arm and finger joint
-# 0). The wrist cameras sit on OpenArm's mount, ~16 mm from #109's poses. Lights,
-# headlight, skybox and visual floor are upstream's.
+# The robot is upstream's at the recordings' pin (upperbody-sw ea20059 + #169/#109
+# patches), built from its own URDF into OpenRAL's MuJoCo twin (upstream composes its
+# generated bp000 MJCF; the kinematics and the four cameras are the same). Its zero pose
+# is upstream's start keyframe L1000_home (lift 0.0, every arm and finger joint 0).
+# Lights, headlight, skybox and visual floor are upstream's.
 scene:
-  id: openamrobot_v2_grocery
-robot_id: openamrobot_v2
+  id: openamrobot_v2_upstream_grocery
+robot_id: openamrobot_v2_upstream
 composition:
   composer: "openral_hal._openamrobot_v2_assets:compose_openamrobot_v2_grocery_mjcf"
   params: {}

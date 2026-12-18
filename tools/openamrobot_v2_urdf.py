@@ -1,4 +1,8 @@
-"""Build ``robots/openamrobot_v2/openamrobot_v2.urdf``: upstream's URDF plus the camera overlay.
+"""Build the two OpenAMRobot 2.0 URDFs from upstream's vendored expansions.
+
+``openamrobot_v2_upstream`` is upstream's robot as upstream ships it: its expansion with
+only the ``<ros2_control>``/``<transmission>`` blocks dropped (see below). The rest of
+this docstring is about ``openamrobot_v2``, upstream's URDF plus OpenRAL's camera overlay.
 
 ``robots/openamrobot_v2/upstream/combined_robot.urdf`` is upstream's own expansion of
 ``openamr-upperbody-sw`` ``combined_robot.xacro`` with its default arguments plus
@@ -38,6 +42,10 @@ from pathlib import Path
 _DIR = Path(__file__).resolve().parents[1] / "robots" / "openamrobot_v2"
 UPSTREAM_URDF: Path = _DIR / "upstream" / "combined_robot.urdf"
 OVERLAID_URDF: Path = _DIR / "openamrobot_v2.urdf"
+_UP_DIR = _DIR.with_name("openamrobot_v2_upstream")
+#: Upstream at the grocery scene's pin (upperbody ea20059 + #169 + #109), and its strip.
+UPSTREAM_ONLY_URDF: Path = _UP_DIR / "upstream" / "combined_robot.urdf"
+STRIPPED_URDF: Path = _UP_DIR / "openamrobot_v2_upstream.urdf"
 
 #: Every xacro argument at upstream's default except ``sim_dynamics`` (its MuJoCo output).
 XACRO_ARGS: tuple[str, ...] = ("sim_dynamics:=on",)
@@ -65,6 +73,30 @@ NON_DESCRIPTION_TAGS: tuple[str, ...] = ("ros2_control", "transmission")
 MARKERLESS_LINKS: tuple[str, ...] = ("left_wrist_camera_link", "right_wrist_camera_link")
 
 
+def strip(upstream_xml: str) -> str:
+    """Return ``upstream_xml`` without comments and its ros2_control/transmission blocks.
+
+    Example:
+        >>> out = strip(UPSTREAM_ONLY_URDF.read_text())
+        >>> "<ros2_control" in out, 'xyz="0.0218353 0.024136 -0.086895"' in out
+        (False, True)
+    """
+    return _tostring(_stripped(upstream_xml))
+
+
+def _stripped(upstream_xml: str) -> ET.Element:
+    root = ET.fromstring(upstream_xml)
+    for tag in NON_DESCRIPTION_TAGS:
+        for el in root.findall(tag):
+            root.remove(el)
+    return root
+
+
+def _tostring(root: ET.Element) -> str:
+    ET.indent(root, space="  ")
+    return '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+
+
 def overlay(upstream_xml: str) -> str:
     """Return ``upstream_xml`` with the camera overlay applied (comments, ros2_control dropped).
 
@@ -73,10 +105,7 @@ def overlay(upstream_xml: str) -> str:
         >>> 'xyz="0.023 0.0182 -0.10236"' in out
         True
     """
-    root = ET.fromstring(upstream_xml)
-    for tag in NON_DESCRIPTION_TAGS:
-        for el in root.findall(tag):
-            root.remove(el)
+    root = _stripped(upstream_xml)
     joints = {j.get("name"): j for j in root.findall("joint")}
     links = {link.get("name"): link for link in root.findall("link")}
     for name, (parent, xyz, rpy) in CAMERA_MOUNTS.items():
@@ -92,8 +121,7 @@ def overlay(upstream_xml: str) -> str:
         for tag in ("visual", "collision"):
             for el in links[name].findall(tag):
                 links[name].remove(el)
-    ET.indent(root, space="  ")
-    return '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
+    return _tostring(root)
 
 
 def expand(upperbody: Path, platform: Path, openarm_description: Path) -> str:
@@ -127,33 +155,42 @@ def expand(upperbody: Path, platform: Path, openarm_description: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry: rewrite (default), ``--check`` or ``--expand``."""
+    """CLI entry: rewrite both URDFs (default), ``--check`` or ``--expand``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()  # --check never writes
-    mode.add_argument("--check", action="store_true", help="exit 1 if openamrobot_v2.urdf is stale")
+    mode.add_argument("--check", action="store_true", help="exit 1 if either URDF is stale")
     mode.add_argument(
         "--expand", nargs=3, type=Path, metavar=("UPPERBODY", "PLATFORM", "OPENARM_DESC")
     )
+    parser.add_argument(
+        "--robot",
+        choices=("openamrobot_v2", "openamrobot_v2_upstream"),
+        default="openamrobot_v2",
+        help="which robot --expand re-vendors (each has its own upstream pin)",
+    )
     args = parser.parse_args(argv)
+    builds = {
+        "openamrobot_v2": (UPSTREAM_URDF, OVERLAID_URDF, overlay),
+        "openamrobot_v2_upstream": (UPSTREAM_ONLY_URDF, STRIPPED_URDF, strip),
+    }
     if args.expand:
+        source, target, build = builds[args.robot]
         upstream = expand(*args.expand)
-        # Overlay in memory first: an expansion the overlay cannot take (a renamed camera
+        # Build in memory first: an expansion the overlay cannot take (a renamed camera
         # joint) raises before either file is replaced.
-        want = overlay(upstream)
-        UPSTREAM_URDF.write_text(upstream)
-        OVERLAID_URDF.write_text(want)
+        want = build(upstream)
+        source.write_text(upstream)
+        target.write_text(want)
         return 0
-    want = overlay(UPSTREAM_URDF.read_text())
-    if args.check:
-        if OVERLAID_URDF.read_text() != want:
-            print(
-                f"{OVERLAID_URDF} is stale: run python tools/openamrobot_v2_urdf.py",
-                file=sys.stderr,
-            )
-            return 1
-        return 0
-    OVERLAID_URDF.write_text(want)
-    return 0
+    stale = 0
+    for source, target, build in builds.values():
+        want = build(source.read_text())
+        if not args.check:
+            target.write_text(want)
+        elif target.read_text() != want:
+            print(f"{target} is stale: run python tools/openamrobot_v2_urdf.py", file=sys.stderr)
+            stale = 1
+    return stale
 
 
 if __name__ == "__main__":

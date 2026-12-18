@@ -1,9 +1,10 @@
-"""``grocery_pick_lift``: upstream's grocery-pick-lift task on the OpenAMRobot 2.0 twin.
+"""``grocery_pick_lift``: upstream's grocery-pick-lift task on upstream's OpenAMRobot 2.0.
 
 The world is ``compose_openamrobot_v2_grocery_mjcf`` (the grocery dark store of
-openamr-upperbody-sw #169 around OpenRAL's ``openamrobot_v2`` twin) and the robot is
-that twin's own rollout (``openral_hal.openamrobot_v2``), so an action is one target
-per ``robots/openamrobot_v2/robot.yaml`` joint (20: the three measured base joints,
+openamr-upperbody-sw #169 around ``openamrobot_v2_upstream``, upstream's robot and
+cameras) and the robot is the OpenAMRobot 2.0 twin's own rollout
+(``openral_hal.openamrobot_v2``), so an action is one target per
+``robots/openamrobot_v2_upstream/robot.yaml`` joint (20: the three measured base joints,
 the lift, then each arm's seven joints and gripper), applied for one 30 Hz control
 period. The base joints are unactuated: their targets are ignored.
 
@@ -46,7 +47,8 @@ _FINGERS = {
     "left": ("openarm_left_ee_link1", "openarm_left_ee_link2"),
     "right": ("openarm_right_ee_link1", "openarm_right_ee_link2"),
 }
-_DEFAULT_CAMERAS = ("head_zed", "wrist_left", "wrist_right")
+# Upstream's cameras in model order: the Gym renders every one.
+_DEFAULT_CAMERAS = ("base_camera", "head_camera", "left_wrist_camera", "right_wrist_camera")
 _DEFAULT_MAX_STEPS = 600  # upstream's max_episode_s 20 s at 30 Hz
 
 
@@ -122,7 +124,7 @@ class _GroceryPickLiftRollout:
 
     @property
     def action_dim(self) -> int:
-        """One target per manifest joint (``robots/openamrobot_v2/robot.yaml``)."""
+        """One target per manifest joint (``robots/openamrobot_v2_upstream/robot.yaml``)."""
         return self._twin.action_dim
 
     def reset(self, seed: int | None = None) -> Observation:
@@ -150,7 +152,7 @@ class _GroceryPickLiftRollout:
         if row.shape != (self.action_dim,) or not np.all(np.isfinite(row)):
             raise ROSConfigError(
                 f"grocery_pick_lift expects {self.action_dim} finite joint targets "
-                f"(robots/openamrobot_v2/robot.yaml joint order); got shape {row.shape}"
+                f"(robots/openamrobot_v2_upstream/robot.yaml joint order); got shape {row.shape}"
             )
         self._twin.step([float(x) for x in row])
         self._steps += 1
@@ -247,7 +249,7 @@ class _GroceryPickLiftRollout:
 
 @SCENES.register(
     "grocery_pick_lift",
-    fixed_robot="openamrobot_v2",
+    fixed_robot="openamrobot_v2_upstream",
     options_model=GroceryPickLiftOptions,
     sequential_init=True,  # openral_hal._base pulls transformers
     sim_clock=True,
@@ -256,7 +258,7 @@ def build_grocery_pick_lift_scene(env_cfg: SimEnvironment) -> _GroceryPickLiftRo
     """Build the grocery-pick-lift rollout on the OpenAMRobot 2.0 twin.
 
     Raises:
-        ROSConfigError: Bad ``backend_options``, no ``openamrobot_v2`` manifest, or a
+        ROSConfigError: Bad ``backend_options``, no ``openamrobot_v2_upstream`` manifest, or a
             requested camera the model lacks.
     """
     import mujoco as mj  # reason: optional sim-only dep
@@ -271,7 +273,7 @@ def build_grocery_pick_lift_scene(env_cfg: SimEnvironment) -> _GroceryPickLiftRo
     options = GroceryPickLiftOptions.model_validate(env_cfg.scene.backend_options or {})
     description = make_robot(env_cfg)
     if description is None:
-        raise ROSConfigError("grocery_pick_lift needs the openamrobot_v2 manifest")
+        raise ROSConfigError("grocery_pick_lift needs the openamrobot_v2_upstream manifest")
     xml, meshdir = compose_openamrobot_v2_grocery_mjcf(
         product_pose=list(options.product_pose) if options.product_pose else None
     )

@@ -32,17 +32,18 @@ _MAX_FINGER_PENETRATION_M = 0.006
 def _rollout(**opts: Any) -> _GroceryPickLiftRollout:
     from openral_sim import SCENES
 
-    sc = SimScene.from_yaml(str(_ROOT / "scenes/sim/openamrobot_v2_grocery_pick_lift.yaml"))
+    path = _ROOT / "scenes/sim/openamrobot_v2_upstream_grocery_pick_lift.yaml"
+    sc = SimScene.from_yaml(str(path))
     scene = sc.scene.model_copy(
         update={
             "backend_options": {**(sc.scene.backend_options or {}), **opts},
-            "cameras": ["head_zed"],
+            "cameras": ["head_camera"],
             "observation_width": 64,
             "observation_height": 48,
         }
     )
     env = SimEnvironment(
-        robot_id="openamrobot_v2",
+        robot_id="openamrobot_v2_upstream",
         scene=scene,
         task=sc.task,
         vla=VLASpec(id="zero", weights_uri="zero", device="cpu"),
@@ -110,7 +111,7 @@ def test_scripted_grasp_lifts_and_holds_the_product() -> None:
     try:
         obs = r.reset(seed=0)
         assert obs["state"].shape == (20,)
-        assert obs["images"]["head_zed"].shape == (48, 64, 3)
+        assert obs["images"]["head_camera"].shape == (48, 64, 3)
         model, data = r.mujoco_handles()
         pose = data.xpos[model.body("target_product").id].copy()
         w, z = _TRAIN_00000[3], _TRAIN_00000[6]
