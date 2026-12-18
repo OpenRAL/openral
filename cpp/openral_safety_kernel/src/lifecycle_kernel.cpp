@@ -1430,6 +1430,9 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
       why = "jog_max_speed_rad_s must be in (0, " + std::to_string(kJogMaxSpeedCapRadS) + "]";
     } else if (!in(jog_control_period_s_, 0.0, 1.0)) {
       why = "jog_control_period_s must be in (0, 1] (the HAL's row period)";
+    } else if (jog_max_step_rad_ / jog_max_speed_rad_s_ > kJogMaxRampS) {
+      why = "jog_max_step_rad / jog_max_speed_rad_s exceeds a " + std::to_string(kJogMaxRampS) +
+            " s ramp (its rows are checked once, at admission)";
     } else if (jog_max_step_rad_ / (jog_max_speed_rad_s_ * jog_control_period_s_) > kJogMaxRows) {
       why = "jog_max_step_rad / (jog_max_speed_rad_s * jog_control_period_s) exceeds " +
             std::to_string(static_cast<int>(kJogMaxRows)) + " rows";
@@ -1550,6 +1553,8 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   jog_start_srv_.reset();
   jog_stop_srv_.reset();
   jog_step_sub_.reset();
+  stop_jog_playback();
+  jog_play_timer_.reset();
   jog_active_ = false;
   jog_in_flight_ = false;
   candidate_sub_.reset();
@@ -4261,6 +4266,9 @@ void SafetyKernelLifecycleNode::publish_safe(const openral_msgs::msg::ActionChun
   // A whole checked ramp is not one command on every HAL (ALOHA plays row 0, the MuJoCo
   // twin applies the last row for one period): the kernel plays it, one row per period.
   jog_play_ = chunk;
+  jog_row_ = chunk;  // sized here, once per step: a played row copies values, never allocates
+  jog_row_.horizon = 1;
+  jog_row_.flat.resize(chunk.n_dof);
   jog_play_next_ = 0;
   jog_playing_ = true;
   play_jog_row();
@@ -4280,14 +4288,26 @@ void SafetyKernelLifecycleNode::play_jog_row() {
     return;
   }
   const std::size_t n = jog_play_.n_dof;
-  openral_msgs::msg::ActionChunk row = jog_play_;
-  row.header.stamp = this->now();
-  row.horizon = 1;
-  row.flat.assign(jog_play_.flat.begin() + static_cast<std::ptrdiff_t>(jog_play_next_ * n),
-                  jog_play_.flat.begin() + static_cast<std::ptrdiff_t>((jog_play_next_ + 1) * n));
-  safe_pub_->publish(row);
+  const auto first = jog_play_.flat.begin() + static_cast<std::ptrdiff_t>(jog_play_next_ * n);
+  std::copy(first, first + static_cast<std::ptrdiff_t>(n), jog_row_.flat.begin());
+  jog_row_.header.stamp = this->now();
+  safe_pub_->publish(jog_row_);
+  // What the HAL was last commanded is this row, not the ramp's end: a stop before the end
+  // (E-stop, done, idle) must not leave a gripper hold or a workspace hold at an unplayed row.
+  record_workspace_hold(jog_row_.flat.data(), 1, n, true);
+  for (const int d : jog_hold_dofs_) {
+    const auto i = static_cast<std::size_t>(d);
+    if (i < n && jog_cmd_set_[i] != kJogHoldUnknown) {
+      jog_cmd_q_[i] = jog_row_.flat[i];
+      jog_cmd_set_[i] = 1;
+    }
+  }
   if (++jog_play_next_ >= jog_play_.horizon) {
     stop_jog_playback();
+    // A step refused while this one played left DROP_JOG_REFUSED up; the session is open.
+    set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
+                      "operator jog active: only /openral/jog_step moves the robot",
+                      kNoCorrelationId, kNoCorrelationId);
   }
 }
 

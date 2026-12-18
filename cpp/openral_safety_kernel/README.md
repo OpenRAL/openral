@@ -124,7 +124,7 @@ lowered from the manifest by the launch and not listed):
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
 | `estop_reset_cooldown_s` | `0.5` | Minimum time since the last estop before reset is accepted |
 | `jog_enabled` | `false` | Operator jog out of a stop (#847); see [Operator jog](#operator-jog-847--default-off) |
-| `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25` |
+| `jog_max_step_rad`, `jog_max_speed_rad_s` | `0.02`, `0.1` | One step's largest joint travel and its ramp speed; configure refuses above `0.05` / `0.25`, or a ramp (`step / speed`) over 1 s |
 | `jog_control_period_s` | `0.0` | Row period of a jog ramp (the launch passes 1 / `control_freq_hz`); required in (0, 1] when enabled |
 | `jog_idle_timeout_s` | `60.0` | An idle session re-latches; (0, 300] |
 | `jog_hold_command_joints` | empty | Joints a jog row holds at their last accepted command, not at measured (the launch passes every `role: gripper` joint: a jaw closed on an object measures open of its command) |
@@ -234,7 +234,10 @@ arm out by hand, one joint step at a time, through every open check:
    chunk per `jog_control_period_s` (every HAL holds one command for one control period:
    ALOHA sends a chunk's row 0, the MuJoCo twin applies its last row, ros2_control reaches it
    in `horizon / control_freq_hz`). A step while a ramp plays is refused, and any stop
-   (E-stop, latch, done, deactivate) drops the rows not yet played. Any violation refuses the step without a latch
+   (E-stop, latch, done, deactivate) drops the rows not yet played; the gripper and
+   workspace holds then follow the last row played, not the ramp's end. Rows are checked
+   once, at admission, so a ramp is capped at 1 s (`jog_max_step_rad / jog_max_speed_rad_s`,
+   refused at configure above that). Any violation refuses the step without a latch
    (`DROP_JOG_REFUSED`, no `FailureTrigger`, no `/openral/estop`): a step deeper into contact
    is refused, a step out is admitted. Every verdict is published on `/openral/safety_status`
    (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`

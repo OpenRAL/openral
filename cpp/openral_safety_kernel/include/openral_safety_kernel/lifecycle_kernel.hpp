@@ -60,6 +60,9 @@ inline constexpr double kJogMaxSpeedCapRadS = 0.25;  ///< a jog row's joint spee
 inline constexpr double kJogIdleTimeoutCapS = 300.0;
 /// Rows per jog step at most: bounds `jog_max_step_rad / (speed * period)`.
 inline constexpr double kJogMaxRows = 1000.0;
+/// One jog step's ramp at most (`jog_max_step_rad / jog_max_speed_rad_s`, s): its rows are
+/// checked once, at admission, so a world change while they play is only seen by the next step.
+inline constexpr double kJogMaxRampS = 1.0;
 /// #847: how far past its position limit a jog holds a joint at the limit (encoder noise at a
 /// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
 /// correction of at most 1 mrad. Further past, the step is refused.
@@ -1240,6 +1243,7 @@ private:
   // #847: an admitted jog ramp, played one row per jog_control_period_s (every HAL holds one
   // command for one control period: ALOHA sends row 0, the MuJoCo twin applies the last row).
   openral_msgs::msg::ActionChunk jog_play_;
+  openral_msgs::msg::ActionChunk jog_row_;  ///< the row being played, sized once per step
   std::size_t jog_play_next_{0};
   bool jog_playing_{false};
   rclcpp::TimerBase::SharedPtr jog_play_timer_;
