@@ -342,14 +342,23 @@ def _resolve_openarm(variant: str, kind: AssetKind) -> Path:
         from openral_hal._anvil_openarm_v2_assets import ensure_anvil_openarm_v2_mjcf
 
         return Path(ensure_anvil_openarm_v2_mjcf())
-    if variant == "openamrobot_v2":
-        from openral_hal._openamrobot_v2_assets import ensure_openamrobot_v2_mjcf
+    if variant in ("openamrobot_v2", "openamrobot_v2_upstream"):
+        from openral_hal._openamrobot_v2_assets import (
+            ensure_openamrobot_v2_mjcf,
+            ensure_openamrobot_v2_upstream_mjcf,
+        )
 
-        return Path(ensure_openamrobot_v2_mjcf())
-    if variant == "openamrobot_v2_upstream":
-        from openral_hal._openamrobot_v2_assets import ensure_openamrobot_v2_upstream_mjcf
+        from openral_core.exceptions import ROSConfigError
 
-        return Path(ensure_openamrobot_v2_upstream_mjcf())
+        build = (
+            ensure_openamrobot_v2_mjcf
+            if variant == "openamrobot_v2"
+            else ensure_openamrobot_v2_upstream_mjcf
+        )
+        try:
+            return Path(build())
+        except ROSConfigError as exc:  # a mesh fetch, missing URDF or MuJoCo compile error
+            raise AssetRefError(f"openarm:{variant}: {exc}") from exc
     raise AssetRefError(
         f"unknown openarm variant {variant!r}; expected 'bimanual', 'anvil_v2_bimanual', "
         "'openamrobot_v2' or 'openamrobot_v2_upstream'"

@@ -20,6 +20,12 @@ if TYPE_CHECKING:
     from openral_sim.backends.grocery_pick_lift import _GroceryPickLiftRollout
 
 pytest.importorskip("mujoco")
+from tests.sim.conftest import mujoco_renderer_probe_error
+
+_RENDERER_ERROR = mujoco_renderer_probe_error()
+pytestmark = pytest.mark.skipif(
+    _RENDERER_ERROR is not None, reason=f"MuJoCo off-screen renderer: {_RENDERER_ERROR}"
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _TRAIN_00000 = [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
@@ -170,6 +176,26 @@ def test_idle_arms_never_succeed() -> None:
         assert abs(result.info["lift_m"]) < 0.002  # resting in the tote
     finally:
         r.close()
+
+
+def test_base_targets_are_ignored() -> None:
+    """The base slots of a row are unactuated: a target off the measured base is no error."""
+    r = _rollout(product_pose=_TRAIN_00000)
+    try:
+        row = r.reset(seed=0)["state"].astype(np.float32)
+        row[:3] += np.float32(0.1)  # the twin itself refuses a base target 0.05 off
+        result = r.step(row)
+        assert not result.info["is_success"]
+    finally:
+        r.close()
+
+
+def test_an_oversized_pose_integer_is_a_config_error() -> None:
+    from openral_core.exceptions import ROSConfigError
+    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_mjcf
+
+    with pytest.raises(ROSConfigError, match="product_pose"):
+        compose_openamrobot_v2_grocery_mjcf(product_pose=[10**400, 0, 0.9, 1, 0, 0, 0])
 
 
 def test_start_pose_is_seeded_and_inside_upstreams_region() -> None:

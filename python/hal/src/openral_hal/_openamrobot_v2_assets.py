@@ -504,8 +504,12 @@ def _check_pose(pose: list[float] | None) -> None:
     if pose is None:
         return
     ok = isinstance(pose, list | tuple) and len(pose) == _POSE_LEN
-    ok = ok and all(isinstance(v, int | float) and math.isfinite(v) for v in pose)
-    if not ok or math.hypot(*pose[3:]) < _MIN_QUAT_NORM:
+    try:  # an int too large for a float overflows rather than failing isfinite
+        ok = ok and all(isinstance(v, int | float) and math.isfinite(v) for v in pose)
+        ok = ok and math.hypot(*pose[3:]) >= _MIN_QUAT_NORM
+    except OverflowError:
+        ok = False
+    if not ok:
         raise ROSConfigError(
             f"product_pose needs [x, y, z, qw, qx, qy, qz] with a nonzero quaternion, got {pose}"
         )

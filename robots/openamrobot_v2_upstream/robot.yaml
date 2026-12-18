@@ -474,64 +474,13 @@ action_spec:
 
 hal:
   sim: "openral_hal.openamrobot_v2:OpenAMRobotV2MujocoHAL"
-  # Real hardware is the OpenArm on a platform, so it is composed, not re-implemented:
-  # ComposedHAL routes by joint name to three parts.
-  #  - arm: OpenArmRealHAL built from robots/openarm/robot.yaml, unchanged. It owns the
-  #    16 OpenArm joints by name, and the lifecycle node wires its ros2_control transport
-  #    as on the OpenArm. Upstream's real profile runs the same openarm_hardware over CAN-FD.
-  #  - base: PlatformBaseHAL, odometry-only. The platform's final /cmd_vel is its
-  #    collision_monitor output, after twist_mux, its software stop and its smoother;
-  #    OpenRAL may not publish into that chain, and upstream has not yet defined an
-  #    arbitrated input for it. With no cmd_vel_topic the part refuses any non-zero
-  #    BODY_TWIST before an arm moves. On hardware the platform owns navigation,
-  #    localization, odometry, TF and the final command (README "Command ownership").
-  #  - lift: HeldJointsHAL. The real lift has no ros2_control interface (its firmware
-  #    owns it), so its height is declared, not measured.
-  # NOT YET RUN ON HARDWARE. Open integration items are
-  # in robots/openamrobot_v2/README.md.
-  real: "openral_hal.composed:ComposedHAL"
+  # Sim-only: upstream's robot as it ships is a reference for its recordings, not a
+  # deployment target. The real robot runs as openamrobot_v2 (its ComposedHAL).
+  real: null
   parameters:
     defaults:
-      # On: the wheels need the base's weight to drive it. Everything on the lift carriage
-      # is gravity-compensated in the twin, so the OpenArm v2 gains still hold the arms.
+      # On: the wheels need the base's weight to drive it (openamrobot_v2's twin).
       gravity_enabled: true
-      parts:
-        - entry: "openral_hal.openarm_real:OpenArmRealHAL"
-          robot: "openarm"
-          params:
-            left_can_interface: "openarm_left"
-            right_can_interface: "openarm_right"
-        - entry: "openral_hal.platform_base:PlatformBaseHAL"
-          joints: ["base_x", "base_y", "base_yaw"]
-          # No cmd_vel_topic: odometry-only until upstream defines a reviewed, arbitrated
-          # twist input (priority, timeout, stale-message rejection, stop behaviour).
-          params:
-            # The platform's own /odom: on deploy run it owns navigation (ADR-0127).
-            odom_topic: "/odom"
-            # Its own odometry window (the 0.1 s joint-state limit would fail 10 Hz /odom).
-            staleness_limit_s: 0.5
-        - entry: "openral_hal.composed:HeldJointsHAL"
-          joints: ["lift_joint"]
-          # Declared, not measured: L1000 (lift bottom). The safety kernel places the
-          # arms from this value, so it must match the real lift before any motion.
-          params:
-            positions: {lift_joint: 0.0}
-          # A COMMANDED lift, for when upstream exposes it on real hardware: upstream's
-          # mock and Gazebo profiles already drive lift_joint through `lift_controller`
-          # (a position JointTrajectoryController, ros2_control.xacro issue #17); its
-          # real profile declares no interface yet (the lift firmware owns it; its
-          # register LIFT interlock, lift motion only with the arms stowed and the base
-          # stopped, is designed but NOT yet implemented). The permitted destinations
-          # (L1000, L1175, L1350) and the interlocks belong in a command policy, not in
-          # this model, whose continuous lift_joint is for geometry. Replace the entry above with this one, on the arms'
-          # controller_manager; ComposedHAL merges both ros2_control parts onto one
-          # transport and /openral/estop deactivates lift_controller with the arms'.
-          # Live-tested: tests/sim/test_openamrobot_v2_lift_ros2_control.py. Before using it
-          # on hardware: Safety-WG sign-off, measured lift position, the LIFT interlock
-          # implemented in the firmware, and that command policy.
-          #   - entry: "openral_hal.ros_control:RosControlHAL"
-          #     joints: ["lift_joint"]
-          #     params: {controller_name: "lift_controller"}
 
 # Cameras: upstream's four, each on its URDF optical frame (REP-103), at the field of view
 # upstream's MuJoCo generator sets and the 640x480 the embodied-ai Gym renders every camera

@@ -9,7 +9,8 @@ scenes run on it (`scenes/deploy/openamrobot_v2_upstream_grocery.yaml`,
 [`robots/openamrobot_v2`](../openamrobot_v2/README.md) is OpenRAL's restock robot: the same
 robot with the cameras moved to the views the OpenArm rSkills were trained on. Everything
 but the cameras is shared, and documented there: joints, limits, dynamics, collision
-geometry, the base, the HAL (`OpenAMRobotV2MujocoHAL`) and the MuJoCo twin build.
+geometry, the base, the sim HAL (`OpenAMRobotV2MujocoHAL`) and the MuJoCo twin build.
+This robot has no real HAL (`hal.real: null`): the hardware deploys as `openamrobot_v2`.
 
 ## Provenance
 

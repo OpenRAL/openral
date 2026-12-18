@@ -154,6 +154,9 @@ class _GroceryPickLiftRollout:
                 f"grocery_pick_lift expects {self.action_dim} finite joint targets "
                 f"(robots/openamrobot_v2_upstream/robot.yaml joint order); got shape {row.shape}"
             )
+        # The base joints are unactuated and the twin refuses a base target off its
+        # measured pose, so the row's base slots are ignored: replaced by the measurement.
+        row[:3] = self._twin.read_joint_state().position[:3]
         self._twin.step([float(x) for x in row])
         self._steps += 1
         self._held = self._held + 1 if self._is_held() else 0
