@@ -460,3 +460,25 @@ def test_the_caps_and_hal_sections_round_trip(extent: float, primitives: int) ->
     assert TrackingThresholds.model_validate_json(model.model_dump_json()) == model
     with pytest.raises(ValidationError):
         TrackingThresholds.model_validate({**raw, "caps": {**raw["caps"], "bound_primitives": 0}})
+
+
+def test_the_kernel_tracker_and_hal_share_the_one_station_bound() -> None:
+    """Issue #790: one base-motion bound, each reader keeping its own anchor.
+
+    The kernel's station exit (its parameter defaults, which no launch overrides), the
+    tracker's carry step and the HAL's release window / support witness / grasp region all
+    read ``station``; none is looser than another.
+    """
+    from openral_hal import vision_attachment_bridge as hal
+
+    s = _TH.station
+    assert _constexpr(_LIFECYCLE_HPP, "kDefaultStationTranslationM") == s.motion_m
+    assert _constexpr(_LIFECYCLE_HPP, "kDefaultStationRotationRad") == s.rotation_rad
+    assert (s.motion_m, s.rotation_rad) == (session.STATION_MOTION_M, session.STATION_ROTATION_RAD)
+    assert (s.motion_m, s.rotation_rad) == (hal.BASE_STILL_M, hal.BASE_STILL_RAD)
+    assert s.motion_m <= _constexpr(_LIFECYCLE_HPP, "kMaxStationTranslationM")
+    assert s.rotation_rad <= _constexpr(_LIFECYCLE_HPP, "kMaxStationRotationRad")
+    launches = (_REPO_ROOT / "packages").rglob("*.launch.py")
+    assert not any("station_motion_" in p.read_text(encoding="utf-8") for p in launches), (
+        "a launch overriding the kernel's station bound splits it from the tracker and HAL"
+    )

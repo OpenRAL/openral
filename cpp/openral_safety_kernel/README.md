@@ -151,7 +151,7 @@ lowered from the manifest by the launch and not listed):
 | `grasp_allowance_enabled`, `grasp_contact_links`, `grasp_region_max_age_s` | `false`, empty, `0` | Grasp-target exemption (ADR-0115) |
 | `place_region_max_age_s` | `0` | `0` = 2 × `world_voxel_deadline_ms`; resolved bound must be in (0, 4 s] while the matching allowance is on |
 | `workspace_contact_enabled` and `workspace_contact_*` | `false` | Hand-only workspace contact (sim-only) |
-| `station_motion_translation_m`, `station_motion_rotation_rad` | `0.02`, `0.02` | Base-motion retirement thresholds; refused outside (0, 0.05] |
+| `station_motion_translation_m`, `station_motion_rotation_rad` | `0.01`, `0.01` | Base-motion retirement thresholds; refused outside (0, 0.05]. The default is the one station bound in `tracking_thresholds.yaml` `station` (the tracker and the HAL read it too; a test pins them equal; no launch overrides it, issue #790) |
 | `force_observer_enabled`, `joint_external_torque_max` | `false`, empty | External-torque tier |
 | `hal_mode` | `real` | `sim` or `real`; a provider loads only on `sim` |
 | `exemption_provider`, `exemption_provider_links` | empty | Pluginlib class and relaxable-link mask |
@@ -558,7 +558,8 @@ region, workspace, tracked grasp key, open release window) is declared in the ba
 only at the pose it was declared at. `update_station` (from `/joint_states`) anchors the base dofs;
 once the base leaves the anchor by more than `station_motion_translation_m` (planar) or
 `station_motion_rotation_rad` (per revolute dof, wrapped), every allowance is retired
-(`reason=base_moving`), release windows close, and any declaration stamped at or before the motion
+(`reason=base_moving`; the exit bumps `SafetyStatus.station_epoch` and the runner ends an
+arm-only goal on it, issue #790), release windows close, and any declaration stamped at or before the motion
 is refused (`base_moved`). Only a fresh declaration re-arms. The anchor re-anchors when the first
 allowance goes live; a clock that runs backwards retires everything (`clock_reset`). Fixed-base
 robots never run the rule. Thresholds must be in (0, 0.05]; tunable, never off. Sim-only pending

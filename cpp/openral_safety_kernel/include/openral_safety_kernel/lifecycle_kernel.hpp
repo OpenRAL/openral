@@ -203,8 +203,8 @@ constexpr bool rate_window_corroborates(std::int64_t src_ns, std::int64_t last_s
   return src_ns > 0 && src_ns > last_src_ns;
 }
 
-inline constexpr double kDefaultStationTranslationM = 0.02;
-inline constexpr double kDefaultStationRotationRad = 0.02;
+inline constexpr double kDefaultStationTranslationM = 0.01;
+inline constexpr double kDefaultStationRotationRad = 0.01;
 inline constexpr double kMaxStationTranslationM = 0.05;
 inline constexpr double kMaxStationRotationRad = 0.05;
 

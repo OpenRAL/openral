@@ -156,7 +156,7 @@ def base_settled(
     (one at or before its start, none more than ``max_gap_s`` after the previous one).
     A diff-drive Isaac base keeps creeping in yaw for ~3 s after Nav2's in-place turn
     stops (0.03 rad measured, q5090 2026-11-28): a station anchored mid-creep is left
-    (kernel ``station_motion_rotation_rad`` 0.02) and the restock aborts.
+    (kernel ``station_motion_rotation_rad`` 0.01) and the restock aborts.
 
     Example:
         >>> still = [(t / 10, 1.0, 2.0, 0.5 + t * 1e-4) for t in range(7)]  # 0.0 .. 0.6 s
