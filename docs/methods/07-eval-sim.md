@@ -1019,7 +1019,7 @@ _InternVLA-N1 / DualVLN vision-language navigation policy adapter (InternRobotic
 - `_build_internvla_n1(env_cfg) -> _InternVLAN1Adapter` — `@POLICIES.register("internvla_n1")` factory. Resolves the manifest + quantization (`resolve_quant_plan` → `sidecar_quant_token` over {none,nf4,int8}; it used to read `vla.quantization or manifest` and ignore the env override) + camera key, runs `_check_depth_input` before any sidecar boots, keeps the `weights_uri` `@<sha>` pin (`resolve_rskill_repo_revision`, forwarded as `--revision` to both sidecar loaders and folded into the port identity), derives a per-identity port, connects (auto-spawning) a `SidecarClient`.
 
 #### `python/sim/src/openral_sim/depth_frames.py`
-_The one registered RGB-D frame contract every sim backend publishes depth through: `{"depth" (H,W) f32 m, "rgb" (H,W,3) u8 or (0,0,3), "k" [fx,fy,cx,cy], "optical_in_base" 4x4}`. Producers: the Isaac obs (`_IsaacSimSidecar._wrap_obs`) and the MuJoCo sensor bridge (`SimSensorBridge._mujoco_depth_frame`), both ground truth._
+_The one registered RGB-D frame contract every sim backend publishes depth through: `{"depth" (H,W) f32 m, "rgb" (H,W,3) u8 or (0,0,3), "k" [fx,fy,cx,cy], "optical_in_base" 4x4}`. Producers: the Isaac obs (`_IsaacSimSidecar._wrap_obs`) and the MuJoCo sensor bridge (`SimSensorBridge._start_depth_cast` / `_publish_depth_cast`), both ground truth._
 - `depth_frame(depth, rgb, k, optical_in_base) -> dict` — Builds and checks one frame: NaN/inf/negative depth → `0.0`; `rgb=None` → `(0, 0, 3)`; refuses (`ROSConfigError`) off-contract shapes or colour not registered to the raster. (L29)
 
 #### `python/sim/src/openral_sim/backends/mujoco_geometry.py`
