@@ -558,6 +558,12 @@ _gym-aloha bimanual MuJoCo scene adapter. Opt-in via the `sim` dependency group 
 - `const _PUSHT_SCENE_ID = 'pusht'` (L30)
 - `const _PUSHT_ENV_ID = 'gym_pusht/PushT-v0'` (L31)
 
+#### `python/sim/src/openral_sim/backends/grocery_store.py`
+_Upstream's embodied-ai grocery-pick-lift task on the OpenAMRobot 2.0 twin, registered as `@SCENES.register("grocery_store", fixed_robot="openamrobot_v2", options_model=GroceryStoreOptions, sequential_init=True, sim_clock=True)`. The world is `compose_openamrobot_v2_grocery_store_mjcf`; the robot is the twin's own rollout (`openral_hal.openamrobot_v2._OpenAMRobotV2Twin`), so an action is one target per manifest joint (20) for one 30 Hz period. Success is upstream's: both fingers of one hand on the product, no contact outside the robot, its lowest point `lift_height_m` above its start, for `hold_s` in a row. Prohibited-collision failures are not judged._
+- `class GroceryStoreOptions(BaseModel)` — `backend_options`: `product_pose` (pinned start, else drawn per seed), `nominal_position` / `x_offset` / `y_offset` / `yaw` (upstream's start region), `lift_height_m` 0.03, `hold_s` 1.0, `settle_s` 0.4. (L55)
+- `build_grocery_store_scene(env_cfg) -> _GroceryStoreRollout` — Composes the store, loads the twin from a temporary MJCF beside the twin's meshes, checks the requested cameras exist. `ROSConfigError` on a missing manifest or camera. (L268)
+- `class _GroceryStoreRollout` — `reset(seed)` resets the twin, places the product and settles `settle_s`; `step(row)` drives the twin and reports `info[success_key]`, `lift_m`, `held_steps`; `task_success()`, `mujoco_handles()`, `sim_time_ns()`, `action_dim`. (L83)
+
 #### `python/sim/src/openral_sim/backends/so100_robosuite/`
 _robosuite integration for the Hugging Face SO-100 follower. Not a `SCENES.register(...)` adapter (no benchmarked VLA-driven suite yet) — a standalone subpackage that registers the SO-100 with robosuite's robot/gripper factories and provides a runnable scripted-pick demo. Used by `tests/sim/test_so100_robosuite_lift.py`._
 - `__init__.py` — re-exports `SO100`, `SO100Gripper`, `make_so100_lift_env`, `so100_osc_controller_config`; importing the package side-effect-registers the robot + gripper.
@@ -1036,4 +1042,4 @@ _Boot helper + server for the InternVLA-N1 nav sidecar, companion to `openral_si
 - `_register_policies() -> None` — Side-effect imports of the policy-adapter modules so each registers its factory in `openral_sim.POLICIES` at import time. (L15)
 
 #### `python/sim/src/openral_sim/backends/__init__.py`
-- `_register_backends() -> None` — Side-effect imports of the scene-backend modules so each registers its factory in `openral_sim.SCENES` at import time. (L69)
+- `_register_backends() -> None` — Side-effect imports of the scene-backend modules so each registers its factory in `openral_sim.SCENES` at import time. (L70)
