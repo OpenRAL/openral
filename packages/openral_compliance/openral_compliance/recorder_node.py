@@ -131,6 +131,7 @@ _OVERRIDE_ACTIONS = frozenset(
         OperatorAction.ACTION_ESTOP,
         OperatorAction.ACTION_PROMPT,
         OperatorAction.ACTION_SKILL_EXECUTE,
+        OperatorAction.ACTION_JOG,  # #847: every jog step moves the robot by hand
     }
 )
 

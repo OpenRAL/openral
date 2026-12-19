@@ -3082,6 +3082,48 @@ def _workspace_contact_kernel_params(
     }
 
 
+def _operator_jog_kernel_params(enabled: bool, description: RobotDescription) -> dict[str, object]:
+    """The safety kernel's operator-jog params (#847, ``DeployRuntime.operator_jog_enabled``).
+
+    Off: ``{"jog_enabled": False}``. On: the jog row period is the manifest's
+    ``action_spec.control_freq_hz`` (the HAL plays one row per control period, so the
+    kernel's per-row speed cap is a real speed), and every ``role: gripper`` joint is held at
+    its last command rather than at measured (a jaw closed on an object measures open of its
+    command). Step, speed and idle bounds keep the kernel's defaults. Sim and real: the open
+    rule relaxes no check.
+
+    Raises:
+        ROSConfigError: Enabled for a robot with no ``action_spec.control_freq_hz``, or with
+            ``base_joints`` (a jog row commands every joint; base and mobile-arm jog are a
+            #847 follow-up).
+
+    Example:
+        >>> _operator_jog_kernel_params(False, None)
+        {'jog_enabled': False}
+    """
+    if not enabled:
+        return {"jog_enabled": False}
+    from openral_core.exceptions import ROSConfigError
+
+    if description.base_joints:
+        raise ROSConfigError(
+            f"operator_jog_enabled: robot {description.name!r} has base_joints; a jog row "
+            "commands every joint and a base column is not a hold on every HAL, so mobile "
+            "robots cannot be jogged yet (#847 follow-up)."
+        )
+    rate_hz = description.control_rate_hz
+    if rate_hz is None or not rate_hz > 0.0:
+        raise ROSConfigError(
+            f"operator_jog_enabled: robot {description.name!r} declares no "
+            "action_spec.control_freq_hz, so a jog step's row period is unknown."
+        )
+    params: dict[str, object] = {"jog_enabled": True, "jog_control_period_s": 1.0 / float(rate_hz)}
+    grippers = [j.name for j in description.joints if j.role == "gripper"]
+    if grippers:  # launch_ros refuses an empty list; the kernel's default is empty
+        params["jog_hold_command_joints"] = grippers
+    return params
+
+
 def _depth_camera(description: RobotDescription) -> str:
     """Name of the manifest's first depth sensor with intrinsics, else ``""``.
 
@@ -4696,6 +4738,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 f"hal_mode={hal_mode!r}."
             )
         kernel_params = {**kernel_params, "payload_world_contact_refuses": True}
+    # Operator jog recovery from a latched stop (#847). Sim and real; refusal-only. Resolved
+    # once: the kernel and the robot manifest (the dashboard's jog actions) read the same flag.
+    operator_jog_enabled = (
+        LaunchConfiguration("operator_jog_enabled").perform(context).lower() == "true"
+    )
+    kernel_params = {
+        **kernel_params,
+        **_operator_jog_kernel_params(operator_jog_enabled, description),
+    }
     # Grasp-target exemption (real pick-and-place design §2.1; ADR draft in
     # docs/reference/real-pick-place-adr-drafts.md). The allowlist is ALWAYS the manifest's
     # gripper links — every `role: gripper` jaw and its mimic follower jaw — on or off, so
@@ -4863,6 +4914,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         enable_octomap=enable_octomap,
         enable_reward_monitor=enable_reward_monitor,
         enable_object_detector=enable_object_detector,
+        operator_jog_enabled=operator_jog_enabled,
     )
     dashboard_cmd = [
         _RAL_EXECUTABLE,
@@ -7939,6 +7991,15 @@ def generate_launch_description() -> LaunchDescription:
                 "Safety kernel: a carried payload touching the world refuses the chunk "
                 "without latching; the robot's own links still e-stop (DeployRuntime."
                 "payload_world_contact_refuses; sim-only until Safety-WG review). Default off."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "operator_jog_enabled",
+            default_value="false",
+            description=(
+                "Safety kernel: an operator may recover a latched stop by jogging one joint "
+                "at a time through every open check (/openral/jog_start, /openral/jog_step; "
+                "DeployRuntime.operator_jog_enabled, #847). Sim and real. Default off."
             ),
         ),
         DeclareLaunchArgument(

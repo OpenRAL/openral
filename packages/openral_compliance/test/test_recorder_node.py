@@ -424,7 +424,7 @@ def test_a_late_announcement_still_attributes_and_param_set_is_recorded(
 
 
 def test_dashboard_actions_are_override_interventions(ros_context: None) -> None:
-    """An announced E-STOP, prompt or skill run (ADR-0129) is an attributed `override`."""
+    """An announced E-STOP, prompt, skill run (ADR-0129) or jog step is an attributed `override`."""
     from openral_core import pseudonymous_actor_id
 
     _EXPORTER.clear()
@@ -435,9 +435,15 @@ def test_dashboard_actions_are_override_interventions(ros_context: None) -> None
         _announce(g, "estop", channel="remote", actor_id=actor, detail="jti=abc")
         _announce(g, "prompt", channel="dashboard")
         _announce(g, "skill_execute", channel="remote", actor_id=actor, detail="OpenRAL/rskill-x")
-        assert _spin_until(g.executor, lambda: len(_interventions()) == 3)
+        _announce(g, "jog", channel="cli", detail="joint4 -0.02")  # #847: a jog step
+        assert _spin_until(g.executor, lambda: len(_interventions()) == 4)
         by_ref = {r.diff_ref: r for r in _interventions()}
-        assert set(by_ref) == {"estop:jti=abc", "prompt", "skill_execute:OpenRAL/rskill-x"}
+        assert set(by_ref) == {
+            "estop:jti=abc",
+            "prompt",
+            "skill_execute:OpenRAL/rskill-x",
+            "jog:joint4 -0.02",
+        }
         assert {r.intervention_kind for r in by_ref.values()} == {"override"}
         estop = by_ref["estop:jti=abc"]
         assert (estop.channel, estop.legitimate, estop.actor.actor_id) == ("remote", True, actor)

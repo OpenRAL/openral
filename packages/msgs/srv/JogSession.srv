@@ -1,0 +1,19 @@
+# Open or end an operator jog session on the safety kernel (issue #847).
+#
+# /openral/jog_start — opens a session from a latched stop (after the reset cooldown) and
+#   clears the kernel's latch. The request's session_id is ignored; the response carries the
+#   new session's id, the only key that steps (openral_msgs/JogStep) and ends it. Refused
+#   while another session is open: an E-STOP ends it, whoever holds it.
+# /openral/jog_stop  — "done": ends the session named by session_id; the kernel stays
+#   unlatched and the policy runs again. Refused for any other id.
+#
+# Response:
+#   success    — whether the kernel did it.
+#   message    — why not, or what it did.
+#   session_id — jog_start: the new session's id (empty when refused); jog_stop: empty.
+
+string session_id
+---
+bool success
+string message
+string session_id

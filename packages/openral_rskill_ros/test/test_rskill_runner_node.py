@@ -2326,11 +2326,14 @@ class _EstopRig:
     def __init__(self, executor: Any, runtime: Any) -> None:
         import rclpy
         from openral_msgs.action import ExecuteRskill
+        from openral_msgs.msg import EstopCleared
         from rclpy.action import ActionClient
         from rclpy.qos import QoSProfile, QoSReliabilityPolicy
         from std_msgs.msg import Empty
 
         self.executor = executor
+        self.runner = runtime.skill_runner_node
+        self._cleared = EstopCleared
         self.client = ActionClient(
             runtime.skill_runner_node, ExecuteRskill, "/openral/execute_rskill"
         )
@@ -2339,7 +2342,7 @@ class _EstopRig:
         qos = QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10)
         self._empty = Empty
         self.estop_pub = self.helper.create_publisher(Empty, "/openral/estop", qos)
-        self.cleared_pub = self.helper.create_publisher(Empty, "/openral/estop_cleared", qos)
+        self.cleared_pub = self.helper.create_publisher(EstopCleared, "/openral/estop_cleared", qos)
         self.spin_until(
             lambda: (
                 self.estop_pub.get_subscription_count() > 0
@@ -2371,7 +2374,8 @@ class _EstopRig:
         self.estop_pub.publish(self._empty())
 
     def estop_cleared(self) -> None:
-        self.cleared_pub.publish(self._empty())
+        """The kernel's release, covering every stop the runner holds (ADR-0140)."""
+        self.cleared_pub.publish(self._cleared(stop_epoch=self.runner._stop_gate.floor))
 
     def close(self) -> None:
         self.executor.remove_node(self.helper)

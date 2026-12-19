@@ -32,10 +32,13 @@
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <openral_msgs/msg/action_chunk.hpp>
+#include <openral_msgs/msg/estop_cleared.hpp>
 #include <openral_msgs/msg/failure_trigger.hpp>
+#include <openral_msgs/msg/jog_step.hpp>
 #include <openral_msgs/msg/occupancy_voxels.hpp>
 #include <openral_msgs/msg/safety_status.hpp>
 #include <openral_msgs/msg/world_state_stamped.hpp>
+#include <openral_msgs/srv/jog_session.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
@@ -52,6 +55,32 @@ inline constexpr double kDefaultEstopResetCooldownSec = 0.5;
 /// Default chunk-validation deadline. The validator p99 must come in
 /// well under this on the reference host (≤1 ms target).
 inline constexpr std::int64_t kDefaultChunkValidationDeadlineUs = 1000;
+
+/// #847 operator jog: hard caps on its parameters, enforced at configure.
+/// A value above a cap is refused, never clamped.
+inline constexpr double kJogMaxStepCapRad = 0.05;    ///< one jog step's joint travel
+inline constexpr double kJogMaxSpeedCapRadS = 0.25;  ///< a jog row's joint speed
+inline constexpr double kJogIdleTimeoutCapS = 300.0;
+/// Rows per jog step at most: bounds `jog_max_step_rad / (speed * period)`.
+inline constexpr double kJogMaxRows = 1000.0;
+/// One jog step's ramp at most (its last row's due time, `ceil(step / (speed * period)) *
+/// period`, s): its rows are checked once, at admission, so a world change while they play is
+/// only seen by the next step. A row that would publish later than this is never played.
+inline constexpr double kJogMaxRampS = 1.0;
+/// Configure keeps a full step's last row this far inside kJogMaxRampS, so ordinary timer
+/// latency never drops the last row of an accepted ramp (#877 review).
+inline constexpr double kJogRampHeadroomS = 0.05;
+/// #847: how far past its position limit a jog holds a joint at the limit (encoder noise at a
+/// stop; the OpenArm sim settles 4 urad past). 1 mrad: 250x that, and an unramped
+/// correction of at most 1 mrad. Further past, the joint is held where it measures, and no
+/// jog row may command it further out (jog_envelope_).
+inline constexpr double kJogLimitNoiseRad = 1e-3;
+/// #847: a jog_cmd_set_ value: the jaw's last command was gripper-mode, in HAL units.
+inline constexpr std::uint8_t kJogHoldUnknown = 2;
+/// #847: a jog_cmd_set_ value: the jaw's last command moved within one multi-row chunk, and
+/// HALs execute different rows of a chunk (ALOHA row 0, the MuJoCo twin the last), so the
+/// kernel cannot tell which target the HAL holds (#877 review).
+inline constexpr std::uint8_t kJogHoldAmbiguous = 3;
 
 /// Hard caps on the world-voxel freshness parameters, enforced at configure
 /// whenever `world_voxel_enabled` (hazard log Entries 033/034). Mirror
@@ -225,13 +254,58 @@ public:
   std::size_t exemption_provider_extra_jaws() const noexcept {
     return provider_ != nullptr && provider_hands_valid_ ? provider_hands_.extra_links.count() : 0U;
   }
+  /// #847: an operator jog session is open (only `/openral/jog_step` moves the robot).
+  bool jog_active() const noexcept { return jog_active_; }
+  bool jog_playing() const noexcept { return jog_playing_; }
+  std::uint64_t jog_steps_admitted() const noexcept { return jog_steps_admitted_; }
+  std::uint64_t jog_steps_refused() const noexcept { return jog_steps_refused_; }
 
 private:
   // Topic callbacks.
   void on_candidate_action(const openral_msgs::msg::ActionChunk::SharedPtr msg);
-  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg);
+  /// `own`: the kernel's own latch publication, heard back on the topic it subscribes to
+  /// (not a new stop: it never restarts the reset / jog cooldown).
+  /// `counted`: false when the kernel could not tell whether it was its own (ADR-0140): the
+  /// stop latches as usual but does not advance stop_epoch_ (a low count only refuses).
+  void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false,
+                         bool counted = true);
+  /// ADR-0140: tell the HAL and runner the kernel released, naming the newest stop it
+  /// covers (stop_epoch_). `reason`: "estop_reset", "jog_start" or "not_latched".
+  void publish_estop_cleared(const char* reason);
+  /// #847: an open session past jog_idle_timeout_s ends here and re-latches; true when it
+  /// did. Checked before a step, a Done or a played row takes effect, not only at 1 Hz.
+  bool end_jog_if_idle();
   void on_estop_reset(const std_srvs::srv::Trigger::Request::SharedPtr request,
                       const std_srvs::srv::Trigger::Response::SharedPtr response);
+
+  // #847 operator jog. `on_jog_start` opens a session from a latched stop (same
+  // cooldown as a reset); `on_jog_step` turns one bounded single-joint step into a
+  // full-row JOINT_POSITION chunk from the measured pose and runs it through every
+  // check `on_candidate_action` runs, where a refusal drops the step without
+  // latching. `end_jog` closes the session; `relatch` re-latches the stop.
+  void on_jog_start(const openral_msgs::srv::JogSession::Request::SharedPtr request,
+                    const openral_msgs::srv::JogSession::Response::SharedPtr response);
+  void on_jog_stop(const openral_msgs::srv::JogSession::Request::SharedPtr request,
+                   const openral_msgs::srv::JogSession::Response::SharedPtr response);
+  void on_jog_step(const openral_msgs::msg::JogStep::SharedPtr msg);
+  void end_jog(const char* reason, bool relatch);
+  static std::string new_jog_session_id();
+  // An accepted chunk to the HAL; under a jog step, its rows are played one per period.
+  void publish_safe(const openral_msgs::msg::ActionChunk& chunk);
+  void play_jog_row();
+  void stop_jog_playback() noexcept;
+  /// A stop (E-stop, force trip, any latch) ends the open session: logged, id cleared, its
+  /// unplayed rows dropped. The stop itself latches; this never re-latches or publishes.
+  void end_jog_on_stop(const char* reason);
+  void record_jog_hold(const openral_msgs::msg::ActionChunk& chunk);
+  // Refuse one jog step: counted, logged, on /openral/safety_status; never latches.
+  void refuse_jog_step(const std::string& detail);
+  // #847: "jog step <n>" plus " id=<step_id>" when the step carried one: a verdict's label.
+  std::string jog_verdict_label() const;
+  // Clear the latch exactly as /openral/estop_reset does (cooldown checked by the caller).
+  void clear_latch();
+  // Whether the post-stop cooldown has elapsed; `why` names the shortfall when not.
+  bool reset_cooldown_elapsed(std::string& why) const;
 
   // Diagnostics heartbeat (1 Hz).
   void publish_diagnostics();
@@ -559,10 +633,16 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Empty>::SharedPtr estop_pub_;
   rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::FailureTrigger>::SharedPtr failure_pub_;
   rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::SafetyStatus>::SharedPtr status_pub_;
+  // ADR-0140: the only publisher of /openral/estop_cleared; see publish_estop_cleared().
+  rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::EstopCleared>::SharedPtr
+      estop_cleared_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt64>::SharedPtr attachment_applied_pub_;
   rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnostics_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr estop_reset_srv_;
+  rclcpp::Service<openral_msgs::srv::JogSession>::SharedPtr jog_start_srv_;
+  rclcpp::Service<openral_msgs::srv::JogSession>::SharedPtr jog_stop_srv_;
+  rclcpp::Subscription<openral_msgs::msg::JogStep>::SharedPtr jog_step_sub_;
   rclcpp::TimerBase::SharedPtr diagnostics_timer_;
 
   // Every parameter is configuration, fixed once the node leaves UNCONFIGURED:
@@ -578,6 +658,11 @@ private:
 
   // Loaded envelope (populated on_configure).
   EnvelopeIntersection envelope_;
+  // #847: the envelope a jog step's rows are validated against: envelope_, each joint's
+  // position range widened to include the step's row-0 value, so a joint resting past its
+  // limit may be held there (or stepped back in), never commanded further out. Sized at
+  // configure; written per step without allocating.
+  EnvelopeIntersection jog_envelope_;
   bool envelope_loaded_{false};
 
   // Self-collision model (populated on_configure; disabled by
@@ -1180,9 +1265,52 @@ private:
   // Runtime parameters.
   double estop_reset_cooldown_s_{kDefaultEstopResetCooldownSec};
 
+  // #847 operator jog (refusal-only: a jog step passes every open check or is dropped).
+  bool jog_enabled_{false};
+  double jog_max_step_rad_{0.02};
+  double jog_max_speed_rad_s_{0.1};
+  double jog_control_period_s_{0.0};  ///< the HAL's row period; required when enabled
+  double jog_idle_timeout_s_{60.0};
+  bool jog_active_{false};
+  /// The open session's id: only its holder steps or ends it (#847 review). Empty when none.
+  std::string jog_session_id_;
+  // #847: the step being judged's JogStep.step_id (validated; empty if none), echoed in its
+  // verdict so the sender matches its own (the dashboard does).
+  std::string jog_step_tag_;
+  bool jog_in_flight_{false};  ///< on_candidate_action is checking a jog step
+  std::chrono::steady_clock::time_point jog_last_at_{};
+  std::uint64_t jog_steps_admitted_{0};
+  std::uint64_t jog_steps_refused_{0};
+  std::vector<int> jog_hold_dofs_;  ///< jog_hold_command_joints as dofs (the grippers)
+  /// Each held dof's last published command (a single value: a one-row chunk, a played jog
+  /// row, or a chunk whose rows all agree). A chunk whose jaw rows differ leaves the target
+  /// the HAL executes unknown (kJogHoldAmbiguous): a jog of any other joint is then refused,
+  /// never held at a guess that could loosen a grip (#877 review).
+  std::vector<double> jog_cmd_lo_;
+  std::vector<double> jog_cmd_hi_;
+  std::vector<std::uint8_t> jog_cmd_set_;  ///< jog_cmd_lo_/hi_ hold a command for that dof
+  /// jog_row_ is this session's last played row: a later step holds the joints it does not
+  /// move there (their command), not at measured, so tracking error never accumulates.
+  bool jog_row_valid_{false};
+  // #847: an admitted jog ramp, played one row per jog_control_period_s (every HAL holds one
+  // command for one control period: ALOHA sends row 0, the MuJoCo twin applies the last row).
+  openral_msgs::msg::ActionChunk jog_play_;
+  openral_msgs::msg::ActionChunk jog_row_;  ///< the row being played, sized once per step
+  std::size_t jog_play_next_{0};
+  bool jog_playing_{false};
+  /// When the playing ramp was admitted: no row publishes after this + kJogMaxRampS.
+  std::chrono::steady_clock::time_point jog_play_admitted_at_{};
+  rclcpp::TimerBase::SharedPtr jog_play_timer_;
+
   // Latch + counters.
   bool fault_latch_{false};
   std::chrono::steady_clock::time_point last_estop_at_{};
+  // ADR-0140: one count per /openral/estop message on the wire, seeded from the wall clock
+  // (microseconds) at configure so a restarted kernel never counts below its predecessor.
+  // Each self-latch counts the one /openral/estop it publishes (its echo is not counted
+  // again); a foreign /openral/estop counts on receipt. Carried on SafetyStatus.stop_epoch
+  // and every EstopCleared, so a HAL or runner refuses a release older than a stop it holds.
+  std::uint64_t stop_epoch_{0};
   std::uint64_t chunks_passed_{0};
   std::uint64_t chunks_dropped_{0};
   std::uint64_t chunks_scaled_{0};
