@@ -10545,6 +10545,49 @@ TEST_F(LifecycleKernelTest, ADrivingBaseRetiresThePlaceRegion) {
       << "a place region declared at the previous station allows nothing here";
 }
 
+// Issue #790: the station exit used to be a log line only, so the runner kept a skill going
+// with its allowances gone until a finger step latched. It is published on the status topic:
+// `station_epoch` counts the exits that retired something, `station_detail` says what.
+TEST_F(LifecycleKernelTest, ABaseMoveThatRetiresAnAllowancePublishesTheStationEpoch) {
+  LogCapture logs;
+  GraspRig rig("kernel_station_epoch", on_mobile_base(grasp_params()));
+  StatusSpy status(rig.helper());
+  mount(rig, 0.0);
+  rig.start();
+  GraspBeat b;
+  b.declaration_stamp_ns = rig.now_ns();
+  rig.warm(&b, kGraspClearQ, 300);
+  ASSERT_FALSE(status.empty()) << "activation publishes a status";
+  EXPECT_EQ(status.latest().station_epoch, 0U) << "no exit yet";
+  rig.js_tail = {0.05};
+  rig.warm(&b, kGraspClearQ, 300);
+  ASSERT_EQ(logs.count("safety.station_left reason=base_moving"), 1U) << logs.joined();
+  ASSERT_EQ(status.latest().station_epoch, 1U) << "the exit is published, once";
+  EXPECT_NE(status.latest().station_detail.find("reason=base_moving"), std::string::npos)
+      << status.latest().station_detail;
+  EXPECT_NE(status.latest().station_detail.find("grasp=1"), std::string::npos)
+      << status.latest().station_detail;
+  EXPECT_FALSE(status.latest().latched) << "an exit is not a stop";
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+TEST_F(LifecycleKernelTest, ABaseDriveWithNothingLiveLeavesTheStationEpochAlone) {
+  // A Nav2 drive between goals trips the station check every 20 mm but retires nothing: not
+  // an event any goal must end on.
+  LogCapture logs;
+  GraspRig rig("kernel_station_epoch_idle", on_mobile_base(grasp_params()));
+  StatusSpy status(rig.helper());
+  mount(rig, 0.0);
+  rig.start();
+  for (double x = 0.0; x <= 0.2; x += 0.01) {
+    rig.js_tail = {x};
+    rig.warm(nullptr, kGraspClearQ, 20);
+  }
+  rig.warm(nullptr, kGraspClearQ, 100);
+  ASSERT_FALSE(status.empty());
+  EXPECT_EQ(status.latest().station_epoch, 0U) << logs.joined();
+}
+
 TEST_F(LifecycleKernelTest, AFixedBaseArmNeverLeavesItsStation) {
   // No collision_base_dofs: the arm swinging through its whole range is not a
   // base motion; the exemption stands exactly as before station mode.

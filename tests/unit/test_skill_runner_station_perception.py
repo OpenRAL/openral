@@ -1513,3 +1513,132 @@ def test_the_grade_is_frozen_once_the_goal_decides_on_it(retreat: Any) -> None:
     assert retreat.done() is True and retreat.node._retreat_by_ns is None
     retreat.grade("fail", 0.0)
     assert retreat.node._goal_scene_grade["grade"] == "complete"
+
+
+# ── Issue #790: the kernel's station exit ends a watched arm goal ──────────────
+
+
+def _status(epoch: int, detail: str = "") -> Any:
+    """A real ``SafetyStatus`` as the kernel publishes it after ``leave_station``."""
+    msg_mod = pytest.importorskip("openral_msgs.msg")
+    msg = msg_mod.SafetyStatus()
+    msg.drop_reason = msg_mod.SafetyStatus.DROP_NONE
+    msg.station_epoch = epoch
+    msg.station_detail = detail
+    return msg
+
+
+def _epoch_node(runner: ModuleType) -> Any:
+    """The runner's goal state and the three methods under test, bound to a plain object."""
+    from types import SimpleNamespace
+
+    cls: Any = runner.RskillRunnerNode
+    logs: list[str] = []
+    log = SimpleNamespace(info=logs.append, warning=logs.append, debug=logs.append,
+                          error=logs.append)  # fmt: skip
+    node: Any = SimpleNamespace(
+        _goal_lock=threading.Lock(),
+        _station_epoch_seen=None,
+        _base_watch_epoch=None,
+        _base_moved=None,
+        _goal_evidence=None,
+        _cancel_requested=False,
+        _active_goal=object(),
+        _active_skill_id="restock",
+        _object_not_found=None,
+        logs=logs,
+        get_logger=lambda: log,
+    )
+    for name in ("_watch_base_motion", "_note_station_epoch", "_end_cancelled"):
+        setattr(node, name, MethodType(getattr(cls, name), node))
+    return node
+
+
+def _manifest(skill: str) -> Any:
+    from openral_rskill.loader import parse_rskill_manifest
+
+    return parse_rskill_manifest(_REPO / "rskills" / skill / "rskill.yaml")
+
+
+_EXIT = (
+    "reason=base_moving dof=2 delta=0.0206 limit=0.02 grasp=1 place=0 workspace=1 tracked=0 "
+    "release=0"
+)
+
+
+def test_a_base_move_that_retires_the_allowances_ends_an_arm_goal_as_a_typed_failure() -> None:
+    """t53a / t56a / t62b (openral-pro#109): the base turned 0.02 rad under a restock and the
+    kernel retired its allowances; the skill ran on until a finger step latched. Now the
+    published exit ends the goal at once, typed, with the kernel's own line as evidence."""
+    from types import SimpleNamespace
+
+    from openral_core import ControllerEvidence, FailureEvidence
+    from openral_msgs.action import ExecuteRskill
+    from pydantic import TypeAdapter
+
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._note_station_epoch(_status(3))  # an exit before this goal (an earlier station)
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    assert node._base_watch_epoch == 3
+    node._note_station_epoch(_status(3, _EXIT))  # the 1 Hz republish: no change, no event
+    assert node._base_moved is None and not node._cancel_requested
+
+    node._note_station_epoch(_status(4, _EXIT))
+    assert node._cancel_requested, "the goal ends along the cancel path"
+    kind, payload = node._goal_evidence
+    assert kind == int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR)
+    evidence: Any = TypeAdapter(FailureEvidence).validate_json(payload)
+    assert isinstance(evidence, ControllerEvidence)
+    assert evidence.state == "base_moved"
+    assert evidence.detail == _EXIT
+    assert any("rskill_runner.base_moved" in line for line in node.logs)
+
+    finalized: list[tuple[str, Any]] = []
+    node._finalize_goal = lambda _gh, how, res: finalized.append((how, res))
+    node._reset_active_goal = lambda: None
+    spans: list[BaseException] = []
+    result = ExecuteRskill.Result()
+    node._end_cancelled(object(), result, SimpleNamespace(record_exception=spans.append))
+    assert finalized == [("abort", result)], "aborted, not cancelled: the reasoner replans"
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+    assert "mobile base moved during restock" in result.failure_reason
+    assert "grasp=1" in result.failure_reason
+    assert len(spans) == 1
+
+    node._note_station_epoch(_status(5, _EXIT))  # once per goal
+    assert sum("rskill_runner.base_moved" in line for line in node.logs) == 1
+
+
+@pytest.mark.parametrize(
+    "skill",
+    [
+        "rskill-nav2-navigate-to-pose",  # base only: declares nothing to retire
+        "gr00t-n17-b1k-turning-on-radio",  # whole-body: drives its base on purpose
+    ],
+)
+def test_a_skill_that_drives_the_base_is_never_ended_by_a_station_exit(skill: str) -> None:
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._watch_base_motion(skill, _manifest(skill))
+    assert node._base_watch_epoch is None
+    node._note_station_epoch(_status(1, _EXIT))
+    assert node._base_moved is None and not node._cancel_requested
+
+
+def test_a_goal_whose_manifest_was_not_read_keeps_the_old_behaviour() -> None:
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._watch_base_motion("opaque", None)
+    node._note_station_epoch(_status(1, _EXIT))
+    assert node._base_moved is None and not node._cancel_requested
+
+
+def test_a_station_exit_after_the_goal_ended_ends_nothing() -> None:
+    """The goal-end home move can twist the base too; the next goal starts clean."""
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._active_goal = None  # the result is decided
+    node._note_station_epoch(_status(1, _EXIT))
+    assert node._base_moved is None and not node._cancel_requested

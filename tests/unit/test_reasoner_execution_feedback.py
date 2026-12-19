@@ -655,3 +655,34 @@ def test_a_goal_refused_for_naming_no_grasp_object_is_replanned_not_handed_off()
         "aborted", result.failure_reason, timed_out=False, failure_kind=_failure_kind_name(kind)
     )
     assert "fix what the reason names and re-send" in hint
+
+
+def test_a_base_move_under_an_arm_skill_reads_as_retry_once_not_a_fault() -> None:
+    """Issue #790: the runner ends an arm goal whose allowances the kernel retired for base
+    motion (FAILURE_RUNTIME_ERROR, ControllerEvidence ``base_moved``). The reasoner gets the
+    kernel's own line and a hint that names the cause; the skill stays in the palette."""
+    import pytest
+
+    pytest.importorskip("rclpy")
+    msgs = pytest.importorskip("openral_msgs.action")
+    from openral_core import ControllerEvidence
+    from openral_reasoner.context import reflect_on_failure
+    from openral_reasoner_ros.reasoner_node import _permanent_failure_reason
+
+    evidence = ControllerEvidence(
+        controller_name="safety_kernel.station",
+        state="base_moved",
+        detail="reason=base_moving dof=2 delta=0.0206 limit=0.02 grasp=1 place=0 workspace=1 "
+        "tracked=0 release=0",
+    ).model_dump_json()
+    kind = msgs.ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+    hint = reflect_on_failure(
+        "aborted",
+        "ROSRuntimeError: the mobile base moved during restock",
+        timed_out=False,
+        failure_kind="FAILURE_RUNTIME_ERROR",
+        evidence_json=evidence,
+    )
+    assert "mobile base moved" in hint
+    assert "retry the same skill once" in hint
+    assert _permanent_failure_reason(kind, evidence) is None

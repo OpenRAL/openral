@@ -3642,11 +3642,18 @@ void SafetyKernelLifecycleNode::leave_station(std::int64_t now_ns, const char* r
     }
   }
   if (had_place || had_workspace || had_grasp || had_tracked || had_release) {
-    RCLCPP_WARN(this->get_logger(),
-                "safety.station_left reason=%s dof=%d delta=%g limit=%g grasp=%d "
-                "place=%d workspace=%d tracked=%d release=%d",
-                reason, dof, delta, limit, had_grasp ? 1 : 0, had_place ? 1 : 0,
-                had_workspace ? 1 : 0, had_tracked ? 1 : 0, had_release ? 1 : 0);
+    // One line, logged and published (issue #790): the runner ends the goal whose allowances
+    // this retired, instead of running on until a finger step latches.
+    std::array<char, 192> line{};
+    std::snprintf(line.data(), line.size(),
+                  "reason=%s dof=%d delta=%g limit=%g grasp=%d place=%d workspace=%d tracked=%d "
+                  "release=%d",
+                  reason, dof, delta, limit, had_grasp ? 1 : 0, had_place ? 1 : 0,
+                  had_workspace ? 1 : 0, had_tracked ? 1 : 0, had_release ? 1 : 0);
+    RCLCPP_WARN(this->get_logger(), "safety.station_left %s", line.data());
+    ++status_msg_.station_epoch;
+    status_msg_.station_detail = line.data();
+    publish_safety_status_now();
   }
   if (had_place) {
     RCLCPP_WARN(this->get_logger(), "safety.place_region_dropped reason=%s target=%s", reason,

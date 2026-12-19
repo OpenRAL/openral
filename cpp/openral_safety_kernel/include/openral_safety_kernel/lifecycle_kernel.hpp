@@ -433,7 +433,8 @@ private:
   // the same with reason `clock_reset`. No-op without base dofs.
   void update_station(std::int64_t now_ns);
   /// Retire every allowance, close every release window and drop the cover passes
-  /// (`reason` names why in each log); stamps `base_moved_ns_ = now_ns`.
+  /// (`reason` names why in each log); stamps `base_moved_ns_ = now_ns`. When it retired
+  /// anything, bumps `SafetyStatus.station_epoch` and publishes it (issue #790).
   void leave_station(std::int64_t now_ns, const char* reason, int dof, double delta, double limit);
   /// Any allowance live that the station anchor guards (see `update_station`).
   bool station_allowance_live() const noexcept;

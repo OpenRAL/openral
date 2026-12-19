@@ -1119,6 +1119,13 @@ if _ROS2_AVAILABLE:
             # declaration (/openral/failure/world_state); the goal then ends along the
             # cancel path with this typed failure (FAILURE_OBJECT_NOT_FOUND).
             self._object_not_found: Any = None
+            # Issue #790: the newest ``SafetyStatus.station_epoch`` seen, and the one an arm
+            # goal's watch started at (``_watch_base_motion``; ``None``: not watching). A change
+            # under a watch ends the goal along the cancel path with ``_base_moved``
+            # (FAILURE_RUNTIME_ERROR, ``ControllerEvidence`` state ``base_moved``).
+            self._station_epoch_seen: int | None = None
+            self._base_watch_epoch: int | None = None
+            self._base_moved: Any = None
             # Serializes ``_execute_cb`` bodies now that the action server
             # lives in a reentrant callback group: goals still execute one
             # at a time (single-resident-skill invariant), only the action
@@ -2050,6 +2057,8 @@ if _ROS2_AVAILABLE:
                 self._chunks_published = 0
                 self._cancel_requested = False
                 self._object_not_found = None
+                self._base_watch_epoch = None
+                self._base_moved = None
                 self._last_deadline_miss = None
                 self._goal_evidence = None
                 self._explained_drop = None
@@ -2163,6 +2172,9 @@ if _ROS2_AVAILABLE:
                     self._station_perception_for(
                         rskill_id=rskill_id, manifest=manifest, goal_handle=goal_handle
                     )
+                    # After the settle wait, before this goal declares anything: from here a
+                    # base move that retires an allowance ends the goal (issue #790).
+                    self._watch_base_motion(rskill_id, manifest)
                     # The arms to the manifest's home pose: before every drive (station mode),
                     # or when the reasoner asked (start_from_home). Before the declarations
                     # and the grounding wait, so the target is grounded with the arms clear.
@@ -3055,13 +3067,22 @@ if _ROS2_AVAILABLE:
             """End a cancelled goal (``FAILURE_CANCELLED``, or its typed cause).
 
             ``FAILURE_OBJECT_NOT_FOUND`` when the tracker exhausted the goal's object
-            (issue #418), the cause of that cancel.
+            (issue #418), ``FAILURE_RUNTIME_ERROR`` when the base moved under an arm skill
+            (issue #790): the causes of those cancels.
             """
             from openral_msgs.action import ExecuteRskill
 
             result.success = False
             not_found = self._object_not_found
-            if not_found is not None:
+            base_moved = self._base_moved
+            if base_moved is not None:
+                # The kernel retired this goal's allowances for base motion (issue #790): a
+                # typed runtime failure the reasoner reads with its evidence, not a cancel.
+                span.record_exception(base_moved)
+                result.failure_reason = f"{type(base_moved).__name__}: {base_moved!s}"
+                result.failure_kind = ExecuteRskill.Result.FAILURE_RUNTIME_ERROR
+                self._finalize_goal(goal_handle, "abort", result)
+            elif not_found is not None:
                 # The reasoner abandoned this goal's object; a typed failure, recorded on
                 # this goal's rskill.execute span. Only this cancel cause: a
                 # ROSObjectNotInMemory raised elsewhere stays FAILURE_PERCEPTION_STALE
@@ -5643,6 +5664,8 @@ if _ROS2_AVAILABLE:
             The goal-end home move runs first, while the goal's declarations are live; the
             reset below runs whatever it raises (a safety stop is re-raised after it).
             """
+            with self._goal_lock:
+                self._base_watch_epoch = None  # the result is decided: a later exit ends nothing
             try:
                 self._home_at_goal_end()
             finally:
@@ -5692,6 +5715,7 @@ if _ROS2_AVAILABLE:
             """
             self._safety_status = msg
             self._safety_status_recv_monotonic = time.monotonic()
+            self._note_station_epoch(msg)
             code = int(getattr(msg, "drop_reason", 0))
             key = (code, bool(getattr(msg, "latched", False)))
             # The kernel republishes the standing status every second (its diagnostics
@@ -5718,6 +5742,69 @@ if _ROS2_AVAILABLE:
                     _drop_exception_type(code, type(msg)),
                     label,
                 )
+
+        def _watch_base_motion(self, rskill_id: str, manifest: RSkillManifest | None) -> None:
+            """Start watching the kernel's ``station_epoch`` for this goal (issue #790).
+
+            Watched: a skill that moves an arm, gripper or hand and does not drive the base
+            itself (``actuates_manipulator`` and not ``actuates_base``). A whole-body policy
+            moves its base on purpose; a base-only skill declares nothing to retire; a goal
+            whose manifest was not read here keeps the old behaviour (unwatched). The watch
+            starts at the newest epoch seen, so an exit before this goal never ends it.
+            """
+            watched = (
+                manifest is not None
+                and bool(manifest.actuates_manipulator)
+                and not manifest.actuates_base
+            )
+            with self._goal_lock:
+                self._base_watch_epoch = (self._station_epoch_seen or 0) if watched else None
+            self.get_logger().debug(
+                f"rskill_runner.base_motion_watch skill={rskill_id} watched={watched} "
+                f"epoch={self._base_watch_epoch}"
+            )
+
+        def _note_station_epoch(self, msg: object) -> None:
+            """End a watched goal when the kernel retired its allowances for base motion.
+
+            ``SafetyStatus.station_epoch`` counts the kernel's station exits that retired a
+            live allowance (grasp, place, workspace, tracked declaration, release window).
+            Under a watch (``_watch_base_motion``) any change ends the goal along the cancel
+            path: ``FAILURE_RUNTIME_ERROR`` with ``ControllerEvidence`` state ``base_moved``
+            (``_end_cancelled``), so the reasoner hears why at once instead of a later
+            collision latch. Compared by value, never by level: the epoch rides every
+            republished status.
+            """
+            epoch = int(getattr(msg, "station_epoch", 0) or 0)
+            detail = str(getattr(msg, "station_detail", "") or "")
+            with self._goal_lock:
+                self._station_epoch_seen = epoch
+                watch = self._base_watch_epoch
+                if watch is None or epoch == watch or self._active_goal is None:
+                    return
+                self._base_watch_epoch = None  # once per goal
+                rskill_id = self._active_skill_id or ""
+                from openral_core import ControllerEvidence
+                from openral_core.exceptions import ROSRuntimeError
+                from openral_msgs.action import ExecuteRskill
+
+                self._base_moved = ROSRuntimeError(
+                    f"the mobile base moved during {rskill_id}: the safety kernel retired its "
+                    f"contact allowances ({detail or 'station_epoch ' + str(epoch)})"
+                )
+                self._goal_evidence = (
+                    int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR),
+                    ControllerEvidence(
+                        controller_name="safety_kernel.station",
+                        state="base_moved",
+                        detail=detail,
+                    ).model_dump_json(),
+                )
+                self._cancel_requested = True
+            self.get_logger().error(
+                f"rskill_runner.base_moved skill={rskill_id} epoch={watch}->{epoch} "
+                f"({detail}): ending the goal (FAILURE_RUNTIME_ERROR)"
+            )
 
         def _safety_drop_reason(
             self, since_monotonic: float
