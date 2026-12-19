@@ -3690,8 +3690,17 @@ void SafetyKernelLifecycleNode::on_joint_state(const sensor_msgs::msg::JointStat
   }
 }
 
+bool SafetyKernelLifecycleNode::grasp_allowance_live() const noexcept {
+  // An armed identity the kernel already retired keeps matching `grasp_identity_armed` so it
+  // never re-arms (HZ-0115-3); that is history, not an allowance a station exit can retire again.
+  return grasp_region_.valid ||
+         (grasp_identity_armed() &&
+          !grasp_retired_.contains(std::hash<std::string>{}(grasp_declaration_target_),
+                                   grasp_declaration_stamp_ns_));
+}
+
 bool SafetyKernelLifecycleNode::station_allowance_live() const noexcept {
-  if (place_region_.valid || workspace_region_.valid || grasp_identity_armed() ||
+  if (place_region_.valid || workspace_region_.valid || grasp_allowance_live() ||
       tracked_declaration_live()) {
     return true;
   }
@@ -3808,7 +3817,7 @@ void SafetyKernelLifecycleNode::leave_station(std::int64_t now_ns, const char* r
   station_allowance_live_ = false;
   const bool had_place = place_region_.valid;
   const bool had_workspace = workspace_region_.valid;
-  const bool had_grasp = grasp_identity_armed();
+  const bool had_grasp = grasp_allowance_live();
   const bool had_tracked = tracked_decl_active_;
   // K5 release windows (declared `apply_declared_release`, tracked `apply_tracked_release`):
   // the released payload is frozen in the BASE frame, so a moving base carries the box with it

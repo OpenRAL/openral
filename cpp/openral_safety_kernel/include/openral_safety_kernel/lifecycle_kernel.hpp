@@ -512,6 +512,8 @@ private:
   void leave_station(std::int64_t now_ns, const char* reason, int dof, double delta, double limit);
   /// Any allowance live that the station anchor guards (see `update_station`).
   bool station_allowance_live() const noexcept;
+  /// The grasp region, or an armed declaration identity not yet retired (issue #790).
+  bool grasp_allowance_live() const noexcept;
   /// Anchor the station at the measured base pose; false (unchanged) until every
   /// base dof has been measured.
   bool anchor_station() noexcept;

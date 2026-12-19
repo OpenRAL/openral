@@ -686,3 +686,27 @@ def test_a_base_move_under_an_arm_skill_reads_as_retry_once_not_a_fault() -> Non
     assert "mobile base moved" in hint
     assert "retry the same skill once" in hint
     assert _permanent_failure_reason(kind, evidence) is None
+
+
+def test_a_station_reset_is_not_read_as_a_base_that_cannot_hold_still() -> None:
+    """Issue #790 review: a kernel cleanup or a sim clock reset retires the allowances too
+    (ControllerEvidence ``station_reset``); the hint names a reset, never base motion."""
+    from openral_core import ControllerEvidence
+    from openral_reasoner.context import reflect_on_failure
+
+    evidence = ControllerEvidence(
+        controller_name="safety_kernel.station",
+        state="station_reset",
+        detail="reason=clock_reset dof=-1 delta=0 limit=0 grasp=1 place=0 workspace=0 "
+        "tracked=0 release=0",
+    ).model_dump_json()
+    hint = reflect_on_failure(
+        "aborted",
+        "ROSRuntimeError: the clock ran backwards (a simulation reset) during restock",
+        timed_out=False,
+        failure_kind="FAILURE_RUNTIME_ERROR",
+        evidence_json=evidence,
+    )
+    assert "station was reset" in hint
+    assert "not holding still" not in hint
+    assert "retry the same skill once" in hint

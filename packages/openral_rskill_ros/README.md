@@ -176,9 +176,10 @@ station perception on, declarations armed, grounding wait, skill load, starting 
 - **A base move ends an arm goal (issue #790).** A goal whose manifest actuates a manipulator
   and not the base watches `SafetyStatus.station_epoch` from just before it declares until its
   result is decided. A change (the kernel retired the station's allowances) ends the goal once:
-  aborted, `FAILURE_RUNTIME_ERROR`, `ControllerEvidence(state="base_moved")`, so the reasoner
-  re-checks the object and retries once. A safety stop latched by then is the result instead.
-  Base-driving and whole-body skills are not watched.
+  aborted, `FAILURE_RUNTIME_ERROR`, `ControllerEvidence(state="base_moved")` (`station_reset`
+  for a kernel cleanup or a sim clock reset), so the reasoner re-checks the object and retries
+  once. A safety stop latched by then is the result instead. Base-driving and whole-body skills
+  (a base actuator, or an action slot on the robot's `base_joints`) are not watched.
 - **Arms home after manipulation.** A robot may declare a `arms_down_pose` in its manifest (joint
   name -> target): arms clear of its cameras and inside its footprint. With `home_arms`, the
   runner moves the named joints there as each manipulation goal ends (success, failure or

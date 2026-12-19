@@ -247,11 +247,15 @@ class _OpenAMRobotV2Twin(MujocoTwinRollout):
         return ((v_l + v_r) / 2.0, 0.0, 0.0, 0.0, 0.0, (v_r - v_l) / (2.0 * self._half_track))
 
     def _held_ctrl_targets(self) -> dict[str, float]:
-        """The lift's ctrl target, and each unactuated base joint at its current qpos."""
+        """The lift's ctrl target, and each unactuated base joint at its odometry pose.
+
+        The odometry, not the qpos: the base joints are reported (and a row's base entries
+        checked, ``_compose``) as odometry, so a slip the wheels missed never refuses a
+        command that leaves the base out (issue #790).
+        """
         held = super()._held_ctrl_targets()
-        assert self.data is not None
-        for name in self._base_names:
-            held.setdefault(name, float(self.data.qpos[self.joint_qpos_addr[name]]))
+        for name, value in zip(self._base_names, self._odom, strict=True):
+            held.setdefault(name, value)
         return held
 
     def _compose(

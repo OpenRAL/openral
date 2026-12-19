@@ -1518,6 +1518,16 @@ def test_the_grade_is_frozen_once_the_goal_decides_on_it(retreat: Any) -> None:
 # ── Issue #790: the kernel's station exit ends a watched arm goal ──────────────
 
 
+def _evidence(node: Any) -> Any:
+    """The ``ControllerEvidence`` a station exit recorded on ``node``."""
+    from openral_core import ControllerEvidence, FailureEvidence
+    from pydantic import TypeAdapter
+
+    evidence: Any = TypeAdapter(FailureEvidence).validate_json(node._goal_evidence[1])
+    assert isinstance(evidence, ControllerEvidence)
+    return evidence
+
+
 def _status(epoch: int, detail: str = "") -> Any:
     """A real ``SafetyStatus`` as the kernel publishes it after ``leave_station``."""
     msg_mod = pytest.importorskip("openral_msgs.msg")
@@ -1545,14 +1555,24 @@ def _epoch_node(runner: ModuleType) -> Any:
         _cancel_requested=False,
         _active_goal=object(),
         _active_skill_id="restock",
+        _description=None,
         _object_not_found=None,
+        _active_grasp_declaration=None,
+        _active_place_declaration=None,
         _home_after_goal=None,
         _placed_hold=None,
         _safety_abort_reason=lambda: None,
         logs=logs,
         get_logger=lambda: log,
     )
-    names = ("_watch_base_motion", "_note_station_epoch", "_end_cancelled", "_home_at_goal_end")
+    names = (
+        "_watch_base_motion",
+        "_note_station_epoch",
+        "_end_cancelled",
+        "_home_at_goal_end",
+        "_close_base_watch",
+        "_on_world_state_failure",
+    )
     for name in names:
         setattr(node, name, MethodType(getattr(cls, name), node))
     return node
@@ -1630,6 +1650,21 @@ def test_a_skill_that_drives_the_base_is_never_ended_by_a_station_exit(skill: st
     assert node._base_moved is None and not node._cancel_requested
 
 
+def test_a_policy_driving_the_base_joints_through_a_joint_slot_is_not_watched() -> None:
+    """Issue #790 review: RLDX RoboCasa declares only arm and gripper actuators but drives
+    ``base_x``/``base_y``/``base_yaw`` through a ``joint_velocity`` slot: on a robot whose
+    ``base_joints`` those are it moves its base on purpose. An arm-only skill stays watched."""
+    from openral_core import RobotDescription
+
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._description = RobotDescription.from_yaml(str(_REPO / "robots/panda_mobile/robot.yaml"))
+    node._watch_base_motion("rldx", _manifest("rldx1-ft-rc365-nf4"))
+    assert node._base_watch_epoch is None
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    assert node._base_watch_epoch is not None
+
+
 def test_a_goal_whose_manifest_was_not_read_keeps_the_old_behaviour() -> None:
     runner = _load_runner()
     node = _epoch_node(runner)
@@ -1679,6 +1714,69 @@ def test_a_kernel_reset_is_not_reported_as_a_base_move() -> None:
     assert node._cancel_requested
     assert "station state was reset" in str(node._base_moved)
     assert "base moved" not in str(node._base_moved)
+    assert _evidence(node).state == "station_reset"
+
+
+def test_a_clock_reset_is_not_reported_as_a_base_move() -> None:
+    """A sim reset (the clock ran backwards) retires the allowances too; the reasoner is told
+    it was a reset, not that the base cannot hold still."""
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._note_station_epoch(_status(0))
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._note_station_epoch(_status(1, _EXIT.replace("reason=base_moving", "reason=clock_reset")))
+    assert node._cancel_requested
+    assert "clock ran backwards" in str(node._base_moved)
+    assert _evidence(node).state == "station_reset"
+
+
+def test_an_exit_recorded_before_the_result_is_decided_stands() -> None:
+    """The result is decided with the watch closed: an exit already recorded keeps its cancel
+    (no success over it); one after the close ends nothing."""
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._note_station_epoch(_status(0))
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._note_station_epoch(_status(1, _EXIT))
+    node._close_base_watch()
+    assert node._cancel_requested and node._base_moved is not None
+    late = _epoch_node(runner)
+    late._note_station_epoch(_status(0))
+    late._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    late._close_base_watch()
+    late._note_station_epoch(_status(1, _EXIT))
+    assert not late._cancel_requested and late._base_moved is None
+
+
+def test_an_exhausted_query_after_the_exit_keeps_the_station_evidence() -> None:
+    """The station exit wins in ``_end_cancelled``, so its evidence must survive a later
+    exhausted object query of the same goal (the reasoner's recovery hint reads it)."""
+    from types import SimpleNamespace
+
+    from openral_core import ObjectQueryEvidence, ObjectRole
+    from openral_msgs.msg import FailureTrigger
+    from openral_observability.failure_bus import KIND_OBJECT_QUERY
+
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._active_grasp_declaration = SimpleNamespace(target_id="obj:box", stamp_ns=7)
+    node._note_station_epoch(_status(0))
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._note_station_epoch(_status(1, _EXIT))
+    trigger = FailureTrigger()
+    trigger.kind = KIND_OBJECT_QUERY
+    trigger.evidence_json = ObjectQueryEvidence(
+        escalation="exhausted",
+        goal_id="grasp:obj:box@7",
+        query_id="0",
+        label="box",
+        role=ObjectRole.TARGET,
+        waited_s=1.5,
+        attempts=3,
+    ).model_dump_json()
+    node._on_world_state_failure(trigger)
+    assert node._object_not_found is None
+    assert _evidence(node).state == "base_moved"
 
 
 def test_a_stop_latched_after_the_exit_is_the_result() -> None:

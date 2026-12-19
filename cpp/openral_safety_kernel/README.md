@@ -558,8 +558,9 @@ region, workspace, tracked grasp key, open release window) is declared in the ba
 only at the pose it was declared at. `update_station` (from `/joint_states`) anchors the base dofs;
 once the base leaves the anchor by more than `station_motion_translation_m` (planar) or
 `station_motion_rotation_rad` (per revolute dof, wrapped), every allowance is retired
-(`reason=base_moving`; the exit bumps `SafetyStatus.station_epoch` and the runner ends an
-arm-only goal on it, issue #790), release windows close, and any declaration stamped at or before the motion
+(`reason=base_moving`; an exit that retired a live allowance bumps `SafetyStatus.station_epoch`,
+and the runner ends an arm-only goal on it, issue #790; a grasp declaration already retired is
+history, never counted again), release windows close, and any declaration stamped at or before the motion
 is refused (`base_moved`). Only a fresh declaration re-arms. The anchor re-anchors when the first
 allowance goes live; a clock that runs backwards retires everything (`clock_reset`). Fixed-base
 robots never run the rule. Thresholds must be in (0, 0.05]; tunable, never off. Sim-only pending

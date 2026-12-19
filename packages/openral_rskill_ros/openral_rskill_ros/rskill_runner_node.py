@@ -2442,6 +2442,10 @@ if _ROS2_AVAILABLE:
                         self._reset_active_goal()
                         return result
 
+                    # The result is decided below: a station exit recorded until now
+                    # requested the cancel it ends on, never a success over it.
+                    self._close_base_watch()
+
                     # The per-tick guard runs before each step, so a step already
                     # running when a stop latched (a wrapped wait, a slow policy) ends
                     # here. A latched stop outranks a cancel and a completion, as it does
@@ -4478,7 +4482,9 @@ if _ROS2_AVAILABLE:
             if evidence.goal_id not in keys:
                 return
             with self._goal_lock:
-                if self._active_goal is None:
+                if self._active_goal is None or self._base_moved is not None:
+                    # A station exit already ends this goal and wins in ``_end_cancelled``:
+                    # keep its evidence (issue #790).
                     return
                 self._object_not_found = evidence.to_exception()
                 from openral_msgs.action import ExecuteRskill
@@ -4841,8 +4847,8 @@ if _ROS2_AVAILABLE:
             # skill's gravity feed-forward switch ends with it, before the move home, whose
             # MoveIt replay needs the arm on its waypoints (no sag).
             with self._goal_lock:
-                # The result is decided (issue #790): an exit during this move ends nothing,
-                # nor relabels a failure already made.
+                # The result is decided (issue #790, ``_close_base_watch``): an exit during
+                # this move ends nothing, nor relabels a failure already made.
                 self._base_watch_epoch = None
             if getattr(self, "_gravity_off", False):  # tests build the node without __init__
                 self._switch_gravity_compensation(enabled=True)
@@ -5777,16 +5783,25 @@ if _ROS2_AVAILABLE:
             """Start watching the kernel's ``station_epoch`` for this goal (issue #790).
 
             Watched: a skill that moves an arm, gripper or hand and does not drive the base
-            itself (``actuates_manipulator`` and not ``actuates_base``). A whole-body policy
-            moves its base on purpose; a base-only skill declares nothing to retire; a goal
-            whose manifest was not read here keeps the old behaviour (unwatched). The watch
-            starts at the newest epoch seen (none yet: the first status is the baseline), so an
-            exit before this goal never ends it.
+            itself (``actuates_manipulator`` and not ``actuates_base``, and no action slot names
+            one of this robot's ``base_joints``). A whole-body policy moves its base on purpose,
+            whether through a base actuator or a joint slot on the base joints; a base-only
+            skill declares nothing to retire; a goal whose manifest was not read here keeps the
+            old behaviour (unwatched). The watch starts at the newest epoch seen (none yet: the
+            first status is the baseline), so an exit before this goal never ends it.
             """
+            base = set(self._description.base_joints or ()) if self._description else set()
+            contract = manifest.action_contract if manifest is not None else None
+            slots_drive_base = (
+                bool(base)
+                and contract is not None
+                and any(base & set(s.joint_names) for s in contract.slots or () if not s.discard)
+            )
             watched = (
                 manifest is not None
                 and bool(manifest.actuates_manipulator)
                 and not manifest.actuates_base
+                and not slots_drive_base
             )
             with self._goal_lock:
                 # -1: no status seen yet, the first one sets the baseline (never an exit).
@@ -5797,6 +5812,15 @@ if _ROS2_AVAILABLE:
                 f"epoch={self._base_watch_epoch}"
             )
 
+        def _close_base_watch(self) -> None:
+            """End this goal's station watch: its result is decided (issue #790).
+
+            Under ``_goal_lock``, like ``_note_station_epoch``: an exit it already recorded
+            stands (its cancel is honoured), a later one ends nothing.
+            """
+            with self._goal_lock:
+                self._base_watch_epoch = None
+
         def _note_station_epoch(self, msg: object) -> None:
             """End a watched goal when the kernel retired its allowances for base motion.
 
@@ -5804,6 +5828,7 @@ if _ROS2_AVAILABLE:
             live allowance (grasp, place, workspace, tracked declaration, release window).
             Under a watch (``_watch_base_motion``) any change ends the goal along the cancel
             path: ``FAILURE_RUNTIME_ERROR`` with ``ControllerEvidence`` state ``base_moved``
+            (``station_reset`` for a kernel cleanup or a clock reset, not a drive)
             (``_end_cancelled``), so the reasoner hears why at once instead of a later
             collision latch. Compared by value, never by level: the epoch rides every
             republished status.
@@ -5820,13 +5845,20 @@ if _ROS2_AVAILABLE:
                     return
                 self._base_watch_epoch = None  # once per goal
                 rskill_id = self._active_skill_id or ""
-                # A lower epoch: the kernel was cleaned up (its status reset), not a drive.
-                reset = epoch < watch
+                # Not a drive: a lower epoch (the kernel was cleaned up, its status reset) or a
+                # clock that ran backwards (a sim reset teleports the base).
+                cleanup = epoch < watch
+                clock_reset = "reason=clock_reset" in detail
                 if not detail:
                     detail = f"station_epoch {watch}->{epoch}" + (
-                        " (the kernel's station state was reset)" if reset else ""
+                        " (the kernel's station state was reset)" if cleanup else ""
                     )
-                cause = "the kernel's station state was reset" if reset else "the mobile base moved"
+                if cleanup:
+                    cause = "the kernel's station state was reset"
+                elif clock_reset:
+                    cause = "the clock ran backwards (a simulation reset)"
+                else:
+                    cause = "the mobile base moved"
                 from openral_core import ControllerEvidence
                 from openral_core.exceptions import ROSRuntimeError
                 from openral_msgs.action import ExecuteRskill
@@ -5839,7 +5871,7 @@ if _ROS2_AVAILABLE:
                     int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR),
                     ControllerEvidence(
                         controller_name="safety_kernel.station",
-                        state="base_moved",
+                        state="station_reset" if cleanup or clock_reset else "base_moved",
                         detail=detail,
                     ).model_dump_json(),
                 )

@@ -10652,6 +10652,29 @@ TEST_F(LifecycleKernelTest, ABaseMoveThatRetiresAnAllowancePublishesTheStationEp
   EXPECT_FALSE(rig.node->fault_latched());
 }
 
+TEST_F(LifecycleKernelTest, ARetiredGraspIsNotAnotherStationExitOnTheNextStep) {
+  // The retired declaration keeps its armed identity so it never re-arms (HZ-0115-3), but that
+  // history is not a live allowance: the next station step retires nothing and publishes no
+  // second exit, though the producer keeps re-sending the same declaration.
+  LogCapture logs;
+  GraspRig rig("kernel_station_epoch_retired", on_mobile_base(grasp_params()));
+  StatusSpy status(rig.helper());
+  mount(rig, 0.0);
+  rig.start();
+  GraspBeat b;
+  b.declaration_stamp_ns = rig.now_ns();
+  rig.warm(&b, kGraspClearQ, 300);
+  rig.js_tail = {0.05};
+  rig.warm(&b, kGraspClearQ, 300);
+  ASSERT_EQ(status.latest().station_epoch, 1U) << logs.joined();
+  rig.js_tail = {0.10};
+  rig.warm(&b, kGraspClearQ, 300);
+  EXPECT_EQ(status.latest().station_epoch, 1U) << logs.joined();
+  EXPECT_EQ(logs.count("safety.station_left reason=base_moving"), 1U) << logs.joined();
+  EXPECT_FALSE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.10)))
+      << "the retired declaration still allows nothing";
+}
+
 TEST_F(LifecycleKernelTest, ABaseDriveWithNothingLiveLeavesTheStationEpochAlone) {
   // A Nav2 drive between goals trips the station check every 10 mm but retires nothing: not
   // an event any goal must end on.

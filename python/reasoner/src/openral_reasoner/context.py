@@ -377,6 +377,13 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "the base stands. If it happens again, the base is not holding still: report it to "
         "the operator instead of retrying."
     ),
+    "station_reset": (
+        "the safety kernel's station was reset (a simulation reset or a kernel restart), not "
+        "a base move, so it withdrew the arm skill's contact allowances and the skill was "
+        "stopped; nothing is latched and the skill did not fault. Ask query_scene where the "
+        "object is now, then retry the same skill once. If it happens again, report it to the "
+        "operator instead of retrying."
+    ),
 }
 
 

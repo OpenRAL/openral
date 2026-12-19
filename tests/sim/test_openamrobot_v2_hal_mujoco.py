@@ -126,6 +126,29 @@ def test_a_push_the_wheels_do_not_turn_with_is_unseen_as_on_the_real_base(
     assert _reported(hal) == pytest.approx(before, abs=1e-6)
 
 
+def test_an_arm_only_command_after_a_slip_the_wheels_missed_is_applied(
+    hal: OpenAMRobotV2MujocoHAL,
+) -> None:
+    """Issue #790 review: the base joints a subset command omits are held at the odometry pose
+    the row is checked against, so a slip past the row tolerance does not refuse it."""
+    import mujoco
+
+    twin = hal._twin
+    assert twin.model is not None and twin.data is not None
+    twin.data.qpos[twin.joint_qpos_addr["base_x"]] += 0.10  # past _BASE_ROW_TOLERANCE
+    mujoco.mj_forward(twin.model, twin.data)
+    names = [j.name for j in hal.description.joints]
+    arm = [n for n in names if n not in ("base_x", "base_y", "base_yaw", "lift_joint")]
+    row = [0.0] * len(names)
+    row[names.index("left_joint4")] = 0.3
+    ramp = Action(
+        control_mode=ControlMode.JOINT_POSITION, horizon=1, joint_targets=[row], joint_names=arm
+    )
+    for _ in range(80):
+        hal.send_action(ramp)
+    assert hal.read_state().position[names.index("left_joint4")] == pytest.approx(0.3, abs=5e-3)
+
+
 def test_the_wheels_stop_after_the_command_timeout(hal: OpenAMRobotV2MujocoHAL) -> None:
     """A twist is held 0.5 s of sim time without a new one, then ramped to a stop."""
     period = hal.sim_dt_per_tick_s
