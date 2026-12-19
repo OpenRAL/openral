@@ -367,6 +367,23 @@ _CONTROLLER_STATE_REFLECTIONS: dict[str, str] = {
         "capacity), so it refuses every motion — report it to the operator; retrying will "
         "not help."
     ),
+    # Issue #790: the runner ends an arm goal when the kernel retires its allowances for
+    # base motion, before the next finger step would latch a collision stop.
+    "base_moved": (
+        "the mobile base moved while the arm skill ran (a slip, a push or a creep after the "
+        "drive), so the safety kernel withdrew the skill's contact allowances and the skill "
+        "was stopped before a collision stop; nothing is latched and the skill did not fault. "
+        "Ask query_scene where the object is now, then retry the same skill once from where "
+        "the base stands. If it happens again, the base is not holding still: report it to "
+        "the operator instead of retrying."
+    ),
+    "station_reset": (
+        "the safety kernel's station was reset (a simulation reset or a kernel restart), not "
+        "a base move, so it withdrew the arm skill's contact allowances and the skill was "
+        "stopped; nothing is latched and the skill did not fault. Ask query_scene where the "
+        "object is now, then retry the same skill once. If it happens again, report it to the "
+        "operator instead of retrying."
+    ),
 }
 
 

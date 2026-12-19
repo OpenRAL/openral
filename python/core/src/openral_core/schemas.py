@@ -11391,6 +11391,25 @@ class RSkillManifest(BaseModel):
             return None
         return families != {TaskSpaceFamily.BASE}
 
+    @property
+    def actuates_base(self) -> bool:
+        """Whether the skill drives the mobile base (any ``body_twist`` / ``foot_placement``).
+
+        A whole-body policy that drives and grasps moves the base on purpose, so the runner does
+        not end its goal when the kernel retires an allowance for base motion (issue #790).
+
+        Example:
+            >>> nav2 = "rskills/rskill-nav2-navigate-to-pose/rskill.yaml"
+            >>> RSkillManifest.from_yaml(nav2).actuates_base
+            True
+            >>> pi05 = "rskills/pi05-metal-pick-place/rskill.yaml"
+            >>> RSkillManifest.from_yaml(pi05).actuates_base
+            False
+        """
+        return any(
+            _FAMILY_FOR_MODE[a.kind] is TaskSpaceFamily.BASE for a in self.actuators_required
+        )
+
     # ── Preprocessing block ───────────────────────────────────────────────
     # Knobs the trained checkpoint needs to interpret IO. Grouped here so
     # manifest readers see them together. ``processors`` is the explicit

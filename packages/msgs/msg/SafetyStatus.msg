@@ -130,3 +130,17 @@ string trace_id
 # stop_epoch is past the last release it honoured (ADR-0140). 0 from a publisher that
 # predates the field.
 uint64 stop_epoch
+
+# Station mode (issue #790). How many times a mobile base's motion retired a live contact
+# allowance (grasp, place, workspace, tracked declaration, release window): the kernel's
+# `leave_station` with something to retire. 0 on a fixed base and until the first such exit;
+# counts up across deactivation; cleanup resets it to 0. A change is the event (a reset
+# included): the value is republished with every status, so compare it with the last one
+# seen, never with a level. A drive with nothing live does not count. Not a stop: `latched`
+# is unchanged.
+uint32 station_epoch
+
+# The newest exit's `safety.station_left` line: reason (base_moving / clock_reset), the dof,
+# its displacement and limit, and what it retired (grasp=, place=, workspace=, tracked=,
+# release=). Empty while `station_epoch` is 0.
+string station_detail

@@ -203,8 +203,8 @@ constexpr bool rate_window_corroborates(std::int64_t src_ns, std::int64_t last_s
   return src_ns > 0 && src_ns > last_src_ns;
 }
 
-inline constexpr double kDefaultStationTranslationM = 0.02;
-inline constexpr double kDefaultStationRotationRad = 0.02;
+inline constexpr double kDefaultStationTranslationM = 0.01;
+inline constexpr double kDefaultStationRotationRad = 0.01;
 inline constexpr double kMaxStationTranslationM = 0.05;
 inline constexpr double kMaxStationRotationRad = 0.05;
 
@@ -507,10 +507,13 @@ private:
   // the same with reason `clock_reset`. No-op without base dofs.
   void update_station(std::int64_t now_ns);
   /// Retire every allowance, close every release window and drop the cover passes
-  /// (`reason` names why in each log); stamps `base_moved_ns_ = now_ns`.
+  /// (`reason` names why in each log); stamps `base_moved_ns_ = now_ns`. When it retired
+  /// anything, bumps `SafetyStatus.station_epoch` and publishes it (issue #790).
   void leave_station(std::int64_t now_ns, const char* reason, int dof, double delta, double limit);
   /// Any allowance live that the station anchor guards (see `update_station`).
   bool station_allowance_live() const noexcept;
+  /// The grasp region, or an armed declaration identity not yet retired (issue #790).
+  bool grasp_allowance_live() const noexcept;
   /// Anchor the station at the measured base pose; false (unchanged) until every
   /// base dof has been measured.
   bool anchor_station() noexcept;

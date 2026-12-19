@@ -170,11 +170,11 @@ _JOINT_SAMPLE_MAX_AGE_NS = round(_R.joint_sample_max_age_s * _NS)
 _CLOCK_RESET_NS = 1_000_000_000
 
 #: Base displacement (planar metres; rotation radians) past which the station's tracks are
-#: carried to the new base pose (``TrackerSession.on_joint_state``): the safety kernel's
-#: station thresholds (``station_motion_translation_m`` / ``station_motion_rotation_rad``
-#: defaults, which no launch overrides), where it retires their allowances. *Calibration point.*
-STATION_MOTION_M = load_tracking_thresholds().tracker.station_motion_m
-STATION_ROTATION_RAD = load_tracking_thresholds().tracker.station_rotation_rad
+#: carried to the new base pose (``TrackerSession.on_joint_state``): the one station bound
+#: (``tracking_thresholds.yaml`` ``station``, issue #790), where the safety kernel retires their
+#: allowances and the HAL its base-frame measurements. *Calibration point.*
+STATION_MOTION_M = load_tracking_thresholds().station.motion_m
+STATION_ROTATION_RAD = load_tracking_thresholds().station.rotation_rad
 #: Base travel (m) / turn (rad) a track is carried by odometry since its last fit before it is
 #: dropped (``TrackerSession._carry``): at a 2 % odometry drift (*calibration point*) the
 #: carried box stays within the 1.5 cm extrinsic bound the grounding pad already budgets
