@@ -4909,12 +4909,18 @@ class SimSensorBridge:
             # Its own mount: the depth leg stamps a sensor's raster in its own
             # optical frame (``depth_optical_frame_id``), whatever mount it shares.
             self._publish_optical_mount(spec, ())
+        from rclpy.clock import Clock, ClockType
+
         period_s = 1.0 / max(self._depth_rate_hz, 1.0)
         # A MuJoCo cast runs off-thread (``_start_depth_cast``): poll four times a period
         # so a finished frame goes out within a quarter period; casts still start at most
         # once a period.
         self._depth_timer = self._node.create_timer(
-            period_s / 4 if has_mujoco else period_s, self._publish_depth_clouds
+            period_s / 4 if has_mujoco else period_s,
+            self._publish_depth_clouds,
+            # Steady: under use_sim_time the attachment barrier can pause stepping and so
+            # /clock, and a finished cast must still be collected and the next started.
+            clock=Clock(clock_type=ClockType.STEADY_TIME),
         )
         self._node.get_logger().info(
             f"SimSensorBridge: publishing {len(depth_specs)} depth camera(s) "
@@ -5015,6 +5021,8 @@ class SimSensorBridge:
             self._depth_cast_copy = (model, cast_model, mujoco.MjData(cast_model))
         _, cast_model, cast_data = self._depth_cast_copy
         mujoco.mj_copyData(cast_data, model, data)
+        # The snapshot's instant, read beside the copy: rendering advances a host_wall clock.
+        stamp = self._node.get_clock().now().to_msg()
         excluded_bodies = self._depth_excluded_body_ids()
         base_body = self._depth_base_body_id if self._depth_base_body_id >= 0 else None
         max_range_default = float(self._depth_max_range_m)
@@ -5042,6 +5050,11 @@ class SimSensorBridge:
             colour_stride = (
                 stride if self._depth_pixel_stride > 0 else min(stride, _DEPTH_COLOUR_STRIDE)
             )
+            # Rounded up to a multiple of the colour stride: the depth raster is then the
+            # colour raster's every k-th pixel, same aspect, so a mask segmented on the
+            # colour aligns (``VisionAttachmentBridge._align_to_depth``). 1920x1080 casts
+            # at stride 24 (80x45, inside the ray budget) instead of 23.
+            stride = -(-stride // colour_stride) * colour_stride
             # Each raster's own intrinsics: the manifest's, scaled by 1/stride.
             k = [float(kwargs[key]) / stride for key in ("fx", "fy", "cx", "cy")]
             colour_k = [float(kwargs[key]) / colour_stride for key in ("fx", "fy", "cx", "cy")]
@@ -5094,7 +5107,7 @@ class SimSensorBridge:
         return _DepthCast(
             model=model,
             epoch=self._depth_cast_epoch,
-            stamp=self._node.get_clock().now().to_msg(),
+            stamp=stamp,
             barrier_revision=self._attachment_barrier_revision,
             cameras=cameras,
         )
@@ -5312,7 +5325,7 @@ class SimSensorBridge:
             self._depth_cast_pending = None
             if pending.model is model and pending.epoch == self._depth_cast_epoch:
                 self._publish_depth_cast(pending)
-        now_ns = int(self._node.get_clock().now().nanoseconds)
+        now_ns = time.monotonic_ns()  # steady, like the timer: a paused /clock never stalls it
         last_ns = self._depth_cast_started_ns
         # An eighth of a period of slack: the poll a period on may read the clock a hair early.
         min_gap_ns = 0.875e9 / max(self._depth_rate_hz, 1.0)

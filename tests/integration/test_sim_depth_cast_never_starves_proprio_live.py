@@ -15,8 +15,9 @@ What this pins, on the real OpenArm manifest, the real tabletop composition, the
   ``on_step`` calls (the HAL node's proprio snapshot, which ``/joint_states`` publishes)
   stays far under the kernel's 0.3 s freshness bound while a cast is in flight;
 * at the default (``depth_pixel_stride=0``) the stride is sized from the sensor's declared
-  1920x1080: the published depth raster is ``depth_cast_stride``'s 84x47, while its
-  colour keeps the 480x270 raster it had before (only the ray-cast is budgeted).
+  1920x1080: ``depth_cast_stride``'s 23, rounded up to 24 so the depth raster (80x45) is
+  every 6th pixel of the colour, which keeps the 480x270 raster it had before (only the
+  ray-cast is budgeted) and the same aspect, so the segmenter's masks still align.
 
 Gated on ``OPENRAL_TEST_ROS_LIVE=1`` like its neighbours. Locally::
 
@@ -184,14 +185,10 @@ def test_default_stride_is_sized_from_the_declared_sensor(openarm_twin: tuple[An
         node.destroy_node()
 
     assert got, "no depth image published"
-    assert (
-        (got[0].width, got[0].height)
-        == (
-            -(-spec.intrinsics.width // stride),
-            -(-spec.intrinsics.height // stride),
-        )
-        == (84, 47)
-    )
-    # Only the ray-cast is budgeted: the colour keeps its pre-#883 480x270 raster.
+    assert stride == 23  # the budget rule; the bridge rounds it to the colour's multiple
+    assert (got[0].width, got[0].height) == (80, 45)
+    # Only the ray-cast is budgeted: the colour keeps its pre-#883 480x270 raster, and
+    # the depth is exactly every 6th colour pixel (same aspect: masks align).
     assert colour, "no colour image published"
     assert (colour[0].width, colour[0].height) == (480, 270)
+    assert colour[0].width * got[0].height == colour[0].height * got[0].width
