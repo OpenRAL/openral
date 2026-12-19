@@ -1546,10 +1546,14 @@ def _epoch_node(runner: ModuleType) -> Any:
         _active_goal=object(),
         _active_skill_id="restock",
         _object_not_found=None,
+        _home_after_goal=None,
+        _placed_hold=None,
+        _safety_abort_reason=lambda: None,
         logs=logs,
         get_logger=lambda: log,
     )
-    for name in ("_watch_base_motion", "_note_station_epoch", "_end_cancelled"):
+    names = ("_watch_base_motion", "_note_station_epoch", "_end_cancelled", "_home_at_goal_end")
+    for name in names:
         setattr(node, name, MethodType(getattr(cls, name), node))
     return node
 
@@ -1642,3 +1646,56 @@ def test_a_station_exit_after_the_goal_ended_ends_nothing() -> None:
     node._active_goal = None  # the result is decided
     node._note_station_epoch(_status(1, _EXIT))
     assert node._base_moved is None and not node._cancel_requested
+
+
+def test_the_goal_end_home_move_ends_the_watch() -> None:
+    """The goal-end move home runs in ``_finalize_goal`` while the goal is still active: an
+    exit then must not relabel a result already made (``_goal_evidence``)."""
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._home_at_goal_end()
+    node._note_station_epoch(_status(1, _EXIT))
+    assert node._base_moved is None and node._goal_evidence is None
+
+
+def test_a_goal_watched_before_any_status_takes_the_first_one_as_its_baseline() -> None:
+    """A runner that has seen no status yet: the kernel's running count is not an exit."""
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._note_station_epoch(_status(5, _EXIT))  # earlier stations' exits
+    assert node._base_moved is None and not node._cancel_requested
+    node._note_station_epoch(_status(6, _EXIT))
+    assert node._cancel_requested
+
+
+def test_a_kernel_reset_is_not_reported_as_a_base_move() -> None:
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._note_station_epoch(_status(3))
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._note_station_epoch(_status(0))  # on_cleanup resets the status
+    assert node._cancel_requested
+    assert "station state was reset" in str(node._base_moved)
+    assert "base moved" not in str(node._base_moved)
+
+
+def test_a_stop_latched_after_the_exit_is_the_result() -> None:
+    """The kernel latched a collision a millisecond after the exit (Spark S_A): the goal ends
+    as the safety stop, never as a base move with nothing latched."""
+    from types import SimpleNamespace
+
+    from openral_msgs.action import ExecuteRskill
+
+    runner = _load_runner()
+    node = _epoch_node(runner)
+    node._note_station_epoch(_status(0))
+    node._watch_base_motion("restock", _manifest("pi05-metal-pick-place"))
+    node._note_station_epoch(_status(1, _EXIT))
+    stopped: list[BaseException] = []
+    node._safety_abort_reason = lambda: "kind_collision (world)"
+    node._end_safety_stopped = lambda _gh, _res, _span, exc: stopped.append(exc)
+    node._finalize_goal = lambda *_a: pytest.fail("ended as a base move")
+    node._end_cancelled(object(), ExecuteRskill.Result(), SimpleNamespace(record_exception=id))
+    assert len(stopped) == 1 and "kind_collision" in str(stopped[0])

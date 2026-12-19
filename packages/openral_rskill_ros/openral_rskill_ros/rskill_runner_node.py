@@ -2178,9 +2178,6 @@ if _ROS2_AVAILABLE:
                     self._station_perception_for(
                         rskill_id=rskill_id, manifest=manifest, goal_handle=goal_handle
                     )
-                    # After the settle wait, before this goal declares anything: from here a
-                    # base move that retires an allowance ends the goal (issue #790).
-                    self._watch_base_motion(rskill_id, manifest)
                     # The arms to the manifest's home pose: before every drive (station mode),
                     # or when the reasoner asked (start_from_home). Before the declarations
                     # and the grounding wait, so the target is grounded with the arms clear.
@@ -2203,6 +2200,10 @@ if _ROS2_AVAILABLE:
                             )
                     if wanted and home_arms:
                         self._home_after_goal = goal_handle  # home again when this goal ends
+                    # After the settle wait and the home move, right before this goal declares:
+                    # from here a base move that retires an allowance ends the goal (issue
+                    # #790). Earlier, an exit could only retire a previous goal's leftovers.
+                    self._watch_base_motion(rskill_id, manifest)
                     if declare:
                         self._arm_place_declaration(
                             req,
@@ -3081,6 +3082,20 @@ if _ROS2_AVAILABLE:
             result.success = False
             not_found = self._object_not_found
             base_moved = self._base_moved
+            safety_reason = self._safety_abort_reason() if base_moved is not None else None
+            if safety_reason is not None:
+                # The kernel can latch a stop a millisecond after the exit that ended this goal
+                # (the hand already in a contact the retired allowance covered): the stop is
+                # the result, never "nothing is latched" (issue #790).
+                from openral_core.exceptions import ROSEStopRequested
+
+                self._end_safety_stopped(
+                    goal_handle,
+                    result,
+                    span,
+                    ROSEStopRequested(f"{base_moved!s}; then a safety stop ({safety_reason})"),
+                )
+                return
             if base_moved is not None:
                 # The kernel retired this goal's allowances for base motion (issue #790): a
                 # typed runtime failure the reasoner reads with its evidence, not a cancel.
@@ -4825,6 +4840,10 @@ if _ROS2_AVAILABLE:
             # Every goal end comes through here (`_finalize_goal`, `_reset_active_goal`): a
             # skill's gravity feed-forward switch ends with it, before the move home, whose
             # MoveIt replay needs the arm on its waypoints (no sag).
+            with self._goal_lock:
+                # The result is decided (issue #790): an exit during this move ends nothing,
+                # nor relabels a failure already made.
+                self._base_watch_epoch = None
             if getattr(self, "_gravity_off", False):  # tests build the node without __init__
                 self._switch_gravity_compensation(enabled=True)
             self._placed_hold = None  # the move home is MoveIt's, never frozen
@@ -5670,8 +5689,6 @@ if _ROS2_AVAILABLE:
             The goal-end home move runs first, while the goal's declarations are live; the
             reset below runs whatever it raises (a safety stop is re-raised after it).
             """
-            with self._goal_lock:
-                self._base_watch_epoch = None  # the result is decided: a later exit ends nothing
             try:
                 self._home_at_goal_end()
             finally:
@@ -5763,7 +5780,8 @@ if _ROS2_AVAILABLE:
             itself (``actuates_manipulator`` and not ``actuates_base``). A whole-body policy
             moves its base on purpose; a base-only skill declares nothing to retire; a goal
             whose manifest was not read here keeps the old behaviour (unwatched). The watch
-            starts at the newest epoch seen, so an exit before this goal never ends it.
+            starts at the newest epoch seen (none yet: the first status is the baseline), so an
+            exit before this goal never ends it.
             """
             watched = (
                 manifest is not None
@@ -5771,7 +5789,9 @@ if _ROS2_AVAILABLE:
                 and not manifest.actuates_base
             )
             with self._goal_lock:
-                self._base_watch_epoch = (self._station_epoch_seen or 0) if watched else None
+                # -1: no status seen yet, the first one sets the baseline (never an exit).
+                seen = self._station_epoch_seen
+                self._base_watch_epoch = (-1 if seen is None else seen) if watched else None
             self.get_logger().debug(
                 f"rskill_runner.base_motion_watch skill={rskill_id} watched={watched} "
                 f"epoch={self._base_watch_epoch}"
@@ -5795,15 +5815,25 @@ if _ROS2_AVAILABLE:
                 watch = self._base_watch_epoch
                 if watch is None or epoch == watch or self._active_goal is None:
                     return
+                if watch < 0:
+                    self._base_watch_epoch = epoch  # the baseline (_watch_base_motion)
+                    return
                 self._base_watch_epoch = None  # once per goal
                 rskill_id = self._active_skill_id or ""
+                # A lower epoch: the kernel was cleaned up (its status reset), not a drive.
+                reset = epoch < watch
+                if not detail:
+                    detail = f"station_epoch {watch}->{epoch}" + (
+                        " (the kernel's station state was reset)" if reset else ""
+                    )
+                cause = "the kernel's station state was reset" if reset else "the mobile base moved"
                 from openral_core import ControllerEvidence
                 from openral_core.exceptions import ROSRuntimeError
                 from openral_msgs.action import ExecuteRskill
 
                 self._base_moved = ROSRuntimeError(
-                    f"the mobile base moved during {rskill_id}: the safety kernel retired its "
-                    f"contact allowances ({detail or 'station_epoch ' + str(epoch)})"
+                    f"{cause} during {rskill_id}: the safety kernel retired its contact "
+                    f"allowances ({detail})"
                 )
                 self._goal_evidence = (
                     int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR),
