@@ -54,18 +54,20 @@ _BOOT_S = 1200.0
 #: raster scale (about 2-4x here), far outside this band.
 _RATIO_BAND = (0.75, 1.33)
 #: head_zed's frame is a 480x270 render of an untextured table 0.4-0.6 m away, out of
-#: both models' training distribution. Measured 2026-11-24 (RTX 5070 Laptop): DA3METRIC
-#: median ratio 1.95, Depth Pro 2 S 2.70; DA3METRIC held 0.94-1.16 on Isaac head_zed
-#: renders (Spark, 2026-10-14). Strict, so an in-distribution frame that passes the band
-#: flags the marker for removal. Only the band check is excused (``raises=AssertionError``):
-#: a sidecar or pipeline failure raises ``RuntimeError`` and fails the test.
+#: Depth Pro 2's training distribution. Measured 2026-12-19 (RTX 5070 Laptop, master
+#: a48cc8068 and the #883 branch alike): DA3METRIC median ratio 1.18 (in band; it was
+#: 1.95 on 2026-11-24, and held 0.94-1.16 on Isaac head_zed renders, Spark 2026-10-14),
+#: Depth Pro 2 S 4.97 (2.70 on 2026-11-24). Strict, so an in-distribution frame that
+#: passes the band flags the marker for removal. Only the band check is excused
+#: (``raises=AssertionError``): a sidecar or pipeline failure raises ``RuntimeError`` and
+#: fails the test.
 _OUT_OF_DISTRIBUTION = pytest.mark.xfail(
     raises=AssertionError,
     strict=True,
-    reason="head_zed's untextured close-up is out of distribution (DA3 1.95x, DP2 2.70x)",
+    reason="head_zed's untextured close-up is out of Depth Pro 2's distribution (4.97x)",
 )
 _SKILLS = (
-    pytest.param("rskill-da3metric_large-any-metric_depth", marks=_OUT_OF_DISTRIBUTION),
+    pytest.param("rskill-da3metric_large-any-metric_depth"),
     pytest.param("rskill-depth_pro2_s-any-metric_depth", marks=_OUT_OF_DISTRIBUTION),
 )
 
