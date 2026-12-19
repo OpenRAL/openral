@@ -330,7 +330,12 @@ def test_plain_shell_drives_the_twin_through_step_action_group(plain_shell: Plai
     np.testing.assert_array_equal(twin.data.ctrl, arm_ctrl)
     np.testing.assert_array_equal(twin.data.qpos, qpos)
     assert hal.last_applied_action is not None
-    assert hal.last_applied_action.control_mode is ControlMode.GRIPPER_POSITION
+    # The refused twist left the gripper command as the last applied, recorded as the
+    # compact jaw row the grasp trigger reads (#864): the jaw joint at its opening.
+    applied = hal.last_applied_action
+    assert applied.control_mode is ControlMode.JOINT_POSITION
+    assert applied.joint_names == ["gripper"]
+    assert applied.joint_targets == [[pytest.approx(0.5)]]
     hal.disconnect()
 
 
