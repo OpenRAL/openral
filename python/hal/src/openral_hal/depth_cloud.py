@@ -140,8 +140,10 @@ def depth_synth_kwargs(
     }
 
 
-#: Rays one sim depth frame casts when no explicit stride is set: a 256x256 camera at
-#: stride 4, the size the per-pixel ``mj_ray`` cast was budgeted for (#883).
+#: Rays per pass a sim depth camera's *declared* resolution is strided to when no
+#: explicit stride is set: a 256x256 camera at stride 4, the size the per-pixel
+#: ``mj_ray`` cast was budgeted for (#883). A camera cast at a larger render size
+#: keeps the stride, so it casts more.
 DEPTH_RAY_BUDGET = 4096
 
 

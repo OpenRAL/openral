@@ -15,7 +15,8 @@ What this pins, on the real OpenArm manifest, the real tabletop composition, the
   ``on_step`` calls (the HAL node's proprio snapshot, which ``/joint_states`` publishes)
   stays far under the kernel's 0.3 s freshness bound while a cast is in flight;
 * at the default (``depth_pixel_stride=0``) the stride is sized from the sensor's declared
-  1920x1080: the published depth raster is ``depth_cast_stride``'s 84x47.
+  1920x1080: the published depth raster is ``depth_cast_stride``'s 84x47, while its
+  colour keeps the 480x270 raster it had before (only the ray-cast is budgeted).
 
 Gated on ``OPENRAL_TEST_ROS_LIVE=1`` like its neighbours. Locally::
 
@@ -152,7 +153,18 @@ def test_default_stride_is_sized_from_the_declared_sensor(openarm_twin: tuple[An
     assert spec.intrinsics is not None
     stride = depth_cast_stride(spec.intrinsics.width, spec.intrinsics.height)
     got: list[Any] = []
+    colour: list[Any] = []
     node = Node("test_depth_cast_default_stride")
+    node.create_subscription(
+        Image,
+        camera_topic(_CAMERA),
+        colour.append,
+        QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=5,
+        ),
+    )
     node.create_subscription(
         Image,
         camera_topic(_CAMERA, CameraTopicKind.DEPTH_IMAGE),
@@ -166,7 +178,7 @@ def test_default_stride_is_sized_from_the_declared_sensor(openarm_twin: tuple[An
     bridge = SimSensorBridge(node, hal, description, viewer_enabled=False)
     try:
         bridge.setup()
-        _spin(node, lambda: bool(got), timeout_s=30.0)
+        _spin(node, lambda: bool(got) and bool(colour), timeout_s=30.0)
     finally:
         bridge.teardown()
         node.destroy_node()
@@ -180,3 +192,6 @@ def test_default_stride_is_sized_from_the_declared_sensor(openarm_twin: tuple[An
         )
         == (84, 47)
     )
+    # Only the ray-cast is budgeted: the colour keeps its pre-#883 480x270 raster.
+    assert colour, "no colour image published"
+    assert (colour[0].width, colour[0].height) == (480, 270)
