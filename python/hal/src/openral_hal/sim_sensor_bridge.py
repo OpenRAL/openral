@@ -2972,6 +2972,7 @@ class _DepthCast:
     epoch: int  # the bridge's episode when it started (an in-place reset bumps it)
     stamp: Any  # builtin_interfaces/Time of the snapshot
     barrier_revision: int  # the attachment barrier armed when it started
+    excluded_bodies: frozenset[int]  # bodies masked from the cast (robot + attached)
     cameras: list[_DepthCastCamera]
 
 
@@ -5109,6 +5110,7 @@ class SimSensorBridge:
             epoch=self._depth_cast_epoch,
             stamp=stamp,
             barrier_revision=self._attachment_barrier_revision,
+            excluded_bodies=excluded_bodies,
             cameras=cameras,
         )
 
@@ -5308,7 +5310,8 @@ class SimSensorBridge:
         the next cast starts at most once a period, so the rate is
         ``depth_publish_rate_hz`` or about the cast's own throughput, whichever is
         lower. A frame cast before a reset (a replaced model, or an in-place
-        ``reset_attachments``) is dropped.
+        ``reset_attachments``) is dropped, and so is one whose masked bodies an attach or
+        detach has since changed.
         """
         if not self._depth_pubs:
             return
@@ -5323,7 +5326,12 @@ class SimSensorBridge:
             if not all(cam.future.done() for cam in pending.cameras):
                 return
             self._depth_cast_pending = None
-            if pending.model is model and pending.epoch == self._depth_cast_epoch:
+            if (
+                pending.model is model
+                and pending.epoch == self._depth_cast_epoch
+                # An attach or detach mid-cast: the frame masks the superseded payload.
+                and pending.excluded_bodies == self._depth_excluded_body_ids()
+            ):
                 self._publish_depth_cast(pending)
         now_ns = time.monotonic_ns()  # steady, like the timer: a paused /clock never stalls it
         last_ns = self._depth_cast_started_ns
