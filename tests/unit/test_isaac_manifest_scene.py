@@ -2011,6 +2011,12 @@ def test_a_stopped_wheel_base_parks_only_at_rest_and_a_drive_releases_it(
     robot.q[0] = 0.08
     scene._update_wheel_odometry()
     assert scene._base_pose == [0.0, 0.0, 0.0]
+    # The joint state's base joints are that odometry, as the real base's PlatformBaseHAL
+    # reports its /odom (#790): the turned root is unseen there too.
+    scene._base_joints = ["base_x", "base_y", "base_yaw"]
+    scene._manifest_joints = [{"name": n} for n in scene._base_joints]
+    scene._dof_index, scene._grippers = {}, []
+    assert list(scene._joint_positions()) == [0.0, 0.0, 0.0]
 
     # A push faster than the tires' grip is only braked by mu * g * dt per substep.
     robot.yaw, robot.lin = 0.3, np.array([1.0, 0.0, 0.0])

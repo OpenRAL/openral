@@ -4233,17 +4233,6 @@ class IsaacManifestScene(IsaacSceneBase):
             return float(pos[0]), float(pos[1]), float(pos[2]) - self._mount_z, yaw
         return compose_planar(self._spawn, self._base_pose)
 
-    def _base_truth(self) -> list[float]:
-        """The base's ``(x, y, yaw)`` relative to the spawn, as the simulation holds it."""
-        if self._diff_drive is None:
-            return list(self._base_pose)
-        wx, wy, _wz, wyaw = self._planar_world()
-        sx, sy, _sz, syaw = self._spawn
-        c, s = math.cos(syaw), math.sin(syaw)
-        dx, dy = wx - sx, wy - sy
-        yaw = (wyaw - syaw + math.pi) % (2.0 * math.pi) - math.pi
-        return [c * dx + s * dy, -s * dx + c * dy, yaw]
-
     def _integrate_base(self, vx: float, vy: float, wyaw: float) -> None:
         """Advance the kinematic base by a base-frame twist and teleport the root.
 
@@ -4431,9 +4420,11 @@ class IsaacManifestScene(IsaacSceneBase):
         return np.asarray([vx, 0.0, 0.0, 0.0, 0.0, wz], dtype=np.float32)
 
     def _observe(self, *, with_frames: bool = True) -> dict[str, Any]:
+        if self._has_base:
+            # A wheel-driven base: odometry up to this step, before the joint state reads it.
+            self._update_wheel_odometry()
         obs = super()._observe(with_frames=with_frames)
         if self._has_base:
-            self._update_wheel_odometry()  # a wheel-driven base: odometry up to this step
             obs["base_pose"] = np.asarray(self._base_pose, dtype=np.float32)  # [x, y, yaw]
             if self._wheel_idx and self._diff_drive is not None:
                 obs["base_twist"] = self._measured_base_twist()
@@ -5314,7 +5305,10 @@ class IsaacManifestScene(IsaacSceneBase):
             dof_index=self._dof_index,
             manifest_joints=self._manifest_joints,
             grippers=self._grippers,
-            base_values=self._base_truth(),  # base joints = where the base is (x, y, yaw)
+            # The base joints are the odometry /odom carries (x, y, yaw), as the real robot's
+            # PlatformBaseHAL reports its EKF /odom: a parked base pushed against its brake
+            # moves the root but not the wheels, unseen by both, as on hardware (issue #790).
+            base_values=list(self._base_pose),
             base_joints=self._base_joints,
         )
 

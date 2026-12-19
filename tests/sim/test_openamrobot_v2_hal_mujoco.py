@@ -59,7 +59,17 @@ def _twist(vx: float, wz: float, vy: float = 0.0) -> Action:
 
 
 def _truth(hal: OpenAMRobotV2MujocoHAL) -> tuple[float, float, float]:
-    """The base's simulated ground-truth ``(x, y, yaw)``: its unactuated planar joints."""
+    """The base's simulated ground-truth ``(x, y, yaw)``: its unactuated planar joints' qpos."""
+    twin = hal._twin
+    assert twin.data is not None
+    x, y, yaw = (
+        float(twin.data.qpos[twin.joint_qpos_addr[n]]) for n in ("base_x", "base_y", "base_yaw")
+    )
+    return (x, y, yaw)
+
+
+def _reported(hal: OpenAMRobotV2MujocoHAL) -> tuple[float, float, float]:
+    """The base joints as the joint state reports them."""
     names = [j.name for j in hal.description.joints]
     state = hal.read_state().position
     x, y, yaw = (state[names.index(n)] for n in ("base_x", "base_y", "base_yaw"))
@@ -96,6 +106,24 @@ def test_body_twist_drives_the_base_on_its_wheels(hal: OpenAMRobotV2MujocoHAL) -
     assert math.hypot(x, y) > 0.5
     ox, oy, oyaw = hal.base_pose
     assert math.hypot(ox - x, oy - y) < 0.05 and abs(oyaw - yaw) < 0.1
+    # The joint state reports the odometry, as the real base's PlatformBaseHAL does (#790).
+    assert _reported(hal) == pytest.approx((ox, oy, oyaw), abs=1e-9)
+
+
+def test_a_push_the_wheels_do_not_turn_with_is_unseen_as_on_the_real_base(
+    hal: OpenAMRobotV2MujocoHAL,
+) -> None:
+    """Issue #790: the joint state reports odometry, as the real robot's PlatformBaseHAL does,
+    so the twin has the hardware's blind spot: the body slid 2 cm with the wheels still."""
+    import mujoco
+
+    twin = hal._twin
+    assert twin.model is not None and twin.data is not None
+    before = _reported(hal)
+    twin.data.qpos[twin.joint_qpos_addr["base_x"]] += 0.02
+    mujoco.mj_forward(twin.model, twin.data)
+    assert _truth(hal)[0] == pytest.approx(0.02, abs=1e-3)
+    assert _reported(hal) == pytest.approx(before, abs=1e-6)
 
 
 def test_the_wheels_stop_after_the_command_timeout(hal: OpenAMRobotV2MujocoHAL) -> None:
