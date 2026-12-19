@@ -14,6 +14,8 @@ depth ``SensorSpec`` into a ``sensor_msgs/PointCloud2`` for octomap_server:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -844,3 +846,32 @@ def test_cloud_from_depth_frame_matches_per_pixel_back_projection() -> None:
     assert colours is not None
     np.testing.assert_allclose(pts, np.array(expected_pts), atol=1e-5)
     np.testing.assert_array_equal(colours, np.array(expected_rgb))
+
+
+def test_depth_cast_stride_fits_every_declared_depth_sensor_to_the_ray_budget() -> None:
+    """#883: the default stride follows each manifest's declared resolution, not a constant.
+
+    Every depth sensor the shipped manifests declare is strided to at most
+    ``DEPTH_RAY_BUDGET`` rays, by the smallest stride that does it; an explicit override wins.
+    """
+    from openral_core import RobotDescription
+    from openral_hal.depth_cloud import DEPTH_RAY_BUDGET, depth_cast_stride, is_depth_sensor
+
+    repo = Path(__file__).resolve().parents[2]
+    sizes = {
+        (s.intrinsics.width, s.intrinsics.height)
+        for path in sorted(repo.glob("robots/*/robot.yaml"))
+        for s in RobotDescription.from_yaml(str(path)).sensors
+        if is_depth_sensor(s) and s.intrinsics is not None
+    }
+    assert {(256, 256), (1920, 1080)} <= sizes
+    for width, height in sizes:
+        stride = depth_cast_stride(width, height)
+        rays = -(-width // stride) * -(-height // stride)
+        assert rays <= DEPTH_RAY_BUDGET, (width, height, stride)
+        if stride > 1:
+            fewer = depth_cast_stride(width, height, override=stride - 1)
+            assert -(-width // fewer) * -(-height // fewer) > DEPTH_RAY_BUDGET
+    assert depth_cast_stride(256, 256) == 4  # unchanged from the old fixed default
+    assert depth_cast_stride(1920, 1080) == 23
+    assert depth_cast_stride(1920, 1080, override=4) == 4

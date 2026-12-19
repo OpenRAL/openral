@@ -2578,7 +2578,8 @@ if _ROS2_AVAILABLE:
             # Gated by bridge on live MuJoCo handles + manifest depth sensor.
             self.declare_parameter("depth_publish_rate_hz", 10.0)
             self.declare_parameter("depth_max_range_m", 5.0)
-            self.declare_parameter("depth_pixel_stride", 4)
+            # 0 = sized from each depth sensor's declared resolution (depth_cast_stride).
+            self.declare_parameter("depth_pixel_stride", 0)
             # Mobile-base params (issue #191 Phase 3): consumed by MobileBaseBridge
             # only when the manifest declares `base_joints` (panda_mobile today).
             # Harmless for fixed-base arms — declared so deploy_sim's
