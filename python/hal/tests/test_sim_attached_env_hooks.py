@@ -335,7 +335,9 @@ def test_plain_shell_drives_the_twin_through_step_action_group(plain_shell: Plai
     applied = hal.last_applied_action
     assert applied.control_mode is ControlMode.JOINT_POSITION
     assert applied.joint_names == ["gripper"]
-    assert applied.joint_targets == [[pytest.approx(0.5)]]
+    assert applied.joint_targets is not None
+    assert [len(r) for r in applied.joint_targets] == [1]
+    assert applied.joint_targets[0][0] == pytest.approx(0.5)
     hal.disconnect()
 
 
