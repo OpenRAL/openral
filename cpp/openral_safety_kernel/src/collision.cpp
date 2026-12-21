@@ -1487,7 +1487,10 @@ bool jog_tolerates(CollisionHit& hit, const ProviderGate& gate, JogPairKind kind
 // ponytail: a fixed reach in metres, the deepest contact a jog can recover from; make it a
 // declared kernel parameter if a robot ever needs another.
 constexpr double kJogDepthReachM = 0.10;
-double grid_point_depth(const VoxelGrid& grid, const Vec3& p) noexcept {
+// `floor`: the deepest point measured so far. A point that cannot read deeper stops searching and
+// returns a value no deeper than the floor, so a primitive's other points cost a few cells each.
+double grid_point_depth(const VoxelGrid& grid, const Vec3& p,
+                        double floor = -std::numeric_limits<double>::infinity()) noexcept {
   const double res = grid.resolution;
   const auto cell = [res](double v) { return static_cast<int>(std::floor(v / res)); };
   const auto occupied = [&grid](int x, int y, int z) {
@@ -1504,14 +1507,18 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p) noexcept {
   const int reach = std::max(1, static_cast<int>(std::ceil(kJogDepthReachM / res)));
   double best = std::numeric_limits<double>::infinity();
   // Shell by shell outward: every cell of shell r is at least (r - 1) cells away, so once the
-  // best is that close no further shell can beat it.
+  // best is that close no further shell can beat it. Inside, the depth is at most `best`; outside,
+  // at most -(r - 1) cells: past the floor, the point cannot read deeper.
   for (int r = 1; r <= reach && best > (r - 1) * res; ++r) {
+    if (inside ? best <= floor : -(r - 1) * res <= floor) {
+      return inside ? best : -(r - 1) * res;
+    }
     for (int z = cz - r; z <= cz + r; ++z) {
       for (int y = cy - r; y <= cy + r; ++y) {
-        for (int x = cx - r; x <= cx + r; ++x) {
-          if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r ||
-              occupied(x, y, z) == inside) {
-            continue;  // an inner shell's cell, or not the other kind of cell
+        const bool face = std::abs(z - cz) == r || std::abs(y - cy) == r;
+        for (int x = cx - r; x <= cx + r; x += face ? 1 : 2 * r) {  // the shell's surface only
+          if (occupied(x, y, z) == inside) {
+            continue;  // not the other kind of cell
           }
           const double gx = gap(p.x, x);
           const double gy = gap(p.y, y);
@@ -1526,7 +1533,7 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p) noexcept {
 
 // One distance per robot primitive into the peer grid (API v7 jog): the deepest of points sampled
 // through it no more than half a cell apart (a box with tight geometry: only those inside its
-// hull's 26-DOP, and its hull vertices), plus a capsule's radius, as a surface distance
+// hull, and its hull vertices), plus a capsule's radius, as a surface distance
 // (negative = inside). A per-cell distance cannot serve: inside a solid body every cell reads
 // about the same, and a primitive leaving it must cross cells it never touched.
 double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& p1,
@@ -1536,19 +1543,20 @@ double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& 
   double deepest = -std::numeric_limits<double>::infinity();
   for (int i = 0; i <= n; ++i) {
     const double t = n == 0 ? 0.0 : static_cast<double>(i) / n;
-    deepest = std::max(deepest, grid_point_depth(grid, add(p0, scale(span, t))));
+    deepest = std::max(deepest, grid_point_depth(grid, add(p0, scale(span, t)), deepest));
   }
   return -(deepest + r);
 }
 
 double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3& he,
                          const LinkHull* hull, const Vec3* hull_vertices) noexcept {
-  // A link with tight geometry trips on its hull, so it is measured on its hull too: only the
-  // lattice points inside its 26-DOP, and its exact vertices. A box corner reaches up to 56 mm
-  // past an OpenArm hull, which read a grazing forearm 35.6 mm deep (pro#129).
-  // ponytail: the DOP contains the hull, so a point between the two still counts; test against
-  // the hull's face planes if a link ever needs it exact.
-  const auto inside = [hull](const Vec3& p) {
+  // A link with tight geometry trips on its hull, so it is measured on its hull too. A box corner
+  // reaches up to 56 mm past an OpenArm hull (226 mm on an R1 Pro link), which read a grazing
+  // forearm 35.6 mm deep (pro#129). The hull's vertices set the depth first; a lattice point
+  // counts only if it is inside the 26-DOP, reads deeper than the depth so far, and GJK cannot
+  // prove it outside the exact hull, so GJK runs only for the few points that could raise it. A
+  // hull shipped as a DOP alone trips on the DOP, and is measured on it.
+  const auto in_dop = [hull](const Vec3& p) {
     if (hull == nullptr) {
       return true;
     }
@@ -1560,30 +1568,48 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
     }
     return true;
   };
+  double deepest = -std::numeric_limits<double>::infinity();
+  const bool exact = hull != nullptr && hull_vertices != nullptr && hull->vertex_count > 0;
+  TightPose point_pose;  // the hull against a point: a cell of no size
+  if (exact) {
+    tight_pose_init(*hull, hull_vertices, box, 0.0, point_pose);
+    for (int v = 0; v < hull->vertex_count; ++v) {
+      deepest = std::max(
+          deepest,
+          grid_point_depth(grid, apply(box, hull_vertices[hull->vertex_first + v]), deepest));
+    }
+  }
   const double step = 0.5 * grid.resolution;
   const int nx = static_cast<int>(std::ceil(2.0 * he.x / step));
   const int ny = static_cast<int>(std::ceil(2.0 * he.y / step));
   const int nz = static_cast<int>(std::ceil(2.0 * he.z / step));
   const auto at = [](double h, int i, int n) { return n == 0 ? 0.0 : -h + 2.0 * h * i / n; };
-  double deepest = -std::numeric_limits<double>::infinity();
   for (int k = 0; k <= nz; ++k) {
     for (int j = 0; j <= ny; ++j) {
       for (int i = 0; i <= nx; ++i) {
         const Vec3 local{at(he.x, i, nx), at(he.y, j, ny), at(he.z, k, nz)};
-        if (inside(local)) {
-          deepest = std::max(deepest, grid_point_depth(grid, apply(box, local)));
+        if (!in_dop(local)) {
+          continue;
         }
+        const Vec3 p = apply(box, local);
+        const double d = grid_point_depth(grid, p, deepest);
+        if (!(d > deepest)) {
+          continue;
+        }
+        if (exact) {
+          Vec3 seed;
+          const double stage1 = dop_cell_lower_bound(point_pose, p, 0.0, &seed);
+          GjkWitness witness;
+          if (hull_cell_distance(point_pose, p, 0.0, seed, 0.0, stage1, witness) > 0.0) {
+            continue;  // proved outside the hull
+          }
+        }
+        deepest = d;
       }
     }
   }
-  if (hull != nullptr && hull_vertices != nullptr) {
-    for (int v = 0; v < hull->vertex_count; ++v) {
-      deepest = std::max(deepest,
-                         grid_point_depth(grid, apply(box, hull_vertices[hull->vertex_first + v])));
-    }
-  }
   if (!(deepest > -std::numeric_limits<double>::infinity())) {
-    deepest = grid_point_depth(grid, box.t);  // a hull thinner than the lattice: its centre
+    deepest = grid_point_depth(grid, box.t);  // a DOP thinner than the lattice: its centre
   }
   return -deepest;
 }

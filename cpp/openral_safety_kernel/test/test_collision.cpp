@@ -7845,6 +7845,71 @@ TEST(ExemptionProvider, APeerJogReadsABoxWithTightGeometryAtItsHullsDepth) {
   EXPECT_GT(provider.last.distance, -0.015) << "the hull's 10 mm, not the box corner's 46.6 mm";
 }
 
+// With a vertex hull the depth is the hull's exactly, not its 26-DOP's: an octahedron in a cube
+// whose DOP is left at the cube, stood on a corner. Along the corner its hull reaches 28.9 mm
+// from the centre, the DOP and the box 86.6 mm.
+TEST(ExemptionProvider, APeerJogReadsAVertexHullExactlyNotItsDop) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  osk::CollisionModel m;
+  m.n_links = 2;
+  m.parent = {-1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+  m.dof_index = {-1, -1};
+  m.origin = {identity(), identity()};
+  m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+  osk::Obb cube;
+  cube.half_extents = {0.05, 0.05, 0.05};
+  m.box_link = {1};
+  m.boxes = {cube};
+  osk::LinkHull hull;  // the DOP is the cube's: faces at 50 mm, corners and edges uncut
+  for (int i = 0; i < osk::kDopAxes; ++i) {
+    const double h = i < 3 ? 0.05 : i < 7 ? 0.0866 : 0.0707;
+    hull.dop_lo[i] = -h;
+    hull.dop_hi[i] = h;
+  }
+  hull.vertex_first = 0;
+  hull.vertex_count = 6;
+  m.hull_vertices = {{0.05, 0, 0},  {-0.05, 0, 0}, {0, 0.05, 0},
+                     {0, -0.05, 0}, {0, 0, 0.05},  {0, 0, -0.05}};
+  m.box_hull = {0};
+  m.hulls = {hull};
+  std::vector<std::array<int, 3>> slab;
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  const double s3 = std::sqrt(3.0);
+  const double s2 = std::sqrt(2.0);
+  const double s6 = std::sqrt(6.0);
+  osk::Transform pose;  // the cube's (1,1,1) corner straight down
+  const double r[9] = {1 / s2, -1 / s2, 0, -1 / s6, -1 / s6, 2 / s6, -1 / s3, -1 / s3, -1 / s3};
+  std::copy(std::begin(r), std::end(r), std::begin(pose.r));
+  const double top = kFingerBoxCentre.z + 0.01;
+  const double reach = 0.05 / s3;  // the octahedron's support along the corner
+  pose.t = {kFingerBoxCentre.x, kFingerBoxCentre.y, top + reach - 0.01};  // the hull 10 mm in
+  osk::CollisionScratch s;
+  s.link_world = {identity(), pose};
+  EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+  ASSERT_EQ(provider.asked, 1);
+  EXPECT_NEAR(provider.last.distance, -0.010, 1e-9) << "the hull's own 10 mm, not the DOP's 67.7";
+}
+
 // Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive
 // that deep is not measured but reported -infinity, which every provider must refuse.
 TEST(ExemptionProvider, APeerPrimitiveTooDeepToMeasureReadsMinusInfinity) {
