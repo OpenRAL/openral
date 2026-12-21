@@ -621,33 +621,73 @@ def test_tracking_relays_the_workspace_box_while_the_map_confirms_it() -> None:
     assert s.workspace_region() is None
 
 
+def _odom_workspace(
+    odom: str, xyz: tuple[float, float, float], half: tuple[float, float, float]
+) -> PlaceRegion:
+    pose = Pose6D(xyz=xyz, quat_xyzw=(0, 0, 0, 1), frame_id=odom)
+    return PlaceRegion(frame_id=odom, pose=pose, half_extents=half)
+
+
 def test_a_workspace_box_in_a_fixed_frame_is_confirmed_in_the_grid_frame() -> None:
     """A mobile base declares its workspace in odom (the warehouse pallet, #867): the tracker
-    re-expresses it in the grid frame through tf2, as the HAL producer does; no tf2, or a
-    frame no place zone may name, confirms nothing."""
+    re-expresses it in the grid frame through tf2, as the HAL producer does, and crops its
+    locates to it there; no tf2, a tilted transform, or a frame no place zone may name,
+    confirms nothing."""
     s = _session("droid_franka_robotiq")
     x, y = _RIG.centre_xy
+    z = _RIG.support_z + 0.05
     odom = s.description.odom_frame
-    ws = PlaceRegion(
-        frame_id=odom,
-        pose=Pose6D(xyz=(x + 1.0, y, _RIG.support_z + 0.05), quat_xyzw=(0, 0, 0, 1), frame_id=odom),
-        half_extents=(0.15, 0.15, 0.08),
-    )
+    ws = _odom_workspace(odom, (x + 1.0, y, z), (0.15, 0.15, 0.08))
     shift = np.eye(4)
     shift[0, 3] = -1.0  # grid <- odom
     s.zone_transform = lambda frame, _ns: shift if frame == odom else None
     s.on_grasp_declaration(_decl(1).model_copy(update={"workspace_box": ws}))
     depth, _ = render([_BANANA], _RIG)
-    s.on_grid(grid_from_depth(depth, _RIG), 7 * _S)
+    grid = grid_from_depth(depth, _RIG)
+    s.on_grid(grid, 7 * _S)
     held = s.workspace_region()
     assert held is not None and held.frame_id == s.frame_id and held.stamp_ns == 7 * _S
-    assert np.allclose(held.pose.xyz, (x, y, _RIG.support_z + 0.05))
+    assert np.allclose(held.pose.xyz, (x, y, z))
+    crop = s.tracker.search_region
+    assert crop is not None and crop.frame_id == s.frame_id, "locates crop in the grid frame"
     s.zone_transform = lambda _frame, _ns: None  # tf2 lost
+    s.on_grid(grid, 8 * _S)
     assert s.workspace_region() is None
-    cam = ws.model_copy(update={"frame_id": "camera_link"})
+    assert s.tracker.search_region is None, "no crop it cannot place"
+    tilt = np.array(
+        [[1, 0, 0, -1.0], [0, 0.9, -0.43589, 0], [0, 0.43589, 0.9, 0], [0, 0, 0, 1]]
+    )  # ~26 deg about x
+    s.zone_transform = lambda _frame, _ns: tilt
+    s.on_grid(grid, 9 * _S)
+    assert s.workspace_region() is None, "a tilted transform"
+    cam = PlaceRegion(
+        frame_id="camera_link",
+        pose=Pose6D(xyz=(x + 1.0, y, z), quat_xyzw=(0, 0, 0, 1), frame_id="camera_link"),
+        half_extents=(0.15, 0.15, 0.08),
+    )
     s.zone_transform = lambda _frame, _ns: shift  # any tf2 at all
     s.on_grasp_declaration(_decl(1).model_copy(update={"workspace_box": cam}))
     assert s.workspace_region() is None, "a frame no place zone may name"
+
+
+def test_a_workspace_box_in_odom_turns_with_the_base() -> None:
+    """The warehouse case: odometry starts at the spawn and the base turns 90 deg to face the
+    pallet, so the odom box arrives in the grid frame yawed 90 deg, its long side across x."""
+    s = _session("droid_franka_robotiq")
+    x, y = _RIG.centre_xy
+    z = _RIG.support_z + 0.05
+    odom = s.description.odom_frame
+    yaw = np.array([[0, -1, 0, x], [1, 0, 0, y], [0, 0, 1, 0], [0, 0, 0, 1.0]])  # grid <- odom
+    s.zone_transform = lambda frame, _ns: yaw if frame == odom else None
+    long_in_y = _odom_workspace(odom, (0.0, 0.0, z), (0.05, 0.20, 0.08))
+    s.on_grasp_declaration(_decl(1).model_copy(update={"workspace_box": long_in_y}))
+    depth, _ = render([_BANANA], _RIG)
+    s.on_grid(grid_from_depth(depth, _RIG), 7 * _S)
+    held = s.workspace_region()
+    assert held is not None
+    assert np.allclose(held.pose.xyz, (x, y, z))
+    assert np.allclose(np.abs(held.pose.quat_xyzw), (0, 0, math.sqrt(0.5), math.sqrt(0.5)))
+    assert held.half_extents == long_in_y.half_extents, "the box is turned, not resized"
 
 
 def _search_box(frame: str, centre: NDArray[np.float64], half: float = 0.06) -> PlaceRegion:

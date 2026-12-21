@@ -55,9 +55,12 @@ scene:
 # to a lift's height. HAND-WRITTEN, not derived (docs/reference/manipulation-workspace-contact.md
 # §3.2): the stage declares no props or task for `tools/derive_scene_inputs.py` to ground.
 # A base-frame box rides the base; the floor is the same everywhere, so it stays the floor
-# the hand works on wherever the base parks (#790 ends an arm goal if the base moves).
-# Without it the open tier stops a lift on the held object's own edge cells (depth-edge
-# artifacts on the camera-hidden side, #867; q5090 q14 vs q15, 2026-12-21).
+# the hand works on wherever the base parks (#790 ends an arm goal if the base moves). That
+# holds only while this stage has nothing else on the floor: a scene that adds furniture or
+# obstacles declares its box in `odom` / `map` instead (hazard-log Entry 118, HZ-0867-3).
+# Without it the open tier stops a pick on cells of the object it is grasping (depth-edge
+# artifacts on the camera-hidden side, #867; q5090 2026-12-21: q28 stops, q25 with the box
+# picks, carries and places the can).
 # SIM-ONLY, pending Safety-WG review (ADR + hazard-log rows owed, as the doc's §8).
 grasp_declaration:
   target_id: "cell:floor_workspace"
@@ -94,7 +97,7 @@ runtime:
   # review: the hand links may touch occupied cells centred in the declared workspace_box
   # while the hand is slow. The bounds are the doc's deploy-sim calibration values (§8),
   # as the DROID and restock scenes; the lead is the schema cap. `deploy run` refuses this.
-  # `object_tracking: on` (Pro) needs them too: its provider reads these bounds.
+  # `object_tracking: on` (Pro) reads the same bounds for its task-box rows.
   grasp_allowance_enabled: true
   workspace_contact_enabled: true
   workspace_contact_max_speed_mps: 0.5
