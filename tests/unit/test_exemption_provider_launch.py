@@ -42,6 +42,7 @@ class _LaunchModule(Protocol):
         provider: str,
         hal_mode: str,
         wrist_links: int = 1,
+        operator_jog: bool = False,
     ) -> dict[str, object]: ...
 
     def _tracked_clear_enabled(self, object_tracking: str) -> bool: ...
@@ -100,6 +101,19 @@ def test_a_provider_gets_the_manifest_hand_links_as_its_mask(
         robot, provider=_PROVIDER, hal_mode="sim", wrist_links=2
     )
     assert wide["exemption_provider_links"] == list(robot.hand_links(wrist_links=2))
+
+
+def test_a_robot_without_a_gripper_gets_a_jog_only_provider(launch_module: _LaunchModule) -> None:
+    """Galaxea A1 has no ``role: gripper`` joint: no hand to relax, so the provider loads with
+    no mask for the operator jog alone, and is refused without it."""
+    robot = RobotDescription.from_yaml(str(_REPO / "robots" / "galaxea_a1" / "robot.yaml"))
+    assert not robot.hand_links()
+    derive = launch_module._exemption_provider_kernel_params
+    assert derive(robot, provider=_PROVIDER, hal_mode="sim", operator_jog=True) == {
+        "exemption_provider": _PROVIDER
+    }
+    with pytest.raises(ROSConfigError, match="no hand links"):
+        derive(robot, provider=_PROVIDER, hal_mode="sim")
 
 
 @pytest.mark.parametrize("mode", ["real", "", "SIM"])

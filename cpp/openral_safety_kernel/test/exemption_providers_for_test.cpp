@@ -47,6 +47,25 @@ public:
   }
 };
 
+/// Tolerates every pair, jog pairs included, and records the jog seam's calls (API v7).
+class JogRecorder : public TolerateEveryPair {
+public:
+  const char* name() const noexcept override { return "jog-recorder/1"; }
+  void jog_session(bool open) noexcept override {
+    ++(open ? osk_test_recorder()->jog_opens : osk_test_recorder()->jog_closes);
+  }
+  osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+    RecorderLog& log = *osk_test_recorder();
+    ++(q.latching ? log.jog_latching : q.measured ? log.jog_measured : log.jog_rows);
+    ++(q.kind == osk::JogPairKind::kSelf ? log.jog_self : log.jog_peer);
+    if (!q.latching && !q.measured && q.step_id > log.jog_last_step) {
+      log.jog_last_step = q.step_id;
+    }
+    return q.latching && log.jog_refuse_latching ? osk::ProviderVerdict::kRefuse
+                                                 : osk::ProviderVerdict::kTolerate;
+  }
+};
+
 /// Refuses everything and records what the kernel hands it (API v2 view and hooks). Its counters
 /// are read by the tests through `osk_test_recorder()`, which they link.
 class Recorder : public Base {
@@ -328,6 +347,8 @@ PLUGINLIB_EXPORT_CLASS(openral_safety_kernel_test::Releaser,
                        openral_safety_kernel::ExemptionProvider)
 PLUGINLIB_EXPORT_CLASS(openral_safety_kernel_test::Braker, openral_safety_kernel::ExemptionProvider)
 PLUGINLIB_EXPORT_CLASS(openral_safety_kernel_test::RecorderReplacing,
+                       openral_safety_kernel::ExemptionProvider)
+PLUGINLIB_EXPORT_CLASS(openral_safety_kernel_test::JogRecorder,
                        openral_safety_kernel::ExemptionProvider)
 PLUGINLIB_EXPORT_CLASS(openral_safety_kernel_test::TolerateEveryPair,
                        openral_safety_kernel::ExemptionProvider)

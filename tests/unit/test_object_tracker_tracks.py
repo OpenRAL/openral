@@ -825,3 +825,78 @@ def test_a_carton_let_go_mostly_on_its_side_is_released_on_that_side() -> None:
     )
     assert released is not None and released.status is TrackStatus.RELEASED
     np.testing.assert_allclose(released.box.half_extents, (0.12, 0.10, 0.19), atol=1e-9)
+
+
+def _cut_orange_prompts(
+    frames: int,
+    *,
+    memo: bool = True,
+    robot_in_cut_box: bool = False,
+    changing: bool = False,
+) -> tuple[int, ObjectTracker]:
+    """Feed ``frames`` frames (0.5 s apart) of one orange cut off by the image's right edge,
+    the only one in view, so its query stays unresolved and keeps searching; return how many
+    outline requests were prompted on it.
+
+    ``memo=False`` forgets every refused prompt at once (the behaviour before it);
+    ``robot_in_cut_box`` puts a robot pixel in the cut orange's box; ``changing`` lifts the
+    orange 5 mm from the 11th frame on (its box still matches, its depth does not).
+    """
+    x, y = _RIG.centre_xy
+    tr = ObjectTracker(_RIG.frame)
+    if not memo:
+        tr.refused_prompts.ttl_ns = 0
+    tr.open_query("g", "q0", _QUERY, "obj:orange_1@0", stamp_ns=0)
+    wall, sent = 0.0, 0
+    for k in range(frames):
+        lift = 0.005 if changing and k >= 10 else 0.0
+        depth, labels = render([sphere((x + 0.32, y, _RIG.support_z + _R + lift), _R)], _RIG)
+        robot = np.zeros(depth.shape, np.uint8)
+        if robot_in_cut_box:
+            robot[118, 315] = 255
+        stamp = k * 500_000_000
+        frame = CameraFrame(_RIG.name, stamp, depth, _RIG.k, _RIG.t, robot)
+        grid = grid_from_depth(depth, _RIG)
+        wall = max(wall, stamp / 1e9)  # the wall keeps pace with the frames
+        out = tr.feed(frame, grid=grid, grid_stamp_ns=stamp, wall_s=wall)
+        for _ in range(6):
+            if not out.requests:
+                break
+            wall += 0.6
+            req = out.requests[0]
+            if req.service == "segment_in_view" and req.box_xyxy and req.box_xyxy[2] >= 319:
+                sent += 1
+            out = tr.feed(
+                frame, grid=grid, grid_stamp_ns=stamp, wall_s=wall, results=[answer(req, labels)]
+            )
+    return sent, tr
+
+
+def test_an_image_refused_detector_prompt_is_not_resent_while_the_view_is_unchanged() -> None:
+    """openral-pro#130: while a query searches, the locator finds an object the frame cuts off
+    on every search, and each search spent an outline request on it that A1 refused (restock
+    sim: 146 of 335 requests in one run). Remembered, it is sent once per
+    ``refused_prompt_ttl_s``; the query still records why, and nothing is tracked from it."""
+    before, _ = _cut_orange_prompts(80, memo=False)
+    after, tr = _cut_orange_prompts(80)
+    ttl_s = tr.refused_prompts.ttl_ns / 1e9
+    assert before >= 5  # re-searched every few seconds over 40 s
+    # Sent again once each memory expires (a memo that never expired would send it once).
+    assert 2 <= after <= math.ceil(40.0 / ttl_s) + 1 < before
+    assert tr.refusal_counts[(f"orange@{_RIG.name}", "refused_prompt_unchanged")] >= 1
+    query = tr.queries.get("g", "q0")
+    assert query is not None
+    assert query.observations[-1].reason == "a1_border_truncated"
+    assert tr.store.all() == []
+
+
+def test_a_refused_prompt_is_resent_when_the_robot_or_the_view_changes_in_its_box() -> None:
+    """Never skipped on a guess: a robot pixel in the box (it leaves the fit's silhouette, so
+    it can change A1's verdict) or depth that changed in the box sends the prompt again."""
+    before, _ = _cut_orange_prompts(30, memo=False)
+    robot, _ = _cut_orange_prompts(30, robot_in_cut_box=True)
+    assert robot == before
+    still, _ = _cut_orange_prompts(30)
+    moved, _ = _cut_orange_prompts(30, changing=True)
+    assert still == 1  # once: its memory has not yet led to a re-send in these 14.5 s
+    assert moved == 2  # sent again once the view in its box changed

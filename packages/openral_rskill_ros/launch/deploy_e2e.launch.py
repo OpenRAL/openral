@@ -2932,6 +2932,7 @@ def _exemption_provider_kernel_params(
     provider: str,
     hal_mode: str,
     wrist_links: int = 1,
+    operator_jog: bool = False,
 ) -> dict[str, object]:
     """The safety kernel's exemption-provider params (ADR-0121).
 
@@ -2940,8 +2941,14 @@ def _exemption_provider_kernel_params(
     links (``RobotDescription.hand_links()``), never configured by name. The kernel refuses
     a provider off sim and any link it does not know; this refuses earlier, at launch.
 
+    A robot with no hand links (no ``role: gripper`` joint: Galaxea A1, UR5e) has no hand
+    to relax: with ``operator_jog`` on it gets the provider with no mask, so the provider is
+    asked only about an operator jog's self and peer pairs (API v7), never a voxel cell;
+    off, it is refused.
+
     Raises:
-        ROSConfigError: A provider on a non-sim HAL, or for a robot with no hand links.
+        ROSConfigError: A provider on a non-sim HAL, or for a robot with no hand links and
+            no operator jog.
     """
     if not provider:
         return {}
@@ -2953,6 +2960,8 @@ def _exemption_provider_kernel_params(
             f"{hal_mode!r}."
         )
     links = list(description.hand_links(wrist_links=wrist_links))
+    if not links and operator_jog:
+        return {"exemption_provider": provider}
     if not links:
         raise ROSConfigError(
             f"exemption_provider {provider!r} but robot {description.name!r} declares no "
@@ -4833,6 +4842,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             provider=exemption_provider,
             hal_mode=hal_mode,
             wrist_links=workspace_contact_wrist_links,
+            operator_jog=operator_jog_enabled,
         )
     )
     kernel_params = _hand_links_in_kernel_naming(kernel_params, kernel_link_name)
