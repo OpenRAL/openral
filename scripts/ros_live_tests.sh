@@ -166,6 +166,9 @@ TARGETS=(
     # relay + real kernel booted from r1pro -- chunk content, one stale zero,
     # over-speed veto, and refusal of a base_joints manifest.
     tests/integration/test_twist_to_action_relay_live.py
+    # Issue #883: a slow sim depth cast runs off the executor thread, so the
+    # OpenArm MuJoCo twin's /joint_states stays fresh beside it.
+    tests/integration/test_sim_depth_cast_never_starves_proprio_live.py
     # Under tests/unit/ -- pure constant contract, no graph -- but reads
     # numbers off the colcon-generated openral_msgs, so it importorskips
     # everywhere but this image. Pins the SafetyStatus/FailureTrigger KIND_*
