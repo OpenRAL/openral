@@ -5210,8 +5210,10 @@ void SafetyKernelLifecycleNode::load_exemption_provider() {
     return;
   }
   const auto links = this->get_parameter("exemption_provider_links").as_string_array();
-  if (links.empty()) {
-    refuse("exemption_provider_links is empty");
+  // No hand links (a robot with no gripper joint): the provider is asked only about an operator
+  // jog's pairs, whose gate never reads the mask; without the jog it would be asked nothing.
+  if (links.empty() && !this->get_parameter("jog_enabled").as_bool()) {
+    refuse("exemption_provider_links is empty and jog_enabled is off: nothing to ask");
     return;
   }
   std::vector<std::uint8_t> mask(collision_link_names_.size(), 0);
@@ -5228,7 +5230,7 @@ void SafetyKernelLifecycleNode::load_exemption_provider() {
     // measurement stays open). Configured on the provider's mask when a control period is given;
     // without one the queries quote the hand as unknown (+inf).
     const double period = this->get_parameter("workspace_contact_control_period_s").as_double();
-    if (period != 0.0) {
+    if (period != 0.0 && !links.empty()) {
       if (!std::isfinite(period) || period < 0.0) {
         refuse("workspace_contact_control_period_s must be finite and > 0 (or 0 = no hand "
                "measurement), got " +
