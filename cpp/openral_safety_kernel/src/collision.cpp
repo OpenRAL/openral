@@ -1531,48 +1531,99 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p,
   return inside ? best : -std::min(best, reach * res);
 }
 
-// One distance per robot primitive into the peer grid (API v7 jog): the deepest of points sampled
-// through it no more than half a cell apart (a box with tight geometry: only those inside its
-// hull, and its hull vertices), plus a capsule's radius, as a surface distance
-// (negative = inside). A per-cell distance cannot serve: inside a solid body every cell reads
-// about the same, and a primitive leaving it must cross cells it never touched.
+// One distance per robot primitive into the peer grid (API v7 jog): the depth of its deepest point
+// (plus a capsule's radius), as a surface distance (negative = inside), to within kJogDepthTolM. A
+// per-cell distance cannot serve: inside a solid body every cell reads about the same, and a
+// primitive leaving it must cross cells it never touched.
+//
+// Branch and bound: a point's depth moves by at most the distance the point moves, so a sample
+// bounds its whole neighbourhood. The primitive is covered by cells about half a grid cell wide;
+// a cell whose centre plus its radius could still beat the deepest reading so far is split, down
+// so a reading is never deeper than the truth and at most kJogDepthTolM shallower. Fixed sampling
+// alone read up to 17 mm shallow on an OpenArm hull at a 20 mm
+// grid (pro#129): the deepest point fell between samples.
+constexpr double kJogDepthTolM = 0.001;
+constexpr int kJogDepthLevels = 8;  // 2^-8 of half a cell: under the tolerance up to a 0.2 m grid
+
 double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& p1,
                              double r) noexcept {
   const Vec3 span = sub(p1, p0);
-  const int n = static_cast<int>(std::ceil(std::sqrt(dot(span, span)) / (0.5 * grid.resolution)));
-  double deepest = -std::numeric_limits<double>::infinity();
-  for (int i = 0; i <= n; ++i) {
-    const double t = n == 0 ? 0.0 : static_cast<double>(i) / n;
-    deepest = std::max(deepest, grid_point_depth(grid, add(p0, scale(span, t)), deepest));
+  const double len = std::sqrt(dot(span, span));
+  const int n = std::max(1, static_cast<int>(std::ceil(len / (0.5 * grid.resolution))));
+  double deepest = std::max(grid_point_depth(grid, p0), grid_point_depth(grid, p1));  // exact ends
+  struct Arc {
+    double t;  ///< centre, as a fraction of the segment
+    int level;
+  };
+  for (int i = 0; i < n; ++i) {
+    Arc stack[kJogDepthLevels + 2];
+    int top = 0;
+    stack[top++] = {(i + 0.5) / n, 0};
+    while (top > 0) {
+      const Arc a = stack[--top];
+      const double half = 0.5 * len / n / static_cast<double>(1 << a.level);  // metres
+      const double d =
+          grid_point_depth(grid, add(p0, scale(span, a.t)), deepest + kJogDepthTolM - half);
+      if (!(d + half > deepest + kJogDepthTolM)) {
+        continue;  // nothing within reach of this centre can read deeper
+      }
+      deepest = std::max(deepest, d);
+      if (2.0 * half > kJogDepthTolM && a.level < kJogDepthLevels) {
+        const double q = 0.25 / n / static_cast<double>(1 << a.level);
+        stack[top++] = {a.t - q, a.level + 1};
+        stack[top++] = {a.t + q, a.level + 1};
+      }
+    }
   }
   return -(deepest + r);
 }
 
 double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3& he,
                          const LinkHull* hull, const Vec3* hull_vertices) noexcept {
-  // A link with tight geometry trips on its hull, so it is measured on its hull too. A box corner
-  // reaches up to 56 mm past an OpenArm hull (226 mm on an R1 Pro link), which read a grazing
-  // forearm 35.6 mm deep (pro#129). The hull's vertices set the depth first; a lattice point
-  // counts only if it is inside the 26-DOP, reads deeper than the depth so far, and GJK cannot
-  // prove it outside the exact hull, so GJK runs only for the few points that could raise it. A
-  // hull shipped as a DOP alone trips on the DOP, and is measured on it.
-  const auto in_dop = [hull](const Vec3& p) {
-    if (hull == nullptr) {
-      return true;
-    }
-    for (int i = 0; i < kDopAxes; ++i) {
-      const double u = kDopAxis[i][0] * p.x + kDopAxis[i][1] * p.y + kDopAxis[i][2] * p.z;
-      if (u < hull->dop_lo[i] - 1e-9 || u > hull->dop_hi[i] + 1e-9) {
-        return false;
-      }
-    }
-    return true;
-  };
-  double deepest = -std::numeric_limits<double>::infinity();
+  // A link with tight geometry trips on its hull, so it is measured on its hull: a box corner
+  // reaches up to 226 mm past a hull (an R1 Pro link). A vertex hull is tested exactly (GJK); a
+  // hull shipped as a 26-DOP alone trips on the DOP and is measured on it; a link with no hull,
+  // on its box.
   const bool exact = hull != nullptr && hull_vertices != nullptr && hull->vertex_count > 0;
   TightPose point_pose;  // the hull against a point: a cell of no size
   if (exact) {
     tight_pose_init(*hull, hull_vertices, box, 0.0, point_pose);
+  }
+  // A lower bound on a box-local point's distance outside the link's geometry (<= 0 inside), exact
+  // up to `reach`: past it, only that it is farther.
+  const auto outside = [&](const Vec3& local, double reach) {
+    if (exact) {
+      const Vec3 p = apply(box, local);
+      Vec3 seed;
+      const double stage1 = dop_cell_lower_bound(point_pose, p, 0.0, &seed);
+      GjkWitness witness;
+      return hull_cell_distance(point_pose, p, 0.0, seed, reach, stage1, witness);
+    }
+    double gap = -std::numeric_limits<double>::infinity();  // the slabs': each contains the shape
+    if (hull != nullptr) {
+      for (int i = 0; i < kDopAxes; ++i) {
+        const double u =
+            kDopAxis[i][0] * local.x + kDopAxis[i][1] * local.y + kDopAxis[i][2] * local.z;
+        gap = std::max({gap, hull->dop_lo[i] - u, u - hull->dop_hi[i]});
+      }
+      return gap;
+    }
+    const Vec3 q{std::clamp(local.x, -he.x, he.x), std::clamp(local.y, -he.y, he.y),
+                 std::clamp(local.z, -he.z, he.z)};  // the box: exact
+    const Vec3 dq = sub(local, q);
+    const double out = std::sqrt(dot(dq, dq));
+    return out > 0.0 ? out
+                     : -std::min({he.x - std::abs(local.x), he.y - std::abs(local.y),
+                                  he.z - std::abs(local.z)});
+  };
+  double deepest = -std::numeric_limits<double>::infinity();
+  if (hull == nullptr) {
+    for (int c = 0; c < 8; ++c) {  // a box's corners, exactly
+      const Vec3 corner{c & 1 ? he.x : -he.x, c & 2 ? he.y : -he.y, c & 4 ? he.z : -he.z};
+      deepest = std::max(deepest, grid_point_depth(grid, apply(box, corner), deepest));
+    }
+  }
+  if (exact) {
     for (int v = 0; v < hull->vertex_count; ++v) {
       deepest = std::max(
           deepest,
@@ -1580,36 +1631,56 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
     }
   }
   const double step = 0.5 * grid.resolution;
-  const int nx = static_cast<int>(std::ceil(2.0 * he.x / step));
-  const int ny = static_cast<int>(std::ceil(2.0 * he.y / step));
-  const int nz = static_cast<int>(std::ceil(2.0 * he.z / step));
-  const auto at = [](double h, int i, int n) { return n == 0 ? 0.0 : -h + 2.0 * h * i / n; };
-  for (int k = 0; k <= nz; ++k) {
-    for (int j = 0; j <= ny; ++j) {
-      for (int i = 0; i <= nx; ++i) {
-        const Vec3 local{at(he.x, i, nx), at(he.y, j, ny), at(he.z, k, nz)};
-        if (!in_dop(local)) {
-          continue;
-        }
-        const Vec3 p = apply(box, local);
-        const double d = grid_point_depth(grid, p, deepest);
-        if (!(d > deepest)) {
-          continue;
-        }
-        if (exact) {
-          Vec3 seed;
-          const double stage1 = dop_cell_lower_bound(point_pose, p, 0.0, &seed);
-          GjkWitness witness;
-          if (hull_cell_distance(point_pose, p, 0.0, seed, 0.0, stage1, witness) > 0.0) {
-            continue;  // proved outside the hull
+  const int n[3] = {std::max(1, static_cast<int>(std::ceil(2.0 * he.x / step))),
+                    std::max(1, static_cast<int>(std::ceil(2.0 * he.y / step))),
+                    std::max(1, static_cast<int>(std::ceil(2.0 * he.z / step)))};
+  const Vec3 h0{he.x / n[0], he.y / n[1], he.z / n[2]};  // the cells' half-sides
+  struct Cell {
+    Vec3 c;  ///< box-local centre
+    int level;
+  };
+  for (int k = 0; k < n[2]; ++k) {
+    for (int j = 0; j < n[1]; ++j) {
+      for (int i = 0; i < n[0]; ++i) {
+        Cell stack[7 * kJogDepthLevels + 1];
+        int top = 0;
+        stack[top++] = {
+            {-he.x + (2 * i + 1) * h0.x, -he.y + (2 * j + 1) * h0.y, -he.z + (2 * k + 1) * h0.z},
+            0};
+        while (top > 0) {
+          const Cell cell = stack[--top];
+          const double f = 1.0 / static_cast<double>(1 << cell.level);
+          const Vec3 h{h0.x * f, h0.y * f, h0.z * f};
+          const double rho = std::sqrt(dot(h, h));  // every point of the cell is this close
+          const double d =
+              grid_point_depth(grid, apply(box, cell.c), deepest + kJogDepthTolM - rho);
+          if (!(d + rho > deepest + kJogDepthTolM)) {
+            continue;  // nothing in the cell can read deeper
+          }
+          const double out = outside(cell.c, rho);  // GJK only where it could matter
+          if (out > rho) {
+            continue;  // the cell misses the link
+          }
+          const bool leaf = 2.0 * rho <= kJogDepthTolM || cell.level >= kJogDepthLevels;
+          if (out <= 0.0) {
+            deepest = std::max(deepest, d);
+          } else if (leaf) {
+            deepest = std::max(deepest, d - out);  // its nearest point inside reads at least this
+          }
+          if (!leaf) {
+            for (int o = 0; o < 8; ++o) {
+              stack[top++] = {{cell.c.x + (o & 1 ? 0.5 : -0.5) * h.x,
+                               cell.c.y + (o & 2 ? 0.5 : -0.5) * h.y,
+                               cell.c.z + (o & 4 ? 0.5 : -0.5) * h.z},
+                              cell.level + 1};
+            }
           }
         }
-        deepest = d;
       }
     }
   }
   if (!(deepest > -std::numeric_limits<double>::infinity())) {
-    deepest = grid_point_depth(grid, box.t);  // a DOP thinner than the lattice: its centre
+    deepest = grid_point_depth(grid, box.t);  // no cell met the link: its centre
   }
   return -deepest;
 }

@@ -7917,6 +7917,82 @@ TEST(ExemptionProvider, APeerJogReadsAVertexHullExactlyNotItsDop) {
   EXPECT_LT(hit.min_distance, hit.jog_refused_distance) << "a cell reads deeper than the hull";
 }
 
+// The depth is the primitive's deepest point to within 1 mm, never deeper, even where that point
+// lies between samples: a thin bar crossing a solid's corner is deepest midway along an edge,
+// 5 mm from any half-cell sample. Read with and without a vertex hull.
+TEST(ExemptionProvider, APeerJogReadsTheDeepestPointBetweenSamples) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    osk::JogPairQuery last{};
+  } provider;
+  constexpr int kN = 40;  // 20 mm cells, the solid at x, y, z < 0
+  std::vector<std::uint8_t> occ(kN * kN * kN, 0);
+  for (int z = 0; z < kN / 2; ++z) {
+    for (int y = 0; y < kN / 2; ++y) {
+      for (int x = 0; x < kN / 2; ++x) {
+        occ[static_cast<std::size_t>((z * kN + y) * kN + x)] = 1;
+      }
+    }
+  }
+  osk::VoxelGrid grid;
+  grid.pose.t = {-0.4, -0.4, -0.4};
+  grid.resolution = 0.02;
+  grid.sx = grid.sy = grid.sz = kN;
+  grid.occupancy = occ.data();
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  const osk::Vec3 he{0.15, 0.005, 0.005};
+  const double s2 = std::sqrt(2.0);
+  osk::Transform pose;  // the bar along (1,-1,0), its deepest point 5 mm along it from its centre
+  const double r[9] = {1 / s2, 1 / s2, 0, -1 / s2, 1 / s2, 0, 0, 0, 1};
+  std::copy(std::begin(r), std::end(r), std::begin(pose.r));
+  pose.t = {-0.02 - 0.005 / s2, -0.02 + 0.005 / s2, -0.03};
+  const double truth = 0.02 + 0.005 / s2;  // its far edge, midway: min(-x, -y, -z)
+  for (const bool with_hull : {false, true}) {
+    osk::CollisionModel m;
+    m.n_links = 2;
+    m.parent = {-1, 0};
+    m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+    m.dof_index = {-1, -1};
+    m.origin = {identity(), identity()};
+    m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+    osk::Obb bar;
+    bar.half_extents = he;
+    m.box_link = {1};
+    m.boxes = {bar};
+    if (with_hull) {
+      osk::LinkHull hull;
+      for (int c = 0; c < 8; ++c) {
+        m.hull_vertices.push_back(
+            {c & 1 ? he.x : -he.x, c & 2 ? he.y : -he.y, c & 4 ? he.z : -he.z});
+      }
+      for (int i = 0; i < osk::kDopAxes; ++i) {
+        hull.dop_lo[i] = std::numeric_limits<double>::infinity();
+        hull.dop_hi[i] = -std::numeric_limits<double>::infinity();
+        for (const auto& v : m.hull_vertices) {
+          const double u =
+              osk::kDopAxis[i][0] * v.x + osk::kDopAxis[i][1] * v.y + osk::kDopAxis[i][2] * v.z;
+          hull.dop_lo[i] = std::min(hull.dop_lo[i], u);
+          hull.dop_hi[i] = std::max(hull.dop_hi[i], u);
+        }
+      }
+      hull.vertex_first = 0;
+      hull.vertex_count = 8;
+      m.box_hull = {0};
+      m.hulls = {hull};
+    }
+    osk::CollisionScratch s;
+    s.link_world = {identity(), pose};
+    EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+    EXPECT_LE(-provider.last.distance, truth + 1e-6) << "never deeper, hull " << with_hull;
+    EXPECT_GE(-provider.last.distance, truth - 0.001) << "within 1 mm, hull " << with_hull;
+  }
+}
+
 // Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive
 // that deep is not measured but reported -infinity, which every provider must refuse.
 TEST(ExemptionProvider, APeerPrimitiveTooDeepToMeasureReadsMinusInfinity) {
