@@ -1075,6 +1075,45 @@ TEST(AttachedSelfCollision, AttachLinkIsAlwaysAllowed) {
   EXPECT_FALSE(hit.hit) << "the attach link is implicitly allowed even without a touch entry";
 }
 
+// openral#867: a URDF splits one rigid body into links joined by fixed joints (Franka: link7,
+// link8, the palm). A payload attached to link7 cannot move against the palm, so the palm is
+// the attach link; a link welded onto another body, or behind a moving joint, is not.
+TEST(AttachedSelfCollision, ALinkWeldedOntoTheAttachLinkIsTheAttachLink) {
+  osk::CollisionModel m;
+  m.n_links = 5;  // 0 base, 1 link7 (attach), 2 palm welded on 1, 3 finger on 1, 4 mast on 0
+  m.parent = {-1, 0, 1, 1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kRevolute, osk::JointKind::kFixed,
+                  osk::JointKind::kPrismatic, osk::JointKind::kFixed};
+  m.dof_index = {-1, 0, -1, 1, -1};
+  m.origin.assign(5, identity());
+  m.axis.assign(5, {0, 0, 1});
+  osk::CollisionScratch s;
+  s.link_world.assign(5, identity());
+  osk::AttachedModel att;
+  append_object(att, 1, identity(), {sphere_prim(0.1)});  // no touch links
+
+  add_capsule(m, 2, 0.05, 0.0, identity());  // the palm overlaps the payload
+  EXPECT_FALSE(osk::check_attached_self_collision(m, att, s, 0.0).hit);
+
+  // #418 K5: frozen in its release window, the hand that let it go keeps the palm's exemption
+  // (it held the same box a moment ago), and the window waits for the palm to clear too.
+  osk::AttachedModel frozen = att;
+  frozen.objects[0].attach_link = -1;
+  frozen.objects[0].release_hand_link = 1;
+  EXPECT_FALSE(osk::check_attached_self_collision(m, frozen, s, 0.0).hit);
+  EXPECT_LT(osk::released_payload_clearance(m, s, frozen, frozen.objects[0]), 0.0);
+  frozen.objects[0].release_hand_link = -1;  // the window closed: a plain obstacle
+  EXPECT_TRUE(osk::check_attached_self_collision(m, frozen, s, 0.0).hit);
+
+  for (const int other : {3, 4}) {  // behind a moving joint; welded onto another body
+    osk::CollisionModel mo = m;
+    mo.capsule_link = {other};
+    const auto hit = osk::check_attached_self_collision(mo, att, s, 0.0);
+    EXPECT_TRUE(hit.hit) << "link " << other;
+    EXPECT_EQ(hit.link_b, other);
+  }
+}
+
 TEST(AttachedSelfCollision, PayloadHittingNonTouchLinkIsRejected) {
   osk::CollisionModel m = hand_model();
   add_capsule(m, 2, 0.05, 0.0, identity());                // finger (touch) at origin

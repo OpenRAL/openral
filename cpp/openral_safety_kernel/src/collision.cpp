@@ -2117,11 +2117,33 @@ Transform attached_object_transform(const AttachedObject& obj,
   return compose(scratch.link_world[static_cast<std::size_t>(obj.attach_link)], obj.pose_in_link);
 }
 
-// True when robot link `link` is the object's attach link or one of its
-// explicit touch links (grasped payloads legitimately contact those).
-bool attached_allows_link(const AttachedModel& attached, const AttachedObject& obj,
-                          int link) noexcept {
-  if (link >= 0 && (link == obj.attach_link || link == obj.release_hand_link)) {
+// True when `link` is `onto` or welded onto it: reached from `link` by climbing fixed joints
+// only. A URDF splits one rigid body into several links (Franka: link7, link8, the palm
+// `panda_hand`); a payload carried by that body cannot move against any of them, so a check
+// between them can only refuse every command, never one motion (openral#867).
+bool welded_onto(const CollisionModel& model, int link, int onto) noexcept {
+  for (int l = link; l >= 0 && static_cast<std::size_t>(l) < model.parent.size();
+       l = model.parent[static_cast<std::size_t>(l)]) {
+    if (l == onto) {
+      return true;
+    }
+    if (static_cast<std::size_t>(l) >= model.joint_kind.size() ||
+        model.joint_kind[static_cast<std::size_t>(l)] != JointKind::kFixed) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// True when robot link `link` is the object's attach link (or welded onto it) or one of its
+// explicit touch links (grasped payloads legitimately contact those). A payload frozen in its
+// release window keeps them on the hand that let it go (`release_hand_link`, #418 K5): what was
+// exempt against the carried payload, the palm welded onto that hand included, is exempt against
+// the same box frozen a moment later, until every such link is clear by FK and the window closes.
+bool attached_allows_link(const CollisionModel& model, const AttachedModel& attached,
+                          const AttachedObject& obj, int link) noexcept {
+  if (link >= 0 && (welded_onto(model, link, obj.attach_link) ||
+                    welded_onto(model, link, obj.release_hand_link))) {
     return true;
   }
   for (int k = 0; k < obj.touch_count; ++k) {
@@ -3392,7 +3414,7 @@ CollisionHit check_attached_self_collision(
       const Transform prim_xf = compose(obj_xf, prim.pose_in_object);
       for (std::size_t c = 0; c < n_caps; ++c) {
         const int lc = model.capsule_link[c];
-        if (attached_allows_link(attached, obj, lc) ||
+        if (attached_allows_link(model, attached, obj, lc) ||
             (carrier_links != nullptr && carrier_links[static_cast<std::size_t>(lc)] != 0)) {
           continue;
         }
@@ -3404,7 +3426,7 @@ CollisionHit check_attached_self_collision(
       }
       for (std::size_t b = 0; b < n_boxes; ++b) {
         const int lb = model.box_link[b];
-        if (attached_allows_link(attached, obj, lb) ||
+        if (attached_allows_link(model, attached, obj, lb) ||
             (carrier_links != nullptr && carrier_links[static_cast<std::size_t>(lb)] != 0)) {
           continue;
         }
@@ -3469,8 +3491,9 @@ bool box_meets_links(const CollisionModel& model, const CollisionScratch& scratc
 bool tracked_box_meets_hand(const CollisionModel& model, const CollisionScratch& scratch,
                             const AttachedModel& attached, const AttachedObject& object,
                             const Transform& box, const Vec3& half_extents, double slack) noexcept {
-  return box_meets_links(model, scratch, box, half_extents, slack,
-                         [&](int link) { return attached_allows_link(attached, object, link); });
+  return box_meets_links(model, scratch, box, half_extents, slack, [&](int link) {
+    return attached_allows_link(model, attached, object, link);
+  });
 }
 
 double released_payload_clearance(const CollisionModel& model, const CollisionScratch& scratch,
@@ -3484,7 +3507,7 @@ double released_payload_clearance(const CollisionModel& model, const CollisionSc
     const Transform prim_xf = compose(obj_xf, prim.pose_in_object);
     for (std::size_t c = 0; c < model.capsules.size(); ++c) {
       const int link = model.capsule_link[c];
-      if (!attached_allows_link(attached, object, link)) {
+      if (!attached_allows_link(model, attached, object, link)) {
         continue;
       }
       const Capsule& cap = model.capsules[c];
@@ -3496,7 +3519,7 @@ double released_payload_clearance(const CollisionModel& model, const CollisionSc
     }
     for (std::size_t b = 0; b < model.boxes.size(); ++b) {
       const int link = model.box_link[b];
-      if (!attached_allows_link(attached, object, link)) {
+      if (!attached_allows_link(model, attached, object, link)) {
         continue;
       }
       const Transform box_j =

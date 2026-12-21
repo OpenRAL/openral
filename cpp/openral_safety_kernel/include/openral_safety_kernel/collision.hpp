@@ -1714,7 +1714,8 @@ std::size_t mark_static_cells(const VoxelGrid& grid, const std::vector<Vec3>& ba
 /// Does a tracked object's box meet the hand that carries `object`, at the
 /// configuration FK'd into `scratch` (issue #418 K3, the binding check)?
 ///
-/// The hand is the attachment's own links: its attach link and its touch links
+/// The hand is the attachment's own links: its attach link, every link welded onto it
+/// through fixed joints (openral#867), and its touch links
 /// (`attached_allows_link`), the links already trusted to contact the payload,
 /// so naming them widens nothing. True iff some capsule or OBB of one of those
 /// links lies within `slack` (one voxel at the call site) of the box
@@ -1732,7 +1733,8 @@ bool tracked_box_meets_hand(const CollisionModel& model, const CollisionScratch&
                             const Transform& box, const Vec3& half_extents, double slack) noexcept;
 
 /// Lower bound on the gap between `object`'s primitives and every robot link
-/// exempt against it (`attached_allows_link`: its attach link, touch links and
+/// exempt against it (`attached_allows_link`: its attach link and what is welded onto it,
+/// touch links and
 /// release hand), at the configuration FK'd into `scratch` (issue #418 K5, the
 /// release window's FK separation). Each primitive is taken as its plain box /
 /// capsule (no stage-2 refinement), so the bound only ever reads low and a
@@ -1889,11 +1891,13 @@ void carry_attached_contacts(std::uint8_t* contact_mask, std::size_t cells,
                              double* temp_block) noexcept;
 
 /// Check every attached payload against the robot's own link geometry
-/// (capsules + boxes), skipping each object's attach link and its explicit
-/// touch links (a grasped object legitimately contacts the fingers that hold
-/// it). On a hit, `link_a` is the attached-object index and `link_b` is the
-/// robot link index of the deepest pair within the margin, and `min_distance`
-/// is that pair's distance (`CollisionHit`). Allocation-free.
+/// (capsules + boxes), skipping each object's attach link, every link welded
+/// onto it through fixed joints (one rigid body with it: the Franka palm on
+/// `panda_link7`, openral#867), and its explicit touch links (a grasped object
+/// legitimately contacts the fingers that hold it). On a hit, `link_a` is the
+/// attached-object index and `link_b` is the robot link index of the deepest
+/// pair within the margin, and `min_distance` is that pair's distance
+/// (`CollisionHit`). Allocation-free.
 ///
 /// `workspace` (#349, draft): a payload is part of the hand carrying it — against
 /// another HAND link it is tolerated by `check_self_collision`'s two-slow-hands rule

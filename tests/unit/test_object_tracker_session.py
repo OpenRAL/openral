@@ -621,6 +621,75 @@ def test_tracking_relays_the_workspace_box_while_the_map_confirms_it() -> None:
     assert s.workspace_region() is None
 
 
+def _odom_workspace(
+    odom: str, xyz: tuple[float, float, float], half: tuple[float, float, float]
+) -> PlaceRegion:
+    pose = Pose6D(xyz=xyz, quat_xyzw=(0, 0, 0, 1), frame_id=odom)
+    return PlaceRegion(frame_id=odom, pose=pose, half_extents=half)
+
+
+def test_a_workspace_box_in_a_fixed_frame_is_confirmed_in_the_grid_frame() -> None:
+    """A mobile base declares its workspace in odom (the warehouse pallet, #867): the tracker
+    re-expresses it in the grid frame through tf2, as the HAL producer does, and crops its
+    locates to it there; no tf2, a tilted transform, or a frame no place zone may name,
+    confirms nothing."""
+    s = _session("droid_franka_robotiq")
+    x, y = _RIG.centre_xy
+    z = _RIG.support_z + 0.05
+    odom = s.description.odom_frame
+    ws = _odom_workspace(odom, (x + 1.0, y, z), (0.15, 0.15, 0.08))
+    shift = np.eye(4)
+    shift[0, 3] = -1.0  # grid <- odom
+    s.zone_transform = lambda frame, _ns: shift if frame == odom else None
+    s.on_grasp_declaration(_decl(1).model_copy(update={"workspace_box": ws}))
+    depth, _ = render([_BANANA], _RIG)
+    grid = grid_from_depth(depth, _RIG)
+    s.on_grid(grid, 7 * _S)
+    held = s.workspace_region()
+    assert held is not None and held.frame_id == s.frame_id and held.stamp_ns == 7 * _S
+    assert np.allclose(held.pose.xyz, (x, y, z))
+    crop = s.tracker.search_region
+    assert crop is not None and crop.frame_id == s.frame_id, "locates crop in the grid frame"
+    s.zone_transform = lambda _frame, _ns: None  # tf2 lost
+    s.on_grid(grid, 8 * _S)
+    assert s.workspace_region() is None
+    assert s.tracker.search_region is None, "no crop it cannot place"
+    tilt = np.array(
+        [[1, 0, 0, -1.0], [0, 0.9, -0.43589, 0], [0, 0.43589, 0.9, 0], [0, 0, 0, 1]]
+    )  # ~26 deg about x
+    s.zone_transform = lambda _frame, _ns: tilt
+    s.on_grid(grid, 9 * _S)
+    assert s.workspace_region() is None, "a tilted transform"
+    cam = PlaceRegion(
+        frame_id="camera_link",
+        pose=Pose6D(xyz=(x + 1.0, y, z), quat_xyzw=(0, 0, 0, 1), frame_id="camera_link"),
+        half_extents=(0.15, 0.15, 0.08),
+    )
+    s.zone_transform = lambda _frame, _ns: shift  # any tf2 at all
+    s.on_grasp_declaration(_decl(1).model_copy(update={"workspace_box": cam}))
+    assert s.workspace_region() is None, "a frame no place zone may name"
+
+
+def test_a_workspace_box_in_odom_turns_with_the_base() -> None:
+    """The warehouse case: odometry starts at the spawn and the base turns 90 deg to face the
+    pallet, so the odom box arrives in the grid frame yawed 90 deg, its long side across x."""
+    s = _session("droid_franka_robotiq")
+    x, y = _RIG.centre_xy
+    z = _RIG.support_z + 0.05
+    odom = s.description.odom_frame
+    yaw = np.array([[0, -1, 0, x], [1, 0, 0, y], [0, 0, 1, 0], [0, 0, 0, 1.0]])  # grid <- odom
+    s.zone_transform = lambda frame, _ns: yaw if frame == odom else None
+    long_in_y = _odom_workspace(odom, (0.0, 0.0, z), (0.05, 0.20, 0.08))
+    s.on_grasp_declaration(_decl(1).model_copy(update={"workspace_box": long_in_y}))
+    depth, _ = render([_BANANA], _RIG)
+    s.on_grid(grid_from_depth(depth, _RIG), 7 * _S)
+    held = s.workspace_region()
+    assert held is not None
+    assert np.allclose(held.pose.xyz, (x, y, z))
+    assert np.allclose(np.abs(held.pose.quat_xyzw), (0, 0, math.sqrt(0.5), math.sqrt(0.5)))
+    assert held.half_extents == long_in_y.half_extents, "the box is turned, not resized"
+
+
 def _search_box(frame: str, centre: NDArray[np.float64], half: float = 0.06) -> PlaceRegion:
     pose = Pose6D(
         xyz=tuple(float(v) for v in centre), quat_xyzw=(0.0, 0.0, 0.0, 1.0), frame_id=frame
@@ -1056,6 +1125,60 @@ def test_a_memory_node_keeps_binding_its_carried_instance_across_a_base_move() -
     s.on_grid(_grid(s.frame_id, centre[None, :], centre - 0.3, 60), 8)  # tf2 at the new pose
     assert standing.within.pose.xyz == pytest.approx(tuple(centre + spacing))
     assert standing.matches(store.get(oid)) and not standing.matches(store.get(other))  # type: ignore[arg-type]
+
+
+def test_a_fixed_frame_crop_holds_only_at_the_grid_it_was_resolved_at() -> None:
+    """Review of #889. tf2 is asked at the grid's stamp, once per grid; a transform that lands
+    after its grid still crops the locates; a base move carries the crop with odometry, as it
+    carries the scope; a sim reset forgets the resolved box even when a later grid repeats its
+    stamp; leaving the station drops the crop with the grid."""
+    from tests.unit.test_object_tracker_binding import _grid
+
+    s, base, names = _amr()
+    centre = np.array([0.5, 0.0, 0.4])
+    asked: list[int] = []
+    tf_up = [False]
+
+    def tf(frame: str, stamp_ns: int) -> NDArray[np.float64] | None:
+        asked.append(stamp_ns)
+        return np.eye(4) if tf_up[0] and frame == "map" else None  # map == base at the origin
+
+    s.zone_transform = tf
+    ws = _search_box("map", centre, half=0.15)
+    decl = _decl(1, label="orange", robot="openamrobot_v2")
+    s.on_grasp_declaration(decl.model_copy(update={"workspace_box": ws}))
+    assert s.tracker.search_region is None, "no grid to resolve it at"
+    grid = _grid(s.frame_id, centre[None, :], centre - 0.3, 60)
+    s.on_grid(grid, 5 * _S)
+    assert s.tracker.search_region is None and asked == [5 * _S], "no tf2 yet"
+    tf_up[0] = True  # the transform at that stamp lands after the grid
+    s.workspace_region()
+    crop = s.tracker.search_region
+    assert crop is not None and crop.frame_id == s.frame_id, "a late tf2 crops too"
+    s.workspace_region()
+    assert asked == [5 * _S, 5 * _S], "resolved once per grid, at the grid's stamp"
+
+    base[names[0]] = -0.12  # the base backs up 12 cm
+    assert s.on_joint_state(base, 6 * _S) is not None
+    crop, carried = s.tracker.search_region, centre + np.array([0.12, 0.0, 0.0])
+    assert crop is not None and crop.pose.xyz == pytest.approx(tuple(carried))
+
+    s.on_grid(grid, 7 * _S)
+    assert s.tracker.search_region is not None and asked[-1] == 7 * _S
+    s.on_joint_state(base, 1 * _S)  # a sim reset: the joint clock goes back
+    assert s.tracker.search_region is None
+    for t in range(2, 8):  # sim time runs back up to the cached stamp
+        s.on_joint_state(base, t * _S)
+    tf_up[0] = False  # the new epoch has no transform at the repeated stamp
+    s.on_grid(grid, 7 * _S)
+    assert asked == [5 * _S, 5 * _S, 7 * _S, 7 * _S], "asked again, not the last epoch's box"
+    assert s.tracker.search_region is None and s.workspace_region() is None
+
+    tf_up[0] = True
+    s.workspace_region()
+    assert s.tracker.search_region is not None
+    s.leave_station()
+    assert s.tracker.search_region is None, "the crop goes with the grid"
 
 
 def test_a_base_move_that_cannot_be_trusted_drops_the_tracks() -> None:
