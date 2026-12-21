@@ -78,7 +78,10 @@ scene:
 # grid frame through tf2 and confirms it on the map. Odometry starts at the spawn (world
 # -4.8, 0, yaw +90 deg), so odom (x, y) = world (y, -(x + 4.8)). In world: x -0.75..-0.15
 # (the deck's aisle edge to past the props at x -0.45), y 4.60..5.60 (the three props at
-# 4.80..5.40), z 0.18..0.48 (3 cm under the deck top at 0.211 to above the cracker box).
+# 4.80..5.40), z 0.11..0.48 (10 cm under the deck top at 0.211: the depth camera sees the
+# pallet's lower boards through the gaps between its deck slats, and a box ending 3 cm under the
+# deck stopped the lift on a slat cell at z 0.172 under the can, q5090 q34; to above the cracker
+# box).
 # Measured from the stage (q5090, 2026-12-21, Isaac 6.1 world AABBs): the pallet is
 # x -0.746..0.257, y 4.482..5.695, z 0..0.211; the nearest other geometry is Shelf_1's rack
 # upright at y 4.237..4.363 (24 cm clear of the box) and its first beam at z >= 0.955.
@@ -92,8 +95,8 @@ grasp_declaration:
   stamp_ns: 0
   workspace_box:
     frame_id: odom
-    pose: {xyz: [5.10, -4.35, 0.33], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: odom}
-    half_extents: [0.50, 0.30, 0.15]
+    pose: {xyz: [5.10, -4.35, 0.295], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: odom}
+    half_extents: [0.50, 0.30, 0.185]
     evidence_ref: "declared:isaac_panda_mobile_warehouse pallet deck in front of Shelf_1"
     stamp_ns: 0
 
