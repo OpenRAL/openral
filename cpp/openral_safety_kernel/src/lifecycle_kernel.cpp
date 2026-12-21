@@ -2530,6 +2530,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (hit.provider_pairs <= 0 || provider_ == nullptr || ws_quiet_) {
           return;
         }
+        if (jog_in_flight_) {
+          // 0 latch, 1 measured, 2 row 0, 3 a later row.
+          const std::uint8_t phase = voxel_grid_.provider_gate.jog_phase;
+          const std::size_t pass = phase == 1 ? 0 : phase == 3 ? 1 : step == 0 ? 2 : 3;
+          jog_depth_m_[pass] = std::max(jog_depth_m_[pass], -hit.provider_min_distance);
+        }
         provider_pairs_total_ += static_cast<std::uint64_t>(hit.provider_pairs);
         provider_chunk_pairs += static_cast<std::int64_t>(hit.provider_pairs);
         span->SetAttribute("safety.exemption_provider_pairs", provider_chunk_pairs);
@@ -4823,10 +4829,19 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   const std::uint64_t passed_before = chunks_passed_;
   jog_in_flight_ = true;
   ++jog_step_id_;
+  jog_depth_m_.fill(-std::numeric_limits<double>::infinity());
   jog_provider_phase(2);
   on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
   jog_provider_phase(0);
   jog_in_flight_ = false;
+  // Never silent about what the provider tolerated: each pass's deepest pair, NaN = none.
+  const auto mm = [](double d) {
+    return std::isfinite(d) ? d * 1e3 : std::numeric_limits<double>::quiet_NaN();
+  };
+  RCLCPP_INFO(this->get_logger(),
+              "safety.jog_depths step=%u latch_mm=%.2f measured_mm=%.2f row0_mm=%.2f rows_mm=%.2f",
+              jog_step_id_, mm(jog_depth_m_[0]), mm(jog_depth_m_[1]), mm(jog_depth_m_[2]),
+              mm(jog_depth_m_[3]));
   if (chunks_passed_ == passed_before) {
     // Refused (logged by the refusing path) or dropped as unavailable: nothing moved.
     if (last_drop_reason_ != "jog_refused") {

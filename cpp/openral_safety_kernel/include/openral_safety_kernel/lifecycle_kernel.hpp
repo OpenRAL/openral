@@ -1289,6 +1289,10 @@ private:
   std::vector<double> jog_q_start_;
   bool jog_q_start_valid_{false};
   std::uint32_t jog_step_id_{0};  ///< counts the session's steps, for the provider's `step_id`
+  /// The deepest contact the provider tolerated in this step's passes (m, +inf = none): the
+  /// latch, the measured pose, row 0 and the later rows. Logged per step (`safety.jog_depths`),
+  /// the evidence the provider's sag budget and step tolerance are sized from.
+  std::array<double, 4> jog_depth_m_{};
   /// Open or end the provider's jog session and clear the jog gates (idempotent, noexcept).
   void jog_provider_session(bool open) noexcept;
   /// 0 = none, 1 = latching pass, 2 = a step's rows (`ProviderGate::jog_phase`), on both grids.

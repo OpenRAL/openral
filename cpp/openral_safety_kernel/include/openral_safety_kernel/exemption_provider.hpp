@@ -244,8 +244,10 @@ enum class JogPairKind : std::uint8_t {
 /// (`prim_b` -1), asked once per check: its `distance` is the primitive's own depth into the
 /// grid's occupied cells (the deepest of points sampled through it, plus a capsule's radius), not
 /// a cell's, because inside a solid body every cell reads about the same and a primitive leaving
-/// it must cross cells it never touched. `other` and `other_center` name the first cell it trips
-/// on, for disclosure only.
+/// it must cross cells it never touched. The depth is searched up to 0.10 m: a primitive deeper
+/// than that reads `-infinity`, too deep to measure, and a provider must refuse it (past the
+/// search, a step deeper would read the same as the latch). `other` and `other_center` name the
+/// first cell it trips on, for disclosure only.
 struct JogPairQuery {
   JogPairKind kind{JogPairKind::kSelf};
   int link_a{-1};

@@ -1480,10 +1480,13 @@ bool jog_tolerates(CollisionHit& hit, const ProviderGate& gate, JogPairKind kind
 
 // API v7 jog, peer grid: how deep the point `p` (grid axes) sits in the occupied cells. Inside an
 // occupied cell, + the distance to the nearest free cell; outside, - the distance to the nearest
-// occupied one. Cells off the grid are free.
-// ponytail: searches ±kJogDepthReachCells cells, so the depth saturates there; widen it if a
-// peer's body is ever thicker than that.
-constexpr int kJogDepthReachCells = 3;
+// occupied one, capped at the reach (that far out is simply clear). Cells off the grid are free.
+// Inside with no free cell within the reach: +infinity, too deep to measure, which a primitive's
+// distance carries as -infinity and the provider refuses (fail closed): past the reach, a step
+// deeper would read the same as the latch.
+// ponytail: a fixed reach in metres, the deepest contact a jog can recover from; make it a
+// declared kernel parameter if a robot ever needs another.
+constexpr double kJogDepthReachM = 0.10;
 double grid_point_depth(const VoxelGrid& grid, const Vec3& p) noexcept {
   const double res = grid.resolution;
   const auto cell = [res](double v) { return static_cast<int>(std::floor(v / res)); };
@@ -1498,21 +1501,27 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p) noexcept {
   const int cy = cell(p.y);
   const int cz = cell(p.z);
   const bool inside = occupied(cx, cy, cz);
-  double best = kJogDepthReachCells * res;
-  for (int z = cz - kJogDepthReachCells; z <= cz + kJogDepthReachCells; ++z) {
-    for (int y = cy - kJogDepthReachCells; y <= cy + kJogDepthReachCells; ++y) {
-      for (int x = cx - kJogDepthReachCells; x <= cx + kJogDepthReachCells; ++x) {
-        if (occupied(x, y, z) == inside) {
-          continue;  // looking for the other kind of cell
+  const int reach = std::max(1, static_cast<int>(std::ceil(kJogDepthReachM / res)));
+  double best = std::numeric_limits<double>::infinity();
+  // Shell by shell outward: every cell of shell r is at least (r - 1) cells away, so once the
+  // best is that close no further shell can beat it.
+  for (int r = 1; r <= reach && best > (r - 1) * res; ++r) {
+    for (int z = cz - r; z <= cz + r; ++z) {
+      for (int y = cy - r; y <= cy + r; ++y) {
+        for (int x = cx - r; x <= cx + r; ++x) {
+          if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r ||
+              occupied(x, y, z) == inside) {
+            continue;  // an inner shell's cell, or not the other kind of cell
+          }
+          const double gx = gap(p.x, x);
+          const double gy = gap(p.y, y);
+          const double gz = gap(p.z, z);
+          best = std::min(best, std::sqrt(gx * gx + gy * gy + gz * gz));
         }
-        const double gx = gap(p.x, x);
-        const double gy = gap(p.y, y);
-        const double gz = gap(p.z, z);
-        best = std::min(best, std::sqrt(gx * gx + gy * gy + gz * gz));
       }
     }
   }
-  return inside ? best : -best;
+  return inside ? best : -std::min(best, reach * res);
 }
 
 // One distance per robot primitive into the peer grid (API v7 jog): the deepest of points sampled
@@ -1550,22 +1559,27 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
 }
 
 // The peer grid's jog verdict for one primitive, asked once (at its first cell that would trip)
-// with the primitive's own distance and reused for its other cells; each tolerated cell is
-// disclosed with its own distance. `verdict`: -1 not asked yet, else 0/1.
+// with the primitive's own distance and reused for its other cells. Each tolerated cell is
+// disclosed at the primitive's distance: the depth the provider judged, not the cell's.
+struct JogPeerAsk {
+  int verdict{-1};  ///< -1 not asked yet, else 0/1
+  double distance{0.0};
+};
 template <typename Distance>
-bool jog_peer_tolerates(CollisionHit& hit, const VoxelGrid& grid, int& verdict, int link,
-                        std::size_t cell, double d, int prim, const Vec3& cell_local,
+bool jog_peer_tolerates(CollisionHit& hit, const VoxelGrid& grid, JogPeerAsk& ask, int link,
+                        std::size_t cell, int prim, const Vec3& cell_local,
                         Distance primitive_distance) noexcept {
-  if (verdict < 0) {
-    verdict = jog_asks(grid.provider_gate, JogPairKind::kPeer, link, static_cast<int>(cell),
-                       primitive_distance(), prim, -1, apply(grid.pose, cell_local))
-                  ? 1
-                  : 0;
+  if (ask.verdict < 0) {
+    ask.distance = primitive_distance();
+    ask.verdict = jog_asks(grid.provider_gate, JogPairKind::kPeer, link, static_cast<int>(cell),
+                           ask.distance, prim, -1, apply(grid.pose, cell_local))
+                      ? 1
+                      : 0;
   }
-  if (verdict == 1) {
-    note_provider_pair(hit, d, link, static_cast<int>(cell));
+  if (ask.verdict == 1) {
+    note_provider_pair(hit, ask.distance, link, static_cast<int>(cell));
   }
-  return verdict == 1;
+  return ask.verdict == 1;
 }
 
 // Disclose one tolerated workspace pair (within the margin, exempted).
@@ -1776,7 +1790,7 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
     const double r = model.capsules[c].radius;
     const bool grasp_link = grasp_mask_has(grid.grasp_region, li);
     const bool workspace_link = workspace_link_slow(grid.workspace_region, li);
-    int jog_verdict = -1;  // API v7: this primitive's peer jog verdict, asked once
+    JogPeerAsk jog_ask;  // API v7: this primitive's peer jog verdict, asked once
     // `band_m` widens the WINDOW only; `d <= margin` below is still the trip.
     const double reach = r + margin + band_m + half_side;
     const auto [ix0, ix1] =
@@ -1814,8 +1828,7 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
               ((provider_relaxable(grid.provider_gate, li) &&
                 provider_tolerates(result, grid, scratch, li, idx, voxel.t, d)) ||
                (grid.provider_gate.jog_peer &&
-                jog_peer_tolerates(result, grid, jog_verdict, li, idx, d, static_cast<int>(c),
-                                   voxel.t,
+                jog_peer_tolerates(result, grid, jog_ask, li, idx, static_cast<int>(c), voxel.t,
                                    [&] { return capsule_peer_distance(grid, p0, p1, r); })));
           const bool tripped = !exempt && !ws_exempt && !provider_exempt && d <= margin;
           fold_pair(result, sweep_min, d, tripped, li, static_cast<int>(idx), false, false, false,
@@ -1849,7 +1862,7 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
     const int hull_index = has_tight ? model.box_hull[b] : -1;
     const bool grasp_link = grasp_mask_has(grid.grasp_region, lb);
     const bool workspace_link = workspace_link_slow(grid.workspace_region, lb);
-    int jog_verdict = -1;  // API v7: this primitive's peer jog verdict, asked once
+    JogPeerAsk jog_ask;  // API v7: this primitive's peer jog verdict, asked once
     TightPose tight;
     GjkWitness witness;
     if (hull_index >= 0) {
@@ -1929,9 +1942,8 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
               ((provider_relaxable(grid.provider_gate, lb) &&
                 provider_tolerates(result, grid, scratch, lb, idx, center, d)) ||
                (grid.provider_gate.jog_peer &&
-                jog_peer_tolerates(result, grid, jog_verdict, lb, idx, d,
-                                   static_cast<int>(n_caps + b), center,
-                                   [&] { return box_peer_distance(grid, box_w, he); })));
+                jog_peer_tolerates(result, grid, jog_ask, lb, idx, static_cast<int>(n_caps + b),
+                                   center, [&] { return box_peer_distance(grid, box_w, he); })));
           const bool tripped = !exempt && !provider_exempt && d <= margin;
           fold_pair(result, sweep_min, d, tripped, lb, static_cast<int>(idx), false, false, false,
                     false, tripped ? workspace_denial(grid, lb, apply(grid.pose, center)) : 0);

@@ -7728,6 +7728,31 @@ TEST(ExemptionProvider, APeerJogIsAskedOncePerPrimitiveAtItsDepthIntoTheGrid) {
   EXPECT_NEAR(distance_at(0.02), -0.07, 1e-9);
 }
 
+// Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive
+// that deep is not measured but reported -infinity, which every provider must refuse.
+TEST(ExemptionProvider, APeerPrimitiveTooDeepToMeasureReadsMinusInfinity) {
+  const osk::CollisionModel m = grasp_cell_model();
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      last = q;
+      return osk::ProviderVerdict::kRefuse;
+    }
+    osk::JogPairQuery last{};
+  } provider;
+  // Every cell occupied: the grid's centre is 8 cells (160 mm) from the nearest free one.
+  const std::vector<std::uint8_t> occ(kGraspN * kGraspN * kGraspN, 1);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  osk::CollisionScratch s = grasp_scratch_all_away();
+  s.link_world[static_cast<std::size_t>(kGraspArm)] = identity();
+  EXPECT_TRUE(osk::check_voxel_collision(m, s, grid, kGraspMargin).hit) << "refused: it trips";
+  EXPECT_EQ(provider.last.kind, osk::JogPairKind::kPeer);
+  EXPECT_TRUE(std::isinf(provider.last.distance) && provider.last.distance < 0.0)
+      << provider.last.distance;
+}
+
 TEST(ExemptionProvider, ADefaultProviderRefusesAndIsTodayBitForBit) {
   const osk::CollisionModel m = grasp_cell_model();
   DefaultRefuses provider;
