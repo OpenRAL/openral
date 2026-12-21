@@ -99,6 +99,7 @@ def _spin(node: Any, until: Any, timeout_s: float) -> None:
     spin.join(timeout=10.0)
 
 
+@pytest.mark.wall_clock  # a 250 ms step-gap bound: the quiet lane, after the shards
 def test_slow_depth_cast_never_delays_the_sim_step(openarm_twin: tuple[Any, Any]) -> None:
     from openral_hal.sim_sensor_bridge import SimSensorBridge
     from rclpy.node import Node
