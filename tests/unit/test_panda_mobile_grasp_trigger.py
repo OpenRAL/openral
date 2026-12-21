@@ -157,11 +157,12 @@ def test_a_width_command_is_refused(panda: RobotDescription) -> None:
         gripper_command_to_position(widths, "panda_gripper")
 
 
-def test_a_finger_no_end_effector_names_is_refused() -> None:
-    """r1pro's hand-named end effectors drive four finger joints: the unit is unknown."""
+def test_a_finger_is_driven_by_the_end_effector_on_its_hand() -> None:
+    """r1pro's ``left_gripper`` drives both left fingers (mounted on its ``parent_link``),
+    each in its own units: the normalised channel as is, the 0.05 m finger scaled."""
     r1pro = RobotDescription.from_yaml("robots/r1pro/robot.yaml")
-    with pytest.raises(ROSConfigError, match="can be tied"):
-        gripper_command_to_position(r1pro, "left_gripper_finger_joint2")
+    assert gripper_command_to_position(r1pro, "left_gripper_finger_joint1")(0.5) == 0.5
+    assert gripper_command_to_position(r1pro, "left_gripper_finger_joint2")(0.5) == 0.025
 
 
 def test_the_tracker_reads_the_command_in_jaw_units() -> None:
