@@ -320,7 +320,7 @@ def test_octomap_only_integrates_the_reach_box(launch_module: ModuleType) -> Non
     from openral_core import RobotDescription
 
     openarm = RobotDescription.from_yaml(str(REPO_ROOT / "robots" / "openarm" / "robot.yaml"))
-    bounds = launch_module._octomap_input_bounds(ball, openarm)
+    bounds = launch_module._octomap_input_bounds(ball, openarm, hal_mode="sim")
     assert bounds == {
         "point_cloud_min_x": -0.7,
         "point_cloud_min_y": -0.86,
@@ -343,8 +343,22 @@ def test_a_mobile_robot_keeps_every_return_near_it(launch_module: ModuleType) ->
 
     ball = launch_module._CoverageBall((0.0, 0.0, 1.0), 1.2, (-1.0, -1.0, 0.0), (1.0, 1.0, 2.0))
     amr = RobotDescription.from_yaml(str(REPO_ROOT / "robots" / "openamrobot_v2" / "robot.yaml"))
-    assert launch_module._octomap_frames(amr) == (amr.odom_frame, amr.base_frame)
-    assert launch_module._octomap_input_bounds(ball, amr) == {}
+    assert launch_module._octomap_frames(amr, hal_mode="sim") == (amr.odom_frame, amr.base_frame)
+    assert launch_module._octomap_input_bounds(ball, amr, hal_mode="sim") == {}
+
+
+def test_a_robot_with_no_base_joints_maps_in_its_base_frame_in_sim(
+    launch_module: ModuleType,
+) -> None:
+    """r1pro moves on real (``locomotion: wheeled``) but declares no ``base_joints``: in sim
+    nothing publishes ``odom`` (the scene pins its base under a static ``world -> base_link``),
+    so an octree in ``odom`` dropped every cloud on a TF lookup and the map stayed empty. On
+    real its platform owns ``odom``."""
+    from openral_core import RobotDescription
+
+    r1pro = RobotDescription.from_yaml(str(REPO_ROOT / "robots" / "r1pro" / "robot.yaml"))
+    assert launch_module._octomap_frames(r1pro, hal_mode="sim") == ("base_link", "base_link")
+    assert launch_module._octomap_frames(r1pro, hal_mode="real") == ("odom", "base_link")
 
 
 def test_workcell_self_collision_margin_tightens_but_never_loosens(
