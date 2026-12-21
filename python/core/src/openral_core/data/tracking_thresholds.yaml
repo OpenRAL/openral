@@ -60,6 +60,11 @@ tracker:  # tracker.py TrackerParams and module constants
   view_window_s: 0.5               # s: fits from different cameras combined within this
   locate_roi_pad: 0.25             # fraction: locate crop growth on every side
   robot_box_fraction: 0.5          # detector box with more ROBOT pixels is re-prompted
+  refused_prompt_ttl_s: 10.0       # s (source): an image-refused detector prompt is not re-sent unchanged for this long
+  refused_prompt_iou: 0.8          # image IoU at which a new detector box is the remembered refused one
+  refused_prompt_depth_tol_m: 0.01 # m: a pixel whose depth moved more than this changed the view
+  refused_prompt_changed_fraction: 0.02  # calibration point: changed-pixel fraction under which the view is the same (real-camera depth noise)
+  refused_prompt_capacity: 64      # remembered refused prompts, oldest dropped first
   low_prompt_score: 0.3            # prompt score under which a minted track needs low_score_confirm_grids
   reanchor_max_ratio: 2.0          # calibration point: contact re-anchor ceiling, multiple of the last plain fill
   refusal_log_period_s: 5.0        # s (source): at most one object_tracker.refused log per this
