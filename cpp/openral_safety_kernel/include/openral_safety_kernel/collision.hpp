@@ -772,6 +772,10 @@ struct CollisionHit {
   int provider_link{-1};
   int provider_cell{-1};
   double provider_min_distance{std::numeric_limits<double>::infinity()};
+  /// A peer jog pair the provider refused (API v7): the deepest primitive distance it judged,
+  /// +inf when none. `min_distance` stays the tripping cell's narrowphase distance, which can read
+  /// far deeper than the primitive (pro#129: cell 35.1 mm, primitive 18.8 mm).
+  double jog_refused_distance{std::numeric_limits<double>::infinity()};
 };
 
 /// Where a payload primitive's geometry came from (issue #418, hazard OT-10 amendment). Mirrors

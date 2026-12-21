@@ -7853,9 +7853,10 @@ TEST(ExemptionProvider, APeerJogReadsAVertexHullExactlyNotItsDop) {
     osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
       ++asked;
       last = q;
-      return osk::ProviderVerdict::kTolerate;
+      return refuse ? osk::ProviderVerdict::kRefuse : osk::ProviderVerdict::kTolerate;
     }
     int asked{0};
+    bool refuse{false};
     osk::JogPairQuery last{};
   } provider;
   osk::CollisionModel m;
@@ -7908,6 +7909,12 @@ TEST(ExemptionProvider, APeerJogReadsAVertexHullExactlyNotItsDop) {
   EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
   ASSERT_EQ(provider.asked, 1);
   EXPECT_NEAR(provider.last.distance, -0.010, 1e-9) << "the hull's own 10 mm, not the DOP's 67.7";
+  // Refused, the hit names the depth the provider judged beside its cell's distance.
+  provider.refuse = true;
+  const auto hit = osk::check_voxel_collision(m, s, grid, 0.0);
+  ASSERT_TRUE(hit.hit);
+  EXPECT_NEAR(hit.jog_refused_distance, -0.010, 1e-9);
+  EXPECT_LT(hit.min_distance, hit.jog_refused_distance) << "a cell reads deeper than the hull";
 }
 
 // Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive

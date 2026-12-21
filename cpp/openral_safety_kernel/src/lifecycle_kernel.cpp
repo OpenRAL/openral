@@ -2124,8 +2124,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           span->SetAttribute("safety.drop_reason", "jog_refused");
           set_distance_attribute(span, "safety.violation_value", hit.min_distance);
           span->End();
+          // A refused peer pair names the depth the provider judged, not only its cell's.
           refuse_jog_step(std::string(kind) + " " + a + " " + b + " step=" + std::to_string(step) +
-                          " min_distance_m=" + std::to_string(hit.min_distance));
+                          " min_distance_m=" + std::to_string(hit.min_distance) +
+                          (std::isfinite(hit.jog_refused_distance)
+                               ? " judged_distance_m=" + std::to_string(hit.jog_refused_distance)
+                               : std::string()));
           return;
         }
         ++chunks_dropped_;

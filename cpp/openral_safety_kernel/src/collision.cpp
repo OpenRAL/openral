@@ -1634,6 +1634,8 @@ bool jog_peer_tolerates(CollisionHit& hit, const VoxelGrid& grid, JogPeerAsk& as
   }
   if (ask.verdict == 1) {
     note_provider_pair(hit, ask.distance, link, static_cast<int>(cell));
+  } else {
+    hit.jog_refused_distance = std::min(hit.jog_refused_distance, ask.distance);
   }
   return ask.verdict == 1;
 }
