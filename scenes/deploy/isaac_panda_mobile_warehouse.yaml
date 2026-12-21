@@ -70,6 +70,36 @@ scene:
         dynamic: true
         xyz: [-0.45, 5.40, 0.35]
 
+# Grasp declaration for the grasp allowance / manipulation-workspace contact rule (#349;
+# runtime block below), merged by the rSkill runner into every grasp goal that names the same
+# hand (`merge_grasp_declarations`). No target, no search_box: the goal's own grounding names
+# the object. `workspace_box` is the pallet deck the props stand on, declared in `odom` so it
+# stays on the pallet while the base drives there; the object tracker re-expresses it in the
+# grid frame through tf2 and confirms it on the map. Odometry starts at the spawn (world
+# -4.8, 0, yaw +90 deg), so odom (x, y) = world (y, -(x + 4.8)). In world: x -0.75..-0.15
+# (the deck's aisle edge to past the props at x -0.45), y 4.60..5.60 (the three props at
+# 4.80..5.40), z 0.11..0.48 (10 cm under the deck top at 0.211: the depth camera sees the
+# pallet's lower boards through the gaps between its deck slats, and a box ending 3 cm under the
+# deck stopped the lift on a slat cell at z 0.172 under the can, q5090 q34; to above the cracker
+# box).
+# Measured from the stage (q5090, 2026-12-21, Isaac 6.1 world AABBs): the pallet is
+# x -0.746..0.257, y 4.482..5.695, z 0..0.211; the nearest other geometry is Shelf_1's rack
+# upright at y 4.237..4.363 (24 cm clear of the box) and its first beam at z >= 0.955.
+# HAND-WRITTEN from those bounds, not derived (docs/reference/manipulation-workspace-contact.md
+# §3.2: `tools/derive_scene_inputs.py` reports base-frame truth only for an Isaac mobile base).
+# SIM-ONLY, pending Safety-WG review (ADR + hazard-log rows owed, as the doc's §8).
+grasp_declaration:
+  target_id: "cell:pallet_workspace"
+  contact_links: [panda_finger_pair]
+  timeout_s: 120.0
+  stamp_ns: 0
+  workspace_box:
+    frame_id: odom
+    pose: {xyz: [5.10, -4.35, 0.295], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: odom}
+    half_extents: [0.50, 0.30, 0.185]
+    evidence_ref: "declared:isaac_panda_mobile_warehouse pallet deck in front of Shelf_1"
+    stamp_ns: 0
+
 runtime:
   # Object tracking (#418, sim-only): the tracker owns /openral/attachment_state, so the
   # kernel checks what the hand carries. Without it this Isaac scene measures no grasps
@@ -88,3 +118,9 @@ runtime:
     depth_camera_info_topic: /openral/cameras/front_depth/depth/camera_info
     tf_frames:
       panda_finger_pair: panda_hand_tcp
+  # #349 workspace contact on the declared pallet box: the hand may touch occupied cells
+  # centred in it while slow (the DROID / restock scenes' bounds). SIM-ONLY.
+  grasp_allowance_enabled: true
+  workspace_contact_enabled: true
+  workspace_contact_max_speed_mps: 0.5
+  workspace_contact_max_lead_m: 0.10
