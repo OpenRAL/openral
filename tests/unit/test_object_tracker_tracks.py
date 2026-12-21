@@ -881,7 +881,8 @@ def test_an_image_refused_detector_prompt_is_not_resent_while_the_view_is_unchan
     after, tr = _cut_orange_prompts(80)
     ttl_s = tr.refused_prompts.ttl_ns / 1e9
     assert before >= 5  # re-searched every few seconds over 40 s
-    assert 1 <= after <= math.ceil(40.0 / ttl_s) + 1 < before
+    # Sent again once each memory expires (a memo that never expired would send it once).
+    assert 2 <= after <= math.ceil(40.0 / ttl_s) + 1 < before
     assert tr.refusal_counts[(f"orange@{_RIG.name}", "refused_prompt_unchanged")] >= 1
     query = tr.queries.get("g", "q0")
     assert query is not None
@@ -897,5 +898,5 @@ def test_a_refused_prompt_is_resent_when_the_robot_or_the_view_changes_in_its_bo
     assert robot == before
     still, _ = _cut_orange_prompts(30)
     moved, _ = _cut_orange_prompts(30, changing=True)
-    assert still == 1  # within one ttl: sent once
+    assert still == 1  # once: its memory has not yet led to a re-send in these 14.5 s
     assert moved == 2  # sent again once the view in its box changed
