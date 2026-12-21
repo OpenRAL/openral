@@ -637,6 +637,16 @@ struct ProviderGate {
   /// none). A self pair of one mask link and one carrier link is offered to the provider too: a
   /// hand reaching into what the robot carries is a contact phase, never a static allowed pair.
   const std::uint8_t* carriers{nullptr};
+  /// API v7 (#847, operator jog): while a jog session is open the kernel also offers the provider
+  /// every self pair, and (on the peer grid, `jog_peer`) every robot primitive with a cell that
+  /// would trip, once per primitive at its depth into the grid, mask or no mask, through
+  /// `ExemptionProvider::jog_pair`. 0 = no jog; 1 = the
+  /// session's latching pass at the pose it opened at (the provider records, the kernel ignores
+  /// the verdict); 2 = a step's rows; 3 = a step's measured-pose pass. World cells are never
+  /// offered, whatever the phase.
+  std::uint8_t jog_phase{0};
+  std::uint32_t jog_step{0};  ///< the session's step counter, handed to the provider as `step_id`
+  bool jog_peer{false};  ///< this gate is the peer grid's: its cell pairs are `JogPairKind::kPeer`
 };
 
 /// A dense, fixed-capacity 3-D occupancy voxel grid in the robot base frame —

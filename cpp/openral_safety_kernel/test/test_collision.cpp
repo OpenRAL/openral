@@ -7537,7 +7537,7 @@ TEST(StaticCells, ADeclaredStaticCellIsPaddedByOneCellAndNoMore) {
 
 namespace {
 
-class TolerateEveryPair final : public osk::ExemptionProvider {
+class TolerateEveryPair : public osk::ExemptionProvider {
 public:
   std::uint32_t api_version() const noexcept override { return osk::kExemptionProviderApiVersion; }
   const char* name() const noexcept override { return "tolerate-every-pair"; }
@@ -7620,6 +7620,112 @@ TEST(ExemptionProvider, NoProviderIsTodayBitForBit) {
     expect_same_hit(masked, today);
     EXPECT_EQ(masked.provider_pairs, 0);
   }
+}
+
+// API v7 (#847): a jog session's gate also offers self pairs and peer-grid cells, mask or no
+// mask, and never a world cell.
+TEST(ExemptionProvider, AJogGateOffersSelfAndPeerPairsButNeverAWorldCell) {
+  const osk::CollisionModel m = grasp_cell_model();
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked_jog;
+      last_jog = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked_jog{0};
+    osk::JogPairQuery last_jog{};
+  } provider;
+  // A self pair: no mask at all, so only the jog gate can offer it.
+  osk::CollisionScratch s = grasp_scratch_all_away();
+  s.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = identity();
+  s.link_world[static_cast<std::size_t>(kGraspRightFinger)] = identity();
+  s.link_world[static_cast<std::size_t>(kGraspArm)] = translate(5.0, 0.0, 0.0);
+  s.link_world[static_cast<std::size_t>(kGraspCapFinger)] = translate(-5.0, 0.0, 0.0);
+  const auto today = osk::check_self_collision(m, s, 0.0);
+  ASSERT_TRUE(today.hit);
+  osk::ProviderGate gate{&provider, nullptr, 0, 3};
+  expect_same_hit(osk::check_self_collision(m, s, 0.0, nullptr, &gate), today);
+  EXPECT_EQ(provider.asked_jog, 0) << "no jog session, no jog offer";
+  gate.jog_phase = 1;
+  const auto jogged = osk::check_self_collision(m, s, 0.0, nullptr, &gate);
+  EXPECT_FALSE(jogged.hit);
+  EXPECT_GE(jogged.provider_pairs, 1);
+  EXPECT_EQ(provider.last_jog.kind, osk::JogPairKind::kSelf);
+  EXPECT_TRUE(provider.last_jog.latching);
+  EXPECT_EQ(provider.last_jog.row, 3);
+  // A cell: the world grid's gate never carries `jog_peer`, so its cells are never offered.
+  osk::CollisionScratch sv = grasp_scratch_all_away();
+  sv.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = identity();
+  const auto occ = grasp_occ({{0, 0, 0}, {1, 0, 0}});
+  auto grid = grasp_grid(occ);
+  const auto world_today = osk::check_voxel_collision(m, sv, grid, kGraspMargin);
+  ASSERT_TRUE(world_today.hit);
+  provider.asked_jog = 0;
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  expect_same_hit(osk::check_voxel_collision(m, sv, grid, kGraspMargin), world_today);
+  EXPECT_EQ(provider.asked_jog, 0) << "a world cell is never offered to a jog";
+  // The same cells as a peer grid are.
+  grid.provider_gate.jog_peer = true;
+  const auto peer = osk::check_voxel_collision(m, sv, grid, kGraspMargin);
+  EXPECT_FALSE(peer.hit);
+  EXPECT_GE(provider.asked_jog, 1);
+  EXPECT_EQ(provider.last_jog.kind, osk::JogPairKind::kPeer);
+  EXPECT_FALSE(provider.last_jog.latching);
+  EXPECT_FALSE(provider.last_jog.measured);
+  EXPECT_GE(provider.last_jog.prim_a, 0) << "a peer pair names the robot primitive";
+  EXPECT_EQ(provider.last_jog.prim_b, -1);
+  grid.provider_gate.jog_phase = 3;
+  grid.provider_gate.jog_step = 9;
+  (void)osk::check_voxel_collision(m, sv, grid, kGraspMargin);
+  EXPECT_TRUE(provider.last_jog.measured);
+  EXPECT_EQ(provider.last_jog.step_id, 9U);
+}
+
+// API v7 (#847): inside a solid peer body every cell reads about the same, so the peer grid asks
+// once per primitive, at the primitive's own depth into the occupied cells: deeper reads deeper,
+// and backing out reads shallower even while it crosses cells it never touched.
+TEST(ExemptionProvider, APeerJogIsAskedOncePerPrimitiveAtItsDepthIntoTheGrid) {
+  const osk::CollisionModel m = grasp_cell_model();
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  // A slab: every cell at or below the grid's middle layer (top face 10 mm above its centre).
+  std::vector<std::array<int, 3>> slab;
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  // The vertical arm capsule (r 30 mm, core 100 mm) lowered `h` below the slab's top centre + 60:
+  // its core's bottom is `0.06 - h` m deep, so its distance is h - 0.09 m.
+  const auto distance_at = [&](double h) {
+    osk::CollisionScratch s = grasp_scratch_all_away();
+    s.link_world[static_cast<std::size_t>(kGraspArm)] = translate(0.0, 0.0, h);
+    provider.asked = 0;
+    const auto hit = osk::check_voxel_collision(m, s, grid, kGraspMargin);
+    EXPECT_FALSE(hit.hit) << h;
+    EXPECT_EQ(provider.asked, 1) << "one query for the one primitive, not one per cell, " << h;
+    EXPECT_EQ(provider.last.kind, osk::JogPairKind::kPeer);
+    EXPECT_EQ(provider.last.prim_b, -1);
+    return provider.last.distance;
+  };
+  EXPECT_NEAR(distance_at(0.06), -0.03, 1e-9);
+  EXPECT_NEAR(distance_at(0.04), -0.05, 1e-9);
+  EXPECT_NEAR(distance_at(0.02), -0.07, 1e-9);
 }
 
 TEST(ExemptionProvider, ADefaultProviderRefusesAndIsTodayBitForBit) {

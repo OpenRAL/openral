@@ -1280,6 +1280,19 @@ private:
   // verdict so the sender matches its own (the dashboard does).
   std::string jog_step_tag_;
   bool jog_in_flight_{false};  ///< on_candidate_action is checking a jog step
+  /// API v7 (#847): the provider recorded this session's latched pairs (the first measured-pose
+  /// pass of the session ran); reset whenever a session opens or ends.
+  bool jog_latched_{false};
+  /// The measured pose when the session opened: the latching pass runs at it, never at a later
+  /// pose, so what the arm sagged into before the first step is not "parked in". Invalid (no
+  /// measured state at the start): nothing is latched and the jog keeps the open verdicts.
+  std::vector<double> jog_q_start_;
+  bool jog_q_start_valid_{false};
+  std::uint32_t jog_step_id_{0};  ///< counts the session's steps, for the provider's `step_id`
+  /// Open or end the provider's jog session and clear the jog gates (idempotent, noexcept).
+  void jog_provider_session(bool open) noexcept;
+  /// 0 = none, 1 = latching pass, 2 = a step's rows (`ProviderGate::jog_phase`), on both grids.
+  void jog_provider_phase(std::uint8_t phase) noexcept;
   std::chrono::steady_clock::time_point jog_last_at_{};
   std::uint64_t jog_steps_admitted_{0};
   std::uint64_t jog_steps_refused_{0};

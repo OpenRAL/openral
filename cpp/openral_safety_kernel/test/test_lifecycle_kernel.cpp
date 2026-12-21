@@ -11428,6 +11428,47 @@ TEST_F(LifecycleKernelTest, AJogStepLeavesAStopAndAStepDeeperIsRefusedWithoutALa
   EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.5), feed)) << "normal checks resume";
 }
 
+// Provider wiring (API v7): a jog session tells the provider it opened and closed, and offers it
+// the touching self pair in the latching pass (the pose the session opened at), a measured-pose
+// pass and the step's rows, with the step's id on the rows.
+TEST_F(LifecycleKernelTest, AJogSessionOffersTheProviderItsThreePassesAndTellsItWhenItEnds) {
+  osk_test::serve_test_providers();
+  auto params = jog_params();
+  params.emplace_back("hal_mode", std::string("sim"));
+  params.emplace_back("exemption_provider", osk_test::test_provider("JogRecorder"));
+  params.emplace_back("exemption_provider_links", std::vector<std::string>{"l0"});
+  *osk_test_recorder() = openral_safety_kernel_test::RecorderLog{};
+  JogRig rig("kernel_jog_provider_wiring", params);
+  ASSERT_TRUE(rig.activate());
+  ASSERT_TRUE(rig.node->exemption_provider_loaded()) << rig.node->exemption_provider_status();
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };  // 0.05 m deep
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed)) << "a chunk in contact latches";
+  ASSERT_TRUE(rig.node->fault_latched());
+  const auto& log = *osk_test_recorder();
+  EXPECT_EQ(log.jog_opens, 0);
+
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_EQ(log.jog_opens, 1);
+  EXPECT_EQ(log.jog_latching, 0) << "the latching pass waits for the first step";
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed)) << "the provider tolerates the touching pair";
+  EXPECT_GT(log.jog_latching, 0);
+  EXPECT_GT(log.jog_measured, 0);
+  EXPECT_GT(log.jog_rows, 0);
+  EXPECT_EQ(log.jog_self, log.jog_latching + log.jog_measured + log.jog_rows);
+  EXPECT_EQ(log.jog_peer, 0) << "no world grid, no peer cells";
+  EXPECT_EQ(log.jog_last_step, 1U);
+  const int latching_after_first = log.jog_latching;
+  rig.wait_played(feed);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  EXPECT_EQ(log.jog_latching, latching_after_first) << "the session latches once";
+  EXPECT_EQ(log.jog_last_step, 2U);
+
+  ASSERT_TRUE(rig.call(rig.stop).value().success);
+  EXPECT_EQ(log.jog_closes, 1);
+  EXPECT_EQ(log.jog_opens, 1);
+}
+
 // An admitted step's chunk is the ramp from the measured pose: 0.05 rad in 0.025 rad rows.
 TEST_F(LifecycleKernelTest, AJogStepIsARampFromTheMeasuredPoseAndKeepsTheSessionWhileClose) {
   JogRig rig("kernel_jog_ramp", jog_params());

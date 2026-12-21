@@ -1588,6 +1588,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   jog_play_timer_.reset();
   jog_active_ = false;
   jog_in_flight_ = false;
+  jog_provider_session(false);
   candidate_sub_.reset();
   estop_sub_.reset();
   voxel_sub_.reset();
@@ -2743,11 +2744,13 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // Known limit: a peer the cameras see can trip the world-octomap phase above first and
         // is then still reported "world"; checking world hits against the peer grid is a follow-up.
         if (peer_voxel_enabled_) {
+          peer_grid_.provider_gate.row = step;
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
               world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
               peer_unchecked_links_.empty() ? nullptr : peer_unchecked_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
+          disclose_provider(hit, step, "peer@");
           if (hit.hit) {
             report("peer", WsName{'l', hit.link_a}, WsName{'r', hit.link_b}, step, hit);
             return true;
@@ -2870,8 +2873,29 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         const auto check_rows = [&]() -> bool {
           // #847: a jog row may hold a joint a hair past its limit at the limit; the
           // measured pose itself is checked too, so that correction never hides a contact.
-          if (jog_in_flight_ && check_config(q_meas_.data(), 0, 0.0, ws_plain)) {
-            return true;
+          // API v7: a session's first pass runs at the pose the session OPENED at with the provider
+          // recording every self and peer pair that trips (it tolerates them all, so the pass sees
+          // them all); its verdict is the kernel's own, so world contact still refuses it. It
+          // carries no workspace history, so it never advances the hand-speed reference.
+          if (jog_in_flight_ && provider_ != nullptr && !jog_latched_) {
+            if (jog_q_start_valid_) {
+              jog_provider_phase(1);
+              const bool latch_hit = check_config(jog_q_start_.data(), 0, 0.0, nullptr);
+              jog_provider_phase(2);
+              if (latch_hit) {
+                return true;
+              }
+            }
+            jog_latched_ = true;
+          }
+          if (jog_in_flight_) {
+            // The step's own reference: the provider reads each pair's depth here.
+            jog_provider_phase(3);
+            const bool measured_trips = check_config(q_meas_.data(), 0, 0.0, ws_plain);
+            jog_provider_phase(2);
+            if (measured_trips) {
+              return true;
+            }
           }
           for (std::uint16_t s = 0; s < view.horizon; ++s) {
             const double* row = view.flat_data + static_cast<std::size_t>(s) * robot_ndof;
@@ -4315,6 +4339,13 @@ void SafetyKernelLifecycleNode::on_jog_start(
   jog_session_id_ = std::move(session_id);
   jog_active_ = true;
   jog_last_at_ = std::chrono::steady_clock::now();
+  jog_provider_session(true);
+  jog_q_start_valid_ =
+      q_meas_received_ && !q_meas_.empty() &&
+      std::all_of(q_meas_seen_.begin(), q_meas_seen_.end(), [](bool seen) { return seen; });
+  if (jog_q_start_valid_) {
+    jog_q_start_ = q_meas_;
+  }
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
                     "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
                     kNoCorrelationId);
@@ -4483,6 +4514,30 @@ void SafetyKernelLifecycleNode::record_jog_hold(const openral_msgs::msg::ActionC
   }
 }
 
+void SafetyKernelLifecycleNode::jog_provider_phase(std::uint8_t phase) noexcept {
+  // The peer grid carries no provider and no mask in a policy chunk: its gate opens only for a jog
+  // step's checks, and only for self-and-peer pairs (never the world grid's cells).
+  voxel_grid_.provider_gate.jog_phase = phase;
+  voxel_grid_.provider_gate.jog_step = jog_step_id_;
+  peer_grid_.provider_gate = ProviderGate{};
+  if (phase != 0 && provider_ != nullptr) {
+    peer_grid_.provider_gate.provider = provider_.get();
+    peer_grid_.provider_gate.jog_phase = phase;
+    peer_grid_.provider_gate.jog_step = jog_step_id_;
+    peer_grid_.provider_gate.jog_peer = true;
+  }
+}
+
+void SafetyKernelLifecycleNode::jog_provider_session(bool open) noexcept {
+  jog_latched_ = false;
+  jog_q_start_valid_ = false;
+  jog_step_id_ = 0;
+  jog_provider_phase(0);
+  if (provider_ != nullptr) {
+    provider_->jog_session(open);
+  }
+}
+
 void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
   stop_jog_playback();
   jog_session_id_.clear();
@@ -4490,6 +4545,7 @@ void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
     return;
   }
   jog_active_ = false;
+  jog_provider_session(false);
   RCLCPP_WARN(this->get_logger(),
               "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=0 (the stop latched)",
               reason, static_cast<unsigned long long>(jog_steps_admitted_),
@@ -4529,6 +4585,7 @@ void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
     return;
   }
   jog_active_ = false;
+  jog_provider_session(false);
   RCLCPP_WARN(this->get_logger(),
               "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=%d", reason,
               static_cast<unsigned long long>(jog_steps_admitted_),
@@ -4765,7 +4822,10 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   }
   const std::uint64_t passed_before = chunks_passed_;
   jog_in_flight_ = true;
+  ++jog_step_id_;
+  jog_provider_phase(2);
   on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
+  jog_provider_phase(0);
   jog_in_flight_ = false;
   if (chunks_passed_ == passed_before) {
     // Refused (logged by the refusing path) or dropped as unavailable: nothing moved.

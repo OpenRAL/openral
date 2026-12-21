@@ -282,7 +282,11 @@ arm out by hand, one joint step at a time, through every open check:
 
 The open jog relaxes nothing: a pose that is in measured contact refuses every step. Moving a
 latched pair apart while it still touches is a relaxing rule, Pro behind the exemption provider
-(ADR-0121). Base dofs are not jogged (the kernel's FK zeroes them).
+(ADR-0121, API v7): while a session is open the kernel offers the provider every self pair, and
+every primitive touching the peer grid at its own depth into it, at or inside the margin
+(`jog_pair`, in three passes: the pose the session
+opened at, each step's measured pose, then its rows); world cells and payload pairs are never
+offered, and the default verdict is refuse. Base dofs are not jogged (the kernel's FK zeroes them).
 
 ## Checks
 
@@ -612,7 +616,7 @@ open.
   `exemption_provider` empty (default) = no provider. A provider is refused (ERROR
   `safety.exemption_provider refused`, `/diagnostics exemption_provider=refused: <why>`, kernel
   unchanged) on: `hal_mode` other than `sim`; an empty or unknown `exemption_provider_links`
-  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (6); a
+  mask; a pluginlib load failure; `api_version()` other than `kExemptionProviderApiVersion` (7); a
   throwing or false `initialize`; or an unsound `workspace_contact_config()`.
 - **Fail closed.** Providers are consulted only after every open check and open exemption, only for
   a pair that would otherwise trip, only with **every robot link of the pair** in the mask (API v6:
