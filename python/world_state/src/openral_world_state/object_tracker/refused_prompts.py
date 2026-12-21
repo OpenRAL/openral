@@ -8,13 +8,16 @@ frame sends the same doomed prompt again and again (restock sim, Spark 2026-12-1
 75 edge-cut prompts in one run repeated an earlier one), and each costs an outline-and-fit
 request ahead of the target's own.
 
-:class:`RefusedPrompts` remembers such a prompt with the depth inside its box. A later
-detection is skipped only while the refusal must repeat: the same camera, a box that
-overlaps the remembered one at ``iou`` or more, no robot pixel in the box (a robot pixel
-leaves the fit's silhouette, so it can change the verdict), and depth in the box that has
-not changed: no pixel's validity changed and at most ``max_changed_fraction`` of them moved
-by more than ``depth_tol_m`` (the same view of the same things; the fraction absorbs a real
-camera's per-pixel noise, a simulator's depth repeats exactly). Every entry expires
+:class:`RefusedPrompts` remembers such a prompt with the depth around its box: the box
+grown by the slack ``iou`` leaves (a box overlapping it at ``iou`` or more lies inside, so
+the depth under a later box is known too). A later detection is skipped only while the
+refusal must repeat: the same camera, a box that overlaps the remembered one at ``iou`` or
+more and lies inside that region, no robot pixel in the region (a robot pixel leaves the
+fit's silhouette, so it can change the verdict), and depth there that has not changed: at
+most ``max_changed_fraction`` of the pixels valid then or now flipped validity or moved by
+more than ``depth_tol_m`` (the same view of the same things; the fraction absorbs a real
+camera's noise and the validity flicker at object edges, a simulator's depth repeats
+exactly). Every entry expires
 after ``ttl_s`` source seconds, so a skipped detection is re-tried at least that often.
 Nothing here mints, refits or clears a track: a skipped detection is refused, as it was
 before, only without the request.
@@ -75,13 +78,15 @@ class RefusedPrompt:
     Attributes:
         camera: The camera it was sent for.
         box: The detector box (depth-raster pixels).
-        depth: The depth inside ``box`` when it was refused.
+        region: Pixel bounds ``(x0, y0, x1, y1)`` of ``box`` grown by the ``iou`` slack.
+        depth: The depth inside ``region`` when it was refused.
         reason: The image refusal (one of :data:`IMAGE_REFUSALS`).
         stamp_ns: The frame's source stamp.
     """
 
     camera: str
     box: Box
+    region: tuple[int, int, int, int]
     depth: NDArray[np.float64]
     reason: str
     stamp_ns: int
@@ -104,6 +109,14 @@ class RefusedPrompts:
         >>> depth2[5:25, 0:20] = 0.8  # something moved into the box
         >>> memo.match("top", (0.0, 5.0, 20.0, 25.0), depth2, clear, 1_000_000_000) is None
         True
+        >>> depth3 = depth.copy()
+        >>> depth3[5:25, 21:24] = 0.8  # beside it, under a later box that still matches
+        >>> memo.match("top", (0.0, 5.0, 24.0, 25.0), depth3, clear, 1_000_000_000) is None
+        True
+        >>> depth4 = depth.copy()
+        >>> depth4[5, 0] = 0.0  # one edge pixel's depth drops out: a real camera's flicker
+        >>> memo.match("top", (0.0, 5.0, 20.0, 25.0), depth4, clear, 1_000_000_000).reason
+        'a1_border_truncated'
         >>> memo.match("top", (0.0, 5.0, 20.0, 25.0), depth, clear, 6_000_000_000) is None
         True
     """
@@ -143,11 +156,18 @@ class RefusedPrompts:
         x0, y0, x1, y1 = _pixels(box, depth_m.shape)
         if x1 <= x0 or y1 <= y0:
             return False
+        # Every box at IoU >= iou lies inside the box grown by (1/iou - 1) of its size per side.
+        gx, gy = (
+            (1.0 / self.iou - 1.0) * (box[2] - box[0]),
+            (1.0 / self.iou - 1.0) * (box[3] - box[1]),
+        )
+        region = _pixels((box[0] - gx, box[1] - gy, box[2] + gx, box[3] + gy), depth_m.shape)
+        rx0, ry0, rx1, ry1 = region
         self._entries = [
             e for e in self._entries if not (e.camera == camera and box_iou(e.box, box) >= self.iou)
         ]
         self._entries.append(
-            RefusedPrompt(camera, box, depth_m[y0:y1, x0:x1].copy(), reason, stamp_ns)
+            RefusedPrompt(camera, box, region, depth_m[ry0:ry1, rx0:rx1].copy(), reason, stamp_ns)
         )
         del self._entries[: -self.capacity]
         return True
@@ -162,27 +182,30 @@ class RefusedPrompts:
     ) -> RefusedPrompt | None:
         """The remembered refusal ``box`` must repeat on this frame, else ``None``."""
         self._entries = [e for e in self._entries if stamp_ns - e.stamp_ns < self.ttl_ns]
-        if robot_in_box(box, robot_mask):
-            return None
+        x0, y0, x1, y1 = _pixels(box, depth_m.shape)
         for e in self._entries:
             if e.camera != camera or box_iou(e.box, box) < self.iou:
                 continue
-            if robot_in_box(e.box, robot_mask) or not self._unchanged(e, depth_m):
+            rx0, ry0, rx1, ry1 = e.region
+            if not (rx0 <= x0 and ry0 <= y0 and x1 <= rx1 and y1 <= ry1):
+                continue
+            if robot_in_box((rx0, ry0, rx1, ry1), robot_mask) or not self._unchanged(e, depth_m):
                 continue
             return e
         return None
 
     def _unchanged(self, e: RefusedPrompt, depth_m: NDArray[np.float64]) -> bool:
-        """Whether ``e``'s box holds the depth it held (validity exact, depth within noise)."""
-        x0, y0, x1, y1 = _pixels(e.box, depth_m.shape)
+        """Whether ``e``'s region holds the depth it held, within noise (module docstring)."""
+        x0, y0, x1, y1 = e.region
         now = depth_m[y0:y1, x0:x1]
         if now.shape != e.depth.shape:
             return False
         valid_then = np.isfinite(e.depth) & (e.depth > 0)
         valid_now = np.isfinite(now) & (now > 0)
-        if (valid_then != valid_now).any():
-            return False
-        if not valid_now.any():
+        seen = valid_then | valid_now
+        if not seen.any():
             return True
-        moved = np.abs(now[valid_now] - e.depth[valid_now]) > self.depth_tol_m
-        return float(moved.mean()) <= self.max_changed_fraction
+        both = valid_then & valid_now
+        changed = valid_then != valid_now
+        changed[both] = np.abs(now[both] - e.depth[both]) > self.depth_tol_m
+        return float(changed[seen].mean()) <= self.max_changed_fraction
