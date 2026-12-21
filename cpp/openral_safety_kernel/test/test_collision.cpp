@@ -1094,8 +1094,16 @@ TEST(AttachedSelfCollision, ALinkWeldedOntoTheAttachLinkIsTheAttachLink) {
 
   add_capsule(m, 2, 0.05, 0.0, identity());  // the palm overlaps the payload
   EXPECT_FALSE(osk::check_attached_self_collision(m, att, s, 0.0).hit);
-  EXPECT_LT(osk::released_payload_clearance(m, s, att, att.objects[0]), 0.0)
-      << "the release window waits for the palm too";
+
+  // #418 K5: frozen in its release window, the hand that let it go keeps the palm's exemption
+  // (it held the same box a moment ago), and the window waits for the palm to clear too.
+  osk::AttachedModel frozen = att;
+  frozen.objects[0].attach_link = -1;
+  frozen.objects[0].release_hand_link = 1;
+  EXPECT_FALSE(osk::check_attached_self_collision(m, frozen, s, 0.0).hit);
+  EXPECT_LT(osk::released_payload_clearance(m, s, frozen, frozen.objects[0]), 0.0);
+  frozen.objects[0].release_hand_link = -1;  // the window closed: a plain obstacle
+  EXPECT_TRUE(osk::check_attached_self_collision(m, frozen, s, 0.0).hit);
 
   for (const int other : {3, 4}) {  // behind a moving joint; welded onto another body
     osk::CollisionModel mo = m;

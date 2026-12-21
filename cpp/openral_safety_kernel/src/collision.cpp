@@ -1827,7 +1827,10 @@ bool welded_onto(const CollisionModel& model, int link, int onto) noexcept {
 }
 
 // True when robot link `link` is the object's attach link (or welded onto it) or one of its
-// explicit touch links (grasped payloads legitimately contact those).
+// explicit touch links (grasped payloads legitimately contact those). A payload frozen in its
+// release window keeps them on the hand that let it go (`release_hand_link`, #418 K5): what was
+// exempt against the carried payload, the palm welded onto that hand included, is exempt against
+// the same box frozen a moment later, until every such link is clear by FK and the window closes.
 bool attached_allows_link(const CollisionModel& model, const AttachedModel& attached,
                           const AttachedObject& obj, int link) noexcept {
   if (link >= 0 && (welded_onto(model, link, obj.attach_link) ||
