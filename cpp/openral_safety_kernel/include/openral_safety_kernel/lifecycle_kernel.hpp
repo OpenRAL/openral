@@ -614,6 +614,8 @@ private:
   // seed-requiring modes: an incomplete/stale seed must reject, never check a
   // wrong (zero-filled) configuration.
   bool measured_state_fresh() const noexcept;
+  /// Every dof measured, each within the state deadline (a jog step, and its opening pose).
+  bool every_dof_fresh();
   // Age in ms of an input last received at `stamp`; never received → age since
   // activation. Feeds the PerceptionStaleEvidence of a freshness drop.
   double input_age_ms(bool received, const rclcpp::Time& stamp) const;

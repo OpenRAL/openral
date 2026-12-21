@@ -1449,8 +1449,8 @@ bool provider_tolerates(CollisionHit& hit, const VoxelGrid& grid, const Collisio
 // `jog_peer`, and the world grid's gate has neither.
 bool jog_asks(const ProviderGate& gate, JogPairKind kind, int link_a, int other, double d,
               int prim_a, int prim_b, const Vec3& other_center) noexcept {
-  if (gate.provider == nullptr || gate.jog_phase == 0) {
-    return false;
+  if (gate.provider == nullptr || gate.jog_phase == 0 || std::isnan(d)) {
+    return false;  // an unmeasured depth (the search ran out of budget) is never asked
   }
   JogPairQuery q;
   q.kind = kind;
@@ -1487,9 +1487,17 @@ bool jog_tolerates(CollisionHit& hit, const ProviderGate& gate, JogPairKind kind
 // ponytail: a fixed reach in metres, the deepest contact a jog can recover from; make it a
 // declared kernel parameter if a robot ever needs another.
 constexpr double kJogDepthReachM = 0.10;
+// Cell probes one primitive's depth read may spend; past it the read is NaN and the pair refused.
+// Measured (seven robots' largest hull links, 10 to 100 mm deep in a slab, 50/20/10 mm grids): at
+// most 4.6e8, R1 Pro's base at a 10 mm grid and 50 mm deep (224 ms on a desktop x86). A finer grid
+// costs ~res^-3 more, and would stall a jog step for seconds before refusing.
+// ponytail: per primitive, not per step; a step's total is bounded by its primitives times this.
+constexpr std::int64_t kJogDepthProbeBudget = 1'000'000'000;
 // `floor`: the deepest point measured so far. A point that cannot read deeper stops searching and
 // returns a value no deeper than the floor, so a primitive's other points cost a few cells each.
-double grid_point_depth(const VoxelGrid& grid, const Vec3& p,
+// `budget` is spent one cell probe at a time; once it is below zero the result is meaningless and
+// the caller reads NaN.
+double grid_point_depth(const VoxelGrid& grid, const Vec3& p, std::int64_t& budget,
                         double floor = -std::numeric_limits<double>::infinity()) noexcept {
   const double res = grid.resolution;
   const auto cell = [res](double v) { return static_cast<int>(std::floor(v / res)); };
@@ -1510,6 +1518,9 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p,
   // best is that close no further shell can beat it. Inside, the depth is at most `best`; outside,
   // at most -(r - 1) cells: past the floor, the point cannot read deeper.
   for (int r = 1; r <= reach && best > (r - 1) * res; ++r) {
+    if (budget < 0) {
+      return 0.0;
+    }
     if (inside ? best <= floor : -(r - 1) * res <= floor) {
       return inside ? best : -(r - 1) * res;
     }
@@ -1517,6 +1528,7 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p,
       for (int y = cy - r; y <= cy + r; ++y) {
         const bool face = std::abs(z - cz) == r || std::abs(y - cy) == r;
         for (int x = cx - r; x <= cx + r; x += face ? 1 : 2 * r) {  // the shell's surface only
+          --budget;
           if (occupied(x, y, z) == inside) {
             continue;  // not the other kind of cell
           }
@@ -1550,12 +1562,14 @@ double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& 
   const Vec3 span = sub(p1, p0);
   const double len = std::sqrt(dot(span, span));
   const int n = std::max(1, static_cast<int>(std::ceil(len / (0.5 * grid.resolution))));
-  double deepest = std::max(grid_point_depth(grid, p0), grid_point_depth(grid, p1));  // exact ends
+  std::int64_t budget = kJogDepthProbeBudget;
+  double deepest = std::max(grid_point_depth(grid, p0, budget),
+                            grid_point_depth(grid, p1, budget));  // exact ends
   struct Arc {
     double t;  ///< centre, as a fraction of the segment
     int level;
   };
-  for (int i = 0; i < n; ++i) {
+  for (int i = 0; i < n && budget >= 0; ++i) {
     Arc stack[kJogDepthLevels + 2];
     int top = 0;
     stack[top++] = {(i + 0.5) / n, 0};
@@ -1563,7 +1577,7 @@ double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& 
       const Arc a = stack[--top];
       const double half = 0.5 * len / n / static_cast<double>(1 << a.level);  // metres
       const double d =
-          grid_point_depth(grid, add(p0, scale(span, a.t)), deepest + kJogDepthTolM - half);
+          grid_point_depth(grid, add(p0, scale(span, a.t)), budget, deepest + kJogDepthTolM - half);
       if (!(d + half > deepest + kJogDepthTolM)) {
         continue;  // nothing within reach of this centre can read deeper
       }
@@ -1575,7 +1589,7 @@ double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& 
       }
     }
   }
-  return -(deepest + r);
+  return budget < 0 ? std::numeric_limits<double>::quiet_NaN() : -(deepest + r);
 }
 
 double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3& he,
@@ -1616,18 +1630,19 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
                      : -std::min({he.x - std::abs(local.x), he.y - std::abs(local.y),
                                   he.z - std::abs(local.z)});
   };
+  std::int64_t budget = kJogDepthProbeBudget;
   double deepest = -std::numeric_limits<double>::infinity();
   if (hull == nullptr) {
     for (int c = 0; c < 8; ++c) {  // a box's corners, exactly
       const Vec3 corner{c & 1 ? he.x : -he.x, c & 2 ? he.y : -he.y, c & 4 ? he.z : -he.z};
-      deepest = std::max(deepest, grid_point_depth(grid, apply(box, corner), deepest));
+      deepest = std::max(deepest, grid_point_depth(grid, apply(box, corner), budget, deepest));
     }
   }
   if (exact) {
     for (int v = 0; v < hull->vertex_count; ++v) {
-      deepest = std::max(
-          deepest,
-          grid_point_depth(grid, apply(box, hull_vertices[hull->vertex_first + v]), deepest));
+      deepest = std::max(deepest,
+                         grid_point_depth(grid, apply(box, hull_vertices[hull->vertex_first + v]),
+                                          budget, deepest));
     }
   }
   const double step = 0.5 * grid.resolution;
@@ -1639,9 +1654,9 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
     Vec3 c;  ///< box-local centre
     int level;
   };
-  for (int k = 0; k < n[2]; ++k) {
-    for (int j = 0; j < n[1]; ++j) {
-      for (int i = 0; i < n[0]; ++i) {
+  for (int k = 0; k < n[2] && budget >= 0; ++k) {
+    for (int j = 0; j < n[1] && budget >= 0; ++j) {
+      for (int i = 0; i < n[0] && budget >= 0; ++i) {
         Cell stack[7 * kJogDepthLevels + 1];
         int top = 0;
         stack[top++] = {
@@ -1653,7 +1668,7 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
           const Vec3 h{h0.x * f, h0.y * f, h0.z * f};
           const double rho = std::sqrt(dot(h, h));  // every point of the cell is this close
           const double d =
-              grid_point_depth(grid, apply(box, cell.c), deepest + kJogDepthTolM - rho);
+              grid_point_depth(grid, apply(box, cell.c), budget, deepest + kJogDepthTolM - rho);
           if (!(d + rho > deepest + kJogDepthTolM)) {
             continue;  // nothing in the cell can read deeper
           }
@@ -1680,9 +1695,9 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
     }
   }
   if (!(deepest > -std::numeric_limits<double>::infinity())) {
-    deepest = grid_point_depth(grid, box.t);  // no cell met the link: its centre
+    deepest = grid_point_depth(grid, box.t, budget);  // no cell met the link: its centre
   }
-  return -deepest;
+  return budget < 0 ? std::numeric_limits<double>::quiet_NaN() : -deepest;
 }
 
 // The peer grid's jog verdict for one primitive, asked once (at its first cell that would trip)

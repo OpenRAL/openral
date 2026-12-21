@@ -7781,6 +7781,46 @@ TEST(ExemptionProvider, APeerJogAsksABoxOnceAtItsDepthIntoTheGrid) {
   EXPECT_NEAR(distance_at(aligned, 0.02), -0.0711, 1e-9);
 }
 
+// A depth read has a work budget (CodeRabbit on openral#888): on a 1 mm grid a link 50 mm deep
+// would probe ~1e10 cells. Past the budget the read is NaN, the provider is never asked and the
+// cell trips: the jog step is refused, never admitted on a partial search.
+TEST(ExemptionProvider, APeerJogDepthPastItsBudgetIsRefusedUnasked) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& /*q*/) noexcept override {
+      ++asked;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+  } provider;
+  const int n = 300;  // 0.3 m at 1 mm, the lower half occupied
+  std::vector<std::uint8_t> occ(static_cast<std::size_t>(n) * n * n, 0);
+  std::fill(occ.begin(), occ.begin() + static_cast<std::ptrdiff_t>(n) * n * (n / 2), 1);
+  osk::VoxelGrid grid;
+  grid.pose.t = {-0.15, -0.15, -0.15};  // the slab's top at z = 0
+  grid.resolution = 0.001;
+  grid.sx = grid.sy = grid.sz = n;
+  grid.occupancy = occ.data();
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  osk::CollisionModel m;
+  m.n_links = 2;
+  m.parent = {-1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+  m.dof_index = {-1, -1};
+  m.origin = {osk::Transform{}, osk::Transform{}};
+  m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+  osk::Obb box;
+  box.half_extents = {0.05, 0.05, 0.05};
+  m.box_link = {1};
+  m.boxes = {box};
+  m.box_hull = {-1};
+  osk::CollisionScratch s;
+  s.link_world = {osk::Transform{}, translate(0.0, 0.0, 0.0)};  // half of it 50 mm deep
+  EXPECT_TRUE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+  EXPECT_EQ(provider.asked, 0);
+}
+
 // A boxed link with tight geometry trips on its hull, so its jog depth is the hull's too, not
 // its box's: on the OpenArm a box corner reaches up to 56 mm past the hull, and a forearm whose
 // hull only grazed the peer read 35.6 mm deep (pro#129). A cube stood on a corner, whose 26-DOP

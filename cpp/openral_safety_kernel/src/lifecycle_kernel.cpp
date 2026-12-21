@@ -1577,6 +1577,9 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   diagnostics_timer_.reset();
   voxel_grid_.provider_gate = ProviderGate{};
   provider_replaces_region_ = false;
+  if (jog_active_) {
+    jog_provider_session(false);  // shutdown skips deactivate: the provider hears the end first
+  }
   provider_.reset();
   provider_links_.clear();
   provider_status_ = "none";
@@ -2092,6 +2095,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       // the *measured* joints, where the two named links sit 53 mm apart.
       const auto report = [&](const char* kind, WsName na, WsName nb, int step,
                               const CollisionHit& hit) {
+        if (voxel_grid_.provider_gate.jog_phase == 1) {
+          return;  // a jog session's latch pass collects pairs; it reports nothing
+        }
         if (ws_dry_run_) {
           // #349 brake dry run: nothing is reported. The first trip of each pass is
           // recorded without allocating (#349 review F): the as-is pass's is the
@@ -2885,16 +2891,15 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           // measured pose itself is checked too, so that correction never hides a contact.
           // API v7: a session's first pass runs at the pose the session OPENED at with the provider
           // recording every self and peer pair that trips (it tolerates them all, so the pass sees
-          // them all); its verdict is the kernel's own, so world contact still refuses it. It
-          // carries no workspace history, so it never advances the hand-speed reference.
+          // them all). It only collects: its trips are never reported and its verdict is
+          // ignored, so a world contact at the opening pose cannot refuse every later step; the
+          // measured and row passes below judge. It carries no workspace history, so it never
+          // advances the hand-speed reference.
           if (jog_in_flight_ && provider_ != nullptr && !jog_latched_) {
             if (jog_q_start_valid_) {
               jog_provider_phase(1);
-              const bool latch_hit = check_config(jog_q_start_.data(), 0, 0.0, nullptr);
+              (void)check_config(jog_q_start_.data(), 0, 0.0, nullptr);
               jog_provider_phase(2);
-              if (latch_hit) {
-                return true;
-              }
             }
             jog_latched_ = true;
           }
@@ -4350,9 +4355,9 @@ void SafetyKernelLifecycleNode::on_jog_start(
   jog_active_ = true;
   jog_last_at_ = std::chrono::steady_clock::now();
   jog_provider_session(true);
+  // Only a fresh pose: a stale one would latch contacts the arm met after it was measured.
   jog_q_start_valid_ =
-      q_meas_received_ && !q_meas_.empty() &&
-      std::all_of(q_meas_seen_.begin(), q_meas_seen_.end(), [](bool seen) { return seen; });
+      q_meas_received_ && !q_meas_.empty() && measured_state_fresh() && every_dof_fresh();
   if (jog_q_start_valid_) {
     jog_q_start_ = q_meas_;
   }
@@ -4538,6 +4543,20 @@ void SafetyKernelLifecycleNode::jog_provider_phase(std::uint8_t phase) noexcept 
   }
 }
 
+bool SafetyKernelLifecycleNode::every_dof_fresh() {
+  const std::int64_t now_ns = this->now().nanoseconds();
+  for (std::size_t i = 0; i < envelope_.n_dof; ++i) {
+    if (i >= q_meas_seen_.size() || !q_meas_seen_[i] || i >= dq_meas_stamp_ns_.size()) {
+      return false;
+    }
+    const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[i];
+    if (age_ns < 0 || static_cast<double>(age_ns) > collision_state_deadline_s_ * 1e9) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void SafetyKernelLifecycleNode::jog_provider_session(bool open) noexcept {
   jog_latched_ = false;
   jog_q_start_valid_ = false;
@@ -4707,20 +4726,7 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   }
   // Every other joint is held at its measured value, so every one must be measured now:
   // each dof's own receipt within the state deadline, not only the FK dofs'.
-  const std::int64_t now_ns = this->now().nanoseconds();
-  const bool every_dof_fresh = [&] {
-    for (std::size_t i = 0; i < ndof; ++i) {
-      if (i >= q_meas_seen_.size() || !q_meas_seen_[i] || i >= dq_meas_stamp_ns_.size()) {
-        return false;
-      }
-      const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[i];
-      if (age_ns < 0 || static_cast<double>(age_ns) > collision_state_deadline_s_ * 1e9) {
-        return false;
-      }
-    }
-    return true;
-  }();
-  if (!measured_state_fresh() || !every_dof_fresh) {
+  if (!measured_state_fresh() || !every_dof_fresh()) {
     refuse_jog_step("measured joint state is stale or incomplete");
     return;
   }

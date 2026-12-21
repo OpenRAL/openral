@@ -824,6 +824,13 @@ struct OfferRig {
     return safe_count.load() != before;
   }
 
+  /// What on_shutdown does from active: on_cleanup with no on_deactivate first.
+  void cleanup_without_deactivate() {
+    node->on_cleanup(
+        rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "active"));
+    active_ = configured_ = false;
+  }
+
 private:
   bool configured_{false};
   bool active_{false};
@@ -11467,6 +11474,65 @@ TEST_F(LifecycleKernelTest, AJogSessionOffersTheProviderItsThreePassesAndTellsIt
   ASSERT_TRUE(rig.call(rig.stop).value().success);
   EXPECT_EQ(log.jog_closes, 1);
   EXPECT_EQ(log.jog_opens, 1);
+}
+
+// The latching pass only collects pairs: a trip it cannot tolerate (here the provider refuses it,
+// as a world cell at the opening pose would be) is never a step's verdict. The measured and row
+// passes judge, so the step is admitted and the session latches once (CodeRabbit on openral#888).
+TEST_F(LifecycleKernelTest, ATripInTheLatchingPassNeverRefusesAJogStep) {
+  osk_test::serve_test_providers();
+  auto params = jog_params();
+  params.emplace_back("hal_mode", std::string("sim"));
+  params.emplace_back("exemption_provider", osk_test::test_provider("JogRecorder"));
+  params.emplace_back("exemption_provider_links", std::vector<std::string>{"l0"});
+  *osk_test_recorder() = openral_safety_kernel_test::RecorderLog{};
+  osk_test_recorder()->jog_refuse_latching = true;
+  JogRig rig("kernel_jog_latch_collects", params);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };  // 0.05 m deep
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  EXPECT_GT(osk_test_recorder()->jog_latching, 0);
+  EXPECT_EQ(rig.node->jog_steps_refused(), 0U);
+  const int latching = osk_test_recorder()->jog_latching;
+  rig.wait_played(feed);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  EXPECT_EQ(osk_test_recorder()->jog_latching, latching) << "the session latches once";
+}
+
+// The opening pose is latched only if every joint was measured within the state deadline: a stale
+// one would record contacts the arm met after it. Shutdown (which skips deactivate) still tells
+// the provider the session ended, before it is released.
+TEST_F(LifecycleKernelTest, AStaleOpeningPoseIsNotLatchedAndShutdownClosesTheSession) {
+  osk_test::serve_test_providers();
+  auto params = jog_params();
+  for (auto& p : params) {
+    if (p.get_name() == "collision_state_deadline_ms") {
+      p = rclcpp::Parameter("collision_state_deadline_ms", 300.0);
+    }
+  }
+  params.emplace_back("hal_mode", std::string("sim"));
+  params.emplace_back("exemption_provider", osk_test::test_provider("JogRecorder"));
+  params.emplace_back("exemption_provider_links", std::vector<std::string>{"l0"});
+  *osk_test_recorder() = openral_safety_kernel_test::RecorderLog{};
+  JogRig rig("kernel_jog_stale_open", params);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  rig.feed_for([] {}, 600);  // the joint state stops: older than the deadline
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed)) << "the step itself is measured fresh";
+  EXPECT_EQ(osk_test_recorder()->jog_latching, 0) << "no latching pass at a stale pose";
+
+  ASSERT_TRUE(rig.node->jog_active());
+  EXPECT_EQ(osk_test_recorder()->jog_closes, 0);
+  rig.cleanup_without_deactivate();
+  EXPECT_EQ(osk_test_recorder()->jog_closes, 1);
 }
 
 // An admitted step's chunk is the ramp from the measured pose: 0.05 rad in 0.025 rad rows.

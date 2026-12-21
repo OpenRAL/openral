@@ -61,7 +61,8 @@ public:
     if (!q.latching && !q.measured && q.step_id > log.jog_last_step) {
       log.jog_last_step = q.step_id;
     }
-    return osk::ProviderVerdict::kTolerate;
+    return q.latching && log.jog_refuse_latching ? osk::ProviderVerdict::kRefuse
+                                                 : osk::ProviderVerdict::kTolerate;
   }
 };
 
