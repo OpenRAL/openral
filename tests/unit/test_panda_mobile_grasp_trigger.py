@@ -165,6 +165,28 @@ def test_a_finger_is_driven_by_the_end_effector_on_its_hand() -> None:
     assert gripper_command_to_position(r1pro, "left_gripper_finger_joint2")(0.5) == 0.025
 
 
+def test_one_gripper_with_conflicting_end_effectors_is_refused() -> None:
+    """A single gripper is driven by every declared end effector, so two that disagree on the
+    convention are refused, not resolved by whichever is mounted on its hand (CodeRabbit on
+    openral#891). franka_panda: its ``panda_hand`` is not named after its gripper joint."""
+    panda = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
+    (gripper,) = [j for j in panda.joints if j.role == "gripper"]
+    ee = next(e for e in panda.end_effectors if e.command_convention is not None)
+    mounted = ee.model_copy(update={"parent_link": gripper.parent_link})  # on the hand
+    other = ee.model_copy(
+        update={
+            "name": f"{ee.name}_2",
+            "parent_link": panda.joints[0].parent_link,  # elsewhere
+            "command_convention": "normalized_close_symmetric",
+        }
+    )
+    assert ee.command_convention != other.command_convention
+    rest = [e for e in panda.end_effectors if e.name != ee.name]
+    two = panda.model_copy(update={"end_effectors": [*rest, mounted, other]})
+    with pytest.raises(ROSConfigError, match="conflicting"):
+        gripper_command_to_position(two, gripper.name)
+
+
 def test_the_tracker_reads_the_command_in_jaw_units() -> None:
     """The tracker converts a gripper slot's command once (``jaw_commands``) and the session
     reads the jaw position as is (#864).

@@ -1465,10 +1465,11 @@ def _gripper_drivers(
 ) -> list[EndEffectorSpec] | None:
     """End effectors whose ``command_convention`` drives gripper ``joint_name``; ``None``: untied.
 
-    The actuated non-``tool`` end effector named like the joint, else the one mounted on the
-    joint's hand (its ``parent_link`` is the finger's mount, as ``gripper_hands``: r1pro's
-    ``left_gripper`` drives both left fingers), else on a robot with one gripper joint every
-    actuated non-``tool`` one (``gripper_command_to_position``'s rule). ``None`` when the
+    The actuated non-``tool`` end effector named like the joint, else on a robot with one
+    gripper joint every actuated non-``tool`` one (``gripper_command_to_position`` refuses
+    conflicting conventions), else the one mounted on the joint's hand (its ``parent_link`` is
+    the finger's mount, as ``gripper_hands``: r1pro's ``left_gripper`` drives both left
+    fingers). ``None`` when the
     robot declares conventions but none can be tied to this joint; ``[]`` when it declares
     none (the joint's value is its own).
     """
@@ -1480,10 +1481,10 @@ def _gripper_drivers(
     grippers = [j for j in description.joints if j.role == "gripper"]
     parent_of = {j.child_link: j.parent_link for j in grippers}
     mounts = {_gripper_mount(parent_of, j.parent_link) for j in grippers if j.name == joint_name}
-    drivers = (
-        [ee for ee in declared if ee.name == joint_name]
-        or [ee for ee in declared if ee.parent_link in mounts]
-        or (declared if len(grippers) == 1 else [])
+    # One gripper: every declared end effector drives it, so conflicting conventions are refused.
+    # Several (a hand per arm, a hand of fingers): the end effectors mounted on its hand.
+    drivers = [ee for ee in declared if ee.name == joint_name] or (
+        declared if len(grippers) == 1 else [ee for ee in declared if ee.parent_link in mounts]
     )
     return None if declared and not drivers else drivers
 
