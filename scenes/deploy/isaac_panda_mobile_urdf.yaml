@@ -46,6 +46,31 @@ scene:
     gravity_compensation:
       "panda_joint[1-7]": 1.0
 
+# Grasp declaration for the grasp allowance / manipulation-workspace contact rule (#349;
+# runtime block below), merged by the rSkill runner into every grasp goal that names the same
+# hand (`merge_grasp_declarations`). No target, no search_box: this stage has no props, so
+# the goal's own grounding names the object. `workspace_box` is the floor in front of the
+# base the hand picks from, in `base_link` (floor at z ~ 0 on this Isaac twin): x from just
+# past the footprint (0.35 m) to the arm's floor reach, y +-0.45 m, z from below the floor
+# to a lift's height. HAND-WRITTEN, not derived (docs/reference/manipulation-workspace-contact.md
+# §3.2): the stage declares no props or task for `tools/derive_scene_inputs.py` to ground.
+# A base-frame box rides the base; the floor is the same everywhere, so it stays the floor
+# the hand works on wherever the base parks (#790 ends an arm goal if the base moves).
+# Without it the open tier stops a lift on the held object's own edge cells (depth-edge
+# artifacts on the camera-hidden side, #867; q5090 q14 vs q15, 2026-12-21).
+# SIM-ONLY, pending Safety-WG review (ADR + hazard-log rows owed, as the doc's §8).
+grasp_declaration:
+  target_id: "cell:floor_workspace"
+  contact_links: [panda_finger_pair]
+  timeout_s: 120.0
+  stamp_ns: 0
+  workspace_box:
+    frame_id: base_link
+    pose: {xyz: [0.61, 0.0, 0.135], quat_xyzw: [0.0, 0.0, 0.0, 1.0], frame_id: base_link}
+    half_extents: [0.25, 0.45, 0.165]
+    evidence_ref: "declared:isaac_panda_mobile_urdf floor in front of the base"
+    stamp_ns: 0
+
 runtime:
   # Object tracking (#418, sim-only): the tracker owns /openral/attachment_state, so the
   # kernel checks what the hand carries. Without it this Isaac scene measures no grasps
@@ -64,3 +89,13 @@ runtime:
     depth_camera_info_topic: /openral/cameras/front_depth/depth/camera_info
     tf_frames:
       panda_finger_pair: panda_hand_tcp
+  # Grasp allowance + manipulation-workspace contact (#349,
+  # docs/reference/manipulation-workspace-contact.md), SIM-ONLY and PENDING Safety-WG
+  # review: the hand links may touch occupied cells centred in the declared workspace_box
+  # while the hand is slow. The bounds are the doc's deploy-sim calibration values (§8),
+  # as the DROID and restock scenes; the lead is the schema cap. `deploy run` refuses this.
+  # `object_tracking: on` (Pro) needs them too: its provider reads these bounds.
+  grasp_allowance_enabled: true
+  workspace_contact_enabled: true
+  workspace_contact_max_speed_mps: 0.5
+  workspace_contact_max_lead_m: 0.10
