@@ -1384,11 +1384,13 @@ def gripper_command_to_position(
     ``raw_joint_rad`` (or no declared convention) is already the joint's value and maps to
     itself. ``width_meters`` has no mapping onto a joint (Isaac refuses it too).
 
-    The driving end effector is the actuated, non-``tool`` one named like the joint, else,
-    on a robot with one gripper joint, every actuated non-``tool`` end effector
-    (franka_panda's ``panda_hand`` drives ``panda_gripper``): the Isaac scene's
-    ``IsaacActionLayout.gripper_for`` rule. A convention a sim scene declares in place of
-    the end effector's (``scene_gripper_convention``) is not seen here.
+    The driving end effector is the actuated, non-``tool`` one named like the joint, else
+    the one mounted on the joint's hand (r1pro's ``left_gripper`` drives both left fingers,
+    each mapped onto its own limits), else, on a robot with one gripper joint, every
+    actuated non-``tool`` end effector (franka_panda's ``panda_hand`` drives
+    ``panda_gripper``): the Isaac scene's ``IsaacActionLayout.grippers_for`` rule. A
+    convention a sim scene declares in place of the end effector's
+    (``scene_gripper_convention``) is not seen here.
 
     Args:
         description: The robot manifest.
@@ -1400,8 +1402,8 @@ def gripper_command_to_position(
     Raises:
         ROSConfigError: The joint is not a gripper joint of the manifest; its end
             effectors declare conflicting conventions; gripper end effectors declare a
-            convention but none can be tied to this joint (a multi-finger hand whose end
-            effector is named for the hand); the convention is ``width_meters``; or a
+            convention but none can be tied to this joint (by name, hand mount or a single
+            gripper); the convention is ``width_meters``; or a
             normalised convention drives a joint with no ``position_limits``.
 
     Example:
@@ -1464,17 +1466,26 @@ def _gripper_drivers(
     """End effectors whose ``command_convention`` drives gripper ``joint_name``; ``None``: untied.
 
     The actuated non-``tool`` end effector named like the joint, else on a robot with one
-    gripper joint every actuated non-``tool`` one (``gripper_command_to_position``'s rule).
-    ``None`` when the robot declares conventions but none can be tied to this joint (r1pro's
-    hand); ``[]`` when it declares none (the joint's value is its own).
+    gripper joint every actuated non-``tool`` one (``gripper_command_to_position`` refuses
+    conflicting conventions), else the one mounted on the joint's hand (its ``parent_link`` is
+    the finger's mount, as ``gripper_hands``: r1pro's ``left_gripper`` drives both left
+    fingers). ``None`` when the
+    robot declares conventions but none can be tied to this joint; ``[]`` when it declares
+    none (the joint's value is its own).
     """
     declared = [
         ee
         for ee in description.end_effectors
         if ee.actuated and ee.kind != "tool" and ee.command_convention is not None
     ]
-    single = sum(1 for j in description.joints if j.role == "gripper") == 1
-    drivers = [ee for ee in declared if ee.name == joint_name] or (declared if single else [])
+    grippers = [j for j in description.joints if j.role == "gripper"]
+    parent_of = {j.child_link: j.parent_link for j in grippers}
+    mounts = {_gripper_mount(parent_of, j.parent_link) for j in grippers if j.name == joint_name}
+    # One gripper: every declared end effector drives it, so conflicting conventions are refused.
+    # Several (a hand per arm, a hand of fingers): the end effectors mounted on its hand.
+    drivers = [ee for ee in declared if ee.name == joint_name] or (
+        declared if len(grippers) == 1 else [ee for ee in declared if ee.parent_link in mounts]
+    )
     return None if declared and not drivers else drivers
 
 
@@ -1493,9 +1504,9 @@ def jaw_position_maps(
     state: a backend whose jaw integrates its commands (robosuite's ``PandaGripper`` takes only
     the sign, 0.2 of the travel per step) reports the target it holds instead
     (``SimAttachedHAL``'s ``held_gripper_commands`` read), never rebuilt from the commands.
-    A gripper the manifest ties to no end effector (r1pro's hand) is
-    left out (placed as sent); every other unit error raises, and so does a ``convention``
-    that is no ``GripperConvention`` (a misspelt one would otherwise map as the identity).
+    A gripper the manifest ties to no end effector is left out (placed as sent); every
+    other unit error raises, and so does a ``convention`` that is no ``GripperConvention``
+    (a misspelt one would otherwise map as the identity).
 
     Example:
         >>> d = RobotDescription.from_yaml("robots/panda_mobile/robot.yaml")

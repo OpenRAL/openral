@@ -62,7 +62,7 @@ class TestFixedBaseRobots:
         description = _description("openarm")
         assert description.capabilities.locomotion == ["none"]
 
-        fixed_frame, base_frame = module._octomap_frames(description)
+        fixed_frame, base_frame = module._octomap_frames(description, hal_mode="sim")
 
         assert fixed_frame == description.base_frame == "openarm_base"
         assert base_frame == "openarm_base"
@@ -76,7 +76,7 @@ class TestFixedBaseRobots:
         description = _description("franka_panda")
         assert description.capabilities.locomotion == ["none"]
 
-        fixed_frame, base_frame = module._octomap_frames(description)
+        fixed_frame, base_frame = module._octomap_frames(description, hal_mode="sim")
 
         assert fixed_frame == base_frame == description.base_frame == "panda_link0"
 
@@ -89,11 +89,20 @@ class TestMobileRobots:
         description = _description("panda_mobile")
         assert any(kind != "none" for kind in description.capabilities.locomotion)
 
-        fixed_frame, base_frame = module._octomap_frames(description)
+        fixed_frame, base_frame = module._octomap_frames(description, hal_mode="sim")
 
         assert fixed_frame == description.odom_frame == "odom"
         assert base_frame == description.base_frame == "base_link"
         # Behaviour-preserving: exactly the two literals this change replaced.
+
+    def test_a_robot_that_moves_only_on_real_maps_in_its_base_frame_in_sim(self) -> None:
+        """r1pro: ``locomotion: wheeled`` but no ``base_joints``, so no sim ``odom``."""
+        module = _import_launch_module()
+        description = _description("r1pro")
+        assert not description.base_joints
+
+        assert module._octomap_frames(description, hal_mode="sim") == ("base_link", "base_link")
+        assert module._octomap_frames(description, hal_mode="real") == ("odom", "base_link")
 
 
 def test_every_intree_manifest_resolves_to_frames_it_declares() -> None:
@@ -103,6 +112,7 @@ def test_every_intree_manifest_resolves_to_frames_it_declares() -> None:
     assert manifests, "no in-tree robot manifests found"
     for manifest in manifests:
         description = _description(manifest.parent.name)
-        fixed_frame, base_frame = module._octomap_frames(description)
-        assert base_frame == description.base_frame
-        assert fixed_frame in {description.base_frame, description.odom_frame}
+        for hal_mode in ("sim", "real"):
+            fixed_frame, base_frame = module._octomap_frames(description, hal_mode=hal_mode)
+            assert base_frame == description.base_frame
+            assert fixed_frame in {description.base_frame, description.odom_frame}

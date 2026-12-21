@@ -157,11 +157,34 @@ def test_a_width_command_is_refused(panda: RobotDescription) -> None:
         gripper_command_to_position(widths, "panda_gripper")
 
 
-def test_a_finger_no_end_effector_names_is_refused() -> None:
-    """r1pro's hand-named end effectors drive four finger joints: the unit is unknown."""
+def test_a_finger_is_driven_by_the_end_effector_on_its_hand() -> None:
+    """r1pro's ``left_gripper`` drives both left fingers (mounted on its ``parent_link``),
+    each in its own units: the normalised channel as is, the 0.05 m finger scaled."""
     r1pro = RobotDescription.from_yaml("robots/r1pro/robot.yaml")
-    with pytest.raises(ROSConfigError, match="can be tied"):
-        gripper_command_to_position(r1pro, "left_gripper_finger_joint2")
+    assert gripper_command_to_position(r1pro, "left_gripper_finger_joint1")(0.5) == 0.5
+    assert gripper_command_to_position(r1pro, "left_gripper_finger_joint2")(0.5) == 0.025
+
+
+def test_one_gripper_with_conflicting_end_effectors_is_refused() -> None:
+    """A single gripper is driven by every declared end effector, so two that disagree on the
+    convention are refused, not resolved by whichever is mounted on its hand (CodeRabbit on
+    openral#891). franka_panda: its ``panda_hand`` is not named after its gripper joint."""
+    panda = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
+    (gripper,) = [j for j in panda.joints if j.role == "gripper"]
+    ee = next(e for e in panda.end_effectors if e.command_convention is not None)
+    mounted = ee.model_copy(update={"parent_link": gripper.parent_link})  # on the hand
+    other = ee.model_copy(
+        update={
+            "name": f"{ee.name}_2",
+            "parent_link": panda.joints[0].parent_link,  # elsewhere
+            "command_convention": "normalized_close_symmetric",
+        }
+    )
+    assert ee.command_convention != other.command_convention
+    rest = [e for e in panda.end_effectors if e.name != ee.name]
+    two = panda.model_copy(update={"end_effectors": [*rest, mounted, other]})
+    with pytest.raises(ROSConfigError, match="conflicting"):
+        gripper_command_to_position(two, gripper.name)
 
 
 def test_the_tracker_reads_the_command_in_jaw_units() -> None:
