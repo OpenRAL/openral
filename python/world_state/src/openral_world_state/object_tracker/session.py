@@ -1499,15 +1499,25 @@ class TrackerSession:
         on the newest grid, the same box re-stamped with the grid's ``source_stamp``),
         here for ``tracking`` / ``on`` (both modes: a declared box, confirmed, never shaped by
         a track), where the producer stands down: without it the
-        kernel's workspace contact never applies. A box in another frame is not
-        confirmed; the kernel ages the stamp out when grids stop.
+        kernel's workspace contact never applies. A box declared in a fixed frame a place zone
+        may name (``zone_frames``: the map / odom frame, so it stays on the furniture while a
+        mobile base moves) is re-expressed in the grid frame at the grid's stamp, as the HAL
+        producer does; with no tf2 at that stamp, or in any other frame, it is not confirmed.
+        The kernel ages the stamp out when grids stop.
         """
         decl, grid = self.grasp_declaration, self.grid
         if decl is None or decl.workspace_box is None or grid is None:
             return None
         box = decl.workspace_box
         if box.frame_id != grid.frame_id:
-            return None
+            lookup = self.zone_transform if box.frame_id in self.zone_frames else None
+            t = lookup(box.frame_id, self.grid_stamp_ns) if lookup is not None else None
+            if t is None:
+                return None
+            try:
+                box = rebase_box(box, t, grid.frame_id)
+            except ROSConfigError:
+                return None
         _, covered = region_covers_occupied(grid, box, min_fraction=WORKSPACE_MIN_COVER)
         if not covered:
             return None
