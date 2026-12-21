@@ -7728,6 +7728,59 @@ TEST(ExemptionProvider, APeerJogIsAskedOncePerPrimitiveAtItsDepthIntoTheGrid) {
   EXPECT_NEAR(distance_at(0.02), -0.07, 1e-9);
 }
 
+// The box pass asks the same way: once per box, at its deepest sampled point's depth. Both
+// grippers here are boxes; the shipped finger is rotated, so it is checked by order, and an
+// axis-aligned copy by value.
+TEST(ExemptionProvider, APeerJogAsksABoxOnceAtItsDepthIntoTheGrid) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  std::vector<std::array<int, 3>> slab;  // every cell at or below the middle layer
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  const auto distance_at = [&](const osk::CollisionModel& m, double h) {
+    osk::CollisionScratch s = grasp_scratch_all_away();
+    s.link_world[static_cast<std::size_t>(kGraspLeftFinger)] = translate(0.0, 0.0, h);
+    provider.asked = 0;
+    EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, kGraspMargin).hit) << h;
+    EXPECT_EQ(provider.asked, 1) << "one query for the box, not one per cell, " << h;
+    EXPECT_EQ(provider.last.kind, osk::JogPairKind::kPeer);
+    EXPECT_EQ(provider.last.prim_a, static_cast<int>(m.capsules.size()))
+        << "a box primitive is numbered after the capsules";
+    return provider.last.distance;
+  };
+  // The shipped (rotated) finger: lowering it reads deeper.
+  const osk::CollisionModel shipped = grasp_cell_model();
+  const double d_high = distance_at(shipped, 0.06);
+  const double d_mid = distance_at(shipped, 0.04);
+  EXPECT_LT(d_mid, d_high - 0.015);
+  EXPECT_LT(distance_at(shipped, 0.02), d_mid - 0.015);
+  // Axis-aligned (half height 81.1 mm, no hull) at the cell centre lowered `h`: its bottom face
+  // is 0.0911 - h below the slab's top (10 mm above the centre), so its distance is h - 0.0911.
+  osk::CollisionModel aligned = grasp_cell_model();
+  aligned.boxes[0].origin = translate(kFingerBoxCentre.x, kFingerBoxCentre.y, kFingerBoxCentre.z);
+  aligned.box_hull = {-1, -1};
+  EXPECT_NEAR(distance_at(aligned, 0.06), -0.0311, 1e-9);
+  EXPECT_NEAR(distance_at(aligned, 0.04), -0.0511, 1e-9);
+  EXPECT_NEAR(distance_at(aligned, 0.02), -0.0711, 1e-9);
+}
+
 // Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive
 // that deep is not measured but reported -infinity, which every provider must refuse.
 TEST(ExemptionProvider, APeerPrimitiveTooDeepToMeasureReadsMinusInfinity) {
