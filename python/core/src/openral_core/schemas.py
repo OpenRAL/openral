@@ -4337,9 +4337,13 @@ class RobotDescription(BaseModel):
         once per hand — the mount the hand's leader jaws hang off (a chained finger
         climbed to its arm, as in ``gripper_hands``): the link that carries the gripper;
         then the link that carrier hangs off, the wrist (never a root link: a gripper
-        mounted on the robot's base adds nothing). A carrier welded on through
-        ``fixed_attachments`` (DROID's Robotiq base on panda_link8 on panda_link7) hangs
-        off the first actuated link of that rigid chain. The launch passes this as the safety
+        mounted on the robot's base adds nothing). Each carrier is followed by every link
+        welded onto it through ``fixed_attachments`` (transitively): one rigid body with it,
+        split only by how the manifest is written (panda_mobile's ``panda_hand``, the palm on
+        ``panda_link7``, openral#867: Isaac q39, the palm 18.6 mm clear of the can in PhysX,
+        refused on a can-top cell at -1.4 mm because it was no hand link). A carrier welded
+        on through ``fixed_attachments`` (DROID's Robotiq base on panda_link8 on panda_link7)
+        hangs off the first actuated link of that rigid chain. The launch passes this as the safety
         kernel's ``workspace_contact_links`` (issue #349): the only links the
         manipulation-workspace contact rule ever relaxes. The wrist is in because a hand
         working at a tote's rim brings it within one voxel of the rim (8/8 deploy-sim
@@ -4365,11 +4369,16 @@ class RobotDescription(BaseModel):
             >>> d = RobotDescription.from_yaml("robots/droid_franka_robotiq/robot.yaml")
             >>> d.hand_links()[-1], d.hand_links(wrist_links=2)[-2:]
             ('panda_link7', ('panda_link7', 'panda_link6'))
+            >>> RobotDescription.from_yaml("robots/panda_mobile/robot.yaml").hand_links()[2:]
+            ('panda_link7', 'panda_hand', 'panda_link6')
         """
         if wrist_links not in (1, 2):
             raise ValueError(f"wrist_links must be 1 or 2, got {wrist_links!r}")
         grippers = [j for j in self.joints if j.role == "gripper"]
         parent_of = {j.child_link: j.parent_link for j in grippers}
+        welded: dict[str, list[str]] = {}
+        for a in self.fixed_attachments:
+            welded.setdefault(a.parent_link, []).append(a.child_link)
         links = list(self.grasp_contact_links())
         carriers: list[str] = []
         for j in grippers:
@@ -4377,6 +4386,12 @@ class RobotDescription(BaseModel):
             if carrier not in links:
                 links.append(carrier)
                 carriers.append(carrier)
+                parts = list(welded.get(carrier, ()))
+                while parts:  # the carrier's rigid body: what is welded onto it, transitively
+                    part = parts.pop(0)
+                    if part not in links:
+                        links.append(part)
+                        parts.extend(welded.get(part, ()))
         for carrier in carriers:
             links.extend(w for w in self.wrist_links_of(carrier, wrist_links) if w not in links)
         return tuple(links)
