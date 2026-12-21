@@ -7781,6 +7781,70 @@ TEST(ExemptionProvider, APeerJogAsksABoxOnceAtItsDepthIntoTheGrid) {
   EXPECT_NEAR(distance_at(aligned, 0.02), -0.0711, 1e-9);
 }
 
+// A boxed link with tight geometry trips on its hull, so its jog depth is the hull's too, not
+// its box's: on the OpenArm a box corner reaches up to 56 mm past the hull, and a forearm whose
+// hull only grazed the peer read 35.6 mm deep (pro#129). A cube stood on a corner, whose 26-DOP
+// cuts that corner off at 50 mm from the centre where the box's reaches 86.6 mm.
+TEST(ExemptionProvider, APeerJogReadsABoxWithTightGeometryAtItsHullsDepth) {
+  struct Jog : TolerateEveryPair {
+    osk::ProviderVerdict jog_pair(const osk::JogPairQuery& q) noexcept override {
+      ++asked;
+      last = q;
+      return osk::ProviderVerdict::kTolerate;
+    }
+    int asked{0};
+    osk::JogPairQuery last{};
+  } provider;
+  osk::CollisionModel m;
+  m.n_links = 2;
+  m.parent = {-1, 0};
+  m.joint_kind = {osk::JointKind::kFixed, osk::JointKind::kFixed};
+  m.dof_index = {-1, -1};
+  m.origin = {identity(), identity()};
+  m.axis = {osk::Vec3{0, 0, 1}, osk::Vec3{0, 0, 1}};
+  osk::Obb cube;
+  cube.half_extents = {0.05, 0.05, 0.05};
+  m.box_link = {1};
+  m.boxes = {cube};
+  osk::LinkHull dop;  // the cube's faces, every edge, and the corners cut at 50 mm
+  for (int i = 0; i < osk::kDopAxes; ++i) {
+    const double h = i < 3 ? 0.05 : i < 7 ? 0.05 : 0.0707;
+    dop.dop_lo[i] = -h;
+    dop.dop_hi[i] = h;
+  }
+  m.box_hull = {0};
+  m.hulls = {dop};
+  std::vector<std::array<int, 3>> slab;  // top face 10 mm above the grid's centre cell centre
+  for (int z = -8; z <= 0; ++z) {
+    for (int y = -8; y <= 7; ++y) {
+      for (int x = -8; x <= 7; ++x) {
+        slab.push_back({x, y, z});
+      }
+    }
+  }
+  const auto occ = grasp_occ(slab);
+  auto grid = grasp_grid(occ);
+  grid.provider_gate.provider = &provider;
+  grid.provider_gate.jog_phase = 2;
+  grid.provider_gate.jog_peer = true;
+  // Rows a, b, c: c sends the cube's (1,1,1) corner straight down.
+  const double s3 = std::sqrt(3.0);
+  const double s2 = std::sqrt(2.0);
+  const double s6 = std::sqrt(6.0);
+  osk::Transform pose;
+  const double r[9] = {1 / s2, -1 / s2, 0, -1 / s6, -1 / s6, 2 / s6, -1 / s3, -1 / s3, -1 / s3};
+  std::copy(std::begin(r), std::end(r), std::begin(pose.r));
+  // The cut corner 10 mm into the slab: the box's own corner is 46.6 mm in.
+  const double top = kFingerBoxCentre.z + 0.01;
+  pose.t = {kFingerBoxCentre.x, kFingerBoxCentre.y, top + 0.05 - 0.01};
+  osk::CollisionScratch s;
+  s.link_world = {identity(), pose};
+  EXPECT_FALSE(osk::check_voxel_collision(m, s, grid, 0.0).hit);
+  ASSERT_EQ(provider.asked, 1);
+  EXPECT_LT(provider.last.distance, 0.0) << "it is in contact";
+  EXPECT_GT(provider.last.distance, -0.015) << "the hull's 10 mm, not the box corner's 46.6 mm";
+}
+
 // Past the depth search (0.10 m) a step deeper would read the same as the latch, so a primitive
 // that deep is not measured but reported -infinity, which every provider must refuse.
 TEST(ExemptionProvider, APeerPrimitiveTooDeepToMeasureReadsMinusInfinity) {

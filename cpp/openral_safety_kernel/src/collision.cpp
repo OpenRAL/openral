@@ -1525,7 +1525,8 @@ double grid_point_depth(const VoxelGrid& grid, const Vec3& p) noexcept {
 }
 
 // One distance per robot primitive into the peer grid (API v7 jog): the deepest of points sampled
-// through it no more than half a cell apart, plus a capsule's radius, as a surface distance
+// through it no more than half a cell apart (a box with tight geometry: only those inside its
+// hull's 26-DOP, and its hull vertices), plus a capsule's radius, as a surface distance
 // (negative = inside). A per-cell distance cannot serve: inside a solid body every cell reads
 // about the same, and a primitive leaving it must cross cells it never touched.
 double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& p1,
@@ -1540,7 +1541,25 @@ double capsule_peer_distance(const VoxelGrid& grid, const Vec3& p0, const Vec3& 
   return -(deepest + r);
 }
 
-double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3& he) noexcept {
+double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3& he,
+                         const LinkHull* hull, const Vec3* hull_vertices) noexcept {
+  // A link with tight geometry trips on its hull, so it is measured on its hull too: only the
+  // lattice points inside its 26-DOP, and its exact vertices. A box corner reaches up to 56 mm
+  // past an OpenArm hull, which read a grazing forearm 35.6 mm deep (pro#129).
+  // ponytail: the DOP contains the hull, so a point between the two still counts; test against
+  // the hull's face planes if a link ever needs it exact.
+  const auto inside = [hull](const Vec3& p) {
+    if (hull == nullptr) {
+      return true;
+    }
+    for (int i = 0; i < kDopAxes; ++i) {
+      const double u = kDopAxis[i][0] * p.x + kDopAxis[i][1] * p.y + kDopAxis[i][2] * p.z;
+      if (u < hull->dop_lo[i] - 1e-9 || u > hull->dop_hi[i] + 1e-9) {
+        return false;
+      }
+    }
+    return true;
+  };
   const double step = 0.5 * grid.resolution;
   const int nx = static_cast<int>(std::ceil(2.0 * he.x / step));
   const int ny = static_cast<int>(std::ceil(2.0 * he.y / step));
@@ -1551,9 +1570,20 @@ double box_peer_distance(const VoxelGrid& grid, const Transform& box, const Vec3
     for (int j = 0; j <= ny; ++j) {
       for (int i = 0; i <= nx; ++i) {
         const Vec3 local{at(he.x, i, nx), at(he.y, j, ny), at(he.z, k, nz)};
-        deepest = std::max(deepest, grid_point_depth(grid, apply(box, local)));
+        if (inside(local)) {
+          deepest = std::max(deepest, grid_point_depth(grid, apply(box, local)));
+        }
       }
     }
+  }
+  if (hull != nullptr && hull_vertices != nullptr) {
+    for (int v = 0; v < hull->vertex_count; ++v) {
+      deepest = std::max(deepest,
+                         grid_point_depth(grid, apply(box, hull_vertices[hull->vertex_first + v])));
+    }
+  }
+  if (!(deepest > -std::numeric_limits<double>::infinity())) {
+    deepest = grid_point_depth(grid, box.t);  // a hull thinner than the lattice: its centre
   }
   return -deepest;
 }
@@ -1942,8 +1972,14 @@ CollisionHit check_voxel_collision(const CollisionModel& model, const CollisionS
               ((provider_relaxable(grid.provider_gate, lb) &&
                 provider_tolerates(result, grid, scratch, lb, idx, center, d)) ||
                (grid.provider_gate.jog_peer &&
-                jog_peer_tolerates(result, grid, jog_ask, lb, idx, static_cast<int>(n_caps + b),
-                                   center, [&] { return box_peer_distance(grid, box_w, he); })));
+                jog_peer_tolerates(
+                    result, grid, jog_ask, lb, idx, static_cast<int>(n_caps + b), center, [&] {
+                      return box_peer_distance(
+                          grid, box_w, he,
+                          hull_index < 0 ? nullptr
+                                         : &model.hulls[static_cast<std::size_t>(hull_index)],
+                          model.hull_vertices.empty() ? nullptr : model.hull_vertices.data());
+                    })));
           const bool tripped = !exempt && !provider_exempt && d <= margin;
           fold_pair(result, sweep_min, d, tripped, lb, static_cast<int>(idx), false, false, false,
                     false, tripped ? workspace_denial(grid, lb, apply(grid.pose, center)) : 0);

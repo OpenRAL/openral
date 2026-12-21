@@ -242,7 +242,8 @@ enum class JogPairKind : std::uint8_t {
 /// A self pair is named by its collision primitives (`prim_a`, `prim_b`: capsule index, boxes
 /// after the capsules). A peer pair is the primitive `prim_a` against the whole peer grid
 /// (`prim_b` -1), asked once per check: its `distance` is the primitive's own depth into the
-/// grid's occupied cells (the deepest of points sampled through it, plus a capsule's radius), not
+/// grid's occupied cells (the deepest of points sampled through it, plus a capsule's radius; a
+/// box with tight geometry is sampled through its hull, the shape it trips on, never its box), not
 /// a cell's, because inside a solid body every cell reads about the same and a primitive leaving
 /// it must cross cells it never touched. The depth is searched up to 0.10 m: a primitive deeper
 /// than that reads `-infinity`, too deep to measure, and a provider must refuse it (past the
