@@ -1127,6 +1127,60 @@ def test_a_memory_node_keeps_binding_its_carried_instance_across_a_base_move() -
     assert standing.matches(store.get(oid)) and not standing.matches(store.get(other))  # type: ignore[arg-type]
 
 
+def test_a_fixed_frame_crop_holds_only_at_the_grid_it_was_resolved_at() -> None:
+    """Review of #889. tf2 is asked at the grid's stamp, once per grid; a transform that lands
+    after its grid still crops the locates; a base move carries the crop with odometry, as it
+    carries the scope; a sim reset forgets the resolved box even when a later grid repeats its
+    stamp; leaving the station drops the crop with the grid."""
+    from tests.unit.test_object_tracker_binding import _grid
+
+    s, base, names = _amr()
+    centre = np.array([0.5, 0.0, 0.4])
+    asked: list[int] = []
+    tf_up = [False]
+
+    def tf(frame: str, stamp_ns: int) -> NDArray[np.float64] | None:
+        asked.append(stamp_ns)
+        return np.eye(4) if tf_up[0] and frame == "map" else None  # map == base at the origin
+
+    s.zone_transform = tf
+    ws = _search_box("map", centre, half=0.15)
+    decl = _decl(1, label="orange", robot="openamrobot_v2")
+    s.on_grasp_declaration(decl.model_copy(update={"workspace_box": ws}))
+    assert s.tracker.search_region is None, "no grid to resolve it at"
+    grid = _grid(s.frame_id, centre[None, :], centre - 0.3, 60)
+    s.on_grid(grid, 5 * _S)
+    assert s.tracker.search_region is None and asked == [5 * _S], "no tf2 yet"
+    tf_up[0] = True  # the transform at that stamp lands after the grid
+    s.workspace_region()
+    crop = s.tracker.search_region
+    assert crop is not None and crop.frame_id == s.frame_id, "a late tf2 crops too"
+    s.workspace_region()
+    assert asked == [5 * _S, 5 * _S], "resolved once per grid, at the grid's stamp"
+
+    base[names[0]] = -0.12  # the base backs up 12 cm
+    assert s.on_joint_state(base, 6 * _S) is not None
+    crop, carried = s.tracker.search_region, centre + np.array([0.12, 0.0, 0.0])
+    assert crop is not None and crop.pose.xyz == pytest.approx(tuple(carried))
+
+    s.on_grid(grid, 7 * _S)
+    assert s.tracker.search_region is not None and asked[-1] == 7 * _S
+    s.on_joint_state(base, 1 * _S)  # a sim reset: the joint clock goes back
+    assert s.tracker.search_region is None
+    for t in range(2, 8):  # sim time runs back up to the cached stamp
+        s.on_joint_state(base, t * _S)
+    tf_up[0] = False  # the new epoch has no transform at the repeated stamp
+    s.on_grid(grid, 7 * _S)
+    assert asked == [5 * _S, 5 * _S, 7 * _S, 7 * _S], "asked again, not the last epoch's box"
+    assert s.tracker.search_region is None and s.workspace_region() is None
+
+    tf_up[0] = True
+    s.workspace_region()
+    assert s.tracker.search_region is not None
+    s.leave_station()
+    assert s.tracker.search_region is None, "the crop goes with the grid"
+
+
 def test_a_base_move_that_cannot_be_trusted_drops_the_tracks() -> None:
     """The fail-closed cases. Under the station threshold nothing moves. A track carried past
     ``CARRY_MAX_M`` since its last fit is dropped (odometry drift past the extrinsic bound); a

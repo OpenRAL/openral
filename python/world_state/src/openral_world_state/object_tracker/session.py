@@ -646,7 +646,7 @@ class TrackerSession:
             # Source-time state from before the reset would gate or mislead the new epoch:
             # the newest-grid gate would refuse every grid until sim time passed the old one,
             # and a late ATTACH would look up hand poses from the last episode.
-            self.grid, self.grid_stamp_ns = None, 0
+            self._drop_grid()
             self._station.moved_ns = -1  # a stamp of the old clock would refuse every grid
             self._forget_zones()
             kept = [h for h in self._joint_history if h[0] <= stamp_ns]
@@ -756,7 +756,7 @@ class TrackerSession:
         ]
         for oid in dropped:
             self.tracker.store.drop(oid)
-        self.grid, self.grid_stamp_ns = None, 0
+        self._drop_grid()
         self._instance_cells = None
         self.tracker.drop_requests()  # a late answer is about the last station's frame
         self._forget_zones()
@@ -840,9 +840,7 @@ class TrackerSession:
             return
         if source_stamp_ns >= self.grid_stamp_ns:
             self.grid, self.grid_stamp_ns = grid, source_stamp_ns
-            ws = None if self.grasp_declaration is None else self.grasp_declaration.workspace_box
-            if ws is not None and ws.frame_id != grid.frame_id:  # crop in the grid frame
-                self.tracker.search_region = self._declared_workspace()
+            self._sync_crop()
             self._rescope()
             self._rekey_live_tracks()  # a moved scope re-owns its tracks now, not next frame
             self._tick(source_stamp_ns)
@@ -997,7 +995,13 @@ class TrackerSession:
                 # A resolved fixed-frame scope moves with the base like the tracks (same
                 # odometry); the next grid re-resolves it through tf2 at the new pose.
                 self._set_within(goal, rebase_box(goal.within, t_new_old, self.frame_id))
-        self.grid, self.grid_stamp_ns = None, 0  # built from depth taken at the old pose
+        crop = self.tracker.search_region
+        self._drop_grid()  # built from depth taken at the old pose
+        ws = None if self.grasp_declaration is None else self.grasp_declaration.workspace_box
+        if crop is not None and ws is not None and ws.frame_id != self.frame_id:
+            # A resolved fixed-frame crop moves with the base like the scope; the next grid
+            # re-resolves it through tf2 at the new pose.
+            self.tracker.search_region = rebase_box(crop, t_new_old, self.frame_id)
         self._instance_cells = None
         self._forget_zones()
         self._station.anchor = pose
@@ -1144,8 +1148,8 @@ class TrackerSession:
         self.grasp_declaration = decl if decl.active else None
         self._ws_cache = None
         # Locates crop to the declared workspace (issue #418 restock: ~40 px cartons); a
-        # fixed-frame one once it is re-expressed at a grid (`on_grid`).
-        self.tracker.search_region = decl.workspace_box if decl.active else None
+        # fixed-frame one once it is re-expressed at a grid (`_sync_crop`).
+        self._sync_crop()
         # `tracking`: the declared search box decides WHICH instance is the goal's target, as
         # it decides the grasp region (`grasp_region`): a same-label object outside it (a
         # shelf carton while the declared one is in the tote, AMR aisle 2026-11-16) neither
@@ -1559,7 +1563,30 @@ class TrackerSession:
             return None  # not kept: tf2 may still bring the transform at this stamp
         self._ws_unresolved = None
         self._ws_cache = (self.grid_stamp_ns, box)
+        self.tracker.search_region = box  # a late tf2 crops the locates too
         return box
+
+    def _sync_crop(self) -> None:
+        """Crop locates to the live declaration's workspace in the tracks' frame, or not at all.
+
+        A box in the tracks' frame crops as declared. A fixed-frame one crops only as resolved
+        at the newest grid (``_declared_workspace``): it holds at that grid's base pose and clock,
+        so with no grid, or no tf2 at its stamp, nothing is cropped (review of #889).
+        """
+        ws = None if self.grasp_declaration is None else self.grasp_declaration.workspace_box
+        if ws is not None and ws.frame_id != self.frame_id:
+            ws = self._declared_workspace()
+        self.tracker.search_region = ws
+
+    def _drop_grid(self) -> None:
+        """Forget the grid and what was resolved at it (a sim reset, a base move, a new station).
+
+        A fixed-frame workspace resolved at that grid is cached by its stamp, which a reset may
+        repeat with another transform, so the cache and the crop go with it.
+        """
+        self.grid, self.grid_stamp_ns = None, 0
+        self._ws_cache = None
+        self._sync_crop()
 
     def _workspace_over_zone(self, box: PlaceRegion, grid: VoxelLattice) -> PlaceRegion:
         """``box`` grown over the slot the live place declaration names, or ``box`` itself.
