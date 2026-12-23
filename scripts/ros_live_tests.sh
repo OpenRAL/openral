@@ -359,6 +359,10 @@ ISOLATED_TARGETS=(
     tests/integration/test_world_state_events_executor.py
     tests/integration/test_world_state_integration.py
     tests/integration/test_world_state_stamped_objects.py
+    # The kernel's own launch tests: under this script a missing dependency fails them.
+    cpp/openral_safety_kernel/test/launch/test_e2e_otel.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_passthrough.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_violation.py
     tests/sim/safety/test_kernel_graded_scaling_approach.py
     tests/sim/safety/test_kernel_h1_self_collision.py
     tests/sim/safety/test_kernel_latency_soak.py

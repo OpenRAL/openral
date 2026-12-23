@@ -738,7 +738,8 @@ Three tiers, all driving the real `safety_kernel_node` (no mocks):
   `LifecycleKernelTest` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=OFF` so no outside participant (another
   run, a live `openral deploy sim`) can assert `/openral/estop` into the node under test; keep it.
 - **Launch** (`test/launch/`): `test_e2e_passthrough.py`, `test_e2e_violation.py`,
-  `test_e2e_otel.py`.
+  `test_e2e_otel.py`. CI runs them in `scripts/ros_live_tests.sh` (`docker-build`), where a missing
+  dependency fails them instead of skipping.
 - **Sim** (`tests/sim/safety/`): the kernel subprocess gated against a MuJoCo oracle (envelope in
   `test_kernel_with_*_twin.py`, collision in `test_kernel_*_collision*.py`).
 
