@@ -345,6 +345,22 @@ def install_rldx(
     _install_group("rldx", force=force)
 
 
+@install_app.command("vla")
+def install_vla(
+    force: bool = typer.Option(False, "--force", help="Bypass conflict checks."),
+) -> None:
+    """Install the in-process VLA policy runtime a real robot needs (no simulator)."""
+    _install_group("vla", force=force)
+
+
+@install_app.command("behavior-groot")
+def install_behavior_groot(
+    force: bool = typer.Option(False, "--force", help="Bypass conflict checks."),
+) -> None:
+    """Install the BEHAVIOR-1K GR00T sidecar client (pyzmq + msgpack)."""
+    _install_group("behavior-groot", force=force)
+
+
 @install_app.command("ros")
 def install_ros() -> None:
     """Re-run the ROS 2 + system-package bootstrap (sudo + apt; Linux only).

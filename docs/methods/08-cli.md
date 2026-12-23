@@ -330,8 +330,10 @@ _`openral install <group>` — post-install escape hatch for the Tier-0 curl-bas
 - `install_simpler_env(--force)` — `openral install simpler-env`; installs the SimplerEnv real-to-sim correlator backend. (L325)
 - `install_robocasa(--force)` — `openral install robocasa`; installs RoboCasa (mutually exclusive with `libero`). (L333)
 - `install_rldx(--force)` — `openral install rldx`; installs the RLDX-1 sidecar client (pyzmq + msgpack). (L341)
-- `install_ros()` — `openral install ros`; re-runs the packaged `bootstrap_<os>.sh` (sudo + apt, Linux/macOS only); raises `ROSConfigError` on an unsupported platform or non-zero bootstrap exit. (L349)
-- `install_list()` — `openral install list`; table of every known group with package counts + conflicts. (L387)
+- `install_vla(--force)` — `openral install vla`; installs the in-process VLA policy runtime, no simulator. (L349)
+- `install_behavior_groot(--force)` — `openral install behavior-groot`; installs the BEHAVIOR-1K GR00T sidecar client (pyzmq + msgpack). (L357)
+- `install_ros()` — `openral install ros`; re-runs the packaged `bootstrap_<os>.sh` (sudo + apt, Linux/macOS only); raises `ROSConfigError` on an unsupported platform or non-zero bootstrap exit. (L365)
+- `install_list()` — `openral install list`; table of every known group with package counts + conflicts. (L403)
 - `_GROUPS: Final[dict[str, list[str]]]` — `uv sync --group` extras group name → its package list; source of truth for `install_list` and the per-group commands. (L50)
 - `_CONFLICTS: Final[tuple[frozenset[str], ...]]` — Mutually-exclusive group pairs (`{"libero", "robocasa"}`); checked before `_install_group` runs. (L112)
 

@@ -181,6 +181,11 @@ class TestInstallSubcommandWiring:
         assert result.exit_code == 0, result.stderr
         assert "sim" in result.stdout
 
+    @pytest.mark.parametrize("group", sorted(_GROUPS))
+    def test_every_listed_group_has_a_subcommand(self, group: str) -> None:
+        result = runner.invoke(install_app, [group, "--help"])
+        assert result.exit_code == 0, result.output
+
     def test_install_unknown_group_raises_config_error(self) -> None:
         from openral_cli.install import _install_group
 
