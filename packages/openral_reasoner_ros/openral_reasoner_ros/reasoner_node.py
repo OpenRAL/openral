@@ -174,6 +174,7 @@ from openral_reasoner.node_policy import (
     asks_completion_after_budget,
     forgets_conversation,
     is_operator_prompt,
+    is_plain_go_on,
     is_startup_prompt,
     judged_prompt_is_task,
     mark_new_goal,
@@ -2760,6 +2761,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             if reply != "unclear" and hold.release():
                 self.get_logger().info("reasoner.operator_hold released by an operator prompt")
                 self._persist_ladder_state()
+        if self._has_nothing_to_continue(msg, source):
+            return
         record = self._append_prompt(msg)
         if reply == "unclear" and hold.releasable:
             self._ask_operator_to_resume(
@@ -2783,6 +2786,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             source,
             msg.metadata_json,
             current,
+            text=msg.text,
             active_succeeded_unverified=succeeded_unverified,
             answers_question=asked and operator,
         )
@@ -2836,6 +2840,25 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if reply == "continue" and (mission is None or mission.active() is None):
             return "unclear"  # nothing to go on with
         return reply
+
+    def _has_nothing_to_continue(self, msg: Any, source: str) -> bool:
+        """Refuse a plain go-on to a robot with no unfinished mission, and tell the operator.
+
+        Not while held: the hold asks its own question. Nothing waits for the answer, so
+        ``awaiting_operator`` stays empty: a fleet program would take the robot for blocked.
+        """
+        mission = self._renderer.mission
+        if (
+            source in CASCADE_PROMPT_SOURCES
+            or self._renderer.operator_hold.held
+            or (mission is not None and mission.active() is not None)
+            or not is_plain_go_on(msg.text, msg.metadata_json)
+        ):
+            return False
+        self.get_logger().info(f"{msg.text[:80]!r} from {source!r}: no mission to continue")
+        if is_operator_prompt(source):
+            self._tell_operator("Nothing to continue: tell me the task.")
+        return True
 
     def _append_prompt(self, msg: Any) -> PromptRecord:
         """Queue a ``PromptStamped`` for the model; the record as stored, priority resolved."""
@@ -8074,16 +8097,21 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         context as what was said.
         """
         self.get_logger().error(f"reasoner hand-off: {text}")
+        if self._tell_operator(text, handoff=True):
+            self._renderer.awaiting_operator = text
+
+    def _tell_operator(self, text: str, *, handoff: bool = False) -> bool:
+        """Say ``text`` on ``/openral/prompt``, expecting no reply; ``False``: no publisher."""
         if self._prompt_pub is None or IDLPromptStamped is None:
-            return
+            return False
         msg = IDLPromptStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.get_name()
         msg.text = text
-        msg.metadata_json = json.dumps({"source": "openral_reasoner", "handoff": True})
+        msg.metadata_json = json.dumps({"source": "openral_reasoner", "handoff": handoff})
         self._prompt_pub.publish(msg)
-        self._renderer.awaiting_operator = text
         self._note_outcome("emit_prompt", f"said to the operator: {text}", ok=True, wake=False)
+        return True
 
     def _task_key(self) -> tuple[int, str | None]:
         """``(mission generation, active task id)``: what a plan was made for."""

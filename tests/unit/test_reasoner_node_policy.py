@@ -471,3 +471,17 @@ def test_only_an_unjudged_unverified_final_goal_asks_after_its_budget() -> None:
         assert not asks_completion_after_budget(**{**kw, flip: False})
     for flip in ("judged", "reward_available"):
         assert not asks_completion_after_budget(**{**kw, flip: True})
+
+
+@pytest.mark.parametrize("text", ["continue", "Yes, carry on please."])
+def test_a_plain_go_on_never_starts_or_replaces_a_mission(text: str) -> None:
+    """It arrived twice, or after somebody else had answered."""
+    done = MissionState(["wave"])
+    done.complete_active("ok")
+    for mission in (None, MissionState([]), MissionState(["wave"]), done, _in_progress_mission()):
+        for succeeded in (False, True):
+            assert not should_rebuild_mission(
+                "dashboard", "", mission, text=text, active_succeeded_unverified=succeeded
+            )
+        assert should_rebuild_mission("dashboard", '{"new_goal": true}', mission, text=text)
+    assert should_rebuild_mission("dashboard", "", None, text="continue the row of cubes")

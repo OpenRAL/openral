@@ -128,6 +128,30 @@ def test_a_marked_goal_after_a_stop_replaces_the_mission(
     assert [p.text for p in node._renderer.prompts] == ["put everything down and go home"]
 
 
+def test_a_continue_that_comes_twice_or_late_changes_no_mission(node: Any) -> None:
+    from openral_reasoner import MissionState
+
+    said: list[str] = []
+    node._prompt_pub = SimpleNamespace(publish=lambda m: said.append(m.text))
+    node._renderer.set_mission(MissionState.from_prompt("pick the cube"))  # no attempt yet
+    _stop_and_reset(node)
+    for _ in range(2):  # at the robot's console, then on the fleet page
+        _prompt(node, "continue")
+        assert [t.text for t in node._renderer.mission.tasks] == ["pick the cube"]
+    node._renderer.advance_mission(done=True, verdict="ok")
+    for mission in (node._renderer.mission, None):
+        node._renderer.set_mission(mission)
+        node._renderer.forget_conversation()
+        said.clear()
+        _prompt(node, "continue")
+        assert said == ["Nothing to continue: tell me the task."]
+        assert node._renderer.mission is mission
+        assert not node._renderer.prompts, "the model must not act on it either"
+        assert node._renderer.awaiting_operator is None, "a fleet program may send a task"
+    _prompt(node, "wave")
+    assert [t.text for t in node._renderer.mission.tasks] == ["wave"]
+
+
 @pytest.mark.parametrize(
     "text",
     [

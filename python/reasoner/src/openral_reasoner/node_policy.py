@@ -29,6 +29,7 @@ __all__ = [
     "asks_completion_after_budget",
     "forgets_conversation",
     "is_operator_prompt",
+    "is_plain_go_on",
     "is_startup_prompt",
     "judged_prompt_is_task",
     "mark_new_goal",
@@ -158,6 +159,23 @@ def typed_new_goal(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def is_plain_go_on(text: str, metadata_json: str) -> bool:
+    """Whether a prompt says "continue" (or "carry on", "resume", ...) and nothing more.
+
+    It is about a mission the robot has, never a task of its own. Marked ``new_goal`` it is
+    a goal like any other text.
+
+    Example:
+        >>> is_plain_go_on("Continue, please.", ""), is_plain_go_on("continue with the red one", "")
+        (True, False)
+        >>> is_plain_go_on("continue", '{"new_goal": true}')
+        False
+    """
+    if _marks_new_goal(metadata_json):
+        return False
+    return _CONTINUE_RE.fullmatch(" ".join(re.findall(r"\w+", text.casefold()))) is not None
+
+
 def reply_after_stop(text: str, metadata_json: str) -> Literal["continue", "new_goal", "unclear"]:
     """What an operator's prompt says to a robot that waits for its operator after a stop.
 
@@ -178,8 +196,7 @@ def reply_after_stop(text: str, metadata_json: str) -> Literal["continue", "new_
     """
     if _marks_new_goal(metadata_json) or typed_new_goal(text) is not None:
         return "new_goal"
-    said = " ".join(re.findall(r"\w+", text.casefold()))
-    return "continue" if _CONTINUE_RE.fullmatch(said) else "unclear"
+    return "continue" if is_plain_go_on(text, metadata_json) else "unclear"
 
 
 def forgets_conversation(*, previous: MissionState | None, asked: bool, metadata_json: str) -> bool:
@@ -211,6 +228,7 @@ def should_rebuild_mission(
     metadata_json: str,
     mission: MissionState | None,
     *,
+    text: str = "",
     active_succeeded_unverified: bool = False,
     answers_question: bool = False,
 ) -> bool:
@@ -235,7 +253,9 @@ def should_rebuild_mission(
     reply. ``answers_question``: the reasoner had asked its operator something
     (``ContextRenderer.awaiting_operator``); then a prompt without ``new_goal`` is
     the answer and keeps an unfinished mission, started or not ("use the sponge"
-    must not replace "wipe the table", #661).
+    must not replace "wipe the table", #661). ``text``: a plain go-on (``is_plain_go_on``)
+    never starts or replaces a mission, so a "continue" that arrives twice or late does not
+    become one.
 
     Example:
         >>> should_rebuild_mission("cli", "", None)
@@ -244,6 +264,8 @@ def should_rebuild_mission(
         >>> should_rebuild_mission("cli", "", m)  # not started yet: resend wins
         True
         >>> should_rebuild_mission("cli", "", m, answers_question=True)  # but not a reply
+        False
+        >>> should_rebuild_mission("cli", "", m, text="continue")  # nor a go-on
         False
         >>> m.record_attempt(rskill_id="x")
         >>> should_rebuild_mission("cli", "", m)  # reply mid-mission: keep queue
@@ -259,7 +281,7 @@ def should_rebuild_mission(
         >>> should_rebuild_mission("detector", "", None)  # cascade: never
         False
     """
-    if source in CASCADE_PROMPT_SOURCES:
+    if source in CASCADE_PROMPT_SOURCES or is_plain_go_on(text, metadata_json):
         return False
     if mission is None or mission.is_empty() or mission.is_complete():
         return True
