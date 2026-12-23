@@ -38,12 +38,15 @@ import os
 import re
 import shutil
 import socket
+import subprocess
+import sys
+import tempfile
 import time
 import uuid
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -221,6 +224,35 @@ def _in_background(coro: Awaitable[None]) -> None:
     task: asyncio.Task[None] = asyncio.ensure_future(coro)
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
+# Runs a command that the kernel ends with this dashboard. A wrapper, not a ``preexec_fn``: that
+# may deadlock beside rclpy's threads. ``prctl`` is Linux only; elsewhere the command just runs.
+_TIED_EXEC = """
+import ctypes, os, signal, sys
+try:
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG; exec keeps it
+except (AttributeError, OSError):
+    pass
+if os.getppid() != int(sys.argv[1]):
+    sys.exit(1)  # the dashboard went before the call above
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+async def _spawn_tied(*argv: str, stdout: int, stderr: int) -> asyncio.subprocess.Process:
+    """Start a ``ros2`` / ``openral`` command that must not act once the dashboard is gone.
+
+    A reset, jog, prompt, skill goal or announcement may wait for its receiver. Left behind by
+    a dashboard that stopped, crashed or was killed, it would act whenever one appears: release
+    or move a robot nobody is watching. So it dies with the dashboard, by SIGKILL, which also
+    never cancels a skill goal that was accepted already: that one belongs to the runner.
+    An E-STOP is the exception, see ``_spawn_estop_pub``.
+    """
+    return await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-S", "-c", _TIED_EXEC, str(os.getpid()), *argv,
+        stdout=stdout, stderr=stderr,
+    )  # fmt: skip
 
 
 # Regex to extract the goal ID from `ros2 action send_goal` stdout.
@@ -541,7 +573,7 @@ async def _prompt_response(
     openral = shutil.which("openral")
     if openral is None:
         return _error(503, "`openral` not on PATH; source the workspace install first")
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         openral,
         "prompt",
         "--topic",
@@ -600,7 +632,7 @@ async def _estop_reset_response(
     ros2 = shutil.which("ros2")
     if ros2 is None:
         return _error(503, "`ros2` not on PATH; source the workspace install first")
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         ros2,
         "service",
         "call",
@@ -720,7 +752,7 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         ros2 = shutil.which("ros2")
         if ros2 is None:
             return _error(503, "`ros2` not on PATH; source the workspace install first"), ""
-        proc = await asyncio.create_subprocess_exec(
+        proc = await _spawn_tied(
             ros2,
             "service",
             "call",
@@ -793,7 +825,7 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
         payload = json.dumps(
             {"session_id": session_id, "joint": joint, "delta": delta, "step_id": step_id}
         )
-        proc = await asyncio.create_subprocess_exec(
+        proc = await _spawn_tied(
             ros2,
             "topic",
             "pub",
@@ -847,6 +879,9 @@ _ESTOP_SHELL_CONFIRM_S = 10.0
 #: How long the shell-out goes on publishing once the kernel is listed: its publisher may match
 #: the kernel a moment after the graph query names it.
 _ESTOP_SHELL_REPEAT_S = 1.0
+#: How long the shell-out's publisher waits for a first subscriber, longer than any press waits
+#: for it: only one left behind by a dashboard that is gone gets there.
+_ESTOP_LEFTOVER_WAIT_S = 20.0
 
 
 def _estop_missing(receivers: list[str], robot_hal: str | None) -> list[str]:
@@ -1010,45 +1045,64 @@ async def _estop_receivers_from_cli(ros2: str) -> list[str]:
     return stop_receivers(re.findall(r"^Node name: (\S+)", subscribers, re.MULTILINE))
 
 
-async def _spawn_estop_pub(ros2: str) -> asyncio.subprocess.Process:
-    """Start ``ros2 topic pub`` on ``/openral/estop``, 10 Hz for up to a minute."""
-    return await asyncio.create_subprocess_exec(
-        ros2,
-        "topic",
-        "pub",
-        # CRITICAL: a fresh publisher must WAIT for a subscriber to be discovered before
-        # publishing, or the e-stop message is silently lost to the discovery race and the
-        # robot never stops (observed live). Any subscriber satisfies -w 1, so the first copy
-        # leaves as early as it can reach anything; the repeats are for the later ones.
-        "-w",
-        "1",
-        "--times",
-        "600",
-        "--rate",
-        "10",
-        "/openral/estop",
-        "std_msgs/msg/Empty",
-        "{}",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+def _spawn_estop_pub(ros2: str, output: IO[bytes]) -> subprocess.Popen[bytes]:
+    """Start ``ros2 topic pub`` on ``/openral/estop``, 10 Hz, both its phases bounded.
+
+    A stop still on its way is the one shell-out that outlives the dashboard: the operator
+    pressed it, and a stop that arrives late is safe while one that is lost is not. So it gets
+    its own session (Ctrl+C in the dashboard's terminal does not reach it) and writes to
+    ``output``, a file: a pipe breaks with the dashboard, and ros2cli prints before each
+    publish, so it would end with the stop unsent. Nor is it an asyncio child, which the event
+    loop kills as it goes. It ends by itself: ``_ESTOP_LEFTOVER_WAIT_S`` for a first
+    subscriber, then 200 copies in 20 s. A robot started later is not stopped by an old press.
+    """
+    return subprocess.Popen(
+        [
+            ros2,
+            "topic",
+            "pub",
+            # CRITICAL: a fresh publisher must WAIT for a subscriber to be discovered before
+            # publishing, or the e-stop message is silently lost to the discovery race and the
+            # robot never stops (observed live). Any subscriber satisfies -w 1, so the first
+            # copy leaves as early as it can reach anything; the repeats are for later ones.
+            "-w",
+            "1",
+            "--max-wait-time-secs",
+            str(_ESTOP_LEFTOVER_WAIT_S),
+            "--times",
+            "200",
+            "--rate",
+            "10",
+            "/openral/estop",
+            "std_msgs/msg/Empty",
+            "{}",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},  # its "publishing #1" is read live
     )
 
 
-async def _estop_pub_started(pub: asyncio.subprocess.Process, timeout_s: float) -> bool:
+def _estop_pub_output(output: IO[bytes]) -> str:
+    # Not read(): the publisher shares the file's offset.
+    return os.pread(output.fileno(), 65536, 0).decode("utf-8", errors="replace")
+
+
+async def _estop_pub_started(
+    pub: subprocess.Popen[bytes], output: IO[bytes], timeout_s: float
+) -> bool:
     """Wait until ``pub`` published its first copy (or ended); ``False`` when it has not."""
-    if pub.stdout is None:  # spawned with a pipe
-        return False
-    try:
-        await asyncio.wait_for(pub.stdout.readuntil(b"publishing #"), timeout_s)
-    except TimeoutError:
-        return False
-    except asyncio.IncompleteReadError:  # it ended
-        await pub.wait()
+    deadline = time.monotonic() + timeout_s
+    while "publishing #" not in _estop_pub_output(output) and pub.poll() is None:
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.02)
     return True
 
 
-async def _estop_trigger_response(
+async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per outcome
     robot_hal: str | None = None, ack: _EstopAck | None = None
 ) -> JSONResponse:
     """Trigger a graph-wide safety e-stop by publishing to ``/openral/estop``.
@@ -1071,8 +1125,10 @@ async def _estop_trigger_response(
             "Use the robot's hardware E-stop.",
         )
     deadline = time.monotonic() + _ESTOP_SHELL_CONFIRM_S
-    pub = await _spawn_estop_pub(ros2)
+    output = tempfile.TemporaryFile()  # noqa: SIM115  # reason: closed in the finally below
+    pub = _spawn_estop_pub(ros2, output)
     receivers: list[str] = []
+    going_away = False
     try:
         while True:
             # One short look can miss a node an earlier one found: all of this press count.
@@ -1083,24 +1139,23 @@ async def _estop_trigger_response(
             missing = _estop_missing(receivers, robot_hal)
             if acked and not missing:
                 return _estop_confirmed(receivers, ack)
-            if pub.returncode == 0:  # published them all: go on until the kernel is known
-                pub = await _spawn_estop_pub(ros2)
+            if pub.poll() == 0:  # published them all: go on until the kernel is known
+                pub = _spawn_estop_pub(ros2, output)
             started = not missing and await _estop_pub_started(
-                pub, max(1.0, deadline - time.monotonic())
+                pub, output, max(1.0, deadline - time.monotonic())
             )
             if started and not ack.expected:
-                await asyncio.sleep(0 if pub.returncode == 0 else _ESTOP_SHELL_REPEAT_S)
-                if not pub.returncode:
+                await asyncio.sleep(0 if pub.poll() == 0 else _ESTOP_SHELL_REPEAT_S)
+                if not pub.poll():
                     return _estop_confirmed(receivers, ack)
-            if pub.returncode:
-                stderr = b"" if pub.stderr is None else await pub.stderr.read()
+            if pub.poll():
                 return JSONResponse(
                     {
                         "ok": False,
                         "error": "E-STOP NOT CONFIRMED: ros2 topic pub /openral/estop failed. "
                         "Use the robot's hardware E-stop.",
                         "returncode": pub.returncode,
-                        "stderr": stderr.decode("utf-8", errors="replace").strip(),
+                        "stderr": _estop_pub_output(output).strip(),
                     },
                     status_code=502,
                 )
@@ -1110,10 +1165,14 @@ async def _estop_trigger_response(
                     missing = [KERNEL_NODE]
                 return _estop_unconfirmed(receivers, missing)
             await asyncio.sleep(0.2)
+    except asyncio.CancelledError:  # the dashboard is shutting down: the stop goes on without it
+        going_away = True
+        raise
     finally:
-        if pub.returncode is None:
+        if pub.poll() is None and not going_away:
             pub.terminate()
-            await pub.wait()
+            await asyncio.to_thread(pub.wait)
+        output.close()
 
 
 #: How long a reset, prompt, jog or skill waits for the named robot's HAL to be discovered.
@@ -1226,7 +1285,7 @@ async def _skill_execute_response(
         actor=actor,
     )
 
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         ros2,
         "action",
         "send_goal",
@@ -1401,7 +1460,7 @@ async def _announce_operator_action(
     payload = json.dumps(
         {"action": action, "channel_label": channel, "actor_id": actor_id, "detail": detail}
     )
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         ros2,
         "topic",
         "pub",
