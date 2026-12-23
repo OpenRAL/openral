@@ -159,8 +159,9 @@ lowered from the manifest by the launch and not listed):
 **Configure refuses a limit it could not enforce** (`on_configure` returns FAILURE): a NaN or
 negative bound, a joint or workspace range with min above max, one workspace corner without the
 other, a non-finite or negative margin (`self_collision_margin_m` alone may be negative), a
-non-finite deadline or one that is not positive, an `estop_reset_cooldown_s` outside [0, 86400], and a
-non-finite primitive or joint origin. `+inf` means "no bound declared" and stays legal on a bound.
+non-finite deadline or one that is not positive, an `estop_reset_cooldown_s` outside [0, 86400], a
+non-finite primitive or joint origin, a collision link whose parent does not come before it, and a
+`collision_dof_index` past `n_dof`. `+inf` means "no bound declared" and stays legal on a bound.
 The manifest schema and `envelope_loader` refuse the same values earlier.
 
 `deploy_e2e.launch.py` reads `OPENRAL_COLLISION_SCALE_PROXIMITY_M` / `_K` / `_MIN` so the velocity

@@ -5789,6 +5789,20 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
     }
   }
   for (std::size_t i = 0; i < n_links; ++i) {
+    // FK walks the links in order, so a parent must come before its child.
+    if (parent[i] < -1 || parent[i] >= static_cast<std::int64_t>(i)) {
+      error = "collision_parent[" + std::to_string(i) + "]=" + std::to_string(parent[i]) +
+              " must be -1 or an earlier link";
+      return false;
+    }
+    // A column past `n_dof` is in no row this kernel accepts. The geometric check runs only on
+    // rows that carry every column the model reads, so it would never run at all.
+    if (dof[i] >= static_cast<std::int64_t>(envelope_.n_dof)) {
+      error = "collision_dof_index[" + std::to_string(i) + "]=" + std::to_string(dof[i]) +
+              " is past n_dof=" + std::to_string(envelope_.n_dof) +
+              ": no commanded row could be checked for collisions";
+      return false;
+    }
     m.parent[i] = static_cast<int>(parent[i]);
     if (kind[i] < 0 || kind[i] > static_cast<std::int64_t>(JointKind::kMimicPrismatic)) {
       error = "collision_joint_kind carries an unknown joint code";

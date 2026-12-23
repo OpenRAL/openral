@@ -928,11 +928,24 @@ def collision_params_from_description(  # noqa: PLR0912, PLR0915
 
     Raises:
         ROSConfigError: If the collision links do not form exactly one
-            connected tree (missing ``fixed_attachments``, or a cycle), or if a
-            primitive references an unknown link.
+            connected tree (missing ``fixed_attachments``, or a cycle), if a
+            primitive references an unknown link, or if a joint without a commanded
+            column (``joint_type: fixed``) comes before a movable one.
     """
     if not robot.collision_geometry:
         return {"self_collision_enabled": False}
+
+    # `collision_dof_index` counts `robot.joints`; the envelope's columns (`n_dof`) skip a
+    # joint that has none. A movable joint after such an entry would be read one column off,
+    # or past the end of every row, which the kernel cannot collision-check at all.
+    movable = [j.joint_type.value in _ACTUATED_JOINT_TYPES for j in robot.joints]
+    if movable != sorted(movable, reverse=True):
+        rigid = [j.name for j, m in zip(robot.joints, movable, strict=True) if not m]
+        raise ROSConfigError(
+            f"{robot.name!r} lists joints {rigid} without a commanded column before a movable "
+            "joint, so its collision model would read the wrong columns. Declare a rigid link "
+            "under fixed_attachments instead."
+        )
 
     # An explicit margin_m arg overrides; otherwise use the manifest's
     # safety.self_collision_margin_m (default 0.0 = collide on touch).

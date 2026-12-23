@@ -1145,6 +1145,26 @@ TEST_F(LifecycleKernelTest, AnUnusableLimitRefusesConfigure) {
   }
 }
 
+// A link driven by a column no row has was not checked at all: the geometric check runs only on
+// rows wide enough for the model, and a position row is always `n_dof` wide. A parent that does
+// not come before its child is read before it is placed. Both are a model the kernel cannot pose.
+TEST_F(LifecycleKernelTest, ACollisionModelItCannotPoseRefusesConfigure) {
+  using Ints = std::vector<std::int64_t>;
+  const std::vector<rclcpp::Parameter> bad = {
+      {"collision_dof_index", Ints{0, 2}},                      // n_dof is 2: columns 0 and 1
+      {"collision_dof_index", Ints{0, std::int64_t{1} << 32}},  // narrows to column 0
+      {"collision_parent", Ints{-1, 1}},                        // its own parent
+      {"collision_parent", Ints{1, -1}},                        // parent after the child
+      {"collision_parent", Ints{-1, -2}},
+  };
+  for (std::size_t i = 0; i < bad.size(); ++i) {
+    OfferRig rig(
+        "kernel_unposable_model_" + std::to_string(i),
+        with_param(prismatic_pair_params(), bad[i].get_name(), bad[i].get_parameter_value()));
+    EXPECT_FALSE(rig.configure()) << bad[i].get_name() << "=" << bad[i].value_to_string();
+  }
+}
+
 // Infinity is the "no bound declared" value the envelope loader writes for a joint without a
 // limit: it must keep loading.
 TEST_F(LifecycleKernelTest, AnUnboundedJointStillConfigures) {
