@@ -9,9 +9,7 @@ enumeration (installed-package metadata) is substituted, by
 
 from __future__ import annotations
 
-import importlib
 import threading
-import time
 from collections.abc import Callable
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -275,7 +273,7 @@ def test_a_plugin_that_refuses_to_load_takes_its_helpers_ids_with_it(
 
 @pytest.mark.parametrize("how", ["from . import models", "from .models import mock"])
 @pytest.mark.parametrize("order", ["refusing first", "healthy first", "refusing imports healthy"])
-def test_a_helper_shared_with_a_healthy_plugin_keeps_its_ids(
+def test_a_helper_shared_with_a_healthy_plugin_is_loaded_again_for_it(
     order: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     package = f"shared_{tmp_path.name}"
@@ -296,39 +294,10 @@ def test_a_helper_shared_with_a_healthy_plugin_keeps_its_ids(
         monkeypatch, **dict(reversed(plugins) if order == "healthy first" else plugins)
     )
     assert fresh.get("zero/b") is mock._build_zero_policy
-    assert fresh.get("zero/x") is mock._build_zero_policy
+    if order == "refusing imports healthy":  # ``middle`` is loaded and does not run again
+        with pytest.raises(ROSConfigError, match="licence refused"):
+            fresh.get("zero/x")
+    else:
+        assert fresh.get("zero/x") is mock._build_zero_policy
     with pytest.raises(ROSConfigError, match="licence refused"):
         fresh.get("zero/y")
-
-
-def test_two_threads_that_wait_for_each_others_import_are_told_at_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """This thread imports a module that looks an id up; the plugin imports that module."""
-    monkeypatch.setattr(registry, "_PLUGIN_WAIT_S", 20.0)
-    gate = _plugin_module(
-        tmp_path,
-        monkeypatch,
-        "gate",
-        "import threading\nstarted, go = threading.Event(), threading.Event()",
-    )
-    shared = _plugin_module(
-        tmp_path,
-        monkeypatch,
-        "shared",
-        f"import {gate} as gate\ngate.go.set()\nassert gate.started.wait(30)\n"
-        "try:\n    POLICIES.get('zero/wam')\nexcept Exception as exc:\n    error = str(exc)",
-    )
-    body = (
-        f"import {gate} as gate\ngate.started.set()\nassert gate.go.wait(30)\nimport {shared}\n"
-        "POLICIES.register('zero/wam')(mock._build_zero_policy)"
-    )
-    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "slow", body))
-    other = threading.Thread(target=fresh.get, args=("zero/wam",))
-    other.start()
-    begin = time.monotonic()
-    module = importlib.import_module(shared)
-    assert "waits for a module this thread is importing" in module.error
-    assert time.monotonic() - begin < 10
-    other.join(30)
-    assert fresh.get("zero/wam") is mock._build_zero_policy

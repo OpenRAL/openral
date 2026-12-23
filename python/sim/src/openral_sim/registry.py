@@ -24,12 +24,8 @@ Example::
 
 from __future__ import annotations
 
-import ast
-import importlib.util
-import inspect
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator, Mapping
 from importlib.metadata import EntryPoint, entry_points
 from types import FrameType
@@ -51,7 +47,8 @@ _log = structlog.get_logger(__name__)
 T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., object])
 
-#: How long a lookup waits for another thread's plugin import before it is refused.
+#: How long a lookup waits for another thread's plugin import before it is refused. The
+#: limit is for two threads that wait for each other's import, which would never end.
 _PLUGIN_WAIT_S = 120.0
 
 
@@ -61,54 +58,6 @@ def _importing_module() -> str | None:
     while frame is not None and frame.f_code.co_name != "<module>":
         frame = frame.f_back
     return None if frame is None else frame.f_globals.get("__name__")
-
-
-def _waits_for_this_thread(thread_id: int) -> bool:
-    """Whether that thread is stopped at a module this thread is importing.
-
-    Read from the import system's own frame (``_ModuleLock.acquire``). A Python that names
-    it otherwise gives ``False``, and the caller waits its full time.
-    """
-    frame = sys._current_frames().get(thread_id)
-    if frame is None or frame.f_globals.get("__name__") != "importlib._bootstrap":
-        return False
-    lock = frame.f_locals.get("self") if frame.f_code.co_name == "acquire" else None
-    return getattr(lock, "owner", None) == threading.get_ident()
-
-
-def _imported_modules(name: str, packages: frozenset[str]) -> set[str]:
-    """``name`` and what it imports when it is loaded, directly or not, within ``packages``.
-
-    Read from the source: a module that was already loaded leaves no other trace of who
-    imported it. An import inside a function does not count. ``packages`` (top-level names)
-    keeps the walk out of large third-party libraries.
-    """
-    found: set[str] = set()
-    todo = [name]
-    while todo:
-        module = sys.modules.get(current := todo.pop())
-        if module is None or current in found or current.partition(".")[0] not in packages:
-            continue
-        found.add(current)
-        todo.append(current.rpartition(".")[0])  # importing a module runs its package first
-        try:
-            nodes: list[ast.AST] = [ast.parse(inspect.getsource(module))]
-        except (OSError, TypeError, SyntaxError):  # an empty file, or no Python source
-            continue
-        while nodes:
-            node = nodes.pop()
-            if isinstance(node, ast.Import):
-                todo += [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                base = node.module or ""
-                if node.level:
-                    base = importlib.util.resolve_name(
-                        "." * node.level + base, module.__package__ or ""
-                    )
-                todo += [base, *(f"{base}.{alias.name}" for alias in node.names)]
-            elif not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-                nodes += ast.iter_child_nodes(node)
-    return found
 
 
 class _Registry(Generic[T]):
@@ -142,13 +91,6 @@ class _Registry(Generic[T]):
         self._unsettled: set[str] = set()
         # Id -> the module whose body registered it.
         self._registered_by: dict[str, str | None] = {}
-        # The thread that holds ``_plugin_lock``.
-        self._plugin_thread = 0
-        # Modules of the entry points that loaded.
-        self._loaded_plugins: list[str] = []
-        # Id -> its entries, taken out because the plugin that imported their module failed.
-        # They come back if a plugin that loads imports that module too.
-        self._parked: dict[str, list[tuple[dict[str, Any], Any]]] = {}  # reason: as _tables
         self._items: dict[str, Callable[..., T]] = {}
         self._fixed_robots: dict[str, frozenset[str]] = {}
         self._provisioners: dict[str, Callable[[], None]] = {}
@@ -273,24 +215,14 @@ class _Registry(Generic[T]):
         Raises:
             ROSSafetyViolation: Raised by a plugin's import. That plugin and the ones
                 after it stay pending, so the next lookup meets the violation again.
-            ROSConfigError: Another thread was still importing after ``_PLUGIN_WAIT_S``, or
-                waits for a module this thread is importing, so neither would finish.
+            ROSConfigError: Another thread was still importing after ``_PLUGIN_WAIT_S``.
         """
-        deadline = time.monotonic() + _PLUGIN_WAIT_S
-        while not self._plugin_lock.acquire(timeout=min(0.2, _PLUGIN_WAIT_S)):
-            if _waits_for_this_thread(self._plugin_thread):
-                raise ROSConfigError(
-                    f"the installed {self._kind} plugins {list(self._importing)} are being "
-                    "imported by another thread, which waits for a module this thread is "
-                    "importing; do not look an id up while that module is imported"
-                )
-            if time.monotonic() >= deadline:
-                raise ROSConfigError(
-                    f"the installed {self._kind} plugins {list(self._importing)} were still "
-                    f"being imported by another thread after {_PLUGIN_WAIT_S:g} s; look the id "
-                    "up again once they are loaded"
-                )
-        self._plugin_thread = threading.get_ident()
+        if not self._plugin_lock.acquire(timeout=_PLUGIN_WAIT_S):
+            raise ROSConfigError(
+                f"the installed {self._kind} plugins {list(self._importing)} were still being "
+                f"imported by another thread after {_PLUGIN_WAIT_S:g} s; look the id up again "
+                "once they are loaded"
+            )
         try:
             self._import_pending(group)
         finally:
@@ -308,13 +240,12 @@ class _Registry(Generic[T]):
             self._importing.append(ep.name)
             try:
                 ep.load()
-                self._loaded_plugins.append(ep.module)
             except (ROSSafetyViolation, KeyboardInterrupt, SystemExit):
-                self._forget_failed(ep, set(self._items) - before)
+                self._forget_failed(set(self._items) - before)
                 self._pending_plugins.insert(0, ep)
                 raise
             except Exception as exc:  # reason: one broken plugin must not hide the others
-                self._forget_failed(ep, set(self._items) - before)
+                self._forget_failed(set(self._items) - before)
                 reason = f"{type(exc).__name__}: {exc}"
                 self._failed_plugins[ep.name] = reason
                 _log.error(
@@ -326,12 +257,28 @@ class _Registry(Generic[T]):
                 )
             finally:
                 self._importing.pop()
-            self._restore_parked()
             if not self._importing:
                 self._unsettled.clear()
 
-    def _tables(self) -> tuple[dict[str, Any], ...]:  # reason: they differ in value type
-        return (
+    def _forget_failed(self, new: set[str]) -> None:
+        """Unregister the ids in ``new``, which appeared during a plugin import that failed.
+
+        Their modules are unloaded as well, so a plugin that needs one runs it again and
+        registers its ids. OpenRAL's own modules and other threads are not the plugin's:
+        their ids stay.
+        """
+        own = __name__.partition(".")[0]
+        names = {
+            name
+            for name in new
+            if (module := self._registered_by[name]) is not None and module.partition(".")[0] != own
+        }
+        for module in {self._registered_by[name] for name in names}:
+            if module is not None and sys.modules.pop(module, None) is not None:
+                package, _, child = module.rpartition(".")
+                if hasattr(parent := sys.modules.get(package), child):
+                    delattr(parent, child)  # ``from package import child`` would find it
+        tables: tuple[dict[str, Any], ...] = (  # reason: the tables differ in value type
             self._items,
             self._registered_by,
             self._fixed_robots,
@@ -339,40 +286,9 @@ class _Registry(Generic[T]):
             self._options_models,
             self._meta,
         )
-
-    def _forget_failed(self, ep: EntryPoint, new: set[str]) -> None:
-        """Take out the ids in ``new``, which appeared while ``ep`` was imported and failed.
-
-        A module that finished stays in ``sys.modules`` and is never run again, so its ids
-        are kept aside for another plugin that needs it. OpenRAL's own modules and other
-        threads are not the plugin's: their ids stay.
-        """
-        for name in new:
-            module = self._registered_by[name]
-            if module is None or module.partition(".")[0] == __name__.partition(".")[0]:
-                continue
-            entries = [(table, table.pop(name)) for table in self._tables() if name in table]
-            if module != ep.module and module in sys.modules:
-                self._parked[name] = entries
-
-    def _restore_parked(self) -> None:
-        """Put back the parked ids whose module a plugin that did load imports."""
-        if not self._parked:
-            return
-        owners = {
-            name: next(value for table, value in entries if table is self._registered_by)
-            for name, entries in self._parked.items()
-        }
-        packages = frozenset(m.partition(".")[0] for m in [*owners.values(), *self._loaded_plugins])
-        used: set[str] = set()
-        for plugin in self._loaded_plugins:
-            used |= _imported_modules(plugin, packages)
-        for name, module in owners.items():
-            if module in used:
-                entries = self._parked.pop(name)
-                if name not in self._items:
-                    for table, value in reversed(entries):  # ``_items`` last, as ``register``
-                        table[name] = value
+        for table in tables:
+            for name in names:
+                table.pop(name, None)
 
     def plugin_error(self, name: str) -> str | None:
         """Why ``name`` may be missing: the installed plugins that are not loaded, or ``None``.
