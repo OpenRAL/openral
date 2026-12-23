@@ -516,7 +516,8 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     Reports a broken ``prev_hash`` link (an edited, deleted or reordered line), a line that
     is not a compliance record, a quarantined torn tail, newest lines that ``head`` or
     ``ship.state`` knew and the segments no longer hold, a ``ship.state`` that cannot be read,
-    a segment that is gone without a ``retention_delete`` record, and — unless retention has
+    a segment that is gone without a ``retention_delete`` record, records in a ``*.jsonl`` file
+    whose name is not a day (0.4.0 could write them there), and — unless retention has
     pruned something, which removes records by design — a ``seq`` gap within a ``stream_id``.
 
     ``partial``: the log is an ``export`` of some classes or days, so each class's first
@@ -566,6 +567,7 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
         problems += _seq_gaps(seqs)
     if not partial:
         problems += _missing_tails(root, deletions) + _unrecorded_pruning(root, deletions)
+        problems += _misplaced(root)
     return problems
 
 
@@ -615,6 +617,25 @@ def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
                 f"{seg}: {state.count(key)} line(s) were shipped, {gone_now} or more of them "
                 "are missing"
             )
+    return problems
+
+
+def _misplaced(root: Path) -> list[str]:
+    """Records in a file that is no segment, and in no segment either.
+
+    0.4.0 took any ``*.jsonl`` for a segment, and wrote its records to the one sorted last.
+    """
+    problems = []
+    for _, class_dir in _class_dirs(root):
+        for other in sorted(p for p in class_dir.glob("*.jsonl") if not _is_day(p.stem)):
+            held = {line for seg in _segments(class_dir) for line in _lines(seg)}
+            if found := sum(
+                _record(line) is not None and line not in held for line in _lines(other)
+            ):
+                problems.append(
+                    f"{other}: {found} record(s) in a file whose name is not a day, so they are "
+                    "not checked, shipped, exported or pruned"
+                )
     return problems
 
 

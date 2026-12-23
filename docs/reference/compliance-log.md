@@ -54,7 +54,8 @@ hash is also kept in `head`: `verify` reports newest lines that `head`, or `ship
 and the segments no longer hold, until the segment they were lost from passes its retention. It
 also reports a segment that is gone without the `retention_delete` record a prune leaves, and a
 `ship.state` it cannot read. Another `*.jsonl` file in a class folder, one whose name is not a
-day, is not part of the log and is ignored.
+day, is not part of the log. 0.4.0 could write records into such a file: `verify` names a file with
+records that are in no segment, and nothing else reads it.
 
 **What a log on the robot cannot show.** The chain has no key. Someone who can write to the
 directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find

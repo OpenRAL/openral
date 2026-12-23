@@ -1127,3 +1127,20 @@ def test_prune_does_not_warn_about_delivered_records(tmp_path: Path) -> None:
     assert undelivered(tmp_path, doomed) == 0
     result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
     assert "delete recorder" in result.output and "warning" not in result.output
+
+
+def test_records_0_4_0_wrote_to_a_file_without_a_day_are_named(tmp_path: Path) -> None:
+    """A stray ``notes.jsonl`` was the newest segment to 0.4.0, so it wrote there."""
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(3):
+        _stop(emitter)
+    seg = _segment(tmp_path, _STOPS)
+    lines = seg.read_bytes().splitlines(keepends=True)
+    copy = seg.with_name(f"{seg.stem}-copy.jsonl")
+    copy.write_bytes(lines[0])
+    assert verify(tmp_path) == [], "a copy of records that are in the log is no problem"
+    other = seg.with_name("notes.jsonl")
+    other.write_bytes(b"a note\n" + b"".join(lines[1:]))
+    _cut(seg, 1)
+    (seg.parent / "head").unlink()
+    assert any(str(other) in p and "2 record(s)" in p for p in verify(tmp_path))
