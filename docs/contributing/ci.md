@@ -82,10 +82,10 @@ Both run [`scripts/ros_live_tests.sh`](https://github.com/OpenRAL/openral/blob/m
 
 To add a live-ROS test:
 
-1. Put it under `tests/integration/` (a live test under `tests/unit/` would run on no lane).
-2. Add the file to `TARGETS` in `scripts/ros_live_tests.sh`.
+1. Gate it on ROS (`pytest.importorskip("rclpy")`, `ROS_DISTRO`, ...), so it skips on a host without it.
+2. Add the file to `TARGETS` in `scripts/ros_live_tests.sh`, or to `ISOLATED_TARGETS` if it needs its own process or MuJoCo.
 
-`tests/unit/test_ros_live_targets.py` fails if a gated file under `tests/integration/` is missing from `TARGETS`.
+`tests/unit/test_ros_live_targets.py` fails if any ROS-gated test file outside `tests/hil/` is in neither list. A file the image cannot run goes in that test's `NOT_IN_THE_LIVE_SUITE` with the reason.
 
 If a run prints `DDS threads still alive at session end`, a test leaked an rclpy node or context. Fix that test's teardown; the repo-root `conftest.py` already shuts rclpy down at session end.
 
