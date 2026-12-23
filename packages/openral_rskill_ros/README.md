@@ -48,7 +48,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 
 | Group | Arguments |
 |---|---|
-| Robot / HAL | `robot_yaml`, `hal_package`, `hal_executable`, `hal_node_name`, `hal_params_file`, `hal_mode`, `hardware_estop_device`, `gripper_convention`, `reset_to_pose_service` |
+| Robot / HAL | `robot_yaml`, `hal_package`, `hal_executable`, `hal_node_name`, `hal_params_file`, `hal_mode`, `hardware_estop_device`, `gripper_convention` |
 | Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt` |
 | Declarations | `grasp_declaration_json`, `place_declaration_json`, `place_zones_json`, `success_conditions_json`, `object_queries_json`, `nav_goals_json` |
 | Object tracking | `object_tracking` (`off` / `tracking` / `on`), `object_tracking_cameras`, `grounding_wait_s`, `grounding_required`, `tracked_release_timeout_s` |
@@ -79,7 +79,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 ROS parameters (declared by the node; the launch sets most from its arguments):
 `rate_hz`, `action_applied_timeout_s`, `execution_wall_cap_factor`, `graph_clock_stall_s`,
 `gripper_convention`, `joint_state_staleness_limit_s`, `starting_pose_max_delta_per_s`,
-`starting_pose_tolerance`, `estop_topic`, `reset_to_pose_service`, `joint_states_topic`,
+`starting_pose_tolerance`, `estop_topic`, `joint_states_topic`,
 `approach_skill_id` / `approach_skill_revision`, `preload_rskill_id` / `_revision` /
 `preload_prompt`, `release_rskill_after_goal`, `place_declaration_json`,
 `grasp_declaration_json`, `success_conditions_json`, `grasp_approach_enabled`,

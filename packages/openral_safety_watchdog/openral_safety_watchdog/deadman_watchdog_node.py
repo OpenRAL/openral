@@ -194,7 +194,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
         self._safe_sub: Any = None
         self._feedback_sub: Any = None
-        # Wall time of the last warming reopen or step announcement (``_IN_FLIGHT_CHUNK_S``).
+        # Monotonic time of the last warming reopen or step announcement (``_IN_FLIGHT_CHUNK_S``).
         self._opened_by_runner_ns = 0
         self._estop_pub: Any = None
         self._failure_pub: Any = None
@@ -203,7 +203,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._status_sub: Any = None
         self._result_only_sub: Any = None
         self._timer: Any = None
-        # goal uuid -> (rskill_id, wall start ns, deadline ns) of announced result-only goals.
+        # goal uuid -> (rskill_id, start ns, deadline ns), monotonic, of result-only goals.
         self._result_only: dict[bytes, tuple[str, int, int]] = {}
         # Announced windows that end at the goal's next chunk (``ends_at_next_chunk``).
         self._result_only_step: set[bytes] = set()
@@ -345,14 +345,15 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Arm the deadline check."""
         del state
-        now = time.time_ns()
+        now = time.monotonic_ns()
         self._last_safe_ns = now
         self._window_opened_ns = now
         self._armed = True
         self._triggered = False
-        # Free-running: open from activation. Gated: opens on the first live
-        # goal status and not before.
-        self._window_open = self._arm_sub is None
+        # Free-running: open from activation. Gated: open only while a goal is live. One
+        # can be already: its latched status was delivered while this node was inactive
+        # and is not sent again, so the goal gets a first-chunk window from now.
+        self._window_open = self._arm_sub is None or bool(self._live_goal_ids)
         self._chunk_seen_in_window = False
         return TransitionCallbackReturn.SUCCESS
 
@@ -371,6 +372,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             self._timer = None
         self._result_only.clear()
         self._result_only_step.clear()
+        self._live_goal_ids = frozenset()
+        self._warmed_goal_ids.clear()
         for attr in (
             "_safe_sub",
             "_estop_sub",
@@ -402,7 +405,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         A window announced for one planning step (``ends_at_next_chunk``) ends here: the
         goal streams again, so its stream deadline applies again.
         """
-        now = time.time_ns()
+        now = time.monotonic_ns()
         self._last_safe_ns = now
         if now - self._opened_by_runner_ns < int(_IN_FLIGHT_CHUNK_S * 1e9):
             return  # sent before the runner's reopen or announcement: it ends neither
@@ -428,7 +431,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if not self._chunk_seen_in_window:
             return  # still inside its first-chunk window: nothing to reopen
         self._warmed_goal_ids.add(goal)
-        now = time.time_ns()
+        now = time.monotonic_ns()
         self._opened_by_runner_ns = now
         self._last_safe_ns = now
         self._window_opened_ns = now
@@ -455,7 +458,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         if live_ids - self._live_goal_ids or (result_only_ended and live_ids):
             # A new goal, or a goal queued behind a result-only goal that just ended
             # (the runner runs one at a time): it gets its own first-chunk window now.
-            now = time.time_ns()
+            now = time.monotonic_ns()
             self._last_safe_ns = now
             self._window_opened_ns = now
             self._chunk_seen_in_window = False
@@ -477,7 +480,9 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
         bound_s = float(msg.wall_bound_s)
         start_ns = int(msg.wall_start.sec) * 1_000_000_000 + int(msg.wall_start.nanosec)
-        if not math.isfinite(bound_s) or bound_s <= 0.0 or start_ns > time.time_ns():
+        # The runner's wall start, moved once to this node's monotonic clock.
+        age_ns = time.time_ns() - start_ns
+        if not math.isfinite(bound_s) or bound_s <= 0.0 or age_ns < 0:
             self.get_logger().warning(
                 f"safety.deadman_result_only_ignored rskill={msg.rskill_id!r} "
                 f"bound={bound_s!r} wall_start_ns={start_ns}"
@@ -495,14 +500,15 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             self._result_only_step.discard(next(iter(self._result_only)))
             self._result_only.pop(next(iter(self._result_only)))
         goal = bytes(msg.goal_uuid)
+        started_ns = time.monotonic_ns() - age_ns
         self._result_only[goal] = (
             str(msg.rskill_id),
-            start_ns,
-            start_ns + int(window_s * 1e9),
+            started_ns,
+            started_ns + int(window_s * 1e9),
         )
         if msg.ends_at_next_chunk:
             self._result_only_step.add(goal)
-            self._opened_by_runner_ns = time.time_ns()
+            self._opened_by_runner_ns = time.monotonic_ns()
         else:
             self._result_only_step.discard(goal)
         self.get_logger().info(
@@ -547,7 +553,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             return
         if not self._kernel_latched_seen:
             return
-        now = time.time_ns()
+        now = time.monotonic_ns()
         self._triggered = False
         self._kernel_latched_seen = False
         self._last_safe_ns = now
@@ -558,7 +564,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         """Timer callback: fire estop if the chunk stream is overdue."""
         if not self._armed or self._triggered or not self._window_open:
             return
-        now = time.time_ns()
+        now = time.monotonic_ns()
         if self._arm_sub is not None:
             # A live goal announced as publishing no chunks is bounded by its own
             # announced deadline instead, chunk or no chunk (a starting-pose move

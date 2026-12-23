@@ -57,6 +57,7 @@ from openral_core.schemas import Action, JointState, RobotDescription
 from openral_hal._base import (
     HALBase,
     _raw_floats,
+    refuse_a_row_not_placeable_by_position,
     require_supported_control_mode,
     resolve_staleness_limit_s,
 )
@@ -610,9 +611,10 @@ class RosControlHAL(HALBase):
         """Return the latest joint state snapshot.
 
         Raises:
-            ROSRuntimeError: If not connected.
-            ROSPerceptionStale: If the last reading is older than
-                ``staleness_limit_s``.
+            ROSRuntimeError: If not connected, or the state lacks one of the
+                robot's joints.
+            ROSPerceptionStale: If any joint's last reading is older than
+                ``staleness_limit_s``, or it has never been read.
 
         Returns:
             Latest ``JointState`` for all joints in ``description.joints``.
@@ -622,6 +624,8 @@ class RosControlHAL(HALBase):
         raw: dict[str, object] = {}
         if self._state_fn is not None:
             raw = self._state_fn()
+            if absent := self._joints_absent_from(raw):
+                raise self._absent_joints_error(absent)
 
         return JointState(
             name=self._joint_names,
@@ -629,6 +633,26 @@ class RosControlHAL(HALBase):
             velocity=_raw_floats(raw, "velocity", n),
             effort=_raw_floats(raw, "effort", n),
             stamp_ns=stamp_ns,
+        )
+
+    def _joints_absent_from(self, raw: dict[str, object]) -> list[str]:
+        """The ros2_control joints ``raw`` does not carry; a state without names is positional.
+
+        A positional state shorter than the robot lacks its last joints.
+        """
+        wanted = self.ros2_control_joint_names()
+        incoming = raw.get("name")
+        if isinstance(incoming, list):
+            heard = {str(n) for n in incoming}
+            return [n for n in wanted if n not in heard]
+        positions = raw.get("position")
+        return wanted[len(positions) if isinstance(positions, list) else 0 :]
+
+    def _absent_joints_error(self, absent: list[str]) -> ROSRuntimeError:
+        return ROSRuntimeError(
+            f"{self._joint_state_topic} is missing {len(absent)} joint(s) "
+            f"declared by '{self.description.name}': {absent}. Check that every "
+            "controller is active — each publishes its own joints."
         )
 
     def _fresh_sample_stamp_ns(self) -> int:
@@ -640,15 +664,22 @@ class RosControlHAL(HALBase):
         """
         self._require_connected("read_state")
         # With a transport attached, age is measured from the arrival of the
-        # newest joint state — the only thing that actually says whether the
-        # robot is still talking to us. Without one, the best available
+        # joint heard longest ago — the only thing that actually says whether
+        # the whole robot is still talking to us. Without one, the best available
         # reference is `connect()`; that is a liveness floor, not a freshness
         # check, and it is why a transport must supply `stamp_fn` on real
         # hardware. A transport that has received nothing yet reports 0.0,
         # which must read as "infinitely stale", never as "fresh at epoch".
         if self._stamp_fn is not None:
             last = self._stamp_fn()
-            age = float("inf") if last <= 0.0 else time.monotonic() - last
+            if last <= 0.0:
+                unheard = self._joints_absent_from(self._state_fn() if self._state_fn else {})
+                raise ROSPerceptionStale(
+                    f"no position has arrived on {self._joint_state_topic} for "
+                    f"{unheard or 'any joint'} of '{self.description.name}': the robot's pose "
+                    "is not known, so nothing is read in its place."
+                )
+            age = time.monotonic() - last
         else:
             age = time.monotonic() - self._last_state_time
         sample_age_s = age if self._stamp_fn is not None else 0.0
@@ -670,11 +701,15 @@ class RosControlHAL(HALBase):
         Raises:
             ROSRuntimeError: If not connected.
             ROSConfigError: If ``action.control_mode`` is not in the robot's
-                ``supported_control_modes``, or if the joint target dimensions
-                do not match the robot's joint count.
+                ``supported_control_modes``, if the joint target dimensions do
+                not match the robot's joint count, or if ``action.joint_names``
+                does not name every joint in the manifest's order (the row is
+                sent by position, so its zero padding would reach the motors).
         """
         self._require_connected("send_action")
         self._validate_action(action)
+        # The row goes to the controller by position, so it must cover every joint.
+        refuse_a_row_not_placeable_by_position(action, self._joint_names, type(self).__name__)
 
         # `joint_names` travels with the command so the transport forwards what
         # the HAL chose rather than keeping a second copy of the mapping that
@@ -1066,13 +1101,8 @@ class GroupedRosControlHAL(RosControlHAL):
             )
 
         index_of = {str(n): i for i, n in enumerate(incoming)}
-        absent = [n for n in self._ros2_names if n not in index_of]
-        if absent:
-            raise ROSRuntimeError(
-                f"{self._joint_state_topic} is missing {len(absent)} joint(s) "
-                f"declared by '{self.description.name}': {absent}. Check that every "
-                "controller is active — each publishes its own joints."
-            )
+        if absent := self._joints_absent_from(raw):
+            raise self._absent_joints_error(absent)
 
         def _reordered(key: str, *, absent: list[float]) -> list[float]:
             values = raw.get(key)
@@ -1101,29 +1131,6 @@ class GroupedRosControlHAL(RosControlHAL):
             effort=_reordered("effort", absent=[]),
             stamp_ns=stamp_ns,
         )
-
-    def _refuse_a_partial_action(self, action: Action) -> None:
-        """Refuse an action that does not command every controller.
-
-        A row whose ``joint_names`` cover only some joints (a one-arm slot dispatched
-        without a group, ``tick_group_size`` 1) is padded to full width with filler:
-        publishing it would drive the unnamed arm to the filler, and skipping the unnamed
-        controller would leave it running an earlier trajectory beside the new command.
-        Neither is a command anyone checked, so a partial command must arrive as a slot
-        group (ADR-0102), which composes every controller's target before publishing.
-
-        Raises:
-            ROSConfigError: If ``joint_names`` leaves any of the robot's joints unnamed.
-        """
-        if not action.joint_names:
-            return
-        unnamed = [j.name for j in self.description.joints if j.name not in set(action.joint_names)]
-        if unnamed:
-            raise ROSConfigError(
-                f"{type(self).__name__}: an ungrouped action must command every controller; "
-                f"it leaves {unnamed} unnamed. Send a partial command as a slot group "
-                "(tick_group_size > 1, ADR-0102)."
-            )
 
     def _refuse_a_frozen_group(self, position: list[float], velocity: list[float]) -> None:
         """Raise when one controller's joints have not changed for ``frozen_state_limit_s``.
@@ -1161,8 +1168,8 @@ class GroupedRosControlHAL(RosControlHAL):
                 one succeeded.
             ROSRuntimeError: If not connected.
             ROSConfigError: If the control mode is unsupported, the target width
-                does not match the manifest, or a gripper action arrives outside a
-                slot group.
+                does not match the manifest, a gripper action arrives outside a
+                slot group, or an ungrouped row does not name every joint.
         """
         self._require_connected("send_action")
 
@@ -1204,7 +1211,14 @@ class GroupedRosControlHAL(RosControlHAL):
             log.debug("hal.send_action.empty", robot=self.description.name)
             return
 
-        self._refuse_a_partial_action(action)
+        # A partial row would drive the unnamed arm to its padding, and skipping that
+        # arm's controller would leave it on an older trajectory beside the new command.
+        refuse_a_row_not_placeable_by_position(
+            action,
+            self._joint_names,
+            type(self).__name__,
+            stages_slot_groups=True,
+        )
         deadline = self.time_from_start_s(action)
         outbound = [
             (

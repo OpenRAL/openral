@@ -16,9 +16,10 @@ The safety envelope contract enforced here:
 
 * The robot manifest declares the **ceiling**.
 * Each rSkill manifest may declare a **tighter envelope**.
-* **Loosening beyond the robot ceiling is rejected at goal-acceptance**
-  (never silently honored) — ``compute_intersection`` raises
-  ``ROSConfigError``.
+* **Loosening beyond the robot ceiling is rejected** (never silently
+  honored) — ``compute_intersection`` raises ``ROSConfigError``.
+* The deploy launch passes the robot and the deploy scene only. An
+  rSkill's envelope is not enforced: nothing calls this at goal acceptance.
 
 CLAUDE.md §1.4 ("Explicit beats implicit"): the loader rejects, never
 clamps. A skill that asks for a max force higher than the robot's
@@ -246,13 +247,19 @@ def _check_box_subset(
     skill must declare a workspace **at most as large** as the robot's
     on every axis (i.e. ``skill_min >= robot_min`` and ``skill_max <=
     robot_max`` componentwise). When the robot leaves the box unset, the
-    skill may declare anything (the ceiling is unbounded).
+    skill may declare anything (the ceiling is unbounded). Called only when the
+    skill names the box, so ``None`` on both corners is an explicit ``null``:
+    it would remove the robot's box, and is refused like any other loosening.
     """
-    if skill_min is None and skill_max is None:
-        return
     if robot_min is None or robot_max is None:
         # The robot leaves the box unset: anything goes; nothing to compare.
         return
+    if skill_min is None and skill_max is None:
+        raise ROSConfigError(
+            f"{label} envelope sets workspace_box_{{min,max}}_xyz to null, which removes the "
+            f"robot ceiling {robot_min!r}..{robot_max!r}; loosening rejected. Omit the fields "
+            "to keep the robot's box."
+        )
     if skill_min is None or skill_max is None:
         raise ROSConfigError(
             f"{label} envelope declared one of workspace_box_{{min,max}}_xyz "

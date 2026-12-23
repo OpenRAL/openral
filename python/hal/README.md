@@ -213,6 +213,12 @@ after `reset_estop()` succeeds; `RESTART_REQUIRED` adapters reject
 `/openral/estop_cleared` and need a fresh lifecycle start and alignment — the
 procedure is in each `robots/<robot>/README.md` under "E-stop and recovery".
 
+The node listens to `/openral/estop` from the start of `configure` until `cleanup`, not only
+while active: a configured or deactivated HAL is still connected and may hold torque. A stop
+that arrives while `connect()` runs is applied right after it. A release that arrives while
+the node is not active is held (`openral_hal.estop_clear_held`) and applied on the next
+`activate`, unless another stop came in between.
+
 ### SO-100/SO-101: torque off when the HAL process dies
 
 `estop()` and `disconnect()` cut torque from inside the HAL process, so a
@@ -245,6 +251,38 @@ An STS3215 enabling torque drives to its
 `Goal_Position` register, which reads 0 after power-up. `connect()` wraps the bus's `enable_torque` so each servo first gets
 `Goal_Position := Present_Position`, read back, and refuses the torque-on on a
 mismatch.
+
+## A joint nobody reported is not read as 0.0
+
+`RosControlHAL.read_state` (UR, Franka, Sawyer, OpenArm, dual Rizon, Unitree) returns a pose
+only when every joint in the manifest has its own fresh reading. It raises
+`ROSPerceptionStale`, naming the joints, until each one has been heard, and again when one
+joint goes quiet for longer than `safety.joint_state_staleness_limit_s` while the others keep
+arriving.
+
+On `franka_panda` and `sawyer` this refuses every read today. Their manifests carry a
+synthetic gripper joint (`panda_gripper`, `right_gripper`) that the arm's
+`joint_state_broadcaster` does not publish; it used to read as 0.0. Until those manifests
+map the gripper to a real joint, `hal_mode:=real` publishes no HAL joint state on them.
+Neither has been run on hardware.
+
+## Partial rows are refused on real hardware
+
+An action row is always full width; `Action.joint_names` says which joints it commands and
+the other columns are zero padding (ADR-0102). The MuJoCo twins and `UnitreeHgRealHAL` hold
+the joints a row leaves out. The other real HALs (UR5e/UR10e, Franka, Sawyer, OpenArm, dual
+Rizon, SO-100/101, ALOHA, Galaxea A1) read the row by position and cannot hold a joint, so
+`send_action` raises `ROSConfigError` for a row that leaves out, repeats, misnames or
+reorders a joint, and nothing is sent. UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse
+one slot of a multi-slot tick.
+
+What this means on those robots today:
+
+- A MoveIt move (`approach_skill_id`, a move home) replays rows that name only the planned
+  joints. Where the manifest has a gripper joint, the HAL refuses the first waypoint and the
+  goal aborts with "not applied within ..."; the arm does not move. Leave
+  `approach_skill_id` unset there: the bounded starting-pose ramp commands every joint.
+- An rSkill whose `starting_pose` covers only some joints aborts the same way.
 
 ## Pairing with the ROS 2 lifecycle node
 

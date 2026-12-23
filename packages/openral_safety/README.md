@@ -16,10 +16,12 @@ this package is the Python seam around it.
 * **`SafetySupervisorNode`** — back-compat alias for
   `SafetyPassthroughNode`.
 * **`envelope_loader`** (`openral_safety/envelope_loader.py`) — pure
-  Python helper that intersects a `RobotDescription.safety` ceiling
-  with an optional `RSkillManifest.envelope` floor and writes the flat
-  YAML the C++ safety kernel reads at `on_configure()`. Rejects
-  loosening with `ROSConfigError`.
+  Python helper that tightens a `RobotDescription.safety` ceiling with
+  `DeployScene.safety` and returns the ROS parameters the C++ safety
+  kernel reads at `on_configure()`. Rejects loosening with
+  `ROSConfigError`. It can also intersect an `RSkillManifest.envelope`,
+  but no deploy path passes one: a skill's `envelope` is **not enforced**
+  today, and the skill runs at the robot and deploy-scene ceiling.
 * **`kernel_predicates`** (`openral_safety/kernel_predicates.py`) — the
   Python mirror of the C++ kernel's narrow phase
   (`cpp/openral_safety_kernel/src/collision.cpp`): the 15-axis SAT

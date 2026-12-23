@@ -26,10 +26,10 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 `/openral_deadman_watchdog`, `/openral_hardware_estop`.
 
 The deadman is driven to ACTIVE by `tools/lifecycle_autostart.py --required`,
-and **the graph shuts down if it does not get there — or if the node later
-exits non-zero.** Both the autostart and the node itself carry an
-`OnProcessExit` handler, so a crash after arming ends the deploy rather than
-leaving it running unprotected. The poll-based path is
+and **the graph shuts down if it does not get there, or if the node later
+exits for any reason.** Both the autostart and the node itself carry an
+`OnProcessExit` handler, so a crash after arming, or a SIGINT to the watchdog alone
+(which exits 0), ends the deploy rather than leaving it running unprotected. The poll-based path is
 the one the safety kernel uses, because a dropped `ACTIVATE` would leave a
 brake source silently in INACTIVE. `--required` turns "the node was never there"
 (an overlay built without this package) into a non-zero exit, which the
@@ -51,7 +51,7 @@ activation would E-stop and latch on every boot, so the node has an explicit gat
 |---|---|---|
 | `safe_action_deadline_s` | `0.2` | Maximum age of the newest `/openral/safe_action` before estop fires. `deploy_e2e.launch.py` overrides this to **8.0 s (sim) / 5.0 s (real)** — one VLA inference separates two consecutive chunks in a real rollout, so 0.2 s would fire mid-rollout. That override reuses the horizon the actuation path already applies to the same stream (`action_applied_timeout_s`); it is a deliberately conservative first value, and tightening it is a safety-WG decision backed by measured per-policy chunk gaps. |
 | `check_period_s` | `0.05` | Internal deadline-check timer period. |
-| `arm_status_topic` | `""` | Empty = **free-running**: the deadline is armed by `on_activate` and any silence past it fires. Non-empty names an `action_msgs/GoalStatusArray` topic — the deadline is evaluated only while some goal is ACCEPTED / EXECUTING / CANCELING. `deploy_e2e.launch.py` sets `/openral/execute_rskill/_action/status`, the runner's own action-status topic. |
+| `arm_status_topic` | `""` | Empty = **free-running**: the deadline is armed by `on_activate` and any silence past it fires. Non-empty names an `action_msgs/GoalStatusArray` topic — the deadline is evaluated only while some goal is ACCEPTED / EXECUTING / CANCELING, including one that was already live when the node was activated (it gets a first-chunk window from then). `deploy_e2e.launch.py` sets `/openral/execute_rskill/_action/status`, the runner's own action-status topic. |
 | `first_chunk_deadline_s` | `60.0` | Bound on goal-accepted → first chunk, covering a cold policy load. `deploy_e2e.launch.py` sets 120 s. Gated mode only. Reopened once per goal by the runner's `ExecuteRskill` feedback `state: "warming"` (sent after its in-goal arms-home move, whose chunks would otherwise count as the policy's first): the window restarts for that goal only, while it is live and has streamed. |
 | `result_only_topic` | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` from the rskill runner: a goal that publishes no chunks (a wrapped result-only rSkill, Nav2), with the runner's own wall bound. Gated mode only; empty disables it, so every goal keeps the first-chunk window. |
 | `result_only_grace_s` | `30.0` | Added to an announced bound: the runner's goal-accept wait (up to 15 s, not stoppable) and its cancel of the wrapped goal (up to 5 s + 5 s) can run past its budget. Must be finite and > 0, else configure fails. |
@@ -82,6 +82,9 @@ inherits the current status instead of waiting for the next transition.
 **Every suppressing guard is bounded.** A window that never produces a first
 chunk fires at `first_chunk_deadline_s` instead of waiting forever on a dead runner.
 
+Every deadline is measured on the monotonic clock, so an NTP step or a manual clock change
+neither hides a dead stream nor brakes a live one.
+
 **A goal that publishes no chunks (ADR-0127 Decision 5).** A wrapped result-only rSkill
 (Nav2's `navigate_to_pose`) runs its whole goal inside one runner step while the wrapped
 server moves the robot, so it never produces a chunk, and every such goal longer than
@@ -90,7 +93,8 @@ server moves the robot, so it never produces a chunk, and every such goal longer
 times `execution_wall_cap_factor` on sim time) and the wall-clock moment the budget
 started. While a goal so named is live, its window is that bound plus
 `result_only_grace_s`, counted from that start (a watchdog that restarts and receives the
-latched message does not open a fresh window) and capped by `result_only_max_s`. It
+latched message does not open a fresh window; the start is moved to the watchdog's
+monotonic clock once, on receipt) and capped by `result_only_max_s`. It
 applies whether or not a chunk was seen (a starting-pose move publishes some before the
 drive), and fires as `operation="result_only_goal"` with the skill in the
 `FailureTrigger`'s `rskill_id`. It stays bounded: a runner that dies mid-goal leaves the

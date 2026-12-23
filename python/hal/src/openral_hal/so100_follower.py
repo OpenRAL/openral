@@ -64,7 +64,11 @@ from openral_core.schemas import (
     UrdfAsset,
 )
 
-from openral_hal._base import HALBase, resolve_staleness_limit_s
+from openral_hal._base import (
+    HALBase,
+    refuse_a_row_not_placeable_by_position,
+    resolve_staleness_limit_s,
+)
 from openral_hal._sensor_wiring import with_sensors
 from openral_hal.feetech_torque_watcher import FeetechTorqueWatcher
 from openral_hal.protocol import EStopRecovery
@@ -765,11 +769,12 @@ class SO100FollowerHAL(HALBase):
     def reset_to_pose(self, pose: list[float]) -> None:
         """Ramp the real arm to ``pose`` with a slow linear interpolation.
 
-        The real-hardware counterpart of the sim arms' ``qpos`` snap
-        (``_mujoco_arm.reset_to_pose``): the ``rskill_runner_node`` calls the
-        HAL's ``/openral/<robot>/reset_to_pose`` service before the first
-        inference tick so the VLA starts from its manifest ``starting_pose``
-        instead of wherever the arm was left. A snap is fine for a simulator;
+        A direct-call maintenance helper for a script that owns the HAL. The
+        deploy graph never uses it: the lifecycle node opens no service for it
+        on a real arm, because it moves the arm outside the safety kernel and
+        blocks its caller until the ramp ends, so the caller cannot react to an
+        e-stop meanwhile. Skills reach their ``starting_pose`` through
+        ``/openral/candidate_action``. A snap is fine for a simulator;
         on real Feetech servos an instantaneous position command is a violent
         full-speed move, so this interpolates current → target at
         ``_RESET_STEP_HZ`` with the per-joint speed capped by
@@ -1124,7 +1129,10 @@ class SO100FollowerHAL(HALBase):
         chunk (``joint_targets[0]``).
 
         Raises:
-            ROSConfigError: If mode is unsupported or targets are missing.
+            ROSConfigError: If mode is unsupported, targets are missing, or
+                ``joint_names`` does not name every joint in bus order (the
+                step is read by position: a joint it leaves out would be
+                driven to its 0.0 padding).
         """
         if action.control_mode != ControlMode.JOINT_POSITION:
             raise ROSConfigError(
@@ -1139,4 +1147,5 @@ class SO100FollowerHAL(HALBase):
             raise ROSConfigError(
                 f"action.joint_targets[0] has {len(step)} values; SO-100 has {n} joints."
             )
+        refuse_a_row_not_placeable_by_position(action, list(_SO100_JOINT_NAMES), "SO100FollowerHAL")
         return _joint_values_to_lerobot(step)

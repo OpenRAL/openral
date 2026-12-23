@@ -242,7 +242,8 @@ class LaunchInvocation:
     controller can execute; real admits only the robot's declared
     ``supported_control_modes``)."""
     reset_to_pose_service: str
-    """Deprecated launch-compatibility value; startup motion uses checked actions."""
+    """Deprecated and unused: no longer passed to the launch. Startup motion uses checked
+    actions, and a real HAL serves no reset."""
     approach_skill_id: str
     """MoveIt approach rSkill id (e.g. ``OpenRAL/rskill-moveit-multi-motion``)
     forwarded into the launch as ``approach_skill_id:=…`` so the skill_runner
@@ -2117,7 +2118,6 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         f"hal_executable:={hal.executable}",
         f"hal_node_name:={hal.node_name}",
         "hal_params_file:=HAL_PARAMS_FILE_PLACEHOLDER",
-        f"reset_to_pose_service:={service}",
         f"dashboard_port:={dashboard_port}",
         # forward the deploy path so the reasoner's action-mode
         # palette gate matches the HAL this graph brings up. ``deploy sim``
@@ -4173,10 +4173,7 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     reset_to_pose_service: str | None = typer.Option(
         None,
         "--reset-to-pose-service",
-        help=(
-            "Deprecated launch-compatibility option; startup motion now uses "
-            "kernel-checked actions."
-        ),
+        help=("Deprecated and ignored; startup motion uses kernel-checked actions."),
     ),
     approach_skill_id: str | None = typer.Option(
         None,
@@ -4571,7 +4568,6 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
         f"hal_node_name=[bold]{invocation.hal.node_name}[/bold]"
     )
     _console.print(f"  robot_yaml:    {invocation.robot_yaml}")
-    _console.print(f"  reset_service:    {invocation.reset_to_pose_service}")
     _console.print(f"  approach_skill:   {invocation.approach_skill_id or '(checked joint ramp)'}")
     _console.print(f"  hal_params:    {invocation.hal_params}")
     _console.print(

@@ -179,6 +179,37 @@ def _joint_action() -> object:
     return Action(control_mode=ControlMode.JOINT_POSITION, horizon=1, joint_targets=[[0.1] * 16])
 
 
+def test_a_refused_partial_row_skips_the_tick_and_leaves_the_node_running() -> None:
+    """A gripper-ramp-shaped row reaches no controller and is not acknowledged as applied.
+
+    ``_on_safe_action`` publishes ``/openral/action_applied`` only for a tick that returns
+    ``True`` here, so the runner's bounded apply-wait turns the refusal into a typed abort.
+    """
+    from openral_core.schemas import Action, ControlMode
+
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_ur5e_partial_row")
+        transport = SimTransport(n_joints=6, controllers=[_UR_CONTROLLER])
+        hal = _ur5e(transport)
+        node._hal = cast(HAL, hal)
+        names = [j.name for j in hal.description.joints]
+        whole = Action(
+            control_mode=ControlMode.JOINT_POSITION, horizon=1, joint_targets=[[0.0] * 6]
+        )
+        partial = whole.model_copy(update={"joint_names": names[-1:]})
+        try:
+            assert node._send_action_traced(partial, source="test") is False
+            assert transport.call_count == 0
+            assert not node._estopped
+            assert node._send_action_traced(whole, source="test") is True
+            assert transport.call_count == 1
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
 def test_a_partial_fan_out_latches_the_node_and_stops_every_controller() -> None:
     """A send that reached one controller but not the rest is an e-stop, not a skipped tick."""
     rclpy.init()
@@ -261,6 +292,47 @@ def test_a_failing_estop_publish_does_not_undo_the_latch() -> None:
             assert node._heartbeat_status("openarm")[1] == "estop latched"
         finally:
             node._estop_pub = None
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_a_real_hal_gets_no_reset_to_pose_service() -> None:
+    """The real SO-101 HAL has ``reset_to_pose``; the node must not serve it.
+
+    That ramp bypasses the safety kernel and blocks the node's one executor thread, so
+    ``/openral/estop`` would wait for it. The arm is its digital twin at the serial boundary.
+    """
+    from pathlib import Path
+
+    from openral_core import RobotDescription
+    from openral_hal.so100_follower import SO100FollowerHAL
+    from openral_hal.so100_sim import SO100DigitalTwin, SO100DigitalTwinConfig
+    from rclpy.parameter import Parameter
+
+    robot_yaml = str(Path(__file__).resolve().parents[3] / "robots/so101_follower/robot.yaml")
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode(
+            "openral_hal_so101_real_reset",
+            parameter_overrides=[
+                Parameter("robot_yaml", value=robot_yaml),
+                Parameter("hal_mode", value="real"),
+            ],
+        )
+        hal = SO100FollowerHAL(
+            robot=SO100DigitalTwin(SO100DigitalTwinConfig()),
+            description=RobotDescription.from_yaml(robot_yaml),
+        )
+        hal.connect()
+        node._hal = cast(HAL, hal)
+        try:
+            assert callable(hal.reset_to_pose)
+            assert str(node.on_configure_post_hal()).endswith("SUCCESS")
+            services = dict(node.get_service_names_and_types_by_node(node.get_name(), "/"))
+            assert not [name for name in services if name.endswith("/reset_to_pose")]
+        finally:
+            hal.disconnect()
             node.destroy_node()
     finally:
         rclpy.try_shutdown()

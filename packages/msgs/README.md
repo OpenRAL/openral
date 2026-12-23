@@ -56,7 +56,7 @@ Instantaneous queries; none actuates.
 
 | File | Role |
 | --- | --- |
-| `ResetToPose` | Explicit maintenance/test command that snaps a HAL-managed simulator or invokes a HAL-owned pose reset. The skill runner does not use it for startup motion. |
+| `ResetToPose` | Explicit maintenance/test command that snaps a HAL-managed simulator. Not served with `hal_mode:=real`: the move would bypass the safety kernel. The skill runner does not use it for startup motion. |
 | `LocateInView` | Reasoner's `locate_in_view`: ask an on-demand open-vocabulary locator (LocateAnything / OmDet-Turbo) whether `query` is in the current frame of `camera`. `source_stamp_ns=0` = latest frame; nonzero requires that exact image and the reply echoes the stamp used. Returns `ObjectsMetadata` as `metadata_json`. Empty `failure_reason` means the check completed (including a valid no-match); nonempty means visibility is unknown, so `found=false` is then not evidence of absence. Optional `roi_norm_xyxy` crops before detection (boxes return in full-frame pixels); optional `min_score` lowers the floor for one call. |
 | `QueryScene` | Reasoner's `query_scene`: ask a scene VLM an open-ended question about the current view; returns free text. |
 | `QueryTaskProgress` | Reasoner's `query_task_progress`: ask the reward monitor for windowed progress/success over the co-active VLA's recent frames. Advisory. |

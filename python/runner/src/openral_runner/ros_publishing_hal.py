@@ -413,7 +413,8 @@ class ROSPublishingHAL:
                 if remaining <= 0.0:
                     raise ROSRuntimeError(
                         f"ROSPublishingHAL: {tick_label} {tick} was not applied within "
-                        f"{self._action_applied_timeout_s:g} s"
+                        f"{self._action_applied_timeout_s:g} s: the HAL refused it (its log "
+                        "says why) or is not running"
                     )
                 self._applied_condition.wait(timeout=min(remaining, _SAFETY_ABORT_POLL_S))
 

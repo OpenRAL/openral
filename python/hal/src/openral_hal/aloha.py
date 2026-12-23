@@ -109,7 +109,12 @@ from openral_core.schemas import (
     SimGripperDescription,
 )
 
-from openral_hal._base import HALBase, _raw_floats, resolve_staleness_limit_s
+from openral_hal._base import (
+    HALBase,
+    _raw_floats,
+    refuse_a_row_not_placeable_by_position,
+    resolve_staleness_limit_s,
+)
 from openral_hal._mujoco_arm import MujocoArmHAL
 from openral_hal._real_description import make_real_description
 from openral_hal.protocol import EStopRecovery
@@ -892,8 +897,9 @@ class AlohaHAL(HALBase):
             ROSPerceptionStale: If the joint-state stream is stale (``stamp_fn``
                 given), so the arms' pose is unknown.
             ROSConfigError: If ``action.control_mode`` is not
-                ``JOINT_POSITION``, the joint count is wrong, the sent step is
-                not finite, or a re-read finds a wrong operating mode. The
+                ``JOINT_POSITION``, the joint count is wrong, ``joint_names``
+                does not name every joint in order, the sent step is not
+                finite, or a re-read finds a wrong operating mode. The
                 gripper value is clamped to ``[0, 1]``.
         """
         self._require_connected("send_action")
@@ -910,6 +916,9 @@ class AlohaHAL(HALBase):
                     f"action.joint_targets[{step_idx}] has {len(step)} values "
                     f"but ALOHA exposes {n} joints."
                 )
+        # Both arms and grippers are always written, by position: a partial row's zero
+        # padding would drive the joints it does not name.
+        refuse_a_row_not_placeable_by_position(action, self._joint_names, "AlohaHAL")
 
         # Index layout — see class docstring.
         step = action.joint_targets[0]

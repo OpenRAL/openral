@@ -23,7 +23,10 @@ the two is guarded by
 
 The synthetic `panda_gripper` joint reports a normalised `[0, 1]` value
 (0 = fully closed, 1 = fully open); `MujocoArmHAL` translates to/from the MJCF
-gripper actuator (`ctrl_range` 0–255) and the two finger qpos.
+gripper actuator (`ctrl_range` 0–255) and the two finger qpos. The real arm's
+`joint_state_broadcaster` does not publish a joint of that name, so
+`FrankaPandaRealHAL.read_state` refuses (`ROSPerceptionStale`) until the
+manifest maps the gripper to a joint the driver reports.
 
 ## Why "physical robot only"
 

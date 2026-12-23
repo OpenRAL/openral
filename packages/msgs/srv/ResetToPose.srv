@@ -1,21 +1,15 @@
-# Snap a HAL-managed simulator (or, in the future, a real robot's
-# zero-gravity init) to a specific joint-position pose.
+# Snap a HAL-managed simulator to a specific joint-position pose.
 #
-# Used by the skill_runner_node F1 server before the first inference
-# tick of an ExecuteSkill goal: the runner reads the active rSkill's
-# manifest.starting_pose and calls this service so the simulator's
-# qpos matches the policy's training-distribution home pose. Without
-# the call, a pi0.5 checkpoint trained from a specific teleop home
-# sees an out-of-distribution state and drifts joints into their
-# mechanical stops within a few seconds.
+# Maintenance and test use only. The skill runner does not call it: it
+# reaches a skill's starting_pose through /openral/candidate_action and
+# the safety kernel. The HAL node does not serve it for a real robot
+# (hal_mode:=real), where the move would bypass the kernel.
 #
 # Request:
 #   pose — joint positions in the HAL's robot.yaml joint order,
 #          radians for arm joints. The HAL validates the length
-#          against its declared DoF count. A real HAL (SO-100/101) also
-#          refuses — never clips — a non-finite value or one outside the
-#          manifest's position_limits; the MuJoCo sim HAL snaps qpos
-#          without a limit check.
+#          against its declared DoF count and snaps qpos without a
+#          limit check.
 #
 # Response:
 #   success         — true iff every joint was set without violation.

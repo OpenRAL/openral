@@ -220,6 +220,7 @@ def test_gated_watchdog_is_quiet_before_any_goal_is_live(ros_context: None) -> N
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_gated_watchdog_fires_when_the_chunk_stream_dies_mid_goal(ros_context: None) -> None:
     """Goal live + chunks started + chunks stop → estop + TimeoutEvidence."""
     harness = _Harness(_gated_node("deadman_gate_fires"), "deadman_gate_fires")
@@ -240,6 +241,7 @@ def test_gated_watchdog_fires_when_the_chunk_stream_dies_mid_goal(ros_context: N
         harness.close()
 
 
+@pytest.mark.wall_clock
 @pytest.mark.parametrize(
     "terminal",
     [GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_CANCELED],
@@ -290,6 +292,44 @@ def test_a_goal_that_never_produces_a_first_chunk_is_bounded(ros_context: None) 
         harness.close()
 
 
+def test_a_goal_already_live_at_activate_is_watched(ros_context: None) -> None:
+    """The goal started while the node was inactive: its latched status is not sent again."""
+    harness = _Harness(
+        _gated_node("deadman_gate_late", first_chunk_deadline_s=0.4), "deadman_gate_late"
+    )
+    try:
+        assert harness.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: bool(harness.node._live_goal_ids))
+        assert harness.node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "first_chunk"
+        assert evidence["elapsed_s"] > 0.4, "the goal got less than a whole window"
+    finally:
+        harness.close()
+
+
+def test_a_goal_that_ended_before_activate_is_not_watched(ros_context: None) -> None:
+    """Neither a goal that ended while inactive nor one from before a cleanup opens a window."""
+    harness = _Harness(
+        _gated_node("deadman_gate_ended", first_chunk_deadline_s=0.2), "deadman_gate_ended"
+    )
+    try:
+        assert harness.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: bool(harness.node._live_goal_ids))
+        assert harness.node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.activate()
+        harness.idle(0.6)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
+@pytest.mark.wall_clock
 def test_a_slow_policy_load_inside_the_budget_is_not_braked(ros_context: None) -> None:
     """A cold VLA load between goal accept and first chunk must not fire."""
     node = _gated_node("deadman_slow_load", first_chunk_deadline_s=5.0)
@@ -305,6 +345,7 @@ def test_a_slow_policy_load_inside_the_budget_is_not_braked(ros_context: None) -
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_external_estop_suppresses_double_publish(ros_context: None) -> None:
     """An estop from another source latches this node rather than storming."""
     harness = _Harness(_gated_node("deadman_no_storm"), "deadman_no_storm")
@@ -322,6 +363,7 @@ def test_external_estop_suppresses_double_publish(ros_context: None) -> None:
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_the_latch_is_released_when_safety_status_reports_recovery(ros_context: None) -> None:
     """After an estop + reset, the watchdog must arm again.
 
@@ -356,6 +398,7 @@ def test_the_latch_is_released_when_safety_status_reports_recovery(ros_context: 
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_still_latched_safety_status_does_not_release_the_latch(ros_context: None) -> None:
     """Only a cleared SafetyStatus re-arms; a latched one must not."""
     harness = _Harness(_gated_node("deadman_rearm_denied"), "deadman_rearm_denied")
@@ -399,6 +442,7 @@ def test_the_live_goal_status_set_matches_the_real_message_constants() -> None:
         assert terminal not in live
 
 
+@pytest.mark.wall_clock
 def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_it(
     ros_context: None,
 ) -> None:
@@ -449,6 +493,7 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_stale_safety_status_is_unknown_and_cannot_release_the_latch(ros_context: None) -> None:
     """HZ-0096-1: a sample older than the liveness window is not evidence of anything."""
     harness = _Harness(_gated_node("deadman_stale_status"), "deadman_stale_status")
@@ -472,6 +517,7 @@ def test_a_stale_safety_status_is_unknown_and_cannot_release_the_latch(ros_conte
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_second_goal_gets_its_own_first_chunk_budget_when_the_gap_is_coalesced(
     ros_context: None,
 ) -> None:
@@ -587,6 +633,7 @@ def test_a_result_only_goal_is_bounded_by_its_announced_bound_not_the_first_chun
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_chunk_before_the_drive_does_not_shrink_a_result_only_window(
     ros_context: None,
 ) -> None:
@@ -606,6 +653,7 @@ def test_a_chunk_before_the_drive_does_not_shrink_a_result_only_window(
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_planning_step_is_bounded_by_its_plan_then_the_stream_deadline_applies_again(
     ros_context: None,
 ) -> None:
@@ -629,6 +677,7 @@ def test_a_planning_step_is_bounded_by_its_plan_then_the_stream_deadline_applies
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_chunk_already_in_flight_does_not_end_a_planning_step(ros_context: None) -> None:
     """Review of #798: the replay's last chunk reaches the deadman through the kernel, after
     the runner's own announcement; it must not end the step window it was sent before."""
@@ -645,6 +694,7 @@ def test_a_chunk_already_in_flight_does_not_end_a_planning_step(ros_context: Non
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_a_planning_step_that_never_returns_is_still_braked(ros_context: None) -> None:
     """A plan that hangs (or a runner that dies in it) is braked at its bound plus grace."""
     node = _result_only_node("deadman_plan_hang", grace_s=0.2)
@@ -798,6 +848,7 @@ def _feedback_pub(harness: _Harness) -> Any:
     return pub
 
 
+@pytest.mark.wall_clock
 def test_a_warming_policy_after_the_home_move_gets_the_first_chunk_budget(
     ros_context: None,
 ) -> None:
@@ -819,6 +870,7 @@ def test_a_warming_policy_after_the_home_move_gets_the_first_chunk_budget(
         harness.close()
 
 
+@pytest.mark.wall_clock
 def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
     ros_context: None,
 ) -> None:
@@ -848,5 +900,66 @@ def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
         feedback.publish(_warming())  # a second warming in the same goal: not again
         harness.idle(0.05)
         assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def _step_wall_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Move the host's wall clock as an NTP correction or a manual set would."""
+    real_ns = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: real_ns() + int(seconds * 1e9))
+
+
+@pytest.mark.wall_clock
+def test_a_backward_clock_step_does_not_blind_the_deadman(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream dies as the host clock is set back an hour: the brake is still on time."""
+    harness = _Harness(_gated_node("deadman_clock_back"), "deadman_clock_back")
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        for _ in range(100):
+            if harness.node._chunk_seen_in_window:
+                break
+            harness.stream(0.02)
+        assert harness.node._chunk_seen_in_window
+        assert harness.estop == []
+        _step_wall_clock(monkeypatch, -3600.0)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def test_a_backward_clock_step_does_not_extend_an_announced_window(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _ResultOnlyHarness(
+        _result_only_node("deadman_clock_result_only"), "deadman_clock_result_only"
+    )
+    try:
+        harness.announce(1, 0.3)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(1,)))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        _step_wall_clock(monkeypatch, -3600.0)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def test_a_forward_clock_step_is_not_a_lost_stream(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(
+        _gated_node("deadman_clock_forward", first_chunk_deadline_s=30.0), "deadman_clock_forward"
+    )
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        _step_wall_clock(monkeypatch, 3600.0)
+        harness.idle(0.3)
+        assert harness.estop == []
     finally:
         harness.close()

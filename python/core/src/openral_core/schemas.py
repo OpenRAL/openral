@@ -11158,14 +11158,12 @@ class RSkillManifest(BaseModel):
     actions: list[RSkillAction] = Field(min_length=1)
     objects: list[str] = Field(default_factory=list)
     scenes: list[str] = Field(default_factory=list)
-    # Optional per-skill safety envelope, enforced by the C++ safety
-    # kernel. When set, the kernel enforces the *intersection* with the
-    # robot ceiling at goal acceptance (envelope_loader.py): every field that
-    # is tighter than the robot's wins; any field that LOOSENS the robot
-    # ceiling causes the loader to reject the skill with ROSConfigError
-    # (never silently honored — CLAUDE.md §1.1 / §1.4). Pre-existing skill
-    # manifests without this field continue to load unchanged; they inherit
-    # the full robot ceiling.
+    # Optional per-skill safety envelope. DECLARED, NOT ENFORCED: the kernel is
+    # configured once, at launch, from the robot ceiling and the deploy scene, and
+    # nothing reads this field when a goal is accepted, so the skill runs at that
+    # ceiling. ``envelope_loader.compute_intersection`` can intersect it (the
+    # tighter value wins, a loosening raises ROSConfigError), but no deploy path
+    # passes it a skill. To tighten a deployment, use ``DeployScene.safety``.
     envelope: SafetyEnvelope | None = None
 
     @field_validator("benchmarks")

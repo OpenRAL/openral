@@ -266,6 +266,49 @@ def test_the_deadman_autostart_is_required_and_shuts_the_graph_down_on_failure(
     )
 
 
+@pytest.mark.parametrize("returncode", [0, 1, -2, -9])
+@pytest.mark.parametrize("hal_mode", ["sim", "real"])
+def test_the_graph_does_not_outlive_its_deadman(hal_mode: str, returncode: int) -> None:
+    """Any exit of the watchdog node ends the graph, a clean one included.
+
+    ``deadman_watchdog_node`` returns 0 when it alone is SIGINT'd, and the graph then ran
+    on with no independent E-stop source. While the graph is already going down, its exit
+    is expected and adds nothing.
+    """
+    from launch import LaunchContext
+    from launch.actions import RegisterEventHandler, Shutdown
+    from launch.event_handlers import OnProcessExit
+    from launch.events.process import ProcessExited
+
+    entities = _compose(hal_mode)
+    event = ProcessExited(
+        action=_lifecycle_nodes(entities)["openral_deadman_watchdog"],
+        name="openral_deadman_watchdog",
+        cmd=["deadman_watchdog_node"],
+        cwd=None,
+        env=None,
+        pid=4243,
+        returncode=returncode,
+    )
+    handlers = [
+        e.event_handler
+        for e in entities
+        if isinstance(e, RegisterEventHandler)
+        and isinstance(getattr(e, "event_handler", None), OnProcessExit)
+        and e.event_handler.matches(event)
+    ]
+    assert len(handlers) == 1
+
+    running = handlers[0].handle(event, LaunchContext()) or []
+    assert any(isinstance(a, Shutdown) for a in running), (
+        f"the deadman exited {returncode} and the graph kept running"
+    )
+
+    stopping = LaunchContext()
+    stopping._set_is_shutdown(True)
+    assert not handlers[0].handle(event, stopping)
+
+
 def test_the_pendant_is_not_autostarted_when_no_device_is_declared() -> None:
     """Its expected refusal must not become the noise a real failure hides in.
 
