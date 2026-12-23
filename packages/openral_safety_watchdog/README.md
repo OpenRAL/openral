@@ -18,6 +18,27 @@ GPIO relay / USB pendant ──(rising edge, or read failure)─▶ hardware_est
 served by `openral_safety`'s supervisor node and by the C++ kernel) is the only
 recovery path (CLAUDE.md §1.1, §3).
 
+## A stop is repeated until the kernel has it
+
+`/openral/estop` is VOLATILE, so a stop sent before the kernel's subscription is matched is
+lost (matching took up to 4 s on Fast DDS). Both nodes here and the human forwarder therefore
+stop through `stop_repeater.StopRepeater`: at once, then every 0.2 s until
+`/openral/safety_status`, received after the stop, says latched with a higher `stop_epoch`
+(`openral_core.stop_epoch.StopAcknowledgement`, the dashboard's rule). The `FailureTrigger` is
+sent once.
+
+- **A reset holds.** Repeats end for good at that confirmation. Before it the kernel refuses a
+  reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;
+  keep it above 0.2 s). A release of a newer stop on `/openral/estop_cleared` ends them too, for a
+  node that was held up and missed the latch.
+- **A kernel that never answers** keeps being sent the stop while the node is configured, also
+  after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
+  with the number of subscribers and kernel statuses. A kernel that comes back is latched by the
+  first repeat it receives.
+
+This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
+nodes do not start, and the deploy refuses to run without its deadman.
+
 ## Bringup
 
 Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.py`
@@ -157,7 +178,7 @@ source exists:
 
 A read that *raises* is not a "not pressed" answer either. An unplugged pendant
 or a driver fault means the state is unknown, and for a brake source unknown
-fails closed: `_poll` catches the error, fires the estop once with
+fails closed: `_poll` catches the error, sends one (repeated until confirmed) stop with
 `HumanEvidence(reason="read_failed")`, and latches so a persistently broken
 driver cannot storm the topic. Letting the exception escape would kill the timer
 and take this E-stop source off the graph with no estop and no diagnostic.
@@ -183,6 +204,10 @@ other E-stop sources.
   publish through an injected device state source, the fail-closed brake on a
   read that raises, and a button held across activation braking on the first
   active poll.
+* `test/test_stop_repeater.py` — the repeat ends only at a latched, newer epoch; a restarted
+  kernel does not end it; a source that was held up does not undo a reset.
+* `tests/integration/test_estop_repeats_until_confirmed_live.py` — all three sources stop before
+  the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs).
 * `test/test_parameter_guard.py` — a peer's `set_parameters` on a configured
   deadman is refused over the real service and the deadlines stay put, also
   across cleanup → configure; a failed hardware-estop configure locks too; a

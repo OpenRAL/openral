@@ -5,7 +5,8 @@ Bridges a hardware estop source (GPIO relay via libgpiod, or a USB HID
 pendant via /dev/input) onto ``/openral/estop``. Polls the device at
 ``poll_rate_hz`` (default 100 Hz) and publishes
 ``std_msgs/Empty`` + ``FailureTrigger(KIND_HUMAN, SEVERITY_ABORT,
-HumanEvidence(channel="hardware_pendant"))`` on the rising edge.
+HumanEvidence(channel="hardware_pendant"))`` on the rising edge. The stop is repeated until
+the safety kernel confirms it (``stop_repeater``), the trigger is sent once.
 
 The actual device driver is opaque to this node — the
 ``HardwareEstopNode._read_pressed`` hook is overridden by per-vendor
@@ -25,7 +26,7 @@ ACTIVE and polling a stub that always answers "not pressed" is not.
 A read that *raises* is also not a "not pressed" answer. An unplugged pendant
 or a driver fault means the state is unknown, and for a brake source unknown
 fails closed: :meth:`HardwareEstopNode._poll` catches the error, fires the
-estop once, and latches so a persistently broken driver cannot storm the topic.
+one stop, and latches so a persistently broken driver cannot storm the topic.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
+from openral_safety_watchdog.stop_repeater import StopRepeater
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
 __all__ = ["DEFAULT_POLL_RATE_HZ", "HardwareEstopNode", "main"]
@@ -87,7 +89,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         self._params_locked = False
         install_parameter_guard(self, lambda: self._params_locked)
 
-        self._estop_pub: Any = None
+        self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
         self._timer: Any = None
         self._last_pressed: bool = False
@@ -128,11 +130,10 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
             )
             return TransitionCallbackReturn.FAILURE
         from openral_msgs.msg import FailureTrigger
-        from std_msgs.msg import Empty
 
-        from openral_safety_watchdog._qos import estop_qos, failure_qos
+        from openral_safety_watchdog._qos import failure_qos
 
-        self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos())
+        self._stop = StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos()
         )
@@ -163,9 +164,9 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        if self._estop_pub is not None:
-            self.destroy_publisher(self._estop_pub)
-            self._estop_pub = None
+        if self._stop is not None:
+            self._stop.close()
+            self._stop = None
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None
@@ -247,12 +248,11 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
         self._last_pressed = pressed
 
     def _fire_estop(self, reason: str = "pressed") -> None:
-        """Publish std_msgs/Empty + FailureTrigger(KIND_HUMAN)."""
+        """Stop, repeated until the kernel confirms it, + one FailureTrigger(KIND_HUMAN)."""
         from openral_msgs.msg import FailureTrigger
-        from std_msgs.msg import Empty
 
-        assert self._estop_pub is not None and self._failure_pub is not None
-        self._estop_pub.publish(Empty())
+        assert self._stop is not None and self._failure_pub is not None
+        self._stop.stop()
 
         channel = (
             self.get_parameter("channel_label").get_parameter_value().string_value

@@ -99,6 +99,8 @@ TARGETS=(
     # the colcon overlay for openral_safety / openral_safety_watchdog /
     # openral_human_estop executables, so only this image can run it.
     tests/integration/test_estop_watchdog_graph_live.py
+    # ADR-0140: a stop sent before the kernel runs is repeated until it latches, on both RMWs.
+    tests/integration/test_estop_repeats_until_confirmed_live.py
     tests/integration/test_safety_status_latched_topic.py
     tests/integration/test_perception_overlay_live_topic.py
     # ADR-0097 place-witness attachment barrier. A bumped revision on an

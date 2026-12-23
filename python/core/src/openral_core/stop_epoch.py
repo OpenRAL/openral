@@ -23,7 +23,8 @@ latched until it is restarted. A kernel restarted after the wall clock stepped b
 below what this node knows: restart this node too.
 
 The same count tells whoever publishes a stop whether the kernel acted on it
-(``StopAcknowledgement``): the dashboard's E-STOP and ``openral jog start``.
+(``StopAcknowledgement``): the dashboard's E-STOP, ``openral jog start``, and the sources that
+repeat a stop until the kernel has it (deadman watchdog, hardware pendant, human forwarder).
 """
 
 from __future__ import annotations
@@ -153,3 +154,26 @@ class StopAcknowledgement:
             self._before = status
             return False
         return status.acknowledges_after(self._before)
+
+    def by_release(self, stop_epoch: int, reason: str) -> bool:
+        """Whether a ``/openral/estop_cleared`` shows a stop counted since, then released.
+
+        Someone who repeats a stop must end here too: the latched status between the stop and
+        a person's reset can be missed, and one more repeat would undo that reset. A grant
+        that found nothing latched proves no stop (a restarted kernel answers so), and before
+        any status there is nothing to compare with: neither ends it, so the stop goes on.
+
+        Example:
+            >>> ack = StopAcknowledgement(KernelStatus(4, False, 100))
+            >>> ack.by_release(100, "estop_reset")  # granted before the stop
+            False
+            >>> ack.by_release(900, "not_latched")
+            False
+            >>> ack.by_release(101, "estop_reset")
+            True
+        """
+        return (
+            self._before.received > 0
+            and stop_epoch > self._before.stop_epoch
+            and reason != "not_latched"
+        )

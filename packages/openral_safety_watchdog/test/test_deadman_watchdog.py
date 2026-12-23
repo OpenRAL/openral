@@ -90,7 +90,9 @@ def _status(*statuses: int, ids: tuple[int, ...] | None = None) -> GoalStatusArr
     return array
 
 
-def _safety_status(helper: Any, *, latched: bool, age_s: float = 0.0) -> SafetyStatus:
+def _safety_status(
+    helper: Any, *, latched: bool, age_s: float = 0.0, epoch: int = 0
+) -> SafetyStatus:
     """A SafetyStatus reporting the kernel's latch state, stamped ``age_s`` ago."""
     from rclpy.duration import Duration
 
@@ -99,6 +101,7 @@ def _safety_status(helper: Any, *, latched: bool, age_s: float = 0.0) -> SafetyS
     msg.drop_reason = SafetyStatus.DROP_NONE
     msg.detail = "test"
     msg.header.stamp = (helper.get_clock().now() - Duration(seconds=age_s)).to_msg()
+    msg.stop_epoch = epoch
     return msg
 
 
@@ -467,7 +470,7 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
         next_refresh = 0.0
         while time.time() < deadline:
             if time.time() >= next_refresh:
-                harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+                harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=100))
                 next_refresh = time.time() + 0.2  # faster than 1 Hz, to be adversarial
             harness.executor.spin_once(timeout_sec=0.02)
 
@@ -476,12 +479,13 @@ def test_a_liveness_refresh_cannot_release_the_latch_before_the_kernel_confirms_
             f"expected exactly one brake, got {len(timeouts)} — a liveness refresh "
             "released the latch and the watchdog re-fired"
         )
-        assert len(harness.estop) == 1
+        # One stop, but the kernel has not confirmed it: it is repeated (``StopRepeater``).
+        assert len(harness.estop) > 1
 
         # Now the kernel confirms the latch, then the operator clears it: release.
-        harness.status_pub.publish(_safety_status(harness.helper, latched=True))
+        harness.status_pub.publish(_safety_status(harness.helper, latched=True, epoch=101))
         harness.idle(0.1)
-        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=101))
         harness.idle(0.1)
         harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(7,)))
         harness.stream(0.15)
