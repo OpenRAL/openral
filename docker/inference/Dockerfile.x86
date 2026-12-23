@@ -367,6 +367,7 @@ RUN bash -lc 'set -eo pipefail \
                           openral_octomap_bridge \
                           openral_perception_ros \
                           openral_nav2_bringup \
+                          openral_slam_bringup \
         --cmake-args -DPython3_EXECUTABLE=/workspace/.venv/bin/python \
                      -DCMAKE_C_COMPILER=/usr/bin/gcc \
                      -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
