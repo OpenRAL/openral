@@ -151,10 +151,11 @@ def test_record_launch_has_execute_process() -> None:
 
 def test_each_recording_gets_its_own_directory_by_default() -> None:
     """``ros2 bag record --output`` refuses an existing directory: a fixed name records once."""
+    ld = _load_record_launch().generate_launch_description()  # skips without ROS 2
+
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
 
-    ld = _load_record_launch().generate_launch_description()
     arg = next(
         a for a in ld.entities if isinstance(a, DeclareLaunchArgument) and a.name == "output_dir"
     )
