@@ -77,10 +77,10 @@ def _cleared(node: Any, reason: str, epoch: int) -> None:
     node._on_estop_cleared(EstopCleared(stop_epoch=epoch, reason=reason))
 
 
-def _prompt(node: Any, text: str, source: str = "dashboard") -> None:
+def _prompt(node: Any, text: str, source: str = "dashboard", metadata: str = "") -> None:
     from openral_msgs.msg import PromptStamped
 
-    msg = PromptStamped(text=text)
+    msg = PromptStamped(text=text, metadata_json=metadata)
     msg.header.frame_id = source
     node._on_prompt(msg)
 
@@ -105,28 +105,80 @@ def _stop_and_reset(node: Any) -> None:
     _cleared(node, "estop_reset", _EPOCH + 1)
 
 
-def test_a_plain_new_goal_after_a_stop_replaces_the_mission(node: Any) -> None:
+@pytest.mark.parametrize(
+    ("said", "metadata"),
+    [
+        ("put everything down and go home", '{"new_goal": true}'),
+        ("New goal: put everything down and go home", ""),
+    ],
+    ids=["marked-by-the-sender", "typed"],
+)
+def test_a_marked_goal_after_a_stop_replaces_the_mission(
+    node: Any, said: str, metadata: str
+) -> None:
     node._renderer.mission.record_attempt(rskill_id=_SKILL)
     _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
     _prompt(node, "then stack the plates")  # said while stopped
     _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
     assert '"pick the cube' in (node._renderer.awaiting_operator or ""), "say what continue means"
-    _prompt(node, "put everything down and go home")
+    _prompt(node, said, metadata=metadata)
     assert not node._renderer.operator_hold.held
     [task] = node._renderer.mission.tasks
     assert task.text == "put everything down and go home"
     assert [p.text for p in node._renderer.prompts] == ["put everything down and go home"]
 
 
-@pytest.mark.parametrize("text", ["ok", "no", "don't continue", "continue with the red one"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ok",
+        "don't move",
+        "wait, my hand is in there",
+        "what happened?",
+        "continue with the red one",
+        "put everything down and go home",
+        "nicht bewegen, meine Hand ist noch drin",
+    ],
+)
 def test_an_unclear_reply_after_a_stop_moves_nothing_and_asks_again(node: Any, text: str) -> None:
     _stop_and_reset(node)
     _prompt(node, text)
+    assert "I will not move until you tell me to" in (node._renderer.awaiting_operator or "")
     assert node._renderer.operator_hold.held
     assert node._renderer.mission.active().text.startswith("pick the cube")
     assert text in (node._renderer.awaiting_operator or "")
     _prompt(node, "Continue.")
     assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+def test_a_continue_to_an_old_question_does_not_outlive_a_newer_stop(node: Any) -> None:
+    _stop_and_reset(node)
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 2)
+    _prompt(node, "continue")
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 2)
+    _cleared(node, "estop_reset", _EPOCH + 2)
+    assert node._renderer.operator_hold.held
+    assert '"pick the cube' in (node._renderer.awaiting_operator or "")
+
+
+def test_an_idle_robot_that_was_stopped_starts_only_a_marked_goal(node: Any) -> None:
+    """No mission to go on with, and a warning is still not a goal."""
+    node._renderer.set_mission(None)
+    _stop_and_reset(node)
+    for text in ("wait, my hand is in there", "continue"):
+        _prompt(node, text)
+        assert node._renderer.operator_hold.held and node._renderer.mission is None
+        assert "new goal:" in (node._renderer.awaiting_operator or "")
+    _prompt(node, "new goal: wave")
+    assert not node._renderer.operator_hold.held
+    assert [t.text for t in node._renderer.mission.tasks] == ["wave"]
+
+
+@pytest.mark.parametrize("text", ["don't move", "stack the plates"])
+def test_text_said_while_stopped_does_not_become_the_mission(node: Any, text: str) -> None:
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _prompt(node, text)
     assert node._renderer.mission.active().text.startswith("pick the cube")
 
 

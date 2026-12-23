@@ -70,7 +70,8 @@ def prompt_command(
             "Mark this prompt as a NEW goal that replaces the reasoner's current "
             "mission. Without it, a prompt sent while a mission is in progress is "
             "treated as conversational context (an answer to a reasoner question, "
-            "a hint) and does NOT rebuild the task queue."
+            "a hint) and does NOT rebuild the task queue. After a stop, a goal without it "
+            "starts nothing."
         ),
     ),
     correlation_id: str | None = typer.Option(

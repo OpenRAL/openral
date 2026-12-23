@@ -31,10 +31,12 @@ __all__ = [
     "is_operator_prompt",
     "is_startup_prompt",
     "judged_prompt_is_task",
+    "mark_new_goal",
     "prompt_correlation_id",
     "reply_after_stop",
     "should_rebuild_mission",
     "task_step_without_verifier",
+    "typed_new_goal",
 ]
 
 # Prompt frame_ids the reasoner re-publishes onto /openral/prompt for its OWN
@@ -120,74 +122,64 @@ _CONTINUE_RE = re.compile(
     r"(?: (?:with )?(?:the|your) (?:mission|task))?"
     r"(?: (?:please|now))*"
 )
-_CONTINUE_WORD_RE = re.compile(
-    r"\b(?:continu\w*|resum\w*|proceed\w*|carry(?:ing)? on|go(?:ing)? on|keep going)\b"
-)
-_NO_GOAL_WORDS = frozenset(
-    [
-        "yes",
-        "yeah",
-        "yep",
-        "ok",
-        "okay",
-        "sure",
-        "fine",
-        "good",
-        "all",
-        "right",
-        "alright",
-        "no",
-        "nope",
-        "not",
-        "yet",
-        "dont",
-        "do",
-        "it",
-        "that",
-        "stop",
-        "wait",
-        "hold",
-        "on",
-        "go",
-        "ahead",
-        "please",
-        "now",
-        "thanks",
-        "thank",
-        "you",
-        "done",
-        "ready",
-        "cancel",
-    ]
-)
+# "New goal: wave". The words must open the text and a mark must follow them: "is there a new
+# goal?" and "new goals are fine" are not one.
+_NEW_GOAL_RE = re.compile(r"\s*new goal\s*[:,.;\u2013\u2014-]\s*(?=.*\w)(.*\S)", re.I | re.S)
+
+
+def mark_new_goal(metadata_json: str) -> str:
+    """A prompt's ``metadata_json`` with ``"new_goal": true`` in it, the rest kept.
+
+    Example:
+        >>> mark_new_goal('{"source": "cli"}'), mark_new_goal("")
+        ('{"new_goal": true, "source": "cli"}', '{"new_goal": true}')
+    """
+    try:
+        parsed = json.loads(metadata_json)
+    except json.JSONDecodeError:
+        parsed = None
+    kept = parsed if isinstance(parsed, dict) else {}
+    return json.dumps({**kept, "new_goal": True}, sort_keys=True)
+
+
+def typed_new_goal(text: str) -> str | None:
+    """The goal in a text that opens with "new goal:", or ``None``.
+
+    The typed or spoken form of the ``new_goal`` mark, for a person at a text box that has no
+    such button.
+
+    Example:
+        >>> typed_new_goal("New goal: put the cup down"), typed_new_goal("new goal, wave")
+        ('put the cup down', 'wave')
+        >>> typed_new_goal("no new goal: wait"), typed_new_goal("new goal:"), typed_new_goal("wave")
+        (None, None, None)
+    """
+    match = _NEW_GOAL_RE.fullmatch(text.rstrip())
+    return match.group(1) if match else None
 
 
 def reply_after_stop(text: str, metadata_json: str) -> Literal["continue", "new_goal", "unclear"]:
-    """What an operator's prompt says about a mission held after a stop.
+    """What an operator's prompt says to a robot that waits for its operator after a stop.
 
-    The words decide, never the model. ``continue`` only when that is all they say.
-    ``new_goal`` when marked so, or when they read as a goal of their own. Otherwise
-    ``unclear``: one word, a bare yes / no / wait, or a go-on with something added to it.
+    ``new_goal`` only when marked so (``new_goal`` in the metadata, or ``typed_new_goal``);
+    ``continue`` only when that is all it says. Every other text is ``unclear`` and moves
+    nothing: no list of words tells a warning ("my hand is in there") from a goal.
 
     Example:
         >>> reply_after_stop("Continue, please.", ""), reply_after_stop("carry on", "")
         ('continue', 'continue')
-        >>> reply_after_stop("put everything down and go home", "")
-        'new_goal'
-        >>> reply_after_stop("ok go ahead", ""), reply_after_stop("don't continue", "")
+        >>> reply_after_stop("don't move", ""), reply_after_stop("go home", "")
         ('unclear', 'unclear')
-        >>> reply_after_stop("wave", ""), reply_after_stop("wave", '{"new_goal": true}')
-        ('unclear', 'new_goal')
+        >>> (
+        ...     reply_after_stop("go home", '{"new_goal": true}'),
+        ...     reply_after_stop("New goal: wave", ""),
+        ... )
+        ('new_goal', 'new_goal')
     """
-    if _marks_new_goal(metadata_json):
+    if _marks_new_goal(metadata_json) or typed_new_goal(text) is not None:
         return "new_goal"
-    said = " ".join(re.findall(r"\w+", re.sub(r"['\u2019]", "", text.casefold())))
-    if _CONTINUE_RE.fullmatch(said):
-        return "continue"
-    words = said.split()
-    if not words[1:] or _CONTINUE_WORD_RE.search(said) or _NO_GOAL_WORDS.issuperset(words):
-        return "unclear"
-    return "new_goal"
+    said = " ".join(re.findall(r"\w+", text.casefold()))
+    return "continue" if _CONTINUE_RE.fullmatch(said) else "unclear"
 
 
 def forgets_conversation(*, previous: MissionState | None, asked: bool, metadata_json: str) -> bool:

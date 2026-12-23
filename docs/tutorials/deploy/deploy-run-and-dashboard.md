@@ -274,7 +274,8 @@ it joined, and exits 3 otherwise, so a typo cannot reach another robot. An
 exported `ROS_DOMAIN_ID` still wins over `--robot`.
 
 A prompt arriving mid-mission is conversational context (an answer or a hint) and
-does not rebuild the queue. To replace the mission, add `--new-goal`:
+does not rebuild the queue. To replace the mission, add `--new-goal` (or, at a text box, begin
+the text with "new goal:"). After an e-stop reset a goal starts only when marked this way:
 
 ```bash
 uv run openral prompt --robot so101_follower --new-goal "stop that, clear the table instead"
@@ -346,6 +347,7 @@ Then export
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
 | `openral prompt` exits 3 | That robot's HAL node is not on the graph the command joined; check `--robot` and the `ros scope:` line. |
 | `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop the safety kernel never received, so no release covers it. Restart the deploy. |
+| "... starts nothing while I wait" | The robot was stopped. Answer exactly `continue`, or mark the goal: `--new-goal`, or begin with `new goal:`. |
 | Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |
 

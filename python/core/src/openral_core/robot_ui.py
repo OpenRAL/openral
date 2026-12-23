@@ -172,7 +172,8 @@ _PROMPT_SCHEMA: dict[str, Any] = {
         # The id the mission this prompt starts will carry; the dashboard makes one when absent.
         # ``(?![\s\S])`` is "end of text" in Python and in a browser alike; ``$`` is not.
         "correlation_id": {"type": "string", "pattern": f"^{CORRELATION_ID_PATTERN}(?![\\s\\S])"},
-        # Replace a mission in progress (``should_rebuild_mission``), not a reply to it.
+        # Replace a mission in progress (``should_rebuild_mission``), not a reply to it. After
+        # a stop, a goal without it starts nothing (``reply_after_stop``).
         "new_goal": {"type": "boolean"},
     },
     "required": ["text"],

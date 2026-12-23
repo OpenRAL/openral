@@ -176,10 +176,12 @@ from openral_reasoner.node_policy import (
     is_operator_prompt,
     is_startup_prompt,
     judged_prompt_is_task,
+    mark_new_goal,
     prompt_correlation_id,
     reply_after_stop,
     should_rebuild_mission,
     task_step_without_verifier,
+    typed_new_goal,
 )
 from openral_reasoner.palette import (
     ToolPalette,
@@ -2726,9 +2728,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         active-search bounds before forcing the tick; cascade re-prompts reset
         nothing (they are responses the bounds are counting).
 
-        With an unfinished mission held after a stop, ``reply_after_stop`` reads the
-        prompt: only a plain "continue" resumes the mission, a goal replaces it, and
-        anything else moves nothing and is asked about again.
+        While the robot is held after a stop, ``reply_after_stop`` reads the prompt: only a
+        plain "continue" resumes an unfinished mission and only a marked new goal starts
+        another. Anything else moves nothing and the operator is asked again.
 
         The start prompt of ``openral deploy`` on a real robot is an operator's word only
         when a person started this run after a clean one (``StartRecord``), and only once.
@@ -2747,15 +2749,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         operator = is_operator_prompt(source)
         hold = self._renderer.operator_hold
-        held_mission = self._renderer.mission
-        reply = (
-            reply_after_stop(msg.text, msg.metadata_json)
-            if operator
-            and hold.releasable
-            and held_mission is not None
-            and held_mission.active() is not None
-            else None
-        )
+        reply = self._read_operator_words(msg) if operator else None
         if operator:
             # The operator spoke: whatever the reasoner asked them is answered (#660).
             self._renderer.awaiting_operator = None
@@ -2764,9 +2758,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self.get_logger().info("reasoner.operator_hold released by an operator prompt")
                 self._persist_ladder_state()
         record = self._append_prompt(msg)
-        if reply == "unclear":
+        if reply == "unclear" and hold.releasable:
             self._ask_operator_to_resume(
-                f'I cannot tell if "{msg.text[:80]}" means to go on or is a new goal.'
+                f'"{msg.text[:80]}" starts nothing while I wait.', always=True
             )
             return
         # Reward-gated task verification §1 — a genuine operator goal (re)builds the mission
@@ -2819,6 +2813,24 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             # A cascade re-prompt is the result of the model's own query tool.
             trigger=f"tool_result:{source}" if source in CASCADE_PROMPT_SOURCES else "prompt",
         )
+
+    def _read_operator_words(self, msg: Any) -> Literal["continue", "new_goal", "unclear"] | None:
+        """What the operator's prompt says to a held robot; ``None`` when nothing is held.
+
+        Turns a typed "new goal:" into the ``new_goal`` mark on ``msg``, held or not.
+        """
+        held = self._renderer.operator_hold.held
+        if (goal := typed_new_goal(msg.text)) is not None:
+            msg.text, msg.metadata_json = goal, mark_new_goal(msg.metadata_json)
+        elif held and is_startup_prompt(msg.metadata_json):
+            msg.metadata_json = mark_new_goal(msg.metadata_json)  # typed for this very start
+        if not held:
+            return None
+        reply = reply_after_stop(msg.text, msg.metadata_json)
+        mission = self._renderer.mission
+        if reply == "continue" and (mission is None or mission.active() is None):
+            return "unclear"  # nothing to go on with
+        return reply
 
     def _append_prompt(self, msg: Any) -> PromptRecord:
         """Queue a ``PromptStamped`` for the model; the record as stored, priority resolved."""
@@ -2946,22 +2958,28 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._abandon_execute_server_wait()
         self._persist_ladder_state()
 
-    def _ask_operator_to_resume(self, why: str = "The stop is released.") -> None:
+    def _ask_operator_to_resume(
+        self, why: str = "The stop is released.", *, always: bool = False
+    ) -> None:
         """The robot can move again and the reasoner waits: tell the operator what it needs.
 
-        Only when something would have run (a mission task or a queued prompt). The forced
+        Only when something would have run (a mission task or a queued prompt), or
+        ``always``: they said something it did not act on. The forced
         tick is refused by the hold; it records the span the dashboard reads the wait from.
         """
         self._latched_since = None  # the operator gets a full wait from here
         mission = self._renderer.mission
-        if (mission is None or mission.active() is None) and not self._renderer.prompts:
+        idle = mission is None or mission.active() is None
+        if idle and not self._renderer.prompts and not always:
             return
         active = mission.active() if mission is not None else None
         go_on = f'reply "continue" to go on with "{active.text[:120]}", or ' if active else ""
+        # "continue" is always about the held mission: text that was not marked as a goal is
+        # never offered as one, so an old "continue" cannot start it.
         # A remote console knows a held robot by "I will not move until you tell me to".
         self._handoff_to_operator(
-            f"{why} I will not move until you tell me to: {go_on}send a new goal"
-            f"{' to replace it' if active else ''}.",
+            f"{why} I will not move until you tell me to: {go_on}begin your message with "
+            f'"new goal:" to give me {"another" if active else "one"}.',
         )
         self._on_tick(force=True, tier="A", trigger="operator_hold")
 
