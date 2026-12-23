@@ -1,9 +1,10 @@
 """The compliance log's promises in any order of events (openral_observability.compliance_log).
 
 A robot that writes, tears a line, loses its newest lines, reboots, runs on a wrong clock, ships
-to a collector that comes and goes, prunes and verifies, in the orders hypothesis finds. The log,
-``ship``, ``prunable`` / ``unshipped`` / ``delete`` and ``verify`` are the real ones; only the
-collector is a fake (``FlakyCollector``, a network boundary).
+to a collector that comes and goes or refuses some records for good, prunes and verifies, in the
+orders hypothesis finds. The log, ``ship``, ``prunable`` / ``unshipped`` / ``delete`` and
+``verify`` are the real ones; only the collector is a fake (``FlakyCollector`` and
+``PickyCollector``, a network boundary).
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from openral_observability.compliance_log import (
     verify,
 )
 
-from tests.unit.fakes.fake_otlp_exporter import FlakyCollector
+from tests.unit.fakes.fake_otlp_exporter import FlakyCollector, PickyCollector
 
 _EPOCH = dt.date(1970, 1, 1)
 _START = dt.date(2026, 1, 1)
@@ -146,7 +147,7 @@ class Robot(RuleBasedStateMachine):
 
     # ── the network and the operator ────────────────────────────────────────
 
-    def _ship(self, collector: FlakyCollector) -> None:
+    def _ship(self, collector: FlakyCollector | PickyCollector) -> None:
         ship(self.root, collector, resource_attributes={}, on_problem=lambda _: None)
         self.accepted |= {json.loads(body)["record_id"] for body in collector.got}
         self.state_broken &= not collector.got
@@ -154,6 +155,17 @@ class Robot(RuleBasedStateMachine):
     @rule(ok=st.sampled_from([0, 1, 3, 100]))
     def ship_some(self, ok: int) -> None:
         self._ship(FlakyCollector(ok=ok))
+
+    @rule(third=st.sampled_from([0, 1, 2]), week=st.booleans())
+    def ship_to_a_picky_collector(self, third: int, week: bool) -> None:
+        """It refuses every third record, or those older than a week, for good."""
+        born = list(self.born)  # not the ``cli`` writer's
+        bad = {i for i in born if week and self.day - self.born[i] > 7}
+        bad |= set() if week else set(born[third::3])
+        collector = PickyCollector(lambda record: record["record_id"] in bad)
+        blocked = len(bad & self._on_disk() - self.accepted)
+        self._ship(collector)
+        assert blocked > 10 or self._on_disk() - bad <= self.accepted, "one refused blocks others"
 
     @precondition(lambda self: self.accepted)
     @rule(text=st.sampled_from([b"", b"{", b"[]", b'{"recorder/ai_log_6m/2026-01-01.jsonl": -1}']))

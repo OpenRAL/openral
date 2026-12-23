@@ -220,9 +220,10 @@ def ship_command(
     """Send records not yet shipped; resumes where the last run stopped.
 
     Exit 1 when the collector refused a record (a rejection, an expired token, a wrong path, a
-    login page: shipping stops there; run it again later), when a line could not be read (it is
-    skipped, the rest still goes) or when lines shipped before are missing. An unreachable or
-    busy collector is not an error: run it again. Exit 2 on a setting ship cannot use.
+    login page), when a line could not be read (it is skipped, the rest still goes) or when lines
+    shipped before are missing. A refused record is skipped too if the collector takes others,
+    and tried again later; otherwise shipping stops there. An unreachable or busy collector is not
+    an error: run it again. Exit 2 on a setting ship cannot use.
     """
     if not endpoint or not serial:
         _console.print("[red]--endpoint and --serial are required[/red] (or their env vars)")

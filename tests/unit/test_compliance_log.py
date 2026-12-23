@@ -17,6 +17,7 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from typing import Any
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
@@ -58,6 +59,7 @@ from tests.unit.fakes.fake_otlp_exporter import (
     AnsweringPlane,
     FlakyCollector,
     GrpcPlane,
+    PickyCollector,
     RejectingPlane,
     UnreachableCollector,
 )
@@ -547,20 +549,20 @@ def test_a_record_the_collector_rejects_is_not_shipped(
         assert result.exit_code == 1, result.output
         assert "shipped 0" in result.output
         assert "unknown schema_version [9.9]" in " ".join(result.output.split())
-        assert plane.requests == 1, "a rejection is not retried"
+        assert plane.requests == 4, "each record once"
         plane.reason = ""  # the plane is upgraded
         result = CliRunner().invoke(app, [*cli, plane.url])
     assert result.exit_code == 0, result.output
     assert "shipped 4" in result.output
 
 
-def _ship(root: Path, collector: FlakyCollector) -> tuple[int, list[str]]:
+def _ship(root: Path, collector: FlakyCollector | PickyCollector) -> tuple[int, list[str]]:
     problems: list[str] = []
     attrs = {"openral.unit.serial": "SO101-0042"}
     return ship(root, collector, resource_attributes=attrs, on_problem=problems.append), problems
 
 
-def _got(*collectors: FlakyCollector) -> set[str]:
+def _got(*collectors: FlakyCollector | PickyCollector) -> set[str]:
     return {json.loads(body)["record_id"] for c in collectors for body in c.got}
 
 
@@ -638,6 +640,78 @@ def test_a_ship_state_of_line_counts_sends_all_once_more(tmp_path: Path) -> None
     assert _ship(tmp_path, late) == (2, []), "each once"
     assert unshipped(tmp_path, segments) == []
     assert _ship(tmp_path, late) == (0, [])
+
+
+def _week(record: dict[str, Any]) -> bool:  # reason: any record
+    """Whether a collector that takes a week of records, as Loki does, refuses this one."""
+    return bool(record["ts_ns"] < _days_ago(7))
+
+
+@pytest.mark.parametrize("old_state", [False, True])
+def test_records_too_old_for_the_collector_do_not_block_the_new_ones(
+    tmp_path: Path, old_state: bool
+) -> None:
+    emitter, _ = _emitter(tmp_path)
+    for age in range(20, 0, -1):
+        _stop_at(emitter, tmp_path, _days_ago(age))
+    if old_state:
+        _ship(tmp_path, FlakyCollector(ok=100))
+        _only_counts(tmp_path)
+    segments = sorted(tmp_path.rglob("*.jsonl"))
+    _stop(emitter)
+    collector = PickyCollector(_week)
+    sent, problems = _ship(tmp_path, collector)
+    assert sent == 7 and len(collector.got) == 7
+    assert len(problems) == 14 and all("timestamp too old" in p for p in problems)
+    for _ in range(3):
+        _stop(emitter)
+        collector = PickyCollector(_week)
+        assert _ship(tmp_path, collector) == (1, []), "each refused record is named once"
+        assert (
+            json.loads(collector.got[0])["record_id"]
+            == list(records(tmp_path, _STOPS))[-1].record_id
+        )
+        assert len(collector.asked) <= 11, "and not all of them are sent again"
+    assert unshipped(tmp_path, segments) == segments, "nobody is known to have the first ones"
+    assert undelivered(tmp_path, segments) == 14
+    late = FlakyCollector(ok=100)
+    assert _ship(tmp_path, late)[0] == 14, "another collector takes them"
+    assert unshipped(tmp_path, segments) == [] and _ship(tmp_path, late) == (0, [])
+
+
+@pytest.mark.parametrize("bad", [{0}, {1, 2}, {0, 4}, {4}])
+def test_a_record_refused_for_good_does_not_block_the_newer_ones(
+    tmp_path: Path, bad: set[int]
+) -> None:
+    emitter, _ = _emitter(tmp_path)
+    ids = [
+        emitter.emit(SafetyStopRecord, trigger_source="kernel", latched=True).record_id
+        for _ in range(5)
+    ]
+    refused = {ids[n] for n in bad}
+    collector = PickyCollector(lambda record: record["record_id"] in refused)
+    problems: list[str] = []
+    for _ in range(2):
+        problems += _ship(tmp_path, collector)[1]
+        assert set(ids) - refused <= _got(collector)
+        emitter.emit(SafetyStopRecord, trigger_source="human", latched=True)
+    assert _got(collector) == set(ids) - refused | {list(records(tmp_path, _STOPS))[5].record_id}
+    assert len(collector.got) == len(_got(collector)), "no accepted record goes twice"
+    assert all(any(i in p for p in problems) for i in refused)
+    refused.clear()  # the collector is updated
+    _ship(tmp_path, collector)
+    assert _got(collector) == _ids(tmp_path)
+
+
+def test_a_collector_that_refuses_everything_is_not_sent_everything(tmp_path: Path) -> None:
+    emitter = _fill(tmp_path)
+    for _ in range(50):
+        _stop(emitter)
+    collector = PickyCollector(lambda _: True)
+    sent, problems = _ship(tmp_path, collector)
+    assert sent == 0 and len(problems) == 1
+    assert len(collector.asked) <= 13, "the first record, and about ten of the newest"
+    assert not (tmp_path / "ship.state").exists()
 
 
 def test_lines_0_4_0_wrote_over_lost_ones_are_shipped(tmp_path: Path) -> None:

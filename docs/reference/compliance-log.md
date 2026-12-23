@@ -156,7 +156,7 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |
 | `prune [--dry-run] [--include-unshipped]` | Delete what is past retention, recording each deletion. Segments with undelivered records stay on a robot that ships its log, unless `--include-unshipped` |
-| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it stops there, names the record and tries again next time), a line is unreadable (named on every run; the lines after it still go), or shipped lines are missing (named by the run that finds it; `verify` keeps reporting it). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
+| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it is named; see below), a line is unreadable (named on every run; the lines after it still go), or shipped lines are missing (named by the run that finds it; `verify` keeps reporting it). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
@@ -168,6 +168,15 @@ rejected records. A rejected record, an expired token (401), a wrong path (404),
 (500), a redirect or a login page answering 200 is reported, and the record stays unshipped.
 The report quotes what the collector said, cut to 200 characters, with the request's own headers
 and anything that looks like a token masked.
+
+After a refusal `ship` offers the newest records, first the last one of each chain, until about ten
+are refused. If the collector takes one, it refused that record and not everything (it may take only
+a week of history, say): the record is noted in `ship.state` as refused, and the others go on. Later
+runs send the new records first, then try the noted ones again, without naming them, until ten of
+them are refused once more. They never count as shipped: `prune` keeps their segments, unless
+`--include-unshipped`. If the collector takes none, it probably refuses everything: the run stops,
+and the next one starts at the same record.
+
 Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
 retry), pass as an outage.
@@ -178,7 +187,7 @@ again from its first line; the receiver drops duplicates by `record_id`. The sta
 100 records, so a killed run re-sends at most that many. If the file is damaged, `ship` says so and
 sends everything again. A `ship.state` of 0.4.0
 has only line counts, which do not show whether lost lines were replaced, so after the update every
-record is sent once more. A collector that does not drop duplicates by `record_id` stores them twice.
+record is sent once more. Those the collector now finds too old are noted as refused. A collector that does not drop duplicates by `record_id` stores them twice.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.
