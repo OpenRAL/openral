@@ -34,6 +34,7 @@ from openral_observability.compliance_log import (
     records,
     refuse_partial_success,
     ship,
+    unshipped,
     verify,
 )
 from rich.console import Console
@@ -145,11 +146,21 @@ def hold_command(
 @compliance_app.command("prune")
 def prune_command(
     dry_run: bool = typer.Option(False, help="List what would go, delete nothing."),
+    include_unshipped: bool = typer.Option(
+        False, help="Also delete records `ship` has not delivered yet."
+    ),
     root: Path | None = _ROOT,
 ) -> None:
-    """Delete segments past their retention floor; each deletion is itself recorded."""
+    """Delete segments past their retention floor; each deletion is itself recorded.
+
+    On a robot that ships its log, a segment with undelivered records stays until they went.
+    """
     path = _root(root)
     doomed = prunable(path, dt.datetime.now(tz=dt.UTC).date())
+    if not include_unshipped:
+        for seg in unshipped(path, doomed):
+            _console.print(f"keep {seg.relative_to(path)}: it has records not shipped yet")
+            doomed.remove(seg)
     for seg in doomed:
         _console.print(f"{'would delete' if dry_run else 'delete'} {seg.relative_to(path)}")
     if dry_run or not doomed:

@@ -33,6 +33,7 @@ from openral_observability.compliance_log import (
     prunable,
     records,
     ship,
+    unshipped,
     verify,
 )
 from opentelemetry.sdk._logs import LoggerProvider
@@ -398,6 +399,35 @@ def test_one_unreadable_line_never_blocks_the_rest_and_is_always_reported(tmp_pa
     assert len(list(records(tmp_path, RetentionClass.AI_LOG_6M))) == 2
 
 
+def _aged(root: Path) -> None:
+    """A log whose files were last written long ago, so only the day in their name counts."""
+    _fill(root)
+    for seg in root.rglob("*.jsonl"):
+        os.utime(seg, (1_420_000_000, 1_420_000_000))
+
+
+def test_prune_keeps_what_the_collector_never_got(tmp_path: Path) -> None:
+    """A collector that refuses one record holds back every later one, safety stops included."""
+    attrs = {"openral.unit.serial": "SO101-0042"}
+    _aged(tmp_path)
+    doomed = prunable(tmp_path, dt.datetime.now(tz=dt.UTC).date())
+    assert len(doomed) > 1
+    assert unshipped(tmp_path, doomed) == [], "a log that is never shipped is pruned by age alone"
+    prune = ["compliance", "prune", "--root", str(tmp_path)]
+
+    assert ship(tmp_path, FlakyCollector(ok=1), resource_attributes=attrs) == 1
+    held = unshipped(tmp_path, doomed)
+    assert held and len(held) < len(doomed)
+    result = CliRunner().invoke(app, prune)
+    assert result.exit_code == 0, result.output
+    assert result.output.count("not shipped") == len(held), result.output
+    assert [seg for seg in doomed if seg.exists()] == held
+
+    result = CliRunner().invoke(app, [*prune, "--include-unshipped"])
+    assert result.exit_code == 0, result.output
+    assert not any(seg.exists() for seg in doomed)
+
+
 def test_a_wrong_clock_never_makes_fresh_records_prunable(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -414,15 +444,16 @@ def test_a_wrong_clock_never_makes_fresh_records_prunable(
     assert sum("clock_jump" in r.message for r in caplog.records) == 1
 
 
+@pytest.mark.parametrize("status", [200, 422])
 @pytest.mark.parametrize("content_type", ["application/x-protobuf", "application/json"])
 def test_a_record_the_collector_rejects_is_not_shipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str, status: int
 ) -> None:
-    """HTTP 200 with `partial_success.rejected_log_records`, over a real socket."""
+    """HTTP 200 or 422 with `partial_success.rejected_log_records`, over a real socket."""
     _fill(tmp_path)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
     cli = ["compliance", "ship", "--root", str(tmp_path), "--serial", "SO101-0042", "--endpoint"]
-    with RejectingPlane(content_type, "unknown schema_version [9.9]").serving() as plane:
+    with RejectingPlane(content_type, "unknown schema_version [9.9]", status).serving() as plane:
         result = CliRunner().invoke(app, [*cli, plane.url])
         assert result.exit_code == 1, result.output
         assert "shipped 0" in result.output

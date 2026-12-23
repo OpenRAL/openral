@@ -29,6 +29,9 @@ class FlakyCollector(LogRecordExporter):
     def shutdown(self) -> None:
         return None
 
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:  # abstract in newer SDKs
+        return True
+
 
 class UnreachableCollector(LogRecordExporter):
     """Raises on every export, as an exporter does when the host does not resolve."""
@@ -39,11 +42,15 @@ class UnreachableCollector(LogRecordExporter):
     def shutdown(self) -> None:
         return None
 
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:  # abstract in newer SDKs
+        return True
+
 
 class RejectingPlane:
-    """An OTLP/HTTP collector that answers 200 but rejects every record while ``reason`` is set."""
+    """An OTLP/HTTP collector rejecting every record, with ``status``, while ``reason`` is set."""
 
-    def __init__(self, content_type: str, reason: str) -> None:
+    def __init__(self, content_type: str, reason: str, status: int = 200) -> None:
+        self.status = status
         self.content_type = content_type
         self.reason = reason
         self.requests = 0
@@ -67,7 +74,7 @@ class RejectingPlane:
             def do_POST(self) -> None:
                 self.rfile.read(int(self.headers["Content-Length"]))
                 body = plane._answer()
-                self.send_response(200)
+                self.send_response(plane.status if plane.reason else 200)
                 self.send_header("Content-Type", plane.content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()

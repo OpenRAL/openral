@@ -75,6 +75,7 @@ __all__ = [
     "records",
     "refuse_partial_success",
     "ship",
+    "unshipped",
     "verify",
 ]
 
@@ -531,6 +532,28 @@ def _shipped(state: dict[str, Any]) -> dict[str, int]:
     return {key: count for key, count in state.items() if isinstance(count, int)}
 
 
+def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
+    """The ``segments`` that still hold records ``ship`` has not delivered.
+
+    Empty when nothing was ever shipped from this log: it is then kept on this machine only.
+    Lines ``ship`` could not read do not count; it has passed them already.
+
+    Example:
+        >>> import tempfile
+        >>> unshipped(tempfile.mkdtemp(), [])
+        []
+    """
+    root = Path(root)
+    if not (root / "ship.state").exists():
+        return []
+    done = _shipped(_ship_state(root))
+    return [
+        seg
+        for seg in segments
+        if done.get(str(seg.relative_to(root)), 0) < seg.read_bytes().count(b"\n")
+    ]
+
+
 def ship(
     root: str | Path,
     exporter: LogRecordExporter,
@@ -573,6 +596,10 @@ def ship(
             result = exporter.export(batch)
             results.append(result)
             return result
+
+        # Abstract since a later OTel SDK (1.45.3 has it, 1.41.1 does not).
+        def force_flush(self, timeout_millis: int = 30_000) -> bool:
+            return True  # nothing is buffered here
 
         def shutdown(self) -> None:
             exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel SDK leaves it unannotated
@@ -625,11 +652,16 @@ def refuse_partial_success(exporter: Any, on_problem: Callable[[str], None]) -> 
     A collector may answer 200 with ``partial_success.rejected_log_records`` (a record of a
     schema it does not know yet). The OpenTelemetry exporter reads only the status, so
     ``ship`` would count the record as delivered. This turns such an answer into a 422, which
-    is not retried, and passes the collector's reason to ``on_problem``. Nothing to do for a
-    gRPC exporter: it drops the answer before anyone can read it.
+    is not retried, and passes the collector's reason to ``on_problem``. A collector that
+    answers 422 itself, with the same body, is read the same way. Nothing to do for a gRPC
+    exporter: it drops the answer before anyone can read it.
     """
-    session = getattr(exporter, "_session", None)
+    # OTel 1.41 keeps the requests session on the exporter, 1.45 inside its transport.
+    transport = getattr(getattr(exporter, "_client", None), "_transport", exporter)
+    session = getattr(transport, "_session", None)
     if session is None:
+        if ".http" in type(exporter).__module__:
+            _LOG.warning("compliance_log.ship cannot read this OTel version's answers")
         return
 
     def check(resp: Any, *_: Any, **__: Any) -> None:
@@ -647,7 +679,7 @@ def refuse_partial_success(exporter: Any, on_problem: Callable[[str], None]) -> 
                 answer.ParseFromString(resp.content)
         except (DecodeError, json_format.ParseError):
             return  # not an OTLP answer: the status alone decides, as before
-        if resp.ok and answer.partial_success.rejected_log_records > 0:
+        if answer.partial_success.rejected_log_records > 0:
             why = answer.partial_success.error_message or "no reason given"
             on_problem(f"the collector rejected a record: {why}")
             resp.status_code = 422

@@ -90,6 +90,6 @@ Guide: [Deploy on a robot](../tutorials/deploy/deploy-run-and-dashboard.md).
 | `openral compliance hold` | Freeze the whole log during an incident investigation. |
 | `openral compliance export` | Bundle whole segments for an authority's request. |
 | `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped. |
-| `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. |
+| `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. On a robot that ships its log, segments with undelivered records stay (`--include-unshipped` deletes them too). |
 
 Details: [Telemetry](telemetry.md), [Compliance log](compliance-log.md).

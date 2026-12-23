@@ -1149,22 +1149,23 @@ _Compliance records out as OTLP log records (issue #467)._
 ### `python/observability/src/openral_observability/compliance_log.py`
 _The on-robot compliance log: append-only, hash-chained JSONL per writer and retention class (issue #469). `<root>/<writer>/<class>/<YYYY-MM-DD>.jsonl`, each line `{"prev_hash", "record"}`._
 
-- `const COMPLIANCE_DIR_ENV: str = "OPENRAL_COMPLIANCE_DIR"` (L83) — set → the log is on; the deploy launch always sets it on real hardware.
-- `const GENESIS: str` (L86) — `"0" * 64`, the `prev_hash` of a writer-class's first line.
-- `const RAW_TELEMETRY_DAYS: int = 90` (L89) — default keep for `telemetry_raw`, which has no floor.
-- `default_compliance_dir() -> Path` (L105) — `$OPENRAL_COMPLIANCE_DIR`, else `$XDG_STATE_HOME/openral/compliance`.
-- `class ComplianceLog` (L172) — One process's writer (`writer=` `recorder` / `runtime` / `cli`), so two processes never fork a chain; opening quarantines a torn tail to `<segment>.quarantine`.
-  - `append(record) -> None` (L239) — One `O_APPEND` write, fsync'd for the safety / trace / incident classes; `OSError` propagates.
-  - `from_env(*, writer) -> ComplianceLog | None` [@classmethod] (L205) — The log at `$OPENRAL_COMPLIANCE_DIR`, `None` when unset.
-- `records(root, cls) -> Iterator[ComplianceRecord]` (L311) — Every record of a class, all writers; a line that is not a record is skipped with a warning.
-- `heads(root) -> dict[str, tuple[int, str]]` (L326) — Lines and newest-line hash per `<writer>/<class>`, to note down off the robot (`verify` prints them).
-- `verify(root, *, partial=False) -> list[str]` (L346) — `partial` (an `export` of some classes or days) skips first links and `seq` gaps. Broken `prev_hash` links, non-record lines, quarantined tails, newest lines missing against `head` / `ship.state`, a `pruned` marker without its `retention_delete` record, and (unless retention pruned something) `seq` gaps per `stream_id`.
-- `hold(root, *, on) -> None` (L446) — Legal hold on the whole log (AI Act Art. 73(6)); `prunable` returns nothing while held.
-- `prunable(root, today, keep_days=None) -> list[Path]` (L456) — Segments past `max(RETENTION_FLOOR_DAYS, keep_days)`, by their day and by when they were last written; a floor never shrinks.
-- `delete(segments) -> None` (L480) — Deletes and marks the class `pruned` for `verify`; the CLI records each as a `retention_delete` intervention.
-- `export(root, out, *, classes, since) -> int` (L492) — Whole segments to a `.tar.gz` the recipient can `verify`.
-- `ship(root, exporter, *, resource_attributes, on_problem=None) -> int` (L534) — Sends unshipped records, one acknowledged export each, resuming from `ship.state`; stops at the first refusal. An unreadable line is skipped, retried every run and named to `on_problem`.
-- `refuse_partial_success(exporter, on_problem) -> None` (L622) — Makes an OTLP/HTTP log exporter fail when the collector answers 200 with `rejected_log_records`; no effect on gRPC.
+- `const COMPLIANCE_DIR_ENV: str = "OPENRAL_COMPLIANCE_DIR"` (L84) — set → the log is on; the deploy launch always sets it on real hardware.
+- `const GENESIS: str` (L87) — `"0" * 64`, the `prev_hash` of a writer-class's first line.
+- `const RAW_TELEMETRY_DAYS: int = 90` (L90) — default keep for `telemetry_raw`, which has no floor.
+- `default_compliance_dir() -> Path` (L106) — `$OPENRAL_COMPLIANCE_DIR`, else `$XDG_STATE_HOME/openral/compliance`.
+- `class ComplianceLog` (L173) — One process's writer (`writer=` `recorder` / `runtime` / `cli`), so two processes never fork a chain; opening quarantines a torn tail to `<segment>.quarantine`.
+  - `append(record) -> None` (L240) — One `O_APPEND` write, fsync'd for the safety / trace / incident classes; `OSError` propagates.
+  - `from_env(*, writer) -> ComplianceLog | None` [@classmethod] (L206) — The log at `$OPENRAL_COMPLIANCE_DIR`, `None` when unset.
+- `records(root, cls) -> Iterator[ComplianceRecord]` (L312) — Every record of a class, all writers; a line that is not a record is skipped with a warning.
+- `heads(root) -> dict[str, tuple[int, str]]` (L327) — Lines and newest-line hash per `<writer>/<class>`, to note down off the robot (`verify` prints them).
+- `verify(root, *, partial=False) -> list[str]` (L347) — `partial` (an `export` of some classes or days) skips first links and `seq` gaps. Broken `prev_hash` links, non-record lines, quarantined tails, newest lines missing against `head` / `ship.state`, a `pruned` marker without its `retention_delete` record, and (unless retention pruned something) `seq` gaps per `stream_id`.
+- `hold(root, *, on) -> None` (L447) — Legal hold on the whole log (AI Act Art. 73(6)); `prunable` returns nothing while held.
+- `prunable(root, today, keep_days=None) -> list[Path]` (L457) — Segments past `max(RETENTION_FLOOR_DAYS, keep_days)`, by their day and by when they were last written; a floor never shrinks.
+- `delete(segments) -> None` (L481) — Deletes and marks the class `pruned` for `verify`; the CLI records each as a `retention_delete` intervention.
+- `export(root, out, *, classes, since) -> int` (L493) — Whole segments to a `.tar.gz` the recipient can `verify`.
+- `ship(root, exporter, *, resource_attributes, on_problem=None) -> int` (L557) — Sends unshipped records, one acknowledged export each, resuming from `ship.state`; stops at the first refusal. An unreadable line is skipped, retried every run and named to `on_problem`.
+- `unshipped(root, segments) -> list[Path]` (L535) — The segments with records `ship` has not delivered; empty when the log was never shipped. `openral compliance prune` keeps them.
+- `refuse_partial_success(exporter, on_problem) -> None` (L649) — Makes an OTLP/HTTP log exporter fail when the collector's answer (200 or 422) carries `rejected_log_records`; no effect on gRPC, and a warning on an OpenTelemetry version it cannot read.
 
 ### `python/observability/src/openral_observability/failure_bus.py`
 _Publisher helper + IDL-mirror constants for the namespaced `/openral/failure/{...}` bus._
