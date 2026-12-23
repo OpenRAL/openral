@@ -120,7 +120,7 @@ lowered from the manifest by the launch and not listed):
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `n_dof` | `0` | Joint count; `0` (no envelope) refuses configure |
-| `joint_position_min/max`, `joint_velocity_max`, `joint_torque_max` | empty | Per-joint bounds; length must equal `n_dof` |
+| `joint_position_min/max`, `joint_velocity_max`, `joint_torque_max` | empty | Per-joint bounds; length must equal `n_dof`. `joint_velocity_max` bounds `JOINT_VELOCITY` rows only, [never a position row](#per-control-mode-magnitude-bounds) |
 | `workspace_box_min_xyz` / `_max_xyz` | empty | Cartesian workspace box |
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
@@ -155,6 +155,14 @@ lowered from the manifest by the launch and not listed):
 | `force_observer_enabled`, `joint_external_torque_max` | `false`, empty | External-torque tier |
 | `hal_mode` | `real` | `sim` or `real`; a provider loads only on `sim` |
 | `exemption_provider`, `exemption_provider_links` | empty | Pluginlib class and relaxable-link mask |
+
+**Configure refuses a limit it could not enforce** (`on_configure` returns FAILURE): a NaN or
+negative bound, a joint or workspace range with min above max, one workspace corner without the
+other, a non-finite or negative margin (`self_collision_margin_m` alone may be negative), a
+non-finite deadline or one that is not positive, an `estop_reset_cooldown_s` outside [0, 86400], a
+non-finite primitive or joint origin, a collision link whose parent does not come before it, and a
+`collision_dof_index` past `n_dof`. `+inf` means "no bound declared" and stays legal on a bound.
+The manifest schema and `envelope_loader` refuse the same values earlier.
 
 `deploy_e2e.launch.py` reads `OPENRAL_COLLISION_SCALE_PROXIMITY_M` / `_K` / `_MIN` so the velocity
 band can be swept without a rebuild. The shipped launches do not pass `station_motion_*`.
@@ -293,7 +301,8 @@ offered, and the default verdict is refuse. Base dofs are not jogged (the kernel
 ### Per-control-mode magnitude bounds
 
 `validate()` bounds every row of the chunk's horizon. A per-mode chunk's row stride is its own
-`n_dof` (6 twist/delta, 7 pose, 1 scalar), never the robot's joint count. Bounds come from the
+`n_dof` (6 twist/delta, 7 pose, 1 scalar), never the robot's joint count. A twist or delta row that
+is not exactly 6 wide is refused (`KIND_CONTROLLER`). Bounds come from the
 manifest's `safety:` block; an undeclared bound is `+inf`, so the check is a no-op for it.
 
 | Mode | Bound | Manifest field | Evidence |
@@ -306,6 +315,16 @@ manifest's `safety:` block; an undeclared bound is `+inf`, so the check is a no-
 | `CARTESIAN_DELTA` | `‖Δxyz‖`, `‖Δrot‖` after `clip(raw,−1,1)·cartesian_delta_scale` | `max_cartesian_step_m`, `max_cartesian_step_rad` | `force` |
 | `COMPOSITE_MODE` | flag in `[−1, 1]` | — | `workspace` |
 | `GRIPPER_BINARY` / `GRIPPER_POSITION` | value inside the addressed end effector's command range; a chunk resolving to no declared end effector is refused (`gripper_unresolved`) | `end_effectors[].command_convention` / `command_range`, or the sim scene's `gripper_convention` | `workspace` / `controller` |
+
+**A `JOINT_POSITION` / `JOINT_TRAJECTORY` row has no step or speed bound.** The kernel checks that
+each target is inside its joint's range and that the pose of each row is clear of collisions. It
+does not compare a row with the measured state or with the row before it, so a target far away but
+in range passes, and `velocity_limit` does not limit it (`joint_velocity_max` is compared with
+`JOINT_VELOCITY` rows only). It also does not check the path between two rows: an arm that must
+cross itself or an obstacle to reach a clear row is not stopped by the geometric check. How fast the
+arm moves to the target is up to the policy, the HAL and the robot's own controller. Set the
+controller's speed and torque limits for the cell; do not rely on this kernel for them. The jog
+path and the sim-only workspace-contact check have step bounds of their own.
 
 The norms are Euclidean, so a controller with a per-axis output limit `a` needs a bound of at
 least `a·√3`. Gripper bounds are per end effector, in its own encoding (`[0,1]` fraction,
@@ -719,7 +738,8 @@ Three tiers, all driving the real `safety_kernel_node` (no mocks):
   `LifecycleKernelTest` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=OFF` so no outside participant (another
   run, a live `openral deploy sim`) can assert `/openral/estop` into the node under test; keep it.
 - **Launch** (`test/launch/`): `test_e2e_passthrough.py`, `test_e2e_violation.py`,
-  `test_e2e_otel.py`.
+  `test_e2e_otel.py`. CI runs them in `scripts/ros_live_tests.sh` (`docker-build`), where a missing
+  dependency fails them instead of skipping.
 - **Sim** (`tests/sim/safety/`): the kernel subprocess gated against a MuJoCo oracle (envelope in
   `test_kernel_with_*_twin.py`, collision in `test_kernel_*_collision*.py`).
 

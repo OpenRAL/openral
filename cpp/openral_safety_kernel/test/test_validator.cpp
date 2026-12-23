@@ -297,6 +297,24 @@ TEST(Validator, BodyTwistDimMismatchRejected) {
   EXPECT_EQ(rc.error().sub, osk::ControllerSubKind::kDimMismatch);
 }
 
+TEST(Validator, TwistAndDeltaRowsWiderThanSixAreRefused) {
+  // Only the first six columns are bounded. A seventh would reach the HAL unchecked, so the
+  // row width must be exactly six.
+  auto env = make_env(11);
+  env.max_ee_speed_m_s = 0.5;
+  env.max_base_linear_speed_m_s = 0.5;
+  env.max_cartesian_step_m = 0.05;
+  const std::vector<double> flat = {0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 1000.0};
+  for (const auto mode : {osk::ControlMode::kCartesianTwist, osk::ControlMode::kBodyTwist,
+                          osk::ControlMode::kCartesianDelta}) {
+    const auto rc = osk::validate(make_chunk_view(flat, 1, 7, mode), env);
+    ASSERT_FALSE(rc) << "mode " << static_cast<int>(mode);
+    EXPECT_EQ(rc.error().sub, osk::ControllerSubKind::kDimMismatch);
+    EXPECT_DOUBLE_EQ(rc.error().offending_value, 7.0);
+    EXPECT_DOUBLE_EQ(rc.error().limit_value, 6.0);
+  }
+}
+
 // ── kJointTrajectory / kCartesianDelta / kCompositeMode magnitude checks ─
 
 TEST(Validator, JointTrajectoryPositionCapEnforced) {

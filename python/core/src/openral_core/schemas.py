@@ -35,6 +35,7 @@ from typing import (
 )
 
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -1775,6 +1776,20 @@ class GripperClosureCalibration(BaseModel):
         return self.close_band if self.close_band is not None else self.stall_gap
 
 
+_Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+
+def _refuse_nan_or_negative(value: float | None) -> float | None:
+    """Refuse a ceiling that is NaN or negative; ``None`` and ``inf`` mean "no bound"."""
+    if value is not None and not value >= 0.0:  # False on NaN too
+        raise ValueError(f"a limit must be >= 0 and not NaN; got {value}")
+    return value
+
+
+_Limit = Annotated[float, AfterValidator(_refuse_nan_or_negative)]
+"""A safety ceiling. The kernel tests ``value > limit``, which a NaN limit never trips."""
+
+
 class JointSpec(BaseModel):
     """URDF-derived joint specification.
 
@@ -1796,7 +1811,9 @@ class JointSpec(BaseModel):
             constraining that channel at all (issue #62). A mechanical range
             that differs from the channel unit belongs in
             ``SimGripperDescription.ctrl_range`` / the URDF.
-        velocity_limit: Maximum velocity.
+        velocity_limit: Maximum velocity (rad/s, or m/s for a prismatic joint). The
+            safety kernel compares it with JOINT_VELOCITY rows only: a JOINT_POSITION
+            or JOINT_TRAJECTORY row has no step or speed bound.
         effort_limit: Maximum effort (N or Nm).
         has_position_sensor: Whether position feedback is available.
         has_velocity_sensor: Whether velocity feedback is available.
@@ -1876,12 +1893,12 @@ class JointSpec(BaseModel):
     joint_type: JointType
     parent_link: str
     child_link: str
-    axis_xyz: tuple[float, float, float] = (0.0, 0.0, 1.0)
-    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    axis_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 1.0)
+    origin_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
     position_limits: tuple[float, float] | None = None
-    velocity_limit: float | None = None
-    effort_limit: float | None = None
+    velocity_limit: _Limit | None = None
+    effort_limit: _Limit | None = None
     has_position_sensor: bool = True
     has_velocity_sensor: bool = True
     has_torque_sensor: bool = False
@@ -1894,6 +1911,16 @@ class JointSpec(BaseModel):
     closure_calibration: GripperClosureCalibration | None = None
     fixed_jaw_link: str | None = None
     urdf_curve: tuple[tuple[float, float], ...] | None = None
+
+    @field_validator("position_limits")
+    @classmethod
+    def _position_limits_are_a_range(
+        cls, value: tuple[float, float] | None
+    ) -> tuple[float, float] | None:
+        """Refuse a NaN or inverted range; an infinite end means "no bound"."""
+        if value is not None and not value[0] <= value[1]:  # False on NaN too
+            raise ValueError(f"position_limits needs min <= max and no NaN; got {value}")
+        return value
 
     @model_validator(mode="after")
     def _fixed_jaw_only_on_a_gripper(self) -> JointSpec:
@@ -2364,7 +2391,8 @@ class SafetyEnvelope(BaseModel):
         max_ee_accel_m_s2: Maximum end-effector acceleration in m/s².
             **Declared, not yet enforced by the kernel**: passed as a ROS
             parameter, but no check compares an acceleration against it.
-        max_joint_speed_factor: Fraction of joint velocity_limit allowed.
+        max_joint_speed_factor: Fraction of joint velocity_limit allowed in a
+            JOINT_VELOCITY row. Not applied to position rows, which have no speed bound.
         max_force_n: Declared maximum contact force in Newtons. **Not
             enforced**: it is validated here and passed to the C++ safety
             kernel as a parameter, but no check compares a force against it.
@@ -2461,29 +2489,29 @@ class SafetyEnvelope(BaseModel):
             bound cannot be judged there.
     """
 
-    workspace_box_min_xyz: tuple[float, float, float] | None = None
-    workspace_box_max_xyz: tuple[float, float, float] | None = None
+    workspace_box_min_xyz: tuple[_Finite, _Finite, _Finite] | None = None
+    workspace_box_max_xyz: tuple[_Finite, _Finite, _Finite] | None = None
     no_go_zones: list[dict[str, object]] = Field(default_factory=list)
-    max_ee_speed_m_s: float = 0.5
-    max_ee_accel_m_s2: float = 1.0
-    max_joint_speed_factor: float = 0.7
-    max_force_n: float = 50.0
-    max_torque_nm: float = 10.0
+    max_ee_speed_m_s: _Limit = 0.5
+    max_ee_accel_m_s2: _Limit = 1.0
+    max_joint_speed_factor: _Limit = 0.7
+    max_force_n: _Limit = 50.0
+    max_torque_nm: _Limit = 10.0
     deadman_required: bool = True
     e_stop_topic: str = "/safety/e_stop"
     e_stop_qos: Literal["reliable"] = "reliable"
-    contact_force_threshold_n: float = 30.0
+    contact_force_threshold_n: _Limit = 30.0
     cycle_time_violation_threshold_ms: float = 5.0
     human_in_loop_required: list[str] = Field(default_factory=list)
     # Per-control-mode bounds the C++ safety kernel enforces. None =
     # "not declared": the kernel treats the bound as +inf for that robot.
-    max_cartesian_step_m: float | None = None
-    max_cartesian_step_rad: float | None = None
-    max_ee_angular_speed_rad_s: float | None = None
+    max_cartesian_step_m: _Limit | None = None
+    max_cartesian_step_rad: _Limit | None = None
+    max_ee_angular_speed_rad_s: _Limit | None = None
     # Finite and positive: `+inf` would read as "no bound" in the kernel (issue #405).
     max_base_linear_speed_m_s: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     max_base_angular_speed_rad_s: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
-    self_collision_margin_m: float = 0.0  # negative tolerates grazing
+    self_collision_margin_m: _Finite = 0.0  # negative tolerates grazing
     starting_pose_max_joint_speed_rad_s: float | None = Field(default=None, gt=0.0)
     starting_pose_tolerance_rad: float | None = Field(default=None, gt=0.0)
     starting_pose_max_joint_speed_m_s: float | None = Field(default=None, gt=0.0)
@@ -3414,7 +3442,7 @@ class LinkCollisionGeometry(BaseModel):
 
     link_name: str
     shape: CollisionShape
-    origin_xyz_rpy: tuple[float, float, float, float, float, float] = (
+    origin_xyz_rpy: tuple[_Finite, _Finite, _Finite, _Finite, _Finite, _Finite] = (
         0.0,
         0.0,
         0.0,
@@ -3562,8 +3590,8 @@ class FixedAttachment(BaseModel):
     name: str
     parent_link: str
     child_link: str
-    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    origin_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
     sweep_xyz: tuple[float, float, float] | None = None
 
 
@@ -3634,8 +3662,8 @@ class MimicJoint(BaseModel):
     offset: float = 0.0
     joint_type: JointType = JointType.REVOLUTE
     axis_xyz: tuple[float, float, float] = (0.0, 0.0, 1.0)
-    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    origin_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
     sim_joint_name: str | None = None
 
     @model_validator(mode="after")
@@ -3666,7 +3694,6 @@ class MimicJoint(BaseModel):
         return self.multiplier * leader_value + self.offset
 
 
-_Finite = Annotated[float, Field(allow_inf_nan=False)]
 _NonNegative = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
 
 

@@ -42,6 +42,14 @@ def test_every_live_gated_integration_test_is_in_targets() -> None:
     )
 
 
+def test_every_kernel_launch_test_is_in_targets() -> None:
+    """``colcon test`` runs only the gtests, so a launch test missing here runs nowhere."""
+    launch = _REPO_ROOT / "cpp" / "openral_safety_kernel" / "test" / "launch"
+    found = {p.relative_to(_REPO_ROOT).as_posix() for p in launch.glob("test_*.py")}
+    assert found, "no kernel launch tests found: moved?"
+    assert not found - _script_targets(_SCRIPT)
+
+
 def test_targets_only_lists_files_that_exist() -> None:
     stale = {t for t in _script_targets(_SCRIPT) if not (_REPO_ROOT / t).exists()}
     assert not stale, f"TARGETS lists files that do not exist: {sorted(stale)}"

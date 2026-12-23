@@ -92,6 +92,33 @@ double log_distance(double value) noexcept {
   return std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
 }
 
+/// Longest `estop_reset_cooldown_s` configure accepts: a day.
+constexpr double kMaxEstopResetCooldownS = 86400.0;
+
+bool collision_scalars_usable(const rclcpp_lifecycle::LifecycleNode& node, std::string& error) {
+  // Each of these is compared as `distance <= margin` or `age > deadline`: a NaN (and an
+  // infinite deadline) switches its check off, a negative margin lets a link reach into what it
+  // must clear. `self_collision_margin_m` may be negative and is checked with the model.
+  for (const char* name :
+       {"world_voxel_margin_m", "attached_collision_margin_m", "attached_contact_tolerance_m",
+        "support_witness_max_patch_radius_m", "support_witness_max_penetration_m",
+        "collision_seed_dt_s", "collision_predict_lambda", "collision_predict_margin_growth_m"}) {
+    const double value = node.get_parameter(name).as_double();
+    if (!std::isfinite(value) || value < 0.0) {
+      error = std::string(name) + " must be finite and >= 0, got " + std::to_string(value);
+      return false;
+    }
+  }
+  for (const char* name : {"collision_state_deadline_ms", "attached_collision_deadline_ms"}) {
+    const double value = node.get_parameter(name).as_double();
+    if (!std::isfinite(value) || value <= 0.0) {
+      error = std::string(name) + " must be finite and > 0, got " + std::to_string(value);
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Every rotation entry and translation component finite. A wire pose with a
 /// non-finite translation or quaternion component decodes to NaN entries here,
 /// and NaN geometry yields NaN distances, which a `d <= margin` reads as clear.
@@ -781,6 +808,13 @@ SafetyKernelLifecycleNode::on_configure(const rclcpp_lifecycle::State& state) {
 SafetyKernelLifecycleNode::CallbackReturn
 SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& /*state*/) {
   estop_reset_cooldown_s_ = this->get_parameter("estop_reset_cooldown_s").as_double();
+  // NaN, a negative or a value past the clock's nanosecond range makes the cooldown read as
+  // already elapsed.
+  if (!(estop_reset_cooldown_s_ >= 0.0 && estop_reset_cooldown_s_ <= kMaxEstopResetCooldownS)) {
+    RCLCPP_ERROR(this->get_logger(), "estop_reset_cooldown_s=%g is outside [0, %g]",
+                 estop_reset_cooldown_s_, kMaxEstopResetCooldownS);
+    return CallbackReturn::FAILURE;
+  }
 
   // Stand up the OTel TracerProvider before we start handling chunks so
   // the very first ``safety.check`` span lands on the collector. The
@@ -5372,6 +5406,9 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
   binding_scratch_.link_world.clear();
   collision_required_dof_ = 0;
   self_collision_enabled_ = this->get_parameter("self_collision_enabled").as_bool();
+  if (!collision_scalars_usable(*this, error)) {
+    return false;
+  }
 
   // Voxel (dense occupancy grid) config. Pre-size the occupancy buffer once so
   // the subscription callback never reallocates and the view pointer is stable.
@@ -5645,6 +5682,19 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
     error = "collision_* array shapes disagree with collision_n_links / primitive count";
     return false;
   }
+  // A non-finite pose or size makes every distance NaN, and `NaN <= margin` is never a contact.
+  // The hull arrays are proved against their box by `validate_tight_geometry` below.
+  const auto all_finite = [](const std::vector<double>& v) {
+    return std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x); });
+  };
+  const auto all_sizes = [](const std::vector<double>& v) {
+    return std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x) && x >= 0.0; });
+  };
+  if (!all_finite(origin) || !all_finite(axis) || !all_finite(cap_o) || !all_finite(box_o) ||
+      !all_sizes(cap_r) || !all_sizes(cap_h) || !all_sizes(box_he)) {
+    error = "collision_* origins and axes must be finite, primitive sizes finite and >= 0";
+    return false;
+  }
   // Tight geometry is all-or-nothing per model: either no box declares any, or
   // `collision_box_hull` names one entry per box. A partially-shaped set is a
   // producer bug, and refusing it keeps the shipped narrow phase everywhere
@@ -5739,6 +5789,20 @@ bool SafetyKernelLifecycleNode::load_collision_model(std::string& error) {
     }
   }
   for (std::size_t i = 0; i < n_links; ++i) {
+    // FK walks the links in order, so a parent must come before its child.
+    if (parent[i] < -1 || parent[i] >= static_cast<std::int64_t>(i)) {
+      error = "collision_parent[" + std::to_string(i) + "]=" + std::to_string(parent[i]) +
+              " must be -1 or an earlier link";
+      return false;
+    }
+    // A column past `n_dof` is in no row this kernel accepts. The geometric check runs only on
+    // rows that carry every column the model reads, so it would never run at all.
+    if (dof[i] >= static_cast<std::int64_t>(envelope_.n_dof)) {
+      error = "collision_dof_index[" + std::to_string(i) + "]=" + std::to_string(dof[i]) +
+              " is past n_dof=" + std::to_string(envelope_.n_dof) +
+              ": no commanded row could be checked for collisions";
+      return false;
+    }
     m.parent[i] = static_cast<int>(parent[i]);
     if (kind[i] < 0 || kind[i] > static_cast<std::int64_t>(JointKind::kMimicPrismatic)) {
       error = "collision_joint_kind carries an unknown joint code";

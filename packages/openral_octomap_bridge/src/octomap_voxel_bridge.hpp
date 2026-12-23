@@ -897,7 +897,7 @@ private:
       return 0;
     }
     const double age_s = (this->now() - rclcpp::Time(state->header.stamp)).seconds();
-    return age_s > attached_state_timeout_s_ ? 0 : state->attachment_revision;
+    return within_age(age_s, attached_state_timeout_s_) ? state->attachment_revision : 0;
   }
 
   struct IdentityCarry {
@@ -933,7 +933,7 @@ private:
       return;
     }
     const double age_s = (this->now() - rclcpp::Time(state->header.stamp)).seconds();
-    if (age_s > attached_state_timeout_s_ || !tracked_set_usable(*state, base_frame_)) {
+    if (!within_age(age_s, attached_state_timeout_s_) || !tracked_set_usable(*state, base_frame_)) {
       // Pending poses and remembered boxes dropped: less is cleared, and a box is never
       // vacated across a gap in which nobody watched it.
       for (const auto& object : state->attached_objects) {
