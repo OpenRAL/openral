@@ -234,7 +234,8 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
   `openral_human_estop_forwarder`, `openral_compliance_recorder` and `safety_controller`
   (`change_state`, `set_parameters`, `set_parameters_atomically`).
 
-Every enclave may subscribe to every topic and publish `/openral/estop`.
+Every enclave may subscribe to every topic and publish `/openral/estop` and
+`/openral/stop_held` (a HAL's or runner's stop count: it can stop the robot, never release it).
 **Serving** is denied where a fake server could answer the real one's callers
 first: only the kernel may serve `/openral/estop_reset`, `/openral/jog_start` and
 `/openral/jog_stop` (a fake "success" would make `openral estop reset` or `openral jog start`

@@ -1402,6 +1402,9 @@ SafetyKernelLifecycleNode::configure_from_params(const rclcpp_lifecycle::State& 
         }
         on_external_estop(msg, own, counted);
       });
+  stop_held_sub_ = this->create_subscription<std_msgs::msg::UInt64>(
+      "/openral/stop_held", estop_qos(),
+      std::bind(&SafetyKernelLifecycleNode::on_stop_held, this, std::placeholders::_1));
 
   // Subscribe /joint_states only when a geometric check (or the #847 jog, whose rows are
   // built from the measured pose) is enabled and the joint-name map is plumbed (otherwise
@@ -1628,6 +1631,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   jog_provider_session(false);
   candidate_sub_.reset();
   estop_sub_.reset();
+  stop_held_sub_.reset();
   voxel_sub_.reset();
   peer_voxel_sub_.reset();
   world_state_sub_.reset();
@@ -4280,6 +4284,23 @@ void SafetyKernelLifecycleNode::on_external_estop(const std_msgs::msg::Empty::Sh
                       kNoCorrelationId);
     RCLCPP_WARN(this->get_logger(), "safety.external_estop_received: latching kernel");
   }
+}
+
+void SafetyKernelLifecycleNode::on_stop_held(const std_msgs::msg::UInt64::SharedPtr msg) {
+  if (msg->data <= stop_epoch_) {
+    return;  // counted already, or an older report
+  }
+  // A stop that a HAL or runner holds and this kernel never counted. It latches like the
+  // /openral/estop it stands for, and the raised count lets the next reset cover it.
+  RCLCPP_WARN(this->get_logger(), "safety.stop_held_reported count=%llu reported=%llu latched=%d",
+              static_cast<unsigned long long>(stop_epoch_),
+              static_cast<unsigned long long>(msg->data), static_cast<int>(fault_latch_));
+  // Above this a later ++stop_epoch_ could wrap: such a report only latches.
+  if (msg->data <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    stop_epoch_ = msg->data;
+  }
+  on_external_estop(nullptr, false, false);
+  publish_safety_status_now();  // latched already: the reporter waits for the new count
 }
 
 void SafetyKernelLifecycleNode::on_estop_reset(

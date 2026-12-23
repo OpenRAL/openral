@@ -55,7 +55,7 @@ def stop_receivers(node_names: Iterable[str]) -> list[str]:
 
     Any other subscriber (the dashboard's own status node, a bag recorder, ``ros2 topic
     echo``) stops nothing. Only ``KERNEL_NODE`` confirms an E-STOP: a HAL that heard one the
-    kernel did not count refuses every later release (``openral_core.stop_epoch``).
+    kernel did not count refuses every release until the kernel has (``openral_core.stop_epoch``).
 
     Example:
         >>> stop_receivers(["openral_hal_openarm", "rosbag2_recorder", "openral_safety_kernel"])

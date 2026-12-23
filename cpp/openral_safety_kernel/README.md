@@ -40,6 +40,7 @@ The base is not checked here (see [Base motion](#what-the-kernel-does-not-check-
 | --- | --- | --- | --- |
 | sub | `/openral/candidate_action` | `openral_msgs/ActionChunk` | RELIABLE, VOLATILE, KL=50 |
 | sub | `/openral/estop` | `std_msgs/Empty` | RELIABLE, VOLATILE, KL=10 |
+| sub | `/openral/stop_held` | `std_msgs/UInt64` (a stop count a HAL or runner holds and this kernel has not shown) | RELIABLE, VOLATILE, KL=10 |
 | sub | `/joint_states` | `sensor_msgs/JointState` | BEST_EFFORT, VOLATILE, KL=1 (only with a geometric check or the observer on) |
 | sub | `/openral/world_voxels` | `openral_msgs/OccupancyVoxels` | RELIABLE, VOLATILE, KL=1 (`world_voxel_enabled`) |
 | sub | `/openral/peer_voxels` | `openral_msgs/OccupancyVoxels` | RELIABLE, VOLATILE, KL=1 (`peer_voxel_enabled`) |
@@ -226,9 +227,11 @@ may not, under SROS2). A HAL or runner counts the stops it receives and refuses 
 not cover them (`openral_core.StopEpochGate`), so a release granted before a newer stop never clears
 it, however late it arrives; a latched status newer than its last release latches it too.
 An unlatched status moves a node's base forward only while it holds no stop it has not seen
-released (a newer stop may overtake the status). A stop the kernel never counted (it was down,
-or lost that message) leaves a node one count ahead of every later release: it stays latched
-(`estop_clear_refused`) until it is restarted. `ROSEStopRequested` is never
+released (a newer stop may overtake the status). A stop the kernel never counted (it was down, held
+up, or lost that message) leaves a node ahead of every release. While latched and ahead, the node
+sends its count on `/openral/stop_held` every 0.2 s; a count above the kernel's own latches the
+kernel, restarts the cooldown and becomes its count (`safety.stop_held_reported`), so the next reset
+covers it. An older report changes nothing, and nothing on that topic can release. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
 path that bypasses E-stop.
 

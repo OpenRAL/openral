@@ -892,6 +892,8 @@ if _ROS2_AVAILABLE:
             # /openral/estop out of this node: the tracking watch's fault and an e-stop
             # the HAL raised from send_action, so the whole graph stops with it.
             self._estop_pub: Any = None
+            self._stop_held_pub: Any = None
+            self._stop_held_timer: Any = None
             self._init_self_filter_period_handoff()
             self.get_logger().info(f"{node_name} HAL node initialised.")
 
@@ -1183,11 +1185,14 @@ if _ROS2_AVAILABLE:
             still on, so it must hear ``/openral/estop``. Commands do not:
             ``/openral/safe_action`` is subscribed only while active.
             """
+            from openral_core.stop_epoch import STOP_HELD_PERIOD_S, STOP_HELD_TOPIC
             from openral_msgs.msg import EstopCleared, SafetyStatus
+            from rclpy.clock import Clock, ClockType
             from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
-            from std_msgs.msg import Empty
+            from std_msgs.msg import Empty, UInt64
 
             self._close_stop_inputs()
+            self._stop_held_cls = UInt64
             self._holds_releases = True
             estop_qos = QoSProfile(
                 reliability=QoSReliabilityPolicy.RELIABLE,
@@ -1203,6 +1208,13 @@ if _ROS2_AVAILABLE:
             # latched after /openral/estop_reset until a restart.
             self._estop_reset_sub = self.create_subscription(
                 EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+            )
+            # A stop the kernel missed: tell it until its status shows the count (ADR-0140).
+            self._stop_held_pub = self.create_publisher(UInt64, STOP_HELD_TOPIC, estop_qos)
+            self._stop_held_timer = self.create_timer(
+                STOP_HELD_PERIOD_S,
+                self._report_stop_held,
+                clock=Clock(clock_type=ClockType.STEADY_TIME),
             )
             # ADR-0140: the kernel's latched status carries the stop count a release must
             # cover, and latches this node for a stop whose /openral/estop never reached it.
@@ -1224,9 +1236,14 @@ if _ROS2_AVAILABLE:
                 if sub is not None:
                     self.destroy_subscription(sub)
                     setattr(self, attr, None)
-            if self._estop_pub is not None:
-                self.destroy_publisher(self._estop_pub)
-                self._estop_pub = None
+            if self._stop_held_timer is not None:
+                self.destroy_timer(self._stop_held_timer)
+                self._stop_held_timer = None
+            for attr in ("_estop_pub", "_stop_held_pub"):
+                pub = getattr(self, attr)
+                if pub is not None:
+                    self.destroy_publisher(pub)
+                    setattr(self, attr, None)
 
         def _release_interbotix_transport(self) -> None:
             """Close the Interbotix transport and disconnect the HAL it was attached to."""
@@ -2265,6 +2282,12 @@ if _ROS2_AVAILABLE:
             self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
             self._latch_for_stop()
 
+        def _report_stop_held(self) -> None:
+            """Tell the kernel of a stop this node holds that the kernel has not counted."""
+            floor = self._stop_gate.unheard_floor(latched=self._estopped)
+            if floor is not None:
+                self._stop_held_pub.publish(self._stop_held_cls(data=floor))
+
         def _on_safety_status(self, msg: object) -> None:
             """Latch for a kernel stop newer than the last release honoured (ADR-0140)."""
             if self._stop_gate.note_status(
@@ -2453,8 +2476,8 @@ if _ROS2_AVAILABLE:
                 self.get_logger().warning(
                     f"openral_hal.estop_clear_refused stop_epoch={stop_epoch} "
                     f"needs>={self._stop_gate.floor}: granted before a stop this node holds; "
-                    "staying latched until a release covers it (restart this node if the "
-                    "kernel never saw that stop)."
+                    "staying latched. If the kernel missed that stop it is told now and stops "
+                    "too; reset again after that."
                 )
                 return
             if not self._estopped:

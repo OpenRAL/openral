@@ -212,6 +212,7 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         self._estop_cleared_pub: Any = None
         self._estop_cleared_cls: Any = None
         self._estop_sub: Any = None
+        self._stop_held_sub: Any = None
         self._reset_srv: Any = None
         self._heartbeat: Any = None
         # ADR-0096 — latched SafetyStatus publisher + its liveness timer.
@@ -246,10 +247,11 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         """Open publishers, subscribers, service, and diagnostics heartbeat."""
         del state
         from diagnostic_msgs.msg import DiagnosticArray  # noqa: F401  # ensure available
+        from openral_core.stop_epoch import STOP_HELD_TOPIC
         from openral_msgs.msg import ActionChunk, EstopCleared, SafetyStatus
         from openral_observability import DiagnosticsHeartbeat, Level
         from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
-        from std_msgs.msg import Empty
+        from std_msgs.msg import Empty, UInt64
         from std_srvs.srv import Trigger
 
         self._status_msg_cls = SafetyStatus
@@ -298,6 +300,9 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         # waiting for the operator to reset (CLAUDE.md §1.1).
         self._estop_sub = self.create_subscription(
             Empty, "/openral/estop", self._on_external_estop, estop_qos
+        )
+        self._stop_held_sub = self.create_subscription(
+            UInt64, STOP_HELD_TOPIC, self._on_stop_held, estop_qos
         )
         self._reset_srv = self.create_service(Trigger, "/openral/estop_reset", self._on_estop_reset)
 
@@ -395,6 +400,9 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         if self._estop_sub is not None:
             self.destroy_subscription(self._estop_sub)
             self._estop_sub = None
+        if self._stop_held_sub is not None:
+            self.destroy_subscription(self._stop_held_sub)
+            self._stop_held_sub = None
         if self._safe_pub is not None:
             self.destroy_publisher(self._safe_pub)
             self._safe_pub = None
@@ -790,6 +798,18 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
             self._own_estops_unheard -= 1
         else:
             self._stop_epoch += 1
+        self._latch_external()
+
+    def _on_stop_held(self, msg: Any) -> None:
+        """Take a stop that a HAL or runner holds and this node missed; the kernel's rule."""
+        if int(msg.data) <= self._stop_epoch:
+            return
+        if int(msg.data) < 1 << 63:  # above it a later count could pass uint64: only latch
+            self._stop_epoch = int(msg.data)
+        self._latch_external()
+        self._publish_safety_status_now()
+
+    def _latch_external(self) -> None:
         if not self._estopped:
             self._estopped = True
             self._last_estop_ns = time.time_ns()

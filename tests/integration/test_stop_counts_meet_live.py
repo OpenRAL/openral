@@ -1,0 +1,159 @@
+"""One reset frees every node after a stop, however many copies of it the kernel missed.
+
+A stop source repeats ``/openral/estop`` until the kernel confirms it. A HAL and a runner count
+every copy; a kernel that is held up, not matched yet or not running misses some, and no reset
+then ever covered what the HAL held: the robot stayed stopped until the deploy was restarted.
+The HAL and the runner now tell the kernel what they hold (``/openral/stop_held``, ADR-0140).
+
+Real C++ kernel, real HAL lifecycle node, real runner, real stop sources in their own process,
+on both RMWs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from tests.integration._ros_pkg import ros_pkg_available
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("OPENRAL_TEST_ROS_LIVE"),
+    reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first.",
+)
+
+_REPEATER = """
+import rclpy, time
+from openral_safety_watchdog.stop_repeater import StopRepeater
+rclpy.init(); node = rclpy.create_node("stop_source"); source = StopRepeater(node)
+end = time.monotonic() + 2.0
+while time.monotonic() < end: rclpy.spin_once(node, timeout_sec=0.05)
+source.stop()
+end = time.monotonic() + 20.0
+while source.pending and time.monotonic() < end: rclpy.spin_once(node, timeout_sec=0.05)
+"""
+_JOG_RELATCH = """
+import rclpy
+from openral_cli.estop import _relatch
+rclpy.init(); _relatch(rclpy.create_node("openral_cli_jog"), 3.0, "jog")
+"""
+_ONE_STOP = """
+import rclpy, time
+from std_msgs.msg import Empty
+rclpy.init(); node = rclpy.create_node("stop_source")
+pub = node.create_publisher(Empty, "/openral/estop", 10)
+end = time.monotonic() + 5.0
+while pub.get_subscription_count() < 2 and time.monotonic() < end:
+    rclpy.spin_once(node, timeout_sec=0.05)
+time.sleep(0.5); pub.publish(Empty()); time.sleep(0.5)
+"""
+_SOURCES = {"stalled": _REPEATER, "jog": _JOG_RELATCH, "no_kernel": _ONE_STOP}
+
+_DRIVER = """
+import json, os, signal, subprocess, sys, time, uuid
+from pathlib import Path
+import rclpy
+from openral_hal.lifecycle import _FactoryHALLifecycleNode
+from openral_msgs.msg import SafetyStatus
+from openral_rskill_ros.compose import compose_so100_runtime
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_srvs.srv import Trigger
+sys.path[:0] = [os.getcwd(), "packages/openral_hal_node/test"]
+from test_lifecycle_estop_while_inactive import _StoppableTwin
+from tests.integration.test_startup_prompt_live import _KERNEL_PARAMS
+from tests.sim.safety._kernel_subprocess import activate_kernel_node, start_kernel, terminate_kernel
+
+case, source, log = sys.argv[1:]
+rclpy.init()
+domain = int(os.environ["ROS_DOMAIN_ID"])
+helper, lifecycle = rclpy.create_node("driver"), rclpy.create_node("driver_lifecycle")
+hal = _FactoryHALLifecycleNode("openral_hal_ur5e", _StoppableTwin)
+runner = compose_so100_runtime(skill_resolver=lambda **_: None).skill_runner_node
+runner.set_parameters([Parameter("joint_state_staleness_limit_s", value=0.5)])
+for node in (hal, runner):
+    assert node.trigger_configure().name == "SUCCESS" and node.trigger_activate().name == "SUCCESS"
+state = {}
+helper.create_subscription(SafetyStatus, "/openral/safety_status",
+    lambda m: state.update(latched=m.latched, epoch=m.stop_epoch),
+    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+reset = helper.create_client(Trigger, "/openral/estop_reset")
+executor = SingleThreadedExecutor()
+for node in (helper, hal, runner): executor.add_node(node)
+
+def until(ready, seconds):
+    end = time.monotonic() + seconds
+    while not ready() and time.monotonic() < end: executor.spin_once(timeout_sec=0.02)
+    return bool(ready())
+def pause(seconds): until(lambda: False, seconds)
+def kernel_up():
+    name = "safety_kernel_" + uuid.uuid4().hex[:8]
+    proc = start_kernel(_KERNEL_PARAMS, name, domain, estop_reset_cooldown_s=0.5, log_path=log)
+    assert activate_kernel_node(name, lifecycle, service_timeout_s=30.0, transition_timeout_s=30.0)
+    return proc
+
+seen, kernel = {}, None
+try:
+    if case != "no_kernel":
+        kernel = kernel_up()
+        assert until(lambda: "epoch" in state, 15.0)
+        pause(1.0)
+    stop = subprocess.Popen([sys.executable, "-c", source], stderr=subprocess.DEVNULL)
+    if case == "stalled":
+        pause(1.5)
+        os.killpg(kernel.pid, signal.SIGSTOP); pause(5.0); os.killpg(kernel.pid, signal.SIGCONT)
+    if case == "no_kernel":
+        seen["hal_stopped_alone"] = until(lambda: hal._estopped and runner._estop_latched, 15.0)
+    until(lambda: stop.poll() is not None, 30.0)
+    if case == "no_kernel":
+        kernel = kernel_up()
+    seen["latched"] = until(
+        lambda: state.get("latched") and hal._estopped and runner._estop_latched, 10.0)
+    pause(2.0)
+    def one_reset():
+        future = reset.call_async(Trigger.Request())
+        until(future.done, 5.0)
+        return future.result().message
+    assert reset.wait_for_service(timeout_sec=10.0)
+    seen["reset"] = one_reset()
+    pause(2.0)  # and no node latches again
+    seen["stopped_after"] = [state["latched"], hal._estopped, runner._estop_latched]
+finally:
+    if kernel is not None: terminate_kernel(kernel)
+print("STOP_COUNT_RESULT " + json.dumps(seen), flush=True)
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("case", sorted(_SOURCES))
+def test_one_reset_frees_kernel_hal_and_runner(case: str, rmw: str, tmp_path: object) -> None:
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    if not ros_pkg_available("openral_safety_kernel"):
+        pytest.skip("needs a built openral_safety_kernel")
+    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
+        pytest.skip(f"{rmw} is not installed")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ROS_SECURITY_", "ROS_STATIC"))}
+    env.update(
+        RMW_IMPLEMENTATION=rmw,
+        ROS_DOMAIN_ID=str(50 + os.getpid() % 50),
+        ROS_AUTOMATIC_DISCOVERY_RANGE="LOCALHOST",
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _DRIVER, case, _SOURCES[case], f"{tmp_path}/kernel.log"],
+        env=env, capture_output=True, text=True, timeout=180, check=False,
+    )  # fmt: skip
+    said = [line for line in done.stdout.splitlines() if "STOP_COUNT_RESULT" in line]
+    assert said, done.stdout[-2000:] + done.stderr[-4000:]
+    seen = json.loads(said[0].partition("STOP_COUNT_RESULT ")[2])
+    assert seen.pop("hal_stopped_alone", True), done.stderr[-4000:]
+    assert seen == {
+        "latched": True,
+        "reset": "estop cleared",
+        "stopped_after": [False, False, False],
+    }, done.stderr[-4000:]

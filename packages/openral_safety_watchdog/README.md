@@ -31,6 +31,8 @@ sent once.
   reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;
   keep it above 0.2 s). A release of a newer stop on `/openral/estop_cleared` ends them too, for a
   node that was held up and missed the latch.
+- **The kernel may miss copies** the HAL and the runner count (it was held up, or not there yet).
+  They tell it their count on `/openral/stop_held`, so one reset still frees all of them.
 - **A kernel restarted with an earlier clock** counts below the last status heard. The first status
   with a lower count becomes the one to compare with; the next repeat it counts confirms the stop.
 - **A kernel that never answers** keeps being sent the stop while the node is configured, also

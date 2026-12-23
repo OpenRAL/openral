@@ -17,10 +17,12 @@ newer stop may overtake the older status on the wire. So it moves the node's bas
 while the node holds no stop it has not seen released; otherwise only a release covering every
 stop the node received frees it (#881 review).
 
-Refusals fail safe. A stop this node received that the kernel never counted (the kernel was
-down, or lost that message) leaves this node one count ahead of every later release: it stays
-latched until it is restarted. A kernel restarted after the wall clock stepped back counts
-below what this node knows: restart this node too.
+The kernel can miss messages this node counted: it was down, not yet matched, or held up while
+a stop was repeated. No release would then ever cover them. So a latched node tells the kernel
+its ``floor`` on ``STOP_HELD_TOPIC`` (``StopEpochGate.unheard_floor``) until a kernel status
+shows a count at least as high. The kernel raises its count to it and latches; it never lowers
+anything for it, and an older report changes nothing. The next reset then frees every node.
+This is also how the counts meet again after a kernel restart with the wall clock stepped back.
 
 The same count tells whoever publishes a stop whether the kernel acted on it
 (``StopAcknowledgement``): the dashboard's E-STOP, ``openral jog start``, and the sources that
@@ -29,9 +31,21 @@ repeat a stop until the kernel has it (deadman watchdog, hardware pendant, human
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
-__all__ = ["KernelStatus", "StopAcknowledgement", "StopEpochGate"]
+__all__ = [
+    "STOP_HELD_PERIOD_S",
+    "STOP_HELD_TOPIC",
+    "KernelStatus",
+    "StopAcknowledgement",
+    "StopEpochGate",
+]
+
+#: ``std_msgs/UInt64``, the stop count a latched HAL or runner holds and the kernel has not
+#: shown yet. It can only stop the robot: the kernel latches on it and never releases for it.
+STOP_HELD_TOPIC: Final[str] = "/openral/stop_held"
+#: Shorter than the kernel's reset cooldown (0.5 s): a person's reset comes after the report.
+STOP_HELD_PERIOD_S: Final[float] = 0.2
 
 
 class StopEpochGate:
@@ -56,23 +70,34 @@ class StopEpochGate:
         False
         >>> gate.accept_release(102)  # ...so the release it went out with is still refused
         False
+        >>> gate.unheard_floor(latched=True)  # until the kernel counts stop 103: tell it
+        103
+        >>> gate.note_status(latched=True, stop_epoch=103)
+        True
+        >>> gate.unheard_floor(latched=True) is None
+        True
     """
 
     def __init__(self) -> None:
         """Start knowing no epoch: a release is honoured until a stop arrives."""
-        self._released_through = 0  # every stop up to this epoch is known released
-        self._stops_since = 0  # /openral/estop messages received since then
-        self._status_floor = 0  # the newest epoch a latched kernel status named
+        self._floor = 0
+        self._holds_stop = False  # an /openral/estop received since the last release honoured
         self._honoured = 0  # the epoch of the last release honoured
+        self._kernel = 0  # the kernel's newest count, as its last status or release said
 
     @property
     def floor(self) -> int:
         """The lowest ``stop_epoch`` a release must carry to be honoured now."""
-        return max(self._released_through + self._stops_since, self._status_floor)
+        return self._floor
 
     def note_stop(self) -> None:
-        """Record one ``/openral/estop`` message this node received."""
-        self._stops_since += 1
+        """Record one ``/openral/estop`` message this node received.
+
+        Always past the newest epoch heard: that status or release may predate this stop, and
+        the kernel's own count may run ahead of the copies that reached this node.
+        """
+        self._floor += 1
+        self._holds_stop = True
 
     def note_status(self, *, latched: bool, stop_epoch: int) -> bool:
         """Record a kernel ``SafetyStatus``; ``True`` when this node must latch for it.
@@ -83,25 +108,34 @@ class StopEpochGate:
         """
         if stop_epoch <= 0:
             return False
+        if self._kernel == 0 and self._holds_stop and not latched:
+            # Stopped before any kernel was heard, and this kernel does not hold that stop.
+            self._floor = max(self._floor, stop_epoch + 1)
+        self._kernel = stop_epoch
         if latched:
-            self._status_floor = max(self._status_floor, stop_epoch)
+            self._floor = max(self._floor, stop_epoch)
             return stop_epoch > self._honoured
-        if self._stops_since == 0:
-            self._advance(stop_epoch)
+        if not self._holds_stop:
+            self._floor = max(self._floor, stop_epoch)
         return False
 
     def accept_release(self, stop_epoch: int) -> bool:
         """Whether to honour a release granted at ``stop_epoch``; records it when honoured."""
-        if stop_epoch < self.floor:
+        if stop_epoch < self._floor:
             return False
         self._honoured = max(self._honoured, stop_epoch)
-        self._advance(stop_epoch)
+        self._kernel = max(self._kernel, stop_epoch)
+        self._floor = stop_epoch
+        self._holds_stop = False
         return True
 
-    def _advance(self, stop_epoch: int) -> None:
-        if stop_epoch > self._released_through:
-            self._released_through = stop_epoch
-            self._stops_since = 0
+    def unheard_floor(self, *, latched: bool) -> int | None:
+        """What to publish on ``STOP_HELD_TOPIC`` now, or ``None``.
+
+        The floor, while this node is ``latched`` and the kernel's newest count is below it: a
+        reset granted at that count would be refused here, for ever.
+        """
+        return self._floor if latched and self._kernel < self._floor else None
 
 
 class KernelStatus(NamedTuple):

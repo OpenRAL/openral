@@ -2975,6 +2975,67 @@ TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
   EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_NONE);
 }
 
+// A HAL or runner that heard copies of a stop this kernel missed reports its count: the kernel
+// takes it and latches, so the next reset covers what that node holds. An older report is nothing.
+TEST_F(LifecycleKernelTest, AHeldStopTheKernelMissedLatchesItAndRaisesTheCount) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stop_held", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  ASSERT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  ASSERT_EQ(node->on_activate(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+
+  rclcpp::Node helper("stop_held_helper");
+  StatusSpy spy(helper);
+  auto held_pub = helper.create_publisher<std_msgs::msg::UInt64>("/openral/stop_held", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+  spin_until(exec, [&] { return spy.size() > 0 && held_pub->get_subscription_count() > 0; });
+  ASSERT_GT(spy.size(), 0U);
+  const auto seed = spy.latest().stop_epoch;
+  const auto report = [&](std::uint64_t count) {
+    std_msgs::msg::UInt64 msg;
+    msg.data = count;
+    held_pub->publish(msg);
+  };
+
+  report(seed);
+  const auto seen = spy.size();
+  spin_until(exec, [&] { return spy.size() > seen; });
+  EXPECT_FALSE(node->fault_latched()) << "a count the kernel already has is no stop";
+
+  report(seed + 3);
+  spin_until(exec, [&] { return node->fault_latched() && spy.latest().stop_epoch == seed + 3; });
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_EQ(spy.latest().stop_epoch, seed + 3);
+
+  report(seed + 5);  // latched already: the count still moves, and shows at once
+  spin_until(exec, [&] { return spy.latest().stop_epoch == seed + 5; });
+  EXPECT_EQ(spy.latest().stop_epoch, seed + 5);
+
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] { return !spy.latest().latched; });
+  EXPECT_FALSE(spy.latest().latched);
+  report(seed + 5);  // a report that was on its way at the reset
+  const auto after = spy.size();
+  spin_until(exec, [&] { return spy.size() > after; });
+  EXPECT_FALSE(node->fault_latched()) << "an old report must not undo a reset";
+
+  // A count that would let a later stop wrap only latches.
+  report(std::numeric_limits<std::uint64_t>::max());
+  spin_until(exec, [&] { return node->fault_latched(); });
+  EXPECT_TRUE(node->fault_latched());
+  spin_until(exec, [&] { return spy.latest().latched; });
+  EXPECT_EQ(spy.latest().stop_epoch, seed + 5);
+}
+
 // A node that starts late learns from the status alone that the robot was stopped before it
 // could listen: a reset, a deactivation and a reconfigure all leave never_stopped false.
 TEST_F(LifecycleKernelTest, AStopIsRememberedOnTheStatusUntilTheProcessEnds) {

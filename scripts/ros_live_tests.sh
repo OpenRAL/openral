@@ -103,6 +103,8 @@ TARGETS=(
     tests/integration/test_estop_watchdog_graph_live.py
     # ADR-0140: a stop sent before the kernel runs is repeated until it latches, on both RMWs.
     tests/integration/test_estop_repeats_until_confirmed_live.py
+    # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
+    tests/integration/test_stop_counts_meet_live.py
     tests/integration/test_safety_status_latched_topic.py
     tests/integration/test_perception_overlay_live_topic.py
     # ADR-0097 place-witness attachment barrier. A bumped revision on an

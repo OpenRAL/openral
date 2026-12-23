@@ -999,6 +999,8 @@ if _ROS2_AVAILABLE:
             self._hal: Any = None
             self._action_server: Any = None
             self._estop_sub: Any = None
+            self._stop_held_pub: Any = None
+            self._stop_held_timer: Any = None
             self._estop_reset_sub: Any = None
             # ADR-0096 — newest /openral/safety_status. The typed, durable
             # source behind ``_safety_abort_reason``; ``/openral/estop`` stays
@@ -1357,6 +1359,18 @@ if _ROS2_AVAILABLE:
 
             self._estop_reset_sub = self.create_subscription(
                 EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+            )
+            # A stop the kernel missed: tell it until its status shows the count (ADR-0140).
+            from openral_core.stop_epoch import STOP_HELD_PERIOD_S, STOP_HELD_TOPIC
+            from rclpy.clock import Clock, ClockType
+            from std_msgs.msg import UInt64
+
+            self._stop_held_cls = UInt64
+            self._stop_held_pub = self.create_publisher(UInt64, STOP_HELD_TOPIC, estop_qos)
+            self._stop_held_timer = self.create_timer(
+                STOP_HELD_PERIOD_S,
+                self._report_stop_held,
+                clock=Clock(clock_type=ClockType.STEADY_TIME),
             )
             # ADR-0096 — the latched safety-state topic. Consumed through the
             # EXISTING ``safety_abort_getter`` seam, so a blocked apply-wait
@@ -1804,6 +1818,7 @@ if _ROS2_AVAILABLE:
             if self._estop_sub is not None:
                 self.destroy_subscription(self._estop_sub)
                 self._estop_sub = None
+            self._close_stop_held()
             if self._estop_reset_sub is not None:
                 self.destroy_subscription(self._estop_reset_sub)
                 self._estop_reset_sub = None
@@ -1843,6 +1858,14 @@ if _ROS2_AVAILABLE:
             self._tf_buffer = None
             self._tf_listener = None
             return TransitionCallbackReturn.SUCCESS
+
+        def _close_stop_held(self) -> None:
+            if self._stop_held_timer is not None:
+                self.destroy_timer(self._stop_held_timer)
+                self._stop_held_timer = None
+            if self._stop_held_pub is not None:
+                self.destroy_publisher(self._stop_held_pub)
+                self._stop_held_pub = None
 
         def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
             """Force cleanup."""
@@ -6224,6 +6247,12 @@ if _ROS2_AVAILABLE:
             """
             self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
             self._latch_for_stop()
+
+        def _report_stop_held(self) -> None:
+            """Tell the kernel of a stop this node holds that the kernel has not counted."""
+            floor = self._stop_gate.unheard_floor(latched=self._estop_latched)
+            if floor is not None:
+                self._stop_held_pub.publish(self._stop_held_cls(data=floor))
 
         def _forget_commands(self, reason: str) -> None:
             """What was last commanded is no longer what the robot holds (``HeldJoints``)."""

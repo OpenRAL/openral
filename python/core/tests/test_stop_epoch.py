@@ -62,13 +62,42 @@ def test_a_newer_latched_status_latches_and_a_republished_old_one_does_not() -> 
     assert gate.note_status(latched=True, stop_epoch=BASE + 2)
 
 
-def test_a_stop_the_kernel_never_counted_holds_the_node_until_restart() -> None:
+def test_a_stop_the_kernel_never_counted_is_reported_until_it_counts_it() -> None:
     gate = _gate()
-    gate.note_stop()  # the kernel was down: it never counts this one
+    gate.note_stop()  # the kernel was held up: it never counts this one
     gate.note_stop()  # E-STOP: the kernel counts it as BASE + 1
-    gate.note_status(latched=False, stop_epoch=BASE + 1)
+    gate.note_status(latched=True, stop_epoch=BASE + 1)
     assert not gate.accept_release(BASE + 1)
-    assert StopEpochGate().accept_release(BASE + 1), "a restarted node starts clean"
+    assert gate.unheard_floor(latched=True) == BASE + 2
+    gate.note_status(latched=True, stop_epoch=BASE + 2)  # the kernel took the report
+    assert gate.unheard_floor(latched=True) is None
+    assert gate.accept_release(BASE + 2)
+
+
+def test_a_stop_received_before_any_kernel_is_reported_to_the_first_one() -> None:
+    gate = StopEpochGate()
+    gate.note_stop()
+    gate.note_status(latched=False, stop_epoch=BASE)  # the kernel started after the stop
+    assert gate.unheard_floor(latched=True) == BASE + 1
+    assert not gate.accept_release(BASE)
+
+
+def test_only_a_latched_node_reports() -> None:
+    gate = _gate()
+    assert gate.unheard_floor(latched=True) is None, "the kernel knows this much"
+    gate.note_status(latched=False, stop_epoch=5)  # restarted with an earlier clock
+    assert gate.unheard_floor(latched=False) is None
+    gate.note_stop()
+    assert gate.unheard_floor(latched=True) == BASE + 1
+
+
+def test_a_stop_counts_past_a_latched_status_that_ran_ahead_of_it() -> None:
+    """The kernel counted copies this node never got; the next stop is not among them."""
+    gate = _gate()
+    gate.note_stop()
+    gate.note_status(latched=True, stop_epoch=BASE + 20)
+    gate.note_stop()  # a new stop, while the release of the first is on its way
+    assert not gate.accept_release(BASE + 20)
 
 
 def test_a_kernel_restarted_with_an_earlier_clock_still_acknowledges_a_stop() -> None:

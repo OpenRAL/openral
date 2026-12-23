@@ -347,7 +347,7 @@ Then export
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
 | `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |
-| `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop the safety kernel never received, so no release covers it. Restart the deploy. |
+| `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop newer than that release. If the safety kernel missed the stop, the HAL tells it and the kernel stops too: reset once more. If it comes back every time, no kernel is receiving `/openral/stop_held`: check `ros2 lifecycle get /openral_safety_kernel`. |
 | "... starts nothing while I wait" | The robot was stopped. Answer exactly `continue`, or mark the goal: `--new-goal`, or begin with `new goal:`. |
 | Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |

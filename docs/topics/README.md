@@ -17,7 +17,7 @@ and every non-literal `failure_bus.topic_for(<source>)` is `{source}`, a `Failur
 Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 `just lint` and pre-commit fail when this page is stale.
 
-## Topics (66)
+## Topics (67)
 
 | Name | Type | Publishers | Subscribers |
 |---|---|---|---|
@@ -69,6 +69,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/sim/gravity_compensation` | `std_msgs/Bool` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) | python/hal/src/openral_hal/lifecycle.py (ManifestHALLifecycleNode._subscribe_gravity_compensation) |
 | `/openral/sim/placement_grade` | `std_msgs/String` | python/hal/src/openral_hal/lifecycle.py (ManifestHALLifecycleNode._subscribe_active_task) | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure) |
 | `/openral/skill_registry_changed` | `std_msgs/Empty` | tools/wait_for_action_and_signal_palette.py (main) [param `--signal-topic`] | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure) |
+| `/openral/stop_held` | `std_msgs/UInt64` | packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure)<br>python/hal/src/openral_hal/lifecycle.py (HALLifecycleNodeBase._open_stop_inputs) | cpp/openral_safety_kernel/src/lifecycle_kernel.cpp<br>packages/openral_safety/openral_safety/supervisor_node.py (SafetyPassthroughNode.on_configure) |
 | `/openral/tracked_objects` | `openral_msgs/TrackedObjectSet` | packages/world_state/openral_world_state_ros/object_tracker_node.py (make_object_tracker_node.ObjectTrackerNode._create_outputs) | packages/openral_reasoner_ros/openral_reasoner_ros/completion_check_node.py (CompletionCheckNode.__init__)<br>packages/openral_rskill_ros/openral_rskill_ros/rskill_runner_node.py (RskillRunnerNode.on_configure)<br>packages/world_state/openral_world_state_ros/instance_mask_propagator_node.py (main.Propagator.on_configure)<br>packages/world_state/openral_world_state_ros/lifecycle_node.py (_WorldStateLifecycleNode.on_configure) [param `tracked_objects_topic`] |
 | `/openral/visual_slam/odometry` | `nav_msgs/Odometry` | packages/openral_slam_bringup/openral_slam_bringup/pycuvslam_node.py (main.PyCuVSLAMNode.__init__) [param `odometry_topic`] | — |
 | `/openral/viz/attachments` | `visualization_msgs/MarkerArray` | packages/openral_foxglove_bringup/openral_foxglove_bringup/bucket2_markers.py (Bucket2MarkersNode.__init__) | — |

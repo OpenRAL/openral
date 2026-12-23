@@ -149,6 +149,7 @@ package is the **chunk-rate topic boundary** the `rskill_runner_node` and
 | sub | `/openral/candidate_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=1 |
 | pub | `/openral/safe_action` | `openral_msgs/ActionChunk` | RELIABLE · VOLATILE · KL=1 |
 | pub | `/openral/estop` | `std_msgs/Empty` | RELIABLE · VOLATILE · KL=10 |
+| sub | `/openral/stop_held` | `std_msgs/UInt64` (a stop count a HAL or runner holds; above its own it latches, ADR-0140) | RELIABLE · VOLATILE · KL=10 |
 | pub | `/openral/safety_status` | `openral_msgs/SafetyStatus` | RELIABLE · **TRANSIENT_LOCAL** · KL=1 |
 | pub | `/openral/failure/safety` | `openral_msgs/FailureTrigger` (C++ kernel; feeds the `FailureTrigger` bus) | RELIABLE · VOLATILE · KL=50 |
 | pub | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` (1 Hz) | RELIABLE · VOLATILE · KL=10 |
