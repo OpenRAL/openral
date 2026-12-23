@@ -128,15 +128,18 @@ Some adapters quantize only part of the tree. GR00T reads `quantize_scope` from
 
 ```yaml
 quantization:
-  dtype: "bf16"              # what the checkpoint ships as
+  dtype: "fp32"              # GR00T's only unpacked load path
   backend: "pytorch"
   extra:
+    stored_dtype: "bf16"     # what the checkpoint stores
     quantize_scope: "model"  # whole model, not just the VLM backbone
+  variants:
+    int4: {}                 # packed on load, with Pro
+  pro_default: "int4"
 ```
 
-Scope has no runtime override. `rskills/gr00t-n17-libero` shows the whole shape: its
-default is `dtype: "fp32"` (the only unpacked load path), `extra: {stored_dtype: "bf16"}`
-records what the checkpoint stores, and an `int4` variant packs it on load.
+Scope has no runtime override. `rskills/gr00t-n17-libero` is a complete manifest of
+this shape.
 
 ### On-line vs pre-quantized
 
