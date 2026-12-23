@@ -164,6 +164,8 @@ def openral_imports(source: str, filename: str = "<string>") -> list[tuple[int, 
     """
     hits: list[tuple[int, str]] = []
     for node in ast.walk(ast.parse(source, filename)):
+        if not isinstance(node, ast.Import | ast.ImportFrom | ast.Call):
+            continue
         names: list[str] = []
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -223,15 +225,15 @@ def main(argv: list[str] | None = None) -> int:
                 f'    "{owner}": frozenset({{{", ".join(f"{chr(34)}{m}{chr(34)}" for m in found)}}}),'
             )
         return 0
-    found = problems(edges)
-    for line in found:
+    differences = problems(edges)
+    for line in differences:
         print(line)
-    if found:
+    if differences:
         print(
             "check_import_contract: a layer boundary needs a recorded decision before it is "
             "crossed (CLAUDE.md §3); then edit ALLOWED in tools/check_import_contract.py."
         )
-    return int(bool(found))
+    return int(bool(differences))
 
 
 if __name__ == "__main__":

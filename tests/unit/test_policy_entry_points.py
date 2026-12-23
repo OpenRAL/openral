@@ -67,7 +67,9 @@ def test_a_broken_plugin_hides_nothing_and_never_falls_back_to_the_family(
     fresh.register("zero")(mock._build_random_policy)
     monkeypatch.setattr(registry, "POLICIES", fresh)
     install_policy_entry_point(tmp_path, monkeypatch, registry, "fake_wam")
-    (healthy,) = registry.entry_points(group="openral.policies")
+    healthy = EntryPoint(
+        name="fake_wam", value=f"fake_wam_{tmp_path.name}", group="openral.policies"
+    )
     broken = EntryPoint(
         name="zero/wam", value="openral_no_such_module_xyz", group="openral.policies"
     )
