@@ -32,7 +32,7 @@ def test_a_failed_model_load_is_retried_on_the_next_configure(
     def hub(name: str) -> object:
         """The Hugging Face download, the one part replaced; it drops once."""
 
-        def from_pretrained(*_args: object, **_kwargs: object) -> torch.nn.Module:
+        def from_pretrained(*_args: object, **_kwargs: object) -> object:
             loaded.append(name)
             if name == "Sam2Model" and not dropped:
                 dropped.append(name)
