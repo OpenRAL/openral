@@ -57,6 +57,9 @@ _DROP_CONSTANTS = (
     "DROP_PLACE_ADVISORY",
     "DROP_WORKSPACE_HOLD_EXHAUSTED",
     "DROP_PAYLOAD_WORLD",
+    "DROP_JOG_ACTIVE",
+    "DROP_JOG_REFUSED",
+    "DROP_JOG_IDLE",
     "DROP_NONE",
 )
 
@@ -106,6 +109,11 @@ def test_drop_none_is_not_the_default_wire_value() -> None:
     assert SafetyStatus.DROP_NONE != 0
     assert SafetyStatus().drop_reason == 0
     assert SafetyStatus().latched is False
+
+
+def test_a_publisher_that_does_not_set_never_stopped_says_maybe() -> None:
+    """The default must read as "it may have been stopped": the robot then asks."""
+    assert SafetyStatus().never_stopped is False
 
 
 def test_message_carries_the_adr_field_set() -> None:

@@ -643,6 +643,7 @@ def test_a_manipulation_goal_ends_with_the_arms_home_while_its_declarations_live
     node = SimpleNamespace(
         _home_after_goal=SimpleNamespace(is_cancel_requested=True),
         _estop_latched=False,
+        _goal_stopped=lambda: node._estop_latched,
         _cancel_requested=True,
         _goal_lock=threading.Lock(),
         _active_skill_id="restock",
@@ -717,6 +718,7 @@ def test_a_skill_trained_without_gravity_feed_forward_gets_it_back_before_the_mo
         _gravity_pub=SimpleNamespace(publish=lambda m: published.append(m.data)),
         _home_after_goal=object(),
         _estop_latched=False,
+        _goal_stopped=lambda: node._estop_latched,
         _cancel_requested=False,
         _goal_lock=threading.Lock(),
         _active_skill_id="restock",

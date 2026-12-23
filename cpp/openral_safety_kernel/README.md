@@ -215,7 +215,10 @@ An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Reco
 **Release (ADR-0140).** The kernel counts every `/openral/estop` message on the wire: the one it
 publishes when it latches, and every one another node publishes (its own copy, heard back, is not
 counted twice). The count is seeded from the wall clock (microseconds) at configure, so a restarted
-kernel never counts below its predecessor, and goes out as `SafetyStatus.stop_epoch`. On every
+kernel never counts below its predecessor, and goes out as `SafetyStatus.stop_epoch`.
+`SafetyStatus.never_stopped` is true only while this process has not been stopped since it started,
+a start that comes up latched included; a reset does not make it true again. A node that starts late
+reads it to learn of a stop it could not hear. On every
 accepted `/openral/estop_reset` (and an accepted `jog_start`) the kernel itself publishes
 `openral_msgs/EstopCleared` on `/openral/estop_cleared` with that count; a reset that finds nothing
 latched publishes one too (`reason: not_latched`). Only the kernel publishes it (the operator enclave

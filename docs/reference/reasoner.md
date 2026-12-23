@@ -81,7 +81,9 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   after a crash, a kill, a power cut or a stop that was never reset, the safety kernel's own
   stop record included) sets the goal as the
   mission but holds it as above: the reasoner asks, and "continue" starts it. A stop before the
-  prompt arrives does the same, reset or not: the task was typed before it. The go counts
+  prompt arrives does the same, reset or not: the task was typed before it. That includes a stop
+  the reasoner started too late to hear (`SafetyStatus.never_stopped`), so the goal is kept until
+  the safety kernel is heard, and nothing moves without a kernel. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
   is one word in `$XDG_STATE_HOME/openral/deploy/<robot>-<serial>.start`
   (`openral_core.start_record`); a missing file means asking. `deploy sim` always acts on its

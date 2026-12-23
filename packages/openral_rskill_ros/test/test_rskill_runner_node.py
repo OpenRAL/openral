@@ -2617,6 +2617,102 @@ def test_a_goal_that_completes_under_a_latched_estop_is_not_a_success() -> None:
     assert "while a safety stop was latched" in result.failure_reason, result.failure_reason
 
 
+@pytest.mark.parametrize("busy", ["loading", "stepping"])
+def test_a_goal_that_was_stopped_never_moves_after_the_reset(busy: str) -> None:
+    """A stop and its reset both land while the skill loads, or while one step computes.
+
+    The guards only read whether a stop is in effect now, so the goal went on after the
+    reset and commanded the robot although nobody had asked for motion since the stop.
+    """
+    import threading
+
+    from openral_core.schemas import Action, ControlMode
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill.base import rSkillBase
+    from std_srvs.srv import Trigger
+
+    started, release = threading.Event(), threading.Event()
+
+    def _hold(at: str) -> None:
+        if busy == at and not started.is_set():
+            started.set()
+            release.wait(timeout=10.0)
+
+    class _SlowSkill(rSkillBase):
+        """Slow to load or slow in its first step, then moves on every step."""
+
+        def __init__(self) -> None:
+            super().__init__(
+                name="openral/test-slow-skill",
+                version="0.1.0",
+                role="s1",
+                embodiment_tags=["so100_follower"],
+            )
+
+        def _configure_impl(self) -> None:
+            _hold("loading")
+
+        def _activate_impl(self) -> None:
+            pass
+
+        def _deactivate_impl(self) -> None:
+            pass
+
+        def _shutdown_impl(self) -> None:
+            pass
+
+        def _step_impl(self, _world_state: Any) -> Action:
+            _hold("stepping")
+            return Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                horizon=1,
+                joint_targets=[[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]],
+            )
+
+    def _resolver(*_a: Any, **_k: Any) -> Any:
+        skill = _SlowSkill()
+        skill.configure()
+        skill.activate()
+        return skill
+
+    goal = ExecuteRskill.Goal()
+    goal.rskill_id = "openral/test-slow-skill"
+    goal.prompt = "go"
+    goal.deadline_s = 3.0
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, observed):
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        try:
+            handle = rig.send(goal)
+            assert handle.accepted
+            rig.spin_until(started.is_set, 10.0, "the skill to be busy")
+            rig.estop()
+            rig.spin_until(lambda: runner._estop_latched, 3.0, "the runner's latch")
+            reset = rig.helper.create_client(Trigger, "/openral/estop_reset")
+            assert reset.wait_for_service(timeout_sec=5.0)
+            _spin_for(executor, 0.6)  # the safety node's reset cooldown
+            reset.call_async(Trigger.Request())
+            rig.spin_until(
+                lambda: not (runner._estop_latched or runner._safety_status.latched),
+                3.0,
+                "the reset",
+            )
+            release.set()
+            result = rig.result(handle, 10.0)
+            assert not observed["candidate"], "the stopped goal commanded the robot"
+            again = rig.send(goal)  # a new goal, after the reset, is a new word
+            assert again.accepted
+            rig.spin_until(lambda: bool(observed["candidate"]), 5.0, "the new goal to move")
+            rig.result(again, 10.0)
+        finally:
+            release.set()
+            rig.close()
+
+    assert not result.success
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
+    assert "stopped while this goal was running" in result.failure_reason, result.failure_reason
+
+
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
     """The runner announces a result-only goal; the deadman bounds it by that, not 0.8 s.
 

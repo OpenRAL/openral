@@ -4990,6 +4990,7 @@ void SafetyKernelLifecycleNode::publish_diagnostics() {
 void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t drop_reason,
                                                   const char* detail, const std::string& rskill_id,
                                                   const std::string& trace_id) {
+  ever_stopped_ = ever_stopped_ || latched || fault_latch_;  // an inactive kernel latches too
   if (status_msg_.latched == latched && status_msg_.drop_reason == drop_reason) {
     return;  // not a transition — see the header comment for why this gates
   }
@@ -5002,6 +5003,7 @@ void SafetyKernelLifecycleNode::set_safety_status(bool latched, std::uint8_t dro
 }
 
 void SafetyKernelLifecycleNode::publish_safety_status_now() {
+  ever_stopped_ = ever_stopped_ || status_msg_.latched || fault_latch_;
   if (status_pub_ == nullptr || !status_pub_->is_activated()) {
     // Not activated: the transition is still recorded in status_msg_ and goes
     // out with the activation publish. Skipping keeps the deactivated-publish
@@ -5010,6 +5012,7 @@ void SafetyKernelLifecycleNode::publish_safety_status_now() {
   }
   status_msg_.header.stamp = this->now();
   status_msg_.stop_epoch = stop_epoch_;
+  status_msg_.never_stopped = !ever_stopped_;
   status_pub_->publish(status_msg_);
 }
 

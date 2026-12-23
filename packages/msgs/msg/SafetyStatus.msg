@@ -131,6 +131,13 @@ string trace_id
 # predates the field.
 uint64 stop_epoch
 
+# True only while this kernel process has not been stopped since it started: it did not come
+# up latched (a stop record included) and never latched, reset or not. For a node that starts
+# late and must know whether the robot was stopped before it could listen (stop_epoch cannot
+# tell: its seed is not published). False means "it was, or it is not known": the value of a
+# publisher that does not set it (SafetyPassthroughNode, a build that predates the field).
+bool never_stopped
+
 # Station mode (issue #790). How many times a mobile base's motion retired a live contact
 # allowance (grasp, place, workspace, tracked declaration, release window): the kernel's
 # `leave_station` with something to retire. 0 on a fixed base and until the first such exit;

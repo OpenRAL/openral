@@ -1112,6 +1112,11 @@ if _ROS2_AVAILABLE:
             self._resident_key: tuple[str, ...] = ()
             self._chunks_published: int = 0
             self._estop_latched: bool = False
+            # Stops this runner latched for, and how many of them the running goal has known
+            # since it was accepted (None: no goal). A stop ends that goal for good: its
+            # reset lets new goals in, it does not hand the old one the robot back.
+            self._stops_latched: int = 0
+            self._goal_stops_known: int | None = None
             # ADR-0140: which /openral/estop_cleared may release the latch.
             from openral_core.stop_epoch import StopEpochGate
 
@@ -2018,7 +2023,10 @@ if _ROS2_AVAILABLE:
             (accept/cancel/result stay live meanwhile), so exactly one goal
             ever touches the resident skill at a time.
             """
+            # Before the wait for the previous goal: a stop during it ends this goal too.
+            stops_known = self._stops_latched - int(self._estop_latched)
             with self._execute_serial:
+                self._goal_stops_known = stops_known
                 try:
                     return self._attach_failure_evidence(
                         self._note_grasp_hand(self._execute_locked(goal_handle))
@@ -2032,6 +2040,7 @@ if _ROS2_AVAILABLE:
                     # state, and a declaration surviving that would arm an
                     # exemption for whatever runs next. Idempotent, so the
                     # normal path's retraction is not doubled.
+                    self._goal_stops_known = None
                     self._retract_place_declaration()
                     self._retract_grasp_declaration()
                     if self.get_parameter("release_rskill_after_goal").value:
@@ -2981,6 +2990,8 @@ if _ROS2_AVAILABLE:
                     # renders "—" on the Inference card for a value we know.
                     if _cs := consumed_per_inference or (actions[0].horizon if actions else None):
                         inf_span.set_attribute("inference.chunk_size", int(_cs))
+                # A stop and its reset may both have landed while the step computed.
+                self._raise_if_safety_aborted(f"about to send inference tick {chunk_index + 1}")
                 # Stamp every slot chunk of THIS tick with the same
                 # 1-based tick index (read by ROSPublishingHAL via its
                 # tick_index_getter) so the dataset recorder groups them.
@@ -3151,7 +3162,7 @@ if _ROS2_AVAILABLE:
             """
             from openral_core.exceptions import ROSEStopRequested
 
-            if self._estop_latched:
+            if self._goal_stopped():
                 self._end_safety_stopped(
                     goal_handle,
                     result,
@@ -4857,7 +4868,7 @@ if _ROS2_AVAILABLE:
                 self._switch_gravity_compensation(enabled=True)
             self._placed_hold = None  # the move home is MoveIt's, never frozen
             goal_handle, self._home_after_goal = self._home_after_goal, None
-            if goal_handle is None or self._estop_latched:
+            if goal_handle is None or self._goal_stopped():
                 return
             from openral_core.exceptions import ROSError, ROSSafetyViolation
 
@@ -5142,7 +5153,11 @@ if _ROS2_AVAILABLE:
                         f"waited_s={time.monotonic() - start:.2f}"
                     )
                     return
-                if self._estop_latched or self._cancel_requested or goal_handle.is_cancel_requested:
+                if (
+                    self._goal_stopped()
+                    or self._cancel_requested
+                    or goal_handle.is_cancel_requested
+                ):
                     return
                 time.sleep(0.02)
             self.get_logger().warning(
@@ -5213,7 +5228,7 @@ if _ROS2_AVAILABLE:
                         and not ungrounded_target_queries(targets, self._tracked_set, key)
                     )
                     or time.monotonic() - wall_start >= wall_s
-                    or self._estop_latched
+                    or self._goal_stopped()
                     or self._cancel_requested
                     or goal_handle.is_cancel_requested
                 ):
@@ -5226,7 +5241,7 @@ if _ROS2_AVAILABLE:
                 f"(waited {waited_s:.2f}s graph; declaration {key})"
             )
             target_missing = ungrounded_target_queries(targets, self._tracked_set, key)
-            stopping = self._estop_latched or self._cancel_requested
+            stopping = self._goal_stopped() or self._cancel_requested
             if required and target_missing and not stopping:
                 raise ROSPerceptionStale(f"grounding_required: {detail}")
             self.get_logger().warning(
@@ -5555,7 +5570,7 @@ if _ROS2_AVAILABLE:
             """
             with self._grasp_declaration_lock:
                 decl = self._active_grasp_declaration
-                if decl is None or self._estop_latched:
+                if decl is None or self._goal_stopped():
                     return  # retracted (or stopping): never re-armed from here
                 self._extend_live_grasp_declaration(decl, budget_s)
 
@@ -6089,6 +6104,15 @@ if _ROS2_AVAILABLE:
             result.evidence_json = payload
             return result
 
+        def _goal_stopped(self) -> bool:
+            """Whether a stop is latched, or was since the running goal was accepted.
+
+            A goal loading a skill or computing a step can miss a stop and its reset
+            altogether; going on after it would move the robot on the reset alone.
+            """
+            known = self._goal_stops_known
+            return self._estop_latched or (known is not None and self._stops_latched > known)
+
         def _safety_abort_reason(self) -> str | None:
             """Return why a safety stop is in effect here, or ``None``.
 
@@ -6131,7 +6155,11 @@ if _ROS2_AVAILABLE:
                         f"(last update {age_s:.1f}s ago > {_SAFETY_STATUS_LIVENESS_S:.1f}s; "
                         "safety publisher may be gone)"
                     )
-            estop_reason = "/openral/estop" if self._estop_latched else None
+            estop_reason = None
+            if self._estop_latched:
+                estop_reason = "/openral/estop"
+            elif self._goal_stopped():
+                estop_reason = "stopped while this goal was running; the reset does not resume it"
             if status_reason is None:
                 return estop_reason
             # Both sources firing is the normal case for a latching fault: the
@@ -6199,6 +6227,7 @@ if _ROS2_AVAILABLE:
             # wrapped goal blocked in one step, its ``stop_check`` (which cancels the
             # wrapped server's goal and waits for it to confirm).
             self._estop_latched = True
+            self._stops_latched += 1
             self.get_logger().error(
                 "rskill_runner.estop_received; "
                 f"aborting in-flight goal (rskill_id={self._active_skill_id!r})"
