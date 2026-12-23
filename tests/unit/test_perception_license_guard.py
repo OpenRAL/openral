@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from openral_core import RSkillLicensePosture, RSkillManifest
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import check_deployment_license
 
 _RSKILLS = Path(__file__).resolve().parents[2] / "rskills"
 _KINDS = ("detector", "segmenter", "vlm", "reward")
@@ -44,15 +45,6 @@ def _manifests(*, noncommercial: bool) -> list[Any]:
     return found
 
 
-def _license_refusal(manifest: RSkillManifest) -> bool:
-    """Whether the build is refused for its licence (a later, unrelated refusal is not)."""
-    try:
-        _build(manifest)
-    except ROSConfigError as exc:
-        return _REFUSED in str(exc)
-    return False
-
-
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENRAL_COMMERCIAL_DEPLOYMENT", raising=False)
@@ -65,17 +57,19 @@ def test_commercial_deployment_refuses_noncommercial_weights(
     manifest: RSkillManifest, value: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", value)
-    assert _license_refusal(manifest)
+    with pytest.raises(ROSConfigError, match=_REFUSED):
+        _build(manifest)
 
 
 @pytest.mark.parametrize("manifest", _manifests(noncommercial=True))
 def test_research_use_and_the_ack_are_unchanged(
     manifest: RSkillManifest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert not _license_refusal(manifest)
+    # The guard alone: past it, a builder downloads the weights.
+    check_deployment_license(manifest)
     monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
     monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")
-    assert not _license_refusal(manifest)
+    check_deployment_license(manifest)
 
 
 @pytest.mark.parametrize("manifest", _manifests(noncommercial=False))
@@ -83,4 +77,4 @@ def test_other_weights_are_not_refused(
     manifest: RSkillManifest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
-    assert not _license_refusal(manifest)
+    check_deployment_license(manifest)
