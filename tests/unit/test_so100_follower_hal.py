@@ -17,7 +17,6 @@ import pytest
 from openral_core import (
     Action,
     ControlMode,
-    JointType,
     ROSConfigError,
     ROSEStopRequested,
     ROSRuntimeError,
@@ -83,9 +82,10 @@ class TestSO100Description:
         names = [j.name for j in SO100_DESCRIPTION.joints]
         assert names == _SO100_JOINT_NAMES
 
-    def test_gripper_is_prismatic(self) -> None:
+    def test_gripper_is_a_jaw_fraction(self) -> None:
         gripper = next(j for j in SO100_DESCRIPTION.joints if j.name == "gripper")
-        assert gripper.joint_type == JointType.PRISMATIC
+        assert gripper.role == "gripper"
+        assert gripper.position_limits == (0.0, 1.0)
 
     def test_supports_joint_position(self) -> None:
         assert ControlMode.JOINT_POSITION in SO100_DESCRIPTION.capabilities.supported_control_modes
@@ -633,7 +633,7 @@ class TestSO100FollowerHALResetToPose:
         [
             [0.0, 0.0, 0.0, 0.0, 0.0, 1.5],  # gripper above [0, 1]
             [0.0, 0.0, 0.0, 0.0, 0.0, -0.1],  # gripper below [0, 1]
-            [4.0, 0.0, 0.0, 0.0, 0.0, 0.5],  # shoulder_pan beyond pi
+            [4.0, 0.0, 0.0, 0.0, 0.0, 0.5],  # shoulder_pan beyond its limit
             [float("nan"), 0.0, 0.0, 0.0, 0.0, 0.5],
             [0.0, float("inf"), 0.0, 0.0, 0.0, 0.5],
         ],
@@ -675,17 +675,17 @@ class TestSO100FollowerHALResetToPose:
         monkeypatch.setattr(time, "sleep", lambda _s: None)
         hal = SO100FollowerHAL(robot=twin)
         hal.connect()
-        hal.reset_to_pose([-3.0, 0.0, 0.0, 0.0, 0.0, 0.5])
+        hal.reset_to_pose([0.0, 0.0, 0.0, 0.0, -3.0, 0.5])
         seen: list[float] = []
         original = twin.send_action
 
         def _recording(action: dict[str, float]) -> dict[str, float]:
-            seen.append(action["shoulder_pan.pos"])
+            seen.append(action["wrist_roll.pos"])
             sent_back: dict[str, float] = original(action)
             return sent_back
 
         monkeypatch.setattr(twin, "send_action", _recording)
-        hal.reset_to_pose([3.0, 0.0, 0.0, 0.0, 0.0, 0.5])
+        hal.reset_to_pose([0.0, 0.0, 0.0, 0.0, 3.0, 0.5])
         # 6 rad at <= 0.5 rad/s needs >= 12 s, i.e. >= 360 steps at 30 Hz.
         assert len(seen) >= 360
 

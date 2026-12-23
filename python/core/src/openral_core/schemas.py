@@ -2329,6 +2329,15 @@ class RobotCapabilities(BaseModel):
 # ─── Safety ────────────────────────────────────────────────────────────────────
 
 
+#: ``SafetyEnvelope`` fields no runtime component reads; setting one warns at load.
+_UNENFORCED_SAFETY_FIELDS = (
+    "no_go_zones",
+    "human_in_loop_required",
+    "e_stop_topic",
+    "cycle_time_violation_threshold_ms",
+)
+
+
 class SafetyEnvelope(BaseModel):
     """Safety constraints handed to the C++ safety kernel.
 
@@ -2338,7 +2347,8 @@ class SafetyEnvelope(BaseModel):
     ``deadman_required`` are passed to the kernel as ROS parameters but no check
     consults them, and ``no_go_zones``, ``e_stop_topic``, ``e_stop_qos``,
     ``cycle_time_violation_threshold_ms``
-    and ``human_in_loop_required`` are not read by any runtime component.
+    and ``human_in_loop_required`` are not read by any runtime component
+    (setting one of these to a non-default value warns at load).
     Each attribute below says which case it is in.
 
     Attributes:
@@ -2482,6 +2492,30 @@ class SafetyEnvelope(BaseModel):
     max_external_joint_torque_nm: dict[
         str, Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
     ] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _warn_unenforced_fields(self) -> SafetyEnvelope:
+        """Say loudly that a declared protection does not exist.
+
+        A ``FutureWarning`` for the reason given in
+        ``ObservationSpec._warn_deprecated_image_flip_180``. Only values that differ from
+        the default warn, so ``model_dump()`` round-trips stay quiet.
+        """
+        declared = [
+            f"safety.{name}"
+            for name in _UNENFORCED_SAFETY_FIELDS
+            if getattr(self, name)
+            != type(self).model_fields[name].get_default(call_default_factory=True)
+        ]
+        if declared:
+            warnings.warn(
+                f"NOT ENFORCED: {', '.join(declared)}. No OpenRAL component reads this, so it "
+                "protects nothing: guard the cell by other means. The e-stop topic is always "
+                "/openral/estop.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        return self
 
 
 # ─── VLA observation / action specs ────────────────────────────────────────────
@@ -11550,10 +11584,10 @@ class RSkillManifest(BaseModel):
         Closes Gap 1 + Gap 3: SmolVLA / pi05 / xVLA adapters consume the
         modern ``PolicyProcessorPipeline`` and must be able to download
         exactly the preprocessor + postprocessor artefacts from per-file
-        URIs. Other families may omit the block: ACT's legacy checkpoints
-        carry norm stats inside ``model.safetensors`` (the adapter dispatches
-        on ``manifest.processors is not None``), Diffusion reads stats from
-        the checkpoint, RLDX's sidecar and MolmoAct2's model read their own
+        URIs. Other families may omit the block: ACT's and Diffusion's legacy
+        checkpoints carry norm stats inside ``model.safetensors`` (both adapters
+        use ``manifest.processors`` when declared and refuse a normalised
+        checkpoint with neither), RLDX's sidecar and MolmoAct2's model read their own
         stats files.
         """
         # model_family is an open ``ModelFamily`` id or None for wrapped-ROS
