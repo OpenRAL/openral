@@ -3,8 +3,8 @@
 
 "Actuates" means that motors are energised or moved. A command that mentions a robot command
 asks unless this file can tell that it is harmless: a dry run or `--help`, a text tool such
-as `grep`, a read-only HIL test, the e-stop, or a live command while only a simulated graph
-runs on this host. It reads the command's text, so it does not see what a script does
+as `grep`, a read-only HIL test, the e-stop, or a live command that can only reach a simulated
+graph on this host. It reads the command's text, so it does not see what a script does
 inside; the safety kernel is what protects people.
 """
 
@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 # Commands that bring up or energise real hardware.
@@ -30,8 +31,12 @@ LIVE = re.compile(
     r"|\bros2\s+topic\s+pub\b(?![^;&|\n]*\s/openral/estop\s)"
     r"|\bros2\s+(action\s+send_goal|service\s+call|(lifecycle|param)\s+set|control\s+(?!list))"
 )
-# The command may reach another host or ROS domain than the graph seen on this one.
-ELSEWHERE = re.compile(r"\b(ssh|docker|ROS_DOMAIN_ID)\b|--robot\b")
+# The command may reach another host or ROS graph than this process would.
+ELSEWHERE = re.compile(r"\b(ssh|docker|ROS_\w+|RMW_\w+|CYCLONEDDS_\w+|FAST\w+)\b|--robot\b")
+# Settings that let ROS reach other hosts whatever the discovery range says.
+# A stricter form of `openral_core.ros_graph_scope`, which needs the workspace to import.
+PEERS = {"ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER", "CYCLONEDDS_URI"}
+PEERS |= {"FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE"}
 SIM_GRAPH = re.compile(
     r"^\S*(python|ros2)\S* .*\bdeploy_e2e\.launch\.py .*\bhal_mode:=sim(\s|$)", re.MULTILINE
 )
@@ -148,12 +153,33 @@ def _drop_text_heredocs(command: str) -> str:
     return HEREDOC.sub(keep, command)
 
 
-def _only_simulation_runs() -> bool:
-    """Tell whether this host runs a simulated graph and no real driver."""
-    processes = subprocess.run(
+def stays_on_this_host(env: Mapping[str, str]) -> bool:
+    """Tell whether a ROS command run under `env` reaches no robot on another host."""
+    if env.get("CLAUDE_CODE_REMOTE") == "true":
+        return True  # no robot is attached to a cloud container
+    if env.get("RMW_IMPLEMENTATION") == "rmw_zenoh_cpp" or any(env.get(name) for name in PEERS):
+        return False
+    return (
+        env.get("ROS_LOCALHOST_ONLY") == "1"
+        or env.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
+    )
+
+
+def only_simulation_runs(processes: str) -> bool:
+    """Tell whether `processes`, one command line each, hold a simulated graph and no real one."""
+    return bool(SIM_GRAPH.search(processes)) and not REAL_GRAPH.search(processes)
+
+
+def only_commands_a_running_graph(command: str, cwd: Path) -> bool:
+    """Tell whether all that `command` can move is the graph this process would reach."""
+    return not ELSEWHERE.search(command) and why_it_actuates(command, cwd, live=False) is None
+
+
+def _processes() -> str:
+    """Return the command line of every process on this host."""
+    return subprocess.run(
         ["ps", "-axww", "-o", "args="], capture_output=True, text=True, timeout=5, check=True
     ).stdout
-    return bool(SIM_GRAPH.search(processes)) and not REAL_GRAPH.search(processes)
 
 
 def _hil(modules: list[str]) -> str | None:
@@ -292,10 +318,9 @@ def why_it_actuates(command: str, cwd: Path, *, live: bool = True) -> str | None
 def decide(command: str, cwd: Path) -> str | None:
     """Return why a person must approve `command`, or None when it can run."""
     why = why_it_actuates(command, cwd)
-    if why is None or ELSEWHERE.search(command):
+    if why is None or not only_commands_a_running_graph(command, cwd):
         return why
-    without_live = why_it_actuates(command, cwd, live=False)
-    return None if without_live is None and _only_simulation_runs() else why
+    return None if stays_on_this_host(os.environ) and only_simulation_runs(_processes()) else why
 
 
 def main() -> None:

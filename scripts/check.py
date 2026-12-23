@@ -105,15 +105,8 @@ def static_checks() -> list[tuple[str, list[str]]]:
     ]
 
 
-def run_selected_tests(files: list[str]) -> tuple[str | None, str | None]:
-    """Run the unit tests `files` select; return (failure output, what CI still has to run)."""
-    if not (ROOT / ".venv").is_dir():
-        return None, "unit tests (no .venv; run `just sync`)"
-    selector = [*TOOL, "tools/select_tests.py", "--github-output", "--files", *files]
-    _, code, out = run("select tests", selector)
-    if code != 0:
-        return out, None
-    plan = json.loads(out)
+def unit_test_command(plan: dict[str, str]) -> tuple[list[str] | None, str | None]:
+    """Turn a `tools/select_tests.py` plan into (pytest command, what CI still has to run)."""
     if plan["full_run"] == "true":
         return None, "the full unit suite (the diff touches a file every test depends on)"
     isolated = plan["isolated_targets"].split()
@@ -131,16 +124,22 @@ def run_selected_tests(files: list[str]) -> tuple[str | None, str | None]:
     later = "; ".join(left) or None
     if not targets:
         return None, later
-    flags = [
-        *(f"--ignore={t}" for t in isolated),
-        f"--ignore-glob={SIM_GLOB}",
-        "-q",
-        "-p",
-        "no:launch_testing",
-        "-p",
-        "no:launch_ros",
-    ]
-    pytest = ["uv", "run", "--no-sync", "pytest", *targets, *flags]
+    ignored = [*(f"--ignore={t}" for t in isolated), f"--ignore-glob={SIM_GLOB}"]
+    plugins = ["-p", "no:launch_testing", "-p", "no:launch_ros"]
+    return ["uv", "run", "--no-sync", "pytest", *targets, *ignored, "-q", *plugins], later
+
+
+def run_selected_tests(files: list[str]) -> tuple[str | None, str | None]:
+    """Run the unit tests `files` select; return (failure output, what CI still has to run)."""
+    if not (ROOT / ".venv").is_dir():
+        return None, "unit tests (no .venv; run `just sync`)"
+    selector = [*TOOL, "tools/select_tests.py", "--github-output", "--files", *files]
+    _, code, out = run("select tests", selector)
+    if code != 0:
+        return out, None
+    pytest, later = unit_test_command(json.loads(out))
+    if pytest is None:
+        return None, later
     _, code, out = run("unit tests", pytest, TEST_TIMEOUT_S)
     if code == TIMED_OUT:
         return None, f"the selected unit tests (over {TEST_TIMEOUT_S} s here)"

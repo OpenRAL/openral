@@ -39,37 +39,22 @@ def check() -> ModuleType:
     ],
 )
 def test_only_unit_tests_are_run(
-    changed: str,
-    left_out: str,
-    kept: str | None,
-    check: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    changed: str, left_out: str, kept: str | None, check: ModuleType
 ) -> None:
-    """Run the real selector; only the final pytest call is recorded."""
-    (tmp_path / ".venv").mkdir()
+    """Feed the real selector's plan to the function that builds the pytest command."""
     selector = [sys.executable, str(REPO_ROOT / "tools/select_tests.py"), "--github-output"]
-    _, code, plan = check.run("plan", [*selector, "--files", changed])
+    _, code, out = check.run("plan", [*selector, "--files", changed])
     assert code == 0
-    assert left_out in json.loads(plan)["targets"]
-    commands: list[list[str]] = []
-
-    def record(name: str, cmd: list[str], timeout_s: int = 0) -> tuple[str, int, str]:
-        commands.append(cmd)
-        return name, 0, plan if name == "select tests" else ""
-
-    monkeypatch.setattr(check, "ROOT", tmp_path)
-    monkeypatch.setattr(check, "run", record)
-    failure, later = check.run_selected_tests([changed])
-    pytest_command = commands[-1]
-    assert failure is None
+    plan = json.loads(out)
+    assert left_out in plan["targets"]
+    command, later = check.unit_test_command(plan)
     assert "HIL" in later
-    assert kept is None or kept in pytest_command
-    assert left_out not in pytest_command
-    assert f"--ignore-glob={check.SIM_GLOB}" in pytest_command
-    assert not [arg for arg in pytest_command if arg.startswith(check.NOT_UNIT)]
-    for isolated in json.loads(plan)["isolated_targets"].split():
-        assert f"--ignore={isolated}" in pytest_command
+    assert kept is None or kept in command
+    assert left_out not in command
+    assert f"--ignore-glob={check.SIM_GLOB}" in command
+    assert not [arg for arg in command if arg.startswith(check.NOT_UNIT)]
+    for isolated in plan["isolated_targets"].split():
+        assert f"--ignore={isolated}" in command
 
 
 def test_a_timeout_stops_the_children_too(check: ModuleType, tmp_path: Path) -> None:

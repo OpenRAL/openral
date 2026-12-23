@@ -5,18 +5,31 @@ Runs the real `.claude/hooks/ask-before-motion.py` as Claude Code does (JSON on 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from openral_cli.deploy_sim import resolve_launch_invocation
+from openral_core.ros_graph_scope import networked_ros_scope
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK = REPO_ROOT / ".claude" / "hooks" / "ask-before-motion.py"
 SCENE = "--config scenes/deploy/so101_bench.yaml"
 JOG = "openral jog step shoulder_pan 0.05"
+
+
+@pytest.fixture
+def hook() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("ask_before_motion", HOOK)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _decision(command: str, env: dict[str, str] | None = None) -> str | None:
@@ -140,36 +153,74 @@ def test_other_commands_do_not_ask(command: str) -> None:
     assert _decision(command) is None
 
 
+def _graph(hal_mode: str) -> str:
+    """Return the command line that `openral deploy sim|run` starts its graph with."""
+    invocation = resolve_launch_invocation(
+        config=REPO_ROOT / "scenes/deploy/so101_bench.yaml",
+        robot_override=None,
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_mode=hal_mode,
+    )
+    return " ".join(invocation.argv_template)
+
+
+def test_a_simulated_graph_is_told_from_a_real_one(
+    hook: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "bench-1")  # a real deploy must name its unit
+    sim, real = _graph("sim"), _graph("real")
+    assert hook.only_simulation_runs(f"/sbin/init\n{sim}\n")
+    assert not hook.only_simulation_runs(f"{sim}\n{real}\n")
+    assert not hook.only_simulation_runs(f"{real}\n")
+    assert not hook.only_simulation_runs(
+        f"{sim}\nros2 launch openral_hal_openarm real_bringup.launch.py\n"
+    )
+    assert not hook.only_simulation_runs("/sbin/init\n")
+    assert not hook.only_simulation_runs("vim deploy_e2e.launch.py\n")
+
+
 @pytest.mark.parametrize(
-    ("graphs", "command", "expected"),
+    ("command", "expected"),
     [
-        (["hal_mode:=sim"], JOG, None),
-        (["hal_mode:=sim"], f"ssh lab '{JOG}'", "ask"),
-        (["hal_mode:=sim"], f"{JOG} --robot openarm", "ask"),
-        (["hal_mode:=sim"], f"{JOG} && openral deploy run {SCENE}", "ask"),
-        (["hal_mode:=sim"], f"{JOG} && just hil ur5e", "ask"),
-        (["hal_mode:=real"], JOG, "ask"),
-        (["hal_mode:=sim", "hal_mode:=real"], JOG, "ask"),
-        (["hal_mode:=sim", "real_bringup.launch.py"], JOG, "ask"),
-        ([], JOG, "ask"),
+        (JOG, True),
+        (f"ssh lab '{JOG}'", False),
+        (f"{JOG} --robot openarm", False),
+        (f"ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET {JOG}", False),
+        (f"RMW_IMPLEMENTATION=rmw_zenoh_cpp {JOG}", False),
+        (f"{JOG} && openral deploy run {SCENE}", False),
+        (f"{JOG} && just hil ur5e", False),
     ],
 )
-def test_live_commands_ask_unless_only_a_simulation_runs(
-    graphs: list[str], command: str, expected: str | None
+def test_what_a_simulation_can_excuse(hook: ModuleType, command: str, expected: bool) -> None:
+    assert hook.only_commands_a_running_graph(command, REPO_ROOT) is expected
+
+
+LOCAL = {"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        (LOCAL, True),
+        ({"ROS_LOCALHOST_ONLY": "1"}, True),
+        ({}, False),
+        ({"ROS_AUTOMATIC_DISCOVERY_RANGE": "SUBNET"}, False),
+        ({**LOCAL, "ROS_STATIC_PEERS": "10.0.0.2"}, False),
+        ({**LOCAL, "ROS_DISCOVERY_SERVER": "10.0.0.9:11811"}, False),
+        ({**LOCAL, "RMW_IMPLEMENTATION": "rmw_zenoh_cpp"}, False),
+        ({**LOCAL, "CYCLONEDDS_URI": "<Peers><Peer address='10.0.0.2'/></Peers>"}, False),
+    ],
+)
+def test_the_hook_reads_the_ros_scope_as_openral_does(
+    hook: ModuleType, env: dict[str, str], expected: bool
 ) -> None:
-    running = [
-        subprocess.Popen(
-            [sys.executable, "-c", "input()", "deploy_e2e.launch.py", graph],
-            stdin=subprocess.PIPE,
-        )
-        for graph in graphs
-    ]
-    try:
-        assert _decision(command) == expected
-    finally:
-        for process in running:
-            process.kill()
-            process.wait()
+    assert hook.stays_on_this_host(env) is expected
+    assert (networked_ros_scope(env) is None) is expected
+
+
+def test_a_live_command_asks_when_no_simulation_runs() -> None:
+    assert _decision(JOG, env=LOCAL) == "ask"
 
 
 def test_a_broad_test_run_asks_only_where_a_robot_can_be_attached() -> None:
