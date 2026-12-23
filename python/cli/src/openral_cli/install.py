@@ -185,7 +185,7 @@ def _check_conflicts(group: str, already_installed: frozenset[str]) -> None:
                     f"Cannot install `{group}` — mutually exclusive with already-"
                     f"installed group(s): {others}. "
                     f"Use a separate venv (`uv venv .venv-{group}`) for the other "
-                    f"group, or `openral install --force {group}` to override."
+                    f"group, or `openral install {group} --force` to override."
                 )
 
 
@@ -206,13 +206,14 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
     Returns:
         Frozen set of group names detected as installed.
     """
+    # Never `lerobot` (every policy group has it) or `robosuite` (LIBERO pins its own).
     sentinels = {
         "sim": "gym-aloha",
-        "libero": "lerobot",
-        "metaworld": "lerobot",
+        "libero": "hf-libero",
+        "metaworld": "metaworld",
         "maniskill3": "mani-skill",
         "simpler-env": "mani-skill",
-        "robocasa": "robosuite",
+        "robocasa": "robosuite-models",
         "rldx": "pyzmq",
     }
     probe = (
