@@ -49,6 +49,6 @@ services:
     # from `openral security init` mounted read-only at ROS_SECURITY_KEYSTORE) —
     # see docs/reference/ros-graph-security.md.
     # `deploy run` is real-hardware only: append your own
-    # `command: ["run", "--config", "scenes/deploy/<your-workcell>.yaml"]`
-    # once a DeployScene config exists and a robot is connected. With no
-    # command the image runs its `openral deploy` entrypoint (prints help).
+    # `command: ["deploy", "run", "--config", "scenes/deploy/<your-workcell>.yaml"]`
+    # once a DeployScene config exists and a robot is connected. The entrypoint
+    # is the bare `openral` CLI; with no command it prints `deploy run --help`.

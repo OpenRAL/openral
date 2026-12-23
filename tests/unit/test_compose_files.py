@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -52,3 +54,17 @@ def test_the_dev_image_installs_only_what_the_lockfile_pins() -> None:
     ]
     assert syncs, "Dockerfile.dev no longer syncs"
     assert all(line.count("uv sync") == line.count("--frozen") for line in syncs), syncs
+
+
+def test_the_inference_image_example_command_reaches_deploy_run() -> None:
+    """The image's entrypoint is the bare `openral` CLI: a command names `deploy` itself."""
+    from openral_cli.main import app
+    from typer.testing import CliRunner
+
+    compose = (_REPO / "docker/inference/docker-compose.yaml").read_text()
+    example = re.search(r"`command: (\[[^`]+\])`", compose)
+    assert example is not None
+    argv = json.loads(example.group(1))
+    result = CliRunner().invoke(app, [*argv[: argv.index("--config")], "--help"])
+    assert result.exit_code == 0, result.output
+    assert argv[:2] == ["deploy", "run"]
