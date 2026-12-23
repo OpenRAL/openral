@@ -192,6 +192,25 @@ def _extract_gripper_channels(
 _ACTUATED_JOINT_TYPES: frozenset[str] = frozenset({"revolute", "prismatic", "continuous"})
 
 
+def _check_box_is_enforceable(
+    box_min: tuple[float, float, float] | None, box_max: tuple[float, float, float] | None
+) -> None:
+    """Raise unless the merged box is absent, or two corners with ``min <= max``.
+
+    The kernel enforces a box only when it has both corners, so a lone one would be a
+    declared limit that nothing checks.
+    """
+    if box_min is None and box_max is None:
+        return
+    if box_min is None or box_max is None:
+        raise ROSConfigError(
+            "only one of workspace_box_min_xyz / workspace_box_max_xyz is set; both must be set "
+            "together, or the workspace is not checked at all."
+        )
+    if not all(lo <= hi for lo, hi in zip(box_min, box_max, strict=True)):  # False on NaN too
+        raise ROSConfigError(f"workspace box needs min <= max; got {box_min!r}..{box_max!r}.")
+
+
 def _extract_joint_limits(
     robot: RobotDescription,
     skill_max_joint_speed_factor: float,
@@ -532,6 +551,11 @@ def compute_intersection(
         ws_min = merged_env.workspace_box_min_xyz
         ws_max = merged_env.workspace_box_max_xyz
 
+    if skill_env is not None and not skill_set_box:
+        # A lone skill corner is dropped by the branch above when the robot has no box.
+        _check_box_is_enforceable(skill_env.workspace_box_min_xyz, skill_env.workspace_box_max_xyz)
+    _check_box_is_enforceable(ws_min, ws_max)
+
     # Joint-level limits — pull from JointSpec and pre-multiply velocity.
     factor = _pick_min("max_joint_speed_factor")
     pos_min, pos_max, vel_max, tau_max = _extract_joint_limits(robot, factor)
@@ -617,7 +641,7 @@ def kernel_params_from_envelope(envelope: EnvelopeIntersection) -> dict[str, obj
         block.
 
     Raises:
-        ValueError: If any scalar field is NaN — a bug in
+        ValueError: If any limit, scalar or per joint, is NaN — a bug in
             ``compute_intersection`` we want to surface, not propagate.
     """
     if any(
@@ -633,9 +657,15 @@ def kernel_params_from_envelope(envelope: EnvelopeIntersection) -> dict[str, obj
             envelope.max_base_angular_speed_rad_s,
             envelope.max_cartesian_step_m,
             envelope.max_cartesian_step_rad,
+            *envelope.joint_position_min,
+            *envelope.joint_position_max,
+            *envelope.joint_velocity_max,
+            *envelope.joint_torque_max,
+            *(envelope.workspace_box_min_xyz or ()),
+            *(envelope.workspace_box_max_xyz or ()),
         )
     ):
-        raise ValueError(f"NaN scalar in envelope: {envelope!r}")
+        raise ValueError(f"NaN limit in envelope: {envelope!r}")
 
     params: dict[str, object] = {
         "n_dof": int(envelope.n_dof),

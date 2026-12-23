@@ -1009,6 +1009,20 @@ std::vector<rclcpp::Parameter> prismatic_pair_params() {
   };
 }
 
+// `params` with `name` set to `value`, added when absent.
+std::vector<rclcpp::Parameter> with_param(std::vector<rclcpp::Parameter> params,
+                                          const std::string& name,
+                                          const rclcpp::ParameterValue& value) {
+  for (auto& p : params) {
+    if (p.get_name() == name) {
+      p = rclcpp::Parameter(name, value);
+      return params;
+    }
+  }
+  params.emplace_back(name, value);
+  return params;
+}
+
 }  // namespace
 
 // JOINT_TRAJECTORY waypoints are joint configurations exactly as JOINT_POSITION
@@ -1054,6 +1068,95 @@ TEST_F(LifecycleKernelTest, AnUngroupedSlotRowIsAlsoCheckedAsPublished) {
   slot.tick_group_size = 1;
   EXPECT_FALSE(rig.offer(slot, feed));
   EXPECT_TRUE(rig.node->fault_latched());
+}
+
+// A limit compared as `value > bound` never trips when the bound is NaN, so a NaN joint limit,
+// workspace corner, margin or primitive size switches its check off. Configure refuses each.
+TEST_F(LifecycleKernelTest, AnUnusableLimitRefusesConfigure) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  using Vec = std::vector<double>;
+  const std::vector<std::vector<rclcpp::Parameter>> bad = {
+      {{"joint_position_min", Vec{nan, -3.14}}},
+      {{"joint_position_max", Vec{3.14, nan}}},
+      {{"joint_position_min", Vec{4.0, -3.14}}},  // above joint_position_max
+      {{"joint_velocity_max", Vec{nan, 3.15}}},
+      {{"joint_velocity_max", Vec{3.15, -1.0}}},
+      {{"joint_torque_max", Vec{nan, 5.0}}},
+      {{"joint_torque_max", Vec{5.0, -1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0, 0.0}}},  // one corner: no box at all
+      {{"workspace_box_max_xyz", Vec{1.0, 1.0, 1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0}}, {"workspace_box_max_xyz", Vec{1.0, 1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0, nan}},
+       {"workspace_box_max_xyz", Vec{1.0, 1.0, 1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0, 2.0}},
+       {"workspace_box_max_xyz", Vec{1.0, 1.0, 1.0}}},
+      {{"max_ee_speed_m_s", nan}},
+      {{"max_ee_speed_m_s", -0.1}},
+      {{"max_ee_accel_m_s2", nan}},
+      {{"max_force_n", nan}},
+      {{"max_torque_nm", nan}},
+      {{"max_torque_nm", -1.0}},
+      {{"estop_reset_cooldown_s", nan}},
+      {{"estop_reset_cooldown_s", -1.0}},
+      {{"estop_reset_cooldown_s", inf}},
+      {{"estop_reset_cooldown_s", 1e12}},  // overflows the clock's nanoseconds
+      {{"collision_state_deadline_ms", nan}},
+      {{"collision_state_deadline_ms", inf}},
+      {{"collision_state_deadline_ms", 0.0}},
+      {{"collision_seed_dt_s", nan}},
+      {{"collision_seed_dt_s", -0.05}},
+      {{"collision_predict_lambda", nan}},
+      {{"collision_predict_margin_growth_m", nan}},
+      {{"collision_predict_margin_growth_m", -0.01}},
+      {{"world_voxel_margin_m", nan}},
+      {{"world_voxel_margin_m", -1.0}},
+      {{"attached_collision_margin_m", nan}},
+      {{"attached_collision_margin_m", -1.0}},
+      {{"attached_collision_deadline_ms", nan}},
+      {{"attached_collision_deadline_ms", inf}},
+      {{"attached_collision_deadline_ms", 0.0}},
+      {{"attached_contact_tolerance_m", nan}},
+      {{"attached_contact_tolerance_m", inf}},
+      {{"support_witness_max_patch_radius_m", nan}},
+      {{"support_witness_max_penetration_m", inf}},
+      {{"collision_origin_xyzrpy", Vec{0, 0, 0, 0, 0, 0, 0, 0, nan, 0, 0, 0}}},
+      {{"collision_axis", Vec{0, 0, 1, 0, nan, 0}}},
+      {{"collision_capsule_radius", Vec{0.05, nan}}},
+      {{"collision_capsule_radius", Vec{0.05, -0.05}}},
+      {{"collision_capsule_half_length", Vec{0.15, nan}}},
+      {{"collision_capsule_origin_xyzrpy", Vec{0, 0, 0, 0, 0, 0, inf, 0, 0, 0, 0, 0}}},
+      {{"collision_box_link", std::vector<std::int64_t>{0}},
+       {"collision_box_half_extents", Vec{0.1, nan, 0.1}},
+       {"collision_box_origin_xyzrpy", Vec{0, 0, 0, 0, 0, 0}}},
+      {{"collision_box_link", std::vector<std::int64_t>{0}},
+       {"collision_box_half_extents", Vec{0.1, 0.1, 0.1}},
+       {"collision_box_origin_xyzrpy", Vec{0, 0, 0, nan, 0, 0}}},
+  };
+  for (std::size_t i = 0; i < bad.size(); ++i) {
+    std::string what;
+    auto params = velocity_capable_params();
+    for (const auto& p : bad[i]) {
+      params = with_param(params, p.get_name(), p.get_parameter_value());
+      what += p.get_name() + "=" + p.value_to_string() + " ";
+    }
+    OfferRig rig("kernel_unusable_limit_" + std::to_string(i), params);
+    EXPECT_FALSE(rig.configure()) << what;
+  }
+}
+
+// Infinity is the "no bound declared" value the envelope loader writes for a joint without a
+// limit: it must keep loading.
+TEST_F(LifecycleKernelTest, AnUnboundedJointStillConfigures) {
+  const double inf = std::numeric_limits<double>::infinity();
+  auto params = velocity_capable_params();
+  for (const char* name : {"joint_position_max", "joint_velocity_max", "joint_torque_max"}) {
+    params = with_param(params, name, rclcpp::ParameterValue(std::vector<double>{inf, inf}));
+  }
+  params = with_param(params, "joint_position_min",
+                      rclcpp::ParameterValue(std::vector<double>{-inf, -inf}));
+  OfferRig rig("kernel_unbounded_joint", params);
+  EXPECT_TRUE(rig.configure());
 }
 
 // A NaN self-collision margin reads every `d <= margin` false, so the self
@@ -5701,19 +5804,6 @@ TEST_F(LifecycleKernelTest, AGraspBackstopPastTheCapIsRefused) {
 // A producer region is a MEASUREMENT of the voxel map, not a surveyed fixture:
 // its own `stamp_ns` must be young, independently of the declaration's
 // `timeout_s` backstop (up to 120 s). These pin `*_region_max_age_s`.
-
-std::vector<rclcpp::Parameter> with_param(std::vector<rclcpp::Parameter> params,
-                                          const std::string& name,
-                                          const rclcpp::ParameterValue& value) {
-  for (auto& p : params) {
-    if (p.get_name() == name) {
-      p = rclcpp::Parameter(name, value);
-      return params;
-    }
-  }
-  params.emplace_back(name, value);
-  return params;
-}
 
 std::vector<rclcpp::Parameter> grasp_age_params(double max_age_s) {
   return with_param(grasp_params(), "grasp_region_max_age_s", rclcpp::ParameterValue(max_age_s));
