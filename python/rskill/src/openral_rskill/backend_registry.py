@@ -34,12 +34,17 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from openral_core.exceptions import ROSConfigError
+from openral_core.exceptions import ROSConfigError, ROSSafetyViolation
 
 if TYPE_CHECKING:
     from openral_rskill.runtime import Runtime
 
-__all__ = ["maybe_attach_pro_hooks", "resolve_pro_module", "resolve_runtime_backend"]
+__all__ = [
+    "load_pro_module",
+    "maybe_attach_pro_hooks",
+    "resolve_pro_module",
+    "resolve_runtime_backend",
+]
 
 log = structlog.get_logger(__name__)
 
@@ -125,6 +130,11 @@ def maybe_attach_pro_hooks(policy_name: str, skill: Any, **kwargs: Any) -> bool:
     through to its own eager/host path. This is not a silent skip (CLAUDE.md
     §1.4): the debug log records that the lookup happened and found nothing.
 
+    A hook that is installed but fails to import (a missing native library, a
+    refused licence check) is logged as ``pro_hooks.load_failed`` at error level and
+    counts as absent: the hook only makes an open policy faster. An error raised
+    *by* a loaded hook still propagates.
+
     Args:
         policy_name: Entry-point name to look up, e.g. ``"smolvla"``,
             ``"act"``.
@@ -135,8 +145,8 @@ def maybe_attach_pro_hooks(policy_name: str, skill: Any, **kwargs: Any) -> bool:
 
     Returns:
         ``True`` if a hook was found and reported attaching; ``False``
-        otherwise (no hook installed, or the hook declined — e.g. env var
-        not set).
+        otherwise (no hook installed, the hook failed to import, or it
+        declined — e.g. env var not set).
 
     Example:
         A policy with no hook registered under it takes the absent branch on
@@ -153,7 +163,19 @@ def maybe_attach_pro_hooks(policy_name: str, skill: Any, **kwargs: Any) -> bool:
     """
     for ep in entry_points(group=_POLICY_ATTACH_HOOKS_GROUP):
         if ep.name == policy_name:
-            hook = ep.load()
+            try:
+                hook = ep.load()
+            except ROSSafetyViolation:
+                raise
+            except Exception as exc:  # reason: a broken plugin must not take down an open policy
+                log.error(
+                    "pro_hooks.load_failed",
+                    policy=policy_name,
+                    entry_point=ep.value,
+                    error=f"{type(exc).__name__}: {exc}",
+                    fallback="open runtime",
+                )
+                return False
             attached = bool(hook(skill, **kwargs))
             if attached:
                 log.info("pro_hooks.attached", policy=policy_name, entry_point=ep.value)
@@ -206,3 +228,33 @@ def resolve_pro_module(name: str) -> ModuleType | None:
 
     log.debug("pro_module.absent", name=name, reason="openral-pro-trt not installed")
     return None
+
+
+def load_pro_module(name: str) -> tuple[ModuleType | None, str]:
+    """Resolve an OpenRAL Pro module, treating a broken one as not available.
+
+    For callers whose open path works without Pro. An installed module can fail to
+    import for reasons open cannot fix (a missing native library, a refused licence
+    check); that must not take down a feature that never needed it. The failure is
+    logged as ``pro_module.unusable`` at error level, never swallowed (CLAUDE.md §1.4).
+
+    Args:
+        name: Logical module name, as for :func:`resolve_pro_module`.
+
+    Returns:
+        ``(module, "")``, or ``(None, reason)`` where ``reason`` says whether the
+        module is not installed or why it did not load.
+
+    Example:
+        >>> load_pro_module("_module_with_no_entry_point")
+        (None, 'not installed')
+    """
+    try:
+        module = resolve_pro_module(name)
+    except ROSSafetyViolation:
+        raise
+    except Exception as exc:  # reason: whatever a private import raises, open features stay up
+        reason = f"{type(exc).__name__}: {exc}"
+        log.error("pro_module.unusable", name=name, error=reason)
+        return None, f"installed but unusable ({reason})"
+    return module, "" if module is not None else "not installed"

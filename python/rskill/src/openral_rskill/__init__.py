@@ -48,6 +48,7 @@ from openral_rskill._vla_core import (
     split_repo_revision,
 )
 from openral_rskill.backend_registry import (
+    load_pro_module,
     maybe_attach_pro_hooks,
     resolve_pro_module,
     resolve_runtime_backend,

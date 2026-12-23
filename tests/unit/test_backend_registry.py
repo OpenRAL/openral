@@ -19,11 +19,14 @@ mocks/stubs).
 from __future__ import annotations
 
 import json
+import sys
 from importlib.metadata import EntryPoint, entry_points
+from pathlib import Path
 
 import pytest
-from openral_core.exceptions import ROSConfigError
+from openral_core.exceptions import ROSConfigError, ROSSafetyViolation
 from openral_rskill.backend_registry import (
+    load_pro_module,
     maybe_attach_pro_hooks,
     resolve_pro_module,
     resolve_runtime_backend,
@@ -166,6 +169,19 @@ class TestMaybeAttachProHooks:
         )
         assert maybe_attach_pro_hooks("smolvla", NullRuntime(), device="cuda:0") is False
 
+    def test_a_hook_that_does_not_import_counts_as_absent(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A broken accelerator leaves the open policy running, and says so."""
+        ep = EntryPoint(
+            name="smolvla",
+            value="openral_no_such_module_xyz:attach",
+            group="openral.policy_attach_hooks",
+        )
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (ep,))
+        assert maybe_attach_pro_hooks("smolvla", NullRuntime(), device="cpu") is False
+        assert "pro_hooks.load_failed" in capsys.readouterr().out
+
 
 def _register_pro_module(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
     ep = EntryPoint(name=name, value=value, group="openral.pro_modules")
@@ -200,3 +216,54 @@ class TestResolveProModule:
         _register_pro_module(monkeypatch, "nvbufsurface", "openral_no_such_module_xyz")
         with pytest.raises(ImportError):
             resolve_pro_module("nvbufsurface")
+
+
+def _broken_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raises: str) -> str:
+    """A real module on ``sys.path`` whose import raises ``raises``."""
+    name = f"broken_pro_{tmp_path.name}"
+    (tmp_path / f"{name}.py").write_text(
+        f"from openral_core.exceptions import *\nraise {raises}\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    return name
+
+
+class TestLoadProModule:
+    """The variant for callers whose open path works without Pro."""
+
+    def test_absent_and_present(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _register_pro_module(monkeypatch, "nvbufsurface", "json")
+        assert load_pro_module("nvbufsurface") == (json, "")
+        assert load_pro_module("act_nvmm") == (None, "not installed")
+
+    @pytest.mark.parametrize(
+        "raises",
+        [
+            "ImportError('libcuda.so.1')",
+            "OSError('undefined symbol')",
+            "ROSConfigError('no licence')",
+        ],
+    )
+    def test_a_broken_or_refusing_module_is_unavailable_and_loud(
+        self,
+        raises: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _register_pro_module(
+            monkeypatch, "nvbufsurface", _broken_module(tmp_path, monkeypatch, raises)
+        )
+        module, reason = load_pro_module("nvbufsurface")
+        assert module is None
+        assert reason.startswith("installed but unusable")
+        assert "pro_module.unusable" in capsys.readouterr().out
+
+    def test_a_safety_violation_is_never_swallowed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        broken = _broken_module(tmp_path, monkeypatch, "ROSSafetyViolation('stop')")
+        _register_pro_module(monkeypatch, "nvbufsurface", broken)
+        with pytest.raises(ROSSafetyViolation):
+            load_pro_module("nvbufsurface")
