@@ -19,7 +19,7 @@
 # zeroshot tier when `gst-inspect-1.0`/`nvinfer` is absent).
 #
 # The proprietary media stack — GStreamer + the NVMM zero-copy fast path +
-# DeepStream + TensorRT — is **OpenRAL Pro**. openral-pro's `docker/Dockerfile.pro`
+# DeepStream + TensorRT — is **OpenRAL Pro**. openral-pro's `docker/Dockerfile.x86-pro`
 # `FROM`s this image and installs that whole stack itself (it no longer inherits
 # GStreamer from this base). The GStreamer `SensorReader`/perception-tee is still
 # available in-repo as the opt-in `gstreamer` extra (PyGObject), but it is NOT in
@@ -497,7 +497,7 @@ ENV PATH=/workspace/.venv/bin:$PATH \
 # The final image is `runtime-base` as-is: CUDA 13 runtime + ROS Jazzy +
 # workspace venv + entrypoint, with NO GStreamer, NO DeepStream, NO TensorRT,
 # NO NVMM. Cameras run through opencv_thread; inference through pytorch/onnxruntime.
-# openral-pro's `Dockerfile.pro` FROMs this image and installs the proprietary
+# openral-pro's `Dockerfile.x86-pro` FROMs this image and installs the proprietary
 # media stack (GStreamer + DeepStream + NVMM + TensorRT) itself.
 
 FROM runtime-base AS final

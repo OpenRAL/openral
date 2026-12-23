@@ -166,7 +166,7 @@ fmt:
 # ROS 2 Jazzy, GStreamer-FREE. Cameras run through the opencv_thread
 # backend; inference through pytorch/onnxruntime. The proprietary media
 # stack (GStreamer + NVMM + DeepStream + TensorRT) lives in OpenRAL Pro's
-# `docker/Dockerfile.pro`, which FROMs this image. This is the ONLY
+# `docker/Dockerfile.x86-pro`, which FROMs this image. This is the ONLY
 # supported open deployment surface. ENTRYPOINT is `/entrypoint.sh openral`
 # (bare CLI — `docker run img doctor|detect|deploy run …` all work).
 docker-build-x86:
@@ -184,7 +184,7 @@ docker-build-l4t:
         -t openral:l4t .
 
 # The GStreamer/NVMM + DeepStream + TensorRT variant (`openral:x86-deepstream-latest`)
-# is built from openral-pro's `docker/Dockerfile.pro`, which FROMs the
+# is built from openral-pro's `docker/Dockerfile.x86-pro`, which FROMs the
 # gstreamer-free image `docker-build-x86` produces and installs the whole
 # proprietary media stack on top. It is EULA-restricted and never pushed to
 # GHCR — see that repo, not this Justfile. The GStreamer-pipeline smoke targets
