@@ -794,11 +794,11 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
   - `by_release(self, stop_epoch, reason) -> bool` (L158) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/start_record.py`
-_Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. Not the safety kernel's stop record._
+_Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps no such record of its own yet._
 
 - `start_record_path(robot: str, serial: str | None) -> Path` (L38) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
 - `started_by_a_person() -> bool` (L68) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
-- `kernel_ended_stopped(robot, serial) -> bool` (L50) — Whether the safety kernel's stop record (`openral/safety/<manifest name>[-<serial>].stop`) says the next kernel starts latched; `False` without a record.
+- `kernel_ended_stopped(robot, serial) -> bool` (L50) — Whether a stop record of the safety kernel (`openral/safety/<manifest name>[-<serial>].stop`) says the next kernel starts latched. No kernel writes one yet, so it is always `False` today.
 - `class StartRecord(path)` (L84) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
   - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L112) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
   - `take_go(self) -> bool` (L129) — Use up the go, once.

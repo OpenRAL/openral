@@ -16,8 +16,8 @@ clear    The run was asked to end, and did (the only word that allows a ``go``).
 ======== ==========================================================================
 
 A missing, unreadable or unknown word counts as ``running``: when it is not known how the
-last run ended, the robot waits. The safety kernel's own stop record is separate; when it says
-the kernel starts latched, there is no go either (``kernel_ended_stopped``).
+last run ended, the robot waits. This word is all there is: the safety kernel does not keep a
+stop across its own restart yet. ``kernel_ended_stopped`` is where a record of its own will count.
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ from urllib.parse import quote
 
 __all__ = ["StartRecord", "kernel_ended_stopped", "start_record_path", "started_by_a_person"]
 
-# The whole of the safety kernel's stop record when its last run ended cleanly and unlatched
-# (``stop_record_file``, cpp/openral_safety_kernel); padded with spaces.
+# What the safety kernel's own stop record is to say when its last run ended cleanly and
+# unlatched, padded with spaces. No kernel writes that record yet.
 _KERNEL_CLEAR = "openral-stop-record 1 clear"
 
 
@@ -48,12 +48,12 @@ def start_record_path(robot: str, serial: str | None) -> Path:
 
 
 def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
-    """Whether the safety kernel's stop record says this unit's next kernel starts latched.
+    """Whether a stop record of the safety kernel says this unit's next kernel starts latched.
 
-    The reasoner may come up after that latch was reset and is never told of it, so the go
-    must be refused before the launch. The record is
-    ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's name; without
-    one (a kernel that keeps none, or a first start) only the start record decides.
+    Always ``False`` today: the kernel in this version writes no such record and starts free, so
+    only the start record decides. It is read already, so that a kernel that starts latched
+    voids the go: the reasoner may come up after that latch was reset. Its place is
+    ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's name.
     """
     path = start_record_path(robot, serial)
     record = path.parent.parent / "safety" / f"{path.stem}.stop"
