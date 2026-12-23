@@ -7,16 +7,12 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from openral_sim import _deps
 
 _REPO = Path(__file__).resolve().parents[2]
-_FILES = (
-    "python/sim/src/openral_sim/_deps.py",
-    "python/sim/src/openral_sim/backends/simpler_env.py",
-    "tools/verify_test_envs.py",
-)
 _SHA = re.compile(r"[0-9a-f]{40}")
 _PLANS = ("robocasa_kitchen", "robocasa_gr1", "simpler_env", "vlabench")
 
@@ -45,14 +41,17 @@ def upstream(tmp_path: Path) -> tuple[str, str, str]:
     return repo.as_uri(), shas[0], shas[1]
 
 
+def _install(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
 def test_pinned_clone_fetches_the_pin_not_the_branch_tip(
     tmp_path: Path, upstream: tuple[str, str, str]
 ) -> None:
     url, pin, _ = upstream
     dest = tmp_path / "with space" / "clone"
-    dest.parent.mkdir()
-    script = _deps._pinned_clone_script(shutil.which("git") or "git", url, pin, dest)
-    subprocess.run(["bash", "-c", script], check=True)
+    done = _install(_deps._pinned_clone_argv(url, pin, dest))
+    assert done.returncode == 0, done.stderr
     assert _git(dest, "rev-parse", "HEAD") == pin
     assert (dest / "setup.py").read_text() == "reviewed"
 
@@ -65,11 +64,29 @@ def test_existing_clone_is_kept_and_reported(
     dest = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", url, str(dest)], check=True)
     (dest / "setup.py").write_text("patched locally")
-    script = _deps._pinned_clone_script(shutil.which("git") or "git", url, pin, dest)
-    done = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
-    assert pin in done.stderr
-    assert head in done.stderr
+    done = _install(_deps._pinned_clone_argv(url, pin, dest))
+    assert done.returncode == 0, done.stderr
+    assert pin in done.stdout
+    assert head in done.stdout
     assert (dest / "setup.py").read_text() == "patched locally"
+
+
+@pytest.mark.parametrize("backend", _PLANS)
+def test_a_pasted_hint_leaves_the_shell_open(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hint is printed after a failure, so its first commands often fail again."""
+    monkeypatch.setenv("OPENRAL_CACHE_HOME", str(tmp_path / "cache"))
+    hint = _deps.get_plan(backend).manual_hint
+    # mkdir works and nothing else is found, so the command after it fails.
+    (tmp_path / "mkdir").symlink_to(shutil.which("mkdir") or "/bin/mkdir")
+    env = {"PATH": str(tmp_path), "HOME": str(tmp_path)}
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "--norc"],
+        input=f"{hint}\necho still-here\n", env=env, cwd=tmp_path,
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert "still-here" in done.stdout, done.stderr
 
 
 @pytest.mark.parametrize("backend", _PLANS)
@@ -78,29 +95,13 @@ def test_plan_commands_and_hint_name_no_moving_ref(backend: str) -> None:
     assert plan is not None
     for text in [*(" ".join(step.argv) for step in plan.steps), plan.manual_hint]:
         for line in re.split(r"&&|;|\n", text):
-            if "git+https" in line or re.search(r"\bclone\b.*https|remote add", line):
-                # A clone is allowed when the same command pins it afterwards.
-                assert _SHA.search(text), line
+            if re.search(r"git\+https|https://github\.com", line):
+                assert _SHA.search(line), line
         for spec in re.findall(r"git\+https://[^\s\"']+", text):
             assert re.search(r"@[0-9a-f]{40}$", spec), spec
-    assert not re.search(r"clone --depth=1 https://github.com/robocasa", plan.manual_hint)
 
 
-def test_no_unpinned_git_spec_in_the_installers() -> None:
-    """Every ``git+https`` spec outside a comment ends in a commit or a ``*_SHA`` name."""
-    offenders = []
-    for rel in _FILES:
-        source = (_REPO / rel).read_text(encoding="utf-8")
-        lines = [line.split("#", 1)[0] for line in source.splitlines()]
-        for number, line in enumerate(lines, 1):
-            code = line + "".join(lines[number : number + 1])  # a spec may wrap once
-            pinned = re.search(r"@([0-9a-f]{40}|\{_?[A-Z_]+_(SHA|PIN)\})", code)
-            if "git+https://github.com" in line and "`" not in code and not pinned:
-                offenders.append(f"{rel}:{number}")
-    assert not offenders
-
-
-def test_verify_tool_uses_the_same_pins() -> None:
+def _verify_tool() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "verify_test_envs", _REPO / "tools" / "verify_test_envs.py"
     )
@@ -108,6 +109,11 @@ def test_verify_tool_uses_the_same_pins() -> None:
     assert spec.loader is not None
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
+    return tool
+
+
+def test_verify_tool_uses_the_same_pins() -> None:
+    tool = _verify_tool()
     assert tool.SIMPLER_ENV_SPEC == _deps._SIMPLER_ENV_GIT_URL
     assert tool.ROBOCASA_GR1_SHA == _deps._ROBOCASA_GR1_SHA
     for name in ("ROBOCASA_GR1_SHA", "PYREP_SHA", "RLBENCH_SHA", "THREEDDA_SHA", "CLIP_SHA"):

@@ -86,7 +86,7 @@ One line per module; per-robot detail lives in `robots/<id>/README.md` and
 
 **Asset fetchers** (pinned revisions, fail closed, nothing vendored when upstream has no licence)
 
-`_pinned_files.py`, `_pinned_clone.py`, `ros_package_overlay.py`, `_openarm_v2_assets.py`, `_openarm_description_assets.py`, `_anvil_openarm_v2_assets.py`, `_unitree_h2_assets.py`, `_galaxea_a1_assets.py`, `_makermods_metal_assets.py`, `_openamrobot_v2_assets.py`, `_openamrobot_platform_assets.py`, `_behavior_r1pro_assets.py`, `_robotwin_aloha_agilex_assets.py`, `_robosuite_assets.py`. Each backs an `assets:` scheme in `robot.yaml` (`rd:`, `gym_aloha:`, `openarm:`, `makermods:`, `behavior:`, `robotwin:`, `unitree:`, `galaxea:`, `file:`).
+`_pinned_files.py`, `ros_package_overlay.py`, `_openarm_v2_assets.py`, `_openarm_description_assets.py`, `_anvil_openarm_v2_assets.py`, `_unitree_h2_assets.py`, `_galaxea_a1_assets.py`, `_makermods_metal_assets.py`, `_openamrobot_v2_assets.py`, `_openamrobot_platform_assets.py`, `_behavior_r1pro_assets.py`, `_robotwin_aloha_agilex_assets.py`, `_robosuite_assets.py`. The git ones fetch through `openral_core.pinned_clone`. Each backs an `assets:` scheme in `robot.yaml` (`rd:`, `gym_aloha:`, `openarm:`, `makermods:`, `behavior:`, `robotwin:`, `unitree:`, `galaxea:`, `file:`).
 
 ## Supported robots
 

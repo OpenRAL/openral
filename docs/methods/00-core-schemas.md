@@ -1027,6 +1027,15 @@ _openral exception hierarchy — use these, do not invent new base classes._
 - `class ROSRskillGoalSatisfied(ROSError)` — Typed control-flow completion signal raised once a wrapped-ROS rSkill finishes; caught only at the runner's execute-callback boundary, which closes the goal with `success=True`. Not an error despite the base class. (L166)
 - `class ROSDeadlineMissed(ROSFleetError)` — Cloud RTT exceeded skill deadline. (L159)
 
+### `python/core/src/openral_core/pinned_clone.py`
+_Third-party git sources at a fixed commit: the only implementation, used by the HAL asset fetchers, `openral_sim._deps`, the sidecar launchers (`ensure_source`) and `tools/verify_test_envs.py`. Not loaded by `openral_core`'s `__init__`._
+
+- `fetch_pinned_clone(repo_url, sha, repo_dir, *, submodule=None, what=…) -> None` (L80) — Shallow-fetch `repo_url` at the full `sha` into `repo_dir`, replacing what is there: staged beside it, renamed into place, under a file lock (a second process waits and keeps the first one's clone; leftovers of a killed fetch are removed). For a cache its caller found incomplete. `ROSConfigError` with git's reason on any failure.
+- `clone_head(clone) -> str` (L136) — The full SHA a git checkout is on; `ROSConfigError` without its own `.git`, or when git cannot tell (interrupted fetch, another user's clone).
+- `warn_other_commit(clone, head, sha) -> None` (L157) — The `pinned_clone.other_commit` warning, with the command that moves the clone and keeps its untracked files.
+- `ensure_pinned_clone(repo_url, sha, dest, *, on_mismatch="refuse", what=…) -> None` (L168) — Fetch unless a clone is there. One at another commit is kept with a warning (`warn`), refused (`refuse`) or moved (`checkout`); one owned by another user is refused by `refuse` and warned about by the others. An interrupted clone or a folder that is no clone is an error naming what to delete.
+- `main(argv=None) -> int` (L221) — `python -m openral_core.pinned_clone URL SHA DEST [--on-mismatch warn|refuse|checkout]`, what the install plans and their manual hints run.
+
 ### `python/core/src/openral_core/success.py`
 
 - `class SuccessJudge(condition)` (L34) — Issue #635: the verdict of one `SuccessCondition` over a stream of `TrackedObjectSet`s; the one place the predicate and its settle clock live (the rSkill runner and the sim tests run it). `succeeded`: `min_count` tracks of the label seen (`CONFIRMED` / `OCCLUDED`) with their box centre in the region (a track whose centre lies in another counted track's box is the same object, counted once) on every set over `settle_s` of the sets' own `stamp_ns`. `failed`: too few rest there even counting tracks that may still settle (`RELEASED`, frozen at the let-go pose, `TENTATIVE`, `SPLIT`), and one is seen held (`BOUND`) or elsewhere. `unknown`: anything else.

@@ -529,7 +529,7 @@ _Shared planar-base helpers for the sim HAL shell and the MuJoCo twins: the one 
 - const `PLANAR_TWIST_EPS = 1e-9` (L40) — The one tolerance of that rule (float noise, not a command): `panda_mobile`'s and the real Unitree HAL's value; it replaced the shell's and the OpenAMRobot twin's 1e-6.
 
 ### `python/hal/src/openral_hal/_pinned_files.py`
-_Single-file pinned download with SHA-256 verification and atomic install, shared by `_g1_walking` and `_unitree_h2_assets` (the clone-based fetchers use `_pinned_clone`)._
+_Single-file pinned download with SHA-256 verification and atomic install, shared by `_g1_walking` and `_unitree_h2_assets` (the clone-based fetchers use `openral_core.pinned_clone`)._
 
 - `sha256_file(path) -> str` (L30) — Streamed hex SHA-256 of a file.
 - `fetch_pinned_file(url, expected_sha256, destination, *, what, user_agent=...) -> None` (L47) — Reuse a verified cached file, else download to a per-process temp file, verify, `os.replace` into place. Raises `ROSConfigError` on download failure, digest mismatch, or a cache directory / install error (fail-closed). Reuse watch: the canonical single-file pinned fetcher.
@@ -705,37 +705,33 @@ _Build the OpenAMRobot 2.0 MJCF from the vendored `robots/openamrobot_v2/openamr
 ### `python/hal/src/openral_hal/_openamrobot_platform_assets.py`
 _Fetch `openamrobot_description` (the OpenAMRobot base meshes) from `openAMRobot/openamr-platform-sw` (MIT code, CERN-OHL-P-2.0 CAD)._
 
-- `ensure_openamrobot_description() -> Path` (L29) — Idempotently clones the platform repo at the commit `openamr-upperbody-sw` pins and returns `ros2/src/openamrobot_description`. Raises `ROSConfigError` when the clone fails or the package is missing. Registered in `PUBLIC_ROS_PACKAGES`.
-
-### `python/hal/src/openral_hal/_pinned_clone.py`
-
-- `fetch_pinned_clone(repo_url, sha, repo_dir, *, submodule=None, what=…) -> None` — The shared staged-clone + atomic-rename dance for pinned-SHA asset fetchers: shallow clone into a staging dir, checkout the pinned SHA, optional submodule init, `os.rename` into place (loser of a concurrent race discarded). Raises `ROSConfigError` when `git` is missing or any step fails. Reuse watch: the canonical pinned-clone fetcher. (L30)
+- `ensure_openamrobot_description() -> Path` (L28) — Idempotently clones the platform repo at the commit `openamr-upperbody-sw` pins and returns `ros2/src/openamrobot_description`. Raises `ROSConfigError` when the clone fails or the package is missing. Registered in `PUBLIC_ROS_PACKAGES`.
 
 ### `python/hal/src/openral_hal/_anvil_openarm_v2_assets.py`
 _Vendor the Anvil OpenARM 2.0 MJCF from `bensonlee5/anvil-openarm-mujoco` — no upstream package ships the Anvil variant._
 
-- `ensure_anvil_openarm_v2_mjcf() -> str` — Idempotently clones `bensonlee5/anvil-openarm-mujoco` at a pinned SHA, initialises its mesh submodule, and returns the bimanual MJCF path. Raises `ROSConfigError` if `git` is missing or the clone/submodule init fails. Mirrors `_openarm_v2_assets.ensure_openarm_v2_mjcf` plus the submodule step. (L60)
-- module const `_ANVIL_PINNED_SHA: str` (L40) — bump when the generator or the local Anvil spec changes.
-- module const `_ANVIL_REPO_URL: str` (L41) — the pinned clone's URL.
-- module const `_ANVIL_MJCF_REL: str` (L42) — the bimanual MJCF's path within the clone.
-- module const `_ANVIL_MESH_SUBMODULE: str = "upstream/openarm_mujoco"` (L46) — mesh submodule the generated MJCF's meshdir points into; initialised by `ensure_anvil_openarm_v2_mjcf`.
+- `ensure_anvil_openarm_v2_mjcf() -> str` — Idempotently clones `bensonlee5/anvil-openarm-mujoco` at a pinned SHA, initialises its mesh submodule, and returns the bimanual MJCF path. Raises `ROSConfigError` if `git` is missing or the clone/submodule init fails. Mirrors `_openarm_v2_assets.ensure_openarm_v2_mjcf` plus the submodule step. (L59)
+- module const `_ANVIL_PINNED_SHA: str` (L39) — bump when the generator or the local Anvil spec changes.
+- module const `_ANVIL_REPO_URL: str` (L40) — the pinned clone's URL.
+- module const `_ANVIL_MJCF_REL: str` (L41) — the bimanual MJCF's path within the clone.
+- module const `_ANVIL_MESH_SUBMODULE: str = "upstream/openarm_mujoco"` (L45) — mesh submodule the generated MJCF's meshdir points into; initialised by `ensure_anvil_openarm_v2_mjcf`.
 
 ### `python/hal/src/openral_hal/_openarm_description_assets.py`
 _Fetch Enactic's public `openarm_description` ROS package (Apache-2.0) — the `package://openarm_description/...` meshes `robots/openarm/openarm.urdf` references — for hosts without a ROS workspace that builds it._
 
-- `ensure_openarm_description() -> Path` (L30) — Idempotently clones `enactic/openarm_description` at a pinned SHA into `$OPENRAL_CACHE_DIR/openarm_description/<sha>/` and returns the package root. Raises `ROSConfigError` when the clone fails or has no `package.xml`. Registered in `openral_hal.ros_package_overlay.PUBLIC_ROS_PACKAGES` (Isaac import + Foxglove asset fetch).
+- `ensure_openarm_description() -> Path` (L29) — Idempotently clones `enactic/openarm_description` at a pinned SHA into `$OPENRAL_CACHE_DIR/openarm_description/<sha>/` and returns the package root. Raises `ROSConfigError` when the clone fails or has no `package.xml`. Registered in `openral_hal.ros_package_overlay.PUBLIC_ROS_PACKAGES` (Isaac import + Foxglove asset fetch).
 
 ### `python/hal/src/openral_hal/_makermods_metal_assets.py`
 _Fetch the MakerMods Metal arm's `metal_description` package from `makermods-robotics/metal-python-ros` at a pinned SHA and derive the single-arm and two-arm station URDF / MJCF at runtime. Upstream ships no LICENSE file, so nothing is vendored; backs the `makermods:<metal|metal_station>` asset scheme (`openral_core.assets._resolve_makermods`)._
 
-- const `METAL_PINNED_SHA: str` (L59) — the pinned upstream commit (master at 2026-09-16); bump deliberately, never a branch.
-- const `STATION_ARM_SPACING_M: float` (L72) — 0.612 m (±0.02) base-to-base spacing of the two Metal Arm Station arms, measured from the real station's `makermods/pen_holder_bi_20260723_161553` recordings (MakerMods publishes none; modelled symmetric); update together with `robots/makermods_metal_station/robot.yaml`.
-- `ensure_metal_description() -> Path` (L134) — Idempotently clones the pinned repo into `$OPENRAL_CACHE_DIR/makermods_metal/<sha>/` (via `_pinned_clone.fetch_pinned_clone`) and returns the `metal_description` package root (`package.xml`, `urdf/`, `meshes/`). Raises `ROSConfigError` when `git` is missing, the clone fails, or the pinned tree lacks the package / `metal_with_gripper.urdf`. Registered in `openral_hal.ros_package_overlay.PUBLIC_ROS_PACKAGES`.
-- `fetch_metal_clone() -> Path` (L119) — The fetch step alone: clones the pinned repo into `$OPENRAL_CACHE_DIR/makermods_metal/<sha>/` if needed and returns its root. Its `ROSConfigError` is the host's (offline / no `git`), which `openral_core.assets` reports as `AssetFetchError`; every later layout or derive failure is an `AssetRefError`.
-- `ensure_metal_urdf() -> Path` (L224) — The single-arm URDF rooted at `base_link` (upstream `world` link and its fixed joint dropped), written once into `$OPENRAL_CACHE_DIR/makermods_metal/derived-<sha12>-<key>/`, where `<key>` is a sha256 of this module's source, so any change to the derive step invalidates the cache. Mesh refs stay `package://metal_description/…`. Raises `ROSConfigError` (from `ensure_metal_description`).
-- `ensure_metal_station_urdf() -> Path` (L236) — The two-arm station URDF: `left_` / `right_` prefixed copies of the arm on fixed `left_mount` / `right_mount` joints at y = ±`STATION_ARM_SPACING_M`/2 under root `station_base`. Raises `ROSConfigError`.
-- `ensure_metal_mjcf() -> Path` (L370) — The single-arm MJCF, MuJoCo-compiled from the derived URDF (serialised through `MjSpec.to_xml`, not the process-global `mj_saveLastXML`) plus OpenRAL's sim-only `<position>` actuators (joint1..6 + driven finger joint8), joint damping/armature, contact excludes, and an `<equality>` coupling finger joint7 = −joint8 (the upstream `<mimic>`). The gains say nothing about the real Damiao CAN loop. Raises `ROSConfigError` when the fetch fails or `mujoco` is not installed.
-- `ensure_metal_station_mjcf() -> Path` (L382) — The two-arm station MJCF (same derivation, per-arm prefixes; left actuators first). Raises `ROSConfigError`.
+- const `METAL_PINNED_SHA: str` (L58) — the pinned upstream commit (master at 2026-09-16); bump deliberately, never a branch.
+- const `STATION_ARM_SPACING_M: float` (L71) — 0.612 m (±0.02) base-to-base spacing of the two Metal Arm Station arms, measured from the real station's `makermods/pen_holder_bi_20260723_161553` recordings (MakerMods publishes none; modelled symmetric); update together with `robots/makermods_metal_station/robot.yaml`.
+- `ensure_metal_description() -> Path` (L133) — Idempotently clones the pinned repo into `$OPENRAL_CACHE_DIR/makermods_metal/<sha>/` (via `openral_core.pinned_clone.fetch_pinned_clone`) and returns the `metal_description` package root (`package.xml`, `urdf/`, `meshes/`). Raises `ROSConfigError` when `git` is missing, the clone fails, or the pinned tree lacks the package / `metal_with_gripper.urdf`. Registered in `openral_hal.ros_package_overlay.PUBLIC_ROS_PACKAGES`.
+- `fetch_metal_clone() -> Path` (L118) — The fetch step alone: clones the pinned repo into `$OPENRAL_CACHE_DIR/makermods_metal/<sha>/` if needed and returns its root. Its `ROSConfigError` is the host's (offline / no `git`), which `openral_core.assets` reports as `AssetFetchError`; every later layout or derive failure is an `AssetRefError`.
+- `ensure_metal_urdf() -> Path` (L223) — The single-arm URDF rooted at `base_link` (upstream `world` link and its fixed joint dropped), written once into `$OPENRAL_CACHE_DIR/makermods_metal/derived-<sha12>-<key>/`, where `<key>` is a sha256 of this module's source, so any change to the derive step invalidates the cache. Mesh refs stay `package://metal_description/…`. Raises `ROSConfigError` (from `ensure_metal_description`).
+- `ensure_metal_station_urdf() -> Path` (L235) — The two-arm station URDF: `left_` / `right_` prefixed copies of the arm on fixed `left_mount` / `right_mount` joints at y = ±`STATION_ARM_SPACING_M`/2 under root `station_base`. Raises `ROSConfigError`.
+- `ensure_metal_mjcf() -> Path` (L369) — The single-arm MJCF, MuJoCo-compiled from the derived URDF (serialised through `MjSpec.to_xml`, not the process-global `mj_saveLastXML`) plus OpenRAL's sim-only `<position>` actuators (joint1..6 + driven finger joint8), joint damping/armature, contact excludes, and an `<equality>` coupling finger joint7 = −joint8 (the upstream `<mimic>`). The gains say nothing about the real Damiao CAN loop. Raises `ROSConfigError` when the fetch fails or `mujoco` is not installed.
+- `ensure_metal_station_mjcf() -> Path` (L381) — The two-arm station MJCF (same derivation, per-arm prefixes; left actuators first). Raises `ROSConfigError`.
 
 ### `python/hal/src/openral_hal/ros_package_overlay.py`
 _Make fetched public ROS description packages resolvable by ROS tools (`resource_retriever` in `foxglove_bridge`), which find `package://` roots only through the ament index._
@@ -750,10 +746,10 @@ _Make fetched public ROS description packages resolvable by ROS tools (`resource
 ### `python/hal/src/openral_hal/_openarm_v2_assets.py`
 _Vendor the upstream `enactic/openarm_mujoco` v2 MJCF until `robot_descriptions` bumps its own pin to match._
 
-- `ensure_openarm_v2_mjcf() -> str` — Idempotently clones `enactic/openarm_mujoco` at a pinned v2 SHA into `$OPENRAL_CACHE_DIR/openarm_v2/<sha>/`, returns the bimanual MJCF path. Raises `ROSConfigError` when `git` is missing or the clone fails. Mirrors the pattern used by `python/sim/src/openral_sim/backends/so100_robosuite/_assets.py`. (L57)
-- module const `_OPENARM_V2_PINNED_SHA: str` (L40) — bump to track upstream v2 updates.
-- module const `_OPENARM_REPO_URL: str` (L41) — the pinned clone's URL.
-- module const `_OPENARM_V2_MJCF_REL: str` (L42) — the bimanual MJCF's path within the clone.
+- `ensure_openarm_v2_mjcf() -> str` — Idempotently clones `enactic/openarm_mujoco` at a pinned v2 SHA into `$OPENRAL_CACHE_DIR/openarm_v2/<sha>/`, returns the bimanual MJCF path. Raises `ROSConfigError` when `git` is missing or the clone fails. Mirrors the pattern used by `python/sim/src/openral_sim/backends/so100_robosuite/_assets.py`. (L56)
+- module const `_OPENARM_V2_PINNED_SHA: str` (L39) — bump to track upstream v2 updates.
+- module const `_OPENARM_REPO_URL: str` (L40) — the pinned clone's URL.
+- module const `_OPENARM_V2_MJCF_REL: str` (L41) — the bimanual MJCF's path within the clone.
 
 ### `python/hal/src/openral_hal/g1.py`
 _MuJoCo digital twin for the Unitree G1 humanoid. The default stock-Menagerie path provides joint-contract validation + ADR-0087 kinematic glide; `s0_controller` selects a sim-only S0: `"playground_walk"` (= `walking_enabled=True`, ADR-0089's pinned MuJoCo Playground ONNX policy + MJCF) or `"gr00t_wbc"` (NVIDIA GR00T Decoupled WBC on the unpinned Menagerie twin, arms left to S1)._

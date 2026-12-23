@@ -569,14 +569,10 @@ def _uv() -> str:
     return found
 
 
-def _git() -> str:
-    """Return the path to ``git`` or raise ROSConfigError."""
-    found = shutil.which("git")
-    if found is None:
-        raise ROSConfigError(
-            "git is required to install the RoboCasa GR1 fork but was not found on PATH."
-        )
-    return found
+def _require_git() -> None:
+    """Raise ROSConfigError unless ``git`` is on PATH."""
+    if shutil.which("git") is None:
+        raise ROSConfigError("git is required to install this backend but was not found on PATH.")
 
 
 def _remove_editable_shadow_step(pkg_name: str) -> InstallStep:
@@ -661,63 +657,40 @@ _VLABENCH_SHA = "cf588fe60c0c7282174fe979f5913170cfe69017"
 
 _ROBOCASA_KITCHEN_URL = "https://github.com/robocasa/robocasa.git"
 _ROBOCASA_GR1_URL = "https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git"
+_VLABENCH_URL = "https://github.com/OpenMOSS/VLABench.git"
 _ROBOSUITE_MODELS_SPEC = (
     "robosuite-models @ git+https://github.com/ARISE-Initiative/robosuite_models.git"
     f"@{_ROBOSUITE_MODELS_SHA}"
 )
 
 
-def _pinned_clone_script(git: str, url: str, sha: str, dest: Path) -> str:
-    """Shell that fetches ``url`` at commit ``sha`` into ``dest`` unless it is already there.
+def _pinned_clone_argv(url: str, sha: str, dest: Path, *, on_mismatch: str = "warn") -> list[str]:
+    """The command that puts ``url`` at commit ``sha`` into ``dest``; see ``ensure_pinned_clone``.
 
-    Built in ``<dest>.partial`` and moved into place when complete, so an interrupted
-    fetch is retried. An existing clone is kept as it is, because the plans patch it and
-    editable installs anchor to it; one at another commit is reported on stderr.
+    An existing clone at another commit is kept with a warning by default, because the plans
+    patch it and editable installs anchor to it.
     """
-    g, part = _sh(git), _sh(dest.with_name(dest.name + ".partial"))
-    return (
-        f"set -e; if [ ! -d {_sh(dest)}/.git ]; then rm -rf {part}; "
-        f"{g} init -q {part}; {g} -C {part} remote add origin {url}; "
-        f"{g} -C {part} fetch -q --depth 1 origin {sha}; "
-        f"{g} -C {part} checkout -q --detach FETCH_HEAD; mv {part} {_sh(dest)}; fi; "
-        f"head=$({g} -C {_sh(dest)} rev-parse HEAD); "
-        f'[ "$head" = {sha} ] || echo "WARNING: "{_sh(dest)}" is at $head, not the pinned '
-        f'{sha}; delete it and re-run to fetch the pinned commit" >&2'
-    )
+    where = [url, sha, str(dest)]
+    return [sys.executable, "-m", "openral_core.pinned_clone", "--on-mismatch", on_mismatch, *where]
 
 
-def _robosuite_clone_step(git: str, rs_dir: Path) -> InstallStep:
-    """Clone robosuite (if absent) and pin it to ``_ROBOSUITE_PIN``.
+def _robosuite_clone_argv(rs_dir: Path) -> list[str]:
+    """Robosuite at ``_ROBOSUITE_PIN``; an existing clone is moved there.
 
-    Idempotent: a shallow master clone seeds the directory on first run,
-    then we shallow-fetch the pinned commit and check it out detached.
-    Re-running on an existing clone just re-asserts the checkout. Shared
-    by the kitchen and GR1 plans so both forks land on the same commit
+    Shared by the kitchen and GR1 plans so both forks land on the same commit
     (issue #44 — a drifting master broke the GR1 fork's ``add_base``).
     """
+    url = "https://github.com/ARISE-Initiative/robosuite.git"
+    return _pinned_clone_argv(url, _ROBOSUITE_PIN, rs_dir, on_mismatch="checkout")
+
+
+def _robosuite_clone_step(rs_dir: Path) -> InstallStep:
     return InstallStep(
         description=(
-            f"git clone robosuite + pin to {_ROBOSUITE_PIN[:12]} → {rs_dir} "
+            f"git fetch robosuite @ {_ROBOSUITE_PIN[:12]} → {rs_dir} "
             "(idempotent; pinned commit instead of floating master — issue #44)"
         ),
-        argv=[
-            "bash",
-            "-c",
-            f"set -e; [ -d {_sh(rs_dir)}/.git ] || {_sh(git)} clone --depth=1 "
-            f"https://github.com/ARISE-Initiative/robosuite.git {_sh(rs_dir)}; "
-            f"{_sh(git)} -C {_sh(rs_dir)} fetch --depth=1 origin {_ROBOSUITE_PIN}; "
-            f"{_sh(git)} -C {_sh(rs_dir)} checkout --quiet --detach {_ROBOSUITE_PIN}",
-        ],
-    )
-
-
-def _robosuite_clone_hint(git: str, rs_dir: Path) -> str:
-    """Manual-install one-liner mirroring ``_robosuite_clone_step``."""
-    return (
-        f"{_sh(git)} clone --depth=1 "
-        f"https://github.com/ARISE-Initiative/robosuite.git {_sh(rs_dir)} ; "
-        f"{_sh(git)} -C {_sh(rs_dir)} fetch --depth=1 origin {_ROBOSUITE_PIN} && "
-        f"{_sh(git)} -C {_sh(rs_dir)} checkout --detach {_ROBOSUITE_PIN}"
+        argv=_robosuite_clone_argv(rs_dir),
     )
 
 
@@ -770,9 +743,10 @@ def _relax_robocasa_version_asserts_step(init_path: Path) -> InstallStep:
 
 def _robocasa_kitchen_plan() -> BackendInstallPlan:
     uv = _uv()
-    git = _git()
+    _require_git()
     rs_dir = _robosuite_clone_dir()
     rc_dir = _robocasa_kitchen_clone_dir()
+    clone = _pinned_clone_argv(_ROBOCASA_KITCHEN_URL, _ROBOCASA_KITCHEN_SHA, rc_dir)
     return BackendInstallPlan(
         backend_id="robocasa_kitchen",
         display_name="RoboCasa kitchen (~100 atomic PnP / door / drawer tasks)",
@@ -803,7 +777,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
                 description=f"mkdir -p {rs_dir.parent} (cache for editable installs)",
                 argv=["mkdir", "-p", str(rs_dir.parent)],
             ),
-            _robosuite_clone_step(git, rs_dir),
+            _robosuite_clone_step(rs_dir),
             InstallStep(
                 description=(
                     "patch robosuite clone: touch missing __init__.py under "
@@ -892,11 +866,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
                     '`pip install "robocasa @ git+..."` succeeds but every '
                     "subsequent env build fails on missing arena XMLs."
                 ),
-                argv=[
-                    "bash",
-                    "-c",
-                    _pinned_clone_script(git, _ROBOCASA_KITCHEN_URL, _ROBOCASA_KITCHEN_SHA, rc_dir),
-                ],
+                argv=clone,
             ),
             InstallStep(
                 description=(
@@ -920,7 +890,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
         manual_hint=(
             "just sync --all-packages --group robocasa --inexact && "
             f"mkdir -p {_sh(rs_dir.parent)} && "
-            f"{_robosuite_clone_hint(git, rs_dir)} && "
+            f"{shlex.join(_robosuite_clone_argv(rs_dir))} && "
             f"touch {_sh(rs_dir)}/robosuite/examples/__init__.py "
             f"{_sh(rs_dir)}/robosuite/examples/third_party_controller/__init__.py "
             f"{_sh(rs_dir)}/robosuite/macros_private.py && "
@@ -929,8 +899,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
             'uv pip install "h5py>=3.16" "lxml>=5" llvmlite '
             "numba qpsolvers pyopengl-accelerate && "
             'uv pip install --no-deps "mink==0.0.5" && '
-            f"git clone {_ROBOCASA_KITCHEN_URL} {_sh(rc_dir)} && "
-            f"git -C {_sh(rc_dir)} checkout --detach {_ROBOCASA_KITCHEN_SHA} && "
+            f"{shlex.join(clone)} && "
             f"touch {_sh(rc_dir)}/robocasa/macros_private.py && "
             f"uv pip install --no-deps -e {_sh(rc_dir)}"
         ),
@@ -985,8 +954,9 @@ def _robosuite_clone_dir() -> Path:
 
 def _robocasa_gr1_plan() -> BackendInstallPlan:
     uv = _uv()
-    git = _git()
+    _require_git()
     clone_dir = _gr1_clone_dir()
+    clone = _pinned_clone_argv(_ROBOCASA_GR1_URL, _ROBOCASA_GR1_SHA, clone_dir)
     clone_parent = clone_dir.parent
     rs_dir = _robosuite_clone_dir()
     return BackendInstallPlan(
@@ -1020,7 +990,7 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
                 description=f"mkdir -p {clone_parent} (cache for editable installs)",
                 argv=["mkdir", "-p", str(clone_parent)],
             ),
-            _robosuite_clone_step(git, rs_dir),
+            _robosuite_clone_step(rs_dir),
             InstallStep(
                 description=(
                     "patch robosuite clone: touch missing __init__.py under "
@@ -1107,11 +1077,7 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
                     f"→ {clone_dir} "
                     "(idempotent: skipped if already cloned)"
                 ),
-                argv=[
-                    "bash",
-                    "-c",
-                    _pinned_clone_script(git, _ROBOCASA_GR1_URL, _ROBOCASA_GR1_SHA, clone_dir),
-                ],
+                argv=clone,
             ),
             InstallStep(
                 description=(
@@ -1139,7 +1105,7 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
         manual_hint=(
             "just sync --all-packages --group robocasa --inexact && "
             f"mkdir -p {_sh(clone_parent)} && "
-            f"{_robosuite_clone_hint(git, rs_dir)} && "
+            f"{shlex.join(_robosuite_clone_argv(rs_dir))} && "
             f"touch {_sh(rs_dir)}/robosuite/examples/__init__.py "
             f"{_sh(rs_dir)}/robosuite/examples/third_party_controller/__init__.py "
             f"{_sh(rs_dir)}/robosuite/macros_private.py && "
@@ -1148,8 +1114,7 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
             'uv pip install "h5py>=3.16" "lxml>=5" llvmlite '
             "numba qpsolvers pyopengl-accelerate && "
             'uv pip install --no-deps "mink==0.0.5" && '
-            f"git clone {_ROBOCASA_GR1_URL} {_sh(clone_dir)} && "
-            f"git -C {_sh(clone_dir)} checkout --detach {_ROBOCASA_GR1_SHA} && "
+            f"{shlex.join(clone)} && "
             f"touch {_sh(clone_dir)}/robocasa/macros_private.py && "
             f"uv pip install --no-deps -e {_sh(clone_dir)}"
         ),
@@ -1522,8 +1487,11 @@ def _rldx_sidecar_setup_plan() -> BackendInstallPlan:
     those live inside the upstream RLDX-1 codebase.
     """
     uv = _uv()
-    git = _git()
+    _require_git()
     source = _rldx_sidecar_source_dir()
+    clone = _pinned_clone_argv(
+        _RLDX_SIDECAR_REPO_URL, _RLDX_SIDECAR_REPO_SHA, source, on_mismatch="refuse"
+    )
     venv_python = source / ".venv" / "bin" / "python"
     return BackendInstallPlan(
         backend_id="rldx_sidecar_setup",
@@ -1540,31 +1508,12 @@ def _rldx_sidecar_setup_plan() -> BackendInstallPlan:
                 description=f"mkdir -p {source.parent} (sidecar work directory)",
                 argv=["mkdir", "-p", str(source.parent)],
             ),
-            # Idempotent: only fetch if the .git directory is absent.
-            # Mirrors ``_sidecar_common.ensure_source`` — the pinned commit,
-            # then HEAD checked against the pin (fails closed on a mismatch,
-            # including a pre-existing checkout at another commit).
             InstallStep(
                 description=(
                     f"git fetch {_RLDX_SIDECAR_REPO_URL}@{_RLDX_SIDECAR_REPO_SHA} → {source} "
-                    "(idempotent: skipped when .git already exists; HEAD verified)"
+                    "(idempotent; a checkout at another commit is refused)"
                 ),
-                argv=[
-                    "sh",
-                    "-c",
-                    # Built in "$src.partial" and moved into place only when complete
-                    # (as ensure_source does): an interrupted fetch never leaves a
-                    # "$src/.git" that a retry would skip the fetch for.
-                    f'set -e; src={_sh(source)}; part="$src.partial"; '
-                    f'if [ ! -d "$src/.git" ]; then rm -rf "$part"; '
-                    f'{_sh(git)} init -q "$part"; '
-                    f'{_sh(git)} -C "$part" remote add origin {_RLDX_SIDECAR_REPO_URL}; '
-                    f'{_sh(git)} -C "$part" fetch -q --depth 1 origin {_RLDX_SIDECAR_REPO_SHA}; '
-                    f'{_sh(git)} -C "$part" checkout -q FETCH_HEAD; mv "$part" "$src"; fi; '
-                    f'[ "$({_sh(git)} -C "$src" rev-parse HEAD)" = {_RLDX_SIDECAR_REPO_SHA} ] '
-                    f'|| {{ echo "$src is not at the pinned {_RLDX_SIDECAR_REPO_SHA}: '
-                    f'delete it to re-fetch" >&2; exit 1; }}',
-                ],
+                argv=clone,
             ),
             # uv sync inside the sidecar's own pyproject creates
             # <source>/.venv (Python 3.10) with the full RLDX-1 + CUDA
@@ -1602,9 +1551,7 @@ def _rldx_sidecar_setup_plan() -> BackendInstallPlan:
         ),
         manual_hint=(
             f"mkdir -p {_sh(source.parent)} && "
-            f"git init -q {_sh(source)} && cd {_sh(source)} && "
-            f"git remote add origin {_RLDX_SIDECAR_REPO_URL} && "
-            f"git fetch --depth 1 origin {_RLDX_SIDECAR_REPO_SHA} && git checkout FETCH_HEAD && "
+            f"{shlex.join(clone)} && cd {_sh(source)} && "
             f"uv sync && "
             f"uv pip install --python {venv_python} 'bitsandbytes>=0.43.0'"
         ),
@@ -1805,11 +1752,9 @@ def _vlabench_plan() -> BackendInstallPlan:
     covers the Python side.
     """
     uv = _uv()
-    git = _git()
+    _require_git()
     src = _vlabench_source_dir()
-    clone_step = _pinned_clone_script(
-        git, "https://github.com/OpenMOSS/VLABench.git", _VLABENCH_SHA, src
-    )
+    clone = _pinned_clone_argv(_VLABENCH_URL, _VLABENCH_SHA, src)
     # MuJoCo / dm_control pinned (_VLABENCH_PINS). Keep the rendering/asset
     # helpers loose so they can resolve Python 3.12 wheels against the
     # workspace's numpy 2.x.
@@ -1850,7 +1795,7 @@ def _vlabench_plan() -> BackendInstallPlan:
                     f"git fetch OpenMOSS/VLABench @ {_VLABENCH_SHA[:12]} → {src} "
                     "(idempotent: skipped if already cloned; no PyPI release)"
                 ),
-                argv=["bash", "-c", clone_step],
+                argv=clone,
             ),
             InstallStep(
                 description=(
@@ -1871,11 +1816,11 @@ def _vlabench_plan() -> BackendInstallPlan:
         ),
         manual_hint=(
             f"mkdir -p {_sh(src.parent)} && "
-            f"{clone_step} && "
+            f"{shlex.join(clone)} && "
             f"uv pip install --no-deps -e {_sh(src)} && "
-            "uv pip install " + " ".join(sim_deps) + " && "
-            "# then stub rrt_algorithms in site-packages (see _vlabench_stub_rrt_step) "
-            f"and export VLABENCH_ROOT={_sh(src)}/VLABench"
+            f"uv pip install {' '.join(sim_deps)} && "
+            f"export VLABENCH_ROOT={_sh(src)}/VLABench  "
+            "# then stub rrt_algorithms in site-packages (see _vlabench_stub_rrt_step)"
         ),
     )
 
