@@ -44,7 +44,7 @@ class HeldJoints:
     The row is refused when neither can be trusted: a stale or missing measurement, a joint
     last driven in another control mode, or a joint resting outside its limits.
 
-    A goal starts by comparing the two: a joint that is not where it was commanded was moved
+    Until a goal commands a joint, the two are compared: one not where it was commanded was moved
     by something else, so it is held where it is measured. A gripper is exempt, because a jaw
     closed on an object never reaches its command, and holding it where it is measured would
     let go.
@@ -85,7 +85,7 @@ class HeldJoints:
         self._lock = threading.Lock()
         self._commanded: dict[str, float] = {}
         self._unknown: set[str] = set()  # last driven in a way that names no one position
-        self._recheck = False
+        self._recheck: set[str] = set()  # not yet commanded by this goal
         self._epoch = 0
 
     @property
@@ -109,9 +109,9 @@ class HeldJoints:
             log.info("held_joints.forgotten", reason=reason)
 
     def begin_goal(self) -> None:
-        """Compare the remembered commands with the measured joints until this goal moves."""
+        """Compare each remembered command with the measured joint until this goal commands it."""
         with self._lock:
-            self._recheck = True
+            self._recheck = set(self._names) - self._grippers
 
     def applied(self, tick: Sequence[Action], epoch: int, *, confirmed: bool = True) -> None:
         """Remember ``tick``, every action of one tick the HAL acknowledged.
@@ -126,7 +126,7 @@ class HeldJoints:
         with self._lock:
             if epoch != self._epoch:
                 return
-            self._recheck = False  # this goal has now commanded the robot itself
+            self._recheck -= commands.keys()  # this goal has now commanded these itself
             for name, value in commands.items():
                 if value is None or not confirmed:
                     self._commanded.pop(name, None)
@@ -228,7 +228,7 @@ class HeldJoints:
         with self._lock:
             commanded = self._commanded.get(name)
             unknown = name in self._unknown
-            recheck = self._recheck and name not in self._grippers
+            recheck = name in self._recheck
         if recheck:
             unknown = False
             if commanded is not None and abs(commanded - now) > tolerance:

@@ -117,6 +117,20 @@ def test_an_arm_moved_between_goals_is_held_where_it_is() -> None:
     assert _targets(whole) == [0.9, 0.2, 0.2, 0.2, 0.2, 0.5]
 
 
+def test_a_first_tick_that_leaves_the_arm_out_does_not_settle_its_comparison() -> None:
+    """The arm was moved by hand; the goal opens the jaw first and holds the arm later."""
+    held = HeldJoints(SO101)
+    _send(held, _row([0.2] * 6), _at(*[0.2] * 6))
+    held.begin_goal()
+    grip = Action(control_mode=ControlMode.GRIPPER_POSITION, gripper=[0.9], ee_name=GRIP)
+    _send(held, grip, _at(0.9, *[0.2] * 5))
+    whole = _send(held, _row([0.0] * 5 + [0.5], [GRIP]), _at(0.9, *[0.2] * 5))
+    assert _targets(whole) == [0.9, 0.2, 0.2, 0.2, 0.2, 0.5]
+    # That row commanded the arm: from here a lag is a lag, not a hand.
+    whole = held.complete(_row([0.0] * 5 + [0.6], [GRIP]), _at(0.7, *[0.2] * 5))
+    assert _targets(whole)[0] == 0.9
+
+
 def test_a_row_the_kernel_refused_does_not_settle_the_comparison() -> None:
     held = HeldJoints(SO101)
     _send(held, _row([0.2] * 6), _at(*[0.2] * 6))
