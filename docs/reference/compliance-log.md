@@ -168,8 +168,8 @@ A record counts as shipped only when the collector took it: over HTTP a 2xx answ
 itself that is empty or an OTLP response without rejected records, over gRPC an OK without
 rejected records. A rejected record, an expired token (401), a wrong path (404), a server error
 (500), a redirect or a login page answering 200 is reported, and the record stays unshipped.
-The report quotes what the collector said, cut to 200 characters, with the request's own headers
-and anything that looks like a token masked.
+The report quotes what the collector said, cut to 200 characters. Masked in it are the values of the
+request's own headers, the password in a Basic header or a URL, and anything that looks like a token.
 
 After a refusal `ship` offers the newest records, first the last one of each chain, until about ten
 are refused. If the collector takes one, it refused that record and not everything (it may take only

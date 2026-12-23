@@ -18,12 +18,14 @@ Example:
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import ipaddress
 import json
 import os
 import re
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from http.client import HTTPResponse
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -219,8 +221,14 @@ class _Response(Protocol):
 _SAID_MAX = 200
 """How much of a collector's own words is shown."""
 
-_TOKEN = re.compile(r"(?i)\b(?:bearer|basic)\s+(?=\S*\d)\S{6,}|(?=\S*\d)[a-z0-9_.+=-]{32,}")
-"""What a credential looks like, when it is not one this exporter sent."""
+_TOKEN = re.compile(
+    r"(?i)\b(?:bearer|basic)\s+(?=\S*\d)\S{6,}|(?<=://)[^/\s@]+(?=@)|\beyj[\w.=-]{8,}"
+)
+"""A credential this exporter did not send: after its scheme, before the host of a URL, a JWT."""
+
+_WORD = re.compile(r"[\w+=-]{24,}")
+_KEY = re.compile(r"[a-zA-Z0-9]{24,}")
+"""A word is a key if it has so long a run with a digit in it. Host and service names do not."""
 
 _SECRET_MIN = 6
 """A shorter header value is no secret, and could be part of any word."""
@@ -241,16 +249,33 @@ def _said(text: object, sent: Iterable[tuple[str, str | bytes]] = ()) -> str:
     """
     if not isinstance(text, str):
         return ""
-    text = _TOKEN.sub("***", text[: 10 * _SAID_MAX])  # first: it needs the word ``Bearer``
+    text = text[: 10 * _SAID_MAX]
     secrets: set[str] = set()
     for name, raw in sent:
         if name.lower() not in _PLAIN_HEADERS:
             value = raw.decode("latin-1") if isinstance(raw, bytes) else raw
-            secrets |= {value, *re.split(r"[\s,;=:]+", value)}
+            secrets |= {value, *_credentials(value)}
     for secret in sorted((s for s in secrets if len(s) >= _SECRET_MIN), key=len, reverse=True):
         text = text.replace(secret, "***")
+    text = _TOKEN.sub("***", text)
+    text = _WORD.sub(lambda word: "***" if _is_key(word[0]) else word[0], text)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return text if len(text) <= _SAID_MAX else f"{text[: _SAID_MAX - 3]}..."
+
+
+def _is_key(word: str) -> bool:
+    return any(re.search(r"\d", run) for run in _KEY.findall(word))
+
+
+def _credentials(header: str) -> Iterator[str]:
+    """The parts of a header value that may be secret on their own."""
+    scheme, _, rest = header.partition(" ")
+    yield rest
+    yield from (part for part in re.split(r"[\s,;=:]+", header) if re.search(r"\d", part))
+    if scheme.lower() == "basic":
+        with contextlib.suppress(ValueError):  # not base64: nothing to decode
+            user = base64.b64decode(rest).decode("utf-8", errors="replace")
+            yield from (user, user.partition(":")[2])
 
 
 def _error_text(resp: _Response) -> object:
@@ -268,18 +293,23 @@ def _error_text(resp: _Response) -> object:
     if "json" in kind:
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested without end
             return text
-        while isinstance(data, dict):
-            data = next((data[k] for k in ("message", "detail", "error") if data.get(k)), "")
-        return data if isinstance(data, str) else json.dumps(data)
+        # With other keys all of it is shown.
+        while isinstance(data, dict) and (
+            told := next((data[k] for k in ("message", "detail", "error") if data.get(k)), None)
+        ):
+            data = told
+        if not isinstance(data, str):
+            return json.dumps(data, ensure_ascii=False) if data else ""
+        return data
     return text if kind.startswith("text/plain") else ""  # not a login page's HTML
 
 
 def _http_answer(resp: _Response) -> Answer:
-    status = f"HTTP {resp.status_code} {_said(resp.reason)}".strip()
-    body = _otlp_body(resp)
     sent = list(cast(Any, resp).request.headers.items())  # reason: untyped, see _Response
+    status = f"HTTP {resp.status_code} {_said(resp.reason, sent)}".strip()
+    body = _otlp_body(resp)
     said = _said(body.partial_success.error_message, sent) if body is not None else ""
     if body is not None and body.partial_success.rejected_log_records:
         why = said or "no reason given"
@@ -316,7 +346,14 @@ def _otlp_body(resp: _Response) -> ExportLogsServiceResponse | None:
         else:
             answer.ParseFromString(resp.content)
             known = answer.HasField("partial_success")
-    except (DecodeError, json_format.ParseError, ValueError, TypeError, AttributeError):
+    except (
+        DecodeError,
+        json_format.ParseError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
         return None
     return answer if known else None
 

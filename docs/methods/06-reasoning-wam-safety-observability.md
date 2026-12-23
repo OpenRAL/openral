@@ -799,13 +799,13 @@ _Idempotent OTel SDK setup + flush helper._
 ### `python/observability/src/openral_observability/otlp.py`
 _How OpenRAL talks OTLP: the transport, no proxy for a collector on this machine, and what counts as accepted._
 
-- `otlp_protocol() -> "grpc" | "http/protobuf"` (L58) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
-- `is_loopback_url(url) -> bool` (L76) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
-- `open_url(request, *, timeout) -> HTTPResponse` (L87) — `urllib.request.urlopen` that never sends a loopback URL to a proxy (the dashboard probe, `DashboardTraceClient`).
-- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L98) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy when the endpoint is on loopback.
-- `log_exporter(endpoint) -> LogRecordExporter` (L140) — An OTLP log exporter over the protocol `otlp_protocol` names.
-- `@dataclass class Answer(accepted, why="", try_later=False)` (L167) — What a collector answered to one log export; `try_later` (busy, or a gateway with nothing behind it) is the same as unreachable.
-- `watch_answers(exporter, note) -> bool` (L182) — Calls `note(Answer)` for each answer an OTLP log exporter gets, over HTTP or gRPC; `False` for another exporter. Accepted is only a 2xx to the POST itself with an empty or OTLP body (gRPC: OK) without rejected records: not a login page, a redirect or a 4xx. `why` quotes the collector, at most 200 characters, with credentials masked.
+- `otlp_protocol() -> "grpc" | "http/protobuf"` (L60) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
+- `is_loopback_url(url) -> bool` (L78) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
+- `open_url(request, *, timeout) -> HTTPResponse` (L89) — `urllib.request.urlopen` that never sends a loopback URL to a proxy (the dashboard probe, `DashboardTraceClient`).
+- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L100) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy when the endpoint is on loopback.
+- `log_exporter(endpoint) -> LogRecordExporter` (L142) — An OTLP log exporter over the protocol `otlp_protocol` names.
+- `@dataclass class Answer(accepted, why="", try_later=False)` (L169) — What a collector answered to one log export; `try_later` (busy, or a gateway with nothing behind it) is the same as unreachable.
+- `watch_answers(exporter, note) -> bool` (L184) — Calls `note(Answer)` for each answer an OTLP log exporter gets, over HTTP or gRPC; `False` for another exporter. Accepted is only a 2xx to the POST itself with an empty or OTLP body (gRPC: OK) without rejected records: not a login page, a redirect or a 4xx. `why` quotes the collector, at most 200 characters, with credentials masked.
 
 ### `python/observability/src/openral_observability/tracing.py`
 _Span-context-manager helpers; safe to call before `configure_observability`._

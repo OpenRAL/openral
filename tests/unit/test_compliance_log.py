@@ -21,6 +21,7 @@ from typing import Any
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
+import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
 from google.rpc import status_pb2  # type: ignore[import-untyped,unused-ignore]  # reason: untyped
 from openral_cli.main import app
 from openral_core import (
@@ -47,6 +48,8 @@ from openral_observability.compliance_log import (
     unshipped,
     verify,
 )
+from openral_observability.otlp import Answer, watch_answers
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import (
     InMemoryLogRecordExporter,
@@ -1079,6 +1082,68 @@ def test_a_refusal_never_shows_a_token(
     assert exit_code == 1 and "token *** unknown, nor *** nor *** x" in output, output
     assert "s3cret" not in output and "abc123" not in output and other not in output
     assert len(output) < 600
+
+
+_BASIC = "Basic%20cm9ib3Q3Omh1bnRlcjIy"  # robot7:hunter22
+_LOGS_SERVICE = "unknown service opentelemetry.proto.collector.logs.v1.LogsService"
+_HOST = "http://otel-collector-1.observability.svc.cluster.local:4318/v1/logs"
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "headers", "body", "says"),
+    [
+        ("Bearer%20orl_s3cret", 404, _JSON, {"message": _LOGS_SERVICE}, f": {_LOGS_SERVICE}"),
+        ("Bearer%20orl_s3cret", 300, {"Location": _HOST}, None, f"redirected to {_HOST} (HTTP"),
+        ("Bearer%20orl_s3cret", 401, _JSON, {"detail": "no Bearer token"}, ": no Bearer token"),
+        ("Bearer%20a.b1.cd.ef", 401, _JSON, {"detail": "a.b1.cd.ef is old"}, ": *** is old"),
+        (_BASIC, 401, _JSON, {"detail": "robot7, not hunter22"}, ": robot7, not ***"),
+        (_BASIC, 401, _JSON, {"detail": "no robot7:hunter22 here"}, ": no *** here"),
+        (
+            _BASIC,
+            300,
+            {"Location": "https://bob:hunter2@login.example/x?t=1"},
+            None,
+            "to https://***@login.example/x",
+        ),
+        (_BASIC, 401, _JSON, {"error": {"type": "auth", "reason": "none sent"}}, '"none sent"'),
+        (_BASIC, 403, _JSON, {"errors": ["wrong site"]}, ': {"errors": ["wrong site"]}'),
+        (_BASIC, 403, _JSON, {"text": "Invalid", "code": 4}, ': {"text": "Invalid", "code": 4}'),
+        (_BASIC, 403, _JSON, {}, "HTTP 403 Forbidden"),
+        pytest.param(_BASIC, 400, _JSON, b"[" * 200_000, "HTTP 400 Bad Request: [[", id="deep"),
+    ],
+)
+def test_a_refusal_shows_what_is_useful_and_no_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+    status: int,
+    headers: dict[str, str],
+    body: dict[str, Any] | bytes | None,  # reason: any JSON
+    says: str,
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", f"authorization={sent}")
+    answer = body if isinstance(body, bytes) else json.dumps(body).encode() if body else b"{}"
+    with AnsweringPlane(status, headers, answer).serving() as plane:
+        exit_code, output = _ship_cli(tmp_path, plane.url)
+    assert exit_code == 1 and says in output, output
+    assert "hunter" not in output and "orl_s3cret" not in output
+
+
+def test_the_reason_phrase_shows_no_token() -> None:
+    answers: list[Answer] = []
+    with requests.Session() as session:
+        exporter = OTLPLogExporter(endpoint=_HOST, session=session)
+        assert watch_answers(exporter, answers.append)
+        answer = requests.Response()
+        answer.status_code, answer.reason = 401, "token orl_s3cret unknown"
+        answer._content = b""
+        headers = {"Authorization": "Bearer orl_s3cret"}
+        answer.request = requests.Request("POST", _HOST, headers=headers).prepare()
+        for hook in session.hooks["response"]:
+            hook(answer)
+    assert [a.why for a in answers] == ["HTTP 401 token *** unknown"]
 
 
 def test_ship_and_the_exporter_read_the_protocol_alike(
