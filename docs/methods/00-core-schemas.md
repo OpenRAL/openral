@@ -790,7 +790,7 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 - `class KernelStatus(NamedTuple)` (L107) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
   - `acknowledges_after(self, before) -> bool` (L114) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
 - `class StopAcknowledgement(before: KernelStatus)` (L132) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP, `openral jog start` stopping again and `StopRepeater`.
-  - `by(self, status) -> bool` (L151) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample).
+  - `by(self, status) -> bool` (L151) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample), and so does a status with a lower count (the kernel restarted with an earlier clock).
   - `by_release(self, stop_epoch, reason) -> bool` (L158) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/start_record.py`

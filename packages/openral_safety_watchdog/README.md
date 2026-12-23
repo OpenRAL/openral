@@ -31,6 +31,8 @@ sent once.
   reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;
   keep it above 0.2 s). A release of a newer stop on `/openral/estop_cleared` ends them too, for a
   node that was held up and missed the latch.
+- **A kernel restarted with an earlier clock** counts below the last status heard. The first status
+  with a lower count becomes the one to compare with; the next repeat it counts confirms the stop.
 - **A kernel that never answers** keeps being sent the stop while the node is configured, also
   after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
   with the number of subscribers and kernel statuses. A kernel that comes back is latched by the

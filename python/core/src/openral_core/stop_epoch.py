@@ -142,6 +142,11 @@ class StopAcknowledgement:
         False
         >>> ack.by(KernelStatus(2, True, 101))
         True
+        >>> ack = StopAcknowledgement(KernelStatus(4, False, 900))
+        >>> ack.by(KernelStatus(5, True, 100))  # restarted, its clock behind the old one's
+        False
+        >>> ack.by(KernelStatus(6, True, 101))
+        True
     """
 
     def __init__(self, before: KernelStatus) -> None:
@@ -151,6 +156,11 @@ class StopAcknowledgement:
     def by(self, status: KernelStatus) -> bool:
         """Whether ``status``, the newest one now, shows a stop counted since ``before``."""
         if self._before.received == 0:  # the first status ever: it may predate the stop
+            self._before = status
+            return False
+        if status.stop_epoch < self._before.stop_epoch:
+            # A count never goes down while a kernel runs: this one restarted, with an earlier
+            # clock. Its status may predate the stop too, so it is the one to compare with.
             self._before = status
             return False
         return status.acknowledges_after(self._before)

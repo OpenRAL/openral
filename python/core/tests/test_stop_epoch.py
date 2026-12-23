@@ -71,6 +71,16 @@ def test_a_stop_the_kernel_never_counted_holds_the_node_until_restart() -> None:
     assert StopEpochGate().accept_release(BASE + 1), "a restarted node starts clean"
 
 
+def test_a_kernel_restarted_with_an_earlier_clock_still_acknowledges_a_stop() -> None:
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE))
+    assert not ack.by(KernelStatus(5, True, 100)), "may predate the stop"
+    assert not ack.by(KernelStatus(6, True, 100))
+    assert ack.by(KernelStatus(7, True, 101))
+    ack = StopAcknowledgement(KernelStatus(4, False, BASE))
+    ack.by(KernelStatus(5, False, 100))
+    assert ack.by_release(101, "estop_reset")
+
+
 def test_a_status_without_the_field_changes_nothing() -> None:
     gate = _gate()
     gate.note_stop()
