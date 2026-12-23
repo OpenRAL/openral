@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 from openral_core import (
+    ClearHoldTool,
     EmitPromptTool,
     ExecuteRskillTool,
+    LifecycleTransitionTool,
     ReasonerToolCall,
     RobotDescription,
     RSkillManifest,
@@ -147,6 +149,53 @@ def test_on_a_latched_stop_the_model_may_speak_but_not_move() -> None:
     say = EmitPromptTool(target_topic="/openral/prompt", text="Stopped: please check the arm.")
     rig.act = say
     assert rig.tick(force=True).tool_call == say
+
+
+def _say(text: str = "Stopped: please check the arm.") -> EmitPromptTool:
+    return EmitPromptTool(target_topic="/openral/prompt", text=text)
+
+
+def test_the_first_answer_about_a_stop_reaches_the_operator() -> None:
+    """The failure trigger opens the tick; the status that arms the hold lands during it."""
+    rig = _Rig()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    rig.stop()
+    assert rig.core.finish_tick(prep, call=_say()).tool_call == _say()
+    assert rig.tick(force=True).suppressed_reason == "operator_hold", "still no motion"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        LifecycleTransitionTool(node="nav", transition="activate"),
+        ClearHoldTool(object_id="cube", reason="the hand is empty"),
+        WaitTool(until="timeout", timeout_s=300.0),  # would mute the model about the stop
+    ],
+    ids=lambda c: c.tool,
+)
+def test_what_a_stop_in_flight_still_drops(call: ReasonerToolCall) -> None:
+    rig = _Rig()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    rig.stop()
+    assert rig.core.finish_tick(prep, call=call).suppressed_reason == "stopped_in_flight"
+
+
+@pytest.mark.parametrize("later", ["reset", "prompt", "second stop", "stop after the prompt"])
+def test_words_about_an_older_situation_are_dropped(later: str) -> None:
+    rig = _Rig()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    rig.stop()
+    rig.reset()
+    if later == "second stop":
+        rig.stop()
+    elif later != "reset":
+        assert rig.prompt()
+        if later == "stop after the prompt":
+            rig.stop()
+    assert rig.core.finish_tick(prep, call=_say()).suppressed_reason == "stopped_in_flight"
 
 
 def test_a_prompt_during_the_latch_does_not_pre_authorise_motion() -> None:

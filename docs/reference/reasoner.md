@@ -50,7 +50,8 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   operator prompt arrives, no tick reaches the LLM, forced or not (`operator_hold`). The
   prompt must come after the reset: one sent while the kernel is latched or a jog is open
   does not count, nor does the reasoner's own `auto` cascade. A decision made before the
-  stop is dropped (`stopped_in_flight`), and so is a dispatch that has not reached the
+  stop is dropped (`stopped_in_flight`; while that stop is latched, words to the operator
+  still go out), and so is a dispatch that has not reached the
   runner. While the stop is latched the model may still talk to the operator, not move. A
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
   after the reset (or after Done; a jog itself does not count) the mission ends as blocked. A restarted
