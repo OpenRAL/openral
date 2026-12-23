@@ -22,6 +22,7 @@
        unitree_hg_ros2_control, isaac_ros_deploy_ros2_control, …) are provisioned
        out-of-tree from deps.repos plus the Isaac ROS apt repository (see README);
        they are not declared here so the OpenRAL workspace builds without them. -->
+  <exec_depend>ament_index_python</exec_depend>
   <exec_depend>controller_manager</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
