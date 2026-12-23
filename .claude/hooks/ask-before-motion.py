@@ -40,9 +40,10 @@ REAL_GRAPH = re.compile(
 )
 
 # Programs that only handle text: naming a robot command in their arguments runs nothing.
+# Not `sed`: its `e` command runs a shell.
 TEXT_ONLY = {"cat", "echo", "gh", "git", "grep", "head", "less", "ls", "printf", "rg"}
-TEXT_ONLY |= {"sed", "tail", "tee", "wc"}
-GIT_RUNS_A_COMMAND = {"bisect", "filter-branch", "foreach", "rebase"}
+TEXT_ONLY |= {"tail", "tee", "wc"}
+GIT_RUNS_A_COMMAND = {"-c", "bisect", "config", "filter-branch", "foreach", "rebase"}
 # Programs that run a command given to them as an argument or on stdin.
 SHELLS = {"bash", "docker", "eval", "sh", "ssh", "su", "tmux", "xargs", "zsh"}
 # HIL modules that never energise or move a motor (see each module's docstring).
@@ -56,8 +57,6 @@ READ_ONLY_HIL = {
 HEREDOC = re.compile(
     r"^([^\n]*)<<-?[ \t]*(['\"]?)(\w+)\2([^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.DOTALL | re.MULTILINE
 )
-QUOTED = re.compile(r"\\.|\"(?:\\.|[^\"\\])*\"|'[^']*'", re.DOTALL)
-SUBSTITUTION = re.compile(r"\$\((.*)\)|`([^`]*)`", re.DOTALL)
 SEPARATORS = set(";&|()\n")
 
 
@@ -80,22 +79,58 @@ def _names(words: list[str]) -> list[str]:
     return [PurePosixPath(word).name for word in words]
 
 
+def _closing_parenthesis(text: str, start: int) -> int:
+    """Return the index of the `)` that closes a `$(` whose content begins at `start`."""
+    depth = 1
+    for i in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return i
+    return len(text)
+
+
+def _take_substitutions(text: str, *, quotes: bool = True) -> tuple[str, list[str]]:
+    """Split `text` into the text without its `$(...)` and backtick pairs, and their contents.
+
+    `quotes=False` reads `text` as a heredoc body, where a single quote protects nothing.
+    """
+    rest, inner = "", []
+    single = double = False
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and not single:
+            rest += text[i : i + 2]
+            i += 2
+            continue
+        if quotes and char == "'" and not double:
+            single = not single
+        elif quotes and char == '"' and not single:
+            double = not double
+        opens = "$(" if text.startswith("$(", i) else "`"
+        if text.startswith(opens, i) and not single:
+            start = i + len(opens)
+            end = _closing_parenthesis(text, start) if opens == "$(" else text.find("`", start)
+            end = len(text) if end < 0 else end
+            inner.append(text[start:end])
+            i = end + 1
+            continue
+        rest += char
+        i += 1
+    return rest, inner
+
+
 def _drop_text_heredocs(command: str) -> str:
-    """Remove the heredoc bodies that no shell runs."""
+    """Remove the heredoc bodies that no shell runs, but keep what an unquoted one expands."""
 
     def keep(match: re.Match[str]) -> str:
         opening = f"{match[1]} {match[4]}"
-        runs = SHELLS & set(_names(re.findall(r"[^\s;&|()'\"]+", opening)))
-        return f"{opening}\n{match[5] if runs else ''}"
+        if SHELLS & set(_names(re.findall(r"[^\s;&|()'\"]+", opening))):
+            return f"{opening}\n{match[5]}"
+        expanded = [] if match[2] else _take_substitutions(match[5], quotes=False)[1]
+        return f"{opening}\n" + "\n".join(f"$({inner}\n)" for inner in expanded)
 
     return HEREDOC.sub(keep, command)
-
-
-def _substitutions(command: str) -> str:
-    """Return the text of every `$(...)` and backtick pair that a shell would run."""
-    unquoted = QUOTED.sub(lambda m: m[0] if m[0].startswith('"') else " ", command)
-    unescaped = re.sub(r"\\.", " ", unquoted, flags=re.DOTALL)
-    return "\n".join(m[1] or m[2] or "" for m in SUBSTITUTION.finditer(unescaped))
 
 
 def _only_simulation_runs() -> bool:
@@ -134,11 +169,16 @@ def _pytest(args: list[str], cwd: Path) -> str | None:
     """Return why `pytest <args>` in `cwd` actuates a robot, or None."""
     if {"--collect-only", "--co", "--help", "-h", "--version"} & set(args):
         return None
-    ignored = re.search(r"--ignore[= ]\S*tests/hil", " ".join(args))
-    broad = False
+    hil_ignored = broad = False
+    previous = ""
     modules: list[str] = []
     paths: list[Path] = []
     for arg in args:
+        option, previous = previous, arg
+        if arg.startswith("--ignore=") or option == "--ignore":
+            ignored = (cwd / arg.split("=")[-1]).resolve()
+            hil_ignored = hil_ignored or ignored.parts[-2:] == ("tests", "hil")
+            continue
         name = arg.split("::")[0]
         if "{" in name or "$" in name:
             return "the test paths of this pytest run cannot be read"
@@ -156,7 +196,7 @@ def _pytest(args: list[str], cwd: Path) -> str | None:
         elif path.name == "hil" and path.parent.name == "tests":
             return "this run includes `tests/hil/`, which moves any robot it can reach"
         elif (path / "tests" / "hil").is_dir() or (path / "hil" / "conftest.py").is_file():
-            broad = not ignored
+            broad = not hil_ignored
     if broad and _broad_run():
         return _broad_run()
     return _hil([module[5:] if module.startswith("test_") else module for module in modules])
@@ -172,6 +212,11 @@ def _segment(words: list[str], cwd: Path, *, feeds_a_shell: bool, live: bool) ->
             return why
     program = next((n for i, n in enumerate(names) if "=" not in words[i]), "")
     text_only = program in TEXT_ONLY and not feeds_a_shell
+    for word in words:  # `git -c alias.x='!command'` and `gh alias set x '!command'`
+        alias = re.match(r"(?:[\w.-]+=)?!(.*)", word, re.DOTALL)
+        why = why_it_actuates(alias[1], cwd, live=live) if text_only and alias else None
+        if why:
+            return why
     if program == "git" and GIT_RUNS_A_COMMAND & set(words):
         text_only = False
     if any(word.startswith("#") for word in words):
@@ -206,9 +251,11 @@ def why_it_actuates(command: str, cwd: Path, *, live: bool = True) -> str | None
     """
     command = command.replace("\\\n", " ")
     command = _drop_text_heredocs(command)
-    inner = _substitutions(command)
-    if REAL.search(inner) or (live and LIVE.search(inner + " ")):
-        return "a command substitution names a command that actuates a robot"
+    command, substitutions = _take_substitutions(command)
+    for inner in substitutions:
+        why = why_it_actuates(inner, cwd, live=live)
+        if why:
+            return why
     try:
         segments = _segments(command)
     except ValueError:

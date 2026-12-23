@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,7 @@ TIMED_OUT = 124
 STOP_GRACE_S = 10
 # Never run here: they can move an attached robot (hil) or need ROS or a simulator.
 NOT_UNIT = ("tests/hil", "tests/integration", "tests/sim")
+SIM_GLOB = "python/*/tests/test_sim_*"
 ISOLATED = ["uv", "run", "--quiet", "--isolated", "--no-project", "--python", "3.12"]
 # The tools below import these packages, so they are installed from this checkout.
 LOCAL = ["--with-editable", "python/core", "--with-editable", "python/observability"]
@@ -116,15 +118,22 @@ def run_selected_tests(files: list[str]) -> tuple[str | None, str | None]:
         return None, "the full unit suite (the diff touches a file every test depends on)"
     isolated = plan["isolated_targets"].split()
     selected = plan["targets"].split()
-    targets = [t for t in selected if t.rstrip("/") != "tests" and not t.startswith(NOT_UNIT)]
+    targets = [
+        t
+        for t in selected
+        if t.rstrip("/") != "tests" and not t.startswith(NOT_UNIT) and not fnmatch(t, SIM_GLOB)
+    ]
     left = [f"isolated tests: {' '.join(isolated)}"] if isolated else []
     if len(targets) < len(selected):
         left.append(f"{len(selected) - len(targets)} selected HIL, integration and sim tests")
+    if any(t.startswith("python/") for t in targets):
+        left.append(SIM_GLOB)
     later = "; ".join(left) or None
     if not targets:
         return None, later
     flags = [
         *(f"--ignore={t}" for t in isolated),
+        f"--ignore-glob={SIM_GLOB}",
         "-q",
         "-p",
         "no:launch_testing",

@@ -13,7 +13,7 @@ field() { python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get(sys.ar
 # of this repo, and only of this repo.
 tree=$(git -C "$(field cwd)" rev-parse --show-toplevel 2>/dev/null)
 common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
-if [ -f "$tree/scripts/check.py" ] && [ "$(common "$tree")" = "$(common .)" ]; then
+if [ -n "$tree" ] && [ "$(common "$tree")" = "$(common .)" ]; then
   cd "$tree" || exit 2
 fi
 

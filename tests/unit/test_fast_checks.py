@@ -23,17 +23,35 @@ def check() -> ModuleType:
     return module
 
 
-def test_hil_and_isolated_tests_are_never_run(
-    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("changed", "left_out", "kept"),
+    [
+        (
+            "python/hal/src/openral_hal/so100_follower.py",
+            "tests/hil/test_so101_serial_live.py",
+            "tests/unit/test_so100_follower_hal.py",
+        ),
+        (
+            "robots/openarm/robot.yaml",
+            "python/hal/tests/test_sim_attached_openarm_action_dim.py",
+            None,
+        ),
+    ],
+)
+def test_only_unit_tests_are_run(
+    changed: str,
+    left_out: str,
+    kept: str | None,
+    check: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Run the real selector on a HAL change; only the final pytest call is recorded."""
+    """Run the real selector; only the final pytest call is recorded."""
     (tmp_path / ".venv").mkdir()
     selector = [sys.executable, str(REPO_ROOT / "tools/select_tests.py"), "--github-output"]
-    _, code, plan = check.run(
-        "plan", [*selector, "--files", "python/hal/src/openral_hal/so100_follower.py"]
-    )
+    _, code, plan = check.run("plan", [*selector, "--files", changed])
     assert code == 0
-    assert "tests/hil/test_so101_serial_live.py" in json.loads(plan)["targets"]
+    assert left_out in json.loads(plan)["targets"]
     commands: list[list[str]] = []
 
     def record(name: str, cmd: list[str], timeout_s: int = 0) -> tuple[str, int, str]:
@@ -42,11 +60,13 @@ def test_hil_and_isolated_tests_are_never_run(
 
     monkeypatch.setattr(check, "ROOT", tmp_path)
     monkeypatch.setattr(check, "run", record)
-    failure, later = check.run_selected_tests(["python/hal/src/openral_hal/so100_follower.py"])
+    failure, later = check.run_selected_tests([changed])
     pytest_command = commands[-1]
     assert failure is None
     assert "HIL" in later
-    assert "tests/unit/test_so100_follower_hal.py" in pytest_command
+    assert kept is None or kept in pytest_command
+    assert left_out not in pytest_command
+    assert f"--ignore-glob={check.SIM_GLOB}" in pytest_command
     assert not [arg for arg in pytest_command if arg.startswith(check.NOT_UNIT)]
     for isolated in json.loads(plan)["isolated_targets"].split():
         assert f"--ignore={isolated}" in pytest_command

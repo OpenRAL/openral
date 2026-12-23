@@ -81,6 +81,14 @@ def _decision(command: str, env: dict[str, str] | None = None) -> str | None:
         "pytest tests/h*",
         "pytest tests/{unit,hil}",
         f"pytest {REPO_ROOT}",
+        f"cat <<EOF\n$(openral deploy run {SCENE})\nEOF",
+        "pytest tests --ignore=tests/hil/test_openarm_can_live.py",
+        f"git -c alias.x='!openral deploy run {SCENE}' x",
+        "git -c alias.x='!just hil so101_serial_live' x",
+        "git config alias.x '!just hil ur5e'",
+        f"printf 'x' | sed 'e openral deploy run {SCENE}'",
+        'out="$(just hil so101_serial_live)"',
+        'echo "a $(date) b $(just hil ur5e) c"',
     ],
 )
 def test_actuating_commands_ask(command: str) -> None:
@@ -111,6 +119,9 @@ def test_actuating_commands_ask(command: str) -> None:
         "bash -c 'openral deploy run --config x --dry-run'",
         "pytest tests/unit -q",
         "pytest tests --ignore=tests/hil",
+        "pytest tests --ignore tests/hil/",
+        "n=$(grep -c 'openral deploy run' README.md); echo $((n + 1))",
+        "cat <<EOF\nThe command is openral deploy run\nEOF",
         "cd python/hal && pytest -q",
     ],
 )

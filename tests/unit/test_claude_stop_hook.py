@@ -81,6 +81,8 @@ def test_the_worktree_claude_works_in_is_the_one_checked(tmp_path: Path) -> None
     subprocess.run([*git, "worktree", "add", "-q", str(other)], check=True)
     _project(other, 1)
     assert _stop(main, cwd=other).returncode == BLOCK
+    (other / "scripts" / "check.py").unlink()
+    assert _stop(main, cwd=other).returncode == BLOCK
     unrelated = tmp_path / "unrelated"
     unrelated.mkdir()
     subprocess.run(["git", "init", "-q", str(_project(unrelated, 1))], check=True)
