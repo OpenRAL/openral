@@ -6904,9 +6904,9 @@ def hold_action(
         return None
     last = list(action.joint_targets[-1])
     owned = list(action.joint_names or ())
-    if len(manifest_names) == len(last) and len(owned) != len(last):
-        # Full width (unnamed, or an ADR-0102 slot padded to the manifest): positional, and
-        # only the joints the slot owns are held (the padding stays as sent).
+    if len(manifest_names) == len(last):
+        # Full width: the columns are in robot order whatever order the slot names its joints
+        # in (ADR-0102), and only the joints it owns are held (the padding stays as sent).
         layout, held = list(manifest_names), set(owned or manifest_names)
     elif len(owned) == len(last):
         layout, held = owned, set(owned)

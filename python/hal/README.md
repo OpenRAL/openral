@@ -272,8 +272,8 @@ An action row is always full width; `Action.joint_names` says which joints it co
 the other columns are zero padding (ADR-0102). The MuJoCo twins and `UnitreeHgRealHAL` hold
 the joints a row leaves out. The other real HALs (UR5e/UR10e, Franka, Sawyer, OpenArm, dual
 Rizon, SO-100/101, ALOHA, Galaxea A1) read the row by position and cannot hold a joint, so
-`send_action` raises `ROSConfigError` for a row that leaves out, repeats, misnames or
-reorders a joint, and nothing is sent. UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse
+`send_action` raises `ROSConfigError` for a row that leaves out, repeats or misnames a joint,
+and nothing is sent. The names may come in any order: the columns are always in robot order. UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse
 one slot of a multi-slot tick.
 
 What this means on those robots today:

@@ -1946,7 +1946,8 @@ class SimAttachedHAL:
             row = [float(v) for v in action.joint_targets[-1]]
             names = list(action.joint_names or [])
             order = [j.name for j in self.description.joints]
-            if not names and len(row) == len(order):
+            if len(row) == len(order) and len(names) in (0, len(order)):
+                # Full width: robot order, in whatever order the slot names its joints.
                 for name, value in held.items():
                     row[order.index(name)] = value
             elif names and len(names) == len(row):
