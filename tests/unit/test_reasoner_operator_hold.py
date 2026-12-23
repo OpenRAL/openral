@@ -9,7 +9,7 @@ node's half (topics to ``OperatorHold``) is
 from __future__ import annotations
 
 from pathlib import Path
-from typing import get_args
+from typing import cast, get_args
 
 import pytest
 from openral_core import (
@@ -173,6 +173,7 @@ def test_a_held_robot_takes_only_the_named_tools(tool: type[BaseModel]) -> None:
     assert isinstance(prep, PreparedTick)
     # Only the tag decides; the other fields differ per tool.
     call = _say() if name == "emit_prompt" else tool.model_construct(tool=name)
+    call = cast(ReasonerToolCall, call)
     result = rig.core.finish_tick(prep, call=call)
     if name in _MAY_WHILE_HELD:
         assert not result.suppressed_reason and result.tool_call == call

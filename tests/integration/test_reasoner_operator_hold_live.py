@@ -184,17 +184,23 @@ def test_text_said_while_stopped_does_not_become_the_mission(node: Any, text: st
 
 @pytest.mark.parametrize("tool", ["abandon_task", "decompose_mission"])
 def test_the_model_cannot_end_the_mission_of_a_stopped_robot(node: Any, tool: str) -> None:
-    from openral_core import AbandonTaskTool, DecomposeMissionTool, GroundedSubtask, WaitTool
+    from openral_core import (
+        AbandonTaskTool,
+        DecomposeMissionTool,
+        GroundedSubtask,
+        ReasonerToolCall,
+        WaitTool,
+    )
 
     from tests.integration.fakes.fake_llm import FakeToolUseClient
 
-    call = {
+    calls: dict[str, ReasonerToolCall] = {
         "abandon_task": AbandonTaskTool(reason="the robot was stopped"),
         "decompose_mission": DecomposeMissionTool(
             subtasks=[GroundedSubtask(object_ref="cube", text="lift the cube")]
         ),
-    }[tool]
-    client = FakeToolUseClient(responses=[call, *[WaitTool()] * 8])
+    }
+    client = FakeToolUseClient(responses=[calls[tool], *[WaitTool()] * 8])
     node._core._client = client
     before = [(t.text, t.status) for t in node._renderer.mission.tasks]
     _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)

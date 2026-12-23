@@ -8,6 +8,7 @@ import pty
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -145,13 +146,13 @@ def test_how_a_launch_ended_decides_the_next_start(
         f"except KeyboardInterrupt:\n    {after or 'pass'}\n"
     )
 
-    def _signal_when_up() -> None:
+    def _signal_when_up(sig: signal.Signals) -> None:
         while not up.exists():
-            pass
+            time.sleep(0.01)
         os.kill(os.getpid(), sig)
 
     if sig is not None:
-        threading.Thread(target=_signal_when_up, daemon=True).start()
+        threading.Thread(target=_signal_when_up, args=(sig,), daemon=True).start()
     deploy_sim._run_launch(
         [sys.executable, "-c", child], dict(os.environ), grace_s=10.0, start_record=record
     )
@@ -167,7 +168,12 @@ def test_deploy_run_hands_the_launch_its_record(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
     ran: list[list[str]] = []
-    monkeypatch.setattr(deploy_sim, "_run_launch", lambda argv, env, **_k: ran.append(argv) or 0)
+
+    def _run_launch(argv: list[str], env: dict[str, str], **_kwargs: object) -> int:
+        ran.append(argv)
+        return 0
+
+    monkeypatch.setattr(deploy_sim, "_run_launch", _run_launch)
     for mode in ("real", "sim"):
         invocation = resolve_launch_invocation(
             config=None,
