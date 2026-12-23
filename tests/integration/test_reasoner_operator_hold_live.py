@@ -481,7 +481,8 @@ def test_a_start_prompt_waits_for_the_kernel(start: Any) -> None:
     """Until the kernel is heard, nobody knows whether the robot was stopped."""
     node = start("go")
     _start_prompt(node)
-    assert node._renderer.mission is None and not node._tick_in_flight
+    before: Any = node._renderer.mission  # Any: it changes below, which mypy can't see
+    assert before is None and not node._tick_in_flight
     assert node.record.read_text().strip() == "go"
     _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
     assert not node._renderer.operator_hold.held

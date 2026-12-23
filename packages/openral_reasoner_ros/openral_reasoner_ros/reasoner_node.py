@@ -2767,8 +2767,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self._persist_ladder_state()
         if self._has_nothing_to_continue(msg, source):
             return
-        if operator:
-            self._early_start_prompt = None  # replaced by what they say now
+        # Replaced by what the operator says now.
+        self._early_start_prompt = None if operator else self._early_start_prompt
         record = self._append_prompt(msg)
         if reply == "unclear" and hold.releasable:
             self._ask_operator_to_resume(
