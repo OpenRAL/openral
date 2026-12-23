@@ -680,6 +680,57 @@ def test_silence_after_the_request_is_no_proof_of_a_clean_end(
     assert node.record.read_text().strip() == "running"
 
 
+@pytest.fixture
+def press() -> Iterator[Callable[[], None]]:
+    """Send one stop as an operator does: its own ROS context, already matched."""
+    import rclpy
+    from rclpy.qos import QoSProfile
+    from std_msgs.msg import Empty
+
+    context = rclpy.context.Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node("test_operator", context=context)
+    pub = node.create_publisher(Empty, "/openral/estop", QoSProfile(depth=10))
+
+    def _press(*, matched: bool = False) -> None:
+        until = time.monotonic() + 10.0
+        while matched and not pub.get_subscription_count() and time.monotonic() < until:
+            time.sleep(0.02)
+        pub.publish(Empty())
+
+    yield _press
+    node.destroy_node()
+    rclpy.shutdown(context=context)
+
+
+@pytest.mark.parametrize("when", ["just before", "during", "after the record", "long before"])
+def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
+    kernel: _Kernel, start: Any, press: Any, when: str
+) -> None:
+    """The kernel says free and leaves in good order: it exits with the stop in its queue."""
+    node = start("running")
+    kernel.heard_by(node)
+    if when == "long before":  # it was read, reset and answered since
+        press(matched=True)
+        _spin_until(node, lambda: node._estop_heard_at_s is not None)
+        node._estop_heard_at_s -= 60.0
+    kernel.say()
+    time.sleep(0.2)
+    kernel.leave()
+    if when == "just before":
+        press(matched=True)
+    elif when == "during":
+        press_at = threading.Timer(0.2, press)
+        press_at.start()
+    node.note_clean_end()
+    if when == "after the record":
+        assert node.record.read_text().strip() == "ended"
+        press()
+        time.sleep(0.2)
+    node.destroy_node()
+    assert node.record.read_text().strip() == ("ended" if when == "long before" else "running")
+
+
 def test_no_kernel_heard_is_no_clean_end(start: Any) -> None:
     node = start("running")
     node.note_clean_end()
