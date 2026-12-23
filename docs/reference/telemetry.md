@@ -423,7 +423,7 @@ are always-on even on real hardware.
 |---|---|---|
 | In-tree dashboard | OTLP/HTTP → `127.0.0.1:4318` | Default for `deploy sim`; SSE to the browser; camera thumbnails re-served as JPEG snapshots; caches the `openral.robot.manifest` log record |
 | otel-collector-contrib | OTLP → `:4317` | `docker-compose.dev.yml`; traces→Jaeger, metrics→Prometheus, logs→debug |
-| Jaeger | via collector | UI on `:16686` |
+| Jaeger | via collector | UI on `http://localhost:16686` |
 | Prometheus | scrapes `otelcol:8889` | 5 s interval, 2 h retention |
 | C++ safety kernel | its own OTLP/HTTP exporter | service `openral_safety_kernel`; no sampler configured (always-on) |
 | rosbag2 / mcap | `openral replay` | joins bag ↔ `/api/traces` |
