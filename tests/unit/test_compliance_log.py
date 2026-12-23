@@ -138,6 +138,9 @@ def test_two_writers_keep_separate_chains(tmp_path: Path) -> None:
 
 def test_retention_keeps_floors_and_holds(tmp_path: Path) -> None:
     _fill(tmp_path)
+    for seg in tmp_path.rglob("*.jsonl"):  # last written on its own day, as on a robot
+        day = dt.datetime.fromisoformat(f"{seg.stem}T23:00:00+00:00").timestamp()
+        os.utime(seg, (day, day))
     first_day = dt.date.fromisoformat(_segment(tmp_path, RetentionClass.AI_LOG_6M).stem)
     assert prunable(tmp_path, first_day + dt.timedelta(days=184)) == []
     after_6m = prunable(tmp_path, first_day + dt.timedelta(days=186))
@@ -392,3 +395,19 @@ def test_one_unreadable_line_never_blocks_the_rest_and_is_always_reported(tmp_pa
     assert problems == []
     assert ship(tmp_path, collector, resource_attributes=attrs) == 0
     assert len(list(records(tmp_path, RetentionClass.AI_LOG_6M))) == 2
+
+
+def test_a_wrong_clock_never_makes_fresh_records_prunable(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No RTC: the robot boots in 1970, records a stop, then NTP sets the clock."""
+    emitter, _ = _emitter(tmp_path)
+    emitter.emit(SafetyStopRecord, ts_ns=5 * 10**9, trigger_source="kernel", latched=True)
+    assert _segment(tmp_path, RetentionClass.MR_SAFETY_DECISION_1Y).stem == "1970-01-01"
+    today = dt.datetime.now(tz=dt.UTC).date()
+    assert prunable(tmp_path, today) == []
+    assert prunable(tmp_path, today + dt.timedelta(days=365)) == []
+    assert len(prunable(tmp_path, today + dt.timedelta(days=368))) == 1
+    _stop(emitter)
+    _stop(emitter)
+    assert sum("clock_jump" in r.message for r in caplog.records) == 1

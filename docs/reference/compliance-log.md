@@ -76,7 +76,10 @@ other classes can lose their last seconds, which `verify` then reports as missin
 | `incident_10y` | 3653 days | security incidents |
 | `telemetry_raw` | 90 days (default) | — |
 
-A segment is deleted only once its whole day is older than its class's floor. Deployer policy
+A segment is deleted only once its whole day, and the day it was last written, are older than
+its class's floor: a robot that boots with a wrong clock (no RTC, before NTP) dates fresh
+records years back. A record far ahead of or behind the class's newest day logs
+`compliance_log.clock_jump`. Records dated in the future are kept until that day has passed too. Deployer policy
 may keep a class longer, never shorter. While `<root>/hold` exists nothing is deleted
 (AI Act Art. 73(6): no alteration before the authorities are informed of a serious incident).
 Every deletion is itself recorded as an `intervention` record (`retention_delete`).

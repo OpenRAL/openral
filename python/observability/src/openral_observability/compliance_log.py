@@ -114,6 +114,10 @@ def default_compliance_dir() -> Path:
     return Path(state) / "openral" / "compliance"
 
 
+_CLOCK_JUMP_DAYS = 366
+"""A record this much later than the class's newest day means a wrong clock, not a quiet robot."""
+
+
 def _line_hash(line: bytes) -> str:
     return hashlib.sha256(line).hexdigest()
 
@@ -187,6 +191,7 @@ class ComplianceLog:
         self._dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._heads = {cls: self._recover(self._dir / cls.value) for cls in RetentionClass}
+        self._clock_warned = False
         # The newest segment day per class: a record never goes to an older segment, even
         # when its own timestamp is older (written after midnight, a clock step back), or
         # its ``prev_hash`` would point forward and ``verify`` would see a broken chain.
@@ -245,6 +250,7 @@ class ComplianceLog:
         own_day = dt.datetime.fromtimestamp(record.ts_ns / 1e9, tz=dt.UTC).date().isoformat()
         with self._lock:
             day = max(own_day, self._newest_day[cls])
+            self._warn_on_clock_jump(own_day, self._newest_day[cls], day)
             line = json.dumps(
                 {"prev_hash": self._heads[cls], "record": json.loads(record.model_dump_json())},
                 separators=(",", ":"),
@@ -284,6 +290,21 @@ class ComplianceLog:
                 os.close(fd)
         except OSError as exc:
             _LOG.warning("compliance_log.head_write_failed dir=%s error=%s", class_dir, exc)
+
+    def _warn_on_clock_jump(self, own_day: str, newest: str, day: str) -> None:
+        """Say once that the host clock looks wrong: the segment's day is then wrong too."""
+        if self._clock_warned or not newest:
+            return
+        apart = (dt.date.fromisoformat(own_day) - dt.date.fromisoformat(newest)).days
+        if apart > _CLOCK_JUMP_DAYS or apart < -1:
+            self._clock_warned = True
+            _LOG.warning(
+                "compliance_log.clock_jump record_day=%s newest_segment=%s written_to=%s: "
+                "check the host clock (NTP)",
+                own_day,
+                newest,
+                day,
+            )
 
 
 def records(root: str | Path, cls: RetentionClass) -> Iterator[ComplianceRecord]:
@@ -437,7 +458,9 @@ def prunable(
     """Segments past their class's retention; none while the log is on hold.
 
     ``keep_days`` may extend a class's floor (``RETENTION_FLOOR_DAYS``), never shorten it. A
-    segment is kept until its whole day is older than the retention.
+    segment is kept until its whole day, and the day it was last written, are older than the
+    retention: a host that booted with a wrong clock dates fresh records years back. Only a
+    class's oldest segments go, never one from the middle of the chain.
     """
     root = Path(root)
     if (root / "hold").exists():
@@ -446,8 +469,10 @@ def prunable(
     for cls, class_dir in _class_dirs(root):
         days = max(RETENTION_FLOOR_DAYS[cls] or RAW_TELEMETRY_DAYS, (keep_days or {}).get(cls, 0))
         for seg in _segments(class_dir):
-            if dt.date.fromisoformat(seg.stem) + dt.timedelta(days=days) < today:
-                out.append(seg)
+            written = dt.datetime.fromtimestamp(seg.stat().st_mtime, tz=dt.UTC).date()
+            if max(dt.date.fromisoformat(seg.stem), written) + dt.timedelta(days=days) >= today:
+                break
+            out.append(seg)
     return out
 
 
