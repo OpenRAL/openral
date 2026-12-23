@@ -17,6 +17,9 @@ dependencies = [
     # x-release-please-end
     "msgpack>=1.1",            # reason: native A1 Runtime local service framing
     "structlog>=24.1",             # reason: structured logging per CLAUDE.md §2
+    "pydantic>=2.7,<3",  # reason: pipeline models
+    "numpy>=1.26",  # reason: frames and action chunks
+    "opentelemetry-api>=1.37,<1.46",  # reason: tick spans
 ]
 
 [project.optional-dependencies]

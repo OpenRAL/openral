@@ -14,6 +14,7 @@ dependencies = [
     "structlog>=24.1",         # reason: structured logging per CLAUDE.md §2
     "anthropic>=0.40",         # reason: AnthropicToolUseClient — provider="anthropic" path
     "openai>=1.40",            # reason: OpenAICompatibleToolUseClient — provider in {openai-compatible, openrouter, ollama}
+    "opentelemetry-api>=1.37,<1.46",  # reason: the reasoner's spans
 ]
 
 [build-system]

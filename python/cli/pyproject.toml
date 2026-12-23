@@ -25,6 +25,11 @@ dependencies = [
     "fastapi>=0.110",      # reason: BEHAVIOR evaluator WebSocket + /healthz policy endpoint
     "uvicorn[standard]>=0.27", # reason: serve the BEHAVIOR policy ASGI app
     "msgpack>=1",          # reason: official BEHAVIOR ndarray wire format
+    "pydantic>=2.7,<3",  # reason: manifest validation errors, deploy models
+    "PyYAML>=6.0",  # reason: `openral check`, the rSkill scaffolder
+    "numpy>=1.26",  # reason: BEHAVIOR observation arrays
+    "huggingface_hub>=0.20",  # reason: `openral rskill install`
+    "click>=8.1",  # reason: usage errors of the root command; Typer 0.29+ no longer brings it
 ]
 
 [project.scripts]

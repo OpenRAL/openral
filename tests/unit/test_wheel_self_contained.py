@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import tomllib
@@ -37,10 +38,10 @@ _KNOWN_UNDECLARED = {
 }
 
 
-def _declared(package: Path) -> set[str]:
+def _declared(package: Path, *, extras: bool = True) -> set[str]:
     project = tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    extras = project.get("optional-dependencies", {}).values()
-    lines = [*project["dependencies"], *(d for extra in extras for d in extra)]
+    optional = project.get("optional-dependencies", {}).values() if extras else ()
+    lines = [*project["dependencies"], *(d for extra in optional for d in extra)]
     return {re.split(r"[\[<>=!~; ]", d, maxsplit=1)[0].lower().replace("-", "_") for d in lines}
 
 
@@ -54,7 +55,81 @@ def test_every_imported_openral_package_is_declared() -> None:
     assert missing == _KNOWN_UNDECLARED
 
 
+#: Import name to distribution name, where they differ.
+_DIST = {
+    "cv2": "opencv_python_headless",
+    "gi": "pygobject",
+    "google": "protobuf",
+    "jwt": "pyjwt",
+    "opentelemetry": "opentelemetry_api",
+    "opentelemetry.exporter.otlp.proto.grpc": "opentelemetry_exporter_otlp_proto_grpc",
+    "opentelemetry.exporter.otlp.proto.http": "opentelemetry_exporter_otlp_proto_http",
+    "opentelemetry.proto": "opentelemetry_proto",
+    "opentelemetry.sdk": "opentelemetry_sdk",
+    "pydantic_core": "pydantic",  # pinned exactly by pydantic
+    "pynvml": "nvidia_ml_py",
+    "yaml": "pyyaml",
+}
+
+#: Imported at module level by files that load only where something else brings the module.
+_NOT_IN_THE_WHEEL = {
+    ("rskill", "torch"): "runtime_pytorch, imported on demand: a non-torch rSkill needs none",
+    ("sim", "robosuite"): "the libero and robocasa groups pin different versions",
+}
+#: Folders whose module-level imports an extra provides; every other file must import without one.
+_NEEDS_AN_EXTRA = {
+    "observability": "openral_observability/dashboard",
+    "runner": "openral_runner/backends/gstreamer",
+}
+
+
+def _on_import(body: list[ast.stmt]) -> Iterator[str]:
+    """Modules a file cannot be imported without: not typing-only, not `except ImportError`."""
+    for node in body:
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            yield from (f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.If):
+            yield from _on_import(node.orelse)
+            if "TYPE_CHECKING" not in ast.unparse(node.test):
+                yield from _on_import(node.body)
+        elif isinstance(node, ast.Try):
+            caught = " ".join(
+                ast.unparse(h.type) if h.type else "ImportError" for h in node.handlers
+            )
+            if not re.search("ImportError|ModuleNotFoundError|Exception", caught):
+                yield from _on_import(node.body)
+        elif isinstance(node, (ast.ClassDef, ast.With)):
+            yield from _on_import(node.body)
+
+
+def _distribution(module: str) -> str:
+    parts = module.split(".")
+    known = (_DIST.get(".".join(parts[:n])) for n in range(len(parts), 0, -1))
+    return next(filter(None, known), parts[0].lower())
+
+
+def test_every_third_party_import_is_declared() -> None:
+    """A wheel installs what it imports itself, not by luck of another package's dependencies."""
+    undeclared: dict[tuple[str, str], str] = {}
+    for package in REPO.glob("python/*/"):
+        base, with_extras = _declared(package, extras=False), _declared(package)
+        folder = _NEEDS_AN_EXTRA.get(package.name)
+        for path in (package / "src").rglob("*.py"):
+            rel = path.relative_to(package / "src").as_posix()
+            declared = with_extras if folder and rel.startswith(folder) else base
+            for module in _on_import(ast.parse(path.read_text(encoding="utf-8")).body):
+                root = module.split(".")[0]
+                if root in sys.stdlib_module_names or root.startswith("openral_"):
+                    continue
+                if _distribution(module) not in declared:
+                    undeclared.setdefault((package.name, root), rel)
+    assert undeclared.keys() == _NOT_IN_THE_WHEEL.keys(), undeclared
+
+
 def test_structlog_is_declared_where_it_is_imported() -> None:
+    """Also inside functions: every package logs through it."""
     undeclared = set()
     for package in REPO.glob("python/*/"):
         if "structlog" in _declared(package):

@@ -38,6 +38,9 @@ dependencies = [
     # pair (mirrors the root [tool.uv] constraint marker).
     "torch<2.10; sys_platform == 'linux'",
     "torchcodec<0.10; (platform_machine == 'x86_64' or platform_machine == 'AMD64') and sys_platform == 'linux'",
+    "pydantic>=2.7,<3",  # reason: twin and bring-up models
+    "PyYAML>=6.0",  # reason: robot manifests
+    "numpy>=1.26",  # reason: joint, image and cloud arrays
 ]
 
 [project.optional-dependencies]

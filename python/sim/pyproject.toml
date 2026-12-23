@@ -19,6 +19,14 @@ dependencies = [
     "PyYAML>=6.0",        # reason: SimEnvironment YAML config loader
     "typer>=0.12",        # reason: CLI framework — exposes eval_app for mounting into ral
     "imageio[ffmpeg]>=2.34",  # reason: --save-video and website MP4 writers use imageio's ffmpeg plugin.
+    "pydantic>=2.7,<3",  # reason: backend option models
+    "numpy>=1.26",  # reason: observation and action arrays
+    "rich>=13.7",  # reason: install and asset prompts
+    "huggingface_hub>=0.20",  # reason: policy weights
+    "opentelemetry-api>=1.37,<1.46",  # reason: rollout spans
+    "lerobot>=0.7.0",  # reason: in-process policies; openral-hal holds the upper bound
+    "torch>=2.2",  # reason: in-process policies; openral-hal holds the upper bound
+    "safetensors>=0.4",  # reason: NaT VLA weights
 ]
 
 [build-system]

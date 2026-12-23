@@ -18,6 +18,7 @@ dependencies = [
     "mcap>=1.2",                                       # reason: bag<->OTel trace replay reads rosbag2/mcap files (openral_observability.replay.bag_reader)
     "psutil>=5.9",                                     # reason: system_metrics sampler reads CPU + RAM gauges for the dashboard's System health card
     "nvidia-ml-py>=12.560",                            # reason: system_metrics sampler reads GPU util + memory via pynvml; pure-Python wrapper that gracefully no-ops on hosts without an NVIDIA driver
+    "pydantic>=2.7,<3",  # reason: compliance records, dashboard payloads
 ]
 
 [project.optional-dependencies]
@@ -29,6 +30,7 @@ dashboard = [
     "PyJWT[crypto]>=2.10",     # reason: the remote listener verifies openral.com's ES256 robot tokens (ADR-0129 Interface B; strict_aud needs 2.10). MIT.
     "jsonschema>=4.23",        # reason: POST /api/actions/{id} validates args against the manifest action's args_schema (an rSkill's goal_params_schema). MIT.
     "websockets>=15",          # reason: the /ws proxy's client leg to foxglove_bridge on loopback (also what uvicorn[standard] serves WebSockets with). BSD-3-Clause.
+    "protobuf>=5",             # reason: the receiver parses OTLP/HTTP bodies. BSD-3-Clause.
 ]
 mdns = [
     "zeroconf>=0.131",  # reason: mDNS advertise/browse for `openral dashboard` discovery (issue #75b). LGPL-2.1, TSC-approved 2026-06-21; used unmodified as a declared optional dep (not vendored). No commercial restriction; no runtime gate.
