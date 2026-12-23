@@ -25,6 +25,7 @@ from opentelemetry.proto.logs.v1.logs_pb2 import (
 )
 from opentelemetry.proto.metrics.v1.metrics_pb2 import (
     AggregationTemporality,
+    Gauge,
     HistogramDataPoint,
     Metric,
     NumberDataPoint,
@@ -398,6 +399,43 @@ def test_sum_metric_tracks_cumulative(
     series = next(m for m in snap["metrics"] if m["name"] == "openral.safety.violations")
     assert series["kind"] == "sum"
     assert series["cumulative"] == 7.0
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_metric_value_never_breaks_the_snapshot(bad: float) -> None:
+    """``GET /api/state`` serializes with ``allow_nan=False``: one NaN made it a 500."""
+    store = TelemetryStore()
+    name = "openral.system.cpu_pct"
+
+    def ingest(value: float) -> None:
+        point = NumberDataPoint(as_double=value)
+        metrics = [
+            Metric(name=name, gauge=Gauge(data_points=[point])),
+            Metric(name="openral.a.total", sum=SumProto(data_points=[point])),
+            Metric(
+                name="openral.a.latency",
+                histogram=HistogramProto(data_points=[HistogramDataPoint(count=2, sum=value)]),
+            ),
+        ]
+        store.ingest_metrics([ResourceMetrics(scope_metrics=[ScopeMetrics(metrics=metrics)])])
+
+    ingest(1.0)
+    before = json.dumps(store.snapshot()["metrics"], allow_nan=False, sort_keys=True)
+    ingest(bad)
+    snapshot = store.snapshot()
+    json.dumps(snapshot, allow_nan=False)
+    assert json.dumps(snapshot["metrics"], allow_nan=False, sort_keys=True) == before
+
+
+def test_a_bytes_attribute_keeps_the_snapshot_serializable() -> None:
+    store = TelemetryStore()
+    record = LogRecord(
+        body=AnyValue(string_value="hello"),
+        severity_number=SeverityNumber.SEVERITY_NUMBER_ERROR,
+        attributes=[KeyValue(key="payload", value=AnyValue(bytes_value=b"\x00\xff"))],
+    )
+    store.ingest_logs([ResourceLogs(scope_logs=[ScopeLogs(log_records=[record])])])
+    assert "AP8=" in json.dumps(store.snapshot(), allow_nan=False)
 
 
 def test_event_ring_is_bounded(
