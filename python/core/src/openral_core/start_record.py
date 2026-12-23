@@ -9,7 +9,7 @@ sides share: the CLI writes it around the launch, the reasoner in between.
 Word     Meaning
 ======== ==========================================================================
 go       A person started this run after a clean one: one start prompt may move it.
-wait     Anything else: the start prompt waits for an operator.
+wait     Anything else, a stop since then included: the start prompt waits for an operator.
 running  The ``go`` was used: a restarted node that sends the prompt again waits.
 ended    The reasoner ended normally, with the safety kernel running and not stopped.
 clear    The run was asked to end, and did (the only word that allows a ``go``).
@@ -80,6 +80,7 @@ class StartRecord:
         """Nothing is read or written yet."""
         self.path = Path(path)
         self._asked_to_end = False
+        self._revoked = False
 
     def begin(self, *, by_person: bool) -> str | None:
         """Before the launch: ``None`` for a go, else why the start prompt must wait.
@@ -97,13 +98,25 @@ class StartRecord:
 
     def take_go(self) -> bool:
         """Use up the go: ``True`` once per start, and only when that is on disk."""
-        if self._read() != "go":
+        if self._revoked or self._read() != "go":
             return False
         try:
             self._write("running")
         except OSError:
             return False
         return True
+
+    def revoke(self) -> None:
+        """The robot was stopped: the go was given before that, so it no longer counts.
+
+        On disk too, for a reasoner that restarts alone before the start prompt arrives.
+
+        Raises:
+            OSError: The record cannot be written; the go is void for this object only.
+        """
+        self._revoked = True
+        if self._read() == "go":
+            self._write("wait")
 
     def reopen(self) -> None:
         """A reasoner starts: an earlier one's ``ended`` says nothing about this one."""

@@ -2826,7 +2826,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if (goal := typed_new_goal(msg.text)) is not None:
             msg.text, msg.metadata_json = goal, mark_new_goal(msg.metadata_json)
         elif held and is_startup_prompt(msg.metadata_json):
-            msg.metadata_json = mark_new_goal(msg.metadata_json)  # typed for this very start
+            # Typed for this very start. On a real robot no stop caused this hold: a stop voids
+            # the go (``_on_stop_held``), and without one ``_on_prompt`` does not get here.
+            msg.metadata_json = mark_new_goal(msg.metadata_json)
         if not held:
             return None
         reply = reply_after_stop(msg.text, msg.metadata_json)
@@ -2956,8 +2958,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         """A stop armed the operator hold: drop what has not reached the runner yet.
 
         A goal already sent is the runner's to abort (it latches on the same stop); one
-        accepted late is cancelled in ``_on_execute_rskill_goal_response``.
+        accepted late is cancelled in ``_on_execute_rskill_goal_response``. The go a person
+        gave this start is void: their start prompt, arriving later, was typed before the stop.
         """
+        if self._start_record is not None:
+            try:
+                self._start_record.revoke()
+            except OSError as exc:
+                self.get_logger().warning(f"start record: {exc}; the go is void in memory only")
         self._abandon_execute_server_wait()
         self._persist_ladder_state()
 

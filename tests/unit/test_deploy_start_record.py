@@ -85,6 +85,24 @@ def test_only_a_person_after_a_clean_run_gets_a_go(tmp_path: Path) -> None:
     assert _start(path)
 
 
+def test_a_stop_voids_the_go_on_disk_or_at_least_in_memory(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "robot.start"
+    path.parent.mkdir()
+    for on_disk in (True, False):
+        _clean(path)
+        assert _start(path) is None
+        reasoner = StartRecord(path)
+        if on_disk:
+            reasoner.revoke()
+            assert not StartRecord(path).take_go(), "a reasoner that restarts finds no go"
+        else:
+            (path.parent / f"{path.name}.tmp").mkdir()  # the write fails
+            with pytest.raises(OSError):
+                reasoner.revoke()
+            (path.parent / f"{path.name}.tmp").rmdir()
+        assert not reasoner.take_go()
+
+
 def test_a_go_never_used_is_not_kept_for_the_next_start(tmp_path: Path) -> None:
     path = tmp_path / "robot.start"
     _clean(path)

@@ -337,10 +337,14 @@ _TASK = "pick the cube and put it in the box"
 
 def _started(node: Any, *, latched: bool = False) -> None:
     """The kernel is heard, then the router delivers ``--initial-task``."""
-    from openral_msgs.msg import PromptStamped
-
     drop = "DROP_EXTERNAL_ESTOP" if latched else "DROP_NONE"
     _status(node, latched=latched, drop=drop, epoch=_EPOCH)
+    _start_prompt(node)
+
+
+def _start_prompt(node: Any) -> None:
+    from openral_msgs.msg import PromptStamped
+
     msg = PromptStamped(text=_TASK, metadata_json='{"source": "cli", "startup": true}')
     msg.header.frame_id = "openral_prompt_router"
     node._on_prompt(msg)
@@ -361,7 +365,7 @@ def start(tmp_path: Path) -> Iterator[Any]:
     record = tmp_path / "robot.start"
     nodes: list[Any] = []
 
-    def _start(word: str | None, *, hal_mode: str = "real") -> Any:
+    def _start(word: str | None, *, hal_mode: str = "real", keep_record: bool = False) -> Any:
         if word is not None:
             record.write_text(word)
         node = ReasonerNode(
@@ -370,7 +374,10 @@ def start(tmp_path: Path) -> Iterator[Any]:
             tick_hz=0.1,
         )
         nodes.append(node)
-        params = {"hal_mode": hal_mode, "start_record_file": str(record) if word else ""}
+        params = {
+            "hal_mode": hal_mode,
+            "start_record_file": str(record) if word or keep_record else "",
+        }
         for name, value in params.items():
             if node.has_parameter(name):
                 node.set_parameters([Parameter(name, Parameter.Type.STRING, value)])
@@ -414,6 +421,60 @@ def test_a_go_starts_the_robot_once(start: Any) -> None:
     again = start("running")  # the reasoner and the router restart
     _started(again)
     assert again._renderer.operator_hold.held
+
+
+def _asked_first(node: Any) -> bool:
+    said = node._renderer.awaiting_operator or ""
+    return (
+        node._renderer.operator_hold.held
+        and "I will not move until you tell me to" in said
+        and _TASK in said
+    )
+
+
+@pytest.mark.parametrize("seen", ["latched", "only-the-count", "only-the-release"])
+def test_a_go_does_not_outlive_a_stop_before_its_prompt(start: Any, seen: str) -> None:
+    """The person typed the task before the stop; its reset is not a new go."""
+    node = start("go")
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    if seen == "latched":
+        _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    if seen != "only-the-count":
+        _cleared(node, "estop_reset", _EPOCH + 1)
+    if seen != "only-the-release":
+        _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _start_prompt(node)
+    assert _asked_first(node)
+    _prompt(node, "continue")
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
+
+
+def test_a_go_does_not_replace_what_a_person_said_after_the_stop(start: Any) -> None:
+    node = start("go")
+    _stop_and_reset(node)
+    _prompt(node, "new goal: wave")
+    _start_prompt(node)
+    assert [t.text for t in node._renderer.mission.tasks] == ["wave"]
+
+
+def test_a_reasoner_restarted_after_the_stop_does_not_find_the_go(start: Any) -> None:
+    """It is a new process that saw no stop; only the record on disk can tell it."""
+    _stop_and_reset(start("go"))
+    again = start(None, keep_record=True)
+    _started(again)
+    assert _asked_first(again)
+
+
+def test_a_typed_start_replaces_the_mission_an_earlier_clean_run_left(start: Any) -> None:
+    from openral_reasoner import MissionState
+
+    node = start("go")
+    node._renderer.set_mission(MissionState.from_prompt("stack the plates"))
+    node._renderer.operator_hold.arm()  # as a restored mission is
+    _started(node)
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
 
 
 def test_an_unattended_start_does_not_replace_a_mission_being_asked_about(start: Any) -> None:
