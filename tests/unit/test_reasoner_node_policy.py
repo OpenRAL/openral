@@ -65,7 +65,7 @@ from openral_reasoner.node_policy import (
         ("go", "unclear"),
         ("", "unclear"),
         ("?!", "unclear"),
-        ("nicht bewegen, meine Hand ist noch drin", "unclear"),
+        ("nicht bewegen, meine Hand steckt noch drin", "unclear"),
         ("weiter", "unclear"),
         ("no te muevas todav\u00eda", "unclear"),
         ("ne bouge pas", "unclear"),

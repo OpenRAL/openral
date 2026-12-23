@@ -137,7 +137,7 @@ def test_a_marked_goal_after_a_stop_replaces_the_mission(
         "what happened?",
         "continue with the red one",
         "put everything down and go home",
-        "nicht bewegen, meine Hand ist noch drin",
+        "nicht bewegen, meine Hand steckt noch drin",
     ],
 )
 def test_an_unclear_reply_after_a_stop_moves_nothing_and_asks_again(node: Any, text: str) -> None:
