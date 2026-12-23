@@ -156,6 +156,7 @@ lint:
     uv run python tools/gen_nav2_visual.py --check
     uv run python tools/gen_ros_topic_graph.py --check
     uv run python tools/check_no_pro_imports.py
+    uv run python tools/check_import_contract.py
 
 # Format
 fmt:
