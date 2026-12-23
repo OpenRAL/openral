@@ -1,26 +1,50 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook: ask a person before a command that actuates a real robot.
 
-"Actuates" means that motors are energised or moved. Dry runs, read-only checks, the e-stop
-and commands to a graph that runs in simulation on this host pass without a prompt. A
-command that cannot be parsed, or a hook that fails, asks. It reads the command's text, so
-it does not see what a script does inside; the safety kernel is what protects people.
+"Actuates" means that motors are energised or moved. A command that mentions a robot command
+asks unless this file can tell that it is harmless: a dry run or `--help`, a text tool such
+as `grep`, a read-only HIL test, the e-stop, or a live command while only a simulated graph
+runs on this host. It reads the command's text, so it does not see what a script does
+inside; the safety kernel is what protects people.
 """
 
 from __future__ import annotations
 
+import glob
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+
+# Commands that bring up or energise real hardware.
+REAL = re.compile(
+    r"\bdeploy\s+run\b|\bopenral\S*\s+connect\b|\bconnect\s+--robot\b"
+    r"|\bhal_mode:=real\b|\breal_bringup\b|\bopenarm_world_voxel_run\b"
+)
+# Commands to a running graph. Stopping a robot must never wait for a prompt.
+LIVE = re.compile(
+    r"\bjog\s+(start|step|stop)\b|\bestop\s+reset\b|\bopenral\S*\s+prompt\b"
+    r"|\bros2\s+topic\s+pub\b(?![^;&|\n]*\s/openral/estop\s)"
+    r"|\bros2\s+(action\s+send_goal|service\s+call|(lifecycle|param)\s+set|control\s+(?!list))"
+)
+# The command may reach another host or ROS domain than the graph seen on this one.
+ELSEWHERE = re.compile(r"\b(ssh|docker|ROS_DOMAIN_ID)\b|--robot\b")
+SIM_GRAPH = re.compile(
+    r"^\S*(python|ros2)\S* .*\bdeploy_e2e\.launch\.py .*\bhal_mode:=sim(\s|$)", re.MULTILINE
+)
+REAL_GRAPH = re.compile(
+    r"hal_mode:=real|real_bringup|ros2_control_node|_robot_driver|xsarm|franka_ros2"
+)
 
 # Programs that only handle text: naming a robot command in their arguments runs nothing.
-TEXT_ONLY = {"awk", "cat", "echo", "gh", "git", "grep", "head", "less", "ls", "printf", "rg"}
+TEXT_ONLY = {"cat", "echo", "gh", "git", "grep", "head", "less", "ls", "printf", "rg"}
 TEXT_ONLY |= {"sed", "tail", "tee", "wc"}
-# Programs that run a command given to them as one quoted argument.
-SHELLS = {"bash", "docker", "eval", "sh", "ssh", "su", "tmux", "zsh"}
+GIT_RUNS_A_COMMAND = {"bisect", "filter-branch", "foreach", "rebase"}
+# Programs that run a command given to them as an argument or on stdin.
+SHELLS = {"bash", "docker", "eval", "sh", "ssh", "su", "tmux", "xargs", "zsh"}
 # HIL modules that never energise or move a motor (see each module's docstring).
 READ_ONLY_HIL = {
     "detect_jetson_live",
@@ -29,20 +53,20 @@ READ_ONLY_HIL = {
     "openarm_deploy",
     "openarm_ros_transport",
 }
-MOTION_SCRIPTS = {"openarm_world_voxel_run.sh", "real_bringup.launch.py"}
-SUSPECT = re.compile(r"deploy\s+run|openral\s+(jog|prompt|estop|connect)|\bhil|hal_mode:=real")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
-SIM_GRAPH = re.compile(
-    r"^\S*(python|ros2)\S* .*\bdeploy_e2e\.launch\.py .*\bhal_mode:=sim(\s|$)", re.MULTILINE
+HEREDOC = re.compile(
+    r"^([^\n]*)<<-?[ \t]*(['\"]?)(\w+)\2([^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.DOTALL | re.MULTILINE
 )
+QUOTED = re.compile(r"\\.|\"(?:\\.|[^\"\\])*\"|'[^']*'", re.DOTALL)
+SUBSTITUTION = re.compile(r"\$\((.*)\)|`([^`]*)`", re.DOTALL)
 SEPARATORS = set(";&|()\n")
 
 
 def _segments(command: str) -> list[list[str]]:
     """Split a shell command into simple commands, each a list of unquoted words."""
-    lexer = shlex.shlex(command.replace("\\\n", " "), posix=True, punctuation_chars=";&|()\n")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
+    lexer.commenters = ""  # a comment would swallow the newline that ends it
     segments: list[list[str]] = [[]]
     for word in lexer:
         if word and set(word) <= SEPARATORS:
@@ -52,125 +76,171 @@ def _segments(command: str) -> list[list[str]]:
     return [segment for segment in segments if segment]
 
 
-def _sim_graph_only() -> bool:
-    """Tell whether this host runs a simulated graph and no real one."""
+def _names(words: list[str]) -> list[str]:
+    return [PurePosixPath(word).name for word in words]
+
+
+def _drop_text_heredocs(command: str) -> str:
+    """Remove the heredoc bodies that no shell runs."""
+
+    def keep(match: re.Match[str]) -> str:
+        opening = f"{match[1]} {match[4]}"
+        runs = SHELLS & set(_names(re.findall(r"[^\s;&|()'\"]+", opening)))
+        return f"{opening}\n{match[5] if runs else ''}"
+
+    return HEREDOC.sub(keep, command)
+
+
+def _substitutions(command: str) -> str:
+    """Return the text of every `$(...)` and backtick pair that a shell would run."""
+    unquoted = QUOTED.sub(lambda m: m[0] if m[0].startswith('"') else " ", command)
+    unescaped = re.sub(r"\\.", " ", unquoted, flags=re.DOTALL)
+    return "\n".join(m[1] or m[2] or "" for m in SUBSTITUTION.finditer(unescaped))
+
+
+def _only_simulation_runs() -> bool:
+    """Tell whether this host runs a simulated graph and no real driver."""
     processes = subprocess.run(
         ["ps", "-axww", "-o", "args="], capture_output=True, text=True, timeout=5, check=True
     ).stdout
-    return bool(SIM_GRAPH.search(processes)) and "hal_mode:=real" not in processes
+    return bool(SIM_GRAPH.search(processes)) and not REAL_GRAPH.search(processes)
 
 
-def _openral(args: list[str]) -> str | None:
-    """Return why `openral <args>` actuates a robot, or None."""
-    if "--help" in args or "-h" in args:
-        return None
-    if args[:2] == ["deploy", "run"]:
-        return None if "--dry-run" in args else "`openral deploy run` starts the real robot"
-    if args[:1] == ["connect"]:
-        return "`openral connect` energises the arm's servos"
-    live = {
-        ("jog", "start"): "clears a latched stop",
-        ("jog", "step"): "moves a joint",
-        ("jog", "stop"): "lets the policy run again",
-        ("estop", "reset"): "clears a latched stop, so the policy can run again",
-    }
-    why = live.get((args[0], args[1])) if len(args) > 1 else None
-    if args[:1] == ["prompt"]:
-        why = "gives the robot a goal to act on"
-    if why is None or _sim_graph_only():
-        return None
-    return f"`openral {args[0]}` {why}"
-
-
-def _hil(names: list[str]) -> str | None:
+def _hil(modules: list[str]) -> str | None:
     """Return why running these HIL modules actuates a robot, or None."""
-    moving = [name for name in names if name not in READ_ONLY_HIL]
+    moving = [module for module in modules if module not in READ_ONLY_HIL]
     return f"HIL test {', '.join(moving)} energises or moves a robot" if moving else None
+
+
+def _broad_run() -> str | None:
+    """Return why a run that also collects `tests/hil/` can actuate a robot, or None."""
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
+        return None  # no robot is attached to a cloud container
+    return "this run includes `tests/hil/`, which moves any robot it can reach"
 
 
 def _just(args: list[str]) -> str | None:
     """Return why `just <args>` actuates a robot, or None."""
-    if "--dry-run" in args or "-n" in args or "--show" in args:
+    if {"--dry-run", "-n", "--show", "-s", "--list", "-l"} & set(args):
         return None
-    if "hil" in args:
-        robot = args[args.index("hil") + 1 :][:1]
-        return _hil([robot[0].removeprefix("robot=")]) if robot else None
-    return _hil(["so101_serial_live"]) if "hil-so101" in args else None
+    modules = ["so101_serial_live"] if "hil-so101" in args else []
+    modules += [
+        b.split("=")[-1] for i, a in enumerate(args) if a == "hil" for b in args[i + 1 : i + 2]
+    ]
+    return _hil(modules) or (_broad_run() if {"test-k", "test-changed-run"} & set(args) else None)
 
 
-def _pytest(args: list[str]) -> str | None:
-    """Return why `pytest <args>` actuates a robot, or None."""
-    if "--collect-only" in args or "--co" in args or "--help" in args or "--version" in args:
+def _pytest(args: list[str], cwd: Path) -> str | None:
+    """Return why `pytest <args>` in `cwd` actuates a robot, or None."""
+    if {"--collect-only", "--co", "--help", "-h", "--version"} & set(args):
         return None
-    paths = [a.split("::")[0].rstrip("/") for a in args if not a.startswith("-")]
-    paths = [p for p in paths if p in {".", "tests"} or "/" in p or p.endswith(".py")]
-    everything = not paths or any(PurePosixPath(p).name in {"", "tests", "hil"} for p in paths)
-    if everything:
-        return "this pytest run includes `tests/hil/`, which moves any robot it can reach"
-    modules = [PurePosixPath(p) for p in paths if PurePosixPath(p).parent.name == "hil"]
-    return _hil([m.stem.removeprefix("test_") for m in modules])
+    ignored = re.search(r"--ignore[= ]\S*tests/hil", " ".join(args))
+    broad = False
+    modules: list[str] = []
+    paths: list[Path] = []
+    for arg in args:
+        name = arg.split("::")[0]
+        if "{" in name or "$" in name:
+            return "the test paths of this pytest run cannot be read"
+        if arg.startswith("-") or not name:
+            continue
+        found = [Path(match) for match in glob.glob(str(cwd / name))]
+        if "hil" in PurePosixPath(name).parent.parts and not found:
+            modules.append(PurePosixPath(name).stem)
+        elif name.endswith(".py") and not found:
+            paths.append(cwd / name)  # a missing file selects nothing, not the whole tree
+        paths += found
+    for path in (p.resolve() for p in paths or ([] if modules else [cwd])):
+        if path.parent.name == "hil" and path.is_file():
+            modules.append(path.stem)
+        elif path.name == "hil" and path.parent.name == "tests":
+            return "this run includes `tests/hil/`, which moves any robot it can reach"
+        elif (path / "tests" / "hil").is_dir() or (path / "hil" / "conftest.py").is_file():
+            broad = not ignored
+    if broad and _broad_run():
+        return _broad_run()
+    return _hil([module[5:] if module.startswith("test_") else module for module in modules])
 
 
-def _ros2(args: list[str]) -> str | None:
-    """Return why `ros2 <args>` actuates a robot, or None."""
-    verb = tuple(args[:2])
-    commands = {("topic", "pub"), ("action", "send_goal"), ("service", "call")}
-    if verb not in commands and args[:1] != ["control"]:
+def _segment(words: list[str], cwd: Path, *, feeds_a_shell: bool, live: bool) -> str | None:
+    """Return why one simple command actuates a robot, or None."""
+    names = _names(words)
+    shell = bool(SHELLS & set(names))
+    for word in words:
+        why = why_it_actuates(word, cwd, live=live) if shell and re.search(r"\s", word) else None
+        if why:
+            return why
+    program = next((n for i, n in enumerate(names) if "=" not in words[i]), "")
+    text_only = program in TEXT_ONLY and not feeds_a_shell
+    if program == "git" and GIT_RUNS_A_COMMAND & set(words):
+        text_only = False
+    if any(word.startswith("#") for word in words):
+        text_only = False  # a comment can hold the quote that hides the next line
+    if text_only or {"--help", "-h"} & set(words):
         return None
-    if verb[1:] and verb[1].startswith("list"):
-        return None
-    if any(word.endswith("/estop") for word in args) or _sim_graph_only():
-        return None  # stopping a robot must never wait for a prompt
-    return f"`ros2 {' '.join(verb)}` can command a running robot"
+    for i, name in enumerate(names):
+        args = words[i + 1 :]
+        why = _just(args) if name == "just" else None
+        if name in {"pytest", "py.test"}:
+            why = _pytest(args, cwd)
+        if why:
+            return why
+    text = " ".join(w for w in words if not (shell and re.search(r"\s", w))) + " "
+    real = REAL.search(text)
+    if real and not (real[0].startswith("deploy") and "--dry-run" in words):
+        return f"`{real[0]}` starts or energises a real robot"
+    moves = LIVE.search(text) if live else None
+    return f"`{moves[0].strip()}` can move a running robot" if moves else None
 
 
-PROGRAMS = {
-    "just": _just,
-    "openral": _openral,
-    "py.test": _pytest,
-    "pytest": _pytest,
-    "ros2": _ros2,
-}
+def why_it_actuates(command: str, cwd: Path, *, live: bool = True) -> str | None:
+    """Return why `command`, run in `cwd`, actuates a real robot, or None when it does not.
 
-
-def why_it_actuates(command: str) -> str | None:
-    """Return why `command` actuates a real robot, or None when it does not.
+    `live=False` leaves out the commands that act on a graph that is already running.
 
     Example:
-        >>> why_it_actuates("openral deploy run --config bench.yaml")
-        '`openral deploy run` starts the real robot'
-        >>> why_it_actuates("openral deploy run --config bench.yaml --dry-run") is None
+        >>> why_it_actuates("openral deploy run --config bench.yaml", Path())
+        '`deploy run` starts or energises a real robot'
+        >>> why_it_actuates("openral deploy run --config bench.yaml --dry-run", Path()) is None
         True
     """
+    command = command.replace("\\\n", " ")
+    command = _drop_text_heredocs(command)
+    inner = _substitutions(command)
+    if REAL.search(inner) or (live and LIVE.search(inner + " ")):
+        return "a command substitution names a command that actuates a robot"
     try:
-        segments = _segments(HEREDOC.sub(r"\3\n", command))
+        segments = _segments(command)
     except ValueError:
-        return (
-            "it could not be parsed and names a robot command" if SUSPECT.search(command) else None
-        )
+        named = REAL.search(command) or LIVE.search(command + " ") or re.search(r"\bhil\b", command)
+        return "it names a robot command and could not be parsed" if named else None
+    # `echo "deploy run ..." | bash`, and the same into the bare `openral` prompt.
+    feeds_a_shell = any(
+        SHELLS & set(names) or names[-1] == "openral" for names in map(_names, segments)
+    )
     for words in segments:
-        names = [PurePosixPath(word).name for word in words]
-        program = next((n for w, n in zip(words, names, strict=True) if "=" not in w), "")
-        if program in TEXT_ONLY:
-            continue
-        if "hal_mode:=real" in words or MOTION_SCRIPTS & set(names):
-            return "it brings up a real robot"
-        for i, name in enumerate(names):
-            why = PROGRAMS[name](words[i + 1 :]) if name in PROGRAMS else None
-            if why:
-                return why
-        if SHELLS & set(names):
-            for word in words:
-                why = why_it_actuates(word) if " " in word and word != command else None
-                if why:
-                    return why
+        if words[0] == "cd" and len(words) > 1:
+            cwd = cwd / Path(words[1]).expanduser()
+        why = _segment(words, cwd, feeds_a_shell=feeds_a_shell, live=live)
+        if why:
+            return why
     return None
+
+
+def decide(command: str, cwd: Path) -> str | None:
+    """Return why a person must approve `command`, or None when it can run."""
+    why = why_it_actuates(command, cwd)
+    if why is None or ELSEWHERE.search(command):
+        return why
+    without_live = why_it_actuates(command, cwd, live=False)
+    return None if without_live is None and _only_simulation_runs() else why
 
 
 def main() -> None:
     """Read the tool call on stdin and print an `ask` decision when it actuates a robot."""
     try:
-        why = why_it_actuates(json.load(sys.stdin)["tool_input"]["command"])
+        call = json.load(sys.stdin)
+        why = decide(call["tool_input"]["command"], Path(call.get("cwd") or "."))
     except Exception as exc:  # a crash here would let the command through
         why = f"the check for robot motion failed ({exc!r})"
     if why:

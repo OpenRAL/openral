@@ -4,13 +4,18 @@
     "ask": [
       "Bash(gh pr merge *)",
       "Bash(gh api */merge*)",
-      "Bash(gh api *auto_merge*)"
+      "Bash(gh api *auto_merge*)",
+      "Bash(gh api *graphql*)",
+      "Bash(*quantize_rskill.py*)"
     ],
     "deny": [
       "Read(.env)",
       "Read(.env.local)",
-      "Read(*.pem)",
-      "Read(*.key)",
+      "Read(//**/*.pem)",
+      "Read(//**/*.key)",
+      "Read(~/.local/share/openral/sros2/**)",
+      "Read(~/.config/openral/tunnel.env)",
+      "Read(~/.config/openral/robot.secret)",
       "Read(~/.cache/huggingface/token)",
       "Read(~/.cache/huggingface/stored_tokens)",
       "Bash(git * --hard*)",
@@ -24,13 +29,20 @@
       "Bash(git push -f *)",
       "Bash(git push * --force)",
       "Bash(git push * --force *)",
+      "Bash(git push * -f)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
+      "Bash(git -C * push * --force)",
+      "Bash(git -C * push --force*)",
+      "Bash(git -C * push * -f*)",
       "Bash(gh release *)",
       "Bash(gh workflow run *)",
       "Bash(*rskill_publisher.py*--publish*)",
       "Bash(*openral dataset push*--yes*)",
-      "Bash(hf upload*)",
-      "Bash(hf repo* delete*)",
-      "Bash(huggingface-cli upload*)",
+      "Bash(*migrate_rskill_variants.py*--apply*)",
+      "Bash(*hf upload*)",
+      "Bash(*hf repo* delete*)",
+      "Bash(*huggingface-cli upload*)",
       "Bash(uv publish*)",
       "Bash(*twine upload*)",
       "Bash(docker push *)",
@@ -48,7 +60,8 @@
             "type": "command",
             "command": "python3",
             "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/ask-before-motion.py"],
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }

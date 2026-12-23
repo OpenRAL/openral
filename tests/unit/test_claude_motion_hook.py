@@ -16,14 +16,15 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK = REPO_ROOT / ".claude" / "hooks" / "ask-before-motion.py"
 SCENE = "--config scenes/deploy/so101_bench.yaml"
+JOG = "openral jog step shoulder_pan 0.05"
 
 
 def _decision(command: str, env: dict[str, str] | None = None) -> str | None:
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+    payload = json.dumps({"cwd": str(REPO_ROOT), "tool_input": {"command": command}})
     done = subprocess.run(
         [sys.executable, str(HOOK)],
         input=payload,
-        env={**os.environ, **(env or {})},
+        env={**os.environ, "CLAUDE_CODE_REMOTE": "", **(env or {})},
         capture_output=True,
         text=True,
         check=True,
@@ -56,6 +57,30 @@ def _decision(command: str, env: dict[str, str] | None = None) -> str | None:
         "uv run pytest -q tests/hil/test_openarm_slot_group_motion.py",
         "uv run pytest tests/hil",
         "pytest -q",
+        # Ways to hide the command that a review found.
+        f"git status  # the tree\nopenral deploy run {SCENE}",
+        f"echo hi  # don't\nopenral deploy run {SCENE}\n# can't",
+        f"openral deploy run {SCENE}  # real\nopenral deploy run {SCENE} --dry-run",
+        f"curl http://x/#frag && openral deploy run {SCENE}",
+        f"ssh lab <<'EOF'\nopenral deploy run {SCENE}\nEOF",
+        f"cat <<EOF | bash\nopenral deploy run {SCENE}\nEOF",
+        f"echo 'openral deploy run {SCENE}' | bash",
+        f'out="$(openral deploy run {SCENE})"',
+        f'echo "$(openral deploy run {SCENE})"',
+        f"`openral deploy run {SCENE}`",
+        f"docker run --rm --privileged openral:x86 deploy run {SCENE}",
+        f"python -m openral_cli.main deploy run {SCENE}",
+        f"openral dashboard --inprocess 'deploy run {SCENE}'",
+        "ros2 lifecycle set /openral_hal configure",
+        "ros2 topic pub /cmd_vel std_msgs/msg/String $'data: \\'hi\\''",
+        "ros2 launch openral_hal_openarm real_bringup.launch.py 'unclosed",
+        "just hil openarm_can_live hil-so101",
+        "just hil openarm_can_live hil ur5e",
+        "just test-k jog",
+        "cd tests/hil && pytest test_so101_serial_live.py",
+        "pytest tests/h*",
+        "pytest tests/{unit,hil}",
+        f"pytest {REPO_ROOT}",
     ],
 )
 def test_actuating_commands_ask(command: str) -> None:
@@ -80,6 +105,13 @@ def test_actuating_commands_ask(command: str) -> None:
         "grep -rn 'openral deploy run' docs",
         "git commit -m 'docs: explain openral deploy run; just hil ur5e'",
         "cat > notes.md <<'EOF'\nopenral deploy run --config x\nEOF",
+        "git commit -m \"$(cat <<'EOF'\ndocs: `openral deploy run` don't\nEOF\n)\"",
+        "git commit -m 'docs: explain `openral deploy run`'",
+        "ssh lab 'ros2 topic pub --once /openral/estop std_msgs/msg/Empty {}'",
+        "bash -c 'openral deploy run --config x --dry-run'",
+        "pytest tests/unit -q",
+        "pytest tests --ignore=tests/hil",
+        "cd python/hal && pytest -q",
     ],
 )
 def test_other_commands_do_not_ask(command: str) -> None:
@@ -87,25 +119,40 @@ def test_other_commands_do_not_ask(command: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("graphs", "expected"),
-    [(["sim"], None), (["real"], "ask"), (["sim", "real"], "ask"), ([], "ask")],
+    ("graphs", "command", "expected"),
+    [
+        (["hal_mode:=sim"], JOG, None),
+        (["hal_mode:=sim"], f"ssh lab '{JOG}'", "ask"),
+        (["hal_mode:=sim"], f"{JOG} --robot openarm", "ask"),
+        (["hal_mode:=sim"], f"{JOG} && openral deploy run {SCENE}", "ask"),
+        (["hal_mode:=sim"], f"{JOG} && just hil ur5e", "ask"),
+        (["hal_mode:=real"], JOG, "ask"),
+        (["hal_mode:=sim", "hal_mode:=real"], JOG, "ask"),
+        (["hal_mode:=sim", "real_bringup.launch.py"], JOG, "ask"),
+        ([], JOG, "ask"),
+    ],
 )
 def test_live_commands_ask_unless_only_a_simulation_runs(
-    graphs: list[str], expected: str | None
+    graphs: list[str], command: str, expected: str | None
 ) -> None:
     running = [
         subprocess.Popen(
-            [sys.executable, "-c", "input()", "deploy_e2e.launch.py", f"hal_mode:={mode}"],
+            [sys.executable, "-c", "input()", "deploy_e2e.launch.py", graph],
             stdin=subprocess.PIPE,
         )
-        for mode in graphs
+        for graph in graphs
     ]
     try:
-        assert _decision("openral jog step shoulder_pan 0.05") == expected
+        assert _decision(command) == expected
     finally:
         for process in running:
             process.kill()
             process.wait()
+
+
+def test_a_broad_test_run_asks_only_where_a_robot_can_be_attached() -> None:
+    assert _decision("pytest -q", env={"CLAUDE_CODE_REMOTE": "true"}) is None
+    assert _decision("just hil ur5e", env={"CLAUDE_CODE_REMOTE": "true"}) == "ask"
 
 
 def test_a_hook_that_cannot_check_asks(tmp_path: Path) -> None:
@@ -116,4 +163,5 @@ def test_settings_run_the_hook() -> None:
     settings = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text())
     (entry,) = settings["hooks"]["PreToolUse"]
     assert "Bash" in entry["matcher"].split("|")
+    assert entry["hooks"][0]["onFailure"] == "block"
     assert entry["hooks"][0]["args"] == ["${CLAUDE_PROJECT_DIR}/.claude/hooks/ask-before-motion.py"]

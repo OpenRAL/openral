@@ -10,12 +10,13 @@ against `origin/master`. The Claude Code Stop hook (`.claude/hooks/on-stop.sh`) 
 from __future__ import annotations
 
 import json
+import os
+import re
+import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-
-import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "origin/master"
@@ -24,6 +25,9 @@ CHECK_TIMEOUT_S = 240
 TAIL_LINES = 40
 PYTEST_NO_TESTS = 5
 TIMED_OUT = 124
+STOP_GRACE_S = 10
+# Never run here: they can move an attached robot (hil) or need ROS or a simulator.
+NOT_UNIT = ("tests/hil", "tests/integration", "tests/sim")
 ISOLATED = ["uv", "run", "--quiet", "--isolated", "--no-project", "--python", "3.12"]
 # The tools below import these packages, so they are installed from this checkout.
 LOCAL = ["--with-editable", "python/core", "--with-editable", "python/observability"]
@@ -48,29 +52,44 @@ def changed_files() -> list[str] | None:
     return sorted({*tracked, *untracked})
 
 
+def _stop_group(process: subprocess.Popen[str]) -> None:
+    """Stop a command and its children: `uv run` does not pass a kill on to them."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+            process.communicate(timeout=STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            continue
+        except ProcessLookupError:
+            return
+
+
 def run(name: str, cmd: list[str], timeout_s: int = CHECK_TIMEOUT_S) -> tuple[str, int, str]:
     """Run one check and return its name, exit code and combined output."""
     try:
-        done = subprocess.run(
+        process = subprocess.Popen(
             cmd,
             cwd=ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=timeout_s,
-            check=False,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        return name, TIMED_OUT, f"timed out after {timeout_s} s"
     except OSError as exc:
         return name, 127, str(exc)
-    return name, done.returncode, done.stdout
+    try:
+        out, _ = process.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _stop_group(process)
+        return name, TIMED_OUT, f"timed out after {timeout_s} s"
+    return name, process.returncode, out
 
 
 def static_checks() -> list[tuple[str, list[str]]]:
     """Return the checks that need no workspace sync."""
-    lock = tomllib.loads((ROOT / "uv.lock").read_text())
-    ruff = next(p["version"] for p in lock["package"] if p["name"] == "ruff")
+    lock = (ROOT / "uv.lock").read_text()
+    locked = re.search(r'^name = "ruff"\nversion = "([^"]+)"', lock, re.MULTILINE)
+    ruff = locked[1] if locked else "latest"
     return [
         ("uv lock", ["uv", "lock", "--check"]),
         ("ruff check", ["uvx", f"ruff@{ruff}", "check", "."]),
@@ -95,11 +114,23 @@ def run_selected_tests(files: list[str]) -> tuple[str | None, str | None]:
     plan = json.loads(out)
     if plan["full_run"] == "true":
         return None, "the full unit suite (the diff touches a file every test depends on)"
-    later = f"isolated tests: {plan['isolated_targets']}" if plan["isolated_targets"] else None
-    targets = plan["targets"].split()
+    isolated = plan["isolated_targets"].split()
+    selected = plan["targets"].split()
+    targets = [t for t in selected if t.rstrip("/") != "tests" and not t.startswith(NOT_UNIT)]
+    left = [f"isolated tests: {' '.join(isolated)}"] if isolated else []
+    if len(targets) < len(selected):
+        left.append(f"{len(selected) - len(targets)} selected HIL, integration and sim tests")
+    later = "; ".join(left) or None
     if not targets:
         return None, later
-    flags = ["-q", "-p", "no:launch_testing", "-p", "no:launch_ros"]
+    flags = [
+        *(f"--ignore={t}" for t in isolated),
+        "-q",
+        "-p",
+        "no:launch_testing",
+        "-p",
+        "no:launch_ros",
+    ]
     pytest = ["uv", "run", "--no-sync", "pytest", *targets, *flags]
     _, code, out = run("unit tests", pytest, TEST_TIMEOUT_S)
     if code == TIMED_OUT:

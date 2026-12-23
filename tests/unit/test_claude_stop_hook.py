@@ -18,14 +18,16 @@ HOOK = REPO_ROOT / ".claude" / "hooks" / "on-stop.sh"
 BLOCK = 2
 
 
-def _stop(project: Path, *, remote: str = "true") -> subprocess.CompletedProcess[str]:
+def _stop(
+    project: Path, *, remote: str = "true", cwd: Path | None = None, tmp: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
         "CLAUDE_PROJECT_DIR": str(project),
         "CLAUDE_CODE_REMOTE": remote,
-        "TMPDIR": str(project),
+        "TMPDIR": str(tmp or project),
     }
-    payload = json.dumps({"session_id": "a1b2-c3", "hook_event_name": "Stop"})
+    payload = json.dumps({"session_id": "a1b2-c3", "cwd": str(cwd or project)})
     return subprocess.run(
         ["bash", str(HOOK)], input=payload, env=env, capture_output=True, text=True, check=False
     )
@@ -61,6 +63,28 @@ def test_third_failure_in_a_row_gives_up_loudly(tmp_path: Path) -> None:
 def test_a_pass_resets_the_count(tmp_path: Path) -> None:
     for exit_code, expected in [(1, BLOCK), (1, BLOCK), (0, 0), (1, BLOCK)]:
         assert _stop(_project(tmp_path, exit_code)).returncode == expected
+
+
+def test_an_unwritable_temp_folder_gives_up_instead_of_looping(tmp_path: Path) -> None:
+    done = _stop(_project(tmp_path, 1), tmp=tmp_path / "missing")
+    assert done.returncode == 0
+    assert "Do not merge" in json.loads(done.stdout)["systemMessage"]
+
+
+def test_the_worktree_claude_works_in_is_the_one_checked(tmp_path: Path) -> None:
+    main, other = tmp_path / "main", tmp_path / "other"
+    main.mkdir()
+    _project(main, 0)
+    git = ["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+        subprocess.run([*git, *args], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", str(other)], check=True)
+    _project(other, 1)
+    assert _stop(main, cwd=other).returncode == BLOCK
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    subprocess.run(["git", "init", "-q", str(_project(unrelated, 1))], check=True)
+    assert _stop(main, cwd=unrelated).returncode == 0
 
 
 def test_missing_check_script_blocks(tmp_path: Path) -> None:
