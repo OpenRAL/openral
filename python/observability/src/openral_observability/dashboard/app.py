@@ -46,7 +46,7 @@ import uuid
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -86,6 +86,7 @@ from openral_observability.dashboard.estop_publisher import (
     KERNEL_NODE,
     hal_nodes,
     stop_receivers,
+    writable_ros_log_dir,
 )
 from openral_observability.dashboard.remote_auth import (
     ROLE_RANK,
@@ -984,7 +985,8 @@ async def _send_estop(
         try:
             sent = estop.trigger()
         except Exception as exc:  # reason: rclpy raises untyped RCLErrors; a stop has a fallback
-            _logger.error("dashboard.estop_publish_failed", error=str(exc))
+            with contextlib.suppress(Exception):  # a full disk under stdout: the stop goes on
+                _logger.error("dashboard.estop_publish_failed", error=str(exc))
     if not sent:
         return await _estop_trigger_response(robot_hal, ack)
     deadline = time.monotonic() + _ESTOP_CONFIRM_S
@@ -1008,7 +1010,8 @@ async def _send_estop(
                 if not acked and ack.received():
                     break
     except Exception as exc:  # reason: as above; the first publish went out
-        _logger.error("dashboard.estop_confirm_failed", error=str(exc))
+        with contextlib.suppress(Exception):
+            _logger.error("dashboard.estop_confirm_failed", error=str(exc))
         return await _estop_trigger_response(robot_hal, ack)
     _logger.error(
         "dashboard.estop_unconfirmed",
@@ -1033,6 +1036,7 @@ async def _estop_receivers_from_cli(ros2: str) -> list[str]:
         "/openral/estop",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        env={**os.environ, **writable_ros_log_dir()},
     )
     try:
         stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
@@ -1045,14 +1049,14 @@ async def _estop_receivers_from_cli(ros2: str) -> list[str]:
     return stop_receivers(re.findall(r"^Node name: (\S+)", subscribers, re.MULTILINE))
 
 
-def _spawn_estop_pub(ros2: str, output: IO[bytes]) -> subprocess.Popen[bytes]:
+def _spawn_estop_pub(ros2: str, output: int) -> subprocess.Popen[bytes]:
     """Start ``ros2 topic pub`` on ``/openral/estop``, 10 Hz, both its phases bounded.
 
     A stop still on its way is the one shell-out that outlives the dashboard: the operator
     pressed it, and a stop that arrives late is safe while one that is lost is not. So it gets
     its own session (Ctrl+C in the dashboard's terminal does not reach it) and writes to
-    ``output``, a file: a pipe breaks with the dashboard, and ros2cli prints before each
-    publish, so it would end with the stop unsent. Nor is it an asyncio child, which the event
+    ``output`` (``_estop_pub_log``): a pipe breaks with the dashboard, and ros2cli prints before
+    each publish, so it would end with the stop unsent. Nor is it an asyncio child, which the event
     loop kills as it goes. It ends by itself: ``_ESTOP_LEFTOVER_WAIT_S`` for a first
     subscriber, then 200 copies in 20 s. A robot started later is not stopped by an old press.
     """
@@ -1081,18 +1085,48 @@ def _spawn_estop_pub(ros2: str, output: IO[bytes]) -> subprocess.Popen[bytes]:
         stdout=output,
         stderr=subprocess.STDOUT,
         start_new_session=True,
-        env={**os.environ, "PYTHONUNBUFFERED": "1"},  # its "publishing #1" is read live
+        # Its "publishing #1" is read live; and rcl refuses to start without a log folder.
+        env={**os.environ, **writable_ros_log_dir(), "PYTHONUNBUFFERED": "1"},
     )
 
 
-def _estop_pub_output(output: IO[bytes]) -> str:
+#: More than the publisher ever prints (``--times 200``).
+_ESTOP_PUB_LOG_BYTES = 65536
+
+
+def _estop_pub_log() -> int:
+    """Where an E-STOP publisher writes: memory, else nowhere, never a disk.
+
+    ros2cli prints before each publish, so one line a full disk refuses is a stop not sent.
+    The space is taken here for the same reason. Written nowhere, its publishing is not proven
+    (``_estop_pub_started``).
+    """
+    log = -1
+    try:
+        if hasattr(os, "memfd_create"):  # not in every build of Python on Linux
+            log = os.memfd_create("openral-estop-pub")
+        else:
+            with tempfile.TemporaryFile(dir="/dev/shm") as file:  # reason: memory
+                log = os.dup(file.fileno())
+        if os.pwrite(log, bytes(_ESTOP_PUB_LOG_BYTES), 0) == _ESTOP_PUB_LOG_BYTES:
+            return log
+    except OSError:
+        pass  # no memory for it either
+    if log >= 0:
+        os.close(log)
+    return os.open(os.devnull, os.O_RDWR)
+
+
+def _estop_pub_output(output: int) -> str:
     # Not read(): the publisher shares the file's offset.
-    return os.pread(output.fileno(), 65536, 0).decode("utf-8", errors="replace")
+    try:
+        written = os.pread(output, _ESTOP_PUB_LOG_BYTES, 0).strip(b"\0")
+        return written.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
-async def _estop_pub_started(
-    pub: subprocess.Popen[bytes], output: IO[bytes], timeout_s: float
-) -> bool:
+async def _estop_pub_started(pub: subprocess.Popen[bytes], output: int, timeout_s: float) -> bool:
     """Wait until ``pub`` published its first copy (or ended); ``False`` when it has not."""
     deadline = time.monotonic() + timeout_s
     while "publishing #" not in _estop_pub_output(output) and pub.poll() is None:
@@ -1125,8 +1159,11 @@ async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per ou
             "Use the robot's hardware E-stop.",
         )
     deadline = time.monotonic() + _ESTOP_SHELL_CONFIRM_S
-    output = tempfile.TemporaryFile()  # noqa: SIM115  # reason: closed in the finally below
-    pub = _spawn_estop_pub(ros2, output)
+    try:
+        output = _estop_pub_log()
+        pub = _spawn_estop_pub(ros2, output)
+    except OSError as exc:  # no process or file handle left on this computer
+        return _error(503, f"E-STOP NOT SENT: use the robot's hardware E-stop. {exc}")
     receivers: list[str] = []
     going_away = False
     try:
@@ -1172,7 +1209,7 @@ async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per ou
         if pub.poll() is None and not going_away:
             pub.terminate()
             await asyncio.to_thread(pub.wait)
-        output.close()
+        os.close(output)
 
 
 #: How long a reset, prompt, jog or skill waits for the named robot's HAL to be discovered.

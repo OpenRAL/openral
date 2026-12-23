@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -91,4 +95,85 @@ def test_a_real_kernel_status_acknowledges_a_first_and_a_repeated_stop() -> None
         kernel.destroy_node()
         status.close()
         assert store.safety_status_feed is False
+        publisher.close()
+
+
+_PRESS = """
+import asyncio, os, sys
+from openral_observability import configure_observability
+from openral_observability.dashboard import app
+
+configure_observability(service_name="openral")
+
+class Broken:
+    available = True
+    def trigger(self):
+        raise RuntimeError("rcl_publish failed")
+
+if {no_memory} and hasattr(os, "memfd_create"):
+    del os.memfd_create
+app._ESTOP_SHELL_CONFIRM_S = 1.0
+resp = asyncio.run(app._send_estop(Broken()))
+os.write(2, b"%d %s" % (resp.status_code, resp.body))
+"""
+
+
+@pytest.mark.parametrize("no_memory", [False, True], ids=["memory", "no-memory-file"])
+def test_an_estop_goes_out_with_every_disk_unusable(tmp_path: Path, no_memory: bool) -> None:
+    """A full disk under stdout, and no folder for a temporary file or for ROS's logs."""
+    sent, blocked = tmp_path / "sent", tmp_path / "blocked"
+    blocked.touch()  # a file where a folder is needed: refused to root as well
+    ros2 = tmp_path / "ros2"
+    ros2.write_text(
+        f"#!{sys.executable}\nimport os, sys, time\n"
+        "if sys.argv[1:3] == ['topic', 'info']:\n"
+        "    print('Subscription count: 1\\n\\nNode name: openral_safety_kernel'); sys.exit()\n"
+        "assert not os.environ.get('ROS_LOG_DIR', '').startswith(" + repr(str(blocked)) + ")\n"
+        "print('publishing #1', flush=True)\n"
+        f"open({str(sent)!r}, 'a').write(' '.join(sys.argv[1:]))\ntime.sleep(5)\n"
+    )
+    ros2.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "TMPDIR": str(blocked / "tmp"),
+        "ROS_LOG_DIR": str(blocked / "log"),
+    }
+    env.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+    # The current folder is where tempfile looks last: full as well, as memory is on request.
+    code = (
+        "import tempfile\n_real = tempfile.TemporaryFile\n"
+        "def _full(*args, dir=None, **kwargs):\n"
+        f"    if dir and not {no_memory}:\n"
+        "        return _real(*args, dir=dir, **kwargs)\n"
+        "    raise OSError(28, 'No space left on device')\n"
+        "tempfile.TemporaryFile = _full\n" + _PRESS.format(no_memory=no_memory)
+    )
+    with open("/dev/full", "w") as full:
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            env=env,
+            stdout=full,
+            stderr=subprocess.PIPE,
+            timeout=60,
+            check=False,
+        )
+    said = done.stderr.decode()
+    assert sent.exists() and "/openral/estop" in sent.read_text(), said
+    # Nobody saw it published without a log: then it is never called confirmed.
+    assert said.rpartition("\n")[2].startswith("503 " if no_memory else "200 "), said
+
+
+def test_the_estop_publisher_starts_without_a_folder_for_ros_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("rclpy")
+    from openral_observability.dashboard.estop_publisher import EstopPublisher
+
+    (tmp_path / "blocked").touch()
+    monkeypatch.setenv("ROS_LOG_DIR", str(tmp_path / "blocked" / "log"))
+    publisher = EstopPublisher()
+    try:
+        assert publisher.available
+    finally:
         publisher.close()

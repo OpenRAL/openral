@@ -24,6 +24,7 @@ env) and ``configure_worker_observability`` /
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
@@ -101,6 +102,22 @@ def resolve_log_level() -> int:
     return resolved if resolved is not None else _DEFAULT_LEVEL
 
 
+class _LossyPrintLogger(structlog.PrintLogger):
+    """``structlog``'s stock logger, except that a line it cannot write is lost, not raised.
+
+    With stdout on a full disk ``print`` raises, and whatever logs before it acts (an E-STOP's
+    fallback, a safety callback) would then not act. The stdlib handlers behave like this too.
+    """
+
+    def msg(self, message: str) -> None:
+        """Print ``message`` if that is possible."""
+        with contextlib.suppress(OSError):
+            super().msg(message)
+
+    log = debug = info = warn = warning = msg
+    fatal = failure = err = error = critical = exception = msg
+
+
 def apply_structlog_level_floor() -> None:
     """Make structlog drop events below ``OPENRAL_LOG_LEVEL`` with no OTel bridge.
 
@@ -123,6 +140,7 @@ def apply_structlog_level_floor() -> None:
     # and picks the floor up; a cached one would keep the stock wrapper.
     structlog.configure(
         wrapper_class=structlog.make_filtering_bound_logger(resolve_log_level()),
+        logger_factory=lambda *_args: _LossyPrintLogger(),
         cache_logger_on_first_use=False,
     )
 
