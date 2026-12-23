@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError, ROSSafetyViolation
@@ -36,6 +38,8 @@ from openral_rskill.quantization_gate import require_pro_for_dtype
 from openral_rskill.runtime import NullRuntime
 from openral_rskill.runtime_onnx import ONNXRuntime
 from openral_rskill.runtime_pytorch import PyTorchRuntime
+
+_LOG = "openral_rskill.backend_registry.log"
 
 
 def _installed(group: str, name: str) -> bool:
@@ -172,9 +176,10 @@ class TestMaybeAttachProHooks:
         assert maybe_attach_pro_hooks("smolvla", NullRuntime(), device="cuda:0") is False
 
     def test_a_hook_that_does_not_import_counts_as_absent(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self, monkeypatch: pytest.MonkeyPatch, events_of: Callable[[str], list[Any]]
     ) -> None:
         """A broken accelerator leaves the open policy running, and says so."""
+        events = events_of(_LOG)
         ep = EntryPoint(
             name="smolvla",
             value="openral_no_such_module_xyz:attach",
@@ -182,7 +187,7 @@ class TestMaybeAttachProHooks:
         )
         monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (ep,))
         assert maybe_attach_pro_hooks("smolvla", NullRuntime(), device="cpu") is False
-        assert "pro_hooks.load_failed" in capsys.readouterr().out
+        assert events[0]["event"] == "pro_hooks.load_failed"
 
 
 def _register_pro_module(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
@@ -252,23 +257,26 @@ class TestLoadProModule:
         raises: str,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
+        events_of: Callable[[str], list[Any]],
     ) -> None:
+        events = events_of(_LOG)
         _register_pro_module(
             monkeypatch, "nvbufsurface", _broken_module(tmp_path, monkeypatch, raises)
         )
         module, reason = load_pro_module("nvbufsurface")
         assert module is None
         assert reason.startswith("installed but unusable")
-        assert "pro_module.unusable" in capsys.readouterr().out
+        assert [e["event"] for e in events] == ["pro_module.unusable"]
 
     def test_a_broken_module_is_imported_and_logged_once(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
+        events_of: Callable[[str], list[Any]],
     ) -> None:
         """Per camera frame, a second import and error line would drown the log."""
+        events = events_of(_LOG)
         name = _broken_module(tmp_path, monkeypatch, "OSError('undefined symbol')")
         source = tmp_path / f"{name}.py"
         source.write_text("print('IMPORTED')\n" + source.read_text(encoding="utf-8"))
@@ -279,21 +287,21 @@ class TestLoadProModule:
             resolve_pro_module("nvbufsurface")
         with pytest.raises(ROSRuntimeError, match=r"camera needs .*undefined symbol"):
             require_pro_module("nvbufsurface", what="camera")
-        out = capsys.readouterr().out
-        assert out.count("IMPORTED") == 1
-        assert out.count("pro_module.unusable") == 1
+        assert capsys.readouterr().out.count("IMPORTED") == 1
+        assert [e["event"] for e in events] == ["pro_module.unusable"]
 
     def test_a_refused_sub_16_bit_load_reports_the_broken_module_once(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
+        events_of: Callable[[str], list[Any]],
     ) -> None:
+        events = events_of(_LOG)
         name = _broken_module(tmp_path, monkeypatch, "ImportError('libcuda.so.1')")
         _register_pro_module(monkeypatch, "quantization", name)
         with pytest.raises(ROSConfigError, match=r"libcuda\.so\.1"):
             require_pro_for_dtype("nf4", what="smolvla")
-        assert capsys.readouterr().out.count("pro_module.unusable") == 1
+        assert [e["event"] for e in events] == ["pro_module.unusable"]
 
     def test_a_safety_violation_is_never_swallowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

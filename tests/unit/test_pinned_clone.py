@@ -6,12 +6,13 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openral_core.exceptions import ROSConfigError
 from openral_core.pinned_clone import clone_head, ensure_pinned_clone, fetch_pinned_clone
-from structlog.testing import capture_logs
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 
@@ -86,14 +87,16 @@ def test_a_folder_that_is_no_clone_is_not_touched(
     assert (tmp_path / "clone" / "notes.txt").read_text() == "mine"
 
 
-def test_a_clone_at_another_commit(tmp_path: Path, upstream: tuple[str, str, str]) -> None:
+def test_a_clone_at_another_commit(
+    tmp_path: Path, upstream: tuple[str, str, str], events_of: Callable[[str], list[Any]]
+) -> None:
     url, pin, head = upstream
     dest = tmp_path / "clone"
     _git(tmp_path, "clone", "-q", url, str(dest))
     with pytest.raises(ROSConfigError, match=f"{head}, not the pinned {pin}"):
         ensure_pinned_clone(url, pin, dest)
-    with capture_logs() as logs:
-        ensure_pinned_clone(url, pin, dest, on_mismatch="warn")
+    logs = events_of("openral_core.pinned_clone._log")
+    ensure_pinned_clone(url, pin, dest, on_mismatch="warn")
     assert [(e["commit"], e["pinned"]) for e in logs] == [(head, pin)]
     assert clone_head(dest) == head
     (dest / "untracked.py").touch()
@@ -103,16 +106,18 @@ def test_a_clone_at_another_commit(tmp_path: Path, upstream: tuple[str, str, str
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root can give a clone to another user")
-def test_a_clone_of_another_user(tmp_path: Path, upstream: tuple[str, str, str]) -> None:
+def test_a_clone_of_another_user(
+    tmp_path: Path, upstream: tuple[str, str, str], events_of: Callable[[str], list[Any]]
+) -> None:
     """A cache mounted into a container: usable, but never without saying its commit is unknown."""
     url, pin, _ = upstream
     dest = tmp_path / "clone"
     ensure_pinned_clone(url, pin, dest)
     for path in (dest, dest / ".git"):
         os.chown(path, 12345, 12345)
-    with capture_logs() as logs:
-        ensure_pinned_clone(url, pin, dest, on_mismatch="warn")
-        ensure_pinned_clone(url, pin, dest, on_mismatch="checkout")
+    logs = events_of("openral_core.pinned_clone._log")
+    ensure_pinned_clone(url, pin, dest, on_mismatch="warn")
+    ensure_pinned_clone(url, pin, dest, on_mismatch="checkout")
     assert [(e["event"], e["owner_uid"]) for e in logs] == [
         ("pinned_clone.commit_unknown", 12345)
     ] * 2

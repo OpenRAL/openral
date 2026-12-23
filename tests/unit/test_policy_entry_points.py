@@ -9,9 +9,11 @@ enumeration (installed-package metadata) is substituted, by
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -86,15 +88,16 @@ def _with_plugins(
 
 
 def test_a_broken_plugin_named_otherwise_never_hands_its_id_to_the_builtin_family(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, events_of: Callable[[str], list[Any]]
 ) -> None:
     """One plugin module may register any ids, so its entry-point name proves nothing."""
+    events = events_of("openral_sim.registry._log")
     fresh = _with_plugins(monkeypatch, openral_pro_wam="openral_no_such_module_xyz")
     for _ in range(3):
         with pytest.raises(ROSConfigError, match="'openral_pro_wam' did not load"):
             fresh.get("zero/wam")
     assert fresh.get("zero") is mock._build_random_policy  # an exact built-in id still runs
-    assert capsys.readouterr().out.count("registry.plugin_unusable") == 1
+    assert [e["event"] for e in events] == ["registry.plugin_unusable"]
 
 
 def test_a_plugin_that_fails_half_way_leaves_no_policy_behind(
