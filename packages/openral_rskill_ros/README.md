@@ -49,7 +49,7 @@ Main launch arguments (see the `DeclareLaunchArgument` list for all of them):
 | Group | Arguments |
 |---|---|
 | Robot / HAL | `robot_yaml`, `hal_package`, `hal_executable`, `hal_node_name`, `hal_params_file`, `hal_mode`, `hardware_estop_device`, `gripper_convention` |
-| Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt` |
+| Scene | `deploy_config`, `workcell_json`, `static_geometry_file`, `map_path`, `clock_origin`, `initial_task_prompt`, `start_record_file` |
 | Declarations | `grasp_declaration_json`, `place_declaration_json`, `place_zones_json`, `success_conditions_json`, `object_queries_json`, `nav_goals_json` |
 | Object tracking | `object_tracking` (`off` / `tracking` / `on`), `object_tracking_cameras`, `grounding_wait_s`, `grounding_required`, `tracked_release_timeout_s` |
 | Perception | `enable_octomap`, `enable_octomap_kernel_check`, `octomap_cloud_topic`, `world_voxel_deadline_s`, `max_octree_age_s`, `robot_self_filter_padding_m`, `enable_object_detector`, `enable_vision_attachment`, `enable_slam`, `enable_nav2` |

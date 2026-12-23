@@ -63,6 +63,18 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
   know whether the robot was stopped and reset while it was down. So does one that was
   deactivated and activated again.
+- **A real robot acts on `--initial-task` by itself only when a person started it.** The
+  command was typed at an interactive shell, and the last run on this robot was asked to end
+  and did, with the robot not stopped. Any other start (systemd, a docker restart policy,
+  cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
+  after a crash, a kill, a power cut or a stop that was never reset) sets the goal as the
+  mission but holds it as above: the reasoner asks, and "continue" starts it. The go counts
+  once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
+  is one word in `$XDG_STATE_HOME/openral/deploy/<robot>-<serial>.start`
+  (`openral_core.start_record`); a missing file means asking. `deploy sim` always acts on its
+  prompt: nothing real moves, and headless runs have nobody to ask. A prompt sent later
+  (`openral prompt`, the dashboard, voice, a fleet program) is a fresh instruction and is
+  not affected.
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the

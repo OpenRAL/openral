@@ -1,0 +1,146 @@
+"""Whether a real deploy may act on its start prompt, or must wait for a person.
+
+``openral deploy run --initial-task "…"`` hands the reasoner an operator's instruction. The
+same command line also runs when nobody is there: a supervisor relaunches it after a crash,
+or the computer comes back after a power cut. ``StartRecord`` is the one-word file both
+sides share: the CLI writes it around the launch, the reasoner in between.
+
+======== ==========================================================================
+Word     Meaning
+======== ==========================================================================
+go       A person started this run after a clean one: one start prompt may move it.
+wait     Anything else: the start prompt waits for an operator.
+running  The ``go`` was used: a restarted node that sends the prompt again waits.
+ended    The reasoner ended normally, with the safety kernel running and not stopped.
+clear    The run was asked to end, and did (the only word that allows a ``go``).
+======== ==========================================================================
+
+A missing, unreadable or unknown word counts as ``running``: when it is not known how the
+last run ended, the robot waits. The safety kernel's own stop record is separate.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+__all__ = ["StartRecord", "start_record_path", "started_by_a_person"]
+
+
+def start_record_path(robot: str, serial: str | None) -> Path:
+    """The record of this unit: ``$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start``.
+
+    Example:
+        >>> start_record_path("so100_follower", "A1").name
+        'so100_follower-A1.start'
+    """
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    unit = quote(f"{robot}-{serial}" if serial else robot, safe="")
+    return Path(state) / "openral" / "deploy" / f"{unit}.start"
+
+
+def started_by_a_person() -> bool:
+    """Whether this process was typed at an interactive shell.
+
+    A terminal alone proves little: ``docker compose`` with ``tty: true`` and a systemd unit
+    with a ``TTYPath`` have one too. An interactive shell also gives each typed command a
+    process group of its own, in the foreground, so the command is not in the group of the
+    terminal's session leader. A supervised command is that leader or shares its group, and
+    so does one started from a shell's start-up file (an automatic login after a power cut).
+    """
+    try:
+        group = os.getpgrp()
+        return os.isatty(0) and os.tcgetpgrp(0) == group and os.getsid(0) != group
+    except OSError:
+        return False
+
+
+class StartRecord:
+    """The start record at ``path``; see the module docstring for its words.
+
+    Example:
+        >>> import tempfile
+        >>> path = Path(tempfile.mkdtemp()) / "robot.start"
+        >>> StartRecord(path).begin(by_person=True)  # nothing says how the last run ended
+        'the last run on this robot is not known to have ended cleanly'
+        >>> StartRecord(path).take_go()
+        False
+        >>> cli = StartRecord(path)
+        >>> cli.stopping()
+        >>> StartRecord(path).ended()
+        >>> cli.finish()
+        >>> StartRecord(path).begin(by_person=True) is None
+        True
+        >>> StartRecord(path).take_go(), StartRecord(path).take_go()
+        (True, False)
+    """
+
+    def __init__(self, path: Path | str) -> None:
+        """Nothing is read or written yet."""
+        self.path = Path(path)
+        self._asked_to_end = False
+
+    def begin(self, *, by_person: bool) -> str | None:
+        """Before the launch: ``None`` for a go, else why the start prompt must wait.
+
+        Raises:
+            OSError: The record cannot be written; the start prompt must wait.
+        """
+        why = None
+        if not by_person:
+            why = "it was not typed at an interactive shell"
+        elif self._read() != "clear":
+            why = "the last run on this robot is not known to have ended cleanly"
+        self._write("wait" if why else "go")
+        return why
+
+    def take_go(self) -> bool:
+        """Use up the go: ``True`` once per start, and only when that is on disk."""
+        if self._read() != "go":
+            return False
+        try:
+            self._write("running")
+        except OSError:
+            return False
+        return True
+
+    def reopen(self) -> None:
+        """A reasoner starts: an earlier one's ``ended`` says nothing about this one."""
+        if self._read() == "ended":
+            self._write("running")
+
+    def ended(self) -> None:
+        """The reasoner ends normally and the robot is not stopped."""
+        if self._read() in ("go", "wait", "running"):
+            self._write("ended")
+
+    def stopping(self) -> None:
+        """The run is asked to end. A reasoner that ended before this did so on its own."""
+        self._asked_to_end = self._asked_to_end or self._read() != "ended"
+
+    def finish(self) -> None:
+        """After the launch: ``clear`` when the run was asked to end and the reasoner did."""
+        if self._asked_to_end and self._read() == "ended":
+            self._write("clear")
+
+    def _read(self) -> str:
+        try:
+            return self.path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return "running"
+
+    def _write(self, word: str) -> None:
+        """Replace the word atomically, and on disk before returning (a power cut)."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(word + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(self.path)
+        folder = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)

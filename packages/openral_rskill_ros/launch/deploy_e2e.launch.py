@@ -5144,6 +5144,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     reasoner_params["manifest_runtime_json"] = manifest_runtime.model_dump_json(exclude_none=True)
     reasoner_params["manifest_bridge_on"] = enable_foxglove
     reasoner_params["manifest_unit_serial"] = unit_identity.serial or ""
+    reasoner_params["start_record_file"] = LaunchConfiguration("start_record_file").perform(context)
     if lifecycle_peer_node_ids:
         reasoner_params["lifecycle_peer_node_ids"] = lifecycle_peer_node_ids
     # Same empty-list-omission rule as lifecycle_peer_node_ids
@@ -8317,6 +8318,15 @@ def generate_launch_description() -> LaunchDescription:
                 "Foxglove WebSocket port "
                 "(ws://127.0.0.1:<foxglove_port>). Default 8765. "
                 "Ignored unless enable_foxglove is true."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "start_record_file",
+            default_value="",
+            description=(
+                "openral deploy run's record of how this start came about "
+                "(openral_core.start_record). Without it, initial_task_prompt waits for an "
+                "operator on a real robot."
             ),
         ),
         DeclareLaunchArgument(

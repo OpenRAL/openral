@@ -4183,7 +4183,10 @@ def deploy_run(
     initial_task: str | None = typer.Option(
         None,
         "--initial-task",
-        help="Operator goal delivered to the reasoner at startup.",
+        help=(
+            "Operator goal delivered to the reasoner at startup. The robot acts on it by "
+            "itself only when a person typed this command after a clean run; else it asks first."
+        ),
     ),
     enable_reward_monitor: bool | None = typer.Option(
         None,

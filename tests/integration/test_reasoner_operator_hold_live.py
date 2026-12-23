@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import subprocess
+import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -238,3 +242,187 @@ def test_switching_the_reasoner_off_and_on_waits_for_the_operator(node: Any) -> 
     assert not node._tick_in_flight
     _prompt(node, "continue")
     assert not node._renderer.operator_hold.held
+
+
+_TASK = "pick the cube and put it in the box"
+
+
+def _started(node: Any, *, latched: bool = False) -> None:
+    """The kernel is heard, then the router delivers ``--initial-task``."""
+    from openral_msgs.msg import PromptStamped
+
+    drop = "DROP_EXTERNAL_ESTOP" if latched else "DROP_NONE"
+    _status(node, latched=latched, drop=drop, epoch=_EPOCH)
+    msg = PromptStamped(text=_TASK, metadata_json='{"source": "cli", "startup": true}')
+    msg.header.frame_id = "openral_prompt_router"
+    node._on_prompt(msg)
+
+
+@pytest.fixture
+def start(tmp_path: Path) -> Iterator[Any]:
+    """Start a real robot's reasoner whose start record holds the given word."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_core import WaitTool
+    from openral_reasoner import ToolPalette
+    from openral_reasoner_ros import ReasonerNode
+    from rclpy.parameter import Parameter
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    record = tmp_path / "robot.start"
+    nodes: list[Any] = []
+
+    def _start(word: str | None, *, hal_mode: str = "real") -> Any:
+        if word is not None:
+            record.write_text(word)
+        node = ReasonerNode(
+            client=FakeToolUseClient(responses=[WaitTool()] * 8),
+            palette=ToolPalette(execute_rskill_ids=frozenset({_SKILL})),
+            tick_hz=0.1,
+        )
+        nodes.append(node)
+        params = {"hal_mode": hal_mode, "start_record_file": str(record) if word else ""}
+        for name, value in params.items():
+            if node.has_parameter(name):
+                node.set_parameters([Parameter(name, Parameter.Type.STRING, value)])
+        node.trigger_configure()
+        node.trigger_activate()
+        node.record = record
+        return node
+
+    rclpy.init()
+    try:
+        yield _start
+        for node in nodes:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+@pytest.mark.parametrize("word", [None, "wait", "running", "clear"])
+def test_an_unattended_start_asks_before_it_acts(start: Any, word: str | None) -> None:
+    node = start(word)
+    _started(node)
+    assert node._renderer.operator_hold.held
+    said = node._renderer.awaiting_operator or ""
+    assert "I will not move until you tell me to" in said and _TASK in said
+    node._on_tick(force=True, tier="B", trigger="failure")
+    assert not node._tick_in_flight
+    _prompt(node, "ok")
+    assert node._renderer.operator_hold.held
+    _prompt(node, "continue")
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
+
+
+def test_a_go_starts_the_robot_once(start: Any) -> None:
+    node = start("go")
+    _started(node)
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
+    _started(node)  # the router alone restarts: the mission is under way
+    assert not node._renderer.operator_hold.held
+    again = start("running")  # the reasoner and the router restart
+    _started(again)
+    assert again._renderer.operator_hold.held
+
+
+def test_an_unattended_start_does_not_replace_a_mission_being_asked_about(start: Any) -> None:
+    from openral_reasoner import MissionState
+
+    node = start("wait")
+    node._renderer.set_mission(MissionState.from_prompt("stack the plates"))
+    node._renderer.operator_hold.arm()
+    _started(node)
+    assert node._renderer.mission.active().text == "stack the plates"
+    assert node._renderer.operator_hold.held
+
+
+def test_a_go_on_a_latched_robot_waits_for_the_operator(start: Any) -> None:
+    node = start("go")
+    _started(node, latched=True)
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    assert node._renderer.operator_hold.held
+    assert _TASK in (node._renderer.awaiting_operator or "")
+
+
+def test_a_sim_starts_on_its_prompt_as_before(start: Any) -> None:
+    node = start(None, hal_mode="sim")
+    _started(node)
+    assert not node._renderer.operator_hold.held
+
+
+@pytest.mark.parametrize(
+    ("latched", "drop", "word"),
+    [
+        (False, "DROP_NONE", "ended"),
+        (True, "DROP_EXTERNAL_ESTOP", "running"),
+        (False, "DROP_JOG_ACTIVE", "running"),
+        (None, "", "running"),  # no kernel heard
+    ],
+)
+def test_the_record_says_ended_only_on_a_robot_that_is_not_stopped(
+    start: Any, latched: bool | None, drop: str, word: str
+) -> None:
+    node = start("running")
+    if latched is not None:
+        _status(node, latched=latched, drop=drop, epoch=_EPOCH)
+    node.note_clean_end()
+    assert node.record.read_text().strip() == word
+
+
+@pytest.mark.parametrize(("latched", "word"), [(False, "ended"), (True, "running")])
+def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
+    tmp_path: Path, latched: bool, word: str
+) -> None:
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from lifecycle_msgs.srv import ChangeState
+    from openral_msgs.msg import SafetyStatus
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+
+    record = tmp_path / "robot.start"
+    record.write_text("running")
+    reasoner = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "openral_reasoner_ros.reasoner_node",
+            "--ros-args",
+            *("-r", "__node:=reasoner_process"),
+            *("-p", f"start_record_file:={record}"),
+        ],
+        env={**os.environ, "OPENRAL_REASONER_MODEL": "qwen3.5-4b"},  # local: needs no key
+    )
+    rclpy.init()
+    kernel = rclpy.create_node("test_kernel")
+    try:
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        status = kernel.create_publisher(SafetyStatus, "/openral/safety_status", qos)
+        change = kernel.create_client(ChangeState, "/reasoner_process/change_state")
+        assert change.wait_for_service(timeout_sec=60.0)
+        request = ChangeState.Request()
+        request.transition.id = 1  # configure
+        done = change.call_async(request)
+        # Not rclpy's global executor: it can keep an earlier test's context.
+        executor = SingleThreadedExecutor()
+        executor.add_node(kernel)
+        executor.spin_until_future_complete(done, timeout_sec=60.0)
+        assert done.result() is not None and done.result().success
+        deadline = time.monotonic() + 30.0
+        while status.get_subscription_count() == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for _ in range(3):
+            drop = SafetyStatus.DROP_EXTERNAL_ESTOP if latched else SafetyStatus.DROP_NONE
+            status.publish(SafetyStatus(latched=latched, drop_reason=drop, stop_epoch=_EPOCH))
+            time.sleep(0.3)
+        reasoner.send_signal(signal.SIGINT)
+        assert reasoner.wait(timeout=30.0) == 0
+        assert record.read_text().strip() == word
+    finally:
+        reasoner.kill()
+        reasoner.wait()
+        kernel.destroy_node()
+        rclpy.shutdown()

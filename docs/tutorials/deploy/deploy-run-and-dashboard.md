@@ -255,6 +255,11 @@ A multi-step goal is decomposed into an ordered mission queue by the reasoner's
 `decompose_mission` tool; the queue advances only when the active task passes the
 reward gate.
 
+The robot acts on this goal by itself only when you typed the command at a shell and the
+last run ended cleanly (Ctrl-C, not stopped). Otherwise, such as on the first start, after a
+crash or under systemd or docker, it asks first: answer `continue` with `openral prompt` or
+on the dashboard ([details](../../reference/reasoner.md)).
+
 **While it runs**, from another terminal (needs a sourced ROS 2 install):
 
 ```bash
@@ -338,6 +343,7 @@ Then export
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
+| "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
 | `openral prompt` exits 3 | That robot's HAL node is not on the graph the command joined; check `--robot` and the `ros scope:` line. |
 | `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop the safety kernel never received, so no release covers it. Restart the deploy. |
 | Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |

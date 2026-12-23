@@ -29,6 +29,7 @@ __all__ = [
     "asks_completion_after_budget",
     "forgets_conversation",
     "is_operator_prompt",
+    "is_startup_prompt",
     "judged_prompt_is_task",
     "prompt_correlation_id",
     "reply_after_stop",
@@ -66,6 +67,19 @@ def is_operator_prompt(source: str) -> bool:
         (False, False)
     """
     return source not in CASCADE_PROMPT_SOURCES and source != "auto"
+
+
+def is_startup_prompt(metadata_json: str) -> bool:
+    """Whether a prompt is the one ``openral deploy --initial-task`` was started with.
+
+    The prompt router marks it. Its words are an operator's, but nobody need be there when
+    it is sent: a supervisor relaunches the same command line.
+
+    Example:
+        >>> is_startup_prompt('{"source": "cli", "startup": true}'), is_startup_prompt("")
+        (True, False)
+    """
+    return _marked(metadata_json, "startup")
 
 
 CORRELATION_ID_RE = re.compile(CORRELATION_ID_PATTERN)
@@ -268,13 +282,18 @@ def should_rebuild_mission(
 
 def _marks_new_goal(metadata_json: str) -> bool:
     """Whether a prompt's metadata carries a top-level ``"new_goal": true``."""
+    return _marked(metadata_json, "new_goal")
+
+
+def _marked(metadata_json: str, key: str) -> bool:
+    """Whether a prompt's metadata carries a top-level ``"<key>": true``."""
     if not metadata_json:
         return False
     try:
         parsed = json.loads(metadata_json)
     except json.JSONDecodeError:
         return False
-    return isinstance(parsed, dict) and parsed.get("new_goal") is True
+    return isinstance(parsed, dict) and parsed.get(key) is True
 
 
 def judged_prompt_is_task(prompt: str, task_text: str) -> bool:
