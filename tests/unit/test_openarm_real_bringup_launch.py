@@ -6,9 +6,9 @@ The launch file's CAN-interface and controller-name defaults are a hand-copied m
 is what starts the `ros2_control` graph those constants assume is already running). Nothing
 else compares the two, so a rename on either side would silently desync — the launch file
 would bring up controllers the HAL never talks to, or vice versa, and the arm would simply not
-move. Same failure shape `tests/hil/test_openarm_bringup_agreement.py` guards one hop further
-out (against `openarm_bringup`'s own controller config); this file guards the hop between the
-HAL and the launch file that stands the controllers up.
+move. Same failure shape `tests/integration/test_openarm_bringup_agreement.py` guards one hop
+further out (against `openarm_bringup`'s own controller config); this file guards the hop
+between the HAL and the launch file that stands the controllers up.
 
 Pure source-level check — no ROS install, no hardware, no `openarm_bringup` on the ament
 prefix path required.

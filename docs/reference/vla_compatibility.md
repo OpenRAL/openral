@@ -24,10 +24,10 @@ RoboSuite/LIBERO policies use `[0.05, 0.05, 0.05, 0.5, 0.5, 0.5]`: the raw
 multiplies it into metres/radians before Jacobian look-ahead.
 
 Hardware-in-loop gates:
-- **UR5e / UR10e / Franka Panda / Sawyer / ALOHA**: `tests/hil/` gates require the
-  matching self-hosted lab runner and vendor controller environment; none has a
+- **UR5e / UR10e / Franka Panda / Sawyer / ALOHA**: run by hand on the cell with
+  `just hil <robot>` (`pytest --hil`) in the vendor controller environment; none has a
   recorded run (per-robot status in [robots.md](robots.md)).
-- **SO-101**: `tests/hil/test_so101_serial_live.py` checks bench wiring and the live
+- **SO-101**: `just hil-so101` (`tests/hil/test_so101_serial_live.py`) checks bench wiring and the live
   Feetech servo bus for the `scenes/deploy/so101_bench.yaml` bench (it issues no position
   commands).
 

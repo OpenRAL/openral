@@ -22,14 +22,14 @@ change), §1.11 (real components, no mocks) and §2 ("Tests").
 | `just test-sim` | `tests/sim/ -m sim` | Every test under `tests/sim/` (the marker is applied there); real weights / simulators, opt-in. |
 | `just hal-twin-sweep` | `tests/sim/` HAL twins + `test_all_hals_via_runner.py` | Every HAL against its MuJoCo twin. |
 | `just test-robocasa-sim` | the RoboCasa targets in `scripts/robocasa_sim_tests.sh` | Manual only; no CI lane (see [development.md](../docs/contributing/development.md)). |
-| `just hil <name>` | `tests/hil/test_<name>.py` | Nothing collected (exit 4/5) prints `SKIPPED` and exits 0. Also `just hil-so101`, `just hil-openarm-deploy`. |
+| `just hil <name>` | `tests/hil/test_<name>.py` with `--hil` | Nothing collected (exit 4/5) prints `SKIPPED` and exits 0. Also `just hil-so101`, `just hil-openarm-deploy`. |
 | `just test-k <kw>` | `pytest -k <kw>` over the whole tree | Ad-hoc filter. |
 
 ### CI workflows (`.github/workflows/`)
 
 | Workflow | Triggers | What it runs | Check |
 | --- | --- | --- | --- |
-| `test-selective.yml` | PR to `master`, `merge_group`, `workflow_dispatch` | The pytest targets `tools/select_tests.py` selects; a blast-radius diff runs all of `tests/unit/` as 4 shards + an isolated shard. | `select-and-test` (required) |
+| `test-selective.yml` | PR to `master`, `merge_group`, `workflow_dispatch` | The pytest targets `tools/select_tests.py` selects; a blast-radius diff runs every test root as 12 shards + an isolated shard. | `select-and-test` (required) |
 | `heavy-lanes.yml` | `merge_group`; PR to `master` (gate only, defers to the queue); `workflow_dispatch` | The opt-in dependency lanes (`sim`, `libero`, `robocasa`, …), one matrix job per selected lane, plus the ledger attest. | `heavy-lanes` (required; a commit status on a dispatched run) |
 | `quality.yml` | PR to `master`, `merge_group`, `workflow_dispatch` | `uv lock --check`, ruff, `tools/run_mypy.sh`, schema / ROS-topic-graph / rSkill `SKILL.md` drift, `openral check`, `mkdocs build --strict`. No tests. | `quality` (required) |
 | `dco.yml` | PR (`opened` / `synchronize` / `reopened`), `merge_group` (passes through) | `Signed-off-by:` on every commit. | `Verify Signed-off-by` (required) |
@@ -67,7 +67,7 @@ never faked. In a heavy lane a skip must match a declared capability gap
 | `tests/unit/` | Schemas, CLI, HAL contracts against digital twins / `SimTransport`, runners, tools. | <30 s |
 | `tests/integration/` | Real `rclpy` lifecycle nodes, real IDL, DDS graphs; the live-ROS subset is gated by `OPENRAL_TEST_ROS_LIVE=1`. | <5 min |
 | `tests/sim/` (+ `tests/sim/safety/`) | Headless rollouts (MuJoCo, LIBERO, RoboCasa, ManiSkill3, Isaac, …) and kernel-in-the-loop safety checks. | <10 min |
-| `tests/hil/` | Real hardware; every file skips off-rig. | <10 min |
+| `tests/hil/` | Real hardware; skipped without `--hil`, and off-rig. | <10 min |
 | `python/<pkg>/tests/`, `packages/<pkg>/test/` | Package-local tests (`colcon test` for ROS packages). | per tier |
 
 **Sim naming.** `test_<robot>_<vla>_<sim>.py` for end-to-end rollouts
@@ -77,7 +77,8 @@ never faked. In a heavy lane a skip must match a declared capability gap
 ### `tests/hil/`
 
 No self-hosted runner is registered, so every HIL gate runs by hand on the cell
-([Lab HIL runners](../docs/contributing/ci.md#lab-hil-runners-none-registered)).
+([Lab HIL runners](../docs/contributing/ci.md#lab-hil-runners-none-registered)),
+with `just hil <name>` or `pytest --hil`. Any other command skips these files.
 
 | File | Hardware |
 | --- | --- |
@@ -86,7 +87,7 @@ No self-hosted runner is registered, so every HIL gate runs by hand on the cell
 | `test_so101_serial_live.py` | SO-101 on USB serial, non-motion (`just hil-so101`). |
 | `test_so101_torque_watcher_live.py` | SO-101: a SIGKILLed HAL leaves every servo torque-off. Energizes the arm under `SO101_TORQUE_HIL=1`; run it attended with the 12 V switch in reach. |
 | `test_openarm_can_live.py`, `test_openarm_deploy.py` | OpenArm v2 over CAN; `test_openarm_deploy.py` attaches to a running graph (`just hil-openarm-deploy`). |
-| `test_openarm_bringup_agreement.py`, `test_openarm_ros_transport.py` | OpenArm HAL/bringup config agreement and the HIL transport, checked without the cell. |
+| `test_openarm_ros_transport.py` | The OpenArm HIL transport, checked without the cell. Stays here because it publishes arm commands on DDS domain 92 of this host. |
 | `test_openarm_slot_group_motion.py` | Commands the OpenArm; behind a separate attended-bench opt-in. |
 | `test_galaxea_a1.py`, `test_galaxea_a1_deploy.py` | Galaxea A1 through its ROS 1 sidecar. |
 | `test_detect_jetson_live.py` | Jetson auto-provisioning probe. |

@@ -274,7 +274,7 @@ parameters and topic names.
   echo-current-pose skill, catching joint-indexing, units, lifecycle and
   aggregator breaks that per-robot tests miss. `just hal-twin-sweep` runs both
   sim suites with the ROS pytest-plugin workaround set.
-- HIL: `tests/hil/test_<robot>.py`, run by hand on the cell and skipped off-rig
+- HIL: `tests/hil/test_<robot>.py`, run by hand on the cell with `just hil <robot>`, skipped otherwise
   ([development](../../docs/contributing/development.md#hardware-in-the-loop)).
   The bridge `tests/hil/_ros_control_transport.py` raises at import without
   `rclpy`, so HIL tests guard with `importlib.util.find_spec("rclpy")`. The
