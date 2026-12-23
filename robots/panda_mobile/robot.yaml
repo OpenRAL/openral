@@ -14,7 +14,7 @@
 # There is no `openral_hal.panda_mobile` adapter yet (real
 # Panda-on-mobile-base hardware is an integration target, not a near
 # product) -- `sdk_kind: open` and `hal.real` is null because the only
-# consumer right now is `openral sim run --scene robocasa/...`.
+# consumer right now is `openral sim run --config robocasa/...`.
 
 name: "panda_mobile"
 embodiment_kind: "mobile_manipulator"

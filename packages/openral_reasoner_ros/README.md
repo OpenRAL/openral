@@ -52,7 +52,7 @@ The reasoner never publishes `openral_msgs/ActionChunk`; actuation lives behind 
 
 **Execution lines.** A successful goal's `## EXECUTION` line carries the runner's `outcome_summary`; a result-only wrapped action reports its terminal status, scalar result fields and sent goal, bounded to 400 characters. When `ExecuteRskill.Result.task_outcome_json` names a source, the line also carries `task_outcome=<succeeded|failed|unknown> (<source>): <reason>`; `unknown` is never shown as success.
 
-For a direct `locate_in_view` call, a missing service, failed request or non-empty `LocateInView.failure_reason` produces a detector failure prompt that says visibility is unknown. Only a completed response with `found=false` and an empty reason reads "not visible" (see the [`LocateInView` wire contract](../msgs/README.md#services--srv)).
+For a direct `locate_in_view` call, a missing service, failed request or non-empty `LocateInView.failure_reason` produces a detector failure prompt that says visibility is unknown. Only a completed response with `found=false` and an empty reason reads "not visible" (see the [`LocateInView` wire contract](../msgs/README.md#services-srv)).
 
 ## Completion check (`completion_check_node`)
 

@@ -28,7 +28,7 @@ opencv = [
 ]
 # GStreamer backend for SensorReader (Jetson NVDEC, RTSP, multi-cam sync).
 # System deps: gstreamer1.0-plugins-{base,bad,good,ugly}; on Jetson also
-# nvidia-l4t-gstreamer. Installed via `just bootstrap-jetson`.
+# nvidia-l4t-gstreamer (from JetPack's apt repo).
 gstreamer = [
     "PyGObject>=3.42",
 ]
