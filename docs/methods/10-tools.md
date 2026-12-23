@@ -104,6 +104,13 @@ _Lint guard for the Apache-2.0 / OpenRAL Pro boundary: fails when any tracked `.
 - `find_pro_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]` — `(line, module)` for every `openral_pro*` import in *source*, by AST. (L47)
 - `main(argv: list[str] | None = None) -> int` — Scan the given files (default: every git-tracked `.py`), print each hit, return 1 on any. (L92)
 
+### `tools/check_wheel_imports.py`
+_Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an extra, a vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._
+
+- `installed_packages() -> list[str]` — the `openral_*` packages of the installed distributions. (L67)
+- `check(package: str) -> tuple[list[str], list[str], int]` — import *package* and its submodules: failures, skipped optional modules, modules tried. (L73)
+- `main(argv: list[str] | None = None) -> int` — check the named packages, or all; also refuses a package that resolves to the checkout. (L103)
+
 ### `tools/check_release_diff.py`
 _Gate for the release-please test short-circuit in `.github/actions/select-tests`: a `release-please--*` branch skips tests only when every changed release file (`pyproject.toml`s, `uv.lock`, `.release-please-manifest.json`; `CHANGELOG.md` free) parses equal at both revisions once OpenRAL's own versions and the `openral-*==` pins at the file's own `project.version` are blanked, so a smuggled dependency edit or an off-release pin selects tests normally._
 

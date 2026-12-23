@@ -28,7 +28,9 @@ Example:
 from __future__ import annotations
 
 import time
+from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from openral_core import BODY_TWIST_DIM, RobotDescription
 from openral_core.exceptions import ROSConfigError
@@ -47,64 +49,59 @@ __all__ = [
 ]
 
 
+@cache
 def _load_panda_mobile_description() -> RobotDescription:
-    """Load the canonical ``robots/panda_mobile/robot.yaml`` once at import.
+    """Load the canonical ``robots/panda_mobile/robot.yaml``.
 
-    ``HALLifecycleNodeBase`` reads ``self._hal.description`` for per-joint
-    limits on ``hal.read_state`` OTel spans and to size ``JointState``; this
-    loads the same YAML as the robot registry / Reasoner palette so it stays
-    the single source of truth.
-
-    Returns:
-        ``RobotDescription`` for ``panda_mobile``.
+    The manifest is the single source of truth and lives in the repository, not in the
+    wheel, so it is read on first use: importing this module must work without a checkout.
 
     Raises:
-        ``ROSConfigError``: when the YAML
-            is missing or malformed.
+        ROSConfigError: The YAML is missing (no checkout) or malformed.
     """
-    here = Path(__file__).resolve()
     # python/hal/src/openral_hal/panda_mobile.py → repo root.
-    repo_root = here.parents[4]
-    yaml_path = repo_root / "robots" / "panda_mobile" / "robot.yaml"
+    parents = Path(__file__).resolve().parents
+    yaml_path = parents[min(4, len(parents) - 1)] / "robots" / "panda_mobile" / "robot.yaml"
     if not yaml_path.is_file():
         raise ROSConfigError(
-            f"PandaMobileHAL: canonical robot.yaml missing at {yaml_path}. "
-            "The HAL needs the description for OTel span attributes + "
-            "JointState publication sizing."
+            f"PandaMobileHAL: canonical robot.yaml missing at {yaml_path}. It ships with the "
+            "OpenRAL repository, not with the openral-hal wheel: pass `description=` (your own "
+            "manifest), or run from a checkout."
         )
     return RobotDescription.from_yaml(str(yaml_path))
 
 
-PANDA_MOBILE_DESCRIPTION: RobotDescription = _load_panda_mobile_description()
-"""Canonical ``RobotDescription`` for ``panda_mobile`` — single source
-of truth from ``robots/panda_mobile/robot.yaml``."""
+if TYPE_CHECKING:
+    PANDA_MOBILE_DESCRIPTION: RobotDescription
+    PANDA_MOBILE_BASE_JOINT_NAMES: list[str]
+    PANDA_MOBILE_JOINT_NAMES: list[str]
 
-# Joint names are derived from the canonical description (single source
-# of truth) rather than hardcoded: base from ``base_joints``, arm +
-# gripper from the per-joint ``role`` annotations in robot.yaml.
-PANDA_MOBILE_BASE_JOINT_NAMES: list[str] = list(PANDA_MOBILE_DESCRIPTION.base_joints or [])
-"""Base joints (forward, side, yaw), in order — from
-``robots/panda_mobile/robot.yaml`` ``base_joints``."""
 
-_PANDA_MOBILE_ARM_JOINT_NAMES: list[str] = [
-    j.name for j in PANDA_MOBILE_DESCRIPTION.joints if j.role == "arm"
-]
+def __getattr__(name: str) -> object:
+    """Build the module's manifest-derived constants on first access.
 
-# The parallel gripper is declared as a 1-DoF joint
-# (role ``"gripper"``); the digital-twin HAL tracks it as the trailing
-# qpos slot so the published JointState aligns with the robot.yaml
-# inventory.
-_PANDA_MOBILE_GRIPPER_JOINT_NAME: str = next(
-    j.name for j in PANDA_MOBILE_DESCRIPTION.joints if j.role == "gripper"
-)
+    ``PANDA_MOBILE_DESCRIPTION`` is ``robots/panda_mobile/robot.yaml``;
+    ``PANDA_MOBILE_BASE_JOINT_NAMES`` its ``base_joints`` (forward, side, yaw);
+    ``PANDA_MOBILE_JOINT_NAMES`` the 11-DoF order: base (3), arm (7), gripper (1).
+    """
+    if name not in {
+        "PANDA_MOBILE_BASE_JOINT_NAMES",
+        "PANDA_MOBILE_DESCRIPTION",
+        "PANDA_MOBILE_JOINT_NAMES",
+    }:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    description = _load_panda_mobile_description()
+    base = list(description.base_joints or [])
+    arm = [j.name for j in description.joints if j.role == "arm"]
+    # The digital twin tracks the 1-DoF gripper as the trailing qpos slot.
+    gripper = next(j.name for j in description.joints if j.role == "gripper")
+    globals().update(
+        PANDA_MOBILE_DESCRIPTION=description,
+        PANDA_MOBILE_BASE_JOINT_NAMES=base,
+        PANDA_MOBILE_JOINT_NAMES=[*base, *arm, gripper],
+    )
+    return globals()[name]
 
-PANDA_MOBILE_JOINT_NAMES: list[str] = [
-    *PANDA_MOBILE_BASE_JOINT_NAMES,
-    *_PANDA_MOBILE_ARM_JOINT_NAMES,
-    _PANDA_MOBILE_GRIPPER_JOINT_NAME,
-]
-"""Full 11-DoF joint order: base (3) + arm (7) + gripper (1), matching
-``robots/panda_mobile/robot.yaml``."""
 
 # `BODY_TWIST` is the canonical 6-vec velocity command (linear xyz +
 # angular xyz; width ``openral_core.BODY_TWIST_DIM``). The planar base
@@ -159,7 +156,7 @@ class PandaMobileHAL:
         # `HALLifecycleNodeBase._publish_joint_state` reads
         # `self._hal.description` for OTel span attributes + per-joint
         # limit population.
-        self.description: RobotDescription = description or PANDA_MOBILE_DESCRIPTION
+        self.description: RobotDescription = description or _load_panda_mobile_description()
         base = list(self.description.base_joints or [])
         arm = [j.name for j in self.description.joints if j.role == "arm"]
         gripper = next(j.name for j in self.description.joints if j.role == "gripper")
