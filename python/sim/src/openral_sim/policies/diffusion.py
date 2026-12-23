@@ -10,10 +10,11 @@ SmolVLA / ACT family:
 - 2-D action chunk of length ``n_action_steps=8`` from a 16-step horizon.
 
 The published ``lerobot/diffusion_pusht`` checkpoint predates lerobot's
-``PolicyProcessorPipeline`` migration; ``select_action`` accepts raw
-float32 [0, 1] inputs directly. Set
-``vla.extra.use_lerobot_processors=True`` for any future re-published
-checkpoint that ships normaliser stats.
+``PolicyProcessorPipeline`` migration and holds its normalisation statistics in
+``model.safetensors``; the adapter applies those. A checkpoint that ships
+``policy_preprocessor.json`` / ``policy_postprocessor.json`` is run through them
+when the rSkill manifest declares ``processors`` (or, for a bare ``hf://`` URI,
+with ``vla.extra.use_lerobot_processors=True``). A checkpoint with neither is refused.
 
 This module imports torch / lerobot lazily.
 """
@@ -42,7 +43,7 @@ from openral_rskill._vla_core import (
 
 from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
 from openral_sim.policies._policy_loading import load_manifest_for_spec
-from openral_sim.policies._processors import resolve_processor_dir
+from openral_sim.policies._processors import require_norm_stats, resolve_processor_dir
 from openral_sim.registry import POLICIES
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ class _DiffusionAdapter:
         batch = self._build_batch(observation, instruction)
         if self._preprocessor is not None:
             batch = self._preprocessor(batch)
-        elif self._state_min is not None:
+        else:
             self._normalize_inplace(batch)
         action_tensor = run_inference(self._policy, batch)
         if self._postprocessor is not None:
@@ -177,9 +178,8 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
 
     # Loads at the checkpoint's stored precision; there is no cast or packing
     # path, so any other requested dtype fails here instead of being ignored.
-    require_supported_dtype(
-        resolve_quant_plan(spec, load_manifest_for_spec(spec)), frozenset({"fp32"}), "diffusion"
-    )
+    manifest = load_manifest_for_spec(spec)
+    require_supported_dtype(resolve_quant_plan(spec, manifest), frozenset({"fp32"}), "diffusion")
     # Resolve the snapshot once (one Hub call; an installed skill dir is used as
     # is) and load config, weights and norm stats from it. Passing the repo id
     # made lerobot's `from_pretrained` resolve each file over the network
@@ -193,7 +193,9 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
 
     preprocessor: Any | None = None
     postprocessor: Any | None = None
-    if bool(spec.extra.get("use_lerobot_processors", False)):
+    if (manifest is not None and manifest.processors is not None) or bool(
+        spec.extra.get("use_lerobot_processors", False)
+    ):
         from lerobot.policies.factory import make_pre_post_processors
 
         pretrained_path = resolve_processor_dir(spec, repo_id)
@@ -201,11 +203,13 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
             make_pre_post_processors,
             policy.config,
             pretrained_path=pretrained_path,
+            # The saved json names the trainer's device; run on the resolved one.
+            preprocessor_overrides={"device_processor": {"device": device}},
+            postprocessor_overrides={"device_processor": {"device": device}},
         )
 
     # One camera: the first resolved slot, renamed to the checkpoint's key by
     # the manifest image_preprocessing (pusht: slot `camera1` -> `observation.image`).
-    manifest = load_manifest_for_spec(spec)
     image_key = resolve_camera_keys(
         manifest,
         spec.extra,
@@ -222,7 +226,14 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
     # [-1, 1] training space and PushT's eef pushes toward origin.
     stats: dict[str, Any] = {}
     if not preprocessor and not postprocessor:
-        stats = _try_load_norm_stats(snapshot, device, torch)
+        stats = _load_norm_stats(snapshot, device, torch)
+        require_norm_stats(
+            policy.config,
+            adapter="Diffusion Policy",
+            source=repo_id,
+            action="action_min" in stats and "action_max" in stats,
+            state="state_min" in stats and "state_max" in stats,
+        )
 
     return _DiffusionAdapter(
         spec=spec,
@@ -242,30 +253,17 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
     )
 
 
-def _try_load_norm_stats(repo_id: str, device: str, torch: Any) -> dict[str, Any]:
-    """Pull normalize_* / unnormalize_* tensors from the checkpoint's safetensors.
+def _load_norm_stats(snapshot: str, device: str, torch: Any) -> dict[str, Any]:
+    """Read the ``normalize_*`` / ``unnormalize_*`` buffers of a legacy checkpoint.
 
-    ``repo_id`` is the resolved snapshot directory from ``_build_diffusion``
-    (a bare repo id still works, snapshotting its default revision).
-
-    Returns an empty dict if no usable stats are found — adapters then
-    fall back to passing raw inputs and trust the policy's own
-    normalisation.
+    Returns the ones present; ``require_norm_stats`` decides whether that is enough.
+    An unreadable file raises.
     """
-    try:
-        from openral_rskill import local_snapshot_dir
-        from safetensors import safe_open
-    except ImportError:
-        return {}
-
-    try:
-        local = local_snapshot_dir(repo_id)
-    except Exception:
-        return {}
-
     import os
 
-    weights = os.path.join(local, "model.safetensors")
+    from safetensors import safe_open
+
+    weights = os.path.join(snapshot, "model.safetensors")
     if not os.path.exists(weights):
         return {}
 
@@ -278,16 +276,13 @@ def _try_load_norm_stats(repo_id: str, device: str, torch: Any) -> dict[str, Any
         "action_min": "unnormalize_outputs.buffer_action.min",
         "action_max": "unnormalize_outputs.buffer_action.max",
     }
-    try:
-        with safe_open(weights, framework="pt") as f:
-            available = set(f.keys())
-            for short, long in key_map.items():
-                if long in available:
-                    t = f.get_tensor(long).to(device=device, dtype=torch.float32)
-                    # State / action stats are 1-D; broadcast over batch dim.
-                    if t.ndim == 1:
-                        t = t.unsqueeze(0)
-                    out[short] = t
-    except Exception:
-        return {}
+    with safe_open(weights, framework="pt") as f:
+        available = set(f.keys())
+        for short, long in key_map.items():
+            if long in available:
+                t = f.get_tensor(long).to(device=device, dtype=torch.float32)
+                # State / action stats are 1-D; broadcast over batch dim.
+                if t.ndim == 1:
+                    t = t.unsqueeze(0)
+                out[short] = t
     return out

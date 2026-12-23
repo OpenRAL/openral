@@ -366,7 +366,7 @@ _SO100FollowerHAL — wraps lerobot's SO-100 follower arm USB driver._
 - `_deg_to_rad(deg) -> float` (L297)
 - `_rad_to_deg(rad) -> float` (L322)
 - `_hold_pose_on_torque_enable(bus) -> None` (L327) — Wraps lerobot's `bus.enable_torque` (the call `configure()`'s `torque_disabled()` block re-enables torque through) so every torque-on first writes `Goal_Position := Present_Position` per servo, reads it back, and raises `ROSRuntimeError` (torque never enabled) on a mismatch. An STS3215 enabling torque drives to its goal register, which reads 0 after power-up (bench SO-101), so without this a connect could jump. Installed by `connect()` on the real bus.
-- const `SO100_DESCRIPTION = RobotDescription(...)` (L123)
+- const `SO100_DESCRIPTION = RobotDescription(...)` (L125)
 - `so100_with_sensors(catalog_ids=None) -> RobotDescription` — Copy of `SO100_DESCRIPTION` with catalog sensors attached; `None` defaults to the LeRobot reference loadout (`["logitech/c920"]`). (L266)
 
 

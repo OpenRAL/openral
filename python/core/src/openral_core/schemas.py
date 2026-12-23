@@ -11552,10 +11552,10 @@ class RSkillManifest(BaseModel):
         Closes Gap 1 + Gap 3: SmolVLA / pi05 / xVLA adapters consume the
         modern ``PolicyProcessorPipeline`` and must be able to download
         exactly the preprocessor + postprocessor artefacts from per-file
-        URIs. Other families may omit the block: ACT's legacy checkpoints
-        carry norm stats inside ``model.safetensors`` (the adapter dispatches
-        on ``manifest.processors is not None``), Diffusion reads stats from
-        the checkpoint, RLDX's sidecar and MolmoAct2's model read their own
+        URIs. Other families may omit the block: ACT's and Diffusion's legacy
+        checkpoints carry norm stats inside ``model.safetensors`` (both adapters
+        use ``manifest.processors`` when declared and refuse a normalised
+        checkpoint with neither), RLDX's sidecar and MolmoAct2's model read their own
         stats files.
         """
         # model_family is an open ``ModelFamily`` id or None for wrapped-ROS
