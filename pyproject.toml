@@ -225,7 +225,6 @@ dev = [
     "onnxscript>=0.1.0", # reason: required by torch.onnx new exporter (torch>=2.1), tested in test_runtime.py
     "onnxruntime>=1.17", # reason: ONNXRuntime backend tested in tests/unit/test_runtime.py::TestONNXRuntime
     "types-pyyaml>=6", # reason: type stubs for PyYAML (consumed by openral_core.schemas under mypy --strict)
-    "opentelemetry-exporter-otlp-proto-http>=1.27", # reason: integration test for `openral dashboard` ships a real OTLP/HTTP exporter against the embedded receiver
     "mujoco>=3.8.0",
     "robot-descriptions>=2.0.0",
     "types-protobuf>=7.34.1.20260518",
