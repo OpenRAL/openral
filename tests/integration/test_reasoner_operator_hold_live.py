@@ -528,6 +528,8 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
             time.sleep(0.2)
         reasoner.send_signal(signal.SIGINT)
         reasoner.send_signal(signal.SIGCONT)
+        time.sleep(0.1)
+        reasoner.send_signal(signal.SIGINT)  # Ctrl-C, and the launch passing it on
         ended = (reasoner.wait(timeout=30.0), record.read_text().strip())
         assert ended == (0, word), log.read_text()[-4000:]
     finally:

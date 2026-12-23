@@ -333,6 +333,9 @@ _KERNEL_HEARD_S: float = 2.0
 # How long a reasoner asked to end still listens for a stop: one sent before the request may
 # not have arrived yet, and the kernel may latch while the robot comes to rest.
 _LAST_LOOK_S: float = 0.5
+# A repeated request to end within this is the same one (Ctrl-C reaches the terminal's whole
+# process group, and the launch may pass it on); a later one ends the process by force.
+_HUNG_S: float = 3.0
 
 _QOS_SAFETY_STATUS = QoSProfile(
     history=QoSHistoryPolicy.KEEP_LAST,
@@ -8270,13 +8273,14 @@ def main(args: list[str] | None = None) -> int:
     # Not rclpy's handlers: they end the ROS context at once, and a stop that has arrived but
     # was not handled yet would be lost (``note_clean_end``).
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-    asked_to_end = False
+    asked_at: float | None = None
 
     def _ask(_signum: int, _frame: object) -> None:
-        nonlocal asked_to_end
-        if asked_to_end:  # asked twice: a callback hangs
-            raise KeyboardInterrupt
-        asked_to_end = True
+        nonlocal asked_at
+        if asked_at is None:
+            asked_at = time.monotonic()
+        elif time.monotonic() - asked_at > _HUNG_S:
+            raise KeyboardInterrupt  # still here: a callback hangs
 
     try:
         node = ReasonerNode()
@@ -8285,7 +8289,7 @@ def main(args: list[str] | None = None) -> int:
         try:
             executor = SingleThreadedExecutor()
             executor.add_node(node)
-            while not asked_to_end:
+            while asked_at is None:
                 executor.spin_once(timeout_sec=0.2)  # a handler runs between two waits
             node.note_clean_end()
         except (KeyboardInterrupt, ExternalShutdownException):
