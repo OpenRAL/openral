@@ -118,7 +118,11 @@ class TestInstallConflictGuard:
 
 
 class TestInstalledGroupDetection:
-    """The probe on a real interpreter whose site-packages hold real dist metadata."""
+    """The probe on a real interpreter whose site-packages hold real dist metadata.
+
+    The names are the ones the wheels carry in METADATA (hf-libero 0.1.4 says
+    ``hf_libero``), not the ones used to install them.
+    """
 
     @staticmethod
     def _detect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *dists: str) -> frozenset[str]:
@@ -142,17 +146,23 @@ class TestInstalledGroupDetection:
     def test_libero_does_not_conflict_with_itself(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        found = self._detect(tmp_path, monkeypatch, "lerobot", "hf-libero", "robosuite")
+        found = self._detect(tmp_path, monkeypatch, "lerobot", "hf_libero", "robosuite")
         assert found == {"libero"}
         _check_conflicts("libero", found)
         with pytest.raises(ROSConfigError):
             _check_conflicts("robocasa", found)
 
     def test_robocasa_refuses_libero(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        found = self._detect(tmp_path, monkeypatch, "lerobot", "robosuite", "robosuite-models")
+        found = self._detect(tmp_path, monkeypatch, "lerobot", "robosuite", "robosuite_models")
         assert found == {"robocasa"}
         with pytest.raises(ROSConfigError):
             _check_conflicts("libero", found)
+
+    def test_every_other_sentinel_is_found_under_its_real_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        found = self._detect(tmp_path, monkeypatch, "mani_skill", "metaworld", "pyzmq")
+        assert found == {"maniskill3", "simpler-env", "metaworld", "rldx"}
 
 
 class TestInstallListCommand:

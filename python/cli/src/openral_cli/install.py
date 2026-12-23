@@ -206,7 +206,8 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
     Returns:
         Frozen set of group names detected as installed.
     """
-    # Never `lerobot` (every policy group has it) or `robosuite` (LIBERO pins its own).
+    # Normalised names (PEP 503). Never `lerobot` (every policy group has it) or `robosuite`
+    # (LIBERO pins its own).
     sentinels = {
         "sim": "gym-aloha",
         "libero": "hf-libero",
@@ -217,10 +218,11 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
         "rldx": "pyzmq",
     }
     probe = (
-        "import importlib.metadata as m, json, sys; "
-        "names = {d.metadata['Name'].lower() for d in m.distributions() "
+        "import importlib.metadata as m, json, re; "
+        # PEP 503: the wheels call themselves hf_libero and robosuite_models.
+        "names = {re.sub(r'[-_.]+', '-', d.metadata['Name']).lower() for d in m.distributions() "
         "if d.metadata and d.metadata['Name']}; "
-        f"print(json.dumps([k for k,v in {sentinels!r}.items() if v.lower() in names]))"
+        f"print(json.dumps([k for k,v in {sentinels!r}.items() if v in names]))"
     )
     try:
         out = subprocess.run(
