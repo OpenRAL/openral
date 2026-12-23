@@ -85,7 +85,7 @@ Guide: [Deploy on a robot](../tutorials/deploy/deploy-run-and-dashboard.md).
 | `openral profile session` | Start, stop or view an LTTng session for the realtime hot path (needs `OPENRAL_ROS2_TRACING=1` on the traced process). |
 | `openral dataset from-bag` | Convert a recorded MCAP bag into a LeRobotDataset v3. |
 | `openral dataset push` | Upload a LeRobotDataset v3 to the Hub (private, consent-gated). |
-| `openral compliance verify` | Walk every hash chain of the compliance log; exit 1 on tampering. |
+| `openral compliance verify` | Walk every hash chain of the compliance log; exit 1 on a damaged or missing record. Finds accidents, not deliberate rewriting. |
 | `openral compliance inventory` | List the software installed on this unit, safety software marked. |
 | `openral compliance hold` | Freeze the whole log during an incident investigation. |
 | `openral compliance export` | Bundle whole segments for an authority's request. |

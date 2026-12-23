@@ -56,8 +56,8 @@ and the segments no longer hold. It also reports a `pruned` marker without the
 
 **What a log on the robot cannot show.** The chain has no key. Someone who can write to the
 directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find
-nothing wrong. It proves accidents and careless edits, not the absence of a deliberate one.
-For that, keep a copy the robot's users cannot change: `ship` the records off the machine, or
+nothing wrong. It detects accidents: a torn write, a damaged or lost line, a careless edit.
+Do not cite it as proof that nobody altered the log on purpose. For that, keep a copy the robot's users cannot change: `ship` the records off the machine, or
 note the line counts and head hashes `verify` prints somewhere else and compare them later. A
 log written before `head` existed has none until its next record.
 
@@ -125,7 +125,7 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 
 | Command | What it does |
 |---|---|
-| `verify [--partial]` | Walk every chain and print its newest hash; exit 1 on a broken link, a `seq` gap or missing newest lines (`--partial` for an exported subset) |
+| `verify [--partial]` | Detect accidental damage: walk every chain and print its newest hash; exit 1 on a broken link, a `seq` gap or missing newest lines (`--partial` for an exported subset) |
 | `inventory [--live]` | The last recorded software inventory (or this host now); safety software marked with its digest |
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |

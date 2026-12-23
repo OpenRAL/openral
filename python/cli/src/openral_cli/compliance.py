@@ -85,7 +85,7 @@ def verify_command(
         _console.print(f"[red]✗[/red] {problem}")
     if problems:
         raise typer.Exit(1)
-    _console.print("[green]✓[/green] every chain intact, no sequence gaps")
+    _console.print("[green]✓[/green] no accidental damage: every chain intact, no sequence gaps")
 
 
 @compliance_app.command("inventory")

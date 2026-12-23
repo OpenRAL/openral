@@ -111,7 +111,7 @@ the unit file), and optionally `OPENRAL_ORG_ID` / `OPENRAL_SITE_ID`. `deploy run
 refuses to start without one; `deploy sim` does not need it. Every record is also
 kept in the [on-robot compliance log](../../reference/compliance-log.md)
 (`~/.local/state/openral/compliance`, or `OPENRAL_COMPLIANCE_DIR`); check it with
-`uv run openral compliance verify`. Set `OPENRAL_ACTOR_KEY` (a secret you keep)
+`uv run openral compliance verify` (it finds accidental damage and loss). Set `OPENRAL_ACTOR_KEY` (a secret you keep)
 and reset e-stops with `openral estop reset --operator <name>` so each reset
 records who did it, pseudonymously. The robot stops if the log can no longer be
 written.
