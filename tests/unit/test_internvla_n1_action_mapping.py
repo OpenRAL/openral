@@ -20,6 +20,12 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Hub call. huggingface_hub reads HF_HUB_OFFLINE once, at import: set its constant."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+
+
 def _load_server_module() -> Any:
     """Import tools/_internvla_n1_server.py by path (not a package)."""
     path = _REPO_ROOT / "tools" / "_internvla_n1_server.py"
@@ -196,7 +202,6 @@ def test_adapter_passes_the_manifest_revision_to_the_sidecar(
     monkeypatch.setenv("OPENRAL_INTERNVLA_N1_SIDECAR_PORT", str(port))
     monkeypatch.setenv("OPENRAL_INTERNVLA_N1_AUTO_SPAWN", "0")
     monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")  # open run, no Pro
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     env = type("Env", (), {"vla": VLASpec(id="internvla_n1", weights_uri=str(skill))})()
     with pytest.raises(ROSConfigError, match=f"--revision {_SHA}"):
         _build_internvla_n1(env)  # only .vla is read before connect
