@@ -2759,12 +2759,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         hold = self._renderer.operator_hold
         reply = self._read_operator_words(msg) if operator else None
         if operator:
-            # The operator spoke: whatever the reasoner asked them is answered (#660).
-            self._renderer.awaiting_operator = None
-            self._operator_wait_since = None  # the same question asked again waits anew
-            if reply != "unclear" and hold.release():
-                self.get_logger().info("reasoner.operator_hold released by an operator prompt")
-                self._persist_ladder_state()
+            self._note_operator_spoke(may_release=reply != "unclear")
         if self._has_nothing_to_continue(msg, source):
             return
         # Replaced by what the operator says now.
@@ -2826,6 +2821,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             # A cascade re-prompt is the result of the model's own query tool.
             trigger=f"tool_result:{source}" if source in CASCADE_PROMPT_SOURCES else "prompt",
         )
+
+    def _note_operator_spoke(self, *, may_release: bool) -> None:
+        """Whatever the reasoner asked is answered (#660); ``may_release``: a stop's hold too."""
+        self._renderer.awaiting_operator = None
+        self._operator_wait_since = None  # the same question asked again waits anew
+        if may_release and self._renderer.operator_hold.release():
+            self.get_logger().info("reasoner.operator_hold released by an operator prompt")
+            self._persist_ladder_state()
 
     def _read_operator_words(self, msg: Any) -> Literal["continue", "new_goal", "unclear"] | None:
         """What the operator's prompt says to a held robot; ``None`` when nothing is held.
