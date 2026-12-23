@@ -28,6 +28,7 @@ from openral_observability.compliance_log import (
     ComplianceLog,
     delete,
     export,
+    heads,
     hold,
     prunable,
     records,
@@ -41,7 +42,10 @@ from opentelemetry.sdk._logs.export import (
 )
 from typer.testing import CliRunner
 
-from tests.unit.fakes.fake_otlp_exporter import FlakyCollector, UnreachableCollector
+from tests.unit.fakes.fake_otlp_exporter import (
+    FlakyCollector,
+    UnreachableCollector,
+)
 
 _DAY = 86_400 * 10**9
 
@@ -149,8 +153,19 @@ def test_retention_keeps_floors_and_holds(tmp_path: Path) -> None:
     hold(tmp_path, on=True)
     assert prunable(tmp_path, first_day + dt.timedelta(days=4000)) == []
     hold(tmp_path, on=False)
+    cli, _ = _emitter(tmp_path, writer="cli")
+    cli.emit(  # as `openral compliance prune` does, before it deletes
+        InterventionRecord,
+        intervention_kind="retention_delete",
+        actor=Actor(channel_label="openral compliance prune"),
+        channel="system",
+        legitimate=True,
+        diff_ref=str(after_6m[0].relative_to(tmp_path)),
+    )
     delete(after_6m)
     assert verify(tmp_path) == []  # pruning removes records by design; no gap reported
+    ComplianceLog(tmp_path, writer="recorder")  # an empty, pruned class is no missing tail
+    assert verify(tmp_path) == []
 
 
 def test_an_exported_bundle_verifies_on_its_own(tmp_path: Path) -> None:
@@ -285,3 +300,95 @@ def test_an_unreadable_safety_binary_is_listed_without_a_digest(tmp_path: Path) 
         assert _digest(binary) is None
     finally:
         binary.chmod(0o600)
+
+
+def _drop_last_line(seg: Path) -> None:
+    seg.write_bytes(b"".join(seg.read_bytes().splitlines(keepends=True)[:-1]))
+
+
+def _stop(emitter: ComplianceEmitter) -> None:
+    emitter.emit(SafetyStopRecord, trigger_source="kernel", latched=True)
+
+
+def test_dropping_the_newest_lines_is_seen_even_after_the_log_goes_on(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(3):
+        _stop(emitter)
+    seg = _segment(tmp_path, RetentionClass.MR_SAFETY_DECISION_1Y)
+    chain = "recorder/mr_safety_decision_1y"
+    assert verify(tmp_path) == []
+    assert heads(tmp_path)[chain][0] == 3
+    _drop_last_line(seg)
+    assert any("newest line(s)" in p for p in verify(tmp_path))
+    reopened, _ = _emitter(tmp_path)  # the next start writes on from the shortened log
+    _stop(reopened)
+    assert any("newest line(s)" in p for p in verify(tmp_path)), "the finding outlives new records"
+
+
+def test_a_log_from_before_the_head_file_still_verifies(tmp_path: Path) -> None:
+    _fill(tmp_path)
+    for head in tmp_path.rglob("head"):
+        head.unlink()
+    assert verify(tmp_path) == []
+    emitter, _ = _emitter(tmp_path)
+    _stop(emitter)
+    assert verify(tmp_path) == []
+
+
+def test_a_tail_missing_since_it_was_shipped_is_seen(tmp_path: Path) -> None:
+    _fill(tmp_path)
+    attrs = {"openral.unit.serial": "SO101-0042"}
+    ship(tmp_path, FlakyCollector(ok=100), resource_attributes=attrs)
+    seg = _segment(tmp_path, RetentionClass.AI_LOG_6M)
+    _drop_last_line(seg)
+    (seg.parent / "head").unlink()  # whoever dropped it dropped this too
+    assert any("were shipped" in p for p in verify(tmp_path))
+    problems: list[str] = []
+    late = FlakyCollector(ok=100)
+    emitter, _ = _emitter(tmp_path)
+    ship(tmp_path, late, resource_attributes=attrs, on_problem=problems.append)
+    assert any("were shipped" in p for p in problems)
+    t0 = 1_761_700_000 * 10**9
+    emitter.emit(SessionRecord, ts_ns=t0, start_ts_ns=t0, run_mode="hardware")
+    assert ship(tmp_path, late, resource_attributes=attrs) == 1, "a new record is not skipped"
+    assert any("shipped line(s) are missing" in p for p in verify(tmp_path))
+
+
+def test_a_pruned_marker_needs_a_recorded_deletion(tmp_path: Path) -> None:
+    _fill(tmp_path)
+    segs = sorted((tmp_path / "recorder" / "mr_safety_decision_1y").glob("*.jsonl"))
+    segs[0].unlink()
+    (segs[0].parent / "pruned").touch()
+    assert any("retention_delete" in p for p in verify(tmp_path))
+
+
+def test_a_second_torn_tail_keeps_the_first(tmp_path: Path) -> None:
+    _fill(tmp_path)
+    seg = _segment(tmp_path, RetentionClass.MR_TRACE_5Y)
+    for torn in (b'{"prev_hash": "1', b'{"prev_hash": "2'):
+        with seg.open("ab") as f:
+            f.write(torn)
+        ComplianceLog(tmp_path, writer="recorder")
+    kept = seg.with_suffix(".quarantine").read_bytes().splitlines()
+    assert kept == [b'{"prev_hash": "1', b'{"prev_hash": "2']
+
+
+def test_one_unreadable_line_never_blocks_the_rest_and_is_always_reported(tmp_path: Path) -> None:
+    _fill(tmp_path)
+    seg = _segment(tmp_path, RetentionClass.AI_LOG_6M)
+    good = seg.read_bytes()
+    seg.write_bytes(b"not a record\n" + good)
+    attrs = {"openral.unit.serial": "SO101-0042"}
+    collector = FlakyCollector(ok=100)
+    for sent in (4, 0):
+        problems: list[str] = []
+        got = ship(tmp_path, collector, resource_attributes=attrs, on_problem=problems.append)
+        assert got == sent
+        assert len(problems) == 1 and f"{seg}:1" in problems[0]
+    # A line a later release can read is sent then, once.
+    seg.write_bytes(good + good)
+    problems = []
+    assert ship(tmp_path, collector, resource_attributes=attrs, on_problem=problems.append) == 1
+    assert problems == []
+    assert ship(tmp_path, collector, resource_attributes=attrs) == 0
+    assert len(list(records(tmp_path, RetentionClass.AI_LOG_6M))) == 2
