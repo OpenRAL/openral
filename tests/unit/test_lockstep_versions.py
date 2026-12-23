@@ -318,8 +318,15 @@ def test_heavy_lanes_run_on_merge_queue_entries() -> None:
 
     # Every workflow posting a required check (`quality`, `select-and-test`,
     # `heavy-lanes`, `Verify Signed-off-by`) must report on queue entries, or
-    # the queue waits for a check that never comes.
-    for workflow in ("quality.yml", "test-selective.yml", "heavy-lanes.yml", "dco.yml"):
+    # the queue waits for a check that never comes. `test-ros2` builds and tests the
+    # safety kernel; it reports there so the ruleset can require it.
+    for workflow in (
+        "quality.yml",
+        "test-selective.yml",
+        "heavy-lanes.yml",
+        "dco.yml",
+        "test-ros2.yml",
+    ):
         on = yaml.safe_load((workflows / workflow).read_text(encoding="utf-8"))[True]
         assert "merge_group" in on, f"{workflow}: a required check must run on merge_group"
 

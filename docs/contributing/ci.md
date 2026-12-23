@@ -9,7 +9,7 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 | `quality` | every PR, merge-queue entries | `uv lock --check`, ruff, mypy `--strict`, schema drift, `mkdocs build --strict`. Under 3 min. |
 | `test-selective` | every push, merge-queue entries | Selects the pytest targets your diff touches and runs them (`select-and-test`). |
 | `DCO` | every PR (passes through on merge-queue entries) | `Verify Signed-off-by`: every commit must carry a `Signed-off-by` line. |
-| `test-ros2` | every PR | `colcon build` + ctest for the C++ / ROS 2 subset (the safety kernel and its dependencies) that the Python selector skips. |
+| `test-ros2` | every PR, merge-queue entries | `colcon build` + ctest for the C++ / ROS 2 subset (the safety kernel and its dependencies) that the Python selector skips. |
 | `heavy-lanes` | merge-queue entries (deferred on the PR head), manual | One job per opt-in dependency group (LIBERO, RoboCasa, GR00T, ...). |
 | `docker-build` | push to `master` (path-filtered), manual | Builds `openral:x86`, runs the live-ROS suite in it, pushes to GHCR. |
 | `pages` | push to `master` | Deploys MkDocs to docs.openral.com. |
