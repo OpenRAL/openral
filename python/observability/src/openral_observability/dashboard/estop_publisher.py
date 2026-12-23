@@ -66,6 +66,16 @@ def stop_receivers(node_names: Iterable[str]) -> list[str]:
     return sorted({n for n in node_names if n == KERNEL_NODE or n.startswith(_HAL_NODE_PREFIX)})
 
 
+def hal_nodes(node_names: Iterable[str]) -> list[str]:
+    """The robot HALs among ``node_names`` (``openral_hal_<robot id>``), sorted.
+
+    Example:
+        >>> hal_nodes(["openral_safety_kernel", "openral_hal_openarm"])
+        ['openral_hal_openarm']
+    """
+    return sorted({n for n in node_names if n.startswith(_HAL_NODE_PREFIX)})
+
+
 class EstopPublisher:
     """A launch-time-created, always-matched publisher for the e-stop topics."""
 
@@ -203,6 +213,10 @@ class EstopPublisher:
             return []
         infos = self._node.get_subscriptions_info_by_topic(self.ESTOP_TOPIC)
         return stop_receivers(str(getattr(i, "node_name", "")) for i in infos or [])
+
+    def hal_nodes(self) -> list[str]:
+        """The robot HALs on this dashboard's ROS graph now: whose graph it is."""
+        return [] if self._node is None else hal_nodes(self._node.get_node_names())
 
     @property
     def prompts(self) -> bool:

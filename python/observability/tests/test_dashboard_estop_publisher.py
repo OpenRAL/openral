@@ -33,6 +33,7 @@ def test_only_a_kernel_or_hal_on_the_graph_counts_as_a_receiver() -> None:
         while not publisher.stop_receivers() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert publisher.stop_receivers() == ["openral_hal_so101_follower"]
+        assert publisher.hal_nodes() == ["openral_hal_so101_follower"]
         assert publisher.trigger() is True
         while not heard and time.monotonic() < deadline:
             rclpy.spin_once(hal, timeout_sec=0.1)

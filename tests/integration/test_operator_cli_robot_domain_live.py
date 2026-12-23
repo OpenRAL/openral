@@ -33,20 +33,28 @@ Gated on ``OPENRAL_TEST_ROS_LIVE=1``, listed in ``scripts/ros_live_tests.sh``.
 
 from __future__ import annotations
 
+import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
+from openral_core import DeployRuntime, RobotDescription, build_robot_manifest
 
 _LIVE_ROS = bool(os.getenv("OPENRAL_TEST_ROS_LIVE"))
 pytestmark = pytest.mark.skipif(
     not _LIVE_ROS,
     reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first.",
 )
+
+_REPO = Path(__file__).resolve().parents[2]
 
 #: A real manifest id (robots/ur5e). Its derived domain is what the test listens on.
 _ROBOT_ID = "ur5e"
@@ -306,6 +314,105 @@ def test_a_bag_recorder_never_stands_for_the_node_a_command_is_for(
             command.join()
             assert len(heard) == 1, f"{name} got {len(heard)} of 1"
     finally:
+        executor.shutdown()
+        for node in nodes:
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_a_named_robots_dashboard_never_acts_on_the_robot_that_shares_its_domain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`openral dashboard --robot openarm` started first, on a graph where another robot is up."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_msgs.msg import PromptStamped
+    from rclpy.executors import SingleThreadedExecutor
+    from std_msgs.msg import Empty
+
+    monkeypatch.setenv("ROS_DOMAIN_ID", _OTHER_DOMAIN)
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    for name in ("ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER"):
+        monkeypatch.delenv(name, raising=False)
+    if occupants := _nodes_on(_OTHER_DOMAIN):
+        pytest.skip(f"ROS_DOMAIN_ID={_OTHER_DOMAIN} is in use on this host: {occupants}")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        build_robot_manifest(
+            RobotDescription.from_yaml(str(_REPO / "robots/openarm/robot.yaml")),
+            DeployRuntime(enable_reasoner=True),
+            [],
+            bridge_on=False,
+            write_controls=False,
+            remote_control=False,
+        ).model_dump_json()
+    )
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def press(action: str, args: dict[str, object]) -> tuple[int, dict[str, object]]:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/actions/{action}",
+            data=json.dumps({"args": args}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                request, timeout=30
+            ) as answer:
+                return answer.status, json.load(answer)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+        except OSError:
+            return 0, {}
+
+    prompts: list[str] = []
+    stops: list[object] = []
+    env = _terminal_env(_OTHER_DOMAIN)
+    env.update(HOME=str(tmp_path), OPENRAL_CACHE_DIR=str(tmp_path))  # not this host's enrolment
+    dashboard = subprocess.Popen(
+        [
+            sys.executable, "-c", "from openral_cli.main import app; app()", "dashboard",
+            "--robot", "openarm", "--port", str(port), "--manifest", str(manifest),
+        ],
+        env=env,
+    )  # fmt: skip
+    rclpy.init()
+    executor = SingleThreadedExecutor()
+    nodes = [
+        rclpy.create_node(n)
+        for n in ("openral_safety_kernel", "openral_hal_makermods_metal", "openral_prompt_router")
+    ]
+    nodes[0].create_subscription(Empty, "/openral/estop", stops.append, 10)
+    nodes[1].create_subscription(Empty, "/openral/estop", lambda _m: None, 10)
+    nodes[2].create_subscription(
+        PromptStamped, "/openral/prompt_in/dashboard", lambda m: prompts.append(m.text), 10
+    )
+    for node in nodes:
+        executor.add_node(node)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+    try:
+        assert _wait_until(lambda: press("prompt", {"text": "early"})[0] != 0, timeout_s=60)
+        status, body = press("prompt", {"text": "not yours"})
+        assert (status, prompts) == (503, []), body
+        assert "openral_hal_openarm is not on" in str(body["error"])
+        assert "openral_hal_makermods_metal" in str(body["error"])
+        status, body = press("estop", {})
+        assert status == 503 and body["missing"] == ["openral_hal_openarm"], body
+        assert _wait_until(lambda: bool(stops)), "the stop goes out all the same"
+
+        hal = rclpy.create_node("openral_hal_openarm")  # the robot comes up later
+        hal.create_subscription(Empty, "/openral/estop", lambda _m: None, 10)
+        nodes.append(hal)
+        executor.add_node(hal)
+        assert _wait_until(lambda: press("estop", {})[0] == 200, timeout_s=15)
+        assert press("prompt", {"text": "go"})[0] == 200
+        assert _wait_until(lambda: prompts == ["go"]), prompts
+    finally:
+        dashboard.terminate()
+        dashboard.wait(timeout=20)
         executor.shutdown()
         for node in nodes:
             node.destroy_node()

@@ -22,6 +22,8 @@ You should see `OpenRAL dashboard: http://localhost:4318/ ...`.
 uv run openral dashboard --robot so101_follower
 ```
 
+Robot ids share ROS domains (`openarm` and `makermods_metal` both get 43), so a dashboard given `--robot` checks at every action that this robot's HAL node (`openral_hal_<robot id>`) is on the graph. While it is not, reset, prompt, jog and skills are refused with 503 "Nothing sent"; you can start the dashboard before the robot. An E-STOP is always sent, and answers "E-STOP NOT CONFIRMED" when this robot's HAL was not among its receivers. Without `--robot` the dashboard acts on whatever robot is on its domain.
+
 Point other workloads at it. Sim does not emit OTel by default:
 
 ```bash

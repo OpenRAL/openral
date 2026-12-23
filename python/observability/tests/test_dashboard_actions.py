@@ -116,6 +116,8 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             '              "expected success: True\'", flush=True)\n'
             "    else:\n"
             "        print('  success: True', flush=True)\n"
+            "elif sys.argv[1:3] == ['node', 'list']:\n"
+            "    print('/openral_safety_kernel\\n/openral_hal_so101_follower')\n"
             "elif sys.argv[1:3] == ['topic', 'info']:\n"
             "    subs = ['openral_dashboard_safety_status', 'rosbag2_recorder']\n"
             "    if mode != 'no_robot':\n"
@@ -292,14 +294,20 @@ class _FakeStopNode:
         later = self.subscribers if self.published >= self.appears_after else []
         return stop_receivers([*self.first, *later])
 
+    def hal_nodes(self) -> list[str]:
+        from openral_observability.dashboard.estop_publisher import hal_nodes
+
+        return hal_nodes(self.stop_receivers())
+
     def operator_action(self, *_: str) -> bool:
         return True
 
 
 async def _press_estop(
-    node: _FakeStopNode, store: TelemetryStore
+    node: _FakeStopNode, store: TelemetryStore, robot_hal: str | None = None
 ) -> tuple[httpx.Response, dict[str, Any]]:
     app = create_app(store)
+    app.state.robot_hal = robot_hal  # `openral dashboard --robot`
     app.state.estop = node  # the persistent node server.py creates at launch
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
@@ -377,6 +385,85 @@ async def test_an_estop_publisher_that_raises_falls_back_to_the_shell_out(
     assert any(c[:2] == ["topic", "pub"] and "/openral/estop" in c for c in _calls(log))
     assert resp.status_code == status, resp.text
     assert safety["estopped"] is (status == 200)
+
+
+# ── the dashboard of one named robot (`--robot`) on a ROS domain another robot shares ─
+
+
+@pytest.mark.asyncio
+async def test_an_estop_that_only_another_robot_received_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """openarm and makermods_metal both derive domain 43: the kernel there is the other's."""
+    monkeypatch.setenv("ROS_DOMAIN_ID", "43")
+    node = _FakeStopNode(["openral_safety_kernel", "openral_hal_makermods_metal"])
+    pressed = time.monotonic()
+    resp, safety = await _press_estop(node, TelemetryStore(), "openral_hal_openarm")
+    assert node.published > 1, "the stop goes out all the same"
+    assert node.first_publish_at - pressed < 0.5, "and at once"
+    assert resp.status_code == 503, resp.text
+    body = resp.json()
+    assert body["missing"] == ["openral_hal_openarm"]
+    assert body["receivers"] == ["openral_hal_makermods_metal", "openral_safety_kernel"]
+    assert "Not on ROS_DOMAIN_ID=43: openral_hal_openarm" in body["error"]
+    assert len(body["error"]) <= 200, "the console cuts an error at 200 characters"
+    assert safety["estopped"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_estop_the_named_robot_received_is_confirmed() -> None:
+    node = _FakeStopNode(["openral_hal_openarm"], first=["openral_safety_kernel"], appears_after=3)
+    resp, safety = await _press_estop(node, TelemetryStore(), "openral_hal_openarm")
+    assert resp.status_code == 200, resp.text
+    assert node.heard >= 1
+    assert safety["estopped"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        ("estop_reset", {}),
+        ("prompt", {"text": "go"}),
+        ("jog_start", {}),
+        ("jog", {"joint": "shoulder_pan", "delta": 0.01}),
+        ("jog_stop", {}),
+        (f"skill:{_SKILL}", {}),
+    ],
+)
+@pytest.mark.parametrize("node", ["persistent", "shell-out"])
+async def test_every_action_but_estop_waits_for_the_named_robot(
+    ros2: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    args: dict[str, Any],
+    node: str,
+) -> None:
+    monkeypatch.setenv("ROS_DOMAIN_ID", "43")
+    monkeypatch.setenv("OPENRAL_DASHBOARD_WRITE_CONTROLS", "1")
+    log = ros2("reset_ok")
+    app = create_app(TelemetryStore())
+    app.state.robot_hal = "openral_hal_openarm"
+    if node == "persistent":
+        app.state.estop = _FakeStopNode(["openral_safety_kernel", "openral_hal_so101_follower"])
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        manifest = _manifest() if action.startswith("skill:") else _jog_manifest()
+        await c.post("/v1/logs", content=_manifest_logs(manifest))
+        resp = await c.post(f"/api/actions/{action}", json={"args": args})
+        await _drain_background()
+        assert resp.status_code == 503, resp.text
+        error = resp.json()["error"]
+        assert "Nothing sent: openral_hal_openarm is not on ROS_DOMAIN_ID=43" in error
+        assert "openral_hal_so101_follower" in error
+        assert len(error) <= 200, "the console cuts an error at 200 characters"
+        asked = _calls(log) if log.exists() else []
+        assert all(call[:2] == ["node", "list"] for call in asked), "nothing reached ROS"
+        # Asked again at the next action: a robot that came up since is acted on.
+        app.state.robot_hal = "openral_hal_so101_follower"
+        again = await c.post(f"/api/actions/{action}", json={"args": args})
+        await _drain_background()
+    assert "Nothing sent" not in again.text
 
 
 # ── reset, prompt, skills ─────────────────────────────────────────────────────

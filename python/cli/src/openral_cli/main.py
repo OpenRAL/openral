@@ -4006,7 +4006,9 @@ def dashboard(
             "The robot id a running deploy was started with (`openral deploy run --robot ID`): "
             "join its ROS graph, so E-STOP, reset, prompt and jog reach it. Needed when this "
             "dashboard is not started by that deploy; telemetry alone arrives without it. An "
-            "exported ROS_DOMAIN_ID still wins."
+            "exported ROS_DOMAIN_ID still wins. Robot ids share ROS domains: while this "
+            "robot's HAL is not on the graph, reset, prompt, jog and skills are refused, and an "
+            "E-STOP is sent but answers NOT CONFIRMED."
         ),
     ),
     log_level: str = typer.Option(
@@ -4038,7 +4040,7 @@ def dashboard(
     """Serve the OpenRAL live dashboard."""
     import shlex
 
-    from openral_cli._dds_scope import join_robot_scope_or_exit
+    from openral_cli._dds_scope import hal_node_name, join_robot_scope_or_exit
 
     # Before any rclpy.init(), and printed: on another domain its E-STOP reaches nothing.
     join_robot_scope_or_exit("openral dashboard", robot_id=robot)
@@ -4077,6 +4079,7 @@ def dashboard(
             inprocess_cmd=inprocess_cmd,
             log_level=log_level,
             world_pose=pose,
+            robot_hal=hal_node_name(robot) if robot else None,
         )
     except ValueError as exc:
         typer.echo(f"openral dashboard: {exc}", err=True)
