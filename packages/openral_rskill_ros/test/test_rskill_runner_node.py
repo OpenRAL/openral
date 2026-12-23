@@ -836,6 +836,48 @@ def test_safety_latch_during_apply_wait_is_named_in_the_result() -> None:
     assert elapsed < 4.0, f"safety abort took {elapsed:.2f}s — the apply-wait ran to its timeout"
 
 
+def test_a_status_that_arrives_after_the_estop_still_names_the_cause() -> None:
+    """``/openral/estop`` can be delivered first and end the goal before its status is heard.
+
+    Separate topics have no order, so the result waits for the status; the evidence it picks
+    is that status' kind, not whatever other stop report came last.
+    """
+    import threading
+
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import FailureTrigger, SafetyStatus
+
+    def _report(kind: int, payload: str) -> FailureTrigger:
+        msg = FailureTrigger()
+        msg.kind, msg.evidence_json = kind, payload
+        return msg
+
+    workspace = (
+        '{"kind":"workspace","ee_name":"gripper","measured_xyz":[0.0,0.0,2.0],'
+        '"box_min":[-1.0,-1.0,0.0],"box_max":[1.0,1.0,1.0]}'
+    )
+    human = '{"kind":"human","actor":"dashboard"}'
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        node = runtime.skill_runner_node
+        node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE))
+        node._goal_started_monotonic = time.monotonic()
+        node._on_safety_failure(_report(FailureTrigger.KIND_WORKSPACE, workspace))
+        node._on_safety_failure(_report(FailureTrigger.KIND_HUMAN, human))
+        late = SafetyStatus(
+            latched=True, drop_reason=SafetyStatus.KIND_WORKSPACE, detail="joint[0]=9"
+        )
+        timer = threading.Timer(0.2, node._on_safety_status, args=(late,))
+        timer.start()
+        result = ExecuteRskill.Result()
+        result.failure_kind = ExecuteRskill.Result.FAILURE_SAFETY_ESTOP
+        result.failure_reason = "safety_estop:stopped (/openral/estop)"
+        node._attach_failure_evidence(result)
+        timer.join()
+
+    assert "/openral/safety_status:kind_workspace (joint[0]=9)" in result.failure_reason
+    assert '"kind":"workspace"' in result.evidence_json, result.evidence_json
+
+
 def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() -> None:
     """A later ``DROP_NONE`` ("chunk accepted") must not replace a fail-closed drop's cause.
 

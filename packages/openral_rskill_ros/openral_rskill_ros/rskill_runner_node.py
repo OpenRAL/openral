@@ -5745,8 +5745,10 @@ if _ROS2_AVAILABLE:
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
             """
-            self._safety_status = msg
-            self._safety_status_recv_monotonic = time.monotonic()
+            with self._safety_evidence_cv:
+                self._safety_status = msg
+                self._safety_status_recv_monotonic = time.monotonic()
+                self._safety_evidence_cv.notify_all()
             self._note_station_epoch(msg)
             if bool(getattr(msg, "latched", False)):
                 self._forget_commands("kernel latched")
@@ -5925,6 +5927,25 @@ if _ROS2_AVAILABLE:
                 )
                 self._safety_evidence_cv.notify_all()
 
+        def _name_stop_cause(self, result: Any, wait_s: float) -> None:  # reason: ROS message
+            """Add the latched ``SafetyStatus`` cause to a stop's ``failure_reason``.
+
+            ``/openral/estop`` and ``/openral/safety_status`` are separate topics, so the stop
+            can end the goal before the status that explains it is delivered. The goal still
+            ends at once; only its result waits, up to ``wait_s``. No wait when the reason
+            already names the status, or when no safety publisher was ever heard.
+            """
+            if _SAFETY_STATUS_TOPIC in str(result.failure_reason) or self._safety_status is None:
+                return
+            with self._safety_evidence_cv:
+                self._safety_evidence_cv.wait_for(
+                    lambda: bool(getattr(self._safety_status, "latched", False)), timeout=wait_s
+                )
+                latched = bool(getattr(self._safety_status, "latched", False))
+            cause = self._safety_abort_reason() if latched else None
+            if cause is not None:
+                result.failure_reason = f"{result.failure_reason}; stopped by {cause}"
+
         def _stop_evidence(self, wait_s: float) -> str | None:
             """The ``/openral/failure/safety`` report that explains this goal's safety stop.
 
@@ -6049,7 +6070,9 @@ if _ROS2_AVAILABLE:
             if kind == int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR):
                 payload = self._runtime_evidence(str(result.failure_reason))
             elif kind == int(ExecuteRskill.Result.FAILURE_SAFETY_ESTOP):
-                payload = self._stop_evidence(_SAFETY_EVIDENCE_WAIT_S)
+                deadline = time.monotonic() + _SAFETY_EVIDENCE_WAIT_S
+                self._name_stop_cause(result, _SAFETY_EVIDENCE_WAIT_S)
+                payload = self._stop_evidence(max(0.0, deadline - time.monotonic()))
             elif kind == int(ExecuteRskill.Result.FAILURE_PERCEPTION_STALE):
                 with self._safety_evidence_cv:
                     stale = self._safety_evidence.get(int(FailureTrigger.KIND_PERCEPTION))
