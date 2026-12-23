@@ -120,76 +120,80 @@ _TORQUE_ENABLED = 1
 
 # ── Canonical RobotDescription for the SO-100 follower arm ────────────────────
 
+# Joints, limits, base frame and safety equal robots/so100_follower/robot.yaml
+# (tests/unit/test_incode_descriptions_match_manifests.py).
 SO100_DESCRIPTION = RobotDescription(
     name="so100_follower",
     embodiment_kind=EmbodimentKind.MANIPULATOR,
-    base_frame="so100_base_link",
+    base_frame="base",
     joints=[
         JointSpec(
             name="shoulder_pan",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_base_link",
-            child_link="so100_shoulder_pan_link",
-            position_limits=(-math.pi, math.pi),
-            velocity_limit=math.pi,
-            effort_limit=1.5,
+            parent_link="base",
+            child_link="shoulder",
+            position_limits=(-2.0944, 2.0944),
+            velocity_limit=4.5,
+            effort_limit=5.0,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
         JointSpec(
             name="shoulder_lift",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_shoulder_pan_link",
-            child_link="so100_shoulder_lift_link",
-            position_limits=(-math.pi, math.pi),
-            velocity_limit=math.pi,
-            effort_limit=1.5,
+            parent_link="shoulder",
+            child_link="upper_arm",
+            position_limits=(-1.7453, 1.7453),
+            velocity_limit=4.5,
+            effort_limit=5.0,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
         JointSpec(
             name="elbow_flex",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_shoulder_lift_link",
-            child_link="so100_elbow_link",
-            position_limits=(-math.pi, math.pi),
-            velocity_limit=math.pi,
-            effort_limit=1.5,
+            parent_link="upper_arm",
+            child_link="lower_arm",
+            position_limits=(-1.7453, 1.7453),
+            velocity_limit=4.5,
+            effort_limit=5.0,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
         JointSpec(
             name="wrist_flex",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_elbow_link",
-            child_link="so100_wrist_flex_link",
-            position_limits=(-math.pi, math.pi),
-            velocity_limit=math.pi,
-            effort_limit=0.5,
+            parent_link="lower_arm",
+            child_link="wrist",
+            position_limits=(-1.7453, 1.7453),
+            velocity_limit=4.5,
+            effort_limit=3.0,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
         JointSpec(
             name="wrist_roll",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_wrist_flex_link",
-            child_link="so100_wrist_roll_link",
-            position_limits=(-math.pi, math.pi),
-            velocity_limit=math.pi,
-            effort_limit=0.5,
+            parent_link="wrist",
+            child_link="gripper_base",
+            position_limits=(-3.1416, 3.1416),
+            velocity_limit=4.5,
+            effort_limit=3.0,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
         JointSpec(
             name="gripper",
-            joint_type=JointType.PRISMATIC,
-            parent_link="so100_wrist_roll_link",
-            child_link="so100_gripper_link",
+            joint_type=JointType.REVOLUTE,
+            parent_link="gripper_base",
+            child_link="gripper_finger",
             position_limits=(0.0, 1.0),  # [0=closed, 1=open] normalised
-            velocity_limit=1.0,
-            effort_limit=5.0,
+            velocity_limit=4.5,
+            effort_limit=1.5,
             has_torque_sensor=False,
             actuator_kind="servo",
+            role="gripper",
+            fixed_jaw_link="gripper_base",
         ),
     ],
     end_effectors=[
@@ -206,8 +210,10 @@ SO100_DESCRIPTION = RobotDescription(
         embodiment_tags=["so100_follower"],
     ),
     safety=SafetyEnvelope(
-        max_ee_speed_m_s=0.3,
-        max_joint_speed_factor=0.5,
+        workspace_box_min_xyz=(-0.4, -0.4, 0.0),
+        workspace_box_max_xyz=(0.4, 0.4, 0.6),
+        max_ee_speed_m_s=0.5,
+        max_joint_speed_factor=0.7,
         # Matches the shipped manifests this robot deploys with
         # (robots/so100_follower/robot.yaml, robots/so101_follower/robot.yaml).
         # Tightening only, per openral_safety.envelope_loader: a skill may
@@ -215,20 +221,14 @@ SO100_DESCRIPTION = RobotDescription(
         # --required deadman autostart gate, not the C++ kernel, which parses
         # the field and does not yet consult it (safety-WG item).
         deadman_required=True,
-        # provisional: former schema default, not measured on this rig — see issue #303
-        max_force_n=50.0,
-        max_torque_nm=10.0,
+        max_force_n=10.0,
+        max_torque_nm=3.0,
         max_ee_accel_m_s2=2.0,  # matches both shipped manifests
-        contact_force_threshold_n=30.0,
+        contact_force_threshold_n=5.0,
         self_collision_margin_m=0.0,
         # runner ramp to starting_pose — the former defaults, declared (issue #303)
         starting_pose_max_joint_speed_rad_s=0.5,
         starting_pose_tolerance_rad=0.05,
-        # The in-code gripper is typed prismatic on the normalised [0, 1] jaw
-        # fraction (robots/so100_follower/robot.yaml types it revolute); the
-        # former values, unchanged, in those units.
-        starting_pose_max_joint_speed_m_s=0.5,
-        starting_pose_tolerance_m=0.05,
         joint_state_staleness_limit_s=0.5,  # provisional, mirrors the YAML
     ),
     sdk_kind="open",
