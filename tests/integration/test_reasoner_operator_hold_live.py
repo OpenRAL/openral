@@ -432,12 +432,15 @@ def _asked_first(node: Any) -> bool:
     )
 
 
-@pytest.mark.parametrize("seen", ["latched", "only-the-count", "only-the-release"])
+@pytest.mark.parametrize(
+    "seen", ["latched-from-the-start", "latched", "only-the-count", "only-the-release"]
+)
 def test_a_go_does_not_outlive_a_stop_before_its_prompt(start: Any, seen: str) -> None:
     """The person typed the task before the stop; its reset is not a new go."""
     node = start("go")
-    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
-    if seen == "latched":
+    if seen != "latched-from-the-start":
+        _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    if seen.startswith("latched"):
         _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
     if seen != "only-the-count":
         _cleared(node, "estop_reset", _EPOCH + 1)
@@ -597,4 +600,60 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         reasoner.kill()
         reasoner.wait()
         kernel.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.mark.skipif(
+    not (Path(__file__).parents[2] / "cpp/openral_safety_kernel/src/stop_record.cpp").exists(),
+    reason="this safety kernel keeps no stop record",
+)
+def test_the_go_check_reads_what_the_real_kernel_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kernel that starts latched never meets a go; one that ended reset and clean may."""
+    import rclpy
+    from openral_core.start_record import kernel_ended_stopped
+    from std_srvs.srv import Trigger
+
+    from tests.sim.safety._kernel_subprocess import (
+        activate_kernel_node,
+        isolated_domain_id,
+        start_kernel,
+        terminate_kernel,
+    )
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("ROS_DOMAIN_ID", str(isolated_domain_id()))
+    record = tmp_path / "openral" / "safety" / "ur5e-unit-7.stop"
+    params = {
+        "n_dof": 1,
+        "joint_position_min": [-0.5],
+        "joint_position_max": [0.5],
+        "joint_velocity_max": [3.0],
+        "joint_torque_max": [5.0],
+        "deadman_required": False,
+        "stop_record_file": str(record),
+    }
+    rclpy.init()
+    helper = rclpy.create_node("stop_record_reader")
+    try:
+        for reset in (False, True):  # a first start comes up latched, and so does the next
+            name = f"kernel_{uuid.uuid4().hex[:8]}"
+            kernel = start_kernel(params, name)
+            try:
+                assert activate_kernel_node(name, helper)
+                assert kernel_ended_stopped("ur5e", "unit-7"), "running: a crash now is a stop"
+                if reset:
+                    time.sleep(0.2)  # past the cooldown
+                    client = helper.create_client(Trigger, "/openral/estop_reset")
+                    assert client.wait_for_service(timeout_sec=10.0)
+                    done = client.call_async(Trigger.Request())
+                    rclpy.spin_until_future_complete(helper, done, timeout_sec=10.0)
+                    assert done.result().success
+            finally:
+                terminate_kernel(kernel, sigint_grace_s=10.0)
+            time.sleep(0.5)  # `ros2 run` may go first
+            assert kernel_ended_stopped("ur5e", "unit-7") is not reset, record.read_text()
+    finally:
+        helper.destroy_node()
         rclpy.shutdown()
