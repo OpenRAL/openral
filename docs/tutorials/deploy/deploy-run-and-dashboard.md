@@ -280,18 +280,38 @@ On a cold-booted graph the router may not have discovered the publisher yet;
 
 **From the dashboard**, with its `prompt` action, which posts to the same path.
 
-**After an e-stop**, clear it from the CLI:
+### After an e-stop
+
+!!! danger "A reset lets the robot move again"
+
+    Any accepted reset re-enables motion: `openral estop reset`, the dashboard's
+    reset button, a bare `ros2 service call /openral/estop_reset
+    std_srvs/srv/Trigger`, and an operator jog start. Before you reset:
+
+    1. Find what caused the stop and remove it.
+    2. Check that nobody and nothing is in the work cell.
+    3. Keep the independent hardware e-stop within reach.
+    4. Expect motion. If the robot still has an unfinished mission, the reasoner
+       plans again on its next beat and may start an rSkill without a new prompt.
 
 ```bash
 uv run openral estop reset --robot so101_follower
 ```
 
-Like the dashboard's reset button, it calls the kernel's `/openral/estop_reset`
-first; if the kernel accepts, it releases the HAL and the rSkill runner itself on
-`/openral/estop_cleared`, naming the newest stop it covers (a HAL or runner holding a newer
-stop stays latched). A bare `ros2 service call
-/openral/estop_reset ...` clears the kernel alone and the runner keeps rejecting
-goals. Exit code 1 means the kernel refused the reset (often its cooldown).
+What happens when the kernel accepts:
+
+| Order | Part | After the reset |
+| --- | --- | --- |
+| 1 | Safety kernel | Unlatches, drops every command it held, checks new action chunks again, and publishes the release on `/openral/estop_cleared`. |
+| 2 | HAL | Executes commands again, on arms that can recover in place (SO-100, SO-101, OpenArm) and in simulation. Other real HALs (Franka, UR, Sawyer, ALOHA, Galaxea A1, Unitree, and the other `ros2_control` ones) stay latched: restart the deploy. |
+| 2 | rSkill runner | Accepts new goals. The goal that the stop aborted does not resume. |
+| 2 | Reasoner | Forgets the stop's failures, so it can retry the same rSkill. |
+
+The release names the newest stop it covers. A HAL or runner that holds a newer
+stop refuses it and stays latched (`estop_clear_refused` in its log). Use the CLI
+or the dashboard rather than the bare service call: they record who reset the
+robot, and the CLI's `--robot` finds the right ROS domain. Exit code 1 means the
+kernel refused the reset, usually because its cooldown has not passed.
 
 **Optional reward monitor.** `--enable-reward-monitor` brings up the same
 progress monitor as `deploy sim`. It is advisory: it serves
@@ -335,7 +355,8 @@ For headless runs use `--no-dashboard`. To run the dashboard on its own, start
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
 | `openral prompt` exits 3 | That robot's HAL node is not on the graph the command joined; check `--robot` and the `ros scope:` line. |
-| Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |
+| Goals rejected after an e-stop | Follow [After an e-stop](#after-an-e-stop). If the runner still rejects goals, look for `estop_clear_refused` in its log: it holds a stop that the kernel never saw, so restart the deploy. |
+| Goals run after a reset but the arm does not move | This HAL needs a restart after a stop (`openral_hal.estop_clear_rejected` in its log). Restart the deploy. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |
 
 ## Next

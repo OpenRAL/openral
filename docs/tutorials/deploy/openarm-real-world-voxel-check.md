@@ -340,10 +340,11 @@ uv run openral estop reset --robot openarm
 terminal that has not exported the deploy's `ros scope:` reaches nothing and the
 robot stays latched. The command calls the kernel's `/openral/estop_reset` first
 and, if the kernel accepts, the kernel itself releases the HAL and runner on
-`/openral/estop_cleared`, the same as the dashboard's reset button. Do not call `ros2 service call
-/openral/estop_reset ...` alone: it clears only the kernel, the runner and HAL stay
-latched and the runner rejects every later goal (`rskill_runner.goal_rejected:
-e-stop latched`). Exit code 1 means the kernel refused, usually because the
+`/openral/estop_cleared`, the same as the dashboard's reset button. **From then on the arms execute commands
+again**, and an unfinished mission may start an rSkill without a new prompt. A bare
+`ros2 service call /openral/estop_reset ...` does the same: it is not a way to
+clear only the kernel, and it does not record who reset the robot. See
+[After an e-stop](deploy-run-and-dashboard.md#after-an-e-stop). Exit code 1 means the kernel refused, usually because the
 cooldown has not passed; wait and run it again.
 
 Run these tests in order:
