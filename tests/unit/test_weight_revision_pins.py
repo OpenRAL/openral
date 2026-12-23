@@ -86,3 +86,15 @@ def test_mask_propagator_loads_the_segmenter_skills_pinned_sam2() -> None:
         revision = next((k.value for k in call.keywords if k.arg == "revision"), None)
         assert isinstance(revision, ast.Name), f"line {call.lineno} loads the moving main"
         assert revision.id == "WEIGHTS_REVISION"
+
+
+def test_robotwin_assets_use_the_commit_the_hal_pins() -> None:
+    """The simulator's assets and the HAL's robot model come from one dataset commit."""
+    from openral_hal._robotwin_aloha_agilex_assets import ROBOTWIN_ASSETS_REVISION
+    from openral_sim.backends import robotwin
+
+    assert robotwin._ROBOTWIN_ASSETS_REVISION == ROBOTWIN_ASSETS_REVISION
+    source = Path(robotwin.__file__).read_text()
+    # The installer's download and the manual command its help text prints.
+    assert source.count("revision={_ROBOTWIN_ASSETS_REVISION!r}") == 1
+    assert source.count("revision='{_ROBOTWIN_ASSETS_REVISION}'") == 1

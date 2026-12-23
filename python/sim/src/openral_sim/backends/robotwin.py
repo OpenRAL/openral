@@ -111,6 +111,8 @@ _ROBOTWIN_SHA = "ee3d076fb61c4542e9be6c16f3af5ecd67d4a6f7"
 _ROBOTWIN_LOCK = "robotwin.lock"
 # RoboTwin 2.0 asset archives (HF dataset, as upstream's assets/_download.py names them).
 _ROBOTWIN_ASSETS_REPO = "TianxingChen/RoboTwin2.0"
+# The commit ``openral_hal`` pins the robot's URDF and meshes at (same ``embodiments.zip``).
+_ROBOTWIN_ASSETS_REVISION = "3dc3b798668feb99ac61cc9086d84cbcc3d79186"
 _ROBOTWIN_ASSET_ZIPS = ("background_texture.zip", "embodiments.zip", "objects.zip")
 
 _DEFAULT_HOST = "127.0.0.1"
@@ -366,6 +368,7 @@ def _fetch_robotwin_assets(root: Path, py: Path) -> None:
             "-c",
             "from huggingface_hub import snapshot_download; snapshot_download("
             f"repo_id={_ROBOTWIN_ASSETS_REPO!r}, repo_type='dataset', local_dir='.', "
+            f"revision={_ROBOTWIN_ASSETS_REVISION!r}, "
             f"allow_patterns={list(_ROBOTWIN_ASSET_ZIPS)!r})",
         ],
         cwd=assets,
@@ -491,6 +494,7 @@ def _sidecar_python() -> Path:
         "  cd RoboTwin/assets\n"
         '  $VENV/bin/python -c "from huggingface_hub import snapshot_download; '
         f"snapshot_download(repo_id='{_ROBOTWIN_ASSETS_REPO}', repo_type='dataset', "
+        f"revision='{_ROBOTWIN_ASSETS_REVISION}', "
         f"local_dir='.', allow_patterns={list(_ROBOTWIN_ASSET_ZIPS)!r})\"\n"
         "  for z in *.zip; do unzip -q $z && rm $z; done; cd ..\n"
         "  $VENV/bin/python scripts/update_embodiment_config_path.py\n"
