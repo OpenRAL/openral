@@ -185,3 +185,13 @@ def test_whether_a_real_hal_needs_whole_rows(robot_id: str, expected: bool) -> N
     desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / robot_id / "robot.yaml"))
     assert desc.hal.real is not None
     assert hal_needs_whole_joint_rows(desc, mode="real") is expected
+
+
+def test_a_custom_ros_control_hal_needs_whole_rows() -> None:
+    """``RosControlHAL.send_action`` refuses a partial row, so a subclass inherits the need."""
+    from openral_core import RobotDescription
+    from openral_hal.resolver import hal_needs_whole_joint_rows
+
+    desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / "ur5e" / "robot.yaml"))
+    hal = desc.hal.model_copy(update={"real": "openral_hal.ros_control:RosControlHAL"})
+    assert hal_needs_whole_joint_rows(desc.model_copy(update={"hal": hal}), mode="real")
