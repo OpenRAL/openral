@@ -37,6 +37,7 @@ import datetime
 import json
 import os
 import pathlib
+import signal
 import sys
 import threading
 import time
@@ -206,7 +207,7 @@ from openral_reasoner.tool_use import (
 from pydantic import TypeAdapter, ValidationError
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 from rclpy.qos import (
     QoSDurabilityPolicy,
@@ -214,6 +215,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 
 log = structlog.get_logger(__name__)
@@ -325,7 +327,10 @@ _QOS_REGISTRY_CHANGED = QoSProfile(
 _SAFETY_TICK_DEDUP_S: float = 2.0
 # The kernel repeats SafetyStatus at 1 Hz: older than this, its state is not known
 # (``note_clean_end``).
-_KERNEL_HEARD_S: float = 3.0
+_KERNEL_HEARD_S: float = 2.0
+# How long a reasoner asked to end still listens for a stop: one sent before the request may
+# not have arrived yet, and the kernel may latch while the robot comes to rest.
+_LAST_LOOK_S: float = 0.5
 
 _QOS_SAFETY_STATUS = QoSProfile(
     history=QoSHistoryPolicy.KEEP_LAST,
@@ -1478,6 +1483,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._ladder_state_path: pathlib.Path | None = None
         self._start_record: StartRecord | None = None
         self._safety_status_at_s: float | None = None  # monotonic; None: none seen
+        self._safety_status_sub: Any = None  # rclpy Subscription, untyped
         # A spent object-query recovery budget stays stopped across ticks and restarts
         # until a genuine operator goal replaces the mission.
         self._object_query_blocked_task_id: str | None = None
@@ -1707,7 +1713,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # weakens a stop; it only needs to know one is latched so it stops
         # planning motion and hands the situation to the operator.
         if IDLSafetyStatus is not None:
-            self.create_subscription(
+            self._safety_status_sub = self.create_subscription(
                 IDLSafetyStatus,
                 "/openral/safety_status",
                 self._on_safety_status,
@@ -2186,12 +2192,19 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         Only with a safety kernel heard within ``_KERNEL_HEARD_S`` that is neither latched
         nor in an operator jog. ``main`` calls it when the node is asked to end, never on a
-        crash.
+        crash, and before the ROS context goes: statuses the executor had not handled yet,
+        and those of the next ``_LAST_LOOK_S``, count too.
         """
+        if self._start_record is None:
+            return
+        until = time.monotonic() + _LAST_LOOK_S
+        while time.monotonic() < until:
+            self._take_waiting_safety_status()
+            time.sleep(0.02)
+        self._take_waiting_safety_status()
         heard = self._safety_status_at_s
         if (
-            self._start_record is None
-            or heard is None
+            heard is None
             or time.monotonic() - heard > _KERNEL_HEARD_S
             or self._renderer.operator_hold.blocked
         ):
@@ -2200,6 +2213,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._start_record.ended()
         except OSError as exc:
             self.get_logger().warning(f"start record: {exc}; the next start will ask")
+
+    def _take_waiting_safety_status(self) -> None:
+        """Note the statuses in the subscription's queue; for a node that spins no more."""
+        sub = self._safety_status_sub
+        if sub is None or not self.context.ok():
+            return
+        with sub.handle:
+            while (taken := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
+                self._note_kernel_state(taken[0])
 
     def destroy_node(self) -> None:
         """Reap the LLM / VLM workers' hand-back path, then destroy the node.
@@ -2859,6 +2881,16 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return True
         return self._start_record is not None and self._start_record.take_go()
 
+    def _note_kernel_state(self, msg: Any) -> bool:
+        """Feed a kernel status to the operator hold; ``True`` when it reports a new stop."""
+        self._safety_status_at_s = time.monotonic()
+        return self._renderer.operator_hold.note_status(
+            latched=bool(msg.latched),
+            jogging=int(msg.drop_reason)
+            in (int(IDLSafetyStatus.DROP_JOG_ACTIVE), int(IDLSafetyStatus.DROP_JOG_REFUSED)),
+            stop_epoch=int(getattr(msg, "stop_epoch", 0)),
+        )
+
     def _on_safety_status(self, msg: Any) -> None:
         """Track ``/openral/safety_status``; a new latch forces a Tier-A tick.
 
@@ -2867,7 +2899,6 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         to the reasoner unless a skill happened to be running. The 1 Hz
         liveness refresh of an unchanged state is not an event.
         """
-        self._safety_status_at_s = time.monotonic()
         code = int(msg.drop_reason)
         reason = ""
         if code != int(IDLSafetyStatus.DROP_NONE):
@@ -2880,12 +2911,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         was_latched = self._renderer.safety_latched
         hold = self._renderer.operator_hold
         was_releasable = hold.releasable
-        stopped = hold.note_status(
-            latched=bool(msg.latched),
-            jogging=code
-            in (int(IDLSafetyStatus.DROP_JOG_ACTIVE), int(IDLSafetyStatus.DROP_JOG_REFUSED)),
-            stop_epoch=int(getattr(msg, "stop_epoch", 0)),
-        )
+        stopped = self._note_kernel_state(msg)
         if stopped:
             self._on_stop_held()
         self._renderer.set_safety_status(
@@ -8223,15 +8249,29 @@ def main(args: list[str] | None = None) -> int:
     # `reasoner.tick` spans + metrics land on the live UI.
     configure_observability(service_name="openral.reasoner")
 
-    rclpy.init(args=args)
+    # Not rclpy's handlers: they end the ROS context at once, and a stop that has arrived but
+    # was not handled yet would be lost (``note_clean_end``).
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    asked_to_end = False
+
+    def _ask(_signum: int, _frame: object) -> None:
+        nonlocal asked_to_end
+        if asked_to_end:  # asked twice: a callback hangs
+            raise KeyboardInterrupt
+        asked_to_end = True
+
     try:
         node = ReasonerNode()
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, _ask)
         try:
-            rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            node.note_clean_end()  # context already shut down by the SIGINT handler
-        else:
+            executor = SingleThreadedExecutor()
+            executor.add_node(node)
+            while not asked_to_end:
+                executor.spin_once(timeout_sec=0.2)  # a handler runs between two waits
             node.note_clean_end()
+        except (KeyboardInterrupt, ExternalShutdownException):
+            pass  # forced, or the context is gone: the start record stays as it was
         finally:
             node.destroy_node()
     finally:

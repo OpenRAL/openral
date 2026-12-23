@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -372,9 +373,13 @@ def test_the_record_says_ended_only_on_a_robot_that_is_not_stopped(
     assert node.record.read_text().strip() == word
 
 
-@pytest.mark.parametrize(("latched", "word"), [(False, "ended"), (True, "running")])
+@pytest.mark.parametrize(
+    ("latched", "then_stopped", "word"),
+    [(False, False, "ended"), (True, False, "running"), (False, True, "running")],
+    ids=["free", "stopped", "stopped-as-it-is-asked-to-end"],
+)
 def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
-    tmp_path: Path, latched: bool, word: str
+    tmp_path: Path, latched: bool, then_stopped: bool, word: str
 ) -> None:
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
@@ -383,25 +388,33 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import DurabilityPolicy, QoSProfile
 
+    # Names of its own: another test on this host and domain must not answer for the reasoner,
+    # nor its kernel be heard.
+    name = f"reasoner_{uuid.uuid4().hex}"
+    topic = f"/{name}/safety_status"
     record = tmp_path / "robot.start"
     record.write_text("running")
+    log = tmp_path / "reasoner.log"
     reasoner = subprocess.Popen(
         [
             sys.executable,
             "-m",
             "openral_reasoner_ros.reasoner_node",
             "--ros-args",
-            *("-r", "__node:=reasoner_process"),
+            *("-r", f"__node:={name}"),
+            *("-r", f"/openral/safety_status:={topic}"),
             *("-p", f"start_record_file:={record}"),
         ],
         env={**os.environ, "OPENRAL_REASONER_MODEL": "qwen3.5-4b"},  # local: needs no key
+        stdout=log.open("w"),
+        stderr=subprocess.STDOUT,
     )
     rclpy.init()
     kernel = rclpy.create_node("test_kernel")
     try:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        status = kernel.create_publisher(SafetyStatus, "/openral/safety_status", qos)
-        change = kernel.create_client(ChangeState, "/reasoner_process/change_state")
+        status = kernel.create_publisher(SafetyStatus, topic, qos)
+        change = kernel.create_client(ChangeState, f"/{name}/change_state")
         assert change.wait_for_service(timeout_sec=60.0)
         request = ChangeState.Request()
         request.transition.id = 1  # configure
@@ -414,13 +427,22 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         deadline = time.monotonic() + 30.0
         while status.get_subscription_count() == 0 and time.monotonic() < deadline:
             time.sleep(0.05)
-        for _ in range(3):
+
+        def _say(latched: bool, epoch: int) -> None:
             drop = SafetyStatus.DROP_EXTERNAL_ESTOP if latched else SafetyStatus.DROP_NONE
-            status.publish(SafetyStatus(latched=latched, drop_reason=drop, stop_epoch=_EPOCH))
+            status.publish(SafetyStatus(latched=latched, drop_reason=drop, stop_epoch=epoch))
+
+        for _ in range(3):
+            _say(latched, _EPOCH)
             time.sleep(0.3)
+        if then_stopped:  # the stop is sent, but not handled, when the request arrives
+            reasoner.send_signal(signal.SIGSTOP)
+            _say(True, _EPOCH + 1)
+            time.sleep(0.2)
         reasoner.send_signal(signal.SIGINT)
-        assert reasoner.wait(timeout=30.0) == 0
-        assert record.read_text().strip() == word
+        reasoner.send_signal(signal.SIGCONT)
+        ended = (reasoner.wait(timeout=30.0), record.read_text().strip())
+        assert ended == (0, word), log.read_text()[-4000:]
     finally:
         reasoner.kill()
         reasoner.wait()
