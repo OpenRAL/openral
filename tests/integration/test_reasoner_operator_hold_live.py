@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -180,6 +180,41 @@ def test_text_said_while_stopped_does_not_become_the_mission(node: Any, text: st
     _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
     _prompt(node, text)
     assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+@pytest.mark.parametrize("tool", ["abandon_task", "decompose_mission"])
+def test_the_model_cannot_end_the_mission_of_a_stopped_robot(node: Any, tool: str) -> None:
+    from openral_core import AbandonTaskTool, DecomposeMissionTool, GroundedSubtask, WaitTool
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    call = {
+        "abandon_task": AbandonTaskTool(reason="the robot was stopped"),
+        "decompose_mission": DecomposeMissionTool(
+            subtasks=[GroundedSubtask(object_ref="cube", text="lift the cube")]
+        ),
+    }[tool]
+    client = FakeToolUseClient(responses=[call, *[WaitTool()] * 8])
+    node._core._client = client
+    before = [(t.text, t.status) for t in node._renderer.mission.tasks]
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _spin_until(node, lambda: client.calls > 0 and not node._tick_in_flight)
+    assert [(t.text, t.status) for t in node._renderer.mission.tasks] == before
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _cleared(node, "estop_reset", _EPOCH + 1)
+    assert '"pick the cube' in (node._renderer.awaiting_operator or ""), "the operator is asked"
+
+
+def _spin_until(node: Any, done: Callable[[], bool], timeout_s: float = 10.0) -> None:
+    from rclpy.executors import SingleThreadedExecutor
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    until = time.monotonic() + timeout_s
+    while not done():
+        assert time.monotonic() < until, "timed out"
+        executor.spin_once(timeout_sec=0.05)
+    executor.remove_node(node)
 
 
 def test_the_machine_cascade_cannot_swap_the_mission_the_operator_is_asked_about(

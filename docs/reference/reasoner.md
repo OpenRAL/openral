@@ -65,7 +65,10 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   does the reasoner's own `auto` cascade. A decision made before the
   stop is dropped (`stopped_in_flight`; while that stop is latched, words to the operator
   still go out), and so is a dispatch that has not reached the
-  runner. While the stop is latched the model may still talk to the operator, not move. A
+  runner. While the stop is latched the model may only talk to the operator, look and take notes
+  (`emit_prompt`, `wait`, `query_scene`, `query_task_progress`, `memory_search`,
+  `memory_write`; `_TOOLS_WHILE_HELD` in `core.py`). Every other tool is refused, so it cannot
+  move the robot, or end or rewrite the mission the operator is asked about. A
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
   after the reset (or after Done; a jog itself does not count) the mission ends as blocked. A restarted
   reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
