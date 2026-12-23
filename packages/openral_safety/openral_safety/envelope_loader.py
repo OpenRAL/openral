@@ -16,9 +16,10 @@ The safety envelope contract enforced here:
 
 * The robot manifest declares the **ceiling**.
 * Each rSkill manifest may declare a **tighter envelope**.
-* **Loosening beyond the robot ceiling is rejected at goal-acceptance**
-  (never silently honored) — ``compute_intersection`` raises
-  ``ROSConfigError``.
+* **Loosening beyond the robot ceiling is rejected** (never silently
+  honored) — ``compute_intersection`` raises ``ROSConfigError``.
+* The deploy launch passes the robot and the deploy scene only. An
+  rSkill's envelope is not enforced: nothing calls this at goal acceptance.
 
 CLAUDE.md §1.4 ("Explicit beats implicit"): the loader rejects, never
 clamps. A skill that asks for a max force higher than the robot's
