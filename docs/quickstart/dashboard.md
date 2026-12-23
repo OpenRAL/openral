@@ -56,6 +56,12 @@ Cameras are polled JPEG snapshots, never video.
 
 E-STOP is allowed from every role and listener. **Remote E-STOP is best-effort, not a safety function: the physical e-stop stays authoritative.** The dashboard sends a stop at once and repeats it until the safety kernel itself reports the stop on `/openral/safety_status`; only then does it report a stop (`acknowledged: true`). A kernel that was already stopped answers within about a second. A dashboard without that status feed can only tell that the kernel received the stop, and says so (`acknowledged: false`). Otherwise it answers 503 "E-STOP NOT CONFIRMED" with the ROS domain it used, who received the stop and who did not: assume the robot is still moving and use its hardware E-stop. If only the HAL received it, the HAL stopped but the kernel never counted that stop, so a later reset does not release the HAL: restart the deploy. Every action is announced on `/openral/operator_action` and recorded by the compliance recorder as an intervention ([compliance log](../reference/compliance-log.md)).
 
+Commands the dashboard runs through `ros2` or `openral` (reset, jog, prompt, skill, the
+operator record) end with it: when it stops or crashes, none of them acts later (Linux). A
+skill the runner already accepted keeps running. An E-STOP still on its way is the exception:
+it goes on for at most 40 s without the dashboard, because a late stop is safe and a lost one
+is not.
+
 Safeguards on the network paths:
 
 | Safeguard | Behavior |
