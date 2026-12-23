@@ -246,6 +246,7 @@ ISOLATED_TARGETS=(
     packages/openral_foxglove_bringup/test/test_layout.py
     packages/openral_hal_node/test/test_lifecycle_estop_real_adapters.py
     packages/openral_hal_node/test/test_lifecycle_estop_safety.py
+    packages/openral_hal_node/test/test_lifecycle_estop_while_inactive.py
     packages/openral_hal_node/test/test_lifecycle_node.py
     packages/openral_hal_node/test/test_lifecycle_slot_group_stop_boundary.py
     packages/openral_hal_node/test/test_mobile_base_helpers.py

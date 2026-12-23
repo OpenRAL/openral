@@ -38,10 +38,11 @@ ROS 2 imports are deferred so this module imports cleanly without a
 live ROS 2 install (pure-Python CI / linting).
 
 Lifecycle transitions:
-``configure`` → ``_create_hal`` + ``connect()`` → ``on_configure_post_hal``.
-``activate`` → start joint-state timer + safe_action/estop subs → ``on_activate_post_subs``.
-``deactivate`` → ``on_deactivate_pre_teardown`` → stop timers / destroy subs+pubs.
-``cleanup`` → ``on_cleanup_pre_disconnect`` → ``disconnect()``.
+``configure`` → e-stop subs → ``_create_hal`` + ``connect()`` → ``on_configure_post_hal``.
+``activate`` → start joint-state timer + safe_action sub → ``on_activate_post_subs``.
+``deactivate`` → ``on_deactivate_pre_teardown`` → stop timers / destroy subs+pubs
+(the e-stop subs stay: the robot is still connected).
+``cleanup`` → ``on_cleanup_pre_disconnect`` → ``disconnect()`` → destroy the e-stop subs.
 ``shutdown`` → force-disconnect.
 
 Example (manifest-driven, the preferred path)::
@@ -837,6 +838,10 @@ if _ROS2_AVAILABLE:
             self._heartbeat: Any = None
             # CLAUDE.md §1.1 — estop latch.
             self._estopped: bool = False
+            # Set while configured but not active: a release is kept for the next activate,
+            # so an inactive robot can be stopped but never re-energised.
+            self._holds_releases: bool = False
+            self._release_held: bool = False
             # ADR-0140: which /openral/estop_cleared may release this node's latch.
             from openral_core.stop_epoch import StopEpochGate
 
@@ -1156,6 +1161,8 @@ if _ROS2_AVAILABLE:
             """Construct + connect the HAL, wire the heartbeat, then run post-hook."""
             result = TransitionCallbackReturn.FAILURE
             try:
+                # Before connect: a stop that arrives while it runs is queued, not lost.
+                self._open_stop_inputs()
                 result = self._configure_hal()
                 return result
             finally:
@@ -1165,6 +1172,61 @@ if _ROS2_AVAILABLE:
                 # drives) so a retry does not stack a second one on the graph.
                 if result != TransitionCallbackReturn.SUCCESS:
                     self._release_interbotix_transport()
+                    if self._hal is None:  # a HAL left connected must still hear a stop
+                        self._close_stop_inputs()
+
+        def _open_stop_inputs(self) -> None:
+            """Open the e-stop publisher and subscriptions, from configure until cleanup.
+
+            CLAUDE.md §1.1, defence in depth. They outlive activation because the
+            hardware does: an inactive HAL is connected, with torque or controllers
+            still on, so it must hear ``/openral/estop``. Commands do not:
+            ``/openral/safe_action`` is subscribed only while active.
+            """
+            from openral_msgs.msg import EstopCleared, SafetyStatus
+            from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+            from std_msgs.msg import Empty
+
+            self._close_stop_inputs()
+            self._holds_releases = True
+            estop_qos = QoSProfile(
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.VOLATILE,
+                depth=10,
+            )
+            self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos)
+            self._estop_sub = self.create_subscription(
+                Empty, "/openral/estop", self._on_estop, estop_qos
+            )
+            # The safety kernel's release (ADR-0140): published on every reset or jog start
+            # it accepts, naming the newest stop it covers. Without it this node would stay
+            # latched after /openral/estop_reset until a restart.
+            self._estop_reset_sub = self.create_subscription(
+                EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+            )
+            # ADR-0140: the kernel's latched status carries the stop count a release must
+            # cover, and latches this node for a stop whose /openral/estop never reached it.
+            self._safety_status_sub = self.create_subscription(
+                SafetyStatus,
+                "/openral/safety_status",
+                self._on_safety_status,
+                QoSProfile(
+                    reliability=QoSReliabilityPolicy.RELIABLE,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    depth=16,
+                ),
+            )
+
+        def _close_stop_inputs(self) -> None:
+            """Destroy what ``_open_stop_inputs`` opened; idempotent. The latch is kept."""
+            for attr in ("_estop_sub", "_estop_reset_sub", "_safety_status_sub"):
+                sub = getattr(self, attr)
+                if sub is not None:
+                    self.destroy_subscription(sub)
+                    setattr(self, attr, None)
+            if self._estop_pub is not None:
+                self.destroy_publisher(self._estop_pub)
+                self._estop_pub = None
 
         def _release_interbotix_transport(self) -> None:
             """Close the Interbotix transport and disconnect the HAL it was attached to."""
@@ -1248,18 +1310,14 @@ if _ROS2_AVAILABLE:
         @log_lifecycle_errors
         def on_activate(self, state: object) -> TransitionCallbackReturn:
             """Open the standard publishers + subscribers + timer."""
-            from openral_msgs.msg import (
-                ActionChunk,
-                EstopCleared,
-                SafetyStatus,
-            )
+            from openral_msgs.msg import ActionChunk
             from rclpy.qos import (
                 QoSDurabilityPolicy,
                 QoSProfile,
                 QoSReliabilityPolicy,
             )
             from sensor_msgs.msg import JointState as RosJointState
-            from std_msgs.msg import Empty, UInt64
+            from std_msgs.msg import UInt64
 
             control_qos = QoSProfile(
                 reliability=QoSReliabilityPolicy.RELIABLE,
@@ -1362,37 +1420,6 @@ if _ROS2_AVAILABLE:
                 self._on_safe_action,
                 chunk_qos,
             )
-            # CLAUDE.md §1.1 — defense-in-depth estop.
-            estop_qos = QoSProfile(
-                reliability=QoSReliabilityPolicy.RELIABLE,
-                durability=QoSDurabilityPolicy.VOLATILE,
-                depth=10,
-            )
-            self._estop_sub = self.create_subscription(
-                Empty, "/openral/estop", self._on_estop, estop_qos
-            )
-            self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos)
-            # Reset-cleared broadcast (symmetric to /openral/estop). The estop
-            # TRIGGER is a topic every node latches on, but reset was a
-            # kernel-only service, so the HAL stayed latched after
-            # /openral/estop_reset — the robot never resumed until a restart.
-            # The safety kernel's release (ADR-0140): published on every reset or jog start
-            # it accepts, naming the newest stop it covers.
-            self._estop_reset_sub = self.create_subscription(
-                EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
-            )
-            # ADR-0140: the kernel's latched status carries the stop count a release must
-            # cover, and latches this node for a stop whose /openral/estop never reached it.
-            self._safety_status_sub = self.create_subscription(
-                SafetyStatus,
-                "/openral/safety_status",
-                self._on_safety_status,
-                QoSProfile(
-                    reliability=QoSReliabilityPolicy.RELIABLE,
-                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-                    depth=16,
-                ),
-            )
             self._arm_tracking_watch()
             rate_hz: float = (
                 self.get_parameter("publish_rate_hz").get_parameter_value().double_value
@@ -1426,10 +1453,17 @@ if _ROS2_AVAILABLE:
             # up (it may publish odom via ``self._mobile_base``). Sim HALs only.
             if result == TransitionCallbackReturn.SUCCESS and self._proprio is not None:
                 self._start_publisher_thread(max(rate_hz, 1.0))
+            if result == TransitionCallbackReturn.SUCCESS:
+                self._apply_held_release()
             return result
 
         def on_deactivate(self, state: object) -> TransitionCallbackReturn:
-            """Stop timers + tear down subs/pubs. Calls the pre-teardown hook first."""
+            """Stop timers + tear down subs/pubs. Calls the pre-teardown hook first.
+
+            The e-stop inputs stay open (``_open_stop_inputs``): the robot is still
+            connected and may be energised until cleanup.
+            """
+            self._holds_releases = True
             # Stop the proprio publisher thread before tearing down the
             # publishers it writes to.
             self._stop_publisher_thread()
@@ -1442,19 +1476,9 @@ if _ROS2_AVAILABLE:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
-            for sub in (
-                self._safe_action_sub,
-                self._estop_sub,
-                self._estop_reset_sub,
-                self._safety_status_sub,
-            ):
-                if sub is not None:
-                    self.destroy_subscription(sub)
-            self._safe_action_sub = self._estop_sub = None
-            self._estop_reset_sub = self._safety_status_sub = None
-            if self._estop_pub is not None:
-                self.destroy_publisher(self._estop_pub)
-                self._estop_pub = None
+            if self._safe_action_sub is not None:
+                self.destroy_subscription(self._safe_action_sub)
+                self._safe_action_sub = None
             self._tracking = None
             if self._action_applied_pub is not None:
                 self.destroy_publisher(self._action_applied_pub)
@@ -1492,6 +1516,7 @@ if _ROS2_AVAILABLE:
                     transport.close()
             self._ros_control_transport = None
             self._interbotix_transport = None
+            self._close_stop_inputs()
             return TransitionCallbackReturn.SUCCESS
 
         def on_shutdown(self, state: object) -> TransitionCallbackReturn:
@@ -2250,6 +2275,7 @@ if _ROS2_AVAILABLE:
 
         def _latch_for_stop(self) -> None:
             """Latch and stop; idempotent while latched."""
+            self._release_held = False  # granted before this stop
             if self._estopped:
                 return
             self._estopped = True
@@ -2433,6 +2459,24 @@ if _ROS2_AVAILABLE:
                 return
             if not self._estopped:
                 return
+            if self._holds_releases:
+                self._release_held = True
+                self.get_logger().warning(
+                    "openral_hal.estop_clear_held: this node is not active, so the robot stays "
+                    "stopped; the release is applied when it is activated."
+                )
+                return
+            self._release_latch()
+
+        def _apply_held_release(self) -> None:
+            """On activate: apply a release accepted while inactive, unless a stop followed it."""
+            self._holds_releases = False
+            if self._release_held:
+                self._release_held = False
+                self._release_latch()
+
+        def _release_latch(self) -> None:
+            """Re-arm the HAL as its recovery policy allows, then drop the latch."""
             self._stop_stale_motion("estop_cleared")
 
             from openral_hal.protocol import (

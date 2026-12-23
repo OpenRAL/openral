@@ -213,6 +213,12 @@ after `reset_estop()` succeeds; `RESTART_REQUIRED` adapters reject
 `/openral/estop_cleared` and need a fresh lifecycle start and alignment — the
 procedure is in each `robots/<robot>/README.md` under "E-stop and recovery".
 
+The node listens to `/openral/estop` from the start of `configure` until `cleanup`, not only
+while active: a configured or deactivated HAL is still connected and may hold torque. A stop
+that arrives while `connect()` runs is applied right after it. A release that arrives while
+the node is not active is held (`openral_hal.estop_clear_held`) and applied on the next
+`activate`, unless another stop came in between.
+
 ### SO-100/SO-101: torque off when the HAL process dies
 
 `estop()` and `disconnect()` cut torque from inside the HAL process, so a
