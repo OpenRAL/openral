@@ -103,6 +103,10 @@ for more than 3 s is reported as unknown, not safe.
 `_raise_if_safety_aborted(where)` is the one guard every blocking wait calls. It raises
 `ROSEStopRequested`, which ends the goal as `FAILURE_SAFETY_ESTOP`.
 
+A stop ends the running goal for good, even one that was loading its skill or computing a step
+while the stop and its reset both happened: it never commands the robot after the reset
+(`_goal_stopped`). A goal sent after the reset runs.
+
 | Wait | What a stopped safety layer starves |
 |---|---|
 | `ROSPublishingHAL._wait_for_group_applied` | `/openral/action_applied` goes silent |
