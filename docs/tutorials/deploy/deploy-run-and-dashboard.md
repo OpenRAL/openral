@@ -11,10 +11,16 @@ against your robot, driven by a `DeployScene` YAML.
 ## Prerequisites
 
 ```bash
-just bootstrap && just sync   # always `just sync`; see docs/contributing/toolchain.md
-uv run openral install ros    # the ROS 2 graph deploy run launches
+just bootstrap && just sync   # installs ROS 2 too; always `just sync`, never bare `uv sync`
+source /opt/ros/jazzy/setup.bash
+just ros2-build               # builds the ROS packages into install/
+source install/setup.bash     # in every new terminal, after the line above
 uv run openral doctor         # confirm ROS 2, GPU, USB and the reasoner
 ```
+
+`deploy sim` and `deploy run` stop with "`ros2` not found on PATH" or a missing package
+when the workspace is not built or not sourced. `--dry-run` does not need it. Build again
+after you change a ROS package or pull.
 
 **A robot manifest.** Each robot has a `RobotDescription` at
 [`robots/<robot_id>/robot.yaml`](https://github.com/OpenRAL/openral/blob/master/robots/).
@@ -151,6 +157,7 @@ Two cheaper checks first:
 
 ```bash
 uv run openral deploy sim --config scenes/deploy/so100_pick_cube.yaml --dry-run
+export OPENRAL_UNIT_SERIAL=<serial>    # deploy validate and deploy run need it
 uv run openral deploy validate --config scenes/deploy/so100_pick_cube.yaml
 ```
 
@@ -350,7 +357,7 @@ For headless runs use `--no-dashboard`. To run the dashboard on its own, start
 | Symptom | Fix |
 | --- | --- |
 | `ROSCapabilityMismatch` from `build_hal` | The robot has no `hal.real`; use `deploy sim`, or pick one of the 13 real robots. |
-| `deploy run` refuses to start | A real deploy needs the unit serial (`OPENRAL_UNIT_SERIAL`) and, for multi-unit robots, a selected unit (`OPENRAL_ROBOT_UNIT`). Run `deploy validate` first. |
+| `deploy run` refuses to start | A real deploy needs the unit serial (`OPENRAL_UNIT_SERIAL`) and, for multi-unit robots, a selected unit (`OPENRAL_ROBOT_UNIT`). Then `deploy validate`, which needs the same two, lists what else is missing. |
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
