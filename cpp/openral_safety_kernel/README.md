@@ -293,7 +293,8 @@ offered, and the default verdict is refuse. Base dofs are not jogged (the kernel
 ### Per-control-mode magnitude bounds
 
 `validate()` bounds every row of the chunk's horizon. A per-mode chunk's row stride is its own
-`n_dof` (6 twist/delta, 7 pose, 1 scalar), never the robot's joint count. Bounds come from the
+`n_dof` (6 twist/delta, 7 pose, 1 scalar), never the robot's joint count. A twist or delta row that
+is not exactly 6 wide is refused (`KIND_CONTROLLER`). Bounds come from the
 manifest's `safety:` block; an undeclared bound is `+inf`, so the check is a no-op for it.
 
 | Mode | Bound | Manifest field | Evidence |
