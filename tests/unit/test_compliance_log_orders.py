@@ -162,6 +162,18 @@ class Robot(RuleBasedStateMachine):
         self.damaged = self.state_broken = True
 
     @rule()
+    def ran_0_4_0(self) -> None:
+        """The state then had only counts, and there was no ``head`` or ``lost_tail``."""
+        path = self.root / "ship.state"
+        if path.exists() and not self.state_broken:
+            state = json.loads(path.read_text())
+            if counts := {k: n for k, n in state.items() if isinstance(n, int)}:
+                path.write_text(json.dumps(counts))
+        for cls in _CLASSES:
+            for name in ("head", "lost_tail"):
+                (self.root / "recorder" / cls.value / name).unlink(missing_ok=True)
+
+    @rule()
     def prune(self) -> None:
         """As ``openral compliance prune``."""
         doomed = prunable(self.root, self._today())

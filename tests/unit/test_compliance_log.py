@@ -618,20 +618,45 @@ def test_new_lines_in_the_place_of_lost_ones_are_shipped(tmp_path: Path, old_sta
     assert unshipped(tmp_path, [seg]) == []
 
 
-def test_a_ship_state_of_line_counts_goes_on_where_it_was(tmp_path: Path) -> None:
+def _only_counts(root: Path) -> None:
+    """``ship.state`` as 0.4.0 wrote it: line counts and nothing else."""
+    state = json.loads((root / "ship.state").read_text())
+    counts = {key: n for key, n in state.items() if isinstance(n, int)}
+    (root / "ship.state").write_text(json.dumps(counts))
+
+
+def test_a_ship_state_of_line_counts_sends_all_once_more(tmp_path: Path) -> None:
     _fill(tmp_path)
     _ship(tmp_path, FlakyCollector(ok=100))
-    state = json.loads((tmp_path / "ship.state").read_text())
-    counts = {key: n for key, n in state.items() if isinstance(n, int)}
-    assert len(counts) == 4
-    (tmp_path / "ship.state").write_text(json.dumps(counts))
+    _only_counts(tmp_path)
+    segments = sorted(tmp_path.rglob("*.jsonl"))
     assert verify(tmp_path) == []
-    assert unshipped(tmp_path, sorted(tmp_path.rglob("*.jsonl"))) == []
-    late = FlakyCollector(ok=100)
-    assert _ship(tmp_path, late) == (0, []), "nothing goes twice"
+    assert unshipped(tmp_path, segments) == segments
+    first, late = FlakyCollector(ok=2), FlakyCollector(ok=100)
+    assert _ship(tmp_path, first) == (2, []), "no problem to report"
+    assert _ship(tmp_path, late) == (2, []), "each once"
+    assert unshipped(tmp_path, segments) == []
+    assert _ship(tmp_path, late) == (0, [])
+
+
+def test_lines_0_4_0_wrote_over_lost_ones_are_shipped(tmp_path: Path) -> None:
+    """It shipped 5, lost 2 and wrote 4 more, and kept no ``head`` that would tell."""
     emitter, _ = _emitter(tmp_path)
-    _stop(emitter)
-    assert _ship(tmp_path, late)[0] == 1
+    for _ in range(5):
+        _stop(emitter)
+    first, last = FlakyCollector(ok=100), FlakyCollector(ok=100)
+    _ship(tmp_path, first)
+    _only_counts(tmp_path)
+    seg = _segment(tmp_path, _STOPS)
+    _cut(seg, 3)
+    (seg.parent / "head").unlink()
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(4):
+        _stop(emitter)
+    (seg.parent / "head").unlink()
+    assert unshipped(tmp_path, [seg]) == [seg]
+    _ship(tmp_path, last)
+    assert _ids(tmp_path) <= _got(first, last)
 
 
 @pytest.mark.parametrize("text", [b"", b'{"recorder/ai_log', b"[]", b'{"a": "b"}', b"\x00" * 64])

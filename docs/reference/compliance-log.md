@@ -173,7 +173,9 @@ retry), pass as an outage.
 where it was (a power cut took it, and new records may be in its place), `ship` sends the segment
 again from its first line; the receiver drops duplicates by `record_id`. The state is saved every
 100 records, so a killed run re-sends at most that many. If the file is damaged, `ship` says so and
-sends everything again. A `ship.state` from an earlier release goes on where it was.
+sends everything again. A `ship.state` of 0.4.0
+has only line counts, which do not show whether lost lines were replaced, so after the update every
+record is sent once more. A collector that does not drop duplicates by `record_id` stores them twice.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.

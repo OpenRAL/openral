@@ -811,12 +811,12 @@ class _ShipState(BaseModel):
     """``<root>/ship.state``: what the collector has, by segment (its path under the root).
 
     Top-level keys are segments, each with the number of its first lines that are done: the
-    collector accepted them, or no release could read them (``skipped``). Files from before
-    ``last`` hold only those counts.
+    collector accepted them, or no release could read them (``skipped``).
 
     Attributes:
         last: Hash of the last done line of each segment. Written once a collector has accepted
-            a record; without it, the counts alone tell.
+            a record. 0.4.0 kept only the counts, which prove nothing: those segments are sent
+            once more.
         skipped: Indexes of done lines that could not be read; tried again on every run.
         lost: How many shipped lines each segment has been found to miss.
     """
@@ -843,7 +843,7 @@ class _ShipState(BaseModel):
         """How many lines of the segment were done when the state was saved."""
         return self.__pydantic_extra__.get(key, 0)
 
-    def done(self, key: str, seg: Path, lines: list[bytes]) -> int:
+    def done(self, key: str, lines: list[bytes]) -> int:
         """How many of the segment's ``lines`` are done; 0 when that is not certain.
 
         A power cut can take shipped lines, and new records can take their place before
@@ -851,11 +851,9 @@ class _ShipState(BaseModel):
         does: its hash covers, through ``prev_hash``, every line before it.
         """
         count = self.count(key)
-        if count > len(lines):
+        if not 0 < count <= len(lines):
             return 0
-        if (last := (self.last or {}).get(key)) is None:  # a state from before ``last``
-            return 0 if (seg.parent / "lost_tail").exists() else count
-        return count if count and _line_hash(lines[count - 1]) == last else 0
+        return count if _line_hash(lines[count - 1]) == (self.last or {}).get(key) else 0
 
     def missing(self, key: str, lines: list[bytes]) -> int:
         """At least how many shipped lines ``lines`` no longer holds."""
@@ -944,7 +942,7 @@ def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
     for seg in sorted(segments):
         lines = _lines(seg)
         if any(k.parent == seg.parent for k in kept) or (
-            state.done(str(seg.relative_to(root)), seg, lines) < len(lines)
+            state.done(str(seg.relative_to(root)), lines) < len(lines)
         ):
             kept.append(seg)
     return kept
@@ -963,7 +961,7 @@ def undelivered(root: str | Path, segments: list[Path]) -> int:
     root = Path(root)
     state = _ship_state(root) or _ShipState()
     return sum(
-        len(lines) - state.done(str(seg.relative_to(root)), seg, lines)
+        len(lines) - state.done(str(seg.relative_to(root)), lines)
         for seg in segments
         for lines in [_lines(seg)]
     )
@@ -994,6 +992,9 @@ def ship(
     * Shipped lines that are gone from a segment. Told once, by the run that finds it (``verify``
       goes on reporting it); what the segment holds now is sent again from its first line.
     * A ``ship.state`` that cannot be read: every record is sent again.
+
+    A ``ship.state`` of 0.4.0 has counts without hashes: every record is sent once more, which is
+    logged and no problem.
     """
     root = Path(root)
 
@@ -1054,10 +1055,12 @@ def _resume(
             "the rest is sent again"
         )
         state.lost[key] = state.lost.get(key, 0) + gone
-    done = state.done(key, seg, lines)
-    if done:
-        state.pass_line(key, done - 1, lines[done - 1])  # adds ``last`` to an older state
-    else:
+    done = state.done(key, lines)
+    if not done:
+        if state.count(key) and key not in (state.last or {}):
+            _LOG.info(
+                "compliance_log.ship_state_without_hashes", segment=str(seg), again=len(lines)
+            )
         state.forget(key)
     return done
 
