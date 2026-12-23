@@ -46,6 +46,7 @@ from openral_rskill._vla_core import (
     hf_download_cached_first,
     local_snapshot_dir,
     split_repo_revision,
+    split_repo_revision_or_main,
 )
 from openral_rskill.backend_registry import (
     maybe_attach_pro_hooks,
@@ -105,6 +106,7 @@ __all__ = [
     "resolve_runtime_backend",
     "search_hub_rskills",
     "split_repo_revision",
+    "split_repo_revision_or_main",
     "validate_skill_ref",
 ]
 __version__ = _pkg_version("openral-rskill")

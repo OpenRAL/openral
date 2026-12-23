@@ -291,7 +291,7 @@ _One SAM 3 per process: a refcounted cache keyed by `(weights_source, device)` a
 - `SAM3_FORWARD_LOCK` (L33) — process-wide `threading.Lock` held around every SAM 3 forward pass (detector and tracker).
 - `class SharedSam3` (L40) — Dataclass: one loaded SAM 3 — `key`, `torch`, `device`, `dtype`, `model` (`Sam3Model`), `processor`, `tracker_model` / `tracker_processor` (`None` until asked for), `users`.
 - `acquire_sam3(weights_source, device="auto", *, tracker=False) -> SharedSam3` (L67) — Loads `Sam3Model` + `Sam3Processor` on first use (bf16 on CUDA), and with `tracker=True` a `Sam3TrackerModel` + `Sam3TrackerProcessor` whose backbone is replaced by the detector's; counts the user. Raises `ROSRuntimeError` without torch / transformers.
-- `release_sam3(entry) -> None` (L175) — Drops one user; the last frees the model (and the CUDA cache).
+- `release_sam3(entry) -> None` (L174) — Drops one user; the last frees the model (and the CUDA cache).
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_segmenter.py`
 _SAM 3 point / box segmenter — `engine: sam3_hf` (`rskills/sam3-grasped-object-mask`). `Sam2Segmenter`'s public surface and prompt validation on `Sam3TrackerModel`, from the shared SAM 3._

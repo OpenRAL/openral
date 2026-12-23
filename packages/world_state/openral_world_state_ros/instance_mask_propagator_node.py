@@ -54,6 +54,8 @@ CLOCK_RESET_NS = 1_000_000_000
 ROLES = {"target", "destination"}
 _V = load_tracking_thresholds().vision  # memory_s, orphan_s, re-seed and drift rules
 WEIGHTS = "facebook/sam2.1-hiera-small"
+#: The commit rskill-sam2_1-any-grasped_object_mask pins (tests/unit/test_weight_revision_pins.py).
+WEIGHTS_REVISION = "ee5bba1d82bb8749febdf90f45e84b687142ba03"
 
 
 def quat_xyzw_to_r(q: tuple[float, float, float, float]) -> NDArray[Any]:
@@ -311,12 +313,16 @@ def main() -> None:  # noqa: PLR0915  # reason: one node, its callbacks share th
 
         def on_configure(self, state: object) -> TransitionCallbackReturn:
             if not sam:
-                v_model: Any = Sam2VideoModel.from_pretrained(WEIGHTS)  # .to typing varies
+                v_model: Any = Sam2VideoModel.from_pretrained(
+                    WEIGHTS, revision=WEIGHTS_REVISION
+                )  # .to typing varies
                 sam["v"] = v_model.to(dev, dtype=dt)
-                sam["vp"] = Sam2VideoProcessor.from_pretrained(WEIGHTS)
-                i_model: Any = Sam2Model.from_pretrained(WEIGHTS)  # .to typing varies
+                sam["vp"] = Sam2VideoProcessor.from_pretrained(WEIGHTS, revision=WEIGHTS_REVISION)
+                i_model: Any = Sam2Model.from_pretrained(
+                    WEIGHTS, revision=WEIGHTS_REVISION
+                )  # .to typing varies
                 sam["i"] = i_model.to(dev, dtype=dt)
-                sam["ip"] = Sam2Processor.from_pretrained(WEIGHTS)
+                sam["ip"] = Sam2Processor.from_pretrained(WEIGHTS, revision=WEIGHTS_REVISION)
             reliable_1 = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
             self.tf_buf = tf2_ros.Buffer()
             self.tf_listener = tf2_ros.TransformListener(self.tf_buf, self)
