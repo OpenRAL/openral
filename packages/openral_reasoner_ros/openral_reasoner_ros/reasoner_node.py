@@ -249,10 +249,9 @@ except ImportError:  # pragma: no cover
     IDLTransition = None
 
 # std_msgs ships with ROS 2 Jazzy; this is the empty payload the
-# ``ral skill install`` / ``ral skill remove`` CLI fires on
-# ``/openral/skill_registry_changed`` to invalidate the reasoner's
-# palette ("palette ... refreshed on
-# /openral/skill_registry_changed").
+# deploy launch (tools/wait_for_action_and_signal_palette.py) fires on
+# ``/openral/skill_registry_changed`` to make the reasoner rebuild its
+# palette.
 try:  # pragma: no cover — gated by sourced ROS install
     from std_msgs.msg import Empty as IDLEmpty
 except ImportError:  # pragma: no cover
@@ -302,8 +301,9 @@ _QOS_PROMPT = QoSProfile(
     reliability=QoSReliabilityPolicy.RELIABLE,
     durability=QoSDurabilityPolicy.VOLATILE,
 )
-# /openral/skill_registry_changed is a rare event (a ral skill install /
-# remove fires it once) — RELIABLE+TRANSIENT_LOCAL so a late-subscribing
+# /openral/skill_registry_changed is a rare event (the deploy launch fires it
+# once a late action server is up; no CLI command publishes it):
+# RELIABLE+TRANSIENT_LOCAL so a late-subscribing
 # reasoner doesn't miss the most recent invalidation.
 _QOS_REGISTRY_CHANGED = QoSProfile(
     history=QoSHistoryPolicy.KEEP_LAST,
@@ -925,9 +925,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             palette; ``None`` leaves the palette fixed and logs a warning on
             each refresh event.
         commercial_deployment: Forwarded to ``build_tool_palette`` on every
-            refresh — when ``True``, skills with
-            ``RSkillManifest.is_commercial_use_allowed`` ``False`` are
-            filtered out (defense-in-depth, CLAUDE.md §1.9).
+            refresh: ``True`` drops the skills the runner would refuse for
+            their license. ``None`` reads ``OPENRAL_COMMERCIAL_DEPLOYMENT``.
     """
 
     def __init__(  # noqa: PLR0915  # reason: lifecycle node wires many subsystems in one ctor; one attr over the 50-statement threshold
@@ -938,7 +937,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         client: ToolUseClient | None = None,
         palette: ToolPalette | None = None,
         robot_capabilities: RobotCapabilities | None = None,
-        commercial_deployment: bool = False,
+        commercial_deployment: bool | None = None,
         spatial_memory: SpatialMemoryQuerier | None = None,
     ) -> None:
         """Initialise without rclpy I/O; resources opened in on_configure.
@@ -1715,8 +1714,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 )
 
         # Palette is rebuilt on every
-        # /openral/skill_registry_changed event (fired by
-        # `ral skill install|remove`). Empty payload — the topic is
+        # /openral/skill_registry_changed event (fired by the
+        # deploy launch, not by the CLI). Empty payload — the topic is
         # the signal. std_msgs/Empty may be absent on hosts without
         # a sourced ROS install; that's the same gate as the IDL
         # imports above, so we re-check here.
@@ -2813,7 +2812,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _on_skill_registry_changed(self, msg: Any) -> None:
         """Rebuild the tool palette from the local rSkill registry.
 
-        Fired by ``ral skill install|remove``. Walks the on-disk registry,
+        Fired by the deploy launch once a late action server is up; the CLI's
+        ``rskill install`` does not publish it. Walks the on-disk registry,
         loads each ``RSkillManifest``, and runs
         ``build_tool_palette`` against the active
         ``robot_capabilities``, then calls ``set_palette``.

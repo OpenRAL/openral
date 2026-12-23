@@ -60,6 +60,7 @@ from openral_core import (
 )
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
+from openral_core.licensing import commercial_deployment_from_env
 from openral_core.schemas import ControlMode, JointType
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
@@ -72,7 +73,7 @@ from openral_rskill.execution_budget import (
     ExecutionBudget,
     node_execution_budget,
 )
-from openral_rskill.loader import commercial_deployment, missing_resource_error
+from openral_rskill.loader import missing_resource_error
 
 if TYPE_CHECKING:
     from openral_core.schemas import (
@@ -2563,7 +2564,7 @@ if _ROS2_AVAILABLE:
                     prompt_metadata_json=prompt_metadata_json,
                     goal_params_json=goal_params_json,
                     description=self._description,
-                    commercial_deployment=commercial_deployment(),
+                    commercial_deployment=commercial_deployment_from_env(),
                     ros_node=self,
                 )
             try:
@@ -2580,7 +2581,7 @@ if _ROS2_AVAILABLE:
             check_manifest_gates(
                 manifest,
                 description=self._description,
-                commercial_deployment=commercial_deployment(),
+                commercial_deployment=commercial_deployment_from_env(),
                 scene_gripper_convention=scene_convention or None,
             )
 
@@ -4761,7 +4762,7 @@ if _ROS2_AVAILABLE:
                     else None
                 )
                 if resolved is not None:
-                    _check_home_skill(resolved.manifest, commercial_deployment())
+                    _check_home_skill(resolved.manifest, commercial_deployment_from_env())
                 skill = self._build_and_check(
                     rskill_id=skill_id,
                     revision="",
@@ -8002,7 +8003,6 @@ def _make_policy_adapter_skill(
             # Lets a deploy_sim vs sim_run side-by-side compare the exact
             # bytes the rldx adapter sees on each path without writing a
             # production code path.
-            import os  # reason: defer to keep import light
 
             _dump_env = os.environ.get("OPENRAL_DUMP_OBS_TICK", "").strip()
             self._dump_ticks: set[int] = set()

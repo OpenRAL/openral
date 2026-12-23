@@ -74,7 +74,7 @@ The hooks never sync `.venv` (`UV_NO_SYNC=1`), so they run against the environme
 | `just test-integration` | ROS-gated integration tests (ROS sourced) |
 | `just test-ros-live` | live-ROS suite ([CI overview](ci.md#docker-build-and-the-live-ros-suite)) |
 | `just test-sim`, `just hal-twin-sweep` | sim tier and the every-HAL digital-twin sweep (real weights / GPU as needed) |
-| `just lint` | `ruff check`, `ruff format --check`, `tools/run_mypy.sh`, the [methods-index check](../METHODS.md) (`refresh_methods_linenos.py --check --coverage`), `gen_nav2_visual.py --check`, `gen_ros_topic_graph.py --check`, `check_no_pro_imports.py` |
+| `just lint` | `ruff check`, `ruff format --check`, `tools/run_mypy.sh`, the [methods-index check](../METHODS.md) (`refresh_methods_linenos.py --check --coverage`), `gen_nav2_visual.py --check`, `gen_ros_topic_graph.py --check`, `check_no_pro_imports.py`, `check_import_contract.py` (no new dependency between packages) |
 | `just fmt` | `ruff format .` |
 | `just schema-export` | regenerate `docs/reference/schemas/*.json`; commit them when you change a Pydantic model (`uv run python tools/schema_export.py --check` is the drift check) |
 | `just ros2-build` / `ros2-test` | `colcon build` / `colcon test` of the ROS workspace; source ROS first, then `install/setup.bash` |

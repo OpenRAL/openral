@@ -178,3 +178,19 @@ def test_dashboard_store_picks_up_world_pointcloud_span() -> None:
     assert pc["png_b64"] == "iVBORw0KGgo="
     assert pc["source_node"] == "openral_octomap_server"
     assert pc["ts_unix"]
+
+
+def test_transform_normalises_the_quaternion() -> None:
+    """A rotation read off TF need not be exactly unit length; it must not scale the cloud."""
+    from types import SimpleNamespace
+
+    from openral_runner.world_cloud_bridge import _apply_transform
+
+    points = np.array([[2.0, 0.0, 0.0]], dtype=np.float32)
+    tf = SimpleNamespace(
+        transform=SimpleNamespace(
+            translation=SimpleNamespace(x=0.0, y=0.0, z=1.0),
+            rotation=SimpleNamespace(x=0.0, y=0.0, z=0.8, w=0.8),  # 90 deg yaw, norm 1.13
+        )
+    )
+    np.testing.assert_allclose(_apply_transform(points, tf), [[0.0, 2.0, 1.0]], atol=1e-6)

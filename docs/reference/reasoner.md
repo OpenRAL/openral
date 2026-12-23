@@ -170,7 +170,9 @@ Rules the ROS node applies on top of the core (parameters and wiring are in the 
 The palette ([`openral_reasoner.palette.ToolPalette`](https://github.com/OpenRAL/openral/blob/master/python/reasoner/src/openral_reasoner/palette.py))
 is built at `on_configure` and **rebuilt on `/openral/skill_registry_changed`**
 (`std_msgs/Empty`; the deploy launch fires it once a late action server such as
-Nav2's `/navigate_to_pose` appears). `build_tool_palette()` filters
+Nav2's `/navigate_to_pose` appears; `openral rskill install` does not publish it, so
+after installing a skill on a running robot, publish the topic or restart the deploy).
+`build_tool_palette()` filters
 installed rSkills by:
 
 - `RobotCapabilities` flags (`capabilities_required` ⊆ robot capabilities),
@@ -186,7 +188,9 @@ detectors are surfaced as `continuous_detectors` so the LLM knows what is alread
 tracked and reaches for `locate_in_view` only outside that coverage.
 
 The palette is closed: the LLM cannot dispatch a skill that isn't installed,
-capability-matched, and licensed.
+capability-matched, and licensed. The licence rule is the runner's own
+(`openral_core.license_blocks_loading`): with `OPENRAL_COMMERCIAL_DEPLOYMENT=1` a
+non-commercial skill is not offered unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
 
 **The robot's rSkill set.** A robot that declares a set (`OPENRAL_RSKILLS`, the robot's
 rSkill list on openral.com, applied as an account setting) gets a palette of exactly that

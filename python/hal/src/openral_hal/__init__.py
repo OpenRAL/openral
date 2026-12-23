@@ -66,6 +66,9 @@ HAL entrypoints. Real-only platforms (Galaxea A1) publish one
 description directly until a licensed digital-twin asset is available.
 """
 
+from typing import TYPE_CHECKING
+
+from openral_hal import panda_mobile as _panda_mobile
 from openral_hal.aloha import (
     ALOHA_DESCRIPTION,
     ALOHA_REAL_DESCRIPTION,
@@ -89,11 +92,7 @@ from openral_hal.h1 import H1_DESCRIPTION, H1MujocoHAL
 from openral_hal.h2 import H2_DESCRIPTION, H2MujocoHAL
 from openral_hal.openarm import OPENARM_DESCRIPTION, OpenArmMujocoHAL
 from openral_hal.openarm_real import OPENARM_REAL_DESCRIPTION, OpenArmRealHAL
-from openral_hal.panda_mobile import (
-    PANDA_MOBILE_BASE_JOINT_NAMES,
-    PANDA_MOBILE_JOINT_NAMES,
-    PandaMobileHAL,
-)
+from openral_hal.panda_mobile import PandaMobileHAL
 from openral_hal.protocol import (
     HAL,
     EStopRecovery,
@@ -146,6 +145,9 @@ from openral_hal.ur_real import (
     UR10e_REAL_DESCRIPTION,
     UR10eRealHAL,
 )
+
+if TYPE_CHECKING:
+    from openral_hal.panda_mobile import PANDA_MOBILE_BASE_JOINT_NAMES, PANDA_MOBILE_JOINT_NAMES
 
 __all__ = [
     "ALOHA_DESCRIPTION",
@@ -218,3 +220,10 @@ __all__ = [
     "ur10e_with_sensors",
     "urdf_joint_names",
 ]
+
+
+def __getattr__(name: str) -> object:
+    # Read from robots/panda_mobile/robot.yaml, which a wheel install does not have.
+    if name in {"PANDA_MOBILE_BASE_JOINT_NAMES", "PANDA_MOBILE_JOINT_NAMES"}:
+        return getattr(_panda_mobile, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

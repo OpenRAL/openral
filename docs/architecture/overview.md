@@ -36,4 +36,4 @@ Several robots in one scene start with `openral deploy fleet`, part of OpenRAL P
 
 ## Open and Pro seams
 
-Commercial runtimes plug into the open code through four entry-point groups: `openral.runtime_backends`, `openral.policy_attach_hooks`, `openral.detector_tiers` and `openral.pro_modules`. The safety kernel's relaxing exemptions use a separate provider interface. What is Pro: [Design decisions](../decisions.md#licensing-and-commercial-boundary).
+Commercial runtimes plug into the open code through entry-point groups: `openral.runtime_backends`, `openral.policy_attach_hooks`, `openral.detector_tiers`, `openral.depth_estimator_backends` and `openral.pro_modules`. Two more, `openral.policies` and `openral.cli`, are open to any package: a policy adapter and a CLI command group. The safety kernel's relaxing exemptions use a separate provider interface. What is Pro: [Design decisions](../decisions.md#licensing-and-commercial-boundary).

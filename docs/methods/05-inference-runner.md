@@ -27,23 +27,23 @@ _Inference runner Protocol. The structural contract every runner shape satisfies
 ### `python/runner/src/openral_runner/world_cloud_bridge.py`
 _rclpy → OTLP bridge rendering the octomap occupied-voxel cloud (`/octomap_point_cloud_centers`) as a robot-frame oblique "chase-view" PNG for the dashboard `world.pointcloud` card. Pure render core is rclpy-free (tested without ROS)._
 
-- module constant `WORLD_CLOUD_TOPIC_DEFAULT = "/octomap_point_cloud_centers"` — default occupied-voxel-centers PointCloud2 topic (octomap_server). (L48)
-- module constant `_DEFAULT_PUBLISH_INTERVAL_S = 1.0` (L53) — throttle so a busy octomap run doesn't flood the OTLP pipeline.
-- module constant `_DROP_WARN_BURST = 3` (L57) — oversize-cloud warnings emitted verbosely before dropping to a rate-limited cadence.
-- module constant `_DROP_WARN_RATE = 100` (L58) — the 1-in-N rate after `_DROP_WARN_BURST` is exceeded.
-- module constant `_CAM_BACK_M = 2.2` (L63) — oblique chase-camera offset behind the robot in `base_link`.
-- module constant `_CAM_UP_M = 1.6` (L64) — oblique chase-camera offset above the robot in `base_link`.
-- module constant `_CAM_PITCH_DOWN_RAD = 0.45` (L65) — oblique chase-camera downward tilt.
-- module constant `_FOCAL_PX = 320.0` (L66) — chase-camera focal length in pixels, tuned so a ~2 m local box fills a 480x360 frame.
-- module constant `_MIN_CAM_DEPTH_M = 1e-3` (L68) — camera-forward depth below which a point is treated as behind the lens.
-- module constant `_BG_RGB = (16, 20, 28)` (L70) — chase-view canvas background colour.
-- module constant `_ORIGIN_RGB = (240, 240, 255)` (L71) — chase-view origin-marker colour.
-- `crop_points_to_box(points, *, xy_m, z_min, z_max) -> NDArray[float32]` — keep `(N,3)` points inside the local box around base_link. (L74)
-- `distance_to_rgb(dist_m, *, range_max_m) -> tuple[int,int,int]` — near=warm→far=cool color ramp. (L90)
-- `encode_world_cloud_png(points_base, *, range_max_m=4.0, image_w=480, image_h=360, xy_m=2.0, z_min=-0.2, z_max=2.0) -> str` — crop→oblique-pinhole project→rasterize→base64 PNG. Pure; PIL-only. (L137)
-- `world_cloud_span_attributes(*, points_base, frame_id, source_node, range_max_m, xy_m, z_min, z_max) -> dict[str,Any]` — assemble the `openral.world_cloud.*` span attributes. (L210)
-- `class WorldCloudBridge` — Subscribes the voxel cloud, TF2-transforms into `base_frame` (default `base_link`; pass the manifest's own `base_frame` for a fixed-base arm, or lookups silently drop every cloud), throttles to 1 Hz, emits a `world.pointcloud` span. `latched=True` matches octomap's TRANSIENT_LOCAL topic, `False` matches nvblox's VOLATILE ESDF cloud — mismatched durability receives nothing; an unreadable frame is warned and skipped rather than crashing the executor. (L256)
-  - `destroy() -> None` (L333) — Releases the ROS subscription; safe to call multiple times.
+- module constant `WORLD_CLOUD_TOPIC_DEFAULT = "/octomap_point_cloud_centers"` — default occupied-voxel-centers PointCloud2 topic (octomap_server). (L49)
+- module constant `_DEFAULT_PUBLISH_INTERVAL_S = 1.0` (L54) — throttle so a busy octomap run doesn't flood the OTLP pipeline.
+- module constant `_DROP_WARN_BURST = 3` (L58) — oversize-cloud warnings emitted verbosely before dropping to a rate-limited cadence.
+- module constant `_DROP_WARN_RATE = 100` (L59) — the 1-in-N rate after `_DROP_WARN_BURST` is exceeded.
+- module constant `_CAM_BACK_M = 2.2` (L64) — oblique chase-camera offset behind the robot in `base_link`.
+- module constant `_CAM_UP_M = 1.6` (L65) — oblique chase-camera offset above the robot in `base_link`.
+- module constant `_CAM_PITCH_DOWN_RAD = 0.45` (L66) — oblique chase-camera downward tilt.
+- module constant `_FOCAL_PX = 320.0` (L67) — chase-camera focal length in pixels, tuned so a ~2 m local box fills a 480x360 frame.
+- module constant `_MIN_CAM_DEPTH_M = 1e-3` (L69) — camera-forward depth below which a point is treated as behind the lens.
+- module constant `_BG_RGB = (16, 20, 28)` (L71) — chase-view canvas background colour.
+- module constant `_ORIGIN_RGB = (240, 240, 255)` (L72) — chase-view origin-marker colour.
+- `crop_points_to_box(points, *, xy_m, z_min, z_max) -> NDArray[float32]` — keep `(N,3)` points inside the local box around base_link. (L75)
+- `distance_to_rgb(dist_m, *, range_max_m) -> tuple[int,int,int]` — near=warm→far=cool color ramp. (L91)
+- `encode_world_cloud_png(points_base, *, range_max_m=4.0, image_w=480, image_h=360, xy_m=2.0, z_min=-0.2, z_max=2.0) -> str` — crop→oblique-pinhole project→rasterize→base64 PNG. Pure; PIL-only. (L138)
+- `world_cloud_span_attributes(*, points_base, frame_id, source_node, range_max_m, xy_m, z_min, z_max) -> dict[str,Any]` — assemble the `openral.world_cloud.*` span attributes. (L211)
+- `class WorldCloudBridge` — Subscribes the voxel cloud, TF2-transforms into `base_frame` (default `base_link`; pass the manifest's own `base_frame` for a fixed-base arm, or lookups silently drop every cloud), throttles to 1 Hz, emits a `world.pointcloud` span. `latched=True` matches octomap's TRANSIENT_LOCAL topic, `False` matches nvblox's VOLATILE ESDF cloud — mismatched durability receives nothing; an unreadable frame is warned and skipped rather than crashing the executor. (L245)
+  - `destroy() -> None` (L322) — Releases the ROS subscription; safe to call multiple times.
 
 ### `python/runner/src/openral_runner/dataset_recorder_bridge.py`
 _Bus-attached LeRobot/rosbag recorder for the deploy graph (mirrors `WorldCloudBridge`)._
