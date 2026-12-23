@@ -89,7 +89,7 @@ A change is done when all of this is true; the order is yours, except where a ru
 - Actuation-path code is written tests first, in the same PR (§1.7). Safety-touching code is test-driven: write the failing test first.
 - You searched `docs/methods/` before writing a helper (§1.13), docs moved with the code (§1.14), and pre-existing errors have their own prior `fix(...)` commit (§1.15).
 - The PR is the smallest viable one, with the plan in its description. More than 800 lines needs maintainer pre-approval.
-- `just lint && just test` pass, plus the `just sim-*` recipe that covers the change (`sim-eval <config>` is the canonical one). If something could not run, say so in the PR.
+- `just lint && just test` pass, plus the `just sim-*` recipe that covers the change (`sim-eval <config>` is the canonical one). If something could not run, say so in the PR. `python3 scripts/check.py` is the fast subset that needs no `just sync`; the Stop hook runs it in cloud sessions.
 - Commits are **Conventional Commits** (`feat(skill): …`, `fix(safety): …`), because the type decides the next release: `fix` → patch, `feat` → minor, `!`/`BREAKING CHANGE:` → minor while <1.0. `docs/test/style/ci/build/chore` neither bump the version nor reach `CHANGELOG.md`. Squash on merge only when the branch is a single logical change.
 
 ### 4.3 Repo state map
