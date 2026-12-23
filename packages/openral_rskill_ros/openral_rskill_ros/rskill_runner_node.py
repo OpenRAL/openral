@@ -832,9 +832,6 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("starting_pose_max_delta_per_s", 0.0)
             self.declare_parameter("starting_pose_tolerance", 0.0)
             self.declare_parameter("estop_topic", "/openral/estop")
-            # Deprecated launch input retained until the CLI stops forwarding it. Starting
-            # poses now always move through candidate_action; this service is never called.
-            self.declare_parameter("reset_to_pose_service", "")
             # ``sensor_msgs/JointState`` topic ``ROSPublishingHAL`` caches for its
             # ``get_joint_state``. ``""`` = ``/joint_states``. On a ros2_control arm
             # that is the broadcaster's full-rate stream (750 Hz on the OpenArm);

@@ -12,7 +12,7 @@ an ``OpaqueFunction`` so concrete strings reach ``LifecycleNode(package=, execut
   package, run under the node NAME ``openral_hal_<robot_id>``.
 * ``hal_params_file`` — ephemeral ROS parameter YAML the CLI writes with the HAL's per-robot
   knobs (``/**`` wildcard).
-* ``reset_to_pose_service``, ``dashboard_port``, ``reasoner_model``, ``reasoner_endpoint`` —
+* ``dashboard_port``, ``reasoner_model``, ``reasoner_endpoint`` —
   shared knobs.
 
 Spawned processes: dashboard + safety_kernel + the three independent E-stop sources
@@ -4122,7 +4122,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     hal_executable = LaunchConfiguration("hal_executable").perform(context)
     hal_node_name = LaunchConfiguration("hal_node_name").perform(context)
     hal_params_file = LaunchConfiguration("hal_params_file").perform(context)
-    reset_to_pose_service = LaunchConfiguration("reset_to_pose_service").perform(context)
     approach_skill_id = LaunchConfiguration("approach_skill_id").perform(context)
     preload_rskill_id = LaunchConfiguration("preload_rskill_id").perform(context)
     preload_rskill_revision = LaunchConfiguration("preload_rskill_revision").perform(context)
@@ -5499,7 +5498,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 ),
                 "gripper_convention": gripper_convention,
                 "rskill_search_paths": [_RSKILLS_DIR],
-                "reset_to_pose_service": reset_to_pose_service,
                 "approach_skill_id": approach_skill_id,
                 # Load the scene's policy before any goal exists, so the
                 # deadman watchdog's first-chunk window (armed on goal accept)
@@ -7407,14 +7405,6 @@ def generate_launch_description() -> LaunchDescription:
             "workcell_json",
             default_value="",
             description="DeployScene JSON carrying deploy-time safety/ACM overrides.",
-        ),
-        DeclareLaunchArgument(
-            "reset_to_pose_service",
-            default_value="",
-            description=(
-                "Service the skill_runner calls before the first inference "
-                "tick to snap the HAL's qpos to the rSkill starting pose."
-            ),
         ),
         DeclareLaunchArgument(
             "place_declaration_json",

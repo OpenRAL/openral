@@ -2822,21 +2822,24 @@ if _ROS2_AVAILABLE:
             self._attach_interbotix_transport()
 
         def on_configure_post_hal(self) -> TransitionCallbackReturn:
-            """Open ``/openral/<robot>/reset_to_pose`` iff the HAL supports it.
+            """Open ``/openral/<robot>/reset_to_pose`` for a sim HAL that supports it.
 
-            Generalises the openarm-only service to every manifest-driven HAL:
-            reflect on the just-built HAL and wire the service only when it
-            exposes ``reset_to_pose`` (the sim-arm starting-pose snap the
-            ``skill_runner`` calls before the first inference tick). Robots whose
-            HAL has no such method (panda_mobile, scene-attached backends) get no
-            service — the call site falls back to its no-op exactly as today.
+            A maintenance/test snap of the simulator; the skill runner never calls
+            it. Wired by reflection: a sim HAL without ``reset_to_pose``
+            (panda_mobile, scene-attached backends) gets no service.
+
+            Never opened with ``hal_mode:=real``: the real SO-100/101 reset ramps
+            the arm outside the safety kernel, and it blocks this node's one
+            executor thread until it ends, so ``/openral/estop`` would not be
+            handled while the arm moves.
             """
             assert self._hal is not None
             self._attach_ros_control_transport()
             self._open_reset_episode_service()
             self._subscribe_active_task()
             self._subscribe_gravity_compensation()
-            if not callable(getattr(self._hal, "reset_to_pose", None)):
+            hal_mode = self.get_parameter("hal_mode").get_parameter_value().string_value
+            if hal_mode == "real" or not callable(getattr(self._hal, "reset_to_pose", None)):
                 return TransitionCallbackReturn.SUCCESS
             from pathlib import Path
 

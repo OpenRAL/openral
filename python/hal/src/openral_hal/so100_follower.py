@@ -769,11 +769,12 @@ class SO100FollowerHAL(HALBase):
     def reset_to_pose(self, pose: list[float]) -> None:
         """Ramp the real arm to ``pose`` with a slow linear interpolation.
 
-        The real-hardware counterpart of the sim arms' ``qpos`` snap
-        (``_mujoco_arm.reset_to_pose``): the ``rskill_runner_node`` calls the
-        HAL's ``/openral/<robot>/reset_to_pose`` service before the first
-        inference tick so the VLA starts from its manifest ``starting_pose``
-        instead of wherever the arm was left. A snap is fine for a simulator;
+        A direct-call maintenance helper for a script that owns the HAL. The
+        deploy graph never uses it: the lifecycle node opens no service for it
+        on a real arm, because it moves the arm outside the safety kernel and
+        blocks its caller until the ramp ends, so the caller cannot react to an
+        e-stop meanwhile. Skills reach their ``starting_pose`` through
+        ``/openral/candidate_action``. A snap is fine for a simulator;
         on real Feetech servos an instantaneous position command is a violent
         full-speed move, so this interpolates current → target at
         ``_RESET_STEP_HZ`` with the per-joint speed capped by

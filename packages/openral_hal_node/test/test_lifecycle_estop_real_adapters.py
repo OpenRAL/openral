@@ -295,3 +295,44 @@ def test_a_failing_estop_publish_does_not_undo_the_latch() -> None:
             node.destroy_node()
     finally:
         rclpy.try_shutdown()
+
+
+def test_a_real_hal_gets_no_reset_to_pose_service() -> None:
+    """The real SO-101 HAL has ``reset_to_pose``; the node must not serve it.
+
+    That ramp bypasses the safety kernel and blocks the node's one executor thread, so
+    ``/openral/estop`` would wait for it. The arm is its digital twin at the serial boundary.
+    """
+    from pathlib import Path
+
+    from openral_core import RobotDescription
+    from openral_hal.so100_follower import SO100FollowerHAL
+    from openral_hal.so100_sim import SO100DigitalTwin, SO100DigitalTwinConfig
+    from rclpy.parameter import Parameter
+
+    robot_yaml = str(Path(__file__).resolve().parents[3] / "robots/so101_follower/robot.yaml")
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode(
+            "openral_hal_so101_real_reset",
+            parameter_overrides=[
+                Parameter("robot_yaml", value=robot_yaml),
+                Parameter("hal_mode", value="real"),
+            ],
+        )
+        hal = SO100FollowerHAL(
+            robot=SO100DigitalTwin(SO100DigitalTwinConfig()),
+            description=RobotDescription.from_yaml(robot_yaml),
+        )
+        hal.connect()
+        node._hal = cast(HAL, hal)
+        try:
+            assert callable(hal.reset_to_pose)
+            assert str(node.on_configure_post_hal()).endswith("SUCCESS")
+            services = dict(node.get_service_names_and_types_by_node(node.get_name(), "/"))
+            assert not [name for name in services if name.endswith("/reset_to_pose")]
+        finally:
+            hal.disconnect()
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
