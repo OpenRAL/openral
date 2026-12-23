@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import pty
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -414,3 +415,22 @@ def test_a_reasoner_that_restarts_alone_without_a_saved_mission_stays_idle(
     graph.spin(2.5)
     assert not graph.goals
     assert graph.reasoner._renderer.mission is None
+
+
+@pytest.mark.parametrize(
+    ("order", "how", "word"),
+    [
+        ("kernel reasoner", signal.SIGINT, "ended"),  # Ctrl-C reaches both at once
+        ("kernel reasoner", signal.SIGKILL, "wait"),
+        ("kernel reasoner stop", signal.SIGINT, "wait"),
+    ],
+    ids=["free", "killed", "stopped"],
+)
+def test_the_end_is_clean_only_when_the_kernel_ended_free_and_in_good_order(
+    start: Any, order: str, how: signal.Signals, word: str
+) -> None:
+    """The real kernel says nothing new when it ends: its orderly exit is the proof."""
+    graph = start("no-terminal", order)
+    os.killpg(graph._kernel.pid, how)
+    graph.reasoner.note_clean_end()
+    assert graph._record.read_text().strip() == word

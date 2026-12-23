@@ -256,7 +256,7 @@ A multi-step goal is decomposed into an ordered mission queue by the reasoner's
 reward gate.
 
 The robot acts on this goal by itself only when you typed the command at a shell and the
-last run ended cleanly (Ctrl-C, not stopped). Otherwise, such as on the first start, after a
+last run ended cleanly (Ctrl-C, with no skill running and the robot not stopped). Otherwise, such as on the first start, after a
 crash or under systemd or docker, it asks first: answer `continue` with `openral prompt` or
 on the dashboard ([details](../../reference/reasoner.md)).
 

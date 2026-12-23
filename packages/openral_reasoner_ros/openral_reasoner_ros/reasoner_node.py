@@ -331,9 +331,11 @@ _SAFETY_TICK_DEDUP_S: float = 2.0
 # The kernel repeats SafetyStatus at 1 Hz: older than this, its state is not known
 # (``note_clean_end``).
 _KERNEL_HEARD_S: float = 2.0
-# How long a reasoner asked to end still listens for a stop: one sent before the request may
-# not have arrived yet, and the kernel may latch while the robot comes to rest.
+# How long a reasoner asked to end still listens for a stop at least: the kernel may latch
+# while the robot comes to rest.
 _LAST_LOOK_S: float = 0.5
+# How long it waits at most for proof of what the kernel said last (two of its 1 Hz statuses).
+_LAST_WORD_S: float = 2.5
 # A repeated request to end within this is the same one (Ctrl-C reaches the terminal's whole
 # process group, and the launch may pass it on); a later one ends the process by force.
 _HUNG_S: float = 3.0
@@ -2198,40 +2200,70 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self.destroy_guard_condition(guard)
 
     def note_clean_end(self) -> None:
-        """Tell the start record this node ended normally, unless the robot is stopped.
+        """Tell the start record this node ended normally, if that is proven.
 
-        Only with a safety kernel heard within ``_KERNEL_HEARD_S`` that is neither latched
-        nor in an operator jog. ``main`` calls it when the node is asked to end, never on a
-        crash, and before the ROS context goes: statuses the executor had not handled yet,
-        and those of the next ``_LAST_LOOK_S``, count too.
+        ``main`` calls it when the node is asked to end, never on a crash, and before the ROS
+        context goes. Proven means: no skill was running or being sent, no stop waits for its
+        operator, and the kernel's last word is known (``_heard_the_last_word``). A stop on
+        its way here can be late, so silence proves nothing: the next start then asks.
         """
         if self._start_record is None:
             return
-        until = time.monotonic() + _LAST_LOOK_S
-        while time.monotonic() < until:
-            self._take_waiting_safety_status()
-            time.sleep(0.02)
-        self._take_waiting_safety_status()
-        heard = self._safety_status_at_s
-        if (
-            heard is None
-            or time.monotonic() - heard > _KERNEL_HEARD_S
-            or self._renderer.operator_hold.blocked
-        ):
+        why = None
+        if self._rskill_inflight or self._active_rskill_goal is not None:
+            why = "a skill was running"
+        elif not self._heard_the_last_word():
+            why = "the safety kernel's last state is not known"
+        elif self._renderer.operator_hold.held or self._renderer.operator_hold.blocked:
+            why = "the robot was stopped, or waits for its operator"
+        if why:
+            self.get_logger().warning(f"not a clean end: {why}; the next start will ask")
             return
         try:
             self._start_record.ended()
         except OSError as exc:
             self.get_logger().warning(f"start record: {exc}; the next start will ask")
 
-    def _take_waiting_safety_status(self) -> None:
-        """Note the statuses in the subscription's queue; for a node that spins no more."""
+    def _heard_the_last_word(self) -> bool:
+        """Listen on, without the executor; ``True`` once no earlier stop can be missing.
+
+        Either the kernel published a status after this call began (statuses arrive in order,
+        so it covers every stop before it), or it was heard just before and has now left the
+        graph in good order: a middleware that ends normally has delivered what it published.
+        A kernel that was killed stays on the graph for seconds, which is no proof.
+        """
         sub = self._safety_status_sub
-        if sub is None or not self.context.ok():
-            return
+        if sub is None:
+            return False
+        asked_ns, asked = time.time_ns(), time.monotonic()
+        heard = self._safety_status_at_s
+        proven = False
+        while self.context.ok():
+            gone = sub.get_publisher_count() == 0  # before the queue: what it sent is in there
+            newest_ns = self._take_waiting_safety_status()
+            if newest_ns:
+                heard = time.monotonic()
+            recent = heard is not None and time.monotonic() - heard <= _KERNEL_HEARD_S
+            proven = proven or newest_ns > asked_ns or (gone and recent)
+            waited = time.monotonic() - asked
+            if waited >= (_LAST_LOOK_S if proven else _LAST_WORD_S):
+                return proven
+            time.sleep(0.02)
+        return False
+
+    def _take_waiting_safety_status(self) -> int:
+        """Note the statuses in the subscription's queue; for a node that spins no more.
+
+        Returns when the newest was published (system clock, ns); 0 when there was none.
+        """
+        sub = self._safety_status_sub
+        newest_ns = 0
         with sub.handle:
             while (taken := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
-                self._note_kernel_state(taken[0])
+                msg, info = taken
+                newest_ns = max(newest_ns, int(info["source_timestamp"]))
+                self._note_kernel_state(msg)
+        return newest_ns
 
     def destroy_node(self) -> None:
         """Reap the LLM / VLM workers' hand-back path, then destroy the node.

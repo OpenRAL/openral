@@ -11,7 +11,7 @@ Word     Meaning
 go       A person started this run after a clean one: one start prompt may move it.
 wait     Anything else, a stop since then included: the start prompt waits for an operator.
 running  The ``go`` was used: a restarted node that sends the prompt again waits.
-ended    The reasoner ended normally, with the safety kernel running and not stopped.
+ended    The reasoner ended normally, with proof that nothing ran and nothing was stopped.
 clear    The run was asked to end, and did (the only word that allows a ``go``).
 ======== ==========================================================================
 
@@ -149,7 +149,7 @@ class StartRecord:
             self._write("running")
 
     def ended(self) -> None:
-        """The reasoner ends normally and the robot is not stopped."""
+        """The reasoner ends normally, and it is proven that the robot is not stopped."""
         if self._read() in ("go", "wait", "running"):
             self._write("ended")
 

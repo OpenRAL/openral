@@ -76,7 +76,9 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   deactivated and activated again.
 - **A real robot acts on `--initial-task` by itself only when a person started it.** The
   command was typed at an interactive shell, and the last run on this robot was asked to end
-  and did, with the robot not stopped. Any other start (systemd, a docker restart policy,
+  and did, provably free: no skill was running or being sent, no stop waited for its operator, and
+  the safety kernel's last state is known (it published a status after the request, or it ended
+  in good order right after one). Silence is no proof. Any other start (systemd, a docker restart policy,
   cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
   after a crash, a kill, a power cut or a stop that was never reset, the safety kernel's own
   stop record included) sets the goal as the

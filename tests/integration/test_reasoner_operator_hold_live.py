@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -582,23 +583,122 @@ def test_a_sim_starts_on_its_prompt_as_before(start: Any) -> None:
     assert not node._renderer.operator_hold.held
 
 
+class _Kernel:
+    """The kernel's status topic, spoken by the test: a real publisher in a context of its own."""
+
+    def __init__(self, topic: str = "/openral/safety_status") -> None:
+        import rclpy
+        from openral_msgs.msg import SafetyStatus
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+
+        self._context = rclpy.context.Context()
+        rclpy.init(context=self._context)
+        self.node = rclpy.create_node("test_kernel", context=self._context)
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._pub = self.node.create_publisher(SafetyStatus, topic, qos)
+
+    def say(self, *, latched: bool = False, drop: str = "", epoch: int = _EPOCH) -> None:
+        from openral_msgs.msg import SafetyStatus
+
+        drop = drop or ("DROP_EXTERNAL_ESTOP" if latched else "DROP_NONE")
+        code = getattr(SafetyStatus, drop)
+        self._pub.publish(SafetyStatus(latched=latched, drop_reason=code, stop_epoch=epoch))
+
+    def heard_by(self, reasoner: Any) -> None:
+        """Wait until ``reasoner``'s subscription has this publisher."""
+        until = time.monotonic() + 10.0
+        while not (
+            self._pub.get_subscription_count() and reasoner._safety_status_sub.get_publisher_count()
+        ):
+            assert time.monotonic() < until, "the reasoner never found the kernel"
+            time.sleep(0.02)
+
+    def leave(self) -> None:
+        import rclpy
+
+        if self._context.ok():
+            self.node.destroy_node()
+            rclpy.shutdown(context=self._context)
+
+
+@pytest.fixture
+def kernel(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Kernel]:
+    pytest.importorskip("openral_msgs.msg")
+    # Another test's kernel on this host must not speak for this one.
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    kernel = _Kernel()
+    yield kernel
+    kernel.leave()
+
+
+def _later(delay_s: float, act: Callable[[], None]) -> None:
+    threading.Timer(delay_s, act).start()
+
+
 @pytest.mark.parametrize(
     ("latched", "drop", "word"),
     [
         (False, "DROP_NONE", "ended"),
         (True, "DROP_EXTERNAL_ESTOP", "running"),
         (False, "DROP_JOG_ACTIVE", "running"),
-        (None, "", "running"),  # no kernel heard
     ],
 )
 def test_the_record_says_ended_only_on_a_robot_that_is_not_stopped(
-    start: Any, latched: bool | None, drop: str, word: str
+    kernel: _Kernel, start: Any, latched: bool, drop: str, word: str
 ) -> None:
     node = start("running")
-    if latched is not None:
-        _status(node, latched=latched, drop=drop, epoch=_EPOCH)
+    kernel.heard_by(node)
+    _later(0.2, lambda: kernel.say(latched=latched, drop=drop))
     node.note_clean_end()
     assert node.record.read_text().strip() == word
+
+
+def test_a_kernel_that_leaves_in_good_order_has_said_its_last_word(
+    kernel: _Kernel, start: Any
+) -> None:
+    """Ctrl-C ends both at once: the free kernel's last status is all there will be."""
+    node = start("running")
+    kernel.heard_by(node)
+    kernel.say()
+    _later(0.2, kernel.leave)
+    node.note_clean_end()
+    assert node.record.read_text().strip() == "ended"
+
+
+@pytest.mark.parametrize("stopped_after_s", [None, 0.8])
+def test_silence_after_the_request_is_no_proof_of_a_clean_end(
+    kernel: _Kernel, start: Any, stopped_after_s: float | None
+) -> None:
+    """The kernel was free when last heard; a stop since then is late, or never arrives."""
+    node = start("running")
+    kernel.heard_by(node)
+    kernel.say()
+    time.sleep(0.2)
+    if stopped_after_s:
+        _later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
+    node.note_clean_end()
+    assert node.record.read_text().strip() == "running"
+
+
+def test_no_kernel_heard_is_no_clean_end(start: Any) -> None:
+    node = start("running")
+    node.note_clean_end()
+    assert node.record.read_text().strip() == "running"
+
+
+@pytest.mark.parametrize("doing", ["a skill runs", "stopped and reset, nobody answered"])
+def test_an_end_in_the_middle_of_something_is_not_clean(
+    kernel: _Kernel, start: Any, doing: str
+) -> None:
+    node = start("running")
+    kernel.heard_by(node)
+    if doing == "a skill runs":
+        node._rskill_inflight = True
+    else:
+        _stop_and_reset(node)
+    _later(0.2, lambda: kernel.say(epoch=_EPOCH + 1))
+    node.note_clean_end()
+    assert node.record.read_text().strip() == "running"
 
 
 @pytest.mark.parametrize(
@@ -671,6 +771,9 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         reasoner.send_signal(signal.SIGCONT)
         time.sleep(0.1)
         reasoner.send_signal(signal.SIGINT)  # Ctrl-C, and the launch passing it on
+        while not latched and not then_stopped and reasoner.poll() is None:
+            _say(False, _EPOCH)  # as the kernel does, once a second
+            time.sleep(0.3)
         ended = (reasoner.wait(timeout=30.0), record.read_text().strip())
         assert ended == (0, word), log.read_text()[-4000:]
     finally:
