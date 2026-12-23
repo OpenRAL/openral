@@ -2853,12 +2853,22 @@ def _begin_start_record(invocation: LaunchInvocation) -> StartRecord | None:
     Decides whether the reasoner may act on ``--initial-task`` or must first ask an operator
     (``openral_core.start_record``), and says so when it must ask.
     """
-    from openral_core.start_record import StartRecord, start_record_path, started_by_a_person
+    from openral_core.start_record import (
+        StartRecord,
+        kernel_ended_stopped,
+        start_record_path,
+        started_by_a_person,
+    )
 
     record = StartRecord(start_record_path(invocation.robot_id, invocation.unit_serial))
     kept = True
     try:
-        why = record.begin(by_person=started_by_a_person())
+        why = record.begin(
+            by_person=started_by_a_person(),
+            kernel_stopped=kernel_ended_stopped(
+                invocation.robot_manifest_name, invocation.unit_serial
+            ),
+        )
     except OSError as exc:
         kept, why = False, f"how this run ends cannot be recorded ({exc})"
     if why and invocation.initial_task_prompt:

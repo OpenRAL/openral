@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import pty
 import signal
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from openral_cli import deploy_sim
-from openral_core.start_record import StartRecord
+from openral_core.start_record import StartRecord, start_record_path
 
 _ASK = (
     "import sys; from openral_core.start_record import started_by_a_person; "
@@ -185,3 +186,46 @@ def test_deploy_run_hands_the_launch_its_record(
     assert path.read_text() == "wait\n", "pytest is not a person at a shell"
     assert "waits for an operator" in " ".join(capsys.readouterr().out.split())
     assert not any(a.startswith("start_record_file") for a in sim)
+
+
+@pytest.mark.parametrize(
+    ("kernel", "go"),
+    [
+        ("openral-stop-record 1 clear", True),
+        ("openral-stop-record 1 stopped external_estop", False),
+        ("openral-stop-record 1 running", False),  # it was killed
+        ("", False),
+        (None, True),  # a kernel that keeps no record: the start record alone decides
+    ],
+)
+def test_no_go_when_the_safety_kernel_comes_up_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kernel: str | None, go: bool
+) -> None:
+    """The robot was stopped after the reasoner had ended: only the kernel's record knows."""
+    from openral_cli.deploy_sim import resolve_launch_invocation
+    from openral_core import start_record
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
+    monkeypatch.setattr(start_record, "started_by_a_person", lambda: True)  # the terminal
+    invocation = resolve_launch_invocation(
+        config=None,
+        robot_override="so100_follower",
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_mode="real",
+        hal_param_overrides={"port": "/dev/ttyUSB0"},
+        initial_task_prompt="pick the cube",
+    )
+    # A manifest may carry another name than its folder (openarm: openarm_v2); the kernel's
+    # file goes by the manifest's.
+    invocation = dataclasses.replace(invocation, robot_manifest_name="so100_v2")
+    path = start_record_path("so100_follower", "unit-7")
+    path.parent.mkdir(parents=True)
+    _clean(path)
+    if kernel is not None:
+        stop = tmp_path / "openral" / "safety" / "so100_v2-unit-7.stop"
+        stop.parent.mkdir()
+        stop.write_text(f"{kernel:<63}\n")
+    assert deploy_sim._begin_start_record(invocation) is not None
+    assert StartRecord(path).take_go() is go

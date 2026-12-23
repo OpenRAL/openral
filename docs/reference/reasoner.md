@@ -78,7 +78,8 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   command was typed at an interactive shell, and the last run on this robot was asked to end
   and did, with the robot not stopped. Any other start (systemd, a docker restart policy,
   cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
-  after a crash, a kill, a power cut or a stop that was never reset) sets the goal as the
+  after a crash, a kill, a power cut or a stop that was never reset, the safety kernel's own
+  stop record included) sets the goal as the
   mission but holds it as above: the reasoner asks, and "continue" starts it. A stop before the
   prompt arrives does the same, reset or not: the task was typed before it. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended

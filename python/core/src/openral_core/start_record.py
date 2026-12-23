@@ -16,7 +16,8 @@ clear    The run was asked to end, and did (the only word that allows a ``go``).
 ======== ==========================================================================
 
 A missing, unreadable or unknown word counts as ``running``: when it is not known how the
-last run ended, the robot waits. The safety kernel's own stop record is separate.
+last run ended, the robot waits. The safety kernel's own stop record is separate; when it says
+the kernel starts latched, there is no go either (``kernel_ended_stopped``).
 """
 
 from __future__ import annotations
@@ -25,7 +26,11 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-__all__ = ["StartRecord", "start_record_path", "started_by_a_person"]
+__all__ = ["StartRecord", "kernel_ended_stopped", "start_record_path", "started_by_a_person"]
+
+# The whole of the safety kernel's stop record when its last run ended cleanly and unlatched
+# (``stop_record_file``, cpp/openral_safety_kernel); padded with spaces.
+_KERNEL_CLEAR = "openral-stop-record 1 clear"
 
 
 def start_record_path(robot: str, serial: str | None) -> Path:
@@ -38,6 +43,24 @@ def start_record_path(robot: str, serial: str | None) -> Path:
     state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     unit = quote(f"{robot}-{serial}" if serial else robot, safe="")
     return Path(state) / "openral" / "deploy" / f"{unit}.start"
+
+
+def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
+    """Whether the safety kernel's stop record says this unit's next kernel starts latched.
+
+    The reasoner may come up after that latch was reset and is never told of it, so the go
+    must be refused before the launch. The record is
+    ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's name; without
+    one (a kernel that keeps none, or a first start) only the start record decides.
+    """
+    path = start_record_path(robot, serial)
+    record = path.parent.parent / "safety" / f"{path.stem}.stop"
+    try:
+        return record.read_text(encoding="utf-8").strip() != _KERNEL_CLEAR
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        return True
 
 
 def started_by_a_person() -> bool:
@@ -82,7 +105,7 @@ class StartRecord:
         self._asked_to_end = False
         self._revoked = False
 
-    def begin(self, *, by_person: bool) -> str | None:
+    def begin(self, *, by_person: bool, kernel_stopped: bool = False) -> str | None:
         """Before the launch: ``None`` for a go, else why the start prompt must wait.
 
         Raises:
@@ -93,6 +116,8 @@ class StartRecord:
             why = "it was not typed at an interactive shell"
         elif self._read() != "clear":
             why = "the last run on this robot is not known to have ended cleanly"
+        elif kernel_stopped:
+            why = "the safety kernel starts stopped: its last run did not end reset and clean"
         self._write("wait" if why else "go")
         return why
 
