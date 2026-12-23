@@ -84,10 +84,11 @@ _BAND_FLOOR = 0.05
 
 #: Wall positions, far → near, in metres along +x (base-relative).
 #: Measured against this manifest: the home arm's forward-most collision
-#: surface sits at x ≈ 0.2025 m in `base_link`, so 0.34 is clear of a 0.10 m
-#: band and 0.22 is 17.5 mm from contact. The sweep deliberately stops short of
-#: the latch at 0.20 — a latch is a different mechanism and has its own test.
-_WALL_SWEEP = [0.34, 0.32, 0.30, 0.28, 0.26, 0.24, 0.22]
+#: surface (the open fingers) sits at x ≈ 0.220 m in `base_link`, so 0.38 is
+#: clear of a 0.10 m band and 0.26, less the 0.02 m commanded step, is 20 mm from
+#: contact. The sweep deliberately stops short of the latch — a latch is a
+#: different mechanism and has its own test.
+_WALL_SWEEP = [0.38, 0.36, 0.34, 0.32, 0.30, 0.28, 0.26]
 
 #: The commanded EE delta. Well inside any per-axis range and NOT normalized
 #: (no `cartesian_delta_scale`), so published/commanded is a clean ratio.
@@ -366,10 +367,13 @@ def test_graded_scaling_slows_a_real_approach_and_rolls_back_exactly() -> None:
         "neither run may latch — the wall sweep stops short of contact; "
         f"armed={len(armed)} disabled={len(disabled)}"
     )
+    for run in (armed, disabled):
+        # A latch on the last step still records every wall, so the lengths above miss it.
+        latched = [r["wall_x"] for r in run if r["estopped"] != 0.0]
+        assert not latched, f"the kernel latched at wall x={latched}: the sweep reaches contact"
     assert all(r["accepted"] == 1.0 for r in armed), (
         "the band must never turn an accept into a drop"
     )
-    assert all(r["estopped"] == 0.0 for r in armed), "slowing is not stopping"
 
     # Rollback: every chunk republished byte-identical with the band off.
     for record in disabled:

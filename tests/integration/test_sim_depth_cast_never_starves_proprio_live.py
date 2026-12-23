@@ -73,6 +73,11 @@ def openarm_twin(tmp_path: Path) -> Iterator[tuple[Any, Any]]:
     mjcf = meshdir.parent / f"test_depth_cast_starve_{os.getpid()}.xml"
     mjcf.write_text(xml)
     description = RobotDescription.from_yaml(str(_ROBOT_YAML))
+    # Only the depth camera: every other camera renders on the executor thread too, and
+    # under software GL (CI) those renders alone fill the step-gap bound.
+    description = description.model_copy(
+        update={"sensors": [s for s in description.sensors if s.name == _CAMERA]}
+    )
     hal = build_hal(description, mode="sim", transport={"mjcf_path": str(mjcf)})
     hal.connect()
     rclpy.init()
@@ -110,9 +115,12 @@ def test_slow_depth_cast_never_delays_the_sim_step(openarm_twin: tuple[Any, Any]
 
     def on_step() -> None:
         now = time.monotonic()
-        steps.append(now)
         if bridge._depth_cast_pending is not None:
             in_flight.append(now)
+        # From the first cast on: the first render builds the GL context on this thread,
+        # a one-off that says nothing about the cast.
+        if in_flight:
+            steps.append(now)
 
     node = Node("test_depth_cast_never_starves_proprio")
     bridge = SimSensorBridge(

@@ -1756,7 +1756,12 @@ async def _proxy_bridge(websocket: WebSocket, url: str, expires_at: float | None
     offered = [Subprotocol(p) for p in websocket.scope.get("subprotocols", [])]
     try:
         upstream = await websockets.connect(
-            url, subprotocols=offered or None, ping_interval=30, max_size=None
+            # proxy=None: the bridge is on this robot, so HTTPS_PROXY must not apply to it.
+            url,
+            subprotocols=offered or None,
+            ping_interval=30,
+            max_size=None,
+            proxy=None,
         )
     except (OSError, websockets.InvalidHandshake, TimeoutError) as exc:
         _logger.warning("dashboard.bridge_unavailable", url=url, error=str(exc))
