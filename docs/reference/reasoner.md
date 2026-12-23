@@ -170,7 +170,9 @@ Rules the ROS node applies on top of the core (parameters and wiring are in the 
 The palette ([`openral_reasoner.palette.ToolPalette`](https://github.com/OpenRAL/openral/blob/master/python/reasoner/src/openral_reasoner/palette.py))
 is built at `on_configure` and **rebuilt on `/openral/skill_registry_changed`**
 (`std_msgs/Empty`; the deploy launch fires it once a late action server such as
-Nav2's `/navigate_to_pose` appears). `build_tool_palette()` filters
+Nav2's `/navigate_to_pose` appears; `openral rskill install` does not publish it, so
+after installing a skill on a running robot, publish the topic or restart the deploy).
+`build_tool_palette()` filters
 installed rSkills by:
 
 - `RobotCapabilities` flags (`capabilities_required` ⊆ robot capabilities),

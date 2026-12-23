@@ -6,7 +6,9 @@ that isn't installed, isn't capability-matched, or isn't licensed for
 the deployment. Built at reasoner lifecycle ``configure`` time from the
 local rSkill registry filtered by the active robot's
 ``RobotCapabilities``, and refreshed when
-``/openral/skill_registry_changed`` fires (``ral skill install|remove``).
+``/openral/skill_registry_changed`` fires. The deploy launch fires it when a late action
+server appears; ``openral rskill install`` does not, so a running reasoner sees a skill
+installed later only after someone publishes the topic or restarts the deploy.
 This module enforces the "installed + capability-matched" half; license
 posture is checked downstream by the action server (defense in depth).
 
