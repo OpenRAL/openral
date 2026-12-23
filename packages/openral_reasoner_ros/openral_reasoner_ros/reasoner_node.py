@@ -2836,12 +2836,14 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     "error: " + ", ".join(lifted),
                 )
         del msg  # Empty payload; the topic is the signal.
-        # Two refresh sources: (a) ``rskill_search_paths`` set on the constructor (deploy_sim
-        # path) → re-run the full seed pipeline so in-tree manifests + the wrapped-ROS
-        # graph-availability filter re-evaluate; (b) only the installed-skills registry exists
-        # (``ral skill install`` path) → fall back to ``_rebuild_palette_from_registry``.
-        # Without (a), wrapped-ROS rSkills never re-enter the palette when Nav2/MoveIt finish
-        # bringing up, since ``rSkill.list_installed()`` only sees globally-installed skills.
+        # Published by tools/wait_for_action_and_signal_palette.py once a wrapped action server
+        # is up, or by hand; ``openral rskill install`` publishes nothing. Two refresh sources:
+        # (a) ``rskill_search_paths`` set on the constructor (deploy_sim path) → re-run the full
+        # seed pipeline so in-tree manifests + the wrapped-ROS graph-availability filter
+        # re-evaluate; (b) no search paths: only the installed-skills registry exists → fall back
+        # to ``_rebuild_palette_from_registry``. Without (a), wrapped-ROS rSkills never re-enter
+        # the palette when Nav2/MoveIt finish bringing up, since ``rSkill.list_installed()`` only
+        # sees globally-installed skills.
         search_paths: list[str] = list(
             self.get_parameter("rskill_search_paths").get_parameter_value().string_array_value,
         )

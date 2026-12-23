@@ -101,7 +101,8 @@ def test_reasoner_emits_the_manifest_at_configure_and_on_registry_change(
         assert {"estop", "estop_reset", "prompt", _SKILL} <= set(actions)
         assert actions["estop_reset"].remote is False
 
-        # `ral skill install|remove` fires the registry topic (latched: TRANSIENT_LOCAL).
+        # The registry topic (latched: TRANSIENT_LOCAL), as deploy_e2e.launch.py's
+        # tools/wait_for_action_and_signal_palette.py publishes it once Nav2 is up.
         from openral_reasoner_ros.reasoner_node import _QOS_REGISTRY_CHANGED
 
         helper = rclpy.create_node("manifest_registry_poke")
