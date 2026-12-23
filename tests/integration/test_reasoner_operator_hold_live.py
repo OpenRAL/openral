@@ -94,6 +94,50 @@ def test_a_reset_asks_the_operator_and_keeps_the_mission(node: Any) -> None:
     assert node._renderer.mission.active().text.startswith("pick the cube")
 
 
+def _stop_and_reset(node: Any) -> None:
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _cleared(node, "estop_reset", _EPOCH + 1)
+
+
+def test_a_plain_new_goal_after_a_stop_replaces_the_mission(node: Any) -> None:
+    node._renderer.mission.record_attempt(rskill_id=_SKILL)
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _prompt(node, "then stack the plates")  # said while stopped
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    assert '"pick the cube' in (node._renderer.awaiting_operator or ""), "say what continue means"
+    _prompt(node, "put everything down and go home")
+    assert not node._renderer.operator_hold.held
+    [task] = node._renderer.mission.tasks
+    assert task.text == "put everything down and go home"
+    assert [p.text for p in node._renderer.prompts] == ["put everything down and go home"]
+
+
+@pytest.mark.parametrize("text", ["ok", "no", "don't continue", "continue with the red one"])
+def test_an_unclear_reply_after_a_stop_moves_nothing_and_asks_again(node: Any, text: str) -> None:
+    _stop_and_reset(node)
+    _prompt(node, text)
+    assert node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+    assert text in (node._renderer.awaiting_operator or "")
+    _prompt(node, "Continue.")
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+def test_the_machine_cascade_cannot_swap_the_mission_the_operator_is_asked_about(
+    node: Any,
+) -> None:
+    from openral_msgs.msg import PromptStamped
+
+    _stop_and_reset(node)
+    msg = PromptStamped(text="stack the plates", metadata_json='{"new_goal": true}')
+    msg.header.frame_id = "auto"
+    node._on_prompt(msg)
+    assert node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
 def test_the_operator_is_asked_after_jog_done_not_during_the_jog(node: Any) -> None:
     _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
     _cleared(node, "jog_start", _EPOCH + 1)
