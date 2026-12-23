@@ -789,10 +789,19 @@ _`openral prompt "do X"` CLI adapter. Publishes a one-shot `PromptStamped` onto 
 ### `python/observability/src/openral_observability/_sdk.py`
 _Idempotent OTel SDK setup + flush helper._
 
-- `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers `shutdown_observability` via `atexit`. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L115)
-- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L240)
-- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L353)
-- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L410)
+- `configure_observability(*, service_name="openral", endpoint=None, sample_ratio=None) -> bool` — Install OTLP/gRPC tracer + meter + logger providers; reads `OTEL_EXPORTER_OTLP_ENDPOINT` when `endpoint` is None; `True` if exporters were installed, `False` for the no-op path. On success also starts the system-metrics collector and registers `shutdown_observability` via `atexit`. `sample_ratio` (or `OPENRAL_OTEL_SAMPLE_RATIO`) selects the trace sampler: `None`/`1.0` → always-on, else a parent-based ratio sampler. (L132)
+- `configure_worker_observability(service_name, *, endpoint=None, sample_ratio=None) -> bool` — Cross-process bootstrap for a spawned worker: calls `configure_observability` then attaches the parent trace context from env, so a child spawned with `env={**os.environ, **traceparent_env()}` joins the parent trace. (L252)
+- `_resolve_sampler(sample_ratio) -> Sampler` — Resolve the trace sampler from arg + env, defaulting to always-on; a garbage env value also falls back to always-on rather than silently dropping every span. (L365)
+- `shutdown_observability() -> None` — Flush + shut down all three providers; idempotent and safe with no exporter installed. Stops the system-metrics collector before draining the meter so the final sample lands in the export batch. (L422)
+
+### `python/observability/src/openral_observability/otlp.py`
+_How OpenRAL talks OTLP: the transport, and no proxy for a collector on this machine._
+
+- `otlp_protocol() -> "grpc" | "http/protobuf"` (L42) — `$OTEL_EXPORTER_OTLP_PROTOCOL`, any case; `ROSConfigError` for one OpenRAL cannot speak (`http/json`). `configure_observability` then warns and uses gRPC, so a node still starts; `openral compliance ship` exits 2.
+- `is_loopback_url(url) -> bool` (L60) — `localhost`, `*.localhost`, 127.0.0.0/8 or `::1`; a bare `host:port` works too.
+- `open_url(request, *, timeout) -> HTTPResponse` (L71) — `urllib.request.urlopen` that never sends a loopback URL to a proxy (the dashboard probe, `DashboardTraceClient`).
+- `exporter_kwargs(endpoint, signal, protocol) -> dict` (L82) — Constructor arguments of an OTLP exporter for one signal: the `/v1/<signal>` URL over HTTP, and no proxy when the endpoint is on loopback.
+- `log_exporter(endpoint) -> LogRecordExporter` (L124) — An OTLP log exporter over the protocol `otlp_protocol` names.
 
 ### `python/observability/src/openral_observability/tracing.py`
 _Span-context-manager helpers; safe to call before `configure_observability`._
@@ -1388,14 +1397,14 @@ _Several linked robots on one host (a `deploy sim` scene) share the tunnel port:
 ### `python/observability/src/openral_observability/dashboard/attach.py`
 _The `--inprocess` inverse: spawn `openral dashboard` as a child process and attach the current process's telemetry to it. Used by `openral sim run --dashboard` / `openral deploy run --dashboard` / `openral benchmark run --dashboard`._
 
-- module constant `_LOG` (L30) — `logging.getLogger(__name__)`.
-- module constant `_ENV_ENDPOINT: str = "OTEL_EXPORTER_OTLP_ENDPOINT"` (L32)
-- module constant `_ENV_PROTOCOL: str = "OTEL_EXPORTER_OTLP_PROTOCOL"` (L33)
-- module constant `_HTTP_OK: int = 200` (L34) — healthz poll success code.
-- `spawn_dashboard(*, host="127.0.0.1", port=4318, ready_timeout_s=10.0) -> Iterator[str | None]` [@contextmanager] (L38) — Spawn `openral dashboard` as a child, set the OTLP env, poll `/healthz` until ready, yield the URL, and SIGINT the child on exit. Yields `None` if `openral` isn't on PATH, the child dies early, or the health check never passes within the timeout.
-- `_wait_healthy(healthz_url, child, *, timeout_s) -> bool` (L202) — Poll `healthz_url` until it returns `_HTTP_OK` or `child` exits or `timeout_s` elapses.
-- `_shutdown_child(child) -> None` (L217) — SIGINT the child and wait, escalating if needed.
-- `attached_dashboard(*, enabled, port=4318, subcommand=None, mode=None) -> Iterator[bool]` [@contextmanager] (L129) — Convenience wrapper for CLI commands that gate dashboard attach on a flag. `enabled=False` yields `False` as a true no-op (no FastAPI/uvicorn imports). `enabled=True` delegates to `spawn_dashboard`, re-runs `configure_observability` on the new endpoint, and re-opens the `cli.command` root span so workload spans have a real recording ancestor instead of being orphaned under the pre-dashboard root. Drains via `shutdown_observability` in `finally`. Yields `True` iff the child reported healthy.
+- module constant `_LOG` (L31) — `logging.getLogger(__name__)`.
+- module constant `_ENV_ENDPOINT: str = "OTEL_EXPORTER_OTLP_ENDPOINT"` (L33)
+- module constant `_ENV_PROTOCOL: str = "OTEL_EXPORTER_OTLP_PROTOCOL"` (L34)
+- module constant `_HTTP_OK: int = 200` (L35) — healthz poll success code.
+- `spawn_dashboard(*, host="127.0.0.1", port=4318, ready_timeout_s=10.0) -> Iterator[str | None]` [@contextmanager] (L39) — Spawn `openral dashboard` as a child, set the OTLP env, poll `/healthz` until ready, yield the URL, and SIGINT the child on exit. Yields `None` if `openral` isn't on PATH, the child dies early, or the health check never passes within the timeout.
+- `_wait_healthy(healthz_url, child, *, timeout_s) -> bool` (L203) — Poll `healthz_url` until it returns `_HTTP_OK` or `child` exits or `timeout_s` elapses.
+- `_shutdown_child(child) -> None` (L218) — SIGINT the child and wait, escalating if needed.
+- `attached_dashboard(*, enabled, port=4318, subcommand=None, mode=None) -> Iterator[bool]` [@contextmanager] (L130) — Convenience wrapper for CLI commands that gate dashboard attach on a flag. `enabled=False` yields `False` as a true no-op (no FastAPI/uvicorn imports). `enabled=True` delegates to `spawn_dashboard`, re-runs `configure_observability` on the new endpoint, and re-opens the `cli.command` root span so workload spans have a real recording ancestor instead of being orphaned under the pre-dashboard root. Drains via `shutdown_observability` in `finally`. Yields `True` iff the child reported healthy.
 
 ### `python/observability/src/openral_observability/dashboard/store.py` — F7 trace index additions
 _Bounded per-trace_id span index for query-time bag↔OTel join._
@@ -1546,11 +1555,11 @@ _Merge a rosbag2 message stream with dashboard-indexed OTel spans into one sorte
 ### `python/observability/src/openral_observability/replay/trace_query.py`
 _Minimal read-only HTTP client for the dashboard's F7 trace-query endpoints (`GET /api/traces`, `GET /api/spans/{trace_id}`)._
 
-- module constant `_HTTP_NOT_FOUND: int = 404` (L23)
-- `class TraceQueryError(RuntimeError)` (L26) — Raised when the dashboard does not return a usable JSON body.
-- `class DashboardTraceClient` (L31) — Minimal read-only HTTP client for the dashboard trace endpoints. `base_url: str = "http://127.0.0.1:8000"`, `timeout_s: float = 5.0`.
-  - `list_traces(self) -> list[dict[str, Any]]` (L45) — Return `GET /api/traces` decoded, sorted server-side most-recent first.
-  - `get_spans(self, trace_id) -> list[dict[str, Any]]` (L54) — Return every span for `trace_id`; empty list when not indexed.
+- module constant `_HTTP_NOT_FOUND: int = 404` (L25)
+- `class TraceQueryError(RuntimeError)` (L28) — Raised when the dashboard does not return a usable JSON body.
+- `class DashboardTraceClient` (L33) — Minimal read-only HTTP client for the dashboard trace endpoints. `base_url: str = "http://127.0.0.1:8000"`, `timeout_s: float = 5.0`.
+  - `list_traces(self) -> list[dict[str, Any]]` (L47) — Return `GET /api/traces` decoded, sorted server-side most-recent first.
+  - `get_spans(self, trace_id) -> list[dict[str, Any]]` (L56) — Return every span for `trace_id`; empty list when not indexed.
 
 ### `python/observability/src/openral_observability/replay/cli.py`
 _`openral replay` implementation: record a bag with the right topics, then join it against dashboard-indexed OTel spans by trace_id._

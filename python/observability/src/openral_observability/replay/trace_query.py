@@ -5,7 +5,7 @@ The dashboard receiver exposes:
 * ``GET /api/traces`` — list of indexed ``trace_id`` records.
 * ``GET /api/spans/{trace_id}`` — full span list for one trace.
 
-This client wraps both with ``urllib.request`` (no extra deps; the
+This client wraps both with ``urllib.request`` (past any proxy on loopback; no extra deps; the
 dashboard's ``httpx`` is dev-only). It is intentionally tiny — the
 correlator does the joining, this only fetches.
 """
@@ -16,7 +16,9 @@ import json
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from openral_observability.otlp import open_url
 
 __all__ = ["DashboardTraceClient", "TraceQueryError"]
 
@@ -71,7 +73,7 @@ class DashboardTraceClient:
         # Dashboard is local loopback by default; users may override
         # ``base_url`` for proxied hosts.
         try:
-            with urlopen(req, timeout=self.timeout_s) as resp:
+            with open_url(req, timeout=self.timeout_s) as resp:
                 payload = resp.read()
         except URLError as exc:
             msg = f"dashboard unreachable at {url}: {exc.reason}"
