@@ -112,6 +112,20 @@ def test_undeclared_skip_fails_the_lane() -> None:
     assert "undeclared skip" in (record.note or "")
 
 
+@pytest.mark.parametrize(
+    ("reason", "status"),
+    [
+        ("not a git work tree (e.g. a source tarball)", lane_report.STATUS_RAN),
+        # The deploy image has ROS: these mean a package fell out of it.
+        ("ROS 2 not sourced (ROS_DISTRO unset)", lane_report.STATUS_FAILED),
+        ("openral_slam_bringup not built (run `just ros2-build`).", lane_report.STATUS_FAILED),
+        ("ROS 2 package 'joint_trajectory_controller' not installed", lane_report.STATUS_FAILED),
+    ],
+)
+def test_the_live_ros_suite_may_not_skip_for_want_of_ros(reason: str, status: str) -> None:
+    assert _record(lane_report.ROS_LIVE_LANE, passed=9, skips=[reason]).status == status
+
+
 def test_fully_gated_lane_is_declared_not_run_never_silently_green() -> None:
     record = _record("isaacsim", passed=0, skips=["Isaac Sim sidecar venv not provisioned"] * 21)
     assert record.status == lane_report.STATUS_DECLARED_NOT_RUN
@@ -313,7 +327,7 @@ def test_no_lane_is_declared_with_an_empty_glob_list() -> None:
 def test_every_capability_gap_declares_how_it_could_be_satisfied() -> None:
     # A declared gap must say what WOULD satisfy it, so "declared-not-run" is
     # an actionable statement rather than a shrug.
-    for name, gap in CONFIG.capability_gaps.items():
+    for name, gap in [*CONFIG.capability_gaps.items(), *CONFIG.ros_live_gaps.items()]:
         assert gap.summary.strip(), f"{name} has no summary"
         assert gap.satisfied_by.strip(), f"{name} does not say what would satisfy it"
         assert gap.skip_patterns, f"{name} declares no skip patterns"

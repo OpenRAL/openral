@@ -78,3 +78,17 @@ def test_packages_select_builds_every_in_tree_dependency(path: str) -> None:
     selected = {word for found in lists for word in re.findall(r"\w+", found)} & graph.keys()
     assert "openral_rskill_ros" in selected
     assert {d for name in selected for d in graph[name] & graph.keys()} - selected == set()
+
+
+def test_the_deploy_image_builds_every_package_the_workspace_builds() -> None:
+    """``enable_slam`` fails in an image that left openral_slam_bringup out."""
+
+    def selected(path: str) -> set[str]:
+        text = (REPO / path).read_text(encoding="utf-8")
+        blocks = re.findall(r"--packages-select((?:(?: |\\\n)+\w+)+)", text)
+        assert blocks, f"no --packages-select in {path}"
+        return {name for block in blocks for name in re.findall(r"\w+", block)}
+
+    workspace = selected("Justfile")
+    assert "openral_safety_kernel" in workspace
+    assert workspace - selected("docker/inference/Dockerfile.x86") == set()

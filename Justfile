@@ -354,7 +354,7 @@ test-changed base="origin/master" head="HEAD":
     uv run python tools/select_tests.py --base "{{base}}" --head "{{head}}"
 
 # Selective testing — actually run only the affected tests for the diff.
-# Falls back to the full unit suite on a blast-radius change (full_run=true).
+# On a blast-radius change (full_run=true) that is every test root in the repo.
 test-changed-run base="origin/master" head="HEAD":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -365,8 +365,12 @@ test-changed-run base="origin/master" head="HEAD":
     for t in $isolated; do ignore="$ignore --ignore=$t"; done
     rc=0
     if echo "$plan" | grep -q '"full_run": "true"'; then
-        echo "Blast-radius change → running full unit suite"
-        uv run pytest tests/unit/ $ignore -q -p no:launch_testing -p no:launch_ros || rc=1
+        echo "Blast-radius change → running every test root, one process each"
+        for t in $(echo "$plan" | python3 -c "import sys,json; print(json.load(sys.stdin)['targets'])"); do
+            r=0
+            uv run pytest "$t" $ignore -q -p no:launch_testing -p no:launch_ros || r=$?
+            [ "$r" -eq 0 ] || [ "$r" -eq 5 ] || rc=1  # 5: every file skipped at import
+        done
     else
         targets=$(echo "$plan" | python3 -c "import sys,json; print(json.load(sys.stdin)['targets'])" 2>/dev/null || true)
         if [ -z "${targets// }" ] && [ -z "${isolated// }" ]; then

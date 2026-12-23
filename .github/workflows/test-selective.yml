@@ -2,30 +2,28 @@ name: test-selective
 # Selective test execution — runs only the pytest targets a diff can actually
 # observe, via tools/select_tests.py (see docs/contributing/selective-testing.md).
 #
-# This is the CHEAPEST suite and runs on every PR, selecting ~5–20% of the
-# ~2.9k-test suite. Full `tests/sim/` and `tests/integration/` remain manual.
+# This is the CHEAPEST suite and runs on every PR. The runner has no GPU, no ROS
+# and no optional dependency group, so `tests/sim/` and `tests/integration/` files
+# that need one skip here; docker-build and the heavy lanes run those.
 # Selected opt-in sim targets (the "heavy lanes": LIBERO, RoboCasa, GR00T, …)
 # do NOT run here — they live in .github/workflows/heavy-lanes.yml, started
 # on merge-queue entries.
 # See tools/select_tests.py and tools/test_selection.toml for selection logic.
 #
 # Job graph:
-#   select ──┬── core_full     (matrix: 6 file-shards + isolated) ──┐
-#            └── core_selected (matrix: 6 target-shards + isolated) ┴── select-and-test
-#                                                                  (required check,
-#                                                                   every push)
+#   select ── core_selected (matrix: 8 file-shards + isolated) ── select-and-test
+#                                                              (required check, every push)
 #
 # Speed-up design (in execution order):
 #   1. Test selection runs FIRST, in its own cheap job
 #      (.github/actions/select-tests). The selector only needs pydantic +
 #      stdlib, so `uv run --isolated --with pydantic` provides it in a few
 #      seconds without a workspace sync.
-#   2. `core_full` / `core_selected` are skipped entirely when nothing is
-#      selected (docs-only diffs, pure markdown changes, etc.).
-#   3. Both the full `tests/unit/` suite (on a blast-radius diff) and the
-#      selected targets (every other diff) are split across a 4-way matrix
-#      plus one isolated-targets shard, instead of running serially in one
-#      job. An empty shard exits before setup.
+#   2. `core_selected` is skipped entirely when nothing is selected (docs-only
+#      diffs, pure markdown changes, etc.).
+#   3. The selected test files (on a blast-radius diff: every test root) are
+#      split across a matrix plus one isolated-targets shard, instead of
+#      running serially in one job. An empty shard exits before setup.
 #   4. robot_descriptions / openarm asset clones are cached
 #      (.github/actions/setup-test-env) instead of re-cloned every run.
 #   5. A concurrency group cancels stale in-progress runs on the same branch
@@ -86,109 +84,20 @@ jobs:
       - uses: ./.github/actions/select-tests
         id: select
 
-  # The full `tests/unit/` suite, split across a 4-way file-based matrix plus
-  # one dedicated shard for `isolated_targets`. Only runs on a blast-radius
-  # diff (`full_run`) — most PRs take `core_selected` below instead.
-  core_full:
-    needs: select
-    if: needs.select.outputs.full_run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    # Pin every native threadpool to a single thread as DEFENSE-IN-DEPTH.
-    # Several tests fork lerobot's `compute_stats` multiprocessing pool; if
-    # the fork lands in an interpreter that already spun up numpy/torch/
-    # pyarrow threadpools, a forked child / C-extension `atexit` handler
-    # crashes at Python finalization — the process exits non-zero *after* an
-    # all-green run (issue #24/#25).
-    #
-    # NOTE: thread-pinning alone is NOT sufficient — a broad partition that
-    # includes a forker still exits non-zero despite these vars (verified on
-    # a real run). The reliable fix is RUNNING EACH FORKER ONE-PER-PROCESS
-    # via the `isolate_globs` list in tools/test_selection.toml (the
-    # selector peels them into `isolated_targets`, run alone below in the
-    # `isolated` shard). These env vars stay as a cheap belt to reduce
-    # pollution; isolation is what actually prevents the crash.
-    env:
-      OMP_NUM_THREADS: "1"
-      OPENBLAS_NUM_THREADS: "1"
-      MKL_NUM_THREADS: "1"
-      NUMEXPR_NUM_THREADS: "1"
-      VECLIB_MAXIMUM_THREADS: "1"
-      RAYON_NUM_THREADS: "1"
-      TOKENIZERS_PARALLELISM: "false"
-      MUJOCO_GL: "osmesa"
-      PYOPENGL_PLATFORM: "osmesa"
-    strategy:
-      fail-fast: false
-      matrix:
-        # File-based sharding (NR % 6 by sorted path) is unbalanced by
-        # design — no per-test timing data is collected anywhere in this
-        # repo to split on. Was 4: shard 0 ran 14-15 min against the 15 min
-        # timeout (merge queue, 2026-12-03) and one run was cancelled at 96%;
-        # 6 matches core_selected. Keep the count in step with `NR % 6` below.
-        # ponytail: a timing-based split is the upgrade if one shard still dominates.
-        shard: ["0", "1", "2", "3", "4", "5", "isolated"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: ./.github/actions/setup-test-env
-
-      - name: Run shard ${{ matrix.shard }}
-        env:
-          ISOLATED_TARGETS: ${{ needs.select.outputs.isolated_targets }}
-        run: |
-          if [ "${{ matrix.shard }}" = "isolated" ]; then
-            # isolated_targets fork a multiprocessing pool (lerobot
-            # compute_stats); running each ALONE, in a fresh not-yet-threaded
-            # interpreter, is what actually prevents the finalization crash
-            # (issue #24/#25). Thread-pinning (job-level `env:` above) is
-            # only defense-in-depth, so no inline env prefix is needed here.
-            rc=0
-            for t in $ISOLATED_TARGETS; do
-              echo "::group::pytest (isolated) ${t}"
-              iso_rc=0
-              uv run pytest "$t" -q -p no:launch_testing -p no:launch_ros || iso_rc=$?
-              echo "::endgroup::"
-              # pytest exit 5 == "no tests collected": an isolated file whose
-              # every test needs an optional extra (e.g. lerobot[dataset])
-              # skips its whole module via importorskip. On a runner without
-              # the extra that is a legitimate all-skipped outcome, not a
-              # failure — only a real non-zero (1 failed / 2 interrupted /
-              # 139 crash) fails.
-              if [ "$iso_rc" -ne 0 ] && [ "$iso_rc" -ne 5 ]; then rc=1; fi
-            done
-            exit $rc
-          fi
-
-          ignore=""
-          for t in $ISOLATED_TARGETS; do
-            ignore="$ignore --ignore=$t"
-          done
-          files=$(find tests/unit -name 'test_*.py' | sort | awk -v k="${{ matrix.shard }}" 'NR % 6 == k')
-          if [ -z "$files" ]; then
-            echo "::notice::shard ${{ matrix.shard }} has no files."
-            exit 0
-          fi
-          rc=0
-          # intentional word-splitting of $files/$ignore
-          # shellcheck disable=SC2086
-          uv run pytest $files $ignore -q -p no:launch_testing -p no:launch_ros || rc=$?
-          # pytest exit 5 == "no tests collected": every file in this shard
-          # is module-level importorskip'd (or --ignore'd as an isolated
-          # target) — a legitimate all-skipped outcome, not a failure. Same
-          # rule as every other pytest invocation (the isolated shard above,
-          # core_selected, and each lane in heavy-lanes.yml).
-          if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then exit 1; fi
-          exit 0
-
-  # Everything below only runs on a non-blast-radius diff — the common case.
+  # The selected targets; on a blast-radius diff (`full_run`) those are every test
+  # root in the repo, so a full run can never cover less than a selection.
   core_selected:
     needs: select
-    if: needs.select.outputs.full_run != 'true' && needs.select.outputs.any == 'true'
+    if: needs.select.outputs.any == 'true'
     runs-on: ubuntu-24.04
     # Unsharded, a wide selection's `tests/` partition alone took 16.5 min
     # (7882 tests, 580 targets — run 38779912727); a quarter of it plus ~3 min
     # setup fits well inside 15.
     timeout-minutes: 15
+    # Pin every native threadpool to one thread as defense in depth: a test that
+    # forks lerobot's `compute_stats` pool from an already-threaded interpreter
+    # crashes at exit after an all-green run (issue #24/#25). What actually
+    # prevents it is running each forker alone, in the `isolated` shard.
     env:
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
@@ -202,13 +111,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The selected targets round-robin over 6 shards by sorted position,
-        # plus one shard for `isolated_targets`. Was 4 (as core_full): a wide
-        # selection (a diff touching mujoco_twin / openral_safety / many
-        # manifests, openral#756) put every 4-way shard at 10-15 min and one
-        # over the 15-min cap twice — a capacity overrun, not a hang. Keep the
-        # count in step with the `NR % 6` below.
-        shard: ["0", "1", "2", "3", "4", "5", "isolated"]
+        # The selected test files round-robin over 8 shards by sorted position,
+        # plus one shard for `isolated_targets`; a narrow selection leaves the
+        # rest empty, and an empty shard exits in seconds. 4 shards overran the
+        # 15-min cap on a wide selection (openral#756), 6 were sized before a
+        # full run covered every test root. Keep the count in step with the
+        # `NR % 8` below.
+        shard: ["0", "1", "2", "3", "4", "5", "6", "7", "isolated"]
     steps:
       # Pick this shard's slice first, so a shard with nothing to run (a
       # narrow selection, or no isolated targets) exits in seconds instead of
@@ -242,7 +151,7 @@ jobs:
                      fi
                    done | sort -u \
                    | { grep -vxF -f <(printf '%s\n' $ISOLATED_TARGETS | grep .) || true; } \
-                   | awk -v k="${{ matrix.shard }}" 'NF && NR % 6 == k')
+                   | awk -v k="${{ matrix.shard }}" 'NF && NR % 8 == k')
           fi
           # shellcheck disable=SC2086
           mine=$(echo $mine)  # collapse newlines/whitespace; empty stays empty
@@ -335,22 +244,20 @@ jobs:
           done
           exit $rc
 
-  # Required status check — reports as soon as `core_full` / `core_selected`
-  # finish. The opt-in dependency lanes are NOT part of it; they run on
+  # Required status check — reports as soon as `core_selected` finishes. The opt-in dependency lanes are NOT part of it; they run on
   # request in heavy-lanes.yml. Name must stay exactly `select-and-test` —
   # it is a required check in the master ruleset
   # (docs/contributing/selective-testing.md).
   select-and-test:
-    needs: [select, core_full, core_selected]
+    needs: [select, core_selected]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require select, core_full and core_selected to have succeeded or been skipped
+      - name: Require select and core_selected to have succeeded or been skipped
         if: >-
           needs.select.result == 'failure' || needs.select.result == 'cancelled' ||
-          needs.core_full.result == 'failure' || needs.core_full.result == 'cancelled' ||
           needs.core_selected.result == 'failure' || needs.core_selected.result == 'cancelled'
         run: |
-          echo "::error::a required job failed or was cancelled — see select / core_full / core_selected above."
+          echo "::error::a required job failed or was cancelled — see select / core_selected above."
           exit 1

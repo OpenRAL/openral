@@ -17,7 +17,9 @@ agree; no hardcoded ``__version__``.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -84,7 +86,7 @@ def test_sibling_dependencies_pin_the_lockstep_version(pkg_dir: Path) -> None:
 def test_every_package_is_in_the_publish_matrix() -> None:
     """A new ``python/<name>`` package must also be published."""
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/release-pypi.yml").read_text())
-    published = set(workflow["jobs"]["build-and-publish"]["strategy"]["matrix"]["package"])
+    published = set(workflow["jobs"]["publish"]["strategy"]["matrix"]["package"])
     expected = {f"python/{p.name}" for p in PACKAGE_DIRS}
     assert expected == published, (
         f"publish matrix drift — missing: {sorted(expected - published)}, "
@@ -95,10 +97,67 @@ def test_every_package_is_in_the_publish_matrix() -> None:
 def test_publishing_waits_for_an_unlocked_wheel_install() -> None:
     """The wheels run against today's PyPI before any of them is published."""
     jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/release-pypi.yml").read_text())["jobs"]
-    assert "wheel-install" in jobs["build-and-publish"]["needs"]
+    assert "wheel-install" in jobs["build"]["needs"]
+    assert "build" in jobs["publish"]["needs"]
     called = REPO_ROOT / jobs["wheel-install"]["uses"]
     steps = yaml.safe_load(called.read_text())["jobs"]["built"]["steps"]
     assert any("tools/check_wheel_install.sh" in s.get("run", "") for s in steps)
+
+
+def test_only_a_job_that_runs_no_repository_code_can_publish() -> None:
+    """The OIDC token publishes 13 projects; a build dependency must not reach it."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/release-pypi.yml").read_text())["jobs"]
+    holders = [n for n, j in jobs.items() if "id-token" in (j.get("permissions") or {})]
+    assert holders == ["publish"]
+    used = [step.get("uses", "a run step").split("@")[0] for step in jobs["publish"]["steps"]]
+    assert used == ["actions/download-artifact", "pypa/gh-action-pypi-publish"]
+
+
+def _git(repo: Path, *args: str) -> str:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run(
+        ["git", *identity, *args], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def _release_ref(repo: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    base = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+    return subprocess.run(
+        ["bash", str(REPO_ROOT / "tools/check_release_ref.sh")],
+        cwd=repo,
+        env={**base, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_real_pypi_takes_only_the_tagged_version_from_master(tmp_path: Path) -> None:
+    """A tag push used to publish any commit under any number."""
+    resolve = yaml.safe_load((REPO_ROOT / ".github/workflows/release-pypi.yml").read_text())
+    guard = resolve["jobs"]["resolve"]["steps"][-1]["run"]
+    assert "tools/check_release_ref.sh" in guard.split('echo "index=pypi"')[0]
+
+    version = _root_version()
+    _git(tmp_path, "init", "-q", "-b", "master")
+    shutil.copy(REPO_ROOT / "pyproject.toml", tmp_path)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "release")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/master", "HEAD")
+    assert "is not the commit tagged" in _release_ref(tmp_path).stdout  # a dispatch, untagged
+
+    _git(tmp_path, "tag", f"v{version}")
+    on_tag = {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": f"v{version}"}
+    assert _release_ref(tmp_path, **on_tag).returncode == 0
+    wrong = _release_ref(tmp_path, GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v99.0.0")
+    assert wrong.returncode == 1 and "does not match the version" in wrong.stdout
+
+    _git(tmp_path, "commit", "-qm", "unreviewed", "--allow-empty")
+    late = _release_ref(tmp_path, GITHUB_REF_TYPE="branch", GITHUB_REF_NAME="master")
+    assert late.returncode == 1, "master has moved past the tag"
+    _git(tmp_path, "tag", "-f", f"v{version}")
+    off_master = _release_ref(tmp_path, **on_tag)
+    assert off_master.returncode == 1 and "not on master" in off_master.stdout
 
 
 def _release_please_config() -> dict[str, Any]:
@@ -291,8 +350,8 @@ def test_selective_tests_short_circuit_the_release_pr() -> None:
     assert 'if [ "$EVENT_NAME" = merge_group ]; then candidate=release-please--' in select["run"]
     for output in ("any=false", "full_run=false", "lanes=[]"):
         assert output in select["run"], (
-            f"the guard must emit {output!r} — core_full is gated on full_run "
-            "alone, lane on lanes, everything else on any."
+            f"the guard must emit {output!r} — the heavy-lanes gate reads full_run, "
+            "lane is gated on lanes, everything else on any."
         )
 
 
@@ -318,8 +377,15 @@ def test_heavy_lanes_run_on_merge_queue_entries() -> None:
 
     # Every workflow posting a required check (`quality`, `select-and-test`,
     # `heavy-lanes`, `Verify Signed-off-by`) must report on queue entries, or
-    # the queue waits for a check that never comes.
-    for workflow in ("quality.yml", "test-selective.yml", "heavy-lanes.yml", "dco.yml"):
+    # the queue waits for a check that never comes. `test-ros2` builds and tests the
+    # safety kernel; it reports there so the ruleset can require it.
+    for workflow in (
+        "quality.yml",
+        "test-selective.yml",
+        "heavy-lanes.yml",
+        "dco.yml",
+        "test-ros2.yml",
+    ):
         on = yaml.safe_load((workflows / workflow).read_text(encoding="utf-8"))[True]
         assert "merge_group" in on, f"{workflow}: a required check must run on merge_group"
 
