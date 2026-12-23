@@ -39,7 +39,7 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -192,16 +192,6 @@ def _root(urdf: str) -> str:
     return next(
         el.attrib["name"] for el in tree.findall("link") if el.attrib["name"] not in children
     )
-
-
-@pytest.fixture
-def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
-    """A private DDS domain on localhost for this test's ``move_group`` and node."""
-    domain = 100 + (os.getpid() + int(time.time())) % 100
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
-    monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
-    yield domain
 
 
 class _Client:
