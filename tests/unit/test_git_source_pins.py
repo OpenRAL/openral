@@ -161,6 +161,23 @@ def test_plan_commands_and_hint_name_no_moving_ref(backend: str) -> None:
             assert re.search(r"@[0-9a-f]{40}$", spec), spec
 
 
+def test_no_unpinned_git_spec_anywhere() -> None:
+    """Every ``git+https`` spec, in code, comment or doc, ends in a commit or a constant for one."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "*.py", "*.md", "*.toml", "*.yaml", "*.yml", "*.sh", "Justfile"],
+        cwd=_REPO, check=True, capture_output=True, text=True,
+    ).stdout.split()  # fmt: skip
+    spec = re.compile(r"git\+https://github\.com/(?!OpenRAL/)[\w.-]+/[\w.-]+")
+    pinned = re.compile(r"[\"'\s]*(?:f\")?@([0-9a-f]{40}|\{_?[A-Z0-9_]+_(SHA|PIN|REV)\})")
+    offenders = []
+    for rel in set(tracked) - {"CHANGELOG.md", "tests/unit/test_git_source_pins.py"}:
+        text = (_REPO / rel).read_text(encoding="utf-8")
+        for match in spec.finditer(text):
+            if not pinned.match(text, match.end()):  # the pin may be on the next line
+                offenders.append(f"{rel}:{text.count(chr(10), 0, match.start()) + 1}")
+    assert not offenders
+
+
 def _verify_tool() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "verify_test_envs", _REPO / "tools" / "verify_test_envs.py"

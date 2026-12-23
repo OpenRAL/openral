@@ -21,7 +21,7 @@ Read before touching the venv. In priority order:
 | `sim` | gym-aloha, gym-pusht, gymnasium[mujoco], Diffusion Policy deps (`vla` included). |
 | `libero` | `lerobot[libero]`: LIBERO suites (robosuite 1.4). |
 | `robocasa` | robosuite 1.5+ and support deps for RoboCasa. |
-| `metaworld` | MetaWorld scene adapter deps. The `metaworld==3.0.0` package itself: `uv run pip install metaworld==3.0.0 --no-deps`. |
+| `metaworld` | MetaWorld scene adapter deps. The `metaworld==3.0.0` package itself: `uv pip install metaworld==3.0.0 --no-deps`. |
 | `maniskill3` | ManiSkill3 / SAPIEN backend. |
 | `simpler-env` | SimplerEnv real-to-sim backend (the package is installed manually from git). |
 | `gr00t` | In-process GR00T-N1.7 on lerobot (`lerobot[groot]`). The NF4 load is OpenRAL Pro. |

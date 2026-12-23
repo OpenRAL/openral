@@ -273,7 +273,7 @@ metaworld = [
     { include-group = "vla" },
     # The MetaWorld benchmark package itself (metaworld==3.0.0) is NOT listed here
     # because its transitive deps conflict with the workspace lock; install it
-    # manually with `uv run pip install metaworld==3.0.0 --no-deps` (the
+    # manually with `uv pip install metaworld==3.0.0 --no-deps` (the
     # MetaWorld scene adapter raises ROSConfigError with this exact hint).
     "lerobot",  # reason: provides lerobot.envs.metaworld used by the MetaWorld scene adapter
     "gymnasium[mujoco]>=1.3.0",  # reason: gym backend MetaWorldEnv is built on
@@ -296,7 +296,7 @@ simpler-env = [
     # release and the upstream git URL slows every `uv run` invocation. Install
     # it manually once the workspace is synced:
     #
-    #   uv run pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@52a5088ca4bfc3a7159828af08874a198d6f95c3"
+    #   uv pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@52a5088ca4bfc3a7159828af08874a198d6f95c3"
     #
     # The SimplerEnv scene adapter raises ROSConfigError with this exact hint.
     # Rides on top of ManiSkill3 — this group pulls the same SAPIEN backend so

@@ -606,7 +606,7 @@ sim-pi05-libero *args: _strip-hf-libero-egg _ensure-libero-config
 # Uses EGL (not osmesa) because osmesa hits "Default framebuffer is not complete, error 0x0"
 # on Sawyer's MetaWorld scenes; EGL renders offscreen against the GPU's framebuffer object.
 # Requires the metaworld benchmark package to be installed once:
-#   uv run pip install metaworld==3.0.0 --no-deps
+#   uv pip install metaworld==3.0.0 --no-deps
 sim-metaworld *args:
     MUJOCO_GL=egl uv run --all-packages --group metaworld openral benchmark scene --config scenes/benchmark/metaworld_push.yaml --rskill rskills/smolvla-metaworld --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
 
