@@ -184,15 +184,15 @@ def _pytest(args: list[str], cwd: Path) -> str | None:
     """Return why `pytest <args>` in `cwd` actuates a robot, or None."""
     if {"--collect-only", "--co", "--help", "-h", "--version"} & set(args):
         return None
-    hil_ignored = broad = False
+    broad = False
+    ignored: list[Path] = []
     previous = ""
     modules: list[str] = []
     paths: list[Path] = []
     for arg in args:
         option, previous = previous, arg
         if arg.startswith("--ignore=") or option == "--ignore":
-            ignored = (cwd / arg.split("=")[-1]).resolve()
-            hil_ignored = hil_ignored or ignored.parts[-2:] == ("tests", "hil")
+            ignored.append((cwd / arg.split("=")[-1]).resolve())
             continue
         name = arg.split("::")[0]
         if "{" in name or "$" in name:
@@ -210,8 +210,8 @@ def _pytest(args: list[str], cwd: Path) -> str | None:
             modules.append(path.stem)
         elif path.name == "hil" and path.parent.name == "tests":
             return "this run includes `tests/hil/`, which moves any robot it can reach"
-        elif (path / "tests" / "hil").is_dir() or (path / "hil" / "conftest.py").is_file():
-            broad = not hil_ignored
+        for hil in (path / "tests" / "hil", path / "hil"):
+            broad = broad or ((hil / "conftest.py").is_file() and hil not in ignored)
     if broad and _broad_run():
         return _broad_run()
     return _hil([module[5:] if module.startswith("test_") else module for module in modules])

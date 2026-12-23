@@ -83,6 +83,7 @@ def _decision(command: str, env: dict[str, str] | None = None) -> str | None:
         f"pytest {REPO_ROOT}",
         f"cat <<EOF\n$(openral deploy run {SCENE})\nEOF",
         "pytest tests --ignore=tests/hil/test_openarm_can_live.py",
+        "pytest tests --ignore=/srv/other/tests/hil",
         f"git -c alias.x='!openral deploy run {SCENE}' x",
         "git -c alias.x='!just hil so101_serial_live' x",
         "git config alias.x '!just hil ur5e'",
