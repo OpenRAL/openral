@@ -46,7 +46,7 @@ def routers_subscribed(infos: Any, router_node: str) -> int:
 
 #: The nodes that stop the robot on ``/openral/estop``: the safety kernel and the HAL
 #: (``openral_hal_<robot id>``, the name every deploy gives it).
-_KERNEL_NODE = "openral_safety_kernel"
+KERNEL_NODE = "openral_safety_kernel"
 _HAL_NODE_PREFIX = "openral_hal_"
 
 
@@ -54,7 +54,8 @@ def stop_receivers(node_names: Iterable[str]) -> list[str]:
     """The nodes among a topic's subscribers that stop the robot: the kernel and the HAL.
 
     Any other subscriber (the dashboard's own status node, a bag recorder, ``ros2 topic
-    echo``) stops nothing, so it never confirms an E-STOP.
+    echo``) stops nothing. Only ``KERNEL_NODE`` confirms an E-STOP: a HAL that heard one the
+    kernel did not count refuses every later release (``openral_core.stop_epoch``).
 
     Example:
         >>> stop_receivers(["openral_hal_openarm", "rosbag2_recorder", "openral_safety_kernel"])
@@ -62,7 +63,7 @@ def stop_receivers(node_names: Iterable[str]) -> list[str]:
         >>> stop_receivers(["openral_dashboard_safety_status"])
         []
     """
-    return sorted({n for n in node_names if n == _KERNEL_NODE or n.startswith(_HAL_NODE_PREFIX)})
+    return sorted({n for n in node_names if n == KERNEL_NODE or n.startswith(_HAL_NODE_PREFIX)})
 
 
 class EstopPublisher:
@@ -233,13 +234,15 @@ class EstopPublisher:
     def jog_step(self, session_id: str, joint: str, delta: float, step_id: str = "") -> int | None:
         """Publish one operator jog step (#847) on ``/openral/jog_step``.
 
-        Returns how many subscribers it reached (0: none, so nothing was sent), or ``None``
-        when this node carries no jog steps (use the shell-out). Published once: a step is
-        a motion, not an idempotent latch.
+        Returns how many safety kernels it reached (0: none, so nothing was sent; a bag
+        recorder does not count), or ``None`` when this node carries no jog steps (use the
+        shell-out). Published once: a step is a motion, not an idempotent latch.
         """
-        if self._jog_pub is None or self._jog_cls is None:
+        if self._jog_pub is None or self._jog_cls is None or self._node is None:
             return None
-        matched = int(self._jog_pub.get_subscription_count())
+        matched = routers_subscribed(
+            self._node.get_subscriptions_info_by_topic(self.JOG_STEP_TOPIC), KERNEL_NODE
+        )
         if matched:
             msg = self._jog_cls()
             msg.session_id, msg.joint, msg.delta = session_id, joint, float(delta)

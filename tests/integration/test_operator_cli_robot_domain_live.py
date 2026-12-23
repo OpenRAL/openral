@@ -247,3 +247,66 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
             if node is not None:
                 node.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_a_bag_recorder_never_stands_for_the_node_a_command_is_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorder on the topic is matched first; the prompt router and the kernel appear later.
+
+    A prompt and a jog step are published once, so publishing for the recorder loses them.
+    """
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_msgs.msg import JogStep, PromptStamped
+    from rclpy.executors import SingleThreadedExecutor
+
+    monkeypatch.setenv("ROS_DOMAIN_ID", _OTHER_DOMAIN)
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    for name in ("ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER"):
+        monkeypatch.delenv(name, raising=False)
+    if occupants := _nodes_on(_OTHER_DOMAIN):
+        pytest.skip(f"ROS_DOMAIN_ID={_OTHER_DOMAIN} is in use on this host: {occupants}")
+    rclpy.init()
+    executor = SingleThreadedExecutor()
+    nodes = [rclpy.create_node("rosbag2_recorder")]
+    recorded: list[object] = []
+    nodes[0].create_subscription(PromptStamped, "/openral/prompt_in/cli", recorded.append, 10)
+    nodes[0].create_subscription(JogStep, "/openral/jog_step", recorded.append, 1)
+    executor.add_node(nodes[0])
+    try:
+        for name, msg_type, topic, args in (
+            ("openral_prompt_router", PromptStamped, "/openral/prompt_in/cli", ("prompt", "go")),
+            (
+                "openral_safety_kernel", JogStep, "/openral/jog_step",
+                ("jog", "step", "--session", "ab", "joint1", "0.01"),
+            ),
+        ):  # fmt: skip
+            # Nobody but the recorder: the command says who is missing.
+            wait = "--discovery-wait-s" if args[0] == "prompt" else "--wait-s"
+            alone = _openral(args[0], *args[1:], wait, "1", domain=_OTHER_DOMAIN)
+            assert "no openral_prompt_router" in alone.stderr or alone.returncode == 3, alone
+            heard: list[object] = []
+            command = threading.Thread(
+                target=_openral,
+                args=(args[0], *args[1:], wait, "20"),
+                kwargs={"domain": _OTHER_DOMAIN},
+            )
+            command.start()
+            started = time.monotonic()
+            while command.is_alive() or time.monotonic() - started < 1.0:
+                executor.spin_once(timeout_sec=0.05)
+                if time.monotonic() - started > 6.0 and name not in {
+                    n.get_name() for n in nodes
+                }:  # fmt: skip
+                    late = rclpy.create_node(name)
+                    late.create_subscription(msg_type, topic, heard.append, 10)
+                    executor.add_node(late)
+                    nodes.append(late)
+            command.join()
+            assert len(heard) == 1, f"{name} got {len(heard)} of 1"
+    finally:
+        executor.shutdown()
+        for node in nodes:
+            node.destroy_node()
+        rclpy.try_shutdown()

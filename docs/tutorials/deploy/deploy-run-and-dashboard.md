@@ -338,6 +338,7 @@ Then export
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
 | `openral prompt` exits 3 | That robot's HAL node is not on the graph the command joined; check `--robot` and the `ros scope:` line. |
+| `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop the safety kernel never received, so no release covers it. Restart the deploy. |
 | Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |
 

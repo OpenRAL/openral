@@ -1,4 +1,4 @@
-"""The dashboard's E-STOP publisher on a real ROS graph: who confirms a stop."""
+"""The dashboard's E-STOP publisher on a real ROS graph: who receives a stop."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import time
 import pytest
 
 
-def test_only_a_kernel_or_hal_on_the_graph_confirms_a_stop() -> None:
+def test_only_a_kernel_or_hal_on_the_graph_counts_as_a_receiver() -> None:
     rclpy = pytest.importorskip("rclpy")
     from openral_observability.dashboard.estop_publisher import EstopPublisher
     from std_msgs.msg import Empty

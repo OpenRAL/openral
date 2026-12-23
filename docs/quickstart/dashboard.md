@@ -52,7 +52,7 @@ Cameras are polled JPEG snapshots, never video.
 | Another host, with `--host <LAN address>` | `lan` | viewer | read and press E-STOP; export OTLP to `/v1/*` only with `OPENRAL_DASHBOARD_LAN_INGEST=1` |
 | openral.com through the tunnel (`127.0.0.1:4319`) | `remote` | the user's role | viewer: read and E-STOP. operator/admin: also reset, prompt and run skills, only with `OPENRAL_DASHBOARD_REMOTE_CONTROL=1` |
 
-E-STOP is allowed from every role and listener. **Remote E-STOP is best-effort, not a safety function: the physical e-stop stays authoritative.** The dashboard reports a stop only when the safety kernel or the HAL is subscribed to it. Otherwise it answers 503 "E-STOP NOT CONFIRMED" with the ROS domain it used: assume the robot is still moving and use its hardware E-stop. Every action is announced on `/openral/operator_action` and recorded by the compliance recorder as an intervention ([compliance log](../reference/compliance-log.md)).
+E-STOP is allowed from every role and listener. **Remote E-STOP is best-effort, not a safety function: the physical e-stop stays authoritative.** The dashboard sends a stop at once and repeats it until the safety kernel is subscribed to it; only then does it report a stop. Otherwise it answers 503 "E-STOP NOT CONFIRMED" with the ROS domain it used, who received the stop and who did not: assume the robot is still moving and use its hardware E-stop. If only the HAL received it, the HAL stopped but the kernel never counted that stop, so a later reset does not release the HAL: restart the deploy. Every action is announced on `/openral/operator_action` and recorded by the compliance recorder as an intervention ([compliance log](../reference/compliance-log.md)).
 
 Safeguards on the network paths:
 

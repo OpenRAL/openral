@@ -42,7 +42,7 @@ anyone on the same network as the robot host can:
   it came from, and act only if `openral_hal_<robot_id>` is on the joined graph
   (`require_robot_on_graph`, exit 3 otherwise). `openral dashboard --robot <robot_id>`
   joins the same way and prints the scope, but starts even when the robot is not up yet:
-  its E-STOP answers "NOT CONFIRMED" until the safety kernel or HAL is on its graph.
+  its E-STOP answers "NOT CONFIRMED" until the safety kernel is on its graph.
 - Before starting, the deploy refuses a graph that is already occupied
   (`assert_graph_unoccupied`; no env var overrides that). The separate refusal
   for a graph that cannot be *read* (`rclpy` fails to import) can be bypassed

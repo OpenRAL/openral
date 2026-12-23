@@ -32,9 +32,13 @@ from openral_cli._dds_scope import (
     ROBOT_OPTION_HELP,
     join_robot_scope_or_exit,
     require_robot_on_graph,
+    subscribers_of,
 )
 
 __all__ = ["prompt_command"]
+
+_INPUT_PREFIX = "/openral/prompt_in/"
+_ROUTER_NODE = "openral_prompt_router"
 
 
 def prompt_command(
@@ -160,13 +164,21 @@ def prompt_command(
         # Failed init_port`, ~1 s added); 5 s default covers normal
         # interactive use, cold-boot deploys can need 10-15 s
         # (`--discovery-wait-s`).
+        # On a router input, for the router by name: a bag recorder forwards nothing.
+        to_router = topic.startswith(_INPUT_PREFIX)
         deadline = time.monotonic() + discovery_wait_s
-        while time.monotonic() < deadline and pub.get_subscription_count() == 0:
+        while True:
+            reached = pub.get_subscription_count() > 0 and (
+                not to_router or _ROUTER_NODE in subscribers_of(node, topic)
+            )
+            if reached or time.monotonic() >= deadline:
+                break
             rclpy.spin_once(node, timeout_sec=0.05)
         n_subs = pub.get_subscription_count()
-        if n_subs == 0:
+        if not reached:
+            reader = _ROUTER_NODE if to_router else "subscriber"
             typer.echo(
-                f"openral prompt: no subscriber on {topic} after {discovery_wait_s:.1f} s; "
+                f"openral prompt: no {reader} on {topic} after {discovery_wait_s:.1f} s; "
                 "is the launch up on ROS_DOMAIN_ID="
                 f"{os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'}"
                 f"{'' if robot else ' (a real deploy: pass --robot <id>)'}?",
