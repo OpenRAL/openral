@@ -380,6 +380,24 @@ def test_append_prompt_returns_the_record_as_stored() -> None:
     assert stored.priority == 100 and r.prompts[0] is stored
 
 
+def test_a_full_buffer_drops_the_oldest_prompt_of_the_lowest_priority() -> None:
+    """The operator's latest correction reaches the model; the oldest one makes room."""
+    from openral_reasoner.context import ContextRenderer, PromptRecord
+
+    def prompt(text: str, priority: int) -> PromptRecord:
+        return PromptRecord(text=text, metadata_json=f'{{"priority": {priority}}}', stamp_ns=0)
+
+    r = ContextRenderer(buffer_size=3)
+    for text in ("first", "second", "third", "stop that"):
+        r.append_prompt(prompt(text, 100))
+    assert [p.text for p in r.prompts] == ["second", "third", "stop that"]
+
+    r = ContextRenderer(buffer_size=3)
+    for text, priority in (("human", 100), ("auto 1", 10), ("auto 2", 10), ("human 2", 100)):
+        r.append_prompt(prompt(text, priority))
+    assert [p.text for p in r.prompts] == ["human", "human 2", "auto 2"]
+
+
 def test_forget_conversation_keeps_the_new_goal_when_a_full_buffer_evicted_it() -> None:
     from openral_reasoner.context import ContextRenderer, PromptRecord
 
