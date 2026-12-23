@@ -52,6 +52,7 @@ from openral_observability import failure_bus
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from openral_reasoner.mission import MissionState, TaskState
+from openral_reasoner.operator_hold import OperatorHold
 
 __all__ = [
     "DEFAULT_BUFFER_SIZE",
@@ -1052,6 +1053,9 @@ class ContextRenderer:
         # yet (a question, a hand-off); ``None`` when it is not waiting on them. Set and
         # cleared by the reasoner node; stamped on each tick span (#660).
         self.awaiting_operator: str | None = None
+        # Armed by a stop, released by the operator's next prompt after its reset. Fed by
+        # the reasoner node, read by ReasonerCore.
+        self.operator_hold = OperatorHold()
 
     # ── static robot self-model ─────────────────────────────────────────────
 

@@ -42,8 +42,19 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
 
   Otherwise it is suppressed with no LLM call and no span: `heartbeat_idle`,
   `backstop_not_due`, `wait_hold`, `llm_gave_up`, `no_goal` (no mission, no prompt, nothing in
-  flight), `safety_latched`, `mission_finished`, `llm_error_backoff`,
+  flight), `safety_latched`, `operator_hold`, `mission_finished`, `llm_error_backoff`,
   `retry_cap_hold`, `min_interval`.
+- **After a stop the reasoner waits for its operator.** An e-stop reset, or "Done" after an
+  operator jog, lets the robot move again but resumes nothing (`OperatorHold`). The mission
+  stays in memory and the reasoner says on `/openral/prompt` that it is waiting. Until an
+  operator prompt arrives, no tick reaches the LLM, forced or not (`operator_hold`). The
+  prompt must come after the reset: one sent while the kernel is latched or a jog is open
+  does not count, nor does the reasoner's own `auto` cascade. A decision made before the
+  stop is dropped (`stopped_in_flight`), and so is a dispatch that has not reached the
+  runner. While the stop is latched the model may still talk to the operator, not move. A
+  restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
+  the mission ends as blocked. The hold survives a reasoner restart when
+  `ladder_state_path` is set.
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the
