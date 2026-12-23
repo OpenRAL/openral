@@ -7,6 +7,7 @@ A HAL built without ``description=`` uses the in-code one and its limits.
 from __future__ import annotations
 
 import importlib
+import math
 import pkgutil
 from pathlib import Path
 
@@ -16,6 +17,13 @@ from openral_core import RobotDescription
 
 _ROBOTS = Path(__file__).resolve().parents[2] / "robots"
 _JOINT_FIELDS = ("name", "joint_type", "position_limits", "velocity_limit", "effort_limit")
+#: Caps (of a joint, of the safety envelope) an in-code description may set below its manifest.
+_LOWER_IN_CODE = {
+    "SO100_DESCRIPTION": (
+        ("velocity_limit", "effort_limit"),
+        ("max_ee_speed_m_s", "max_joint_speed_factor"),
+    )
+}
 
 
 def _in_code() -> dict[str, RobotDescription]:
@@ -48,7 +56,27 @@ def test_in_code_description_equals_manifest(
     in_code = _IN_CODE[name]
     manifest = manifests[in_code.name]
     assert in_code.base_frame == manifest.base_frame
-    assert in_code.safety == manifest.safety
-    assert [[getattr(j, f) for f in _JOINT_FIELDS] for j in in_code.joints] == [
-        [getattr(j, f) for f in _JOINT_FIELDS] for j in manifest.joints
+    joint_caps, safety_caps = _LOWER_IN_CODE.get(name, ((), ()))
+    assert (
+        in_code.safety.model_copy(
+            update={cap: getattr(manifest.safety, cap) for cap in safety_caps}
+        )
+        == manifest.safety
+    )
+    for cap in safety_caps:
+        assert getattr(in_code.safety, cap) <= getattr(manifest.safety, cap)
+    fields = [f for f in _JOINT_FIELDS if f not in joint_caps]
+    assert [[getattr(j, f) for f in fields] for j in in_code.joints] == [
+        [getattr(j, f) for f in fields] for j in manifest.joints
     ]
+    for ours, theirs in zip(in_code.joints, manifest.joints, strict=True):
+        assert all(getattr(ours, cap) <= getattr(theirs, cap) for cap in joint_caps)
+
+
+def test_so100_speed_and_effort_limits_were_not_raised_to_the_manifests() -> None:
+    """The manifest's speeds are schema defaults, not measurements, so the lower ones stay."""
+    arm = _IN_CODE["SO100_DESCRIPTION"]
+    assert max(j.velocity_limit or 0.0 for j in arm.joints) <= math.pi
+    assert max(j.effort_limit or 0.0 for j in arm.joints) <= 1.5
+    assert arm.safety.max_ee_speed_m_s == 0.3
+    assert arm.safety.max_joint_speed_factor == 0.5
