@@ -1290,7 +1290,7 @@ def test_prune_warns_about_records_no_collector_has(tmp_path: Path) -> None:
     with capture_logs() as logs:
         result = CliRunner().invoke(app, ["compliance", "prune", *root])
     for output in (dry.output, result.output):
-        assert f"{lines} of these record(s) never reached a collector" in " ".join(output.split())
+        assert f"no collector is known to have {lines} of these" in " ".join(output.split())
     assert result.exit_code == 0 and not any(seg.exists() for seg in doomed), result.output
     warned = [e for e in logs if e["event"] == "compliance_log.undelivered_deleted"]
     assert [e["records"] for e in warned] == [lines]
@@ -1302,6 +1302,29 @@ def test_prune_does_not_warn_about_delivered_records(tmp_path: Path) -> None:
     assert undelivered(tmp_path, doomed) == 0
     result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
     assert "delete recorder" in result.output and "warning" not in result.output
+
+
+def test_prune_counts_the_lines_ship_could_not_read(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    with doomed[0].open("ab") as f:
+        f.write(b"from a newer release\n")
+    noon = dt.datetime.fromisoformat(f"{doomed[0].stem}T12:00:00+00:00").timestamp()
+    os.utime(doomed[0], (noon, noon))
+    _ship(tmp_path, FlakyCollector(ok=100))
+    assert undelivered(tmp_path, doomed) == 1
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
+    assert "no collector is known to have 1 of these" in " ".join(result.output.split())
+    assert not any(seg.exists() for seg in doomed), result.output
+
+
+def test_prune_claims_no_more_than_a_damaged_ship_state_tells(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    (tmp_path / "ship.state").write_bytes(b"{")
+    prune = ["compliance", "prune", "--dry-run", "--include-unshipped", "--root", str(tmp_path)]
+    said = " ".join(CliRunner().invoke(app, prune).output.split())
+    assert f"no collector is known to have {len(doomed)} of these" in said, said
+    assert "never reached" not in said
 
 
 def test_records_0_4_0_wrote_to_a_file_without_a_day_are_named(tmp_path: Path) -> None:

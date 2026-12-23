@@ -1007,7 +1007,8 @@ def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
 def undelivered(root: str | Path, segments: list[Path]) -> int:
     """How many lines of ``segments`` no collector is known to have: this log is their only copy.
 
-    Unlike ``unshipped``, also for a log no collector ever accepted a record of.
+    Unlike ``unshipped``, also for a log no collector ever accepted a record of, and with the
+    lines ``ship`` could not read.
 
     Example:
         >>> import tempfile
@@ -1020,7 +1021,7 @@ def undelivered(root: str | Path, segments: list[Path]) -> int:
     for seg in segments:
         key, lines = str(seg.relative_to(root)), _lines(seg)
         done = state.done(key, lines)
-        passed = [n for refused, n in state.refused if refused == key]
+        passed = state.skipped.get(key, []) + [n for name, n in state.refused if name == key]
         missed += len(lines) - done + sum(n < done for n in passed)
     return missed
 
