@@ -84,7 +84,7 @@ def test_a_reset_asks_the_operator_and_keeps_the_mission(node: Any) -> None:
     assert hold.held and node._renderer.awaiting_operator is None
     _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
     _cleared(node, "estop_reset", _EPOCH + 1)
-    assert "until you tell me to" in node._renderer.awaiting_operator
+    assert "until you tell me to" in (node._renderer.awaiting_operator or "")
     _prompt(node, "found the cube", source="detector")
     assert hold.held, "the reasoner's own query result is not the operator"
     _prompt(node, "carry on")
@@ -101,7 +101,7 @@ def test_the_operator_is_asked_after_jog_done_not_during_the_jog(node: Any) -> N
     _prompt(node, "go")
     assert node._renderer.operator_hold.held
     _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
-    assert "until you tell me to" in node._renderer.awaiting_operator
+    assert "until you tell me to" in (node._renderer.awaiting_operator or "")
 
 
 def test_a_stop_drops_a_dispatch_that_has_not_reached_the_runner(node: Any) -> None:
