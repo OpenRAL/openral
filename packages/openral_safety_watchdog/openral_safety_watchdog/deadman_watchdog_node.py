@@ -49,6 +49,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
 from openral_safety_watchdog._param_guard import install_parameter_guard
+from openral_safety_watchdog.stop_repeater import StopRepeater
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 
 __all__ = [
@@ -196,7 +197,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._feedback_sub: Any = None
         # Monotonic time of the last warming reopen or step announcement (``_IN_FLIGHT_CHUNK_S``).
         self._opened_by_runner_ns = 0
-        self._estop_pub: Any = None
+        self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
         self._estop_sub: Any = None
         self._arm_sub: Any = None
@@ -251,7 +252,13 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             ActionChunk, "/openral/safe_action", self._on_safe_action, chunk_qos
         )
         estop = estop_qos()
-        self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop)
+        self._stop = StopRepeater(
+            self,
+            status_topic=self.get_parameter("safety_status_topic")
+            .get_parameter_value()
+            .string_value
+            or DEFAULT_SAFETY_STATUS_TOPIC,
+        )
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos()
         )
@@ -386,11 +393,12 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             if sub is not None:
                 self.destroy_subscription(sub)
                 setattr(self, attr, None)
-        for attr in ("_estop_pub", "_failure_pub"):
-            pub = getattr(self, attr)
-            if pub is not None:
-                self.destroy_publisher(pub)
-                setattr(self, attr, None)
+        if self._stop is not None:
+            self._stop.close()
+            self._stop = None
+        if self._failure_pub is not None:
+            self.destroy_publisher(self._failure_pub)
+            self._failure_pub = None
         return TransitionCallbackReturn.SUCCESS
 
     def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
@@ -602,13 +610,12 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
     def _fire_estop(
         self, age_s: float, deadline_s: float, operation: str, *, rskill_id: str = ""
     ) -> None:
-        """Publish estop + FailureTrigger; latch until safety_status recovers."""
+        """Stop, repeated until the kernel confirms it, + one FailureTrigger; latch until reset."""
         from openral_msgs.msg import FailureTrigger
-        from std_msgs.msg import Empty
 
         self._latch()
-        assert self._estop_pub is not None and self._failure_pub is not None
-        self._estop_pub.publish(Empty())
+        assert self._stop is not None and self._failure_pub is not None
+        self._stop.stop()
 
         trigger = FailureTrigger()
         trigger.header.stamp = self.get_clock().now().to_msg()

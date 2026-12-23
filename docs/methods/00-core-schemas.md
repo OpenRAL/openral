@@ -781,16 +781,17 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 ### `python/core/src/openral_core/stop_epoch.py`
 
-- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. Counts the `/openral/estop` messages received since the newest epoch known released; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L36)
-  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L68)
-  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L72)
-  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L76)
-  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L92)
+- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. Counts the `/openral/estop` messages received since the newest epoch known released; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L37)
+  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L69)
+  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L73)
+  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L77)
+  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L93)
 
-- `class KernelStatus(NamedTuple)` (L106) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
-  - `acknowledges_after(self, before) -> bool` (L113) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
-- `class StopAcknowledgement(before: KernelStatus)` (L131) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP and `openral jog start` stopping again.
-  - `by(self, status) -> bool` (L150) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample).
+- `class KernelStatus(NamedTuple)` (L107) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
+  - `acknowledges_after(self, before) -> bool` (L114) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
+- `class StopAcknowledgement(before: KernelStatus)` (L132) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP, `openral jog start` stopping again and `StopRepeater`.
+  - `by(self, status) -> bool` (L151) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample).
+  - `by_release(self, stop_epoch, reason) -> bool` (L158) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/start_record.py`
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. Not the safety kernel's stop record._
