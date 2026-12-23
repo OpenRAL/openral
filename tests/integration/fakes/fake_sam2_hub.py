@@ -6,6 +6,8 @@ at. This one drops the connection once, at the third part, and records what was 
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 __all__ = ["FakeSam2Hub"]
@@ -27,10 +29,10 @@ class FakeSam2Hub:
                 getattr(transformers, part), "from_pretrained", staticmethod(self._download(part))
             )
 
-    def _download(self, part: str) -> object:
+    def _download(self, part: str) -> Callable[..., object]:
         import torch
 
-        def from_pretrained(*_args: object, **_kwargs: object) -> torch.nn.Module:
+        def from_pretrained(*_args: object, **_kwargs: object) -> object:
             self.requested.append(part)
             if part == "Sam2Model" and not self._dropped:
                 self._dropped = True
