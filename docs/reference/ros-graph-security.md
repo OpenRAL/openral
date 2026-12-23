@@ -219,8 +219,8 @@ needs: a laptop running `rviz2` needs the default enclave (`enclaves/` files plu
 
 - **Command topics:** `/openral/safe_action`, `/openral/estop_cleared`, `/openral/jog_step`.
   Only the kernel publishes `/openral/estop_cleared` (ADR-0140): the operator enclave asks it
-  for a release through `estop_reset` / `jog_start` and may not publish one itself
-  (the operator keeps it), `/*/commands`,
+  for a release through `estop_reset` / `jog_start` and may not publish one itself.
+  Also `/*/commands`,
   `/*/joint_trajectory`, the action `/*/follow_joint_trajectory`, and the manifest's
   `onboard_compute.command_topic` / `gripper_command_topic`.
 - **State topics:** `/joint_states`, `/openral_hal_*/joint_states`, and

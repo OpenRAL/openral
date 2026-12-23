@@ -230,15 +230,16 @@ Anyone, on any host, can now install it like a model:
 
 ```bash
 uv run openral rskill search pick_cube     # discover it on the OpenRAL Hub org
-uv run openral rskill install <owner>/rskill-pi05-franka_panda-pick_cube-bf16
+uv run openral rskill install <owner>/rskill-pi05-franka_panda-pick_cube
 uv run openral rskill list                 # see it in the local registry
 ```
 
 Two identifiers: `pi05-pick-cube` is only the **local directory** under
 `rskills/` you chose in step 1. You install the **Hub repo id**, the manifest's
 canonical `name`. For this example that is
-`rskill-pi05-franka_panda-pick_cube-bf16`, not `rskill-pi05-pick-cube` (which
-parses as a ROS-wrapper name and drops the embodiment).
+`rskill-pi05-franka_panda-pick_cube`. The scaffolder writes `rskill-pi05-pick-cube`,
+which the publisher accepts but reads as robot `pick`, task `cube`: put the robot tag
+in `name:` before you publish.
 
 `rskill install` needs the full `owner/name`; a bare name fails with an
 `OpenRAL/...` suggestion. `rskill search [QUERY]` takes

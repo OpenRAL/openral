@@ -189,7 +189,7 @@ PYTORCH_ALLOC_CONF=expandable_segments:True \
 | `version` | `0.1.0` |
 | `license` | `permissive_research` |
 | `role` | `s1` |
-| `runtime` / `quantization.dtype` | `pytorch` / `int8` |
+| `runtime` / `quantization.dtype` | `pytorch` / `bf16` (variant `int8`, `pro_default`) |
 | `weights_uri` | `hf://lerobot/pi05_libero_finetuned_v044` |
 | `latency_budget.per_chunk_ms` | 200 ms (3 B model is heavier than SmolVLA) |
 | `is_commercial_use_allowed` (derived from `license`) | **`false`** |

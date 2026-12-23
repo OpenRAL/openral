@@ -28,7 +28,7 @@ An rSkill's `kind` decides which slot it runs in. The reasoner can only dispatch
 
 ## Safety architecture
 
-The safety kernel is a separate, deny-by-default C++ process with an independent deadman watchdog. Python proposes actions; C++ disposes them. `ROSSafetyViolation` is never silently caught. Real-robot ROS graphs are authenticated with SROS2: [ROS graph security](../reference/ros-graph-security.md). Engineering rules: [CLAUDE.md](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) sections 1 and 3.
+The safety kernel is a separate, deny-by-default C++ process with an independent deadman watchdog. Python proposes actions; C++ disposes them. `ROSSafetyViolation` is never silently caught. A ROS 2 graph is not authenticated by default: `openral deploy run` keeps a real robot's graph on its own host, and a graph that reaches the network is refused unless it is opted in and runs SROS2 in Enforce mode: [ROS graph security](../reference/ros-graph-security.md). Engineering rules: [CLAUDE.md](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) sections 1 and 3.
 
 ## Multi-robot deploy sims
 

@@ -115,7 +115,7 @@ them between two images when a ROS-level regression appears without a code chang
 ## OpenRAL Pro variant
 
 GStreamer's NVMM fast path, DeepStream and TensorRT are EULA-restricted and live
-in the private `openral-pro` repo, whose `docker/Dockerfile.pro` layers them on
+in the private `openral-pro` repo, whose `docker/Dockerfile.x86-pro` layers them on
 `openral:x86` (and `Dockerfile.l4t-pro` on `openral:l4t`). The image built here
 never bundles them. The GStreamer `SensorReader` code
 (`python/runner/src/openral_runner/backends/gstreamer/`) still ships in this repo

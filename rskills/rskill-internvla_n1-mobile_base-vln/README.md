@@ -144,7 +144,7 @@ observation carries RGB only today (WorldState ingests no depth images).
 ## Runtime / manifest summary
 
 - `model_family: internvla_n1`, `runtime: pytorch`, `quantization: bf16`
-  (`extra.pro_dtype: int4`: NF4 automatically when OpenRAL Pro is installed).
+  (`pro_default: int4`: NF4 automatically when OpenRAL Pro is installed).
 - **Out-of-process:** upstream InternNav pins `transformers==4.51.0`, so the
   model runs in an auto-provisioned py3.12 ZMQ **sidecar**
   (`tools/internvla_n1_sidecar.py` → `tools/_internvla_n1_server.py`); the

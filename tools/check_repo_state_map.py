@@ -1,7 +1,7 @@
 """Check ``docs/architecture/repo-state-map.html`` against the actual tree.
 
-The map is hand-edited (CLAUDE.md §4.3), so it drifts in three mechanically
-detectable ways. All three have shipped to master before:
+The map is hand-edited (CLAUDE.md §4.3), so it drifts in four mechanically
+detectable ways. All four have shipped to master before:
 
 * **A broken string literal.** One unescaped ``"`` inside a ``desc`` ends the
   JS string early, the whole ``<script>`` fails to parse, and the page renders
@@ -17,6 +17,10 @@ detectable ways. All three have shipped to master before:
   ``COUNT_TOLERANCE``, not to the digit: the map is a dated snapshot, and a
   hook that went red every time somebody added one test would be turned off
   long before it caught the next 190-vs-379.
+* **Wrong names in the prose.** A ``/openral/...`` topic, service or action that no
+  source file names (four cards said ``/openral/execute_skill`` for
+  ``/openral/execute_rskill``), or a repo path such as ``tests/unit/test_x.py``
+  that is not on disk.
 
 Everything else on the map is prose a human has to judge; this only pins the
 part a machine can. A clean run is not a statement that the map is *accurate*,
@@ -76,6 +80,14 @@ _STATUS_MARKERS = (
     "(in-progress",
     "(intentionally",
 )
+# Names the map keeps on purpose, as history.
+_RETIRED_TOPICS = frozenset({"/openral/world_collision"})
+_TOPIC_RE = re.compile(r"(?<![\w./~-])/openral/[a-z][a-z0-9_/]*[a-z0-9]")
+_PROSE_PATH_RE = re.compile(
+    r"(?<![\w./-])(?:cpp|docker|packages|python|robots|rskills|scenes|scripts|tests|tools)"
+    r"/[\w./-]*\.(?:cpp|hpp|json|py|sh|yaml|yml)\b"
+)
+_SOURCE_SUFFIXES = (".py", ".cpp", ".hpp", ".yaml", ".yml", ".msg", ".srv", ".action", ".sh")
 _SEARCH_EXCLUDES = (".git", ".venv", "site", "node_modules", "__pycache__")
 
 
@@ -176,6 +188,48 @@ def check_literals(html: str) -> list[str]:
     ]
 
 
+@cache
+def _source_topics() -> frozenset[str]:
+    """Every ``/openral/...`` name in the tree's source (docs and this tool left out)."""
+    topics: set[str] = set()
+    for top in ("cpp", "docker", "packages", "python", "robots", "scenes", "scripts", "tools"):
+        for path in (REPO_ROOT / top).rglob("*"):
+            if (
+                path.suffix not in _SOURCE_SUFFIXES
+                or any(part in _SEARCH_EXCLUDES for part in path.parts)
+                or path == Path(__file__).resolve()
+                or not path.is_file()
+            ):
+                continue
+            topics.update(_TOPIC_RE.findall(path.read_text(encoding="utf-8", errors="ignore")))
+    return frozenset(topics)
+
+
+def check_topics(html: str) -> list[str]:
+    """Report ``/openral/...`` names that no source file names.
+
+    A name that is a parent of a real one (``/openral/failure`` for ``/openral/failure/safety``,
+    written ``/openral/failure/*``) counts as known.
+    """
+    known = _source_topics() | _RETIRED_TOPICS
+    return [
+        f"line {lineno}: no source file names {topic}"
+        for lineno, line in enumerate(html.splitlines(), start=1)
+        for topic in sorted(set(_TOPIC_RE.findall(line)))
+        if topic not in known and not any(name.startswith(f"{topic}/") for name in known)
+    ]
+
+
+def check_prose_paths(html: str) -> list[str]:
+    """Report repo-root file paths anywhere on the map that are not on disk."""
+    return [
+        f"line {lineno}: dead path: {path}"
+        for lineno, line in enumerate(html.splitlines(), start=1)
+        for path in sorted(set(_PROSE_PATH_RE.findall(line)))
+        if not (REPO_ROOT / path).exists()
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--quiet", action="store_true", help="exit code only, no report")
@@ -183,7 +237,13 @@ def main(argv: list[str] | None = None) -> int:
 
     html = MAP_PATH.read_text(encoding="utf-8")
     cards = iter_cards(html)
-    problems = check_literals(html) + check_paths(cards) + check_counts(cards)
+    problems = (
+        check_literals(html)
+        + check_paths(cards)
+        + check_counts(cards)
+        + check_topics(html)
+        + check_prose_paths(html)
+    )
 
     if not problems:
         if not args.quiet:

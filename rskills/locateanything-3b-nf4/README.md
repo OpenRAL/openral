@@ -175,9 +175,11 @@ required by Transformers.
 NF4 packing follows the OpenRAL bitsandbytes rule used by
 `tools/quantize_rskill.py`: large `Linear` modules with at least 4,000,000
 weight elements are rewritten to `bnb.nn.Linear4bit` with BF16 compute, while
-smaller heads stay in BF16. The manifest records this as `dtype: int4` plus
-`extra.scheme: nf4` because the schema enum represents storage dtype rather than
-bitsandbytes' named quantization scheme.
+smaller heads stay in BF16. The manifest records this as the `int4` variant
+(`quantization.variants.int4`, the default with OpenRAL Pro) plus
+`extra.scheme: nf4`, because the schema enum represents storage dtype rather than
+bitsandbytes' named quantization scheme. The default `dtype` is `bf16`, which
+loads the upstream weights.
 
 Reproduce from an OpenRAL checkout:
 
