@@ -8,7 +8,9 @@ No mocks: the scaffolder is local I/O against the real on-disk
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -235,16 +237,20 @@ class TestBhSkillNew:
         pkg = rSkill.from_yaml(out / "rskill.yaml")
         assert pkg.manifest.name == "your-org/rskill-pi05-franka_panda-yes"
 
-    def test_an_id_that_names_another_model_warns(self, tmp_path: Path) -> None:
+    def test_an_id_that_names_another_model_warns(
+        self, tmp_path: Path, events_of: Callable[[str], list[Any]]
+    ) -> None:
         """Without ``--family`` the template is π0.5, whatever the id says."""
+        events = events_of("openral_cli._rskill_scaffolder.log")
         out = tmp_path / "skill"
         args = ["rskill", "new", "smolvla-libero", "--yes", "--out-dir", str(out)]
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
-        assert "id_names_another_model" in result.output
+        assert any("id_names_another_model" in e["event"] for e in events)
+        events.clear()
         assert "rskill-pi05-franka_panda-smolvla_libero" in result.output
         result = runner.invoke(app, [*args, "--overwrite", "--family", "smolvla"])
-        assert "id_names_another_model" not in result.output
+        assert not any("id_names_another_model" in e["event"] for e in events)
         assert "rskill-smolvla-franka_panda-libero" in result.output
 
     def test_explicit_flags_skip_prompts(self, tmp_path: Path) -> None:
