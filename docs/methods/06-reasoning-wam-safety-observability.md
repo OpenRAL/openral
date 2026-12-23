@@ -699,7 +699,7 @@ _`reasoner_node` lifecycle wrapper. Thin rclpy shell around `openral_reasoner.Re
   - `_submit_client_warmup(client) -> None` — At `on_configure`, kicks a managed LLM sidecar's boot onto `_llm_pool` instead of leaving it to the first tick, off the executor thread so the lifecycle transition returns promptly. No-op for clients without `warm()`; a failure here only warns, since `select_tool`'s lazy path still owns whether the server is usable.
   - `on_configure(self, state) -> TransitionCallbackReturn` (L1530) — Build `ToolUseClient` from env if not injected, attach subscribers to world-state/failure/perception/prompt/registry topics, create the prompt/failure publishers + `execute_rskill` action client. Reads `vram_lifecycle_peers` (GPU peers auto-deactivated around each `execute_rskill`) and `vram_refused_rskill_ids` (policies the deploy CLI's reward VRAM preflight refused at launch), loads the reward manifest, and probes GPU total VRAM for the pre-dispatch fit check.
   - `on_activate(self, state) -> TransitionCallbackReturn` (L2009) — Arm the gate-only timer beat at the `tick_hz` ROS parameter (declared with the constructor's `tick_hz` as default; ≤ 0 fails the transition).
-  - `on_deactivate(self, state) -> TransitionCallbackReturn` (L2026) — Cancel the tick timer (subscriptions remain attached).
+  - `on_deactivate(self, state) -> TransitionCallbackReturn` (L2026) — Cancel the tick timer (subscriptions remain attached); a prompt that arrives while inactive is dropped with a warning.
   - `on_cleanup(self, state) -> TransitionCallbackReturn` (L2054) — Tear down pending skill-goal deadline timers, destroy the action client and every cached per-topic emit_prompt publisher, drop cached lifecycle/service clients, clear the in-flight goal / cancel-reason / tick-trampoline state, and reap the LLM/VLM worker pools and inbox guard.
   - `on_shutdown(self, state) -> TransitionCallbackReturn` (L2174) — Final shutdown.
   - `destroy_node(self) -> None` (L2156) — Reaps the `reasoner-llm` / `reasoner-vlm` worker pools (no wait; an in-flight provider call is not interruptible) and detaches + destroys the executor-inbox guard condition before `LifecycleNode.destroy_node`, so a node destroyed without a `cleanup`/`shutdown` transition drops a late worker completion instead of triggering a destroyed guard (#381). Idempotent with `on_cleanup`.
@@ -771,14 +771,14 @@ _Single lifecycle node that fans in operator prompts from any external source in
 - module constant `_STARTUP_PROMPT_SUBSCRIBER_TIMEOUT_S: float = 30.0` (L71) — how long `on_activate` waits for a subscriber before publishing the configured startup prompt anyway.
 - `class PromptRouterNode(LifecycleNode)` (L87) — Lifecycle node.
   - `__init__(*, node_name="openral_prompt_router", sources=None)` — Initialise with a source → priority registry. Defaults to `DEFAULT_SOURCES`.
-  - `on_configure(self, state) -> TransitionCallbackReturn` (L128) — Build the `/openral/prompt` fan-out publisher and one `/openral/prompt_in/<source>` subscriber per allowed source.
-  - `on_activate(self, state) -> TransitionCallbackReturn` (L150) — Publish the startup prompt if configured; then idle (purely reactive).
-  - `_reasoner_subscribed(self) -> bool` (L244) — The startup prompt's release condition: the `openral_reasoner` node's `/openral/prompt` subscription is in the graph AND this publisher has matched every discovered subscription (graph discovery precedes the endpoint match; a sample published in between is dropped under VOLATILE; #421 review). A subscriber with incompatible QoS never matches, so the wait then ends on its timeout.
-  - `on_deactivate(self, state) -> TransitionCallbackReturn` (L159) — Stop forwarding (subscriptions remain attached).
-  - `on_cleanup(self, state) -> TransitionCallbackReturn` (L165) — Drop the publisher; subscriptions auto-cleaned by rclpy.
+  - `on_configure(self, state) -> TransitionCallbackReturn` (L130) — Build the `/openral/prompt` fan-out publisher and one `/openral/prompt_in/<source>` subscriber per allowed source.
+  - `on_activate(self, state) -> TransitionCallbackReturn` (L154) — Start forwarding, and publish the startup prompt if configured.
+  - `_reasoner_subscribed(self) -> bool` (L256) — The startup prompt's release condition: the `openral_reasoner` node's `/openral/prompt` subscription is in the graph AND this publisher has matched every discovered subscription (graph discovery precedes the endpoint match; a sample published in between is dropped under VOLATILE; #421 review). A subscriber with incompatible QoS never matches, so the wait then ends on its timeout.
+  - `on_deactivate(self, state) -> TransitionCallbackReturn` (L164) — Stop forwarding (subscriptions remain attached); a prompt that arrives while inactive is dropped with a warning.
+  - `on_cleanup(self, state) -> TransitionCallbackReturn` (L171) — Destroy the subscriptions and the publisher, so a second configure starts clean.
   - `_on_inbound(source, priority, msg)` — Forward the inbound PromptStamped onto `/openral/prompt` after merging `{"source": ..., "priority": ...}` into `metadata_json` (preserving any per-source fields).
-  - `forwarded_count(self) -> int` (L263) — Number of prompts forwarded since `on_configure` (for tests).
-- `main(args=None) -> int` (L268) — Entry point for `ros2 run openral_prompt_router prompt_router_node`.
+  - `forwarded_count(self) -> int` (L275) — Number of prompts forwarded since `on_configure` (for tests).
+- `main(args=None) -> int` (L280) — Entry point for `ros2 run openral_prompt_router prompt_router_node`.
 
 ### `python/cli/src/openral_cli/prompt.py`
 _`openral prompt "do X"` CLI adapter. Publishes a one-shot `PromptStamped` onto `/openral/prompt_in/cli` for the prompt-router to fan out. `rclpy` lazy-imported so `openral --help` stays sub-second._
