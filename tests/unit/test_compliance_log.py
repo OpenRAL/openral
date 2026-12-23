@@ -9,9 +9,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import socket
 import tarfile
 from pathlib import Path
 
+import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
 from openral_cli.main import app
 from openral_core import (
@@ -44,7 +46,9 @@ from opentelemetry.sdk._logs.export import (
 from typer.testing import CliRunner
 
 from tests.unit.fakes.fake_otlp_exporter import (
+    AnsweringPlane,
     FlakyCollector,
+    GrpcPlane,
     RejectingPlane,
     UnreachableCollector,
 )
@@ -444,12 +448,21 @@ def test_a_wrong_clock_never_makes_fresh_records_prunable(
     assert sum("clock_jump" in r.message for r in caplog.records) == 1
 
 
+def _behind_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dead proxy and no exception for loopback: a collector there needs neither."""
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+
+
 @pytest.mark.parametrize("status", [200, 422])
 @pytest.mark.parametrize("content_type", ["application/x-protobuf", "application/json"])
 def test_a_record_the_collector_rejects_is_not_shipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str, status: int
 ) -> None:
     """HTTP 200 or 422 with `partial_success.rejected_log_records`, over a real socket."""
+    _behind_a_proxy(monkeypatch)
     _fill(tmp_path)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
     cli = ["compliance", "ship", "--root", str(tmp_path), "--serial", "SO101-0042", "--endpoint"]
@@ -463,3 +476,131 @@ def test_a_record_the_collector_rejects_is_not_shipped(
         result = CliRunner().invoke(app, [*cli, plane.url])
     assert result.exit_code == 0, result.output
     assert "shipped 4" in result.output
+
+
+def _ship_cli(root: Path, url: str) -> tuple[int, str]:
+    cli = ["compliance", "ship", "--root", str(root), "--serial", "SO101-0042", "--endpoint", url]
+    result = CliRunner().invoke(app, cli)
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    return result.exit_code, " ".join(result.output.split())
+
+
+_HTML = {"Content-Type": "text/html"}
+_JSON = {"Content-Type": "application/json"}
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "says"),
+    [
+        (400, {}, b"", "HTTP 400"),
+        (401, {}, b"", "HTTP 401"),
+        (403, _JSON, b'{"error": "expired"}', "HTTP 403"),
+        (404, _HTML, b"<html>no</html>", "HTTP 404"),
+        (500, {}, b"", "HTTP 500"),
+        (200, _HTML, b"<html>log in</html>", "not from an OTLP collector"),
+        (200, _JSON, b'{"login": "required"}', "not from an OTLP collector"),
+        (200, _JSON, b"[1]", "not from an OTLP collector"),
+        (302, {"Location": "/login"}, b"", "redirected"),
+        (304, {}, b"", "redirected"),
+    ],
+)
+def test_any_answer_but_acceptance_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    says: str,
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with AnsweringPlane(status, headers, body).serving() as plane:
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 1, output
+    assert "shipped 0" in output and says in output
+    first = next(records(tmp_path, RetentionClass.AI_LOG_6M))
+    assert first.record_id in output, "the operator is told which record blocks the rest"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "sent"),
+    [
+        (200, {}, b"", 4),
+        (200, _JSON, b"{}", 4),
+        (200, _JSON, b'{"partialSuccess": {}}', 4),
+        (429, {}, b"", 0),
+        (503, {}, b"", 0),
+    ],
+)
+def test_acceptance_and_a_busy_collector_are_no_problem(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    sent: int,
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with AnsweringPlane(status, headers, body).serving() as plane:
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 0 and f"shipped {sent} " in output, output
+
+
+@pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+def test_a_collector_nobody_runs_is_no_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with socket.socket() as taken:  # bound, not listening: the port refuses
+        taken.bind(("127.0.0.1", 0))
+        code, output = _ship_cli(tmp_path, f"http://127.0.0.1:{taken.getsockname()[1]}")
+    assert code == 0 and "shipped 0 " in output, output
+
+
+def test_a_record_rejected_over_grpc_is_not_shipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
+    _behind_a_proxy(monkeypatch)
+    with GrpcPlane("unknown schema_version [9.9]", busy=1).serving() as plane:
+        code, output = _ship_cli(tmp_path, plane.url)
+        assert code == 1 and "shipped 0 " in output, output
+        assert "unknown schema_version [9.9]" in output
+        plane.reason = ""
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 0 and "shipped 4 " in output and plane.got == 4, output
+
+
+@pytest.mark.parametrize(
+    "code", [grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.RESOURCE_EXHAUSTED]
+)
+def test_a_grpc_refusal_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: grpc.StatusCode
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with GrpcPlane(code=code).serving() as plane:
+        exit_code, output = _ship_cli(tmp_path, plane.url)
+    assert exit_code == 1 and f"gRPC {code.name}: no" in output, output
+
+
+def test_ship_and_the_exporter_read_the_protocol_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill(tmp_path)
+    with RejectingPlane("application/x-protobuf", "").serving() as plane:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        code, output = _ship_cli(tmp_path, plane.url)
+        assert code == 2 and "http/json" in output, output
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", " HTTP/protobuf")
+        assert _ship_cli(tmp_path, "127.0.0.1:4318")[0] == 2, "no URL"
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 0 and "shipped 4 " in output, output
+    assert set(plane.paths) == {"/v1/logs"}

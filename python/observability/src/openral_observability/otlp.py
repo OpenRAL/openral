@@ -1,12 +1,15 @@
-"""How OpenRAL talks OTLP: which transport, and past which proxy.
+"""How OpenRAL talks OTLP: which transport, past which proxy, and what counts as accepted.
 
-One place for the questions ``configure_observability`` and ``openral compliance ship`` must
-answer the same way:
+One place for the three questions ``configure_observability`` and ``openral compliance ship``
+must answer the same way:
 
 * ``otlp_protocol``: gRPC or HTTP, from ``OTEL_EXPORTER_OTLP_PROTOCOL``.
 * ``exporter_kwargs``: the endpoint URL of one signal, and no proxy for a loopback collector
   (a robot behind a company proxy still reaches its own dashboard). ``open_url`` is the same
   rule for a plain HTTP GET.
+* ``watch_answers``: what the collector answered to each export. The OpenTelemetry exporters
+  look at the status alone, so a rejected record, a login page or a redirect would pass as
+  delivered.
 
 Example:
     >>> is_loopback_url("http://127.0.0.1:4318/healthz"), is_loopback_url("https://otlp.example")
@@ -16,27 +19,39 @@ Example:
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from http.client import HTTPResponse
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from openral_core.exceptions import ROSConfigError
 from opentelemetry.sdk._logs.export import LogRecordExporter
 
+if TYPE_CHECKING:
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
 __all__ = [
+    "Answer",
     "exporter_kwargs",
     "is_loopback_url",
     "log_exporter",
     "open_url",
     "otlp_protocol",
+    "watch_answers",
 ]
 
 _PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL"
 
 _HTTP_ALIASES = frozenset({"http/protobuf", "http-protobuf", "http"})
+_HTTP_OK = range(200, 300)
+_HTTP_REDIRECT = range(300, 400)
+_HTTP_TRY_LATER = frozenset({408, 429, 502, 503, 504})
+"""Not a verdict on the record: OTLP/HTTP's retryable statuses, and a request timeout."""
+_GRPC_TRY_LATER = frozenset({"UNAVAILABLE", "DEADLINE_EXCEEDED", "CANCELLED", "ABORTED"})
 
 
 def otlp_protocol() -> Literal["grpc", "http/protobuf"]:
@@ -145,3 +160,128 @@ def log_exporter(endpoint: str) -> LogRecordExporter:
 
         exporter = _HttpLog
     return exporter(**exporter_kwargs(endpoint, "logs", protocol))
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What a collector answered to one log export.
+
+    Attributes:
+        accepted: It took every record.
+        why: What it said otherwise.
+        try_later: It took nothing but did not judge the records (busy, or a gateway with no
+            collector behind it): the same as an unreachable collector.
+    """
+
+    accepted: bool
+    why: str = ""
+    try_later: bool = False
+
+
+def watch_answers(exporter: LogRecordExporter, note: Callable[[Answer], None]) -> bool:
+    """Call ``note`` with every answer ``exporter`` gets; ``False`` if it is no OTLP exporter.
+
+    ``note`` runs once per attempt, so the last answer of an export counts. An export with no
+    answer at all never reached a collector. Accepted is only: over HTTP, a 2xx to the POST
+    itself whose body is empty or an OTLP response without rejected records; over gRPC, OK
+    without rejected records. Everything else is not.
+    """
+    modules = [cls.__module__ for cls in type(exporter).__mro__]
+    if not any(name.startswith("opentelemetry.exporter.otlp.") for name in modules):
+        return False
+    # OTel 1.41 keeps the requests session on the exporter, 1.45 inside its transport.
+    transport = getattr(getattr(exporter, "_client", None), "_transport", exporter)
+    session = getattr(transport, "_session", None)
+    if session is not None:
+        session.hooks["response"].append(lambda resp, *_, **__: note(_http_answer(resp)))
+        return True
+    stub = getattr(exporter, "_stub", None)
+    client = getattr(exporter, "_client", None)
+    if stub is not None and client is not None:
+        # The exporter builds a new client from ``_stub`` when it reconnects.
+        exporter._stub = lambda channel: _WatchedStub(stub(channel), note)  # type: ignore[attr-defined]  # reason: OTel keeps no public hook
+        exporter._client = _WatchedStub(client, note)  # type: ignore[attr-defined]  # reason: as above
+    return True
+
+
+class _Response(Protocol):
+    """The part of ``requests.Response`` read here (requests ships no types before 2.34)."""
+
+    status_code: int
+    reason: str
+    headers: Mapping[str, str]
+
+    @property
+    def content(self) -> bytes: ...
+
+
+def _http_answer(resp: _Response) -> Answer:
+    status = f"HTTP {resp.status_code} {resp.reason}".strip()
+    body = _otlp_body(resp)
+    said = body.partial_success.error_message if body is not None else ""
+    if body is not None and body.partial_success.rejected_log_records:
+        why = said or "no reason given"
+        return Answer(False, f"the collector rejected it ({status}): {why}")
+    if resp.status_code in _HTTP_REDIRECT:
+        # Followed or not, this answer took nothing; if followed, the next one is noted too.
+        return Answer(False, f"redirected to {resp.headers.get('location', 'nowhere')} ({status})")
+    if resp.status_code not in _HTTP_OK:
+        why = f"{status}: {said}" if said else status
+        return Answer(False, why, try_later=resp.status_code in _HTTP_TRY_LATER)
+    if cast(Any, resp).request.method != "POST":  # reason: a redirect turned it into a GET
+        return Answer(False, f"redirected to a page, not a collector ({status})")
+    if body is None:
+        return Answer(False, f"the answer is not from an OTLP collector ({status})")
+    return Answer(True)
+
+
+def _otlp_body(resp: _Response) -> ExportLogsServiceResponse | None:
+    """The OTLP answer in ``resp``; ``None`` when its body is something else."""
+    from google.protobuf import json_format
+    from google.protobuf.message import DecodeError
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
+    answer = ExportLogsServiceResponse()
+    if not resp.content:
+        return answer
+    try:
+        if "json" in resp.headers.get("content-type", ""):
+            data = json.loads(resp.content)
+            json_format.ParseDict(data, answer, ignore_unknown_fields=True)
+            known = not data or "partialSuccess" in data or "partial_success" in data
+        else:
+            answer.ParseFromString(resp.content)
+            known = answer.HasField("partial_success")
+    except (DecodeError, json_format.ParseError, ValueError, TypeError, AttributeError):
+        return None
+    return answer if known else None
+
+
+class _WatchedStub:
+    """A ``LogsServiceStub`` that notes each answer before the exporter drops it."""
+
+    def __init__(self, stub: Any, note: Callable[[Answer], None]) -> None:  # reason: untyped stub
+        self._stub = stub
+        self._note = note
+
+    def Export(self, **call: Any) -> Any:  # noqa: N802  # reason: the gRPC method's name and args
+        import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
+
+        try:
+            answer: ExportLogsServiceResponse = self._stub.Export(**call)
+        except grpc.RpcError as error:
+            code = error.code()
+            try_later = code.name in _GRPC_TRY_LATER or (
+                # OTLP: a full collector says when to come back; one that does not means it.
+                code is grpc.StatusCode.RESOURCE_EXHAUSTED
+                and "google.rpc.retryinfo-bin" in dict(error.trailing_metadata() or ())
+            )
+            self._note(Answer(False, f"gRPC {code.name}: {error.details()}", try_later=try_later))
+            raise
+        partial = answer.partial_success
+        if partial.rejected_log_records:
+            why = partial.error_message or "no reason given"
+            self._note(Answer(False, f"the collector rejected it: {why}"))
+        else:
+            self._note(Answer(True))
+        return answer

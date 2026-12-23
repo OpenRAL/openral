@@ -59,8 +59,11 @@ from openral_core import (
     InterventionRecord,
     RetentionClass,
 )
-from opentelemetry.sdk._logs.export import LogRecordExporter
+from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk._logs.export import LogRecordExporter, LogRecordExportResult
 from pydantic import TypeAdapter, ValidationError
+
+from openral_observability.otlp import Answer, watch_answers
 
 __all__ = [
     "COMPLIANCE_DIR_ENV",
@@ -73,7 +76,6 @@ __all__ = [
     "hold",
     "prunable",
     "records",
-    "refuse_partial_success",
     "ship",
     "unshipped",
     "verify",
@@ -564,49 +566,28 @@ def ship(
     """Send every not-yet-shipped record to ``exporter``; return how many went.
 
     Resumes from ``<root>/ship.state`` (lines already accepted, per segment) and advances it
-    only after the collector accepted each record, so an outage costs nothing: the next run
-    picks up where this one stopped. The receiving side dedupes on ``record_id``, so a crash
-    between "accepted" and "state saved" re-sends at most one record. Raises nothing for an
-    unreachable collector; it returns what it managed to send.
+    only after the collector accepted each record (``otlp.watch_answers`` decides, for an OTLP
+    exporter), so an outage costs nothing: the next run picks up where this one stopped. The
+    receiving side dedupes on ``record_id``, so a crash between "accepted" and "state saved"
+    re-sends at most one record. Raises nothing for an unreachable collector; it returns what it
+    managed to send. A record the collector refused is named to ``on_problem`` with its segment,
+    line and ``record_id``; the run stops there.
 
     A line that is not a record this version can read never holds back the ones after it: it
     is skipped, kept under ``skipped`` in ``ship.state``, tried again on every run (a newer
     release may read it) and named to ``on_problem`` each time, as is a segment with fewer
-    lines than were shipped. ``refuse_partial_success`` makes an HTTP collector's rejected
-    records count as refused.
+    lines than were shipped.
     """
-    from opentelemetry.sdk._logs import LoggerProvider, ReadableLogRecord
-    from opentelemetry.sdk._logs.export import LogRecordExportResult, SimpleLogRecordProcessor
-    from opentelemetry.sdk.resources import Resource
-
-    from openral_observability.compliance import send_record
-
     root = Path(root)
     state = _ship_state(root)
     skipped: dict[str, list[int]] = state.setdefault("skipped", {})
-    results: list[LogRecordExportResult] = []
 
     def problem(text: str) -> None:
         _LOG.warning("compliance_log.ship %s", text)
         if on_problem is not None:
             on_problem(text)
 
-    class _Checked(LogRecordExporter):  # one export per record, result kept
-        def export(self, batch: Sequence[ReadableLogRecord]) -> LogRecordExportResult:
-            result = exporter.export(batch)
-            results.append(result)
-            return result
-
-        # Abstract since a later OTel SDK (1.45.3 has it, 1.41.1 does not).
-        def force_flush(self, timeout_millis: int = 30_000) -> bool:
-            return True  # nothing is buffered here
-
-        def shutdown(self) -> None:
-            exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel SDK leaves it unannotated
-
-    provider = LoggerProvider(resource=Resource.create(resource_attributes))
-    provider.add_log_record_processor(SimpleLogRecordProcessor(_Checked()))
-    logger = provider.get_logger("openral.compliance")
+    sender = _Sender(exporter, resource_attributes)
     sent = 0
     try:
         for _, class_dir in _class_dirs(root):
@@ -630,10 +611,9 @@ def ship(
                             skipped.setdefault(key, []).append(n)
                             state[key] = n + 1
                         continue
-                    results.clear()
-                    send_record(logger, record)
-                    # An exporter that raised leaves no result (the processor swallows it).
-                    if results != [LogRecordExportResult.SUCCESS]:
+                    if (why := sender.refusal(record)) is not None:
+                        if why:
+                            problem(f"{seg}:{n + 1}: record {record.record_id} not shipped: {why}")
                         return sent
                     if n >= done:
                         state[key] = n + 1
@@ -642,47 +622,60 @@ def ship(
                     sent += 1
     finally:
         _save_ship_state(root, state)
-        provider.shutdown()
+        sender.close()
     return sent
 
 
-def refuse_partial_success(exporter: Any, on_problem: Callable[[str], None]) -> None:
-    """Make an OTLP/HTTP log exporter fail when the collector rejected records.
+class _Sender:
+    """Sends one record at a time and says what became of it."""
 
-    A collector may answer 200 with ``partial_success.rejected_log_records`` (a record of a
-    schema it does not know yet). The OpenTelemetry exporter reads only the status, so
-    ``ship`` would count the record as delivered. This turns such an answer into a 422, which
-    is not retried, and passes the collector's reason to ``on_problem``. A collector that
-    answers 422 itself, with the same body, is read the same way. Nothing to do for a gRPC
-    exporter: it drops the answer before anyone can read it.
-    """
-    # OTel 1.41 keeps the requests session on the exporter, 1.45 inside its transport.
-    transport = getattr(getattr(exporter, "_client", None), "_transport", exporter)
-    session = getattr(transport, "_session", None)
-    if session is None:
-        if ".http" in type(exporter).__module__:
-            _LOG.warning("compliance_log.ship cannot read this OTel version's answers")
-        return
+    def __init__(self, exporter: LogRecordExporter, resource_attributes: dict[str, str]) -> None:
+        from opentelemetry.sdk._logs import LoggerProvider
+        from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+        from opentelemetry.sdk.resources import Resource
 
-    def check(resp: Any, *_: Any, **__: Any) -> None:
-        from google.protobuf import json_format
-        from google.protobuf.message import DecodeError
-        from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
-            ExportLogsServiceResponse,
-        )
+        self._results = _Results(exporter)
+        self._answers: list[Answer] = []
+        self._is_otlp = watch_answers(exporter, self._answers.append)
+        self._provider = LoggerProvider(resource=Resource.create(resource_attributes))
+        self._provider.add_log_record_processor(SimpleLogRecordProcessor(self._results))
+        self._logger = self._provider.get_logger("openral.compliance")
 
-        answer = ExportLogsServiceResponse()
-        try:
-            if "json" in resp.headers.get("content-type", ""):
-                json_format.Parse(resp.content, answer, ignore_unknown_fields=True)
-            else:
-                answer.ParseFromString(resp.content)
-        except (DecodeError, json_format.ParseError):
-            return  # not an OTLP answer: the status alone decides, as before
-        if answer.partial_success.rejected_log_records > 0:
-            why = answer.partial_success.error_message or "no reason given"
-            on_problem(f"the collector rejected a record: {why}")
-            resp.status_code = 422
-            resp.reason = f"rejected: {why}"
+    def refusal(self, record: ComplianceRecord) -> str | None:
+        """Send ``record``: ``None`` if accepted, else why not (``""``: nobody was there)."""
+        from openral_observability.compliance import send_record
 
-    session.hooks["response"].append(check)
+        self._results.last = None
+        self._answers.clear()
+        send_record(self._logger, record)
+        success = self._results.last is LogRecordExportResult.SUCCESS
+        if not self._is_otlp:
+            return None if success else ""
+        if not self._answers:
+            return "this OpenTelemetry version hides the collector's answer" if success else ""
+        answer = self._answers[-1]
+        if success and answer.accepted:
+            return None
+        return "" if answer.try_later else answer.why or "the export failed"
+
+    def close(self) -> None:
+        self._provider.shutdown()
+
+
+class _Results(LogRecordExporter):
+    """Passes each batch to ``exporter`` and keeps the result, which the processor drops."""
+
+    def __init__(self, exporter: LogRecordExporter) -> None:
+        self._exporter = exporter
+        self.last: LogRecordExportResult | None = None  # None: it raised (the processor swallows)
+
+    def export(self, batch: Sequence[ReadableLogRecord]) -> LogRecordExportResult:
+        self.last = self._exporter.export(batch)
+        return self.last
+
+    # Abstract since a later OTel SDK (1.45.3 has it, 1.41.1 does not).
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        return True  # nothing is buffered here
+
+    def shutdown(self) -> None:
+        self._exporter.shutdown()  # type: ignore[no-untyped-call]  # reason: OTel SDK leaves it unannotated

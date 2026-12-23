@@ -130,13 +130,19 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |
 | `prune [--dry-run]` | Delete what is past retention, recording each deletion |
-| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector rejected a record (it stops there and tries again next time) or a line is unreadable (named on every run; the lines after it still go) |
+| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it stops there, names the record and tries again next time) or a line is unreadable (named on every run; the lines after it still go). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
-for a hosted collector goes in the headers variable. Use `http/protobuf` with a collector that
-can reject single records: over gRPC the OpenTelemetry exporter does not pass that answer on, so
-a rejected record counts as shipped.
+for a hosted collector goes in the headers variable.
+
+A record counts as shipped only when the collector took it: over HTTP a 2xx answer to the POST
+itself that is empty or an OTLP response without rejected records, over gRPC an OK without
+rejected records. A rejected record, an expired token (401), a wrong path (404), a server error
+(500), a redirect or a login page answering 200 is reported, and the record stays unshipped.
+Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
+`UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
+retry), pass as an outage.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.

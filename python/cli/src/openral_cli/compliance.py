@@ -21,7 +21,7 @@ from openral_core import (
     RetentionClass,
     SoftwareInventoryRecord,
 )
-from openral_observability._sdk import _load_exporters
+from openral_core.exceptions import ROSConfigError
 from openral_observability.compliance import ComplianceEmitter, software_inventory
 from openral_observability.compliance_log import (
     ComplianceLog,
@@ -32,11 +32,11 @@ from openral_observability.compliance_log import (
     hold,
     prunable,
     records,
-    refuse_partial_success,
     ship,
     unshipped,
     verify,
 )
+from openral_observability.otlp import log_exporter
 from rich.console import Console
 from rich.markup import escape
 
@@ -191,22 +191,25 @@ def ship_command(
 ) -> None:
     """Send records not yet shipped; resumes where the last run stopped.
 
-    Exit 1 when the collector rejected a record (shipping stops there; run it again later) or
-    a line could not be read (it is skipped, the rest still goes). An unreachable
-    collector is not an error: run it again.
+    Exit 1 when the collector refused a record (a rejection, an expired token, a wrong path, a
+    login page: shipping stops there; run it again later), when a line could not be read (it is
+    skipped, the rest still goes) or when lines shipped before are missing. An unreachable or
+    busy collector is not an error: run it again. Exit 2 on a setting ship cannot use.
     """
     if not endpoint or not serial:
         _console.print("[red]--endpoint and --serial are required[/red] (or their env vars)")
         raise typer.Exit(2)
-    _, _, log_exporter_cls = _load_exporters()
-    is_http = "http" in os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "")
-    exporter = log_exporter_cls(endpoint=f"{endpoint.rstrip('/')}/v1/logs" if is_http else endpoint)
+    path = _root(root)
+    try:
+        exporter = log_exporter(endpoint)
+    except ROSConfigError as exc:
+        _console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from exc
     attributes = {"service.name": "openral.compliance", "openral.unit.serial": serial}
     if org:
         attributes["openral.org.id"] = org
     problems: list[str] = []
-    refuse_partial_success(exporter, problems.append)
-    sent = ship(_root(root), exporter, resource_attributes=attributes, on_problem=problems.append)
+    sent = ship(path, exporter, resource_attributes=attributes, on_problem=problems.append)
     _console.print(f"shipped {sent} record(s)")
     for problem in problems:
         _console.print(f"[red]✗[/red] {escape(problem)}")  # the collector's own words
