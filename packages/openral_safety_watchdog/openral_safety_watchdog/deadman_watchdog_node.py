@@ -350,9 +350,10 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
         self._window_opened_ns = now
         self._armed = True
         self._triggered = False
-        # Free-running: open from activation. Gated: opens on the first live
-        # goal status and not before.
-        self._window_open = self._arm_sub is None
+        # Free-running: open from activation. Gated: open only while a goal is live. One
+        # can be already: its latched status was delivered while this node was inactive
+        # and is not sent again, so the goal gets a first-chunk window from now.
+        self._window_open = self._arm_sub is None or bool(self._live_goal_ids)
         self._chunk_seen_in_window = False
         return TransitionCallbackReturn.SUCCESS
 
@@ -371,6 +372,8 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
             self._timer = None
         self._result_only.clear()
         self._result_only_step.clear()
+        self._live_goal_ids = frozenset()
+        self._warmed_goal_ids.clear()
         for attr in (
             "_safe_sub",
             "_estop_sub",

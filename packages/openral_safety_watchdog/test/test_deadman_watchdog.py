@@ -290,6 +290,43 @@ def test_a_goal_that_never_produces_a_first_chunk_is_bounded(ros_context: None) 
         harness.close()
 
 
+def test_a_goal_already_live_at_activate_is_watched(ros_context: None) -> None:
+    """The goal started while the node was inactive: its latched status is not sent again."""
+    harness = _Harness(
+        _gated_node("deadman_gate_late", first_chunk_deadline_s=0.4), "deadman_gate_late"
+    )
+    try:
+        assert harness.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: bool(harness.node._live_goal_ids))
+        assert harness.node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+
+        assert _spin_until(harness.executor, lambda: bool(_timeout_failures(harness.failures)))
+        evidence = json.loads(_timeout_failures(harness.failures)[0].evidence_json)
+        assert evidence["operation"] == "first_chunk"
+        assert evidence["elapsed_s"] > 0.4, "the goal got less than a whole window"
+    finally:
+        harness.close()
+
+
+def test_a_goal_that_ended_before_activate_is_not_watched(ros_context: None) -> None:
+    """Neither a goal that ended while inactive nor one from before a cleanup opens a window."""
+    harness = _Harness(
+        _gated_node("deadman_gate_ended", first_chunk_deadline_s=0.2), "deadman_gate_ended"
+    )
+    try:
+        assert harness.node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: bool(harness.node._live_goal_ids))
+        assert harness.node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        harness.activate()
+        harness.idle(0.6)
+        assert harness.estop == []
+    finally:
+        harness.close()
+
+
 def test_a_slow_policy_load_inside_the_budget_is_not_braked(ros_context: None) -> None:
     """A cold VLA load between goal accept and first chunk must not fire."""
     node = _gated_node("deadman_slow_load", first_chunk_deadline_s=5.0)
