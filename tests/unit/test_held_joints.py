@@ -21,8 +21,8 @@ GRIP = NAMES[-1]
 
 
 def _row(values: list[float], named: list[str] | None = None, **fields: object) -> Action:
-    return Action(
-        **{  # type: ignore[arg-type]  # reason: test overrides any field by name
+    return Action.model_validate(
+        {
             "control_mode": ControlMode.JOINT_POSITION,
             "joint_targets": [values],
             "joint_names": named,
