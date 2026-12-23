@@ -43,22 +43,22 @@ _Issue #418 WP D1. The object-tracker lifecycle node (`ros2 run openral_world_st
 ### `packages/world_state/openral_world_state_ros/instance_mask_propagator_node.py`
 _EXPERIMENT (pro#51, sim-only; `DeployRuntime.instance_cells`). `openral_instance_mask_propagator` lifecycle node (`ros2 run openral_world_state instance_mask_propagator_node --camera <name>`): SAM2.1 video masks of the tracker's TARGET / DESTINATION tracks lifted through the aligned depth into `/openral/world_voxels` cells, published per track on `/openral/instance_cells`. `configure` loads SAM2 and subscribes; `activate` starts propagating; `deactivate` / `cleanup` drop every mask, label and video session. The camera pose is the TF at the depth stamp (no latest-TF fallback: the frame is skipped)._
 
-- const `LIVE` (L45) — Tracker statuses whose masks are followed (TENTATIVE included: a contact hold ages a pushed object through it).
-- const `SEEDABLE = "confirmed"` (L47) — The only status whose box seeds or re-seeds SAM; any other track keeps its mask or loses it.
-- const `ROLES` (L54) — `target`, `destination`.
-- const `WEIGHTS` (L56) — `facebook/sam2.1-hiera-small`.
-- const `REVISION_RESEED_JUMP` (L50) — A tracked-objects revision jump past 1e9 is a re-activated tracker (it reseeds its revision from wall ns): a new episode.
-- const `CLOCK_RESET_NS` (L52) — A sensor stamp 1 s behind the newest kept is a clock reset, a new episode: every mask, label and session is dropped.
-- `quat_xyzw_to_r(q) -> ndarray` (L59) — Rotation matrix of a unit quaternion.
-- `erode(m, n) -> ndarray` (L136) — 4-neighbour erosion by `n` pixels.
-- `stamp_ns(st) -> int` (L158) — A `builtin_interfaces/Time` in ns.
-- `keep(d, t, v, n=30) -> bool` (L76) — Keep the `n` newest stamped frames; `False` (emptied) on a clock reset.
-- `ROBOT_MASK_MATCH_NS` (L97) — How far a robot mask's stamp may sit from its depth frame's (20 ms): the self-filter stamps each mask with its depth frame.
-- `robot_mask_for(masks, depth_ns) -> tuple[mask | None, bool]` (L100) — The robot mask cut from the depth frame at `depth_ns`: none received → used without one (no publisher); masks arriving but none at this stamp → the frame is skipped (the nearest mask may be any age; review of #521).
-- `new_tracker_session(prev, rev) -> bool` (L124) — Whether a tracked-objects revision comes from a new tracker session.
-- `plan(ids, status, seen, td, empty, drift) -> (want, new, gone, stale)` (L194) — Which tracks to follow, seed, drop and re-seed: only a confirmed track is seeded from its box; a drifted mask with no fresh box is dropped (a held one is kept).
-- `lift_cells(mask, depth, k, r_gc, t_gc, origin, r_grid, res) -> ndarray` (L163) — Unique lattice cells the masked depth pixels fall in.
-- `main() -> None` (L237) — Entry point.
+- const `LIVE` (L46) — Tracker statuses whose masks are followed (TENTATIVE included: a contact hold ages a pushed object through it).
+- const `SEEDABLE = "confirmed"` (L48) — The only status whose box seeds or re-seeds SAM; any other track keeps its mask or loses it.
+- const `ROLES` (L55) — `target`, `destination`.
+- const `WEIGHTS` (L57) — `facebook/sam2.1-hiera-small`.
+- const `REVISION_RESEED_JUMP` (L51) — A tracked-objects revision jump past 1e9 is a re-activated tracker (it reseeds its revision from wall ns): a new episode.
+- const `CLOCK_RESET_NS` (L53) — A sensor stamp 1 s behind the newest kept is a clock reset, a new episode: every mask, label and session is dropped.
+- `quat_xyzw_to_r(q) -> ndarray` (L60) — Rotation matrix of a quaternion (`openral_core.geometry.homogeneous_from_quat_xyz`: normalised; all-zero is identity).
+- `erode(m, n) -> ndarray` (L132) — 4-neighbour erosion by `n` pixels.
+- `stamp_ns(st) -> int` (L154) — A `builtin_interfaces/Time` in ns.
+- `keep(d, t, v, n=30) -> bool` (L72) — Keep the `n` newest stamped frames; `False` (emptied) on a clock reset.
+- `ROBOT_MASK_MATCH_NS` (L93) — How far a robot mask's stamp may sit from its depth frame's (20 ms): the self-filter stamps each mask with its depth frame.
+- `robot_mask_for(masks, depth_ns) -> tuple[mask | None, bool]` (L96) — The robot mask cut from the depth frame at `depth_ns`: none received → used without one (no publisher); masks arriving but none at this stamp → the frame is skipped (the nearest mask may be any age; review of #521).
+- `new_tracker_session(prev, rev) -> bool` (L120) — Whether a tracked-objects revision comes from a new tracker session.
+- `plan(ids, status, seen, td, empty, drift) -> (want, new, gone, stale)` (L190) — Which tracks to follow, seed, drop and re-seed: only a confirmed track is seeded from its box; a drifted mask with no fresh box is dropped (a held one is kept).
+- `lift_cells(mask, depth, k, r_gc, t_gc, origin, r_grid, res) -> ndarray` (L159) — Unique lattice cells the masked depth pixels fall in.
+- `main() -> None` (L233) — Entry point.
 
 ### `packages/openral_nav2_bringup/openral_nav2_bringup/`
 

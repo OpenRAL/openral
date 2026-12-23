@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 from openral_core import CameraTopicKind as Kind
 from openral_core import camera_topic
 from openral_core.exceptions import ROSConfigError
+from openral_core.geometry import homogeneous_from_quat_xyz
 from openral_core.perception_geometry import lattice_from_msg
 from openral_core.tracking_thresholds import load_tracking_thresholds
 
@@ -57,20 +58,15 @@ WEIGHTS = "facebook/sam2.1-hiera-small"
 
 
 def quat_xyzw_to_r(q: tuple[float, float, float, float]) -> NDArray[Any]:
-    """Rotation matrix of a unit quaternion (x, y, z, w).
+    """Rotation matrix of a quaternion (x, y, z, w), normalised first; all-zero (unset) is identity.
 
     Example:
         >>> np.allclose(quat_xyzw_to_r((0.0, 0.0, 0.0, 1.0)), np.eye(3))
         True
     """
-    x, y, z, w = q
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
+    if not any(q):
+        return np.eye(3)
+    return homogeneous_from_quat_xyz((0.0, 0.0, 0.0), q)[:3, :3]
 
 
 def keep(d: dict[int, Any], t: int, v: Any, n: int = 30) -> bool:
