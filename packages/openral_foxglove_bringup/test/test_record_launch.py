@@ -149,6 +149,19 @@ def test_record_launch_has_execute_process() -> None:
     assert execute_actions, "No ExecuteProcess found in the launch description"
 
 
+def test_each_recording_gets_its_own_directory_by_default() -> None:
+    """``ros2 bag record --output`` refuses an existing directory: a fixed name records once."""
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument
+
+    ld = _load_record_launch().generate_launch_description()
+    arg = next(
+        a for a in ld.entities if isinstance(a, DeclareLaunchArgument) and a.name == "output_dir"
+    )
+    default = "".join(s.perform(LaunchContext()) for s in arg.default_value)
+    assert re.fullmatch(r"openral_foxglove_mcap_\d{8}T\d{6}", default), default
+
+
 def _flatten_cmd(ep: object) -> list[str]:
     """Flatten ``ExecuteProcess.cmd`` to literal string tokens.
 

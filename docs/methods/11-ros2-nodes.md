@@ -519,7 +519,7 @@ _Read-only Foxglove live-scene surface, hybrid with the OTel dashboard which kee
 - `main() -> None` (bucket2_markers.py L993) — Console entry point (installed as `lib/openral_foxglove_bringup/bucket2_markers`); `rclpy.init` → spin → shutdown.
 - `generate_launch_description() -> LaunchDescription` (bucket2.launch.py L27) — Bucket-2 converter node launch; declares `use_sim_time` and spawns the `bucket2_markers` node.
 - `generate_launch_description() -> LaunchDescription` (foxglove.launch.py L42) — Read-only `foxglove_bridge` bring-up for the Bucket-1 topics; `topic_whitelist` is an explicit allowlist, so anything unmatched — including safety/e-stop/action/command topics — stays invisible.
-- `generate_launch_description() -> LaunchDescription` (record.launch.py L35) — Opt-in MCAP recorder for the Bucket-1 allowlist (`ros2 bag record -e`, one regex per allowlisted topic).
+- `generate_launch_description() -> LaunchDescription` (record.launch.py L37) — Opt-in MCAP recorder for the Bucket-1 allowlist (`ros2 bag record -e`, one regex per allowlisted topic).
 
 ### `packages/openral_reasoner_ros/openral_reasoner_ros/critic_producer_node.py`
 _Tier-C critic producer, the default publisher for `/openral/failure/critic`. Subscribes the generic `/openral/critic/score` topic that any reward model publishes, routes each sample through a `CriticWatchdogGroup`, and on a stall emits a `FailureTrigger` that `reasoner_node` maps to a forced Tier-C tick. Advisory only._
