@@ -35,16 +35,37 @@ __all__ = ["clone_head", "ensure_pinned_clone", "fetch_pinned_clone", "warn_othe
 _log = structlog.get_logger(__name__)
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _STAGING = ".staging-"
+# Variables that name a repository (git sets them for its hooks): they would replace the
+# folder git is run in.
+_REPO_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_WORK_TREE",
+    }
+)
 
 
-def _git(*args: str, why: str) -> str:
-    """Run git and return its stdout; a failure is a ``ROSConfigError`` with git's reason."""
+def _git(repo: Path, *args: str, why: str) -> str:
+    """Run git in ``repo`` and return its stdout; a failure is a ``ROSConfigError``.
+
+    Git does not look for a repository above ``repo``.
+    """
     git = shutil.which("git")
     if git is None:
         raise ROSConfigError(f"{why}: `git` is not on the PATH. Install git.")
     done = subprocess.run(
-        [git, *args],
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        [git, "-C", str(repo), *args],
+        env={
+            **{k: v for k, v in os.environ.items() if k not in _REPO_VARS},
+            "GIT_CEILING_DIRECTORIES": str(repo.resolve().parent),
+            "GIT_TERMINAL_PROMPT": "0",
+        },
         capture_output=True,
         text=True,
         errors="replace",
@@ -67,6 +88,15 @@ def _identity(path: Path) -> tuple[int, int] | None:
     except FileNotFoundError:
         return None
     return stat.st_dev, stat.st_ino
+
+
+@contextlib.contextmanager
+def _path_errors(what: str, path: Path) -> Iterator[None]:
+    """An unusable folder (no permission, a file in the way, a full disk) as ``ROSConfigError``."""
+    try:
+        yield
+    except OSError as exc:
+        raise ROSConfigError(f"cannot use {path} for {what}: {exc}") from exc
 
 
 @contextlib.contextmanager
@@ -100,9 +130,14 @@ def fetch_pinned_clone(
         what: Human label for error messages (e.g. ``"OpenArm v2"``).
 
     Raises:
-        ROSConfigError: ``sha`` is not a full SHA, ``git`` is missing, or the
-            fetch / checkout / submodule init fails.
+        ROSConfigError: ``sha`` is not a full SHA, ``git`` is missing, the
+            fetch / checkout / submodule init fails, or ``repo_dir`` cannot be used.
     """
+    with _path_errors(what, repo_dir):
+        _fetch(repo_url, sha, repo_dir, submodule=submodule, what=what)
+
+
+def _fetch(repo_url: str, sha: str, repo_dir: Path, *, submodule: str | None, what: str) -> None:
     why = f"Failed to fetch {what} (pin {sha[:10]}) from {repo_url}"
     if not _FULL_SHA.fullmatch(sha):
         raise ROSConfigError(f"{why}: the pin {sha!r} is not a full SHA")
@@ -112,18 +147,19 @@ def fetch_pinned_clone(
         if _identity(dest) != before:
             return
         prefix = f"{_STAGING}{dest.name}-"
-        for stale in dest.parent.glob(f"{prefix}*"):  # a fetch that was killed
-            shutil.rmtree(stale, ignore_errors=True)
+        for stale in list(dest.parent.iterdir()):  # a fetch that was killed
+            # mkdtemp's own part has no "-": ".staging-e2-more-x" belongs to "e2-more".
+            if stale.name.startswith(prefix) and "-" not in stale.name[len(prefix) :]:
+                shutil.rmtree(stale, ignore_errors=True)
         staging = Path(tempfile.mkdtemp(prefix=prefix, dir=dest.parent))
         staging.chmod(0o755)  # mkdtemp's 0700 would stay on the clone
-        at = ("-C", str(staging))
         try:
-            _git("init", "-q", str(staging), why=why)
-            _git(*at, "remote", "add", "origin", repo_url, why=why)
-            _git(*at, "fetch", "-q", "--depth", "1", "origin", sha, why=why)
-            _git(*at, "checkout", "-q", "--detach", "FETCH_HEAD", why=why)
+            _git(staging, "init", "-q", why=why)
+            _git(staging, "remote", "add", "origin", repo_url, why=why)
+            _git(staging, "fetch", "-q", "--depth", "1", "origin", sha, why=why)
+            _git(staging, "checkout", "-q", "--detach", "FETCH_HEAD", why=why)
             if submodule:
-                _git(*at, "submodule", "update", "--init", submodule, why=why)
+                _git(staging, "submodule", "update", "--init", submodule, why=why)
             if not _is_absent(dest):
                 shutil.rmtree(dest)
             staging.rename(dest)
@@ -137,13 +173,17 @@ def clone_head(clone: Path) -> str:
     """The full SHA the git checkout at ``clone`` is on.
 
     Raises:
-        ROSConfigError: ``clone`` has no ``.git`` of its own (an enclosing repository is
-            never read), or git cannot tell: a fetch interrupted before its first commit,
+        ROSConfigError: ``clone`` has no usable ``.git`` of its own (an enclosing repository
+            is never read), or git cannot tell: a fetch interrupted before its first commit,
             or a clone that belongs to another user.
     """
     if not (clone / ".git").exists():
         raise ROSConfigError(f"{clone} is not a git checkout")
-    return _git("-C", str(clone), "rev-parse", "HEAD", why=f"cannot read the commit of {clone}")
+    why = f"cannot read the commit of {clone}"
+    top = _git(clone, "rev-parse", "--show-toplevel", why=why)
+    if Path(top).resolve() != clone.resolve():
+        raise ROSConfigError(f"{why}: its .git belongs to the checkout at {top}")
+    return _git(clone, "rev-parse", "HEAD", why=why)
 
 
 def _move_hint(clone: Path, sha: str) -> str:
@@ -183,8 +223,14 @@ def ensure_pinned_clone(
 
     Raises:
         ROSConfigError: The fetch or the move failed, ``dest`` holds something else than a
-            readable clone, or ``refuse`` applies. Says what to delete.
+            readable clone, ``refuse`` applies, or ``dest`` cannot be used. Says what to
+            delete.
     """
+    with _path_errors(what, dest):
+        _ensure(repo_url, sha, dest, on_mismatch=on_mismatch, what=what)
+
+
+def _ensure(repo_url: str, sha: str, dest: Path, *, on_mismatch: str, what: str) -> None:
     if _is_absent(dest):
         fetch_pinned_clone(repo_url, sha, dest, what=what)
     try:
@@ -214,8 +260,11 @@ def ensure_pinned_clone(
         )
     else:
         why = f"cannot move {dest} to the pinned {sha}"
-        _git("-C", str(dest), "fetch", "-q", "--depth", "1", repo_url, sha, why=why)
-        _git("-C", str(dest), "checkout", "-q", "--detach", sha, why=why)
+        with _locked(dest.resolve()):
+            if clone_head(dest) == sha:  # another process moved it while this one waited
+                return
+            _git(dest, "fetch", "-q", "--depth", "1", repo_url, sha, why=why)
+            _git(dest, "checkout", "-q", "--detach", sha, why=why)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

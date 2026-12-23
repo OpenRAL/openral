@@ -9,6 +9,7 @@ enumeration (installed-package metadata) is substituted, by
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -157,3 +158,99 @@ def test_a_broken_plugin_hides_nothing_and_never_falls_back_to_the_family(
         with pytest.raises(ROSConfigError, match=r"'zero/wam' did not load \(ModuleNotFound"):
             fresh.get("zero/wam")
     assert "zero/wam" not in fresh
+
+
+def test_a_failing_plugin_does_not_take_another_plugins_ids_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python does not run a finished module again, so its ids would never come back."""
+    healthy = _plugin_module(
+        tmp_path, monkeypatch, "healthy", "POLICIES.register('zero/b')(mock._build_zero_policy)"
+    )
+    body = (
+        f"import {healthy}\n"
+        "POLICIES.register('zero/a')(mock._build_zero_policy)\nraise OSError('no libtrt')"
+    )
+    broken = _plugin_module(tmp_path, monkeypatch, "broken", body)
+    fresh = _with_plugins(monkeypatch, a=broken, b=healthy)
+    assert fresh.get("zero/b") is mock._build_zero_policy
+    with pytest.raises(ROSConfigError, match="no libtrt"):
+        fresh.get("zero/a")
+    assert fresh.names() == ["zero", "zero/b"]
+
+
+def test_what_a_plugin_imported_is_refused_while_its_safety_violation_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = _plugin_module(
+        tmp_path, monkeypatch, "helper", "POLICIES.register('zero/x')(mock._build_zero_policy)"
+    )
+    body = f"import {helper}\nraise ROSSafetyViolation('stop')"
+    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "stop", body))
+    for _ in range(3):
+        with pytest.raises(ROSSafetyViolation):
+            fresh.get("zero/x")
+
+
+def _slow_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[registry._Registry[PolicyAdapter], threading.Event, threading.Thread]:
+    """A plugin whose import another thread has started and that waits for the event."""
+    gate = _plugin_module(
+        tmp_path,
+        monkeypatch,
+        "gate",
+        "import threading\nstarted, go = threading.Event(), threading.Event()",
+    )
+    body = (
+        f"import {gate} as gate\ngate.started.set()\nassert gate.go.wait(30)\n"
+        "POLICIES.register('zero/wam')(mock._build_zero_policy)"
+    )
+    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "slow", body))
+    events = __import__(gate)
+    first = threading.Thread(target=fresh.get, args=("zero/wam",))
+    first.start()
+    assert events.started.wait(30)
+    return fresh, events.go, first
+
+
+def test_a_lookup_waits_for_a_plugin_another_thread_is_importing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh, go, first = _slow_plugin(tmp_path, monkeypatch)
+    found: list[object] = []
+    second = threading.Thread(target=lambda: found.append(fresh.get("zero/wam")))
+    second.start()
+    second.join(0.3)
+    early = list(found)
+    go.set()
+    first.join(30)
+    second.join(30)
+    assert early == []
+    assert found == [mock._build_zero_policy]
+
+
+def test_a_lookup_that_waited_too_long_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two threads that wait for each other's import would otherwise hang the process."""
+    fresh, go, first = _slow_plugin(tmp_path, monkeypatch)
+    monkeypatch.setattr(registry, "_PLUGIN_WAIT_S", 0.05, raising=False)
+    try:
+        with pytest.raises(ROSConfigError, match=r"\['wam'\] were still being imported"):
+            fresh.get("zero/wam")
+        assert fresh.get("zero") is mock._build_random_policy  # needs no plugin
+    finally:
+        go.set()
+        first.join(30)
+
+
+def test_a_plugin_that_looks_up_its_own_id_too_early_gets_no_other_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh = _with_plugins(
+        monkeypatch,
+        wam=_plugin_module(tmp_path, monkeypatch, "early", "POLICIES.get('zero/wam')"),
+    )
+    with pytest.raises(ROSConfigError, match="plugin 'wam' is being imported"):
+        fresh.get("zero/wam")

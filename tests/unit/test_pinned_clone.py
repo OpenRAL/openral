@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from openral_core.exceptions import ROSConfigError
@@ -159,3 +160,67 @@ def test_fetch_replaces_an_incomplete_cache_entry(
     (dest / "setup.py").unlink()
     fetch_pinned_clone(url, pin, dest)
     assert (dest / "setup.py").exists()
+
+
+@pytest.mark.parametrize("on_mismatch", ["warn", "refuse", "checkout"])
+@pytest.mark.parametrize("broken", ["empty .git", "core.worktree elsewhere", "GIT_DIR is set"])
+def test_an_enclosing_repository_is_never_read_or_moved(
+    broken: str,
+    on_mismatch: Literal["warn", "refuse", "checkout"],
+    tmp_path: Path,
+    upstream: tuple[str, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, pin, head = upstream
+    outer = tmp_path / "outer"
+    _git(tmp_path, "clone", "-q", url, str(outer))
+    dest = outer / "cache" / "clone"
+    (dest / ".git").mkdir(parents=True)
+    if broken == "core.worktree elsewhere":
+        _git(dest, "init", "-q")
+        _git(dest, "fetch", "-q", url, head)
+        _git(dest, "update-ref", "HEAD", head)
+        _git(dest, "config", "core.worktree", str(outer))
+    elif broken == "GIT_DIR is set":  # git sets it for its hooks
+        monkeypatch.setenv("GIT_DIR", str(outer / ".git"))
+    with pytest.raises(ROSConfigError, match="move or delete"):
+        ensure_pinned_clone(url, pin, dest, on_mismatch=on_mismatch)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    assert _git(outer, "rev-parse", "HEAD") == head
+    assert (outer / "setup.py").read_text() == "moved"
+
+
+def test_cleaning_up_keeps_the_staging_folder_of_a_longer_name(
+    tmp_path: Path, upstream: tuple[str, str, str]
+) -> None:
+    """Another process may be fetching ``e2-more`` there right now."""
+    url, pin, _ = upstream
+    (tmp_path / "repos" / ".staging-e2-more-abcd1234").mkdir(parents=True)
+    (tmp_path / "repos" / ".staging-e2-abcd1234").mkdir()
+    fetch_pinned_clone(url, pin, tmp_path / "repos" / "e2")
+    assert (tmp_path / "repos" / ".staging-e2-more-abcd1234").is_dir()
+    assert not (tmp_path / "repos" / ".staging-e2-abcd1234").exists()
+
+
+def test_an_unusable_cache_folder_is_named(tmp_path: Path, upstream: tuple[str, str, str]) -> None:
+    url, pin, _ = upstream
+    (tmp_path / "cache").write_text("a file")
+    dest = tmp_path / "cache" / "clone"
+    for fetch in (ensure_pinned_clone, fetch_pinned_clone):
+        with pytest.raises(ROSConfigError, match=f"cannot use {dest}"):
+            fetch(url, pin, dest)
+
+
+def test_moving_a_clone_waits_for_the_lock(tmp_path: Path, upstream: tuple[str, str, str]) -> None:
+    url, pin, head = upstream
+    dest = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", url, str(dest))
+    with open(tmp_path / ".clone.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run = _run("--on-mismatch", "checkout", url, pin, dest)
+        with pytest.raises(subprocess.TimeoutExpired):
+            run.wait(timeout=3)
+        assert clone_head(dest) == head
+    out, _ = run.communicate(timeout=60)
+    assert run.returncode == 0, out
+    assert clone_head(dest) == pin

@@ -117,8 +117,8 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
         # not raised out of the executor (rclpy kills the node on an unknown id).
         refuse_unavailable_transitions(self)
         self._sources = dict(sources or DEFAULT_SOURCES)
-        self._pub: Any = None
-        self._subs: list[tuple[str, Any]] = []
+        self._pub: Any = None  # reason: rclpy is untyped
+        self._subs: list[tuple[str, Any]] = []  # reason: rclpy is untyped
         self._active = False
         self._forwarded_count: int = 0
         # Declare the startup_prompt parameter so `openral deploy sim`
@@ -197,14 +197,14 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
             self.destroy_subscription(sub)
         self._subs = []
 
-    def _warn_dropped(self, source: str, msg: Any) -> None:
+    def _warn_dropped(self, source: str, msg: Any) -> None:  # reason: rclpy message
         self.get_logger().warning(
             f"dropped prompt source={source} text={msg.text!r}: the router is not active"
         )
 
     # ── callback ───────────────────────────────────────────────────────────
 
-    def _on_inbound(self, source: str, priority: int, msg: Any) -> None:
+    def _on_inbound(self, source: str, priority: int, msg: Any) -> None:  # reason: rclpy message
         """Forward a prompt onto ``/openral/prompt`` with the source tag."""
         if self._pub is None or not self._active:
             self._warn_dropped(source, msg)
