@@ -106,6 +106,7 @@ __all__ = [
     "prunable",
     "records",
     "ship",
+    "silent",
     "unshipped",
     "verify",
 ]
@@ -185,6 +186,10 @@ def _record(line: bytes) -> ComplianceRecord | None:
         return _ADAPTER.validate_python(json.loads(line)["record"])
     except (ValueError, KeyError, TypeError):  # ValidationError is a ValueError
         return None
+
+
+def _record_day(record: ComplianceRecord) -> dt.date:
+    return dt.datetime.fromtimestamp(record.ts_ns / 1e9, tz=dt.UTC).date()
 
 
 def last_line_hash(segment: str | Path) -> str | None:
@@ -364,7 +369,7 @@ class ComplianceLog:
                 swallows it; the caller decides whether that stops the machine (#468).
         """
         cls = record.retention_class
-        own_day = dt.datetime.fromtimestamp(record.ts_ns / 1e9, tz=dt.UTC).date().isoformat()
+        own_day = _record_day(record).isoformat()
         with self._lock:
             day = max(own_day, self._newest_day[cls])
             self._warn_on_clock_jump(cls, own_day, day)
@@ -647,33 +652,109 @@ def prunable(
     the day of the next one. That day may come from the wrong clock too, so where the
     class's days, up to ``today``, leap by more than ``_CLOCK_JUMP_DAYS``, everything before the
     leap counts from the day after it. A robot that was really silent for so long keeps those
-    segments longer than it must. The segment with the class's newest line always stays, and
-    only the oldest segments go, never one from the middle of the chain.
+    segments longer than it must. In a class whose newest record is that old, the leap is up to
+    ``today`` itself: nothing of it goes until it gets a new record (``silent`` names it).
+
+    A segment dated after ``today`` comes from a clock that was ahead, and every later record of
+    its class is in it. It counts from the first of its records dated between the segments
+    before it and ``today``, or from ``today``, so it never holds the older ones back.
+
+    The segment with the class's newest line always stays, and only the oldest segments go,
+    never one from the middle of the chain.
     """
     root = Path(root)
     if (root / "hold").exists():
         return []
-    out: list[Path] = []
-    for cls, class_dir in _class_dirs(root):
-        days = max(RETENTION_FLOOR_DAYS[cls] or RAW_TELEMETRY_DAYS, (keep_days or {}).get(cls, 0))
-        segments = _segments(class_dir)
-        newest = next((seg for seg in reversed(segments) if _lines(seg)), None)
-        if newest is None:
-            continue
-        ends: list[dt.date] = []  # when each segment was surely finished, newest first
-        after, leap = today, None
-        for seg in reversed(segments):
-            day = dt.date.fromisoformat(seg.stem)
-            if leap is None and (after - day).days > _CLOCK_JUMP_DAYS:
-                leap = after
-            ends.append(leap or after)
-            after = day
-        for seg, end in zip(segments, reversed(ends), strict=True):
+    return [
+        seg
+        for cls, class_dir in _class_dirs(root)
+        for seg in _past_retention(class_dir, today, _keep_days(cls, keep_days))[0]
+    ]
+
+
+def silent(
+    root: str | Path, today: dt.date, keep_days: dict[RetentionClass, int] | None = None
+) -> dict[Path, dt.date]:
+    """Class directories ``prunable`` leaves alone only because they are silent, and since when.
+
+    Their newest record is more than ``_CLOCK_JUMP_DAYS`` old, so a wrong clock and a robot that
+    had nothing to record look the same. Nothing of them goes until a new record is written.
+
+    Example:
+        >>> import tempfile
+        >>> silent(tempfile.mkdtemp(), dt.date(2026, 1, 1))
+        {}
+    """
+    root = Path(root)
+    if (root / "hold").exists():
+        return {}
+    found = (
+        (class_dir, _past_retention(class_dir, today, _keep_days(cls, keep_days))[1])
+        for cls, class_dir in _class_dirs(root)
+    )
+    return {class_dir: since for class_dir, since in found if since is not None}
+
+
+def _keep_days(cls: RetentionClass, keep_days: dict[RetentionClass, int] | None) -> int:
+    return max(RETENTION_FLOOR_DAYS[cls] or RAW_TELEMETRY_DAYS, (keep_days or {}).get(cls, 0))
+
+
+def _past_retention(
+    class_dir: Path, today: dt.date, days: int
+) -> tuple[list[Path], dt.date | None]:
+    """The segments ``prunable`` returns for one class, and the day ``silent`` gives for it."""
+    segments = _segments(class_dir)
+    newest = next((seg for seg in reversed(segments) if _lines(seg)), None)
+    if newest is None:
+        return [], None
+
+    def go(ends: list[dt.date]) -> list[Path]:
+        out: list[Path] = []
+        for seg, end in zip(segments, ends, strict=True):
             written = dt.datetime.fromtimestamp(seg.stat().st_mtime, tz=dt.UTC).date()
-            if seg == newest or (today - max(end, written)).days <= days:
+            last = max(end, written) if written <= today else end  # a clock ahead says nothing
+            if seg == newest or (today - last).days <= days:
                 break
             out.append(seg)
-    return out
+        return out
+
+    started, newest_record = _days(segments, today)
+    if (today - newest_record).days <= _CLOCK_JUMP_DAYS:
+        return go(_ends(started)), None
+    return [], newest_record if go(_ends(started)) else None
+
+
+def _days(segments: list[Path], today: dt.date) -> tuple[list[dt.date], dt.date]:
+    """The day each segment was started, and the day of the newest record.
+
+    The records after the one with the wrong date went into the same segment, so in a segment
+    dated after ``today`` the first record with a possible date tells when it was started.
+    Without one it is no younger than the next segment.
+    """
+    named = [dt.date.fromisoformat(seg.stem) for seg in segments]
+    past = [day for day in named if day <= today]
+    oldest = max(past, default=dt.date.min)
+    ahead: list[dt.date] = []
+    after = newest = None
+    for seg in reversed(segments[len(past) :]):
+        dates = [_record_day(record) for line in _lines(seg) if (record := _record(line))]
+        possible = [day for day in dates if oldest <= day <= today]
+        if possible:
+            after, newest = possible[0], newest or possible[-1]
+        ahead.append(after or today)
+    return [*past, *reversed(ahead)], newest or max(past, default=today)
+
+
+def _ends(started: list[dt.date]) -> list[dt.date]:
+    """When each segment was surely finished: the day of the next, or after the last leap."""
+    ends: list[dt.date] = []
+    after, leap = started[-1], None
+    for day in reversed(started):
+        if leap is None and (after - day).days > _CLOCK_JUMP_DAYS:
+            leap = after
+        ends.append(leap or after)
+        after = day
+    return ends[::-1]
 
 
 def delete(segments: list[Path]) -> None:

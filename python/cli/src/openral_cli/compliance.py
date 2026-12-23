@@ -34,6 +34,7 @@ from openral_observability.compliance_log import (
     prunable,
     records,
     ship,
+    silent,
     unshipped,
     verify,
 )
@@ -163,7 +164,14 @@ def prune_command(
     and so do the later segments of its chain.
     """
     path = _root(root)
-    doomed = prunable(path, dt.datetime.now(tz=dt.UTC).date())
+    today = dt.datetime.now(tz=dt.UTC).date()
+    doomed = prunable(path, today)
+    for class_dir, since in silent(path, today).items():
+        _console.print(
+            f"keep all of {escape(str(class_dir.relative_to(path)))}: its newest record is from "
+            f"{since}, so its dates may come from a wrong clock; nothing of it is deleted until "
+            "it gets a new record"
+        )
     if not include_unshipped:
         for seg in unshipped(path, doomed):
             _console.print(

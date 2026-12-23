@@ -40,6 +40,7 @@ from openral_observability.compliance_log import (
     prunable,
     records,
     ship,
+    silent,
     unshipped,
     verify,
 )
@@ -1014,3 +1015,65 @@ def test_an_empty_newest_segment_behind_a_torn_one_starts(tmp_path: Path, whole:
     problems = verify(tmp_path)
     assert not [p for p in problems if "chain broken" in p or "not a compliance" in p], problems
     assert len(_ids(tmp_path)) == whole + 1
+
+
+def _monthly(root: Path, today: dt.date, months: int, *, last: int = 0) -> ComplianceEmitter:
+    """One stop every 30 days, the newest ``last`` days before ``today``."""
+    emitter, _ = _emitter(root)
+    for n in reversed(range(months)):
+        _stop_on(emitter, root, today - dt.timedelta(days=30 * n + last))
+    return emitter
+
+
+def _stop_on(emitter: ComplianceEmitter, root: Path, day: dt.date) -> Path:
+    noon = dt.datetime.combine(day, dt.time(12), dt.UTC).timestamp()
+    return _stop_at(emitter, root, int(noon) * 10**9)
+
+
+def test_one_record_from_a_clock_ahead_does_not_stop_pruning(tmp_path: Path) -> None:
+    today = dt.date(2026, 6, 1)
+    emitter = _monthly(tmp_path, today, 25)
+    before = prunable(tmp_path, today)
+    assert len(before) == 11
+    ahead = _stop_on(emitter, tmp_path, dt.date(2099, 1, 1))
+    assert prunable(tmp_path, today) == before
+    for n in range(1, 60):  # the clock is right again; the records go on in the same file
+        assert _stop_on(emitter, tmp_path, today + dt.timedelta(days=30 * n)) == ahead
+    segments = sorted(ahead.parent.glob("*.jsonl"))
+    for years in (1, 3, 4):
+        day = today + dt.timedelta(days=365 * years)
+        gone = prunable(tmp_path, day)
+        kept_until = [dt.date.fromisoformat(seg.stem) for seg in segments[1:-1]]
+        kept_until.append(today + dt.timedelta(days=30))  # the first record of the right clock
+        assert gone == [
+            seg for seg, end in zip(segments, kept_until, strict=False) if (day - end).days > 366
+        ]
+        assert silent(tmp_path, day) == {}
+    delete(gone)
+    assert [seg.name for seg in segments if seg.exists()] == [ahead.name]
+
+
+def test_two_files_from_a_clock_ahead(tmp_path: Path) -> None:
+    today = dt.date(2026, 6, 1)
+    emitter = _monthly(tmp_path, today, 3)
+    one = _stop_on(emitter, tmp_path, dt.date(2099, 1, 1))
+    _stop_on(emitter, tmp_path, dt.date(2099, 1, 2))
+    _stop_on(emitter, tmp_path, today + dt.timedelta(days=5))
+    _stop_on(emitter, tmp_path, today + dt.timedelta(days=300))
+    assert one not in prunable(tmp_path, today + dt.timedelta(days=371))
+    assert one in prunable(tmp_path, today + dt.timedelta(days=372)), "older than the next record"
+
+
+def test_a_silent_class_keeps_all_and_prune_says_so(tmp_path: Path) -> None:
+    today = dt.datetime.now(tz=dt.UTC).date()
+    emitter = _monthly(tmp_path, today, 20, last=400)
+    stops = tmp_path / "recorder" / _STOPS.value
+    assert prunable(tmp_path, today) == []
+    assert silent(tmp_path, today) == {stops: today - dt.timedelta(days=400)}
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0 and "until it gets a new record" in said, result.output
+    assert f"recorder/{_STOPS.value}" in said and str(today - dt.timedelta(days=400)) in said
+    assert silent(tmp_path, today - dt.timedelta(days=100)) == {}
+    _stop(emitter)
+    assert silent(tmp_path, today) == {}
