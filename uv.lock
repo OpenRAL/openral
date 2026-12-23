@@ -3052,8 +3052,8 @@ so100 = [
 [package.metadata]
 requires-dist = [
     { name = "feetech-servo-sdk", specifier = ">=1.0.0" },
-    { name = "lerobot", extras = ["feetech"], specifier = ">=0.7.0" },
-    { name = "lerobot", extras = ["feetech"], marker = "extra == 'so100'", specifier = ">=0.7.0" },
+    { name = "lerobot", extras = ["feetech"], specifier = ">=0.7.0,<0.7.1" },
+    { name = "lerobot", extras = ["feetech"], marker = "extra == 'so100'", specifier = ">=0.7.0,<0.7.1" },
     { name = "mujoco", marker = "extra == 'arm-sim'", specifier = ">=3.8.0" },
     { name = "onnxruntime", marker = "extra == 'arm-sim'", specifier = ">=1.17" },
     { name = "openral-core", editable = "python/core" },

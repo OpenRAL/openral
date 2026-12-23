@@ -8,7 +8,8 @@
 # `python/*` wheel, installs openral-cli from them UNLOCKED into a fresh venv, then:
 #   1. every installed openral-* package is one of the wheels just built;
 #   2. `openral --version` and `openral doctor` exit 0;
-#   3. both OTLP exporters (gRPC, HTTP) import.
+#   3. both OTLP exporters (gRPC, HTTP) import;
+#   4. lerobot.policies imports: every in-process policy needs it.
 #
 # Usage: tools/check_wheel_install.sh   (from anywhere; needs uv and network)
 # Env:   UV_TORCH_BACKEND   default cpu; empty = PyPI's CUDA torch (no torch index)
@@ -56,4 +57,5 @@ for protocol in grpc http/protobuf; do
     OTEL_EXPORTER_OTLP_PROTOCOL="$protocol" "$python" -I -c \
         'from openral_observability._sdk import _load_exporters; print(_load_exporters())'
 done
+"$python" -I -c 'import lerobot.policies'
 echo "wheel install OK"

@@ -92,20 +92,20 @@ def test_bootstrap_offers_exactly_the_curated_ollama_models() -> None:
     assert f"OPENRAL_REASONER_MODEL={chosen.id}\n" in out
 
 
-def test_install_sh_carries_the_opentelemetry_requirements_of_observability() -> None:
+def test_install_sh_carries_the_caps_of_the_wheels() -> None:
     """install.sh installs published wheels, so it repeats the caps those wheels may lack.
 
-    Fails when ``openral-observability`` moves a cap and install.sh does not follow: a
-    stale cap there makes uv resolve an old ``openral-cli`` instead of the latest.
+    Fails when ``openral-observability`` or ``openral-hal`` moves one and install.sh does
+    not follow: a stale cap there makes uv resolve an old ``openral-cli``.
     """
-    pyproject = tomllib.loads((_ROOT / "python/observability/pyproject.toml").read_text())
     caps = {}
-    for dep in pyproject["project"]["dependencies"]:
-        req = Requirement(dep)
-        uppers = [str(s) for s in req.specifier if s.operator.startswith("<")]
-        if req.name.startswith("opentelemetry-") and uppers:
-            caps[req.name] = SpecifierSet(",".join(uppers))
-    assert caps, "no OpenTelemetry cap left: drop otel_args from scripts/install.sh"
+    for package, prefix in (("observability", "opentelemetry-"), ("hal", "lerobot")):
+        pyproject = tomllib.loads((_ROOT / "python" / package / "pyproject.toml").read_text())
+        for dep in pyproject["project"]["dependencies"]:
+            req = Requirement(dep)
+            uppers = [str(s) for s in req.specifier if s.operator.startswith("<")]
+            if req.name.startswith(prefix) and uppers:
+                caps[req.name] = SpecifierSet(",".join(uppers))
 
     text = (_ROOT / "scripts/install.sh").read_text(encoding="utf-8")
     withs = [Requirement(r) for r in re.findall(r"--with '([^']+)'", text)]
