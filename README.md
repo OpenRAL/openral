@@ -124,7 +124,7 @@ Pydantic schemas in `python/core/` are the layer contracts. Details: [Architectu
 
 Counts come from the repo; the linked pages hold the full tables.
 
-- **Robots (27 manifests in `robots/`)**: SO-100/101, Franka Panda, UR5e/UR10e, Sawyer, ALOHA and AgileX, OpenArm v2 and Anvil OpenARM 2.0, Galaxea A1 and R1 Pro, Flexiv Rizon 4 and dual Rizon, MakerMods Metal, Unitree H1 / G1 / H2, Fourier GR1, OpenAMRobot 2.0, Google Robot, WidowX, and mobile bases. Sim and real status per robot: [Robots](docs/reference/robots.md).
+- **Robots (27 manifests in `robots/`)**: SO-100/101, Franka Panda, UR5e/UR10e, Sawyer, ALOHA and AgileX, OpenArm v2 and Anvil OpenARM 2.0, Galaxea A1 and R1 Pro, Flexiv Rizon 4 and dual Rizon, MakerMods Metal, Unitree H1 / G1 / H2, Fourier GR1, OpenAMRobot 2.0, Google Robot, WidowX, and mobile bases. Franka Panda and Sawyer are simulation only. Sim and real status per robot: [Robots](docs/reference/robots.md).
 - **VLA policy families**: SmolVLA, pi0.5, GR00T (N1.7 and the BEHAVIOR-1K checkpoint), xVLA, MolmoAct2, ACT, Diffusion Policy, 3D Diffuser Actor, OpenVLA(-OFT), RLDX-1, NaT VLA, Cosmos 3, LingBot-VLA 1/2 and LingBot-VA, Xiaomi XR-1, InternVLA-N1. Licenses and runtime pins: [VLA compatibility](docs/reference/vla_compatibility.md).
 - **Simulators**: LIBERO, MetaWorld, ManiSkill3, SimplerEnv, RoboCasa, RoboTwin 2.0, VLABench, gym-aloha, gym-pusht, Isaac Sim, BEHAVIOR-1K / OmniGibson, RLBench. Index: [Sim environments](docs/reference/sim-environments.md).
 - **Sensors**: RealSense D435 / D435i / D415, Luxonis OAK-D Pro, Stereolabs ZED mini, Arducam B0495, USB UVC (incl. Logitech C920), Robotiq FT-300. Catalog and roadmap: [Sensors](docs/reference/sensors_landscape.md).

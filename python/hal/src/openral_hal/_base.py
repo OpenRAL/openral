@@ -190,6 +190,9 @@ class HALBase:
     #: such a row before the safety kernel checks it (``openral_runner.HeldJoints``).
     needs_whole_joint_rows: ClassVar[bool] = False
 
+    #: Why ``openral deploy run`` refuses this real adapter; ``None`` when it is supported.
+    real_unsupported: ClassVar[str | None] = None
+
     def _require_connected(self, operation: str) -> None:
         require_connected(self._connected, type(self).__name__, operation)
 

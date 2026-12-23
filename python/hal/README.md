@@ -99,9 +99,9 @@ in-code `*_DESCRIPTION` mirrors, kept for direct construction in tests.
 | Robot (`robots/<id>`) | Sim | Real |
 | --- | --- | --- |
 | `so100_follower`, `so101_follower` | `SO100DigitalTwin`, `SO100MujocoHAL` | `SO100FollowerHAL` |
-| `franka_panda` | MuJoCo twin | `FrankaPandaRealHAL` (`franka_ros2` / FCI) |
+| `franka_panda` | MuJoCo twin | unsupported (`FrankaPandaRealHAL`, `franka_ros2` / FCI, never run) |
 | `ur5e`, `ur10e` | MuJoCo twin | `UR5eRealHAL`, `UR10eRealHAL` (`ur_robot_driver`) |
-| `sawyer` | MetaWorld scene adapter, no twin | `SawyerRealHAL` |
+| `sawyer` | MetaWorld scene adapter, no twin | unsupported (`SawyerRealHAL`, never run) |
 | `aloha_bimanual` | `AlohaMujocoHAL` (gym-aloha MJCF) | `AlohaHAL` (never run on a rig) |
 | `aloha_agilex` | RoboTwin SAPIEN sidecar; manifest-driven twin | none |
 | `galaxea_a1` | manifest-driven twin | `GalaxeaA1HAL` (sidecar) |
@@ -262,9 +262,11 @@ arriving.
 
 On `franka_panda` and `sawyer` this refuses every read today. Their manifests carry a
 synthetic gripper joint (`panda_gripper`, `right_gripper`) that the arm's
-`joint_state_broadcaster` does not publish; it used to read as 0.0. Until those manifests
-map the gripper to a real joint, `hal_mode:=real` publishes no HAL joint state on them.
-Neither has been run on hardware.
+`joint_state_broadcaster` does not publish; it used to read as 0.0. Neither has been run on
+hardware, so both are supported in simulation only: `openral deploy run`, the deploy launch and
+the HAL node on configure refuse them (`HALBase.real_unsupported`). To bring one up on your own arm, map the gripper to
+a joint the driver reports and point `hal.real` at a subclass that sets
+`real_unsupported = None`.
 
 ## Partial rows are refused on real hardware
 

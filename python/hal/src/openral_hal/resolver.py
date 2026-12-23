@@ -223,6 +223,31 @@ def hal_joint_states_topic(
     return f"/{hal_node_name}/joint_states" if ros_control_hal(description, mode=mode) else None
 
 
+def refuse_unsupported_real_hal(description: RobotDescription) -> None:
+    """Refuse a real deploy of a robot whose real HAL is written but not supported.
+
+    Reads ``HALBase.real_unsupported`` on the ``hal.real`` class without constructing it. A
+    manifest that names another class (a subclass you validated on your own arm) is accepted.
+
+    Raises:
+        ROSCapabilityMismatch: The ``hal.real`` class declares itself unsupported.
+        ROSConfigError: ``hal.real`` is a malformed or unimportable entrypoint.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> refuse_unsupported_real_hal(RobotDescription.from_yaml("robots/ur5e/robot.yaml"))
+    """
+    if description.hal.real is None:
+        return
+    cls = _import_object(description.hal.real, setting="hal.real")
+    reason = getattr(cls, "real_unsupported", None)
+    if reason:
+        raise ROSCapabilityMismatch(
+            f"robot {description.name!r} is supported in simulation only: {reason}. Use "
+            "`openral deploy sim`."
+        )
+
+
 def hal_needs_whole_joint_rows(description: RobotDescription, *, mode: HalMode) -> bool:
     """Whether the runner must complete a partial joint row before it is published.
 

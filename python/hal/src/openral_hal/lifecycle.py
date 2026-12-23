@@ -2770,7 +2770,7 @@ if _ROS2_AVAILABLE:
             from openral_core.exceptions import ROSConfigError
 
             from openral_hal import build_hal
-            from openral_hal.resolver import twin_scene_composition
+            from openral_hal.resolver import refuse_unsupported_real_hal, twin_scene_composition
 
             robot_yaml = self.get_parameter("robot_yaml").get_parameter_value().string_value
             if not robot_yaml:
@@ -2783,6 +2783,8 @@ if _ROS2_AVAILABLE:
                 self.get_parameter("sim_env_yaml").get_parameter_value().string_value or None
             )
             description = RobotDescription.from_yaml(robot_yaml)
+            if hal_mode == "real":
+                refuse_unsupported_real_hal(description)
             self.get_logger().info(
                 f"{hal_mode} mode: building HAL for robot={description.name} from {robot_yaml}"
                 + (f" scene={sim_env_yaml}" if sim_env_yaml else "")

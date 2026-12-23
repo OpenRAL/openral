@@ -1624,6 +1624,10 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             f"robot {robot_id!r} has no real-hardware HAL (hal.real is null); it is "
             "simulation-only. Use `openral deploy sim` instead of `openral deploy run`."
         )
+    if hal_mode == "real":
+        from openral_hal.resolver import refuse_unsupported_real_hal
+
+        refuse_unsupported_real_hal(description)
 
     # SLAM is ON BY DEFAULT for any robot that can localise/map: a lidar
     # (slam_toolbox) or camera-based visual SLAM (cuVSLAM+nvblox, for
