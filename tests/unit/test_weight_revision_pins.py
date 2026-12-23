@@ -11,6 +11,7 @@ import pytest
 import structlog
 from huggingface_hub import constants
 from openral_core import RSkillManifest
+from openral_core.exceptions import ROSConfigError
 
 _REPO = Path(__file__).resolve().parents[2]
 _PROPAGATOR = (
@@ -88,13 +89,17 @@ def test_mask_propagator_loads_the_segmenter_skills_pinned_sam2() -> None:
         assert revision.id == "WEIGHTS_REVISION"
 
 
-def test_robotwin_assets_use_the_commit_the_hal_pins() -> None:
-    """The simulator's assets and the HAL's robot model come from one dataset commit."""
-    from openral_hal._robotwin_aloha_agilex_assets import ROBOTWIN_ASSETS_REVISION
+def test_robotwin_assets_use_the_commit_the_hal_pins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The simulator's assets and the HAL's robot model come from one constant."""
+    from openral_hal import _robotwin_aloha_agilex_assets as hal
     from openral_sim.backends import robotwin
 
-    assert robotwin._ROBOTWIN_ASSETS_REVISION == ROBOTWIN_ASSETS_REVISION
-    source = Path(robotwin.__file__).read_text()
-    # The installer's download and the manual command its help text prints.
-    assert source.count("revision={_ROBOTWIN_ASSETS_REVISION!r}") == 1
-    assert source.count("revision='{_ROBOTWIN_ASSETS_REVISION}'") == 1
+    pinned = hal.ROBOTWIN_ASSETS_REVISION
+    assert pinned not in Path(robotwin.__file__).read_text()
+    bumped = "b" * 40
+    monkeypatch.setattr(hal, "ROBOTWIN_ASSETS_REVISION", bumped)
+    monkeypatch.setattr(robotwin, "_ROBOTWIN_SIDECAR_HOME", Path("/nonexistent"))
+    monkeypatch.delenv(robotwin._SIDECAR_PYTHON_ENV, raising=False)
+    monkeypatch.delenv(robotwin._AUTO_PROVISION_ENV, raising=False)
+    with pytest.raises(ROSConfigError, match=bumped):  # the manual recipe
+        robotwin._sidecar_python()
