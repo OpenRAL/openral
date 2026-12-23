@@ -65,8 +65,14 @@ site/
 *.tmp
 *.bak
 tmp/
-.claude/*
-!.claude/skills
+# Claude Code state stays local at every depth; only the repo skills are tracked. They are
+# linked one by one so that a contributor's own .claude/skills/<name>/ survives a pull.
+**/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/robot-bring-up-guide
+!/.claude/skills/rskill-packager
+!/.claude/skills/scene-creator
 .worktrees/
 
 # Locally-generated example videos (each example writes here when --save-video
