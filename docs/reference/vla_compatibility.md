@@ -2,7 +2,7 @@
 
 Canonical reference for which Vision-Language-Action models run on which robots under which simulators, derived from upstream model cards, papers, and checkpoint inspection. **TBD** entries are not locally verified; PRs that fill them must include checkpoint-inspection evidence.
 
-The normative license matrix and the rSkill packaging format are in [`CLAUDE.md`](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) §3.
+The normative license matrix is in [§7](#7-vla-license-matrix); the rSkill packaging format is in [`CLAUDE.md`](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) §3.
 
 ---
 
@@ -291,7 +291,7 @@ Note: `libero_10` is the lerobot/upstream name for LIBERO-Long. `LiberoProcessor
 
 ## 6. Runtime posture per VLA family
 
-Which families run in the workspace interpreter and which run out-of-process in a pinned sidecar. Licenses are in the VLA license matrix in [`CLAUDE.md`](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) §3.
+Which families run in the workspace interpreter and which run out-of-process in a pinned sidecar. Licenses are in [§7](#7-vla-license-matrix).
 
 - **XR-1** (RoboCasa, RoboCasa365, VLABench checkpoints): `xr1` Py3.12 sidecar pinned to torch 2.9.1 / transformers 4.57.1 / FlashAttention 2.8.3 (upstream validated against torch 2.8, but its `cu128` build has no linux-aarch64 wheel — see [`aarch64-support.md`](aarch64-support.md)). Manifests select bitsandbytes NF4 at load so the 5.44B MiBoT model targets 8 GB-class GPUs.
 - **LingBot-VLA sidecar** (v1 `lingbot-vla-4b-robotwin`; the v2 sidecar rSkill was retired by ADR-0139 in favour of the in-process `lingbot-vla-v2-robotwin-bf16`): auto-provisioned Py3.12 ZMQ sidecar, because `lingbotvla` pins torch==2.8.0 + custom kernels. v2 (6B Qwen3-VL MoE) runs on `transformers==4.57.3` with the torch stack overridden to 2.9.1 / triton 3.5.1 so it provisions on aarch64. v1 (4B Qwen2.5-VL) runs on `transformers==4.51.3` / `lerobot==0.4.2` via `--variant v1`; x86_64 only, because torch 2.7.x needs the x86-only triton 3.3.1. LingBot-VLA 2.0 also runs in-process (below).
@@ -304,3 +304,16 @@ Which families run in the workspace interpreter and which run out-of-process in 
 - **LingBot-VA** (`lingbot_va_a1`, Galaxea A1): driven over a local socket through the Galaxea A1 runtime's policy gateway.
 - **In-process** under the workspace Python 3.12: `smolvla`, `pi05`, `xvla`, `act`, `diffusion`, `molmoact2` and `openvla` (the last two are transformers custom-code models).
 - **InternVLA-N1 / DualVLN** (arXiv:2512.08186): dual-system (Qwen2.5-VL-7B S2 planner + NavDP DiT S1); Py3.12 ZMQ sidecar (upstream pins transformers 4.51) through the `internvla_n1` adapter; consumes RGB-D + instruction, emits `BODY_TWIST`.
+
+## 7. VLA license matrix
+
+Normative. Update it in the PR that adds or changes a model family; `RSkillManifest.license` carries the posture value.
+
+- SmolVLA, OpenVLA/OFT, Octo, ACT, DP/DP3, UnifoLM-VLA-0/WMA-0, Xiaomi Robotics XR-1, LingBot-VLA 1/2 — Apache-2.0 / MIT (XR-1: the three public benchmark checkpoints — RoboCasa, RoboCasa365, VLABench — are custom-code repos needing `OPENRAL_ALLOW_REMOTE_CODE=1`; the public `Xiaomi-Robotics-1-5B/model_states.pt` is a post-training seed, **not** an executable policy or rSkill; LingBot-VLA is Apache-2.0 code **and** weights).
+- π0 / π0.5 / π0.6 / π0.7 — code Apache-2.0; weights permissive research (flag in manifest).
+- NaT VLA (`ahad-j/nat-vla-450m`) — code Apache-2.0 (lerobot `nat_vla`); weights LFM Open License v1.0, commercial use only under $10M annual revenue (`lfm1.0` posture, treated as not commercial-allowed).
+- GR00T N1 / N1.5 / N1.6 — NVIDIA OneWay **Noncommercial** (install-time guard); GR00T **N1.7+** — NVIDIA Open Model License, **commercial OK** (`nvidia_open_model` posture), including the official 2026 BEHAVIOR-1K organizer checkpoint; N2 announced, unreleased.
+- NVIDIA Cosmos 3 (Edge / Nano) — OpenMDW-1.1 weights, **commercial OK** (`openmdw-1.1` posture); its LeRobot LIBERO finetune runs in-process on lerobot as an action policy (`cosmos3`), separate from the `cosmos3-edge` reasoner.
+- RLDX-1 is a GR00T-N1.5 finetune.
+- InternVLA-N1 / DualVLN (navigation) — code MIT, weights **CC-BY-NC-SA-4.0 noncommercial** (`cc-by-nc-sa-4.0` posture, install-time guard).
+- Helix / Gemini Robotics / Skild Brain — closed, API-only.

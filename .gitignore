@@ -65,7 +65,8 @@ site/
 *.tmp
 *.bak
 tmp/
-.claude/
+.claude/*
+!.claude/skills
 .worktrees/
 
 # Locally-generated example videos (each example writes here when --save-video
