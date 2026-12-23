@@ -1811,7 +1811,9 @@ class JointSpec(BaseModel):
             constraining that channel at all (issue #62). A mechanical range
             that differs from the channel unit belongs in
             ``SimGripperDescription.ctrl_range`` / the URDF.
-        velocity_limit: Maximum velocity.
+        velocity_limit: Maximum velocity (rad/s, or m/s for a prismatic joint). The
+            safety kernel compares it with JOINT_VELOCITY rows only: a JOINT_POSITION
+            or JOINT_TRAJECTORY row has no step or speed bound.
         effort_limit: Maximum effort (N or Nm).
         has_position_sensor: Whether position feedback is available.
         has_velocity_sensor: Whether velocity feedback is available.
@@ -2389,7 +2391,8 @@ class SafetyEnvelope(BaseModel):
         max_ee_accel_m_s2: Maximum end-effector acceleration in m/s².
             **Declared, not yet enforced by the kernel**: passed as a ROS
             parameter, but no check compares an acceleration against it.
-        max_joint_speed_factor: Fraction of joint velocity_limit allowed.
+        max_joint_speed_factor: Fraction of joint velocity_limit allowed in a
+            JOINT_VELOCITY row. Not applied to position rows, which have no speed bound.
         max_force_n: Declared maximum contact force in Newtons. **Not
             enforced**: it is validated here and passed to the C++ safety
             kernel as a parameter, but no check compares a force against it.

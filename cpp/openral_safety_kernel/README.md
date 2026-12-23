@@ -120,7 +120,7 @@ lowered from the manifest by the launch and not listed):
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `n_dof` | `0` | Joint count; `0` (no envelope) refuses configure |
-| `joint_position_min/max`, `joint_velocity_max`, `joint_torque_max` | empty | Per-joint bounds; length must equal `n_dof` |
+| `joint_position_min/max`, `joint_velocity_max`, `joint_torque_max` | empty | Per-joint bounds; length must equal `n_dof`. `joint_velocity_max` bounds `JOINT_VELOCITY` rows only, [never a position row](#per-control-mode-magnitude-bounds) |
 | `workspace_box_min_xyz` / `_max_xyz` | empty | Cartesian workspace box |
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
@@ -315,6 +315,16 @@ manifest's `safety:` block; an undeclared bound is `+inf`, so the check is a no-
 | `CARTESIAN_DELTA` | `‖Δxyz‖`, `‖Δrot‖` after `clip(raw,−1,1)·cartesian_delta_scale` | `max_cartesian_step_m`, `max_cartesian_step_rad` | `force` |
 | `COMPOSITE_MODE` | flag in `[−1, 1]` | — | `workspace` |
 | `GRIPPER_BINARY` / `GRIPPER_POSITION` | value inside the addressed end effector's command range; a chunk resolving to no declared end effector is refused (`gripper_unresolved`) | `end_effectors[].command_convention` / `command_range`, or the sim scene's `gripper_convention` | `workspace` / `controller` |
+
+**A `JOINT_POSITION` / `JOINT_TRAJECTORY` row has no step or speed bound.** The kernel checks that
+each target is inside its joint's range and that the pose of each row is clear of collisions. It
+does not compare a row with the measured state or with the row before it, so a target far away but
+in range passes, and `velocity_limit` does not limit it (`joint_velocity_max` is compared with
+`JOINT_VELOCITY` rows only). It also does not check the path between two rows: an arm that must
+cross itself or an obstacle to reach a clear row is not stopped by the geometric check. How fast the
+arm moves to the target is up to the policy, the HAL and the robot's own controller. Set the
+controller's speed and torque limits for the cell; do not rely on this kernel for them. The jog
+path and the sim-only workspace-contact check have step bounds of their own.
 
 The norms are Euclidean, so a controller with a per-axis output limit `a` needs a bound of at
 least `a·√3`. Gripper bounds are per end effector, in its own encoding (`[0,1]` fraction,

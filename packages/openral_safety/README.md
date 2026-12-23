@@ -181,6 +181,10 @@ skill_runner (defense in depth, CLAUDE.md §1.1).
   (`max_base_linear_speed_m_s` / `max_base_angular_speed_rad_s`) and gripper
   width (`gripper_min` / `gripper_max`).
 
+No check here or in the kernel bounds the step or the speed of a `JOINT_POSITION` /
+`JOINT_TRAJECTORY` row
+([what is checked](../../cpp/openral_safety_kernel/README.md#per-control-mode-magnitude-bounds)).
+
 Joint-velocity, force, workspace-AABB and collision enforcement live only in
 the C++ kernel, intentionally **not** in Python (CLAUDE.md §3: a divergent
 Python-side enforcer would have to be re-validated against the kernel).
