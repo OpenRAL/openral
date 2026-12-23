@@ -387,6 +387,143 @@ async def test_an_estop_publisher_that_raises_falls_back_to_the_shell_out(
     assert safety["estopped"] is (status == 200)
 
 
+# ── the kernel's own status acknowledges the stop ─────────────────────────────
+
+
+class _KernelStopNode(_FakeStopNode):
+    """A graph whose kernel publishes ``/openral/safety_status`` as the C++ one does.
+
+    It counts every stop; a stop that latches it is reported at once, a repeated one only by
+    the periodic status (``every`` publishes here). ``deaf``: subscribed, but never latches.
+    """
+
+    def __init__(
+        self,
+        store: TelemetryStore,
+        subscribers: list[str],
+        *,
+        latched: bool = False,
+        reported: bool = True,
+        deaf: bool = False,
+        every: int = 4,
+    ) -> None:
+        super().__init__(subscribers)
+        self.store, self.latched, self.deaf, self.every = store, latched, deaf, every
+        self.epoch = 100
+        self.reports: list[int] = []
+        store.safety_status_feed = True  # what a live SafetyStatusSubscriber sets
+        if reported:
+            self._report()
+
+    def _report(self) -> None:
+        self.reports.append(self.epoch)
+        self.store.set_safety_status(
+            latched=self.latched,
+            drop_reason=106 if self.latched else 255,
+            drop_reason_label="external_estop" if self.latched else "none",
+            detail="",
+            rskill_id="",
+            trace_id="",
+            stamp_unix=time.time(),
+            stop_epoch=self.epoch,
+        )
+
+    def trigger(self) -> bool:
+        super().trigger()
+        if self.published % self.every == 0:
+            self._report()
+        if not self.deaf:
+            self.epoch += 1
+            if not self.latched:
+                self.latched = True
+                self._report()
+        return True
+
+
+@pytest.mark.asyncio
+async def test_an_estop_is_acknowledged_by_the_kernels_own_latch() -> None:
+    store = TelemetryStore()
+    node = _KernelStopNode(store, ["openral_safety_kernel", "openral_hal_openarm"])
+    resp, safety = await _press_estop(node, store)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["acknowledged"] is True
+    assert node.published == 1, "nothing left to repeat once the kernel latched"
+    assert safety["estopped"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("latched", [False, True])
+async def test_a_subscribed_kernel_that_reports_no_new_stop_does_not_confirm_one(
+    latched: bool,
+) -> None:
+    """Its status keeps coming, but its stop count never moves: latched before is not enough."""
+    store = TelemetryStore()
+    node = _KernelStopNode(
+        store, ["openral_safety_kernel", "openral_hal_openarm"], latched=latched, deaf=True
+    )
+    resp, _ = await _press_estop(node, store)
+    assert len(node.reports) > 1
+    assert resp.status_code == 503, resp.text
+    body = resp.json()
+    assert body["acknowledged"] is False
+    assert body["missing"] == []
+    assert "openral_safety_kernel is on ROS_DOMAIN_ID" in body["error"]
+    assert "did not report the stop" in body["error"]
+    assert len(body["error"]) <= 200, "the console cuts an error at 200 characters"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [True, False])
+async def test_a_kernel_latched_before_the_press_acknowledges_with_its_stop_count(
+    reported: bool,
+) -> None:
+    """``reported`` False: its first status only comes after the press, and may be older."""
+    store = TelemetryStore()
+    node = _KernelStopNode(store, ["openral_safety_kernel"], latched=True, reported=reported)
+    resp, _ = await _press_estop(node, store)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["acknowledged"] is True
+    assert len(node.reports) == 2 if reported else len(node.reports) >= 2
+
+
+@pytest.mark.asyncio
+async def test_an_acknowledged_estop_needs_no_discovery_of_the_kernel() -> None:
+    store = TelemetryStore()
+    resp, _ = await _press_estop(_KernelStopNode(store, []), store)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["receivers"] == ["openral_safety_kernel"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["persistent", "shell-out"])
+async def test_without_a_status_feed_a_received_estop_says_it_is_not_acknowledged(
+    ros2: Callable[[str], Path], path: str
+) -> None:
+    ros2("accepted")
+    node = _FakeStopNode(["openral_safety_kernel"], fails=path == "shell-out")
+    resp, safety = await _press_estop(node, TelemetryStore())
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ok"] is True
+    assert resp.json()["acknowledged"] is False
+    assert "received by the safety kernel" in resp.json()["detail"]
+    assert "not acknowledged" in resp.json()["detail"]
+    assert safety["estopped"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_shell_out_waits_for_the_acknowledgement_when_there_is_a_feed(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dashboard_app, "_ESTOP_SHELL_CONFIRM_S", 1.0)
+    ros2("accepted")  # the kernel is listed among the subscribers
+    store = TelemetryStore()
+    node = _KernelStopNode(store, [], deaf=True)
+    node.fails = True
+    resp, _ = await _press_estop(node, store)
+    assert resp.status_code == 503, resp.text
+    assert "did not report the stop" in resp.json()["error"]
+
+
 # ── the dashboard of one named robot (`--robot`) on a ROS domain another robot shares ─
 
 
