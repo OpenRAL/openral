@@ -298,16 +298,15 @@ def test_a_failing_estop_publish_does_not_undo_the_latch() -> None:
 
 
 def test_a_real_hal_gets_no_reset_to_pose_service() -> None:
-    """The real SO-101 HAL has ``reset_to_pose``; the node must not serve it.
+    """``hal_mode:=real`` opens no service even for a HAL that has ``reset_to_pose``.
 
-    That ramp bypasses the safety kernel and blocks the node's one executor thread, so
-    ``/openral/estop`` would wait for it. The arm is its digital twin at the serial boundary.
+    That move would bypass the safety kernel and block the node's one executor thread, so
+    ``/openral/estop`` would wait for it. No real HAL has the method any more, so the node is
+    given the arm's MuJoCo HAL.
     """
     from pathlib import Path
 
-    from openral_core import RobotDescription
-    from openral_hal.so100_follower import SO100FollowerHAL
-    from openral_hal.so100_sim import SO100DigitalTwin, SO100DigitalTwinConfig
+    from openral_hal.so100_mujoco import SO100MujocoHAL
     from rclpy.parameter import Parameter
 
     robot_yaml = str(Path(__file__).resolve().parents[3] / "robots/so101_follower/robot.yaml")
@@ -320,11 +319,7 @@ def test_a_real_hal_gets_no_reset_to_pose_service() -> None:
                 Parameter("hal_mode", value="real"),
             ],
         )
-        hal = SO100FollowerHAL(
-            robot=SO100DigitalTwin(SO100DigitalTwinConfig()),
-            description=RobotDescription.from_yaml(robot_yaml),
-        )
-        hal.connect()
+        hal = SO100MujocoHAL()
         node._hal = cast(HAL, hal)
         try:
             assert callable(hal.reset_to_pose)
@@ -332,7 +327,6 @@ def test_a_real_hal_gets_no_reset_to_pose_service() -> None:
             services = dict(node.get_service_names_and_types_by_node(node.get_name(), "/"))
             assert not [name for name in services if name.endswith("/reset_to_pose")]
         finally:
-            hal.disconnect()
             node.destroy_node()
     finally:
         rclpy.try_shutdown()

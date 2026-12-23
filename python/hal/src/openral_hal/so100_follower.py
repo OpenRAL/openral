@@ -94,19 +94,6 @@ _SO100_JOINT_NAMES: list[str] = [
     "gripper",
 ]
 
-# ── reset_to_pose ramp tuning ─────────────────────────────────────────────────
-# The real-arm starting-pose ramp (see ``reset_to_pose``). 0.5 rad/s is well
-# under teleop speeds on these servos; the minimum duration keeps micro-moves
-# from finishing instantly. There is no maximum: a giant move stays slow.
-# ponytail: module constants, promote to HAL params if a robot ever needs
-# per-deploy tuning.
-_RESET_MAX_RAD_S = 0.5
-_RESET_MIN_S = 1.0
-_RESET_STEP_HZ = 30.0
-# Below this max joint delta (rad) the arm counts as already at the target
-# and the ramp is skipped entirely.
-_RESET_DEADBAND_RAD = 1e-3
-
 # ── E-stop ────────────────────────────────────────────────────────────────────
 # The SO-100/SO-101 e-stop is an IEC 60204-1 **category 0** stop: torque off on
 # every servo, so the arm goes limp and drops under gravity. It is the
@@ -308,9 +295,7 @@ def _joint_values_to_lerobot(step: Sequence[float]) -> dict[str, float]:
 
     THE single unit conversion on the SO-100/101 actuation path — radians →
     degrees for the five arm joints, ``[0, 1]`` → ``[0, 100]`` for the gripper
-    channel. Both ``send_action`` (via ``_action_to_lerobot``) and the
-    ``reset_to_pose`` ramp route through here so a calibration offset or
-    range change can never apply to one path and not the other. Callers
+    channel, used by ``send_action`` via ``_action_to_lerobot``. Callers
     validate ``len(step) == len(_SO100_JOINT_NAMES)``.
     """
     out: dict[str, float] = {}
@@ -755,91 +740,18 @@ class SO100FollowerHAL(HALBase):
         self._require_connected("send_action")
         self._require_torque_watcher()
         lerobot_action = self._action_to_lerobot(action)
-        self._send_on_bus(lerobot_action, "send_action")
+        self._send_on_bus(lerobot_action)
 
-    def _send_on_bus(self, lerobot_action: dict[str, float], what: str) -> None:
+    def _send_on_bus(self, lerobot_action: dict[str, float]) -> None:
         """One command under the bus lock, refused if an e-stop landed while waiting."""
         with self._bus_lock:
             robot = self._robot
             if not self._connected or robot is None:
-                raise ROSRuntimeError(f"{type(self).__name__}.{what}(): not connected.")
+                raise ROSRuntimeError(f"{type(self).__name__}.send_action(): not connected.")
             try:
                 robot.send_action(lerobot_action)
             except Exception as exc:
-                raise ROSRuntimeError(f"{what}() failed: {exc}") from exc
-
-    def reset_to_pose(self, pose: list[float]) -> None:
-        """Ramp the real arm to ``pose`` with a slow linear interpolation.
-
-        A direct-call maintenance helper for a script that owns the HAL. The
-        deploy graph never uses it: the lifecycle node opens no service for it
-        on a real arm, because it moves the arm outside the safety kernel and
-        blocks its caller until the ramp ends, so the caller cannot react to an
-        e-stop meanwhile. Skills reach their ``starting_pose`` through
-        ``/openral/candidate_action``. A snap is fine for a simulator;
-        on real Feetech servos an instantaneous position command is a violent
-        full-speed move, so this interpolates current → target at
-        ``_RESET_STEP_HZ`` with the per-joint speed capped by
-        ``_RESET_MAX_RAD_S`` (never shorter than ``_RESET_MIN_S``; a large
-        move takes as long as the speed cap needs, it is never sped up).
-
-        Args:
-            pose: Target joint positions in manifest order — radians for the
-                five arm joints, ``[0, 1]`` for the gripper channel (the same
-                contract as ``read_state`` / ``send_action``).
-
-        Raises:
-            ROSRuntimeError: If not connected (or a bus write fails mid-ramp).
-            ROSConfigError: If ``pose`` length doesn't match the joint count,
-                or a value is non-finite or outside the active manifest's
-                ``position_limits`` (checked before the first bus write).
-
-        Example:
-            >>> # hal.connect()
-            >>> # hal.reset_to_pose([-0.115, -1.79, 1.57, 1.03, 0.10, 0.02])
-        """
-        self._require_connected("reset_to_pose")
-        n = len(_SO100_JOINT_NAMES)
-        if len(pose) != n:
-            raise ROSConfigError(
-                f"reset_to_pose expects {n} values (SO-100 joint order); got {len(pose)}."
-            )
-        # The ResetToPose contract promises joint-limit protection; refuse
-        # (never clip) against the loaded manifest, so so101 gets its own limits.
-        limits = {j.name: j.position_limits for j in self.description.joints}
-        for name, value in zip(_SO100_JOINT_NAMES, pose, strict=True):
-            lim = limits.get(name)
-            if lim is None or not math.isfinite(value) or not lim[0] <= value <= lim[1]:
-                raise ROSConfigError(
-                    f"reset_to_pose: {name}={value} outside position_limits {lim} "
-                    f"of {self.description.name!r}; refusing to move."
-                )
-
-        current = self.read_state().position
-        deltas = [t - c for t, c in zip(pose, current, strict=True)]
-        max_delta = max(abs(d) for d in deltas)
-        if max_delta < _RESET_DEADBAND_RAD:
-            return  # already there — no motion
-
-        # ponytail: fixed-rate linear ramp; per-joint trapezoids if anyone
-        # ever needs smoother-than-gentle. The gripper channel is [0, 1] not
-        # radians, so the shared speed cap treats a full gripper stroke like
-        # a 1-rad joint move — conservative, never fast.
-        duration_s = max(max_delta / _RESET_MAX_RAD_S, _RESET_MIN_S)
-        steps = max(math.ceil(duration_s * _RESET_STEP_HZ), 1)
-        log.info(
-            "hal.reset_to_pose.ramp",
-            robot="so100_follower",
-            max_delta_rad=round(max_delta, 3),
-            duration_s=round(duration_s, 2),
-            steps=steps,
-        )
-        for i in range(1, steps + 1):
-            alpha = i / steps
-            waypoint = [c + d * alpha for c, d in zip(current, deltas, strict=True)]
-            self._require_torque_watcher()
-            self._send_on_bus(_joint_values_to_lerobot(waypoint), "reset_to_pose")
-            time.sleep(1.0 / _RESET_STEP_HZ)
+                raise ROSRuntimeError(f"send_action() failed: {exc}") from exc
 
     def estop(self) -> None:
         """Trigger an emergency stop: drop the connection, cut torque on every servo, raise.

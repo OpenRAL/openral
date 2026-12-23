@@ -2872,10 +2872,9 @@ if _ROS2_AVAILABLE:
             it. Wired by reflection: a sim HAL without ``reset_to_pose``
             (panda_mobile, scene-attached backends) gets no service.
 
-            Never opened with ``hal_mode:=real``: the real SO-100/101 reset ramps
-            the arm outside the safety kernel, and it blocks this node's one
-            executor thread until it ends, so ``/openral/estop`` would not be
-            handled while the arm moves.
+            Never opened with ``hal_mode:=real``, whatever the HAL offers: such a
+            move would bypass the safety kernel, and it would block this node's one
+            executor thread, so ``/openral/estop`` would wait for it.
             """
             assert self._hal is not None
             self._attach_ros_control_transport()

@@ -1,7 +1,7 @@
 """Every ``RobotDescription`` written in ``openral_hal`` agrees with the robot's manifest.
 
-A HAL built without ``description=`` uses the in-code one, and ``reset_to_pose`` checks its
-limits. ``SO100_DESCRIPTION`` allowed +/-pi where the arm's manifest allows +/-1.75 rad.
+A HAL built without ``description=`` uses the in-code one and its limits.
+``SO100_DESCRIPTION`` allowed +/-pi where the arm's manifest allows +/-1.75 rad.
 """
 
 from __future__ import annotations
