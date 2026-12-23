@@ -166,6 +166,8 @@ A record counts as shipped only when the collector took it: over HTTP a 2xx answ
 itself that is empty or an OTLP response without rejected records, over gRPC an OK without
 rejected records. A rejected record, an expired token (401), a wrong path (404), a server error
 (500), a redirect or a login page answering 200 is reported, and the record stays unshipped.
+The report quotes what the collector said, cut to 200 characters, with the request's own headers
+and anything that looks like a token masked.
 Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
 retry), pass as an outage.

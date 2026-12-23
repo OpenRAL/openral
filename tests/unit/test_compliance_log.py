@@ -20,6 +20,7 @@ from pathlib import Path
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
+from google.rpc import status_pb2  # type: ignore[import-untyped,unused-ignore]  # reason: untyped
 from openral_cli.main import app
 from openral_core import (
     Actor,
@@ -820,6 +821,7 @@ def _ship_cli(root: Path, url: str) -> tuple[int, str]:
 
 _HTML = {"Content-Type": "text/html"}
 _JSON = {"Content-Type": "application/json"}
+_PROTO = {"Content-Type": "application/x-protobuf"}
 
 
 @pytest.mark.parametrize(
@@ -827,8 +829,14 @@ _JSON = {"Content-Type": "application/json"}
     [
         (400, {}, b"", "HTTP 400"),
         (401, {}, b"", "HTTP 401"),
-        (403, _JSON, b'{"error": "expired"}', "HTTP 403"),
-        (404, _HTML, b"<html>no</html>", "HTTP 404"),
+        (403, _JSON, b'{"error": "expired"}', "HTTP 403 Forbidden: expired"),
+        (404, _HTML, b"<html>no</html>", "HTTP 404 Not Found"),
+        (413, _JSON, b'{"detail": "body over 9 bytes"}', ": body over 9 bytes"),
+        (422, _JSON, b'{"detail": [{"loc": ["body"]}]}', 'Entity: [{"loc": ["body"]}]'),
+        (400, {"Content-Type": "text/plain"}, b"no\x1b[31m such\n org", ": no [31m such org"),
+        (400, _PROTO, status_pb2.Status(message="bad unit").SerializeToString(), ": bad unit"),
+        (400, _PROTO, b"\xff\xff", "HTTP 400"),
+        (300, {"Location": "/login?token=orl_1"}, b"", "redirected to /login (HTTP 300"),
         (500, {}, b"", "HTTP 500"),
         (200, _HTML, b"<html>log in</html>", "not from an OTLP collector"),
         (200, _JSON, b'{"login": "required"}', "not from an OTLP collector"),
@@ -922,6 +930,28 @@ def test_a_grpc_refusal_is_reported(
     with GrpcPlane(code=code).serving() as plane:
         exit_code, output = _ship_cli(tmp_path, plane.url)
     assert exit_code == 1 and f"gRPC {code.name}: no" in output, output
+
+
+@pytest.mark.parametrize("transport", ["http/protobuf", "grpc"])
+def test_a_refusal_never_shows_a_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", transport)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20orl_s3cret")
+    other = "eyJhbGciOi.J9" * 4
+    text = f"token orl_s3cret unknown, nor Bearer abc123, nor {other} " + "x" * 5000
+    plane: AnsweringPlane | GrpcPlane
+    if transport == "grpc":
+        plane = GrpcPlane(code=grpc.StatusCode.UNAUTHENTICATED, says=text)
+    else:
+        plane = AnsweringPlane(401, _JSON, json.dumps({"detail": text}).encode())
+    with plane.serving():
+        exit_code, output = _ship_cli(tmp_path, plane.url)
+    assert exit_code == 1 and "token *** unknown, nor *** nor *** x" in output, output
+    assert "s3cret" not in output and "abc123" not in output and other not in output
+    assert len(output) < 600
 
 
 def test_ship_and_the_exporter_read_the_protocol_alike(
