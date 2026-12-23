@@ -309,6 +309,7 @@ recorded):
 ros2 launch openral_foxglove_bringup record.launch.py output_dir:=my_session
 # under a sim that publishes /clock:
 ros2 launch openral_foxglove_bringup record.launch.py use_sim_time:=true
+# (nothing is recorded until the first /clock)
 ```
 
 Without `output_dir` the bag goes to `openral_foxglove_mcap_<start time>/`. An

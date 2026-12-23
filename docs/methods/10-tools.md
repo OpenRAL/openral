@@ -116,11 +116,11 @@ _Refuses a new dependency between OpenRAL packages: `ALLOWED` freezes today's `p
 - `main(argv: list[str] | None = None) -> int` — check this repository; 1 on any difference. (L219)
 
 ### `tools/check_wheel_imports.py`
-_Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an extra, a vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._
+_Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an absent extra, vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused; an installed one that lost a name fails. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._
 
-- `installed_packages() -> list[str]` — the `openral_*` packages of the installed distributions. (L67)
-- `check(package: str) -> tuple[list[str], list[str], int]` — import *package* and its submodules: failures, skipped optional modules, modules tried. (L73)
-- `main(argv: list[str] | None = None) -> int` — check the named packages, or all; also refuses a package that resolves to the checkout. (L103)
+- `installed_packages() -> list[str]` — the `openral_*` packages of the installed distributions. (L69)
+- `check(package: str) -> tuple[list[str], list[str], int]` — import *package* and its submodules: failures, skipped optional modules, modules tried. (L75)
+- `main(argv: list[str] | None = None) -> int` — check the named packages, or all; also refuses a package that resolves to the checkout. (L106)
 
 ### `tools/check_release_diff.py`
 _Gate for the release-please test short-circuit in `.github/actions/select-tests`: a `release-please--*` branch skips tests only when every changed release file (`pyproject.toml`s, `uv.lock`, `.release-please-manifest.json`; `CHANGELOG.md` free) parses equal at both revisions once OpenRAL's own versions and the `openral-*==` pins at the file's own `project.version` are blanked, so a smuggled dependency edit or an off-release pin selects tests normally._
@@ -460,22 +460,22 @@ _Selective test execution — maps a git diff to the minimal pytest targets that
 
 - `REPO_ROOT` (L41) — Repo root, derived from this file's location.
 - `class CapabilityGap(BaseModel)` (L60) — A capability the CI runner provably cannot provide: `summary`, `satisfied_by`, `skip_patterns` (fnmatch globs matched against a skip's reason).
-- `class SelectionConfig(BaseModel)` (L74) — Typed view of `tools/test_selection.toml`: `full_run_globs`, `ignore_globs`, `isolate_globs`, `extra_triggers`, `requirement_globs`, `capability_gaps`, `ros_live_gaps`.
-- `class SelectionResult(BaseModel)` (L86) — `full_run` / `full_run_reason` / `affected_packages` / `targets` / `isolated_targets` (own-process, issue #24) / `requirement_targets` (per opt-in lane) / `reasons` (per-target rationale).
-- `load_config(path) -> SelectionConfig` (L109) — Load + validate the TOML config.
-- `package_dir_import_names(repo_root) -> dict[str, str]` (L121) — `python/<dir>` → its `src/openral_*` import name.
-- `build_dependency_graph(repo_root) -> dict[str, set[str]]` (L140) — Import-name → direct `openral` deps, derived from each `pyproject.toml` (never hand-written).
-- `ros_dir_import_names(repo_root) -> dict[str, set[str]]` (L164) — `packages/<dir>` → the import names it provides (`openral_msgs` for `packages/msgs`).
-- `add_ros_packages(repo_root, graph) -> dict[str, set[str]]` (L193) — The graph plus the ROS packages, edges read from real imports.
-- `transitive_dependents(graph, changed) -> set[str]` (L213) — Closure of packages that depend on any changed package (includes `changed`).
-- `find_test_roots(repo_root) -> list[str]` (L240) — Every test directory: `tests`, `python/*/tests`, `packages/*/test`; a full run's targets.
-- `read_tests(repo_root) -> dict[str, str]` (L250) — Every test file's source text.
-- `map_test_path_parts(repo_root) -> dict[str, set[str]]` (L273) — Each test file → the path parts its string literals name.
-- `find_tests_naming_path(rel, path_parts) -> set[str]` (L278) — Tests that read a changed path which no import reveals.
-- `map_test_imports(repo_root) -> dict[str, set[str]]` (L259) — Each test file → the `openral_*` packages it imports.
-- `select(repo_root, changed_files, config) -> SelectionResult` (L453) — Resolve changed paths to pytest targets (blast-radius or unobserved path → full run; else per-package dirs + importing tests + tests naming the path), peeling `isolate_globs` matches into `isolated_targets`.
-- `changed_files_from_git(base, head, repo_root) -> list[str]` (L571) — Merge-base `git diff --name-only base...head`.
-- `main(argv=None) -> int` (L611) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
+- `class SelectionConfig(BaseModel)` (L74) — Typed view of `tools/test_selection.toml`: `full_run_globs`, `ignore_globs`, `isolate_globs`, `extra_triggers`, `guards`, `requirement_globs`, `capability_gaps`, `ros_live_gaps`.
+- `class SelectionResult(BaseModel)` (L87) — `full_run` / `full_run_reason` / `affected_packages` / `targets` / `isolated_targets` (own-process, issue #24) / `requirement_targets` (per opt-in lane) / `reasons` (per-target rationale).
+- `load_config(path) -> SelectionConfig` (L110) — Load + validate the TOML config.
+- `package_dir_import_names(repo_root) -> dict[str, str]` (L122) — `python/<dir>` → its `src/openral_*` import name.
+- `build_dependency_graph(repo_root) -> dict[str, set[str]]` (L141) — Import-name → direct `openral` deps, derived from each `pyproject.toml` (never hand-written).
+- `ros_dir_import_names(repo_root) -> dict[str, set[str]]` (L165) — `packages/<dir>` → the import names it provides (`openral_msgs` for `packages/msgs`).
+- `add_ros_packages(repo_root, graph) -> dict[str, set[str]]` (L194) — The graph plus the ROS packages, edges read from real imports.
+- `transitive_dependents(graph, changed) -> set[str]` (L214) — Closure of packages that depend on any changed package (includes `changed`).
+- `find_test_roots(repo_root) -> list[str]` (L241) — Every test directory: `tests`, `python/*/tests`, `packages/*/test`; a full run's targets.
+- `read_tests(repo_root) -> dict[str, str]` (L251) — Every test file's source text.
+- `map_test_path_parts(repo_root) -> dict[str, set[str]]` (L274) — Each test file → the path parts its string literals name.
+- `find_tests_naming_path(rel, path_parts) -> set[str]` (L279) — Tests that read a changed path which no import reveals.
+- `map_test_imports(repo_root) -> dict[str, set[str]]` (L260) — Each test file → the `openral_*` packages it imports.
+- `select(repo_root, changed_files, config) -> SelectionResult` (L454) — Resolve changed paths to pytest targets (blast-radius or unobserved path → full run; else per-package dirs + importing tests + tests naming the path), peeling `isolate_globs` matches into `isolated_targets`.
+- `changed_files_from_git(base, head, repo_root) -> list[str]` (L578) — Merge-base `git diff --name-only base...head`.
+- `main(argv=None) -> int` (L618) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
 
 ### `tools/lane_report.py`
 _Opt-in lane accounting — decides, records and attests what each dependency lane actually ran. Makes a vacuous green impossible (issue #163). See [`docs/contributing/selective-testing.md`](../contributing/selective-testing.md)._

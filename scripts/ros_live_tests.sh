@@ -300,6 +300,8 @@ ISOLATED_TARGETS=(
     packages/openral_slam_bringup/test/test_pycuvslam_launch.py
     packages/openral_slam_bringup/test/test_pycuvslam_node.py
     packages/openral_slam_bringup/test/test_slam_toolbox_launch.py
+    # A half-loaded SAM 2 is loaded again on the next configure.
+    packages/world_state/test/test_instance_mask_propagator_configure.py
     packages/world_state/test/test_lifecycle_node_image_qos.py
     packages/world_state/test/test_lifecycle_node_sigint_shape.py
     tests/integration/test_act_onnx.py

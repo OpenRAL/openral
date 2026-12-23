@@ -312,13 +312,16 @@ def main() -> None:  # noqa: PLR0915  # reason: one node, its callbacks share th
                 v_model: Any = Sam2VideoModel.from_pretrained(
                     WEIGHTS, revision=WEIGHTS_REVISION
                 )  # .to typing varies
-                sam["v"] = v_model.to(dev, dtype=dt)
-                sam["vp"] = Sam2VideoProcessor.from_pretrained(WEIGHTS, revision=WEIGHTS_REVISION)
                 i_model: Any = Sam2Model.from_pretrained(
                     WEIGHTS, revision=WEIGHTS_REVISION
                 )  # .to typing varies
-                sam["i"] = i_model.to(dev, dtype=dt)
-                sam["ip"] = Sam2Processor.from_pretrained(WEIGHTS, revision=WEIGHTS_REVISION)
+                # All four or none: a load that fails part way is retried on the next configure.
+                sam.update(
+                    v=v_model.to(dev, dtype=dt),
+                    vp=Sam2VideoProcessor.from_pretrained(WEIGHTS, revision=WEIGHTS_REVISION),
+                    i=i_model.to(dev, dtype=dt),
+                    ip=Sam2Processor.from_pretrained(WEIGHTS, revision=WEIGHTS_REVISION),
+                )
             reliable_1 = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
             self.tf_buf = tf2_ros.Buffer()
             self.tf_listener = tf2_ros.TransformListener(self.tf_buf, self)

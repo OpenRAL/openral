@@ -101,7 +101,7 @@ Regenerate with `uv run python tools/gen_ros_topic_graph.py`;
 | `/openral/failure/{source}` | `openral_msgs/FailureTrigger` | python/observability/src/openral_observability/failure_bus.py (FailureBusPublisher.create_publisher) | packages/openral_compliance/openral_compliance/recorder_node.py (ComplianceRecorderNode.on_configure)<br>packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure) |
 | `/openral/perception/{detector.kind}` | `openral_msgs/PromptStamped` | python/runner/src/openral_runner/backends/gstreamer/perception_tee.py (PerceptionEventPublisher.start) | — |
 | `/openral/perception/{kind}` | `openral_msgs/PromptStamped` | — | packages/openral_reasoner_ros/openral_reasoner_ros/reasoner_node.py (ReasonerNode.on_configure) |
-| `/openral/prompt_in/{source}` | `openral_msgs/PromptStamped` | — | packages/openral_prompt_router/openral_prompt_router/prompt_router_node.py (PromptRouterNode.on_configure) |
+| `/openral/prompt_in/{source}` | `openral_msgs/PromptStamped` | — | packages/openral_prompt_router/openral_prompt_router/prompt_router_node.py (PromptRouterNode.on_activate) |
 | `/{ns}/commands/{suffix}` | `msg_type` | python/hal/src/openral_hal/interbotix_transport.py (InterbotixXSTransport.__init__) | — |
 | `/{ns}/joint_states` | `sensor_msgs/JointState` | — | python/hal/src/openral_hal/interbotix_transport.py (InterbotixXSTransport.__init__) |
 | `/{which}_costmap/costmap_raw` | `nav2_msgs/Costmap` | — | tools/_nav2_costmap_silhouette_probe.py (SilhouetteProbe.__init__) |

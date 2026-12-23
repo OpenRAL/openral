@@ -15,7 +15,7 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 | `pages` | push to `master` | Deploys MkDocs to docs.openral.com. |
 | `cache-warm` | `master` when `uv.lock`, `robots/**` or the test setup changes | Refills the uv and robot-asset caches that PR runs restore. |
 | `reasoner-models` | `master` when `REASONER_MODELS` changes | Exports the curated model list for the website. |
-| `wheel-install` | PRs that change a `python/*/pyproject.toml` or `scripts/install.sh`, daily, and before `release-pypi` publishes | Builds the wheels, installs `openral-cli` from them without `uv.lock`, then runs `openral doctor` and imports both OTLP exporters and lerobot's policies. The daily run also runs the published one-line installer. |
+| `wheel-install` | PRs that change `python/*/src/`, a `python/*/pyproject.toml`, `scripts/install.sh` or the check itself, daily, on dispatch, and before `release-pypi` publishes | Builds the wheels, installs `openral-cli` from them without `uv.lock`, then runs `openral doctor` and imports both OTLP exporters, lerobot's policies and every module of the wheels. Except before a release, a second job runs the published one-line installer. Neither job is a required check: a broken release must not block its fix. |
 | `dependency-audit` | weekly, manual | `pip-audit` over the versions in `uv.lock`. Never blocks a merge; a red run means a locked version has a published advisory. |
 | `release-please`, `release-pypi` | `master` / tags | See [Releasing](releasing.md). |
 

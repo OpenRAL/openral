@@ -5,7 +5,8 @@ name: wheel-install
 # us, so a published openral-cli can break on a day nothing here changed, as it did
 # when OpenTelemetry 1.46 removed an API. Two jobs:
 #   • built:     builds this commit's wheels and installs them against today's PyPI
-#                (tools/check_wheel_install.sh). On PRs that change packaging, daily,
+#                (tools/check_wheel_install.sh). On PRs that change packaging or a
+#                package's modules, daily,
 #                and as a gate in release-pypi.yml before anything is published.
 #   • published: runs scripts/install.sh, the documented one-liner, which installs
 #                the latest release from PyPI. Daily, on a dispatch, and on the same PRs
@@ -20,8 +21,10 @@ on:
     branches: [master]
     paths:
       - "python/*/pyproject.toml"
+      - "python/*/src/**"
       - "scripts/install.sh"
       - "tools/check_wheel_install.sh"
+      - "tools/check_wheel_imports.py"
       - ".github/workflows/wheel-install.yml"
 
 permissions:

@@ -201,6 +201,24 @@ def test_record_command_is_ros2_bag_record_mcap() -> None:
     )
 
 
+@pytest.mark.parametrize("use_sim_time", ["true", "false"])
+def test_use_sim_time_reaches_the_recorder(use_sim_time: str) -> None:
+    """The one recorder that starts stamps the bag with /clock exactly when asked to."""
+    ld = _load_record_launch().generate_launch_description()
+    from launch import LaunchContext
+    from launch.actions import ExecuteProcess
+
+    context = LaunchContext()
+    context.launch_configurations["use_sim_time"] = use_sim_time
+    started = [
+        _flatten_cmd(a)
+        for a in ld.entities
+        if isinstance(a, ExecuteProcess) and (a.condition is None or a.condition.evaluate(context))
+    ]
+    assert len(started) == 1
+    assert ("--use-sim-time" in started[0]) is (use_sim_time == "true")
+
+
 def test_record_scope_references_bucket1_patterns() -> None:
     """The regex alternation fed to --regex must contain the Bucket-1 patterns."""
     launch_mod = _load_record_launch()
