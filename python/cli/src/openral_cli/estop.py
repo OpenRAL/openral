@@ -143,6 +143,9 @@ def estop_reset_command(
 
 
 _ESTOP_TOPIC = "/openral/estop"
+_STATUS_TOPIC = "/openral/safety_status"
+#: The kernel is discovered, then a kernel latched already answers with a 1 Hz status.
+_RELATCH_MIN_WAIT_S = 3.0
 
 
 def _relatch(node: object, wait_s: float, cmd: str) -> None:
@@ -150,11 +153,16 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
 
     No answer in time, or an interrupted start: ``/openral/estop`` latches the kernel again
     so every layer agrees the robot is stopped, rather than leave a session open until the
-    idle timeout. Published at once and then until the kernel is among the subscribers, at
-    most ``wait_s``: a HAL or a bag recorder that heard it does not latch the kernel. When the
-    kernel never appears it says so, and never claims the robot stays stopped.
+    idle timeout. Published at once and then until the kernel acknowledges it on
+    ``/openral/safety_status`` (``StopAcknowledgement``, the dashboard's rule), at most
+    ``wait_s``: a HAL or a bag recorder that heard it does not latch the kernel, and neither
+    does a hung kernel that is subscribed. Without that it never claims the robot stays stopped.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
+        KernelStatus,
+        StopAcknowledgement,
+    )
     from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
         QoSDurabilityPolicy,
         QoSProfile,
@@ -170,25 +178,46 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
     pub = node.create_publisher(  # type: ignore[attr-defined]  # reason: node is object
         Empty, _ESTOP_TOPIC, qos
     )
-    deadline = time.monotonic() + wait_s
-    while True:
-        receivers = subscribers_of(node, _ESTOP_TOPIC)
+    pub.publish(Empty())  # before anything that listens for the answer
+    from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: after the stop
+
+    status = KernelStatus(0, False, 0)
+    ack = StopAcknowledgement(status)
+
+    def on_status(msg: SafetyStatus) -> None:
+        nonlocal status
+        status = KernelStatus(status.received + 1, bool(msg.latched), int(msg.stop_epoch))
+
+    node.create_subscription(  # type: ignore[attr-defined]  # reason: node is object
+        SafetyStatus,
+        _STATUS_TOPIC,
+        on_status,
+        QoSProfile(
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+            depth=10,
+        ),
+    )
+    deadline = time.monotonic() + max(wait_s, _RELATCH_MIN_WAIT_S)
+    while time.monotonic() < deadline:
         pub.publish(Empty())  # idempotent: a latch
-        if KERNEL_NODE in receivers or time.monotonic() >= deadline:
-            break
         rclpy.spin_once(node, timeout_sec=0.05)
-    # The graph may name the kernel a moment before this publisher matches it.
-    flush_deadline = time.monotonic() + 0.5
-    while time.monotonic() < flush_deadline:
-        pub.publish(Empty())
-        rclpy.spin_once(node, timeout_sec=0.05)
-    if KERNEL_NODE in receivers:
-        typer.echo(f"{cmd}: published {_ESTOP_TOPIC}: the robot stays stopped.", err=True)
-        return
+        if ack.by(status):
+            typer.echo(
+                f"{cmd}: published {_ESTOP_TOPIC} and the kernel reports the stop: "
+                "the robot stays stopped.",
+                err=True,
+            )
+            return
+    receivers = subscribers_of(node, _ESTOP_TOPIC)
+    why = (
+        f"{KERNEL_NODE} is subscribed but did not report the stop"
+        if KERNEL_NODE in receivers
+        else f"{KERNEL_NODE} is not among its subscribers ({', '.join(receivers) or 'none'})"
+    )
     typer.echo(
-        f"{cmd}: published {_ESTOP_TOPIC}, but {KERNEL_NODE} is not among its subscribers "
-        f"({', '.join(receivers) or 'none'}): stopping the robot again is NOT confirmed, "
-        "press the independent E-STOP.",
+        f"{cmd}: published {_ESTOP_TOPIC}, but {why}: stopping the robot again is NOT "
+        "confirmed, press the independent E-STOP.",
         err=True,
     )
 

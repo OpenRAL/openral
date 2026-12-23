@@ -64,6 +64,7 @@ from openral_core import (
     robot_secret_path,
 )
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
+from openral_core.stop_epoch import StopAcknowledgement
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
     ExportLogsServiceResponse,
@@ -891,13 +892,12 @@ def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse
 class _EstopAck:
     """Whether the safety kernel acknowledged one E-STOP, on ``/openral/safety_status``.
 
-    Made before the first copy is published. The kernel publishes its status at once when it
-    latches; already latched, it counts the stop and says so with its next 1 Hz status.
+    Made before the first copy is published; the rule is ``StopAcknowledgement``.
     """
 
     def __init__(self, store: TelemetryStore | None) -> None:
         self._store = store if store is not None and store.safety_status_feed else None
-        self._before = None if self._store is None else self._store.kernel_status
+        self._ack = None if self._store is None else StopAcknowledgement(self._store.kernel_status)
 
     @property
     def expected(self) -> bool:
@@ -906,13 +906,9 @@ class _EstopAck:
 
     def received(self) -> bool:
         """True once a status newer than the press shows a stop the kernel counted."""
-        if self._store is None or self._before is None:
+        if self._store is None or self._ack is None:
             return False
-        now = self._store.kernel_status
-        if self._before.received == 0:  # the first status ever: it may predate the press
-            self._before = now
-            return False
-        return now.acknowledges_after(self._before)
+        return self._ack.by(self._store.kernel_status)
 
 
 def _estop_confirmed(receivers: list[str], ack: _EstopAck) -> JSONResponse:

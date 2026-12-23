@@ -780,11 +780,16 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 ### `python/core/src/openral_core/stop_epoch.py`
 
-- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. Counts the `/openral/estop` messages received since the newest epoch known released; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L31)
-  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L63)
-  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L67)
-  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L71)
-  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L87)
+- `class StopEpochGate` — ADR-0140: one latching node's view of the kernel's stop count (`SafetyStatus.stop_epoch`), deciding which `/openral/estop_cleared` (`openral_msgs/EstopCleared`) may release it. Counts the `/openral/estop` messages received since the newest epoch known released; a release whose `stop_epoch` is below that floor (granted before a stop this node holds) is refused. Not thread-safe. (L36)
+  - **(property)** `floor -> int` — the lowest `stop_epoch` a release must carry to be honoured now. (L68)
+  - `note_stop(self) -> None` — record one `/openral/estop` message (every copy counts). (L72)
+  - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L76)
+  - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L92)
+
+- `class KernelStatus(NamedTuple)` (L106) — The newest `/openral/safety_status` as a stop acknowledgement: `received` (how many came), `latched`, `stop_epoch`.
+  - `acknowledges_after(self, before) -> bool` (L113) — Newer than `before`, latched, and the kernel's stop count advanced; a kernel latched before the stop is not enough.
+- `class StopAcknowledgement(before: KernelStatus)` (L131) — Whether the kernel acted on a stop published after it was made. Shared by the dashboard's E-STOP and `openral jog start` stopping again.
+  - `by(self, status) -> bool` (L150) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample).
 
 ### `python/core/src/openral_core/can.py`
 _Robot-agnostic SocketCAN transport discovery — a CAN-bus robot is invisible to USB/serial discovery, so this is the one place that reads the kernel's view of CAN links. Linux-only, dependency-free, needs no root, and never perturbs a running robot._
