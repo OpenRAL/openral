@@ -26,10 +26,10 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 `/openral_deadman_watchdog`, `/openral_hardware_estop`.
 
 The deadman is driven to ACTIVE by `tools/lifecycle_autostart.py --required`,
-and **the graph shuts down if it does not get there — or if the node later
-exits non-zero.** Both the autostart and the node itself carry an
-`OnProcessExit` handler, so a crash after arming ends the deploy rather than
-leaving it running unprotected. The poll-based path is
+and **the graph shuts down if it does not get there, or if the node later
+exits for any reason.** Both the autostart and the node itself carry an
+`OnProcessExit` handler, so a crash after arming, or a SIGINT to the watchdog alone
+(which exits 0), ends the deploy rather than leaving it running unprotected. The poll-based path is
 the one the safety kernel uses, because a dropped `ACTIVATE` would leave a
 brake source silently in INACTIVE. `--required` turns "the node was never there"
 (an overlay built without this package) into a non-zero exit, which the

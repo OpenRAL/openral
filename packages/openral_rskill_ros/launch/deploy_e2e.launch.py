@@ -5710,18 +5710,22 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     autostart.append(deadman_autostart)
 
-    def _shutdown_unless_clean(
-        what: str,
-        why: str = (
-            "This graph has no independent E-stop source, so it is shutting down instead "
-            "of running unprotected (CLAUDE.md section 3)."
-        ),
-    ) -> object:
-        """OnProcessExit callback: a non-zero exit of ``what`` ends the graph."""
+    no_deadman = (
+        "This graph has no independent E-stop source, so it is shutting down instead "
+        "of running unprotected (CLAUDE.md section 3)."
+    )
 
-        def _on_exit(event: object, _context: object) -> list[LaunchDescriptionEntity]:
+    def _shutdown_on_exit(what: str, why: str, *, clean_exit_ok: bool) -> object:
+        """OnProcessExit callback: an exit of ``what`` ends the graph.
+
+        ``clean_exit_ok`` is for a one-shot helper, which is done when it returns 0. A
+        node the graph needs has no clean exit while the graph runs: one SIGINT'd on its
+        own returns 0 too, and nothing may keep moving without it.
+        """
+
+        def _on_exit(event: object, context: LaunchContext) -> list[LaunchDescriptionEntity]:
             returncode = getattr(event, "returncode", None)
-            if returncode == 0:
+            if (returncode == 0 and clean_exit_ok) or context.is_shutdown:
                 return []
             return [
                 LogInfo(msg=f"FATAL: {what} exited {returncode}. {why}"),
@@ -5731,13 +5735,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         return _on_exit
 
     # Gate the graph on the deadman ARMING (the autostart) and on it STAYING
-    # ALIVE (the node itself). Without the second, a Python crash in the
-    # watchdog at t+60 s left the graph running unprotected and silent.
+    # ALIVE (the node itself, on any exit). Without the second, a watchdog that
+    # crashed or was stopped at t+60 s left the graph running unprotected and silent.
     autostart.append(
         RegisterEventHandler(
             OnProcessExit(
                 target_action=deadman_autostart,
-                on_exit=_shutdown_unless_clean("the deadman watchdog autostart"),
+                on_exit=_shutdown_on_exit(
+                    "the deadman watchdog autostart", no_deadman, clean_exit_ok=True
+                ),
             )
         )
     )
@@ -5745,7 +5751,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         RegisterEventHandler(
             OnProcessExit(
                 target_action=deadman_watchdog,
-                on_exit=_shutdown_unless_clean("the deadman watchdog node"),
+                on_exit=_shutdown_on_exit(
+                    "the deadman watchdog node", no_deadman, clean_exit_ok=False
+                ),
             )
         )
     )
@@ -5799,29 +5807,20 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             RegisterEventHandler(
                 OnProcessExit(
                     target_action=recorder_autostart,
-                    on_exit=_shutdown_unless_clean(
-                        "the compliance recorder autostart", no_recorder
+                    on_exit=_shutdown_on_exit(
+                        "the compliance recorder autostart", no_recorder, clean_exit_ok=True
                     ),
                 )
             )
         )
-
-        def _shutdown_on_recorder_exit(
-            event: object, _context: object
-        ) -> list[LaunchDescriptionEntity]:
-            # Any exit, clean or not: a recorder SIGINT'd on its own also returns 0, and the
-            # graph must not keep moving without it.
-            returncode = getattr(event, "returncode", None)
-            return [
-                LogInfo(
-                    msg=f"FATAL: the compliance recorder node exited {returncode}. {no_recorder}"
-                ),
-                Shutdown(reason=f"the compliance recorder node exited {returncode}"),
-            ]
-
         autostart.append(
             RegisterEventHandler(
-                OnProcessExit(target_action=compliance_recorder, on_exit=_shutdown_on_recorder_exit)
+                OnProcessExit(
+                    target_action=compliance_recorder,
+                    on_exit=_shutdown_on_exit(
+                        "the compliance recorder node", no_recorder, clean_exit_ok=False
+                    ),
+                )
             )
         )
     # The pendant is only autostarted when a device is actually declared.
