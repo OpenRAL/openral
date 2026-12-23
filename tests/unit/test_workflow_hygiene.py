@@ -57,6 +57,14 @@ def test_quality_runs_every_pre_commit_hook() -> None:
     assert not [hook for hook in skipped if not entries[hook] or entries[hook] not in ran]
 
 
+def test_quality_checks_the_git_sources_of_every_file() -> None:
+    """The selector picks no test for a doc, and a doc can tell a user to install a moving ref."""
+    from tests.unit import test_git_source_pins as pins
+
+    (run,) = [s["run"] for s in _quality_steps() if "test_git_source_pins" in s.get("run", "")]
+    assert run.split("-k ")[1] in pins.test_no_unpinned_git_spec_anywhere.__name__
+
+
 def test_quality_runs_every_lint_check() -> None:
     """A check that only ``just lint`` runs is a check nobody is held to."""
     justfile = (_REPO / "Justfile").read_text(encoding="utf-8")

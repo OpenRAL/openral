@@ -215,6 +215,9 @@ def test_a_path_nothing_observes_forces_a_full_run(changed: str) -> None:
             "packages/openral_hal_unitree/config/h2/policies/agile_velocity.yaml",
             "tests/unit/test_real_hal_estop_fleet_conformance.py",
         ),
+        # A README is inert unless a test reads it.
+        ("python/core/README.md", "tests/unit/test_check_import_contract.py"),
+        ("python/core/README.md", "tests/unit/test_git_source_pins.py"),
         ("tests/unit/test_a_new_ros_test.py", "tests/unit/test_ros_live_targets.py"),
     ],
 )
