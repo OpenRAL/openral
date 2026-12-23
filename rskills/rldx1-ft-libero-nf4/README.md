@@ -88,7 +88,7 @@ Two RGB streams + an 8-D proprio state. The sidecar's `observation` adapter (`op
 | `license` | `rlwrld_non_commercial` (non-commercial, attribution-required; see [License](#license--read-this-first) above) |
 | `role` | `s1` |
 | `embodiment_tags` | `franka_panda` |
-| `runtime` / `quantization.dtype` | `pytorch` / `int4` (sidecar NF4; see [Quantization](#quantization--8-gib-gpu)) |
+| `runtime` / `quantization.dtype` | `pytorch` / `bf16` (variant `int4` = sidecar NF4, `pro_default`; see [Quantization](#quantization--8-gib-gpu)) |
 | `weights_uri` | `hf://RLWRLD/RLDX-1-FT-LIBERO` |
 | `chunk_size` | 16 (no `n_action_steps` set → half-chunk replay of 8) |
 | `latency_budget.per_chunk_ms` | 1500 ms (sidecar RTT-bound; backbone is 8 B params) |
@@ -156,7 +156,7 @@ Stock weights are **bf16, ~14 GiB on disk**. The sidecar `--quantization nf4` fl
 |---|---|---|---|---|
 | `bf16` (stock) | ~14 GiB | ~3–5 GiB | ~18–20 GiB | ❌ |
 | `int4` backbone + bf16 head (not offered by the sidecar) | ~4 GiB | ~3 GiB | ~7 GiB | ⚠ tight |
-| `int4` everywhere (`--quantization nf4`, this manifest) | ~3.5 GiB | ~3 GiB | ~6.5 GiB | ✅ but action quality may degrade |
+| `int4` everywhere (`--quantization nf4`, this manifest's `int4` variant) | ~3.5 GiB | ~3 GiB | ~6.5 GiB | ✅ but action quality may degrade |
 
 **Measured on the bundled RTX 4070-mobile 8 GiB:**
 
