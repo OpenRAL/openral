@@ -254,18 +254,25 @@ jobs:
           # %P, the host PID: the shards' containers each count PIDs from 1.
           sudo sysctl -w kernel.core_pattern=/cores/core.%E.%P
           # The ros-* listing first: the apt layer is unpinned, so diff it between a
-          # crashing run and a clean one. Fast DDS is added for this run only (5
-          # packages, no upgrades), never baked: the image ships Cyclone, and the
-          # ADR-0130 enclave test's Fast DDS lane is where a reply-side keystore gap
-          # shows regardless of Cyclone. Installed once, committed as openral:x86-live.
+          # crashing run and a clean one. Three sets are added for this run only, never
+          # baked, and committed as openral:x86-live:
+          #   Fast DDS (5 packages, no upgrades): the image ships Cyclone, and the
+          #     ADR-0130 enclave test's Fast DDS lane is where a reply-side keystore gap
+          #     shows regardless of Cyclone.
+          #   ros2_control + ros2_controllers: the vendor's bringup brings them to a real
+          #     robot. test_real_hal_estop_ros2_control_live.py stops a real
+          #     controller_manager over mock hardware, and skipped without them.
+          #   example_interfaces: the action tests in tests/unit/test_ros_action_rskill.py.
           docker run --name openral-live-base --entrypoint bash openral:x86 -ec '
             echo "--- runtime ros-*:"; cat /opt/openral/ros-jazzy-versions.txt
             echo "--- builder ros-* (colcon overlay ABI):"
             cat /opt/openral/ros-jazzy-versions.builder.txt
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends ros-jazzy-rmw-fastrtps-cpp
+            apt-get install -y -qq --no-install-recommends ros-jazzy-rmw-fastrtps-cpp \
+              ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-example-interfaces
             echo "--- test-time ros-* (unpinned, like the apt layer):"
-            dpkg-query -W ros-jazzy-rmw-fastrtps-cpp ros-jazzy-fastrtps
+            dpkg-query -W ros-jazzy-rmw-fastrtps-cpp ros-jazzy-fastrtps \
+              ros-jazzy-controller-manager ros-jazzy-joint-trajectory-controller
           '
           # Keep the base image's ENTRYPOINT/CMD: commit would record the bash override.
           docker commit \
@@ -286,11 +293,15 @@ jobs:
           # OPENRAL_TEST_REQUIRE_POLICY_RUNTIMES=1: a palette test whose VLA runtime
           # is missing fails here instead of skipping (tests/integration/conftest.py),
           # so a dependency group dropped from the image cannot pass as a skip.
+          # OPENRAL_LIVE_REPORT=1 fails the shard on any other undeclared skip.
+          # --shm-size: Docker's 64 MB is too small for the large-cloud test's three
+          # Fast DDS participants, which skipped on it.
           live() { # live NAME SHARD
             docker network create "openral-live-$1" > /dev/null
             docker run --rm --network "openral-live-$1" --entrypoint /entrypoint.sh \
               -e MUJOCO_GL=osmesa -e PYOPENGL_PLATFORM=osmesa \
               -e OPENRAL_TEST_REQUIRE_POLICY_RUNTIMES=1 -e OPENRAL_LIVE_SHARD="$2" \
+              -e OPENRAL_LIVE_REPORT=1 --shm-size=1g \
               --ulimit core=-1 \
               -v "$RUNNER_TEMP/cores:/cores" \
               -v "$PWD/tests:/workspace/tests:ro" \

@@ -71,7 +71,7 @@ The `protect_default_branch` ruleset carries a `merge_queue` rule: squash merge,
 
 `docker-build` builds the open GStreamer-free deploy image `openral:x86` from `docker/inference/Dockerfile.x86` (about 15-20 min). It is **not** a PR check. On push to `master` it runs only when something it builds or tests changes: any path the Dockerfile copies (`python/**`, `packages/**`, `cpp/**`, `robots/**`, `rskills/**`, `scenes/**`, `benchmarks/**`, `tools/**`, the lock files) or the tests (`tests/**` except `tests/hil/**`). A run on `master` is never cancelled by the next merge; a merge that lands meanwhile waits for it, and only the newest one waiting runs. Run it against your branch with `gh workflow run docker-build.yml --ref <branch>`; a manual run never pushes the image.
 
-The job then commits a Fast-DDS-enabled copy as `openral:x86-live` and runs the live-ROS suite in it. These tests (reasoner dispatch, Tier-C critic producer, HAL sim-sensor `/tf` guard, kernel bands, Nav2 scan filter, ...) need a real DDS graph and the colcon overlay, so they are gated behind `OPENRAL_TEST_ROS_LIVE=1`. `docker-build` is the only CI surface with a real ROS 2 install: the `test-selective` runner has none, so anything not run here would `importorskip` silently.
+The job then commits a copy with Fast DDS, `ros2_control`, `ros2_controllers` and `example_interfaces` as `openral:x86-live` and runs the live-ROS suite in it. These tests (reasoner dispatch, Tier-C critic producer, HAL sim-sensor `/tf` guard, kernel bands, Nav2 scan filter, ...) need a real DDS graph and the colcon overlay, so they are gated behind `OPENRAL_TEST_ROS_LIVE=1`. `docker-build` is the only CI surface with a real ROS 2 install: the `test-selective` runner has none, so anything not run here would `importorskip` silently.
 
 | Caller | Environment |
 | --- | --- |
@@ -86,6 +86,8 @@ To add a live-ROS test:
 2. Add the file to `TARGETS` in `scripts/ros_live_tests.sh`, or to `ISOLATED_TARGETS` if it needs its own process or MuJoCo.
 
 `tests/unit/test_ros_live_targets.py` fails if any ROS-gated test file outside `tests/hil/` is in neither list. A file the image cannot run goes in that test's `NOT_IN_THE_LIVE_SUITE` with the reason.
+
+A skip in CI fails the shard unless `[ros_live_gaps]` or `[capability_gaps]` in [`tools/test_selection.toml`](https://github.com/OpenRAL/openral/blob/master/tools/test_selection.toml) declares it (except `ros`: the image has ROS). Each shard ends with what it skipped and why. Local runs are not judged; set `OPENRAL_LIVE_REPORT=1` to get the same check.
 
 If a run prints `DDS threads still alive at session end`, a test leaked an rclpy node or context. Fix that test's teardown; the repo-root `conftest.py` already shuts rclpy down at session end.
 

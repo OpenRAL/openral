@@ -56,6 +56,7 @@ NOT_IN_THE_LIVE_SUITE = {
     "tests/unit/test_cli_deploy_sim.py": "OPENRAL_DEPLOY_SIM_SMOKE=1; the rest needs no ROS",
     "tests/unit/test_doctor.py": "nothing: it sets ROS_DISTRO itself",
     "tests/unit/test_gstreamer_perception_tee.py": "PyGObject, which left the open image",
+    "tests/unit/test_lane_report.py": "nothing: it quotes a skip reason",
     "tests/unit/test_ros_live_targets.py": "nothing: it is this guard",
 }
 

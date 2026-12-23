@@ -60,6 +60,22 @@ STATUS_DECLARED_NOT_RUN = "declared-not-run"
 STATUS_FAILED = "failed"
 
 
+# docker-build's live-ROS suite (scripts/ros_live_tests.sh), judged like a lane.
+ROS_LIVE_LANE = "ros-live"
+
+
+def gaps_for_lane(lane: str, config: SelectionConfig) -> dict[str, CapabilityGap]:
+    """The gaps that may excuse a skip in ``lane``.
+
+    ``ros-live`` runs in the deploy image: a missing ROS package is a broken image
+    there, so the hosted runner's ``ros`` gap never excuses one.
+    """
+    if lane != ROS_LIVE_LANE:
+        return config.capability_gaps
+    shared = {name: gap for name, gap in config.capability_gaps.items() if name != "ros"}
+    return shared | config.ros_live_gaps
+
+
 def _GAPS() -> dict[str, CapabilityGap]:  # noqa: N802  # reason: docstring-example helper
     """The declared capability gaps (used by this module's doctest)."""
     return load_config(DEFAULT_CONFIG).capability_gaps
@@ -154,7 +170,7 @@ def build_record(  # noqa: PLR0911  # reason: one explicit early return per lane
     never had. (``simpler-env`` / ``robocasa-gr1`` used to be such lanes; they now
     pass ``verify_test_envs.py --junit-xml`` and are accounted like the rest.)
     """
-    gaps = config.capability_gaps
+    gaps = gaps_for_lane(lane, config)
 
     declared: Counter[str] = Counter()
     undeclared: list[str] = []
@@ -201,7 +217,8 @@ def build_record(  # noqa: PLR0911  # reason: one explicit early return per lane
             f"{len(undeclared)} undeclared skip(s): "
             f"{'; '.join(record.undeclared_skips[:3])}"
             " — provision the missing env, or declare the capability in "
-            "[capability_gaps] if the runner genuinely cannot provide it"
+            f"[{'ros_live_gaps' if lane == ROS_LIVE_LANE else 'capability_gaps'}] "
+            "if the runner genuinely cannot provide it"
         )
         return record
     if passed == 0:
@@ -231,7 +248,7 @@ def _describe(record: LaneRecord, config: SelectionConfig) -> str:
     if record.failed:
         bits.append(f"{record.failed} failed")
     for name, count in record.declared_skips.items():
-        gap = config.capability_gaps.get(name)
+        gap = gaps_for_lane(record.lane, config).get(name)
         summary = gap.summary if gap else name
         bits.append(f"{count} not run (needs {summary})")
     if record.undeclared_skips:

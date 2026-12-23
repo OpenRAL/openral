@@ -495,6 +495,9 @@ export OPENRAL_TEST_ROS_LIVE=1
 # Tests that assert a wall-clock bound a loaded runner misses carry
 # @pytest.mark.wall_clock, so docker-build runs them after the shards, on an idle CPU.
 # A -m of your own replaces the shard's marker filter.
+# OPENRAL_LIVE_REPORT=1 (docker-build sets it) fails the run on a skip that
+# [ros_live_gaps] in tools/test_selection.toml does not declare: this suite is these
+# tests' only CI run, and a skipped test proves nothing.
 # OPENRAL_LIVE_LIST=1 prints the selection and runs nothing (test_ros_live_targets.py).
 shard="${OPENRAL_LIVE_SHARD:-}"
 # Wall seconds per ISOLATED_TARGETS file from a docker-build run (refresh it from the
@@ -556,12 +559,15 @@ for a in "$@"; do
 done
 rc=0
 out=$(mktemp)
-trap 'rm -f "$out"' EXIT
+reports=$(mktemp -d)
+trap 'rm -rf "$out" "$reports"' EXIT
+nth=0
 run() { # run LABEL CMD...
     local label=$1 r=0 start=$SECONDS
     shift
+    nth=$((nth + 1))
     # pipefail (set above) makes the pipeline's status pytest's, not tee's.
-    "$@" 2>&1 | tee "$out" || r=$?
+    "$@" --junit-xml="$reports/$nth.xml" 2>&1 | tee "$out" || r=$?
     if [ "$r" -eq 5 ] && { [ "$filtered" -eq 1 ] || grep -qE '[0-9]+ (skipped|deselected)' "$out"; }; then
         r=0
     fi
@@ -575,4 +581,9 @@ fi
 for t in "${isolated[@]}"; do
     run "$t" env MUJOCO_GL="${MUJOCO_GL:-egl}" python -m pytest "$t" "${marker[@]}" "$@"
 done
+if [ -n "${OPENRAL_LIVE_REPORT:-}" ]; then
+    junit=()
+    for xml in "$reports"/*.xml; do junit+=(--junit-xml "$xml"); done
+    python tools/lane_report.py --ledger "$reports/ledger.jsonl" lane --lane ros-live "${junit[@]}" || rc=1
+fi
 exit "$rc"

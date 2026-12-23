@@ -460,22 +460,22 @@ _Selective test execution — maps a git diff to the minimal pytest targets that
 
 - `REPO_ROOT` (L41) — Repo root, derived from this file's location.
 - `class CapabilityGap(BaseModel)` (L60) — A capability the CI runner provably cannot provide: `summary`, `satisfied_by`, `skip_patterns` (fnmatch globs matched against a skip's reason).
-- `class SelectionConfig(BaseModel)` (L74) — Typed view of `tools/test_selection.toml`: `full_run_globs`, `ignore_globs`, `isolate_globs`, `extra_triggers`, `requirement_globs`, `capability_gaps`.
-- `class SelectionResult(BaseModel)` (L85) — `full_run` / `full_run_reason` / `affected_packages` / `targets` / `isolated_targets` (own-process, issue #24) / `requirement_targets` (per opt-in lane) / `reasons` (per-target rationale).
-- `load_config(path) -> SelectionConfig` (L108) — Load + validate the TOML config.
-- `package_dir_import_names(repo_root) -> dict[str, str]` (L120) — `python/<dir>` → its `src/openral_*` import name.
-- `build_dependency_graph(repo_root) -> dict[str, set[str]]` (L139) — Import-name → direct `openral` deps, derived from each `pyproject.toml` (never hand-written).
-- `ros_dir_import_names(repo_root) -> dict[str, set[str]]` (L163) — `packages/<dir>` → the import names it provides (`openral_msgs` for `packages/msgs`).
-- `add_ros_packages(repo_root, graph) -> dict[str, set[str]]` (L192) — The graph plus the ROS packages, edges read from real imports.
-- `transitive_dependents(graph, changed) -> set[str]` (L212) — Closure of packages that depend on any changed package (includes `changed`).
-- `find_test_roots(repo_root) -> list[str]` (L239) — Every test directory: `tests`, `python/*/tests`, `packages/*/test`; a full run's targets.
-- `read_tests(repo_root) -> dict[str, str]` (L249) — Every test file's source text.
-- `map_test_path_parts(repo_root) -> dict[str, set[str]]` (L272) — Each test file → the path parts its string literals name.
-- `find_tests_naming_path(rel, path_parts) -> set[str]` (L277) — Tests that read a changed path which no import reveals.
-- `map_test_imports(repo_root) -> dict[str, set[str]]` (L258) — Each test file → the `openral_*` packages it imports.
-- `select(repo_root, changed_files, config) -> SelectionResult` (L452) — Resolve changed paths to pytest targets (blast-radius or unobserved path → full run; else per-package dirs + importing tests + tests naming the path), peeling `isolate_globs` matches into `isolated_targets`.
-- `changed_files_from_git(base, head, repo_root) -> list[str]` (L570) — Merge-base `git diff --name-only base...head`.
-- `main(argv=None) -> int` (L610) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
+- `class SelectionConfig(BaseModel)` (L74) — Typed view of `tools/test_selection.toml`: `full_run_globs`, `ignore_globs`, `isolate_globs`, `extra_triggers`, `requirement_globs`, `capability_gaps`, `ros_live_gaps`.
+- `class SelectionResult(BaseModel)` (L86) — `full_run` / `full_run_reason` / `affected_packages` / `targets` / `isolated_targets` (own-process, issue #24) / `requirement_targets` (per opt-in lane) / `reasons` (per-target rationale).
+- `load_config(path) -> SelectionConfig` (L109) — Load + validate the TOML config.
+- `package_dir_import_names(repo_root) -> dict[str, str]` (L121) — `python/<dir>` → its `src/openral_*` import name.
+- `build_dependency_graph(repo_root) -> dict[str, set[str]]` (L140) — Import-name → direct `openral` deps, derived from each `pyproject.toml` (never hand-written).
+- `ros_dir_import_names(repo_root) -> dict[str, set[str]]` (L164) — `packages/<dir>` → the import names it provides (`openral_msgs` for `packages/msgs`).
+- `add_ros_packages(repo_root, graph) -> dict[str, set[str]]` (L193) — The graph plus the ROS packages, edges read from real imports.
+- `transitive_dependents(graph, changed) -> set[str]` (L213) — Closure of packages that depend on any changed package (includes `changed`).
+- `find_test_roots(repo_root) -> list[str]` (L240) — Every test directory: `tests`, `python/*/tests`, `packages/*/test`; a full run's targets.
+- `read_tests(repo_root) -> dict[str, str]` (L250) — Every test file's source text.
+- `map_test_path_parts(repo_root) -> dict[str, set[str]]` (L273) — Each test file → the path parts its string literals name.
+- `find_tests_naming_path(rel, path_parts) -> set[str]` (L278) — Tests that read a changed path which no import reveals.
+- `map_test_imports(repo_root) -> dict[str, set[str]]` (L259) — Each test file → the `openral_*` packages it imports.
+- `select(repo_root, changed_files, config) -> SelectionResult` (L453) — Resolve changed paths to pytest targets (blast-radius or unobserved path → full run; else per-package dirs + importing tests + tests naming the path), peeling `isolate_globs` matches into `isolated_targets`.
+- `changed_files_from_git(base, head, repo_root) -> list[str]` (L571) — Merge-base `git diff --name-only base...head`.
+- `main(argv=None) -> int` (L611) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
 
 ### `tools/lane_report.py`
 _Opt-in lane accounting — decides, records and attests what each dependency lane actually ran. Makes a vacuous green impossible (issue #163). See [`docs/contributing/selective-testing.md`](../contributing/selective-testing.md)._
@@ -486,11 +486,13 @@ _Opt-in lane accounting — decides, records and attests what each dependency la
 - `STATUS_RAN: str` (L58) — Status vocabulary. Deliberately not "skipped": a lane is either coverage got, coverage declared unreachable here, or a failure.
 - `STATUS_DECLARED_NOT_RUN: str` (L59) — A lane whose every test is gap-explained.
 - `STATUS_FAILED: str` (L60) — Any lane with an undeclared skip, or that collected no tests at all.
-- `class LaneRecord(BaseModel)` (L68) — One lane's accounted outcome: `lane` / `status` (`ran` / `declared-not-run` / `failed`) / `passed` / `failed` / `declared_skips` (gap → count) / `undeclared_skips` / `note`.
-  - `declared_total` (L80) — How many tests were not run because of a declared capability gap; sum of `declared_skips.values()`.
-- `read_junit(paths) -> tuple[int, int, list[str]]` (L111) — Aggregate junit XML reports into `(passed, failed, skip_reasons)`; a lane may emit a batched report plus one per isolated file.
-- `build_record(lane, *, passed, failed, skip_reasons, config, exit_code=None, from_exit_code=False) -> LaneRecord` (L140) — Apply the lane policy: declared capability gaps are allowed and attributed, every other skip fails, an all-gated lane is `declared-not-run` and an empty one fails.
-- `main(argv=None) -> int` (L355) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
+- `ROS_LIVE_LANE: str` (L64) — `"ros-live"`, the docker-build suite's lane name.
+- `gaps_for_lane(lane, config) -> dict[str, CapabilityGap]` (L67) — The gaps that may excuse a skip in `lane`: `capability_gaps`, and for `ros-live` those minus `ros` plus `ros_live_gaps`.
+- `class LaneRecord(BaseModel)` (L84) — One lane's accounted outcome: `lane` / `status` (`ran` / `declared-not-run` / `failed`) / `passed` / `failed` / `declared_skips` (gap → count) / `undeclared_skips` / `note`.
+  - `declared_total` (L96) — How many tests were not run because of a declared capability gap; sum of `declared_skips.values()`.
+- `read_junit(paths) -> tuple[int, int, list[str]]` (L127) — Aggregate junit XML reports into `(passed, failed, skip_reasons)`; a lane may emit a batched report plus one per isolated file.
+- `build_record(lane, *, passed, failed, skip_reasons, config, exit_code=None, from_exit_code=False) -> LaneRecord` (L156) — Apply the lane policy: declared capability gaps are allowed and attributed, every other skip fails, an all-gated lane is `declared-not-run` and an empty one fails.
+- `main(argv=None) -> int` (L372) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
 
 ### `tools/audit_tests.py`
 _Test-suite auditor — flags dead / shadowed / duplicate / no-assertion tests; writes `docs/contributing/test-audit.md`. Read-only; never deletes. Backs `just test-audit`._

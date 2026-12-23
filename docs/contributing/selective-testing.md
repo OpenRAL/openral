@@ -68,7 +68,7 @@ Every decision is explicit, and every selected target carries a human-readable r
 
 A GitHub-hosted runner has no NVIDIA GPU, no Vulkan ICD and no proprietary sidecars, so tests gated on those skip there forever. A blanket "no skips" rule would redden lanes that did real work; a blanket tolerance would hide provisioning bugs. The rule is a **declared capability allowlist**:
 
-- `[capability_gaps]` in `tools/test_selection.toml` names each capability the runner provably lacks (`cuda`, `vulkan`, `sidecar`, `ros`, `hf-cache`, `pro-quant` for the OpenRAL Pro quantization package), what would satisfy it, and the skip-reason patterns that indicate it.
+- `[capability_gaps]` in `tools/test_selection.toml` (and `[ros_live_gaps]` for the live-ROS suite) names each capability the runner provably lacks (`cuda`, `vulkan`, `sidecar`, `ros`, `hf-cache`, `pro-quant` for the OpenRAL Pro quantization package), what would satisfy it, and the skip-reason patterns that indicate it.
 - A skip matching a declared pattern is **declared-not-run**: allowed, counted and printed in the job summary.
 - **Every other skip fails the lane.** `panda.srdf not installed` is a ROS-underlay gap (declared); `mujoco not installed` is a provisioning bug and stays red. Matching is fail-closed: reword a skip reason out of the patterns and the lane goes red.
 - A lane whose every selected test is explained by a declared gap is `declared-not-run`: a loud pass naming the capability it needs. A lane that collected no tests at all fails.

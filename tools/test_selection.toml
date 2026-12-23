@@ -198,6 +198,7 @@ summary = "an NVIDIA CUDA GPU"
 satisfied_by = "a self-hosted runner with a GPU, or a dev host where `nvidia-smi` resolves (CLAUDE.md §1.12)"
 skip_patterns = [
   "*requires CUDA*",
+  "*CUDA GPU not available*",
   "*requires a CUDA GPU*",
   "*needs CUDA*",
   "*needs a CUDA device*",
@@ -268,6 +269,72 @@ satisfied_by = "a host that already snapshotted the checkpoint, or a CI warm ste
 skip_patterns = [
   "*not in the local HF cache*",
 ]
+
+# ---------------------------------------------------------------------------
+# What the live-ROS suite (docker-build, scripts/ros_live_tests.sh) cannot have.
+# ---------------------------------------------------------------------------
+# Same rule as [capability_gaps], and the shared gaps above apply there too, except
+# `ros`: the suite runs in the deploy image, where a missing ROS package is a defect.
+[ros_live_gaps.root]
+summary = "a non-root user"
+satisfied_by = "the test-selective runner, which runs the same file unprivileged"
+skip_patterns = ["*running as root*"]
+
+[ros_live_gaps.git]
+summary = "a git work tree"
+satisfied_by = "a sourced dev host (the image holds the sources without .git)"
+skip_patterns = ["*not a git work tree*"]
+
+[ros_live_gaps.lowering]
+summary = "the `lowering` dependency group (trimesh, yourdfpy)"
+satisfied_by = "the `lowering` heavy lane; test_lowering_regression.py only on the reference host"
+skip_patterns = ["*trimesh not installed*", "*could not import 'yourdfpy'*"]
+
+[ros_live_gaps.lerobot-dataset]
+summary = "lerobot's `dataset` extra"
+satisfied_by = "a dev host with `just sync --group dataset`"
+skip_patterns = ["*lerobot[[]dataset] extra not installed*"]
+
+[ros_live_gaps.simulator]
+summary = "a simulator the deploy image leaves out (LIBERO, RoboCasa / robosuite, Isaac's USD)"
+satisfied_by = "a dev host with that simulator installed and ROS 2 sourced"
+skip_patterns = [
+  "*could not import 'libero'*",
+  "*could not import 'robosuite'*",
+  "*could not import 'pxr*",
+  "*declares an MJCF twin (robosuite:*",
+]
+
+[ros_live_gaps.no-ros]
+summary = "a host without rclpy"
+satisfied_by = "the test-selective runner"
+skip_patterns = ["*covers the rclpy-absent branch*"]
+
+[ros_live_gaps.gstreamer]
+summary = "PyGObject (GStreamer left the open image)"
+satisfied_by = "a dev host with the `gstreamer` extra, and OpenRAL Pro's image"
+skip_patterns = ["*PyGObject (gstreamer extra) not installed*"]
+
+[ros_live_gaps.vendor-ros]
+summary = "a robot vendor's own ROS packages or model files (Interbotix, NVIDIA's Unitree stack)"
+satisfied_by = "a host with that vendor workspace built and sourced"
+skip_patterns = [
+  "*interbotix_xs_msgs not installed*",
+  "*unitree_g1_description not installed*",
+  "*OPENRAL_ISAAC_ROS_ROBOTS_SRC unset*",
+  "*H2 AGILE export not downloaded*",
+  "*ROS 2 message packages not importable*",  # isaac_ros_deploy_interfaces
+]
+
+[ros_live_gaps.pycuvslam]
+summary = "the PyCuVSLAM wheel (NVIDIA licence, operator-installed)"
+satisfied_by = "a host where the operator installed it"
+skip_patterns = ["*PyCuVSLAM wheel not installed*"]
+
+[ros_live_gaps.robot-description]
+summary = "a robot description fetched at run time from its own package or from the Hub"
+satisfied_by = "a host with that package installed or the Hub reachable"
+skip_patterns = ["*description not resolvable here*"]
 
 # Selected tests matching these globs need an opt-in dependency group. The
 # default selective lane still runs them in the cheap env (where they may skip);
