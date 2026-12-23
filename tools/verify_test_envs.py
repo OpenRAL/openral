@@ -42,7 +42,17 @@ LANE_DEPENDENCY_GROUP = {
 
 MANUAL_INSTALL_GROUPS = {"robocasa-gr1", "simpler-env"}
 ONNX_EXPORT = REPO_ROOT / "rskills" / "rtdetr-coco-r18" / "model.onnx"
-SIMPLER_ENV_SPEC = "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"
+# Third-party sources are fetched at a fixed commit (branch tips on 2026-12-23): their
+# setup.py runs here. The first two must match ``openral_sim._deps`` (unit-tested).
+SIMPLER_ENV_SPEC = (
+    "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git"
+    "@52a5088ca4bfc3a7159828af08874a198d6f95c3"
+)
+ROBOCASA_GR1_SHA = "4840e671596f93ca03651524b9f72ffb1aadfeff"
+PYREP_SHA = "8f420be8064b1970aae18a9cfbc978dfb15747ef"
+RLBENCH_SHA = "ad991951bc53e4f3b73b803a75cf4b7d55295cf7"  # branch peract
+THREEDDA_SHA = "4faf00bdf89a3b3d07e266a59a28f9fbd02c7844"
+CLIP_SHA = "d05afc436d78f1c48dc0dbf8e5980a9d471f35f6"
 ROBOCASA_GR1_REPO = "https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git"
 ROBOCASA_GR1_DIR = Path("/tmp/rg1")
 LOCATEANYTHING_VENV = Path.home() / ".cache/openral/locateanything-sidecar/.venv"
@@ -72,6 +82,26 @@ def _run(cmd: list[str], *, env: dict[str, str] | None = None, dry_run: bool = F
     if dry_run:
         return 0
     return subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=False).returncode
+
+
+def _clone_pinned(url: str, sha: str, dest: Path, *, dry_run: bool = False) -> int:
+    """Fetch ``url`` at commit ``sha`` into ``dest``; moved into place only when complete."""
+    partial = dest.with_name(dest.name + ".partial")
+    if not dry_run:
+        shutil.rmtree(partial, ignore_errors=True)
+    git = ["git", "-C", str(partial)]
+    for cmd in (
+        ["git", "init", "-q", str(partial)],
+        [*git, "remote", "add", "origin", url],
+        [*git, "fetch", "-q", "--depth", "1", "origin", sha],
+        [*git, "checkout", "-q", "--detach", "FETCH_HEAD"],
+    ):
+        rc = _run(cmd, dry_run=dry_run)
+        if rc != 0:
+            return rc
+    if not dry_run:
+        partial.rename(dest)
+    return 0
 
 
 def _rlbench_env() -> dict[str, str]:
@@ -170,18 +200,15 @@ def _provision_rlbench(dry_run: bool = False) -> int:  # noqa: PLR0911
             return rc
     POLICY_SRC.mkdir(parents=True, exist_ok=True)
     if not PYREP_DIR.exists():
-        rc = _run(["git", "clone", "--depth", "1", PYREP_REPO, str(PYREP_DIR)], dry_run=dry_run)
+        rc = _clone_pinned(PYREP_REPO, PYREP_SHA, PYREP_DIR, dry_run=dry_run)
         if rc != 0:
             return rc
     if not RLBENCH_DIR.exists():
-        rc = _run(
-            ["git", "clone", "--branch", "peract", "--depth", "1", RLBENCH_REPO, str(RLBENCH_DIR)],
-            dry_run=dry_run,
-        )
+        rc = _clone_pinned(RLBENCH_REPO, RLBENCH_SHA, RLBENCH_DIR, dry_run=dry_run)
         if rc != 0:
             return rc
     if not THREEDDA_DIR.exists():
-        rc = _run(["git", "clone", THREEDDA_REPO, str(THREEDDA_DIR)], dry_run=dry_run)
+        rc = _clone_pinned(THREEDDA_REPO, THREEDDA_SHA, THREEDDA_DIR, dry_run=dry_run)
         if rc != 0:
             return rc
     env = _rlbench_env()
@@ -225,7 +252,7 @@ def _provision_rlbench(dry_run: bool = False) -> int:  # noqa: PLR0911
         "diffusers<0.41",
         "dgl==1.1.3",
         "torchdata==0.8.0",
-        "git+https://github.com/openai/CLIP.git",
+        f"git+https://github.com/openai/CLIP.git@{CLIP_SHA}",
     ]
     rc = _run([str(RLBENCH_PYTHON), "-m", "pip", "install", *policy_deps], env=env, dry_run=dry_run)
     if rc != 0:
@@ -324,9 +351,8 @@ def _provision_after_sync(  # noqa: PLR0911  # reason: one explicit provisioner 
         if mujoco_rc != 0:
             return mujoco_rc
         if not ROBOCASA_GR1_DIR.exists():
-            clone_rc = _run(
-                ["git", "clone", ROBOCASA_GR1_REPO, str(ROBOCASA_GR1_DIR)],
-                dry_run=dry_run,
+            clone_rc = _clone_pinned(
+                ROBOCASA_GR1_REPO, ROBOCASA_GR1_SHA, ROBOCASA_GR1_DIR, dry_run=dry_run
             )
             if clone_rc != 0:
                 return clone_rc

@@ -650,6 +650,41 @@ def _remove_editable_shadow_step(pkg_name: str) -> InstallStep:
 # replaces the pinned tree with a drifting one. Keep both in lockstep.
 _ROBOSUITE_PIN = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c"  # master @ 2026-08-06
 
+# The other third-party sources these plans build and run on the host, each the
+# upstream branch tip on 2026-12-23. Bump one deliberately, after reading its diff.
+# ``tools/verify_test_envs.py`` repeats the GR1 and SimplerEnv ones.
+_ROBOSUITE_MODELS_SHA = "2d63a6b4319bda772420daf10594ce0de5bd793d"
+_ROBOCASA_KITCHEN_SHA = "8471065f52d088a0070d310c0d6ed599d099089e"
+_ROBOCASA_GR1_SHA = "4840e671596f93ca03651524b9f72ffb1aadfeff"
+_SIMPLER_ENV_SHA = "52a5088ca4bfc3a7159828af08874a198d6f95c3"  # branch maniskill3
+_VLABENCH_SHA = "cf588fe60c0c7282174fe979f5913170cfe69017"
+
+_ROBOCASA_KITCHEN_URL = "https://github.com/robocasa/robocasa.git"
+_ROBOCASA_GR1_URL = "https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git"
+_ROBOSUITE_MODELS_SPEC = (
+    "robosuite-models @ git+https://github.com/ARISE-Initiative/robosuite_models.git"
+    f"@{_ROBOSUITE_MODELS_SHA}"
+)
+
+
+def _pinned_clone_script(git: str, url: str, sha: str, dest: Path) -> str:
+    """Shell that fetches ``url`` at commit ``sha`` into ``dest`` unless it is already there.
+
+    Built in ``<dest>.partial`` and moved into place when complete, so an interrupted
+    fetch is retried. An existing clone is kept as it is, because the plans patch it and
+    editable installs anchor to it; one at another commit is reported on stderr.
+    """
+    g, part = _sh(git), _sh(dest.with_name(dest.name + ".partial"))
+    return (
+        f"set -e; if [ ! -d {_sh(dest)}/.git ]; then rm -rf {part}; "
+        f"{g} init -q {part}; {g} -C {part} remote add origin {url}; "
+        f"{g} -C {part} fetch -q --depth 1 origin {sha}; "
+        f"{g} -C {part} checkout -q --detach FETCH_HEAD; mv {part} {_sh(dest)}; fi; "
+        f"head=$({g} -C {_sh(dest)} rev-parse HEAD); "
+        f'[ "$head" = {sha} ] || echo "WARNING: "{_sh(dest)}" is at $head, not the pinned '
+        f'{sha}; delete it and re-run to fetch the pinned commit" >&2'
+    )
+
 
 def _robosuite_clone_step(git: str, rs_dir: Path) -> InstallStep:
     """Clone robosuite (if absent) and pin it to ``_ROBOSUITE_PIN``.
@@ -808,7 +843,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
                     "pip",
                     "install",
                     "--no-deps",
-                    "robosuite-models @ git+https://github.com/ARISE-Initiative/robosuite_models.git",
+                    _ROBOSUITE_MODELS_SPEC,
                 ],
             ),
             InstallStep(
@@ -848,7 +883,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
             ),
             InstallStep(
                 description=(
-                    f"git clone --depth=1 robocasa (kitchen) → {rc_dir} "
+                    f"git fetch robocasa (kitchen) @ {_ROBOCASA_KITCHEN_SHA[:12]} → {rc_dir} "
                     "(idempotent: skipped if already cloned). Editable "
                     "install pattern matches the robosuite clone above — "
                     "the upstream wheel/sdist excludes the models/assets/ "
@@ -860,8 +895,7 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
                 argv=[
                     "bash",
                     "-c",
-                    f"[ -d {_sh(rc_dir)}/.git ] || {_sh(git)} clone --depth=1 "
-                    f"https://github.com/robocasa/robocasa.git {_sh(rc_dir)}",
+                    _pinned_clone_script(git, _ROBOCASA_KITCHEN_URL, _ROBOCASA_KITCHEN_SHA, rc_dir),
                 ],
             ),
             InstallStep(
@@ -891,12 +925,12 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
             f"{_sh(rs_dir)}/robosuite/examples/third_party_controller/__init__.py "
             f"{_sh(rs_dir)}/robosuite/macros_private.py && "
             f"uv pip install --force-reinstall --no-deps -e {_sh(rs_dir)} && "
-            'uv pip install --no-deps "robosuite-models @ '
-            'git+https://github.com/ARISE-Initiative/robosuite_models.git" && '
+            f'uv pip install --no-deps "{_ROBOSUITE_MODELS_SPEC}" && '
             'uv pip install "h5py>=3.16" "lxml>=5" llvmlite '
             "numba qpsolvers pyopengl-accelerate && "
             'uv pip install --no-deps "mink==0.0.5" && '
-            f"git clone --depth=1 https://github.com/robocasa/robocasa.git {_sh(rc_dir)} && "
+            f"git clone {_ROBOCASA_KITCHEN_URL} {_sh(rc_dir)} && "
+            f"git -C {_sh(rc_dir)} checkout --detach {_ROBOCASA_KITCHEN_SHA} && "
             f"touch {_sh(rc_dir)}/robocasa/macros_private.py && "
             f"uv pip install --no-deps -e {_sh(rc_dir)}"
         ),
@@ -1029,7 +1063,7 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
                     "pip",
                     "install",
                     "--no-deps",
-                    "robosuite-models @ git+https://github.com/ARISE-Initiative/robosuite_models.git",
+                    _ROBOSUITE_MODELS_SPEC,
                 ],
             ),
             InstallStep(
@@ -1069,15 +1103,14 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
             ),
             InstallStep(
                 description=(
-                    f"git clone --depth=1 robocasa-gr1-tabletop-tasks → {clone_dir} "
+                    f"git fetch robocasa-gr1-tabletop-tasks @ {_ROBOCASA_GR1_SHA[:12]} "
+                    f"→ {clone_dir} "
                     "(idempotent: skipped if already cloned)"
                 ),
                 argv=[
                     "bash",
                     "-c",
-                    f"[ -d {_sh(clone_dir)}/.git ] || {_sh(git)} clone --depth=1 "
-                    "https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git "
-                    f"{_sh(clone_dir)}",
+                    _pinned_clone_script(git, _ROBOCASA_GR1_URL, _ROBOCASA_GR1_SHA, clone_dir),
                 ],
             ),
             InstallStep(
@@ -1111,14 +1144,12 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
             f"{_sh(rs_dir)}/robosuite/examples/third_party_controller/__init__.py "
             f"{_sh(rs_dir)}/robosuite/macros_private.py && "
             f"uv pip install --force-reinstall --no-deps -e {_sh(rs_dir)} && "
-            'uv pip install --no-deps "robosuite-models @ '
-            'git+https://github.com/ARISE-Initiative/robosuite_models.git" && '
+            f'uv pip install --no-deps "{_ROBOSUITE_MODELS_SPEC}" && '
             'uv pip install "h5py>=3.16" "lxml>=5" llvmlite '
             "numba qpsolvers pyopengl-accelerate && "
             'uv pip install --no-deps "mink==0.0.5" && '
-            "git clone --depth=1 "
-            "https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git "
-            f"{_sh(clone_dir)} && "
+            f"git clone {_ROBOCASA_GR1_URL} {_sh(clone_dir)} && "
+            f"git -C {_sh(clone_dir)} checkout --detach {_ROBOCASA_GR1_SHA} && "
             f"touch {_sh(clone_dir)}/robocasa/macros_private.py && "
             f"uv pip install --no-deps -e {_sh(clone_dir)}"
         ),
@@ -1177,7 +1208,9 @@ def _libero_plan() -> BackendInstallPlan:
     )
 
 
-_SIMPLER_ENV_GIT_URL = "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"
+_SIMPLER_ENV_GIT_URL = (
+    f"simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@{_SIMPLER_ENV_SHA}"
+)
 
 
 def _simpler_env_plan() -> BackendInstallPlan:
@@ -1215,7 +1248,7 @@ def _simpler_env_plan() -> BackendInstallPlan:
             InstallStep(
                 description=(
                     f"uv pip install '{_SIMPLER_ENV_GIT_URL}' "
-                    "(no PyPI release; pinned to the maniskill3 branch where "
+                    "(no PyPI release; a pinned commit of the maniskill3 branch, where "
                     "the bridge tasks are ManiSkill3-registered)"
                 ),
                 argv=[uv, "pip", "install", _SIMPLER_ENV_GIT_URL],
@@ -1774,9 +1807,8 @@ def _vlabench_plan() -> BackendInstallPlan:
     uv = _uv()
     git = _git()
     src = _vlabench_source_dir()
-    clone_step = (
-        f"[ -d {_sh(src)}/.git ] || {_sh(git)} clone --depth=1 "
-        f"https://github.com/OpenMOSS/VLABench.git {_sh(src)}"
+    clone_step = _pinned_clone_script(
+        git, "https://github.com/OpenMOSS/VLABench.git", _VLABENCH_SHA, src
     )
     # MuJoCo / dm_control pinned (_VLABENCH_PINS). Keep the rendering/asset
     # helpers loose so they can resolve Python 3.12 wheels against the
@@ -1815,10 +1847,10 @@ def _vlabench_plan() -> BackendInstallPlan:
             ),
             InstallStep(
                 description=(
-                    f"git clone --depth=1 OpenMOSS/VLABench → {src} "
+                    f"git fetch OpenMOSS/VLABench @ {_VLABENCH_SHA[:12]} → {src} "
                     "(idempotent: skipped if already cloned; no PyPI release)"
                 ),
-                argv=["bash", "-c", f"set -e; {clone_step}"],
+                argv=["bash", "-c", clone_step],
             ),
             InstallStep(
                 description=(

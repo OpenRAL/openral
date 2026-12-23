@@ -297,7 +297,7 @@ simpler-env = [
     # release and the upstream git URL slows every `uv run` invocation. Install
     # it manually once the workspace is synced:
     #
-    #   uv run pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"
+    #   uv run pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@52a5088ca4bfc3a7159828af08874a198d6f95c3"
     #
     # The SimplerEnv scene adapter raises ROSConfigError with this exact hint.
     # Rides on top of ManiSkill3 — this group pulls the same SAPIEN backend so
@@ -320,13 +320,14 @@ robocasa = [
     #
     #   # Kitchen tasks (~100 atomic PnP / door / drawer envs,
     #   # panda_mobile robot):
-    #   uv pip install --no-deps "robocasa @ git+https://github.com/robocasa/robocasa.git"
+    #   uv pip install --no-deps "robocasa @ git+https://github.com/robocasa/robocasa.git@8471065f52d088a0070d310c0d6ed599d099089e"
     #
     #   # GR1 tabletop tasks (24 envs from NVIDIA's GR00T-N1 release,
     #   # gr1 robot). Editable install is required -- the
     #   # fork's setup.py uses find_packages() which misses
     #   # robocasa.utils because that directory lacks __init__.py:
     #   git clone https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git /tmp/rg1
+    #   git -C /tmp/rg1 checkout --detach 4840e671596f93ca03651524b9f72ffb1aadfeff
     #   uv pip install --no-deps -e /tmp/rg1
     #
     # The RoboCasa scene adapter registers both task families

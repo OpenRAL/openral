@@ -933,26 +933,31 @@ _Verifies selected optional test environments locally: syncs the matching depend
 - `LANE_DEPENDENCY_GROUP: dict[str, str]` (L39) — Lane name → the actual `uv` dependency group when it differs from the lane name (`robocasa-gr1` syncs `robocasa`).
 - `MANUAL_INSTALL_GROUPS: frozenset[str] = {"robocasa-gr1", "simpler-env"}` (L43) — Lanes this script cannot provision itself; skipped with a note instead of failing.
 - `ONNX_EXPORT: Path` (L44) — Expected `rtdetr-coco-r18/model.onnx` export artifact path, checked before the export-dependent lane runs.
-- `SIMPLER_ENV_SPEC: str` (L45) — pip spec for the `simpler-env` git package (maniskill3 branch).
-- `ROBOCASA_GR1_REPO: str` (L46) — Upstream RoboCasa-GR1 tabletop-tasks fork clone URL.
-- `ROBOCASA_GR1_DIR: Path = Path("/tmp/rg1")` (L47) — Fixed checkout directory for the RoboCasa-GR1 clone.
-- `LOCATEANYTHING_VENV: Path` (L48) — Expected LocateAnything sidecar venv under `~/.cache/openral`.
-- `QWEN_VLM_VENV: Path` (L49) — Expected Qwen-VLM sidecar venv under `~/.cache/openral`.
-- `RLBENCH_HOME: Path` (L50) — RLBench sidecar cache root.
-- `RLBENCH_VENV: Path` (L51) — RLBench sidecar venv, under `RLBENCH_HOME`.
-- `RLBENCH_PYTHON: Path` (L52) — That venv's interpreter.
-- `COPPELIASIM_ROOT: Path` (L53) — Expected CoppeliaSim 4.1.0 EDU install directory.
-- `COPPELIASIM_ARCHIVE: Path` (L54) — Cached CoppeliaSim download archive.
-- `COPPELIASIM_URL: str` (L57) — Upstream CoppeliaSim download URL.
-- `POLICY_SRC: Path` (L60) — Shared clone root for policy-adjacent source checkouts (PyRep/RLBench/3D-Diffuser-Actor).
-- `PYREP_DIR: Path` (L61) — PyRep checkout dir under `POLICY_SRC`.
-- `RLBENCH_DIR: Path` (L62) — RLBench checkout dir under `POLICY_SRC` (distinct from `RLBENCH_HOME`, the sidecar's own cache).
-- `THREEDDA_DIR: Path` (L63) — 3D-Diffuser-Actor checkout dir under `POLICY_SRC`.
-- `PYREP_REPO: str` (L64) — PyRep upstream repo URL.
-- `RLBENCH_REPO: str` (L65) — RLBench upstream repo URL.
-- `THREEDDA_REPO: str` (L66) — 3D-Diffuser-Actor upstream repo URL.
-- `THREEDDA_INSTRUCTIONS: Path` (L67) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
-- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L494)
+- `SIMPLER_ENV_SPEC: str` (L47) — pip spec for the `simpler-env` git package at a pinned commit (maniskill3 branch); equals `openral_sim._deps._SIMPLER_ENV_GIT_URL`.
+- `ROBOCASA_GR1_SHA: str` (L51) — Pinned commit of `ROBOCASA_GR1_REPO`; equals `openral_sim._deps._ROBOCASA_GR1_SHA`.
+- `PYREP_SHA: str` (L52) — Pinned commit of `PYREP_REPO`.
+- `RLBENCH_SHA: str` (L53) — Pinned commit of `RLBENCH_REPO` (branch `peract`).
+- `THREEDDA_SHA: str` (L54) — Pinned commit of `THREEDDA_REPO`.
+- `CLIP_SHA: str` (L55) — Pinned commit of `openai/CLIP`.
+- `ROBOCASA_GR1_REPO: str` (L56) — Upstream RoboCasa-GR1 tabletop-tasks fork clone URL.
+- `ROBOCASA_GR1_DIR: Path = Path("/tmp/rg1")` (L57) — Fixed checkout directory for the RoboCasa-GR1 clone.
+- `LOCATEANYTHING_VENV: Path` (L58) — Expected LocateAnything sidecar venv under `~/.cache/openral`.
+- `QWEN_VLM_VENV: Path` (L59) — Expected Qwen-VLM sidecar venv under `~/.cache/openral`.
+- `RLBENCH_HOME: Path` (L60) — RLBench sidecar cache root.
+- `RLBENCH_VENV: Path` (L61) — RLBench sidecar venv, under `RLBENCH_HOME`.
+- `RLBENCH_PYTHON: Path` (L62) — That venv's interpreter.
+- `COPPELIASIM_ROOT: Path` (L63) — Expected CoppeliaSim 4.1.0 EDU install directory.
+- `COPPELIASIM_ARCHIVE: Path` (L64) — Cached CoppeliaSim download archive.
+- `COPPELIASIM_URL: str` (L67) — Upstream CoppeliaSim download URL.
+- `POLICY_SRC: Path` (L70) — Shared clone root for policy-adjacent source checkouts (PyRep/RLBench/3D-Diffuser-Actor).
+- `PYREP_DIR: Path` (L71) — PyRep checkout dir under `POLICY_SRC`.
+- `RLBENCH_DIR: Path` (L72) — RLBench checkout dir under `POLICY_SRC` (distinct from `RLBENCH_HOME`, the sidecar's own cache).
+- `THREEDDA_DIR: Path` (L73) — 3D-Diffuser-Actor checkout dir under `POLICY_SRC`.
+- `PYREP_REPO: str` (L74) — PyRep upstream repo URL.
+- `RLBENCH_REPO: str` (L75) — RLBench upstream repo URL.
+- `THREEDDA_REPO: str` (L76) — 3D-Diffuser-Actor upstream repo URL.
+- `THREEDDA_INSTRUCTIONS: Path` (L77) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
+- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L520)
 
 ### `tools/wait_for_action_and_signal_palette.py`
 _Polls for a ROS 2 action server to appear, then publishes on `/openral/skill_registry_changed` so the reasoner re-seeds its rSkill palette. Needed because a wrapped-ROS rSkill can drop from the palette if its action isn't advertised yet at launch (e.g. Nav2 takes 15-30 s). Exits 0 once published, 1 on timeout._

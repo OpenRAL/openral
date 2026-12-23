@@ -207,14 +207,15 @@ _Lazy auto-install helpers for sim backends with bespoke install chains that go 
 - `const _ROBOCASA_RUNTIME_DEPS` — Import probes for the RoboCasa kitchen plan (`lxml`, `h5py`, `llvmlite`, `numba`, `robosuite`, `robosuite.examples`, `robocasa`, …). (L181)
 - `const _ROBOCASA_GR1_RUNTIME_DEPS` — `_ROBOCASA_RUNTIME_DEPS` minus `robosuite.examples` (the GR1 fork ships no examples package). (L193)
 - `const _ROBOSUITE_PIN = '5ce6643f3092639d08f7b0f90ed1c6a84f50552c'` — Pinned robosuite fork commit for the RoboCasa plans. (L651)
-- `const _SIMPLER_ENV_GIT_URL` — `pip`-installable git spec for the SimplerEnv maniskill3 branch. (L1180)
-- `const _VLABENCH_RRT_STUB_SYMBOLS` — `(module, symbol)` pairs VLABench's motion-planning stub must provide when the real RRT deps are absent. (L1718)
-- `const _RLDX_SIDECAR_REPO_URL = 'https://github.com/RLWRLD/RLDX-1.git'` (L1429)
-- `const _RLDX_SIDECAR_HOME = _DEFAULT_CACHE_HOME / 'rldx-sidecar'` (L1434)
-- `const _PLANS: dict[str, Callable[[], BackendInstallPlan]]` — Backend id → lazy plan-builder registry (`robocasa_kitchen`, `robocasa_gr1`, …). (L1899)
-- `get_plan(backend_id) -> BackendInstallPlan` — Resolve a backend id to its install plan, building lazily. (L1918)
-- `remediation(manual_hint) -> str` — Return `manual_hint`, plus a runnable equivalent when `just` is absent. (L1983)
-- `ensure_backend_deps(backend_id) -> None` — Install `backend_id` deps if missing, after the user confirms. (L2044)
+- private: `_pinned_clone_script(git, url, sha, dest) -> str` — Shell that fetches a third-party source at a fixed commit (`_ROBOCASA_KITCHEN_SHA` / `_ROBOCASA_GR1_SHA` / `_VLABENCH_SHA`) and only warns about an existing clone at another commit.
+- `const _SIMPLER_ENV_GIT_URL` — `pip`-installable git spec for SimplerEnv at a pinned commit of its maniskill3 branch (`_SIMPLER_ENV_SHA`). (L1211)
+- `const _VLABENCH_RRT_STUB_SYMBOLS` — `(module, symbol)` pairs VLABench's motion-planning stub must provide when the real RRT deps are absent. (L1751)
+- `const _RLDX_SIDECAR_REPO_URL = 'https://github.com/RLWRLD/RLDX-1.git'` (L1462)
+- `const _RLDX_SIDECAR_HOME = _DEFAULT_CACHE_HOME / 'rldx-sidecar'` (L1467)
+- `const _PLANS: dict[str, Callable[[], BackendInstallPlan]]` — Backend id → lazy plan-builder registry (`robocasa_kitchen`, `robocasa_gr1`, …). (L1931)
+- `get_plan(backend_id) -> BackendInstallPlan` — Resolve a backend id to its install plan, building lazily. (L1950)
+- `remediation(manual_hint) -> str` — Return `manual_hint`, plus a runnable equivalent when `just` is absent. (L2015)
+- `ensure_backend_deps(backend_id) -> None` — Install `backend_id` deps if missing, after the user confirms. (L2076)
 
 ### Eval adapters
 
