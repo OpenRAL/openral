@@ -275,7 +275,7 @@ arm out by hand, one joint step at a time, through every open check:
    (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`
    while the session is open.
 3. The session ends on the operator's "done" (`/openral/jog_stop`), which leaves the kernel
-   unlatched so the policy runs again; on any E-stop (latched); when the kernel is
+   unlatched so commands pass again (the reasoner still waits for an operator prompt); on any E-stop (latched); when the kernel is
    deactivated (latched, `/openral/estop` published first); or it re-latches (`DROP_JOG_IDLE`)
    after `jog_idle_timeout_s` without a step (a step, a Done or a queued row arriving after that re-latches instead; a foreign id's step never renews it). Clearance alone never ends it:
    the operator, who can see the arm, decides when it is clear.

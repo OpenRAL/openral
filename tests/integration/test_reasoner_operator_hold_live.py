@@ -1,0 +1,138 @@
+"""A real ``ReasonerNode`` holds its mission after an e-stop until the operator prompts.
+
+Real node, real ``openral_msgs`` messages handed to its subscription callbacks; the LLM is
+the ``FakeToolUseClient`` (CLAUDE.md 1.11). ``tests/unit/test_reasoner_operator_hold.py``
+covers the core. Gated like the rest of the live tier::
+
+    source /opt/ros/jazzy/setup.bash && source install/setup.bash
+    OPENRAL_TEST_ROS_LIVE=1 pytest tests/integration/test_reasoner_operator_hold_live.py
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("OPENRAL_TEST_ROS_LIVE"),
+    reason="live rclpy node: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash",
+)
+
+_SKILL = "openral/skill-test-hold"
+_EPOCH = 1_765_000_000_000_000
+
+
+@pytest.fixture
+def node() -> Iterator[Any]:
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_core import WaitTool
+    from openral_msgs.msg import SafetyStatus
+    from openral_reasoner import MissionState, ToolPalette
+    from openral_reasoner_ros import ReasonerNode
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    rclpy.init()
+    try:
+        reasoner = ReasonerNode(
+            client=FakeToolUseClient(responses=[WaitTool()] * 8),
+            palette=ToolPalette(execute_rskill_ids=frozenset({_SKILL})),
+            tick_hz=0.1,
+        )
+        reasoner.trigger_configure()
+        reasoner.trigger_activate()
+        reasoner._renderer.set_mission(MissionState.from_prompt("pick the cube. then wave"))
+        reasoner._on_safety_status(
+            SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH)
+        )
+        yield reasoner
+        reasoner.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def _status(node: Any, *, latched: bool, drop: str, epoch: int) -> None:
+    from openral_msgs.msg import SafetyStatus
+
+    node._on_safety_status(
+        SafetyStatus(latched=latched, drop_reason=getattr(SafetyStatus, drop), stop_epoch=epoch)
+    )
+
+
+def _cleared(node: Any, reason: str, epoch: int) -> None:
+    from openral_msgs.msg import EstopCleared
+
+    node._on_estop_cleared(EstopCleared(stop_epoch=epoch, reason=reason))
+
+
+def _prompt(node: Any, text: str, source: str = "dashboard") -> None:
+    from openral_msgs.msg import PromptStamped
+
+    msg = PromptStamped(text=text)
+    msg.header.frame_id = source
+    node._on_prompt(msg)
+
+
+def test_a_reset_asks_the_operator_and_keeps_the_mission(node: Any) -> None:
+    hold = node._renderer.operator_hold
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    assert hold.held and node._renderer.awaiting_operator is None
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _cleared(node, "estop_reset", _EPOCH + 1)
+    assert "until you tell me to" in node._renderer.awaiting_operator
+    _prompt(node, "found the cube", source="detector")
+    assert hold.held, "the reasoner's own query result is not the operator"
+    _prompt(node, "carry on")
+    assert not hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+def test_the_operator_is_asked_after_jog_done_not_during_the_jog(node: Any) -> None:
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _cleared(node, "jog_start", _EPOCH + 1)
+    _status(node, latched=False, drop="DROP_JOG_ACTIVE", epoch=_EPOCH + 1)
+    _status(node, latched=False, drop="DROP_JOG_REFUSED", epoch=_EPOCH + 1)
+    assert node._renderer.awaiting_operator is None
+    _prompt(node, "go")
+    assert node._renderer.operator_hold.held
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    assert "until you tell me to" in node._renderer.awaiting_operator
+
+
+def test_a_stop_drops_a_dispatch_that_has_not_reached_the_runner(node: Any) -> None:
+    """Waiting for the action server, waiting for GPU peers, or accepted after the stop."""
+    from openral_core import ExecuteRskillTool
+
+    call = ExecuteRskillTool(rskill_id=_SKILL, prompt="pick the cube")
+    assert node._defer_until_execute_server(call, None)
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    assert node._execute_server_retry_timer is None and not node._rskill_inflight
+
+    sent: list[Any] = []
+    real_client = node._execute_rskill_client
+    node._execute_rskill_client = SimpleNamespace(
+        send_goal_async=lambda *a, **_k: sent.append(a), destroy=real_client.destroy
+    )
+    node._active_dispatch_generation = 1
+    node._active_dispatch_hold = node._renderer.operator_hold.generation - 1
+    node._rskill_inflight = True
+    node._send_execute_rskill_goal(call, 1, None)
+    assert sent == [] and not node._rskill_inflight
+
+    cancelled: list[bool] = []
+    handle = SimpleNamespace(
+        accepted=True,
+        goal_id=SimpleNamespace(uuid=[1] * 16),
+        get_result_async=lambda: SimpleNamespace(add_done_callback=lambda _cb: None),
+        cancel_goal_async=lambda: cancelled.append(True),
+    )
+    node._active_dispatch_generation = 2
+    node._on_execute_rskill_goal_response(
+        call, 2, 0.0, SimpleNamespace(result=lambda: handle), None
+    )
+    assert cancelled == [True]

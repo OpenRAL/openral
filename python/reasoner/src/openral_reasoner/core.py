@@ -130,6 +130,8 @@ QUIET_SUPPRESSIONS: frozenset[str] = frozenset(
     {
         "min_interval",
         "safety_latched",
+        "operator_hold",
+        "stopped_in_flight",
         "llm_error_backoff",
         "retry_cap_hold",
         "mission_finished",
@@ -139,6 +141,13 @@ QUIET_SUPPRESSIONS: frozenset[str] = frozenset(
         "no_goal",
         "llm_gave_up",
     }
+)
+
+
+#: Tool calls that start motion or change what runs on the robot. None is sent while an
+#: ``OperatorHold`` stands; talking to the operator and reading stay allowed on a latch.
+_HELD_TOOLS: frozenset[str] = frozenset(
+    {"execute_rskill", "lifecycle_transition", "reload_gst_pipeline", "clear_hold"}
 )
 
 
@@ -210,6 +219,9 @@ class PreparedTick:
     prompt_tokens: int | None = None
     """Provider-reported prompt-token count for that call, or ``None`` when
     the client does not surface usage."""
+    hold_generation: int = 0
+    """``OperatorHold.generation`` at prepare time: a stop or an operator release since then
+    makes the decision stale, and ``ReasonerCore.finish_tick`` drops it."""
     served_model: str | None = None
     """The model the endpoint reported serving the call (an alias resolves
     server-side), or ``None`` when the client does not surface it."""
@@ -682,7 +694,11 @@ class ReasonerCore:
         (``run_prepared_llm``) may run on any thread and whose
         ``finish_tick`` must run back on the owning thread.
 
-        A forced tick (an event) skips every gate below and ends an active
+        After a stop is reset, no tick reaches the LLM, forced or not, until the
+        operator's next prompt (``operator_hold``, ``OperatorHold``). A forced one still
+        records a span, so the dashboard shows the wait.
+
+        Otherwise a forced tick (an event) skips every gate below and ends an active
         ``wait``. A timer beat (``force=False``) reaches the LLM only when one
         of these is true (issue #620), recorded as its ``trigger``:
 
@@ -703,6 +719,10 @@ class ReasonerCore:
         # once per tick, before any gate reads it and before the snapshot below,
         # so what the gates track and what is rendered come from one evaluation.
         renderer.refresh_clock_state()
+        if renderer.operator_hold.held and not renderer.safety_latched:
+            if force:
+                self._stamp_operator_hold(renderer, tier=tier, trigger=trigger)
+            return self._suppressed("operator_hold")
         if force:
             # An event the model has not seen yet ends any wait it chose.
             self._wait = None
@@ -790,6 +810,54 @@ class ReasonerCore:
             tier=tier,
             trigger=trigger,
             coalesced=coalesced,
+            hold_generation=renderer.operator_hold.generation,
+        )
+
+    def _stamp_operator_hold(self, renderer: ContextRenderer, *, tier: str, trigger: str) -> None:
+        """Record an event the operator hold refused, with the mission it holds."""
+        self._tick_idx += 1
+        span = start_reasoner_span(
+            tick_idx=self._tick_idx, model=getattr(self._client, "model_id", None), force=True
+        )
+        span.set_attribute(semconv.REASONER_TIER, tier)
+        span.set_attribute(semconv.REASONER_TRIGGER, trigger)
+        span.set_attribute(semconv.REASONER_SUPPRESSED_REASON, "operator_hold")
+        _stamp_mission(span, renderer)
+        span.end()
+
+    def _held_back(self, prep: PreparedTick, call: ReasonerToolCall) -> ReasonerTickResult | None:
+        """The suppressed result of a ``call`` a stop forbids sending, or ``None``.
+
+        ``stopped_in_flight``: a stop, or the operator's release of one, came after the
+        context was rendered, so the model decided about another situation.
+        ``operator_hold``: the model saw the latched stop and still asked for motion.
+        Not booked as a decision: the retry-cap streak, a ``wait`` and the prompts the
+        model saw all stay as they were.
+        """
+        hold = prep.renderer.operator_hold
+        if hold.generation != prep.hold_generation:
+            reason = "stopped_in_flight"
+        elif hold.held and call.tool in _HELD_TOOLS:
+            reason = "operator_hold"
+            self._last_seen_seq = prep.seq  # it saw the latch: do not ask again
+        else:
+            return None
+        self._llm_errors = 0  # the endpoint answered
+        self._llm_retry_at = None
+        prep.span.set_attribute(semconv.REASONER_TOOL, call.tool)
+        prep.span.set_attribute(semconv.REASONER_SUPPRESSED_REASON, reason)
+        log.warning(
+            "reasoner.tick.held_back",
+            tool=call.tool,
+            rskill_id=getattr(call, "rskill_id", None),
+            reason=reason,
+        )
+        return ReasonerTickResult(
+            tool_call=None,
+            error=None,
+            elapsed_s=self._clock() - prep.started,
+            suppressed_reason=reason,
+            trigger=prep.trigger,
         )
 
     def run_prepared_llm(self, prep: PreparedTick) -> ReasonerToolCall:
@@ -868,7 +936,7 @@ class ReasonerCore:
         else:
             self._wait = None
 
-    def finish_tick(
+    def finish_tick(  # noqa: PLR0915  # reason: linear outcome bookkeeping; the stop gate must sit between the error branch and the retry cap
         self,
         prep: PreparedTick,
         *,
@@ -921,6 +989,9 @@ class ReasonerCore:
                 )
             if call is None:
                 raise ValueError("finish_tick: pass exactly one of `call` or `error`")
+            held_back = self._held_back(prep, call)
+            if held_back is not None:
+                return held_back
             self._arm_after_call(call, span)
             # retry-cap ("bounded retry counter per failure kind") — keyed
             # on the full call identity (tool + args minus rationale), so
