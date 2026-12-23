@@ -6,7 +6,7 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 
 | Workflow | Runs on | What it does |
 | --- | --- | --- |
-| `quality` | every PR, merge-queue entries | `uv lock --check`, ruff, mypy `--strict`, schema drift, `mkdocs build --strict`. Under 3 min. |
+| `quality` | every PR, merge-queue entries | `uv lock --check`, everything `just lint` runs (ruff, mypy `--strict`, the drift checks), schema drift, `mkdocs build --strict`. |
 | `test-selective` | every push, merge-queue entries | Selects the pytest targets your diff touches and runs them (`select-and-test`). |
 | `DCO` | every PR (passes through on merge-queue entries) | `Verify Signed-off-by`: every commit must carry a `Signed-off-by` line. |
 | `test-ros2` | every PR, merge-queue entries | `colcon build` + ctest for the C++ / ROS 2 subset (the safety kernel and its dependencies) that the Python selector skips. |

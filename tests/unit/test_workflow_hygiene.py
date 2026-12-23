@@ -1,0 +1,51 @@
+"""Every workflow pins its actions, limits its token and runs what ``just lint`` runs."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+_REPO = Path(__file__).resolve().parents[2]
+_WORKFLOWS = sorted((_REPO / ".github/workflows").glob("*.yml"))
+_ACTIONS = sorted((_REPO / ".github/actions").glob("*/action.yml"))
+
+
+def _load(path: Path) -> dict[str, Any]:
+    loaded: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return loaded
+
+
+@pytest.mark.parametrize(
+    "path", [*_WORKFLOWS, *_ACTIONS], ids=lambda p: f"{p.parent.name}/{p.stem}"
+)
+def test_actions_are_pinned_to_a_commit(path: Path) -> None:
+    """A tag can be moved to other code; a commit cannot."""
+    used = re.findall(r"^\s*(?:- )?uses:\s*(\S+)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    loose = [u for u in used if not u.startswith("./") and not re.search(r"@[0-9a-f]{40}$", u)]
+    assert not loose
+
+
+@pytest.mark.parametrize("path", _WORKFLOWS, ids=lambda p: p.stem)
+def test_workflow_tokens_are_read_only_by_default(path: Path) -> None:
+    """A job that needs more asks for it itself (docker-build has the one job)."""
+    permissions = _load(path).get("permissions")
+    assert isinstance(permissions, dict), "no top-level permissions: the repository default applies"
+    writes = {scope for scope, access in permissions.items() if access == "write"}
+    assert writes <= ({"packages"} if path.stem == "docker-build" else set())
+
+
+def test_quality_runs_every_lint_check() -> None:
+    """A check that only ``just lint`` runs is a check nobody is held to."""
+    justfile = (_REPO / "Justfile").read_text(encoding="utf-8")
+    recipe = justfile.split("\nlint:\n", 1)[1].split("\n\n", 1)[0]
+    checks = [line.strip() for line in recipe.splitlines() if line.strip()]
+    assert len(checks) > 5
+    ran = "\n".join(
+        step.get("run", "")
+        for step in _load(_REPO / ".github/workflows/quality.yml")["jobs"]["quality"]["steps"]
+    )
+    assert not [check for check in checks if check not in ran]

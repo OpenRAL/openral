@@ -10,7 +10,7 @@ name: release-please
 #      → minor while <1.0 (`bump-minor-pre-major`), major once we cut 1.0.
 #   2. It opens/updates `chore(release): vX.Y.Z`, which rewrites every
 #      pyproject (root `[project] version` via the `python` release type; the
-#      14 members' version lines and `openral-*==` pins via `extra-files` +
+#      13 members' version lines and `openral-*==` pins via `extra-files` +
 #      the `x-release-please-*` annotations) and regenerates CHANGELOG.md.
 #      Review the number there — the PR is the human gate.
 #   3. Merging it tags `vX.Y.Z` and publishes the GitHub release, which fires
@@ -130,12 +130,12 @@ jobs:
             echo "__PR_EOF__"
           } >> "$GITHUB_OUTPUT"
 
-      # release-please rewrites the 15 pyprojects and knows nothing about
+      # release-please rewrites the 14 pyprojects and knows nothing about
       # uv.lock — which records every workspace member's version too. Left
       # alone, the lock keeps the *previous* release's numbers: master carried
       # 0.3.1 pyprojects against a lock still saying 0.2.0, so every
       # `uv sync --frozen` installed metadata a release behind, and every
-      # feature branch that touched dependencies re-locked 15 unrelated lines.
+      # feature branch that touched dependencies re-locked 14 unrelated lines.
       #
       # release-please cannot do this itself: `extra-files` is a text
       # substituter driven by `x-release-please-*` comments, and uv.lock is
@@ -173,7 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RELEASED" = "true" ]; then
-            echo "::notice::Released $TAG. release-pypi.yml publishes the 14 packages from this tag."
+            echo "::notice::Released $TAG. release-pypi.yml publishes the 13 packages from this tag."
             exit 0
           fi
           if [ -n "$PR" ]; then
