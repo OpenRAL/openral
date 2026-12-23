@@ -3127,7 +3127,7 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'dashboard'", specifier = ">=2.10" },
     { name = "structlog", specifier = ">=24.1" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'dashboard'", specifier = ">=0.27" },
-    { name = "websockets", marker = "extra == 'dashboard'", specifier = ">=14" },
+    { name = "websockets", marker = "extra == 'dashboard'", specifier = ">=15" },
     { name = "zeroconf", marker = "extra == 'mdns'", specifier = ">=0.131" },
 ]
 provides-extras = ["dashboard", "mdns"]
