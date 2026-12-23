@@ -447,7 +447,7 @@ class TestUnusableLimitsAreRefusedAtLoad:
         raw["joints"][1]["velocity_limit"] = math.inf
         robot = RobotDescription.model_validate(raw)
         params = kernel_params_from_envelope(compute_intersection(robot, None))
-        assert params["joint_velocity_max"][1] == math.inf  # type: ignore[index]  # reason: the param dict is typed object
+        assert params["joint_velocity_max"][1] == math.inf
 
 
 # ── kernel_params_from_envelope ─────────────────────────────────────────────

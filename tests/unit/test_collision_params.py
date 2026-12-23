@@ -422,7 +422,7 @@ def test_a_columnless_joint_before_a_movable_one_is_refused() -> None:
     last = RobotDescription.model_validate({**raw, "joints": [*raw["joints"], mount]})
     params = collision_params_from_description(last)
     n_dof = compute_intersection(last, None).n_dof
-    assert max(params["collision_dof_index"]) < n_dof  # type: ignore[type-var]  # reason: the param dict is typed object
+    assert max(params["collision_dof_index"]) < n_dof
     first = RobotDescription.model_validate({**raw, "joints": [mount, *raw["joints"]]})
     with pytest.raises(ROSConfigError, match="fixed_attachments"):
         collision_params_from_description(first)
