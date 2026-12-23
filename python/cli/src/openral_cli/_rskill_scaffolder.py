@@ -16,6 +16,7 @@ Used by:
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 
 import structlog
@@ -29,7 +30,6 @@ from openral_core.schemas import (
     expected_repo_name,
 )
 from openral_rskill.loader import rSkill
-from pydantic import ValidationError
 
 from openral_cli._rskill_intel import RSkillFamily, RSkillPatch, family_defaults
 
@@ -101,8 +101,8 @@ def scaffold_rskill(
             license rewrite.
         template_dir: Override the in-tree template location. Defaults
             to ``rskills/template/`` relative to this file.
-        overwrite: If ``True``, an existing ``out_dir`` is removed
-            before scaffolding. If ``False`` (default), a pre-existing
+        overwrite: If ``True``, an existing ``out_dir`` is replaced
+            once the new scaffold is valid. If ``False`` (default), a pre-existing
             ``out_dir`` raises `ROSConfigError`.
 
     Returns:
@@ -113,7 +113,7 @@ def scaffold_rskill(
             ``False``; or the template directory cannot be located; or
             ``rskill_id`` names no task or one a Hub name cannot carry; or
             the generated manifest fails Pydantic / loader validation
-            (a partial scaffold is removed before re-raising).
+            (an existing ``out_dir`` is then left as it was).
 
     Example:
         >>> # from openral_cli._rskill_scaffolder import scaffold_rskill
@@ -137,13 +137,17 @@ def scaffold_rskill(
                 f"refusing to overwrite existing path {resolved_out}; "
                 "pass overwrite=True (or --overwrite on the CLI) to replace it."
             )
-        shutil.rmtree(resolved_out)
+        if not resolved_out.is_dir():
+            raise ROSConfigError(f"refusing to overwrite {resolved_out}: it is not a directory")
 
-    shutil.copytree(src, resolved_out)
-
-    try:
+    # Built and validated beside ``out_dir``, which is touched only once nothing can be
+    # refused any more.
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".scaffold-", dir=resolved_out.parent) as staging:
+        built = Path(staging) / "new" / resolved_out.name
+        shutil.copytree(src, built)
         name = _rewrite_manifest(
-            resolved_out / _MANIFEST_FILENAME,
+            built / _MANIFEST_FILENAME,
             rskill_id=rskill_id,
             owner=owner,
             license_=license_,
@@ -152,17 +156,21 @@ def scaffold_rskill(
             patch=patch,
         )
         _rewrite_readme(
-            resolved_out / _README_FILENAME,
+            built / _README_FILENAME,
             rskill_id=rskill_id,
             owner=owner,
             name=name,
         )
-        _validate_scaffold(resolved_out)
-    except (ROSConfigError, ValidationError):
-        # Clean up the partial scaffold so a re-run doesn't trip the
-        # "out_dir already exists" guard above.
-        shutil.rmtree(resolved_out, ignore_errors=True)
-        raise
+        _validate_scaffold(built)
+        replaced = Path(staging) / "replaced"
+        if resolved_out.exists():
+            resolved_out.rename(replaced)
+        try:
+            built.rename(resolved_out)
+        except OSError:
+            if replaced.exists():
+                replaced.rename(resolved_out)
+            raise
 
     log.info(
         "rskill_scaffolder.created",

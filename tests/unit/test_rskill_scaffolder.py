@@ -194,6 +194,23 @@ class TestScaffoldSkill:
                 embodiment_tag="franka_panda",
             )
 
+    def test_a_refused_overwrite_keeps_the_existing_dir(self, tmp_path: Path) -> None:
+        """Everything is validated before the old package is touched."""
+        out = tmp_path / "skill"
+        out.mkdir()
+        (out / "trained.txt").write_text("weeks of work")
+        with pytest.raises(ROSConfigError, match="names no task"):
+            scaffold_rskill(
+                "pi05",
+                out_dir=out,
+                owner="your-org",
+                license_=RSkillLicensePosture.APACHE_2_0,
+                embodiment_tag="aloha",
+                overwrite=True,
+            )
+        assert (out / "trained.txt").read_text() == "weeks of work"
+        assert [p.name for p in tmp_path.iterdir()] == ["skill"]
+
     def test_overwrite_replaces_existing_dir(self, tmp_path: Path) -> None:
         """`overwrite=True` replaces an existing scaffold."""
         out = tmp_path / "pi05-twice"
@@ -214,6 +231,7 @@ class TestScaffoldSkill:
         )
         pkg = rSkill.from_yaml(out / "rskill.yaml")
         assert pkg.manifest.name == "bob/rskill-pi05-aloha-twice"
+        assert [p.name for p in tmp_path.iterdir()] == ["pi05-twice"]
         assert pkg.manifest.license == RSkillLicensePosture.MIT
 
 
