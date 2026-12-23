@@ -82,6 +82,9 @@ inherits the current status instead of waiting for the next transition.
 **Every suppressing guard is bounded.** A window that never produces a first
 chunk fires at `first_chunk_deadline_s` instead of waiting forever on a dead runner.
 
+Every deadline is measured on the monotonic clock, so an NTP step or a manual clock change
+neither hides a dead stream nor brakes a live one.
+
 **A goal that publishes no chunks (ADR-0127 Decision 5).** A wrapped result-only rSkill
 (Nav2's `navigate_to_pose`) runs its whole goal inside one runner step while the wrapped
 server moves the robot, so it never produces a chunk, and every such goal longer than
@@ -90,7 +93,8 @@ server moves the robot, so it never produces a chunk, and every such goal longer
 times `execution_wall_cap_factor` on sim time) and the wall-clock moment the budget
 started. While a goal so named is live, its window is that bound plus
 `result_only_grace_s`, counted from that start (a watchdog that restarts and receives the
-latched message does not open a fresh window) and capped by `result_only_max_s`. It
+latched message does not open a fresh window; the start is moved to the watchdog's
+monotonic clock once, on receipt) and capped by `result_only_max_s`. It
 applies whether or not a chunk was seen (a starting-pose move publishes some before the
 drive), and fires as `operation="result_only_goal"` with the skill in the
 `FailureTrigger`'s `rskill_id`. It stays bounded: a runner that dies mid-goal leaves the

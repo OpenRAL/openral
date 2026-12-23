@@ -887,3 +887,63 @@ def test_warming_reopens_the_window_once_per_goal_and_only_for_a_live_goal(
         assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
     finally:
         harness.close()
+
+
+def _step_wall_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Move the host's wall clock as an NTP correction or a manual set would."""
+    real_ns = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: real_ns() + int(seconds * 1e9))
+
+
+def test_a_backward_clock_step_does_not_blind_the_deadman(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream dies as the host clock is set back an hour: the brake is still on time."""
+    harness = _Harness(_gated_node("deadman_clock_back"), "deadman_clock_back")
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        for _ in range(100):
+            if harness.node._chunk_seen_in_window:
+                break
+            harness.stream(0.02)
+        assert harness.node._chunk_seen_in_window
+        assert harness.estop == []
+        _step_wall_clock(monkeypatch, -3600.0)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def test_a_backward_clock_step_does_not_extend_an_announced_window(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _ResultOnlyHarness(
+        _result_only_node("deadman_clock_result_only"), "deadman_clock_result_only"
+    )
+    try:
+        harness.announce(1, 0.3)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING, ids=(1,)))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        _step_wall_clock(monkeypatch, -3600.0)
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 1)
+    finally:
+        harness.close()
+
+
+def test_a_forward_clock_step_is_not_a_lost_stream(
+    ros_context: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(
+        _gated_node("deadman_clock_forward", first_chunk_deadline_s=30.0), "deadman_clock_forward"
+    )
+    try:
+        harness.activate()
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, lambda: harness.node._window_open)
+        _step_wall_clock(monkeypatch, 3600.0)
+        harness.idle(0.3)
+        assert harness.estop == []
+    finally:
+        harness.close()

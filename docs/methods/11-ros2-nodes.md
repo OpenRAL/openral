@@ -281,7 +281,7 @@ _C++ ros2_control plugin (`openral_hal_unitree/GuardedInferenceController`, issu
   - `DeadmanWatchdogNode.on_deactivate(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L360) — Disarms — deadline checks become no-ops until the next activate.
   - `DeadmanWatchdogNode.on_cleanup(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L366) — Releases the timer, subscriptions and publishers.
   - `DeadmanWatchdogNode.on_shutdown(state) -> TransitionCallbackReturn` (deadman_watchdog_node.py L396) — Forces cleanup (delegates to `on_cleanup`).
-- `main(args=None) -> int` (deadman_watchdog_node.py L632) — Entry point for `ros2 run openral_safety_watchdog deadman_watchdog_node`.
+- `main(args=None) -> int` (deadman_watchdog_node.py L635) — Entry point for `ros2 run openral_safety_watchdog deadman_watchdog_node`.
 - `class HardwareEstopNode(LifecycleNode)` (hardware_estop_node.py L51) — Polls a hardware E-stop source and publishes `/openral/estop` plus a `FailureTrigger` on the rising edge. With no device declared, `on_configure` refuses to activate rather than coming up ACTIVE over a stub; a read that raises latches as unknown-therefore-unsafe.
 - `DEFAULT_POLL_RATE_HZ` (hardware_estop_node.py L47) — `100.0`; how often to query the hardware estop state.
   - `HardwareEstopNode.on_configure(state) -> TransitionCallbackReturn` (hardware_estop_node.py L109) — Opens publishers and starts the polling timer only if a device is really there; returns `FAILURE` (leaving the node UNCONFIGURED) when this host has no hardware E-stop this node could read.
