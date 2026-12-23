@@ -240,11 +240,12 @@ class _Registry(Generic[T]):
             self._importing.append(ep.name)
             try:
                 ep.load()
-            except (ROSSafetyViolation, KeyboardInterrupt, SystemExit):
+            except (ROSSafetyViolation, KeyboardInterrupt):
                 self._forget_failed(set(self._items) - before)
                 self._pending_plugins.insert(0, ep)
                 raise
-            except Exception as exc:  # reason: one broken plugin must not hide the others
+            except (Exception, SystemExit) as exc:
+                # reason: one broken plugin must not hide the others
                 self._forget_failed(set(self._items) - before)
                 reason = f"{type(exc).__name__}: {exc}"
                 self._failed_plugins[ep.name] = reason

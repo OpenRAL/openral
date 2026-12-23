@@ -264,11 +264,16 @@ def test_a_plugin_that_refuses_to_load_takes_its_helpers_ids_with_it(
         tmp_path, monkeypatch, "models", "POLICIES.register('zero/x')(mock._build_zero_policy)"
     )
     body = f"import {helper}\nraise {refusal}"
-    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "main", body))
+    healthy = "POLICIES.register('zero/b')(mock._build_zero_policy)"
+    fresh = _with_plugins(
+        monkeypatch,
+        wam=_plugin_module(tmp_path, monkeypatch, "main", body),
+        healthy=_plugin_module(tmp_path, monkeypatch, "healthy", healthy),
+    )
     for _ in range(2):  # never usable, and never the built-in ``zero`` instead
-        with pytest.raises((ROSConfigError, SystemExit), match=r"licence refused|1"):
+        with pytest.raises(ROSConfigError, match=r"licence refused|SystemExit: 1"):
             fresh.get("zero/x")
-    assert fresh.names() == ["zero"]
+    assert fresh.names() == ["zero", "zero/b"]  # one that ends the program hides no other
 
 
 @pytest.mark.parametrize("how", ["from . import models", "from .models import mock"])
