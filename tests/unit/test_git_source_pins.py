@@ -238,3 +238,12 @@ def test_verify_tool_uses_the_same_pins() -> None:
     assert tool.ROBOCASA_GR1_SHA == _deps._ROBOCASA_GR1_SHA
     for name in ("ROBOCASA_GR1_SHA", "PYREP_SHA", "RLBENCH_SHA", "THREEDDA_SHA", "CLIP_SHA"):
         assert _SHA.fullmatch(getattr(tool, name)), name
+
+
+def test_verify_tool_keeps_every_clone_under_the_home_directory() -> None:
+    """Installing a clone runs its setup.py, so it belongs where only this user can write."""
+    tool = _verify_tool()
+    dirs = [getattr(tool, name) for name in vars(tool) if name.endswith("_DIR")]
+    assert tool.ROBOCASA_GR1_DIR in dirs
+    for path in dirs:
+        assert path.is_relative_to(Path.home() / ".cache" / "openral"), path

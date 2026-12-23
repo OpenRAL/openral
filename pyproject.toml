@@ -325,9 +325,9 @@ robocasa = [
     #   # gr1 robot). Editable install is required -- the
     #   # fork's setup.py uses find_packages() which misses
     #   # robocasa.utils because that directory lacks __init__.py:
-    #   git clone https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git /tmp/rg1
-    #   git -C /tmp/rg1 checkout --detach 4840e671596f93ca03651524b9f72ffb1aadfeff
-    #   uv pip install --no-deps -e /tmp/rg1
+    #   git clone https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git ~/.cache/openral/repos/robocasa-gr1-tabletop-tasks
+    #   git -C ~/.cache/openral/repos/robocasa-gr1-tabletop-tasks checkout --detach 4840e671596f93ca03651524b9f72ffb1aadfeff
+    #   uv pip install --no-deps -e ~/.cache/openral/repos/robocasa-gr1-tabletop-tasks
     #
     # The RoboCasa scene adapter registers both task families
     # (`robocasa/<task>` for kitchen, `robocasa/gr1/<task>` for GR1

@@ -969,24 +969,24 @@ _Verifies selected optional test environments locally: syncs the matching depend
 - `THREEDDA_SHA: str` (L54) — Pinned commit of `THREEDDA_REPO`.
 - `CLIP_SHA: str` (L55) — Pinned commit of `openai/CLIP`.
 - `ROBOCASA_GR1_REPO: str` (L56) — Upstream RoboCasa-GR1 tabletop-tasks fork clone URL.
-- `ROBOCASA_GR1_DIR: Path = Path("/tmp/rg1")` (L57) — Fixed checkout directory for the RoboCasa-GR1 clone.
-- `LOCATEANYTHING_VENV: Path` (L58) — Expected LocateAnything sidecar venv under `~/.cache/openral`.
-- `QWEN_VLM_VENV: Path` (L59) — Expected Qwen-VLM sidecar venv under `~/.cache/openral`.
-- `RLBENCH_HOME: Path` (L60) — RLBench sidecar cache root.
-- `RLBENCH_VENV: Path` (L61) — RLBench sidecar venv, under `RLBENCH_HOME`.
-- `RLBENCH_PYTHON: Path` (L62) — That venv's interpreter.
-- `COPPELIASIM_ROOT: Path` (L63) — Expected CoppeliaSim 4.1.0 EDU install directory.
-- `COPPELIASIM_ARCHIVE: Path` (L64) — Cached CoppeliaSim download archive.
-- `COPPELIASIM_URL: str` (L67) — Upstream CoppeliaSim download URL.
-- `POLICY_SRC: Path` (L70) — Shared clone root for policy-adjacent source checkouts (PyRep/RLBench/3D-Diffuser-Actor).
-- `PYREP_DIR: Path` (L71) — PyRep checkout dir under `POLICY_SRC`.
-- `RLBENCH_DIR: Path` (L72) — RLBench checkout dir under `POLICY_SRC` (distinct from `RLBENCH_HOME`, the sidecar's own cache).
-- `THREEDDA_DIR: Path` (L73) — 3D-Diffuser-Actor checkout dir under `POLICY_SRC`.
-- `PYREP_REPO: str` (L74) — PyRep upstream repo URL.
-- `RLBENCH_REPO: str` (L75) — RLBench upstream repo URL.
-- `THREEDDA_REPO: str` (L76) — 3D-Diffuser-Actor upstream repo URL.
-- `THREEDDA_INSTRUCTIONS: Path` (L77) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
-- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L505)
+- `ROBOCASA_GR1_DIR: Path = Path.home() / ".cache/openral/test-envs/robocasa-gr1"` (L58) — Fixed checkout directory for the RoboCasa-GR1 clone.
+- `LOCATEANYTHING_VENV: Path` (L59) — Expected LocateAnything sidecar venv under `~/.cache/openral`.
+- `QWEN_VLM_VENV: Path` (L60) — Expected Qwen-VLM sidecar venv under `~/.cache/openral`.
+- `RLBENCH_HOME: Path` (L61) — RLBench sidecar cache root.
+- `RLBENCH_VENV: Path` (L62) — RLBench sidecar venv, under `RLBENCH_HOME`.
+- `RLBENCH_PYTHON: Path` (L63) — That venv's interpreter.
+- `COPPELIASIM_ROOT: Path` (L64) — Expected CoppeliaSim 4.1.0 EDU install directory.
+- `COPPELIASIM_ARCHIVE: Path` (L65) — Cached CoppeliaSim download archive.
+- `COPPELIASIM_URL: str` (L68) — Upstream CoppeliaSim download URL.
+- `POLICY_SRC: Path` (L71) — Shared clone root for policy-adjacent source checkouts (PyRep/RLBench/3D-Diffuser-Actor).
+- `PYREP_DIR: Path` (L72) — PyRep checkout dir under `POLICY_SRC`.
+- `RLBENCH_DIR: Path` (L73) — RLBench checkout dir under `POLICY_SRC` (distinct from `RLBENCH_HOME`, the sidecar's own cache).
+- `THREEDDA_DIR: Path` (L74) — 3D-Diffuser-Actor checkout dir under `POLICY_SRC`.
+- `PYREP_REPO: str` (L75) — PyRep upstream repo URL.
+- `RLBENCH_REPO: str` (L76) — RLBench upstream repo URL.
+- `THREEDDA_REPO: str` (L77) — 3D-Diffuser-Actor upstream repo URL.
+- `THREEDDA_INSTRUCTIONS: Path` (L78) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
+- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L506)
 
 ### `tools/wait_for_action_and_signal_palette.py`
 _Polls for a ROS 2 action server to appear, then publishes on `/openral/skill_registry_changed` so the reasoner re-seeds its rSkill palette. Needed because a wrapped-ROS rSkill can drop from the palette if its action isn't advertised yet at launch (e.g. Nav2 takes 15-30 s). Exits 0 once published, 1 on timeout._

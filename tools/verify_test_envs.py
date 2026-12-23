@@ -54,7 +54,8 @@ RLBENCH_SHA = "ad991951bc53e4f3b73b803a75cf4b7d55295cf7"  # branch peract
 THREEDDA_SHA = "4faf00bdf89a3b3d07e266a59a28f9fbd02c7844"
 CLIP_SHA = "d05afc436d78f1c48dc0dbf8e5980a9d471f35f6"
 ROBOCASA_GR1_REPO = "https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git"
-ROBOCASA_GR1_DIR = Path("/tmp/rg1")
+# Its setup.py runs on install: keep it where only this user can write.
+ROBOCASA_GR1_DIR = Path.home() / ".cache/openral/test-envs/robocasa-gr1"
 LOCATEANYTHING_VENV = Path.home() / ".cache/openral/locateanything-sidecar/.venv"
 QWEN_VLM_VENV = Path.home() / ".cache/openral/qwen-vlm-sidecar/.venv"
 RLBENCH_HOME = Path.home() / ".cache/openral/rlbench-policy"
