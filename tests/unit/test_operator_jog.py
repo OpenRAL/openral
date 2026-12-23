@@ -8,6 +8,8 @@ dashboard actions in ``python/observability/tests/test_dashboard_actions.py``.
 from __future__ import annotations
 
 import importlib.util
+import signal
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -168,6 +170,74 @@ def test_a_cli_start_nobody_will_hold_stops_the_robot_again(
         for node in (cli, hal, kernel):
             if node is not None:
                 node.destroy_node()
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_an_interrupted_start_still_stops_the_robot_again(
+    ros_init: None, signum: signal.Signals
+) -> None:
+    """Ctrl+C while the kernel has not answered: rclpy's own handler has shut the command's
+    context down by then, yet the stop must go out. The real command, over the real topics."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import SafetyStatus
+    from openral_msgs.srv import JogSession
+    from rclpy.executors import MultiThreadedExecutor
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile
+    from std_msgs.msg import Empty
+
+    kernel = rclpy.create_node("openral_safety_kernel")
+    opener = rclpy.create_node("jog_test_opener")
+    asked, done = threading.Event(), threading.Event()
+    got: list[Empty] = []
+    status_pub = kernel.create_publisher(
+        SafetyStatus,
+        "/openral/safety_status",
+        QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL),
+    )
+
+    def report() -> None:
+        status_pub.publish(SafetyStatus(latched=bool(got), stop_epoch=100 + len(got)))
+
+    def on_stop(msg: Empty) -> None:
+        got.append(msg)
+        report()
+
+    def never_answers(_req: object, response: object) -> object:
+        asked.set()
+        done.wait(30)
+        return response
+
+    kernel.create_subscription(Empty, "/openral/estop", on_stop, 10)
+    opener.create_service(JogSession, "/openral/jog_start", never_answers)
+    report()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(kernel)
+    executor.add_node(opener)
+    threading.Thread(target=executor.spin, daemon=True).start()
+    command = subprocess.Popen(
+        [
+            sys.executable, "-c", "from openral_cli.main import app; app()",
+            "jog", "start", "--wait-s", "20",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )  # fmt: skip
+    try:
+        assert asked.wait(30), "the start reached the kernel"
+        command.send_signal(signum)
+        _, said = command.communicate(timeout=30)
+        assert got, said
+        assert "the robot stays stopped" in said
+        assert command.returncode != 0
+    finally:
+        done.set()
+        if command.poll() is None:
+            command.kill()
+            command.wait()
+        executor.shutdown()
+        kernel.destroy_node()
+        opener.destroy_node()
 
 
 def test_a_failed_relatch_never_replaces_the_original_error(

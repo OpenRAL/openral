@@ -163,6 +163,9 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
         KernelStatus,
         StopAcknowledgement,
     )
+    from rclpy.executors import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
+        SingleThreadedExecutor,
+    )
     from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
         QoSDurabilityPolicy,
         QoSProfile,
@@ -175,6 +178,13 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
         durability=QoSDurabilityPolicy.VOLATILE,
         depth=10,
     )
+    context = node.context  # type: ignore[attr-defined]  # reason: node is object
+    if not context.ok():  # Ctrl+C or SIGTERM: rclpy shut the caller's context down already
+        context = rclpy.Context()
+        context.init()
+        node = rclpy.create_node("openral_cli_relatch", context=context)
+    executor = SingleThreadedExecutor(context=context)
+    executor.add_node(node)
     pub = node.create_publisher(  # type: ignore[attr-defined]  # reason: node is object
         Empty, _ESTOP_TOPIC, qos
     )
@@ -201,7 +211,7 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
     deadline = time.monotonic() + max(wait_s, _RELATCH_MIN_WAIT_S)
     while time.monotonic() < deadline:
         pub.publish(Empty())  # idempotent: a latch
-        rclpy.spin_once(node, timeout_sec=0.05)
+        executor.spin_once(timeout_sec=0.05)
         if ack.by(status):
             typer.echo(
                 f"{cmd}: published {_ESTOP_TOPIC} and the kernel reports the stop: "
