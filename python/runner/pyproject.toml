@@ -8,6 +8,7 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # x-release-please-start-version
     "openral-core==0.4.0",            # reason: TickResult / RunResult / SensorFrame schemas
+    "openral-dataset==0.4.0", # reason: recording a deploy run to a dataset
     "openral-hal==0.4.0",             # reason: HardwareRunner depends on the HAL Protocol
     "openral-observability==0.4.0",   # reason: rskill_span / safety_span wired into HardwareRunner ticks
     "openral-rskill==0.4.0",           # reason: HardwareRunner accepts a Skill and calls Skill.step

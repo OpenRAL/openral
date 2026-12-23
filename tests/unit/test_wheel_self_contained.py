@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import os
 import re
 import shutil
@@ -12,9 +13,14 @@ from pathlib import Path
 
 import tomllib
 
-from tools.check_import_contract import find_edges
-
 REPO = Path(__file__).resolve().parents[2]
+
+_spec = importlib.util.spec_from_file_location(
+    "check_import_contract", REPO / "tools" / "check_import_contract.py"
+)
+assert _spec is not None and _spec.loader is not None
+contract = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(contract)
 
 #: Imported lazily and not declared, because the other package depends on this one already
 #: (a cycle) or is ROS-only. Shrink it; do not add to it.
@@ -22,7 +28,6 @@ _KNOWN_UNDECLARED = {
     ("cli", "openral_msgs"),
     ("cli", "openral_safety"),
     ("core", "openral_hal"),
-    ("detect", "openral_cli"),
     ("hal", "openral_msgs"),
     ("hal", "openral_sim"),
     ("observability", "openral_foxglove_bringup"),
@@ -42,7 +47,7 @@ def _declared(package: Path) -> set[str]:
 def test_every_imported_openral_package_is_declared() -> None:
     missing = {
         (owner.removeprefix("python/"), module)
-        for owner, found in find_edges(REPO).items()
+        for owner, found in contract.find_edges(REPO).items()
         if owner.startswith("python/")
         for module in found.keys() - _declared(REPO / owner)
     }

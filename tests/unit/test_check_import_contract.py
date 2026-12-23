@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import importlib.util
 import shutil
 from pathlib import Path
 
 import pytest
 
-from tools import check_import_contract as contract
-
 REPO = Path(__file__).resolve().parents[2]
+
+_spec = importlib.util.spec_from_file_location(
+    "check_import_contract", REPO / "tools" / "check_import_contract.py"
+)
+assert _spec is not None and _spec.loader is not None
+contract = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(contract)
 
 
 def test_the_repository_matches_the_frozen_edges() -> None:
