@@ -377,6 +377,11 @@ KNOWN_LOOK_AT_GAPS: dict[tuple[str, str], str] = {
         "run time, this test assumes the camera on the gripper link, whose +z a 5-joint "
         "wrist cannot tilt in place. Declare the mount (static_transform_xyz_rpy) to close."
     ),
+    ("g1", "head"): (
+        "its manifest declares no head-camera mount transform either: this test then aims "
+        "torso_link's own +z, which points up, not along the camera, and no waist pose "
+        "tilts it in place. Declare the mount (static_transform_xyz_rpy) to close."
+    ),
 }
 #: How far a look-at goal tilts the camera's current view (rad): "look a little down".
 LOOK_AT_TURN_RAD = 0.25

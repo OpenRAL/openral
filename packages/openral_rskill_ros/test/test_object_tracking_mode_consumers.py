@@ -25,6 +25,7 @@ diffed against ``off``, and the diff must be exactly the consumers the mode owns
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,9 @@ def _graph(
         for p in evaluate_parameters(ctx, entity._Node__parameters):
             if isinstance(p, dict):
                 params.update(p)
+        if "robot_description" in params:  # move_group's meshes go to a fresh temp dir
+            urdf = str(params["robot_description"])
+            params["robot_description"] = re.sub(r"openral_moveit_\w+", "openral_moveit", urdf)
         nodes[key] = params
     return nodes
 
