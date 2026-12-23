@@ -749,8 +749,13 @@ def test_silence_after_the_request_is_no_proof_of_a_clean_end(
 
 
 @pytest.fixture
-def press() -> Iterator[Callable[[], None]]:
-    """Send one stop as an operator does: its own ROS context, already matched."""
+def press() -> Iterator[Callable[..., None]]:
+    """Send one stop as an operator does, from a ROS context of its own.
+
+    ``press(reader=node)`` first waits until both sides have found each other: the publisher can
+    find the reader before the reader finds it, and the middleware then drops the message.
+    A real E-STOP is repeated for that reason; this one is sent once.
+    """
     import rclpy
     from rclpy.qos import QoSProfile
     from std_msgs.msg import Empty
@@ -760,11 +765,15 @@ def press() -> Iterator[Callable[[], None]]:
     node = rclpy.create_node("test_operator", context=context)
     pub = node.create_publisher(Empty, "/openral/estop", QoSProfile(depth=10))
 
-    def _press(*, matched: bool = False) -> None:
+    def _press(*, reader: Any = None, send: bool = True) -> None:
         until = time.monotonic() + 10.0
-        while matched and not pub.get_subscription_count() and time.monotonic() < until:
+        while reader is not None and not (
+            pub.get_subscription_count() and reader._estop_sub.get_publisher_count()
+        ):
+            assert time.monotonic() < until, "the reasoner never found the operator"
             time.sleep(0.02)
-        pub.publish(Empty())
+        if send:
+            pub.publish(Empty())
 
     yield _press
     node.destroy_node()
@@ -778,15 +787,16 @@ def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
     """The kernel says free and leaves in good order: it exits with the stop in its queue."""
     node = start("running")
     kernel.heard_by(node)
+    press(reader=node, send=False)
     if when == "long before":  # it was read, reset and answered since
-        press(matched=True)
+        press()
         _spin_until(node, lambda: node._estop_heard_at_s is not None)
         node._estop_heard_at_s -= 60.0
     kernel.say()
     time.sleep(0.2)
     kernel.leave()
     if when == "just before":
-        press(matched=True)
+        press()
     elif when == "during":
         press_at = threading.Timer(0.2, press)
         press_at.start()
