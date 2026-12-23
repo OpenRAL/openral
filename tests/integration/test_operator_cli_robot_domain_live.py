@@ -7,7 +7,7 @@ A real deploy runs on ``real_domain_id(robot_id)`` with LOCALHOST discovery
 nothing: the prompt was lost and the robot stayed latched. This puts a real
 graph on the robot's derived domain (the real ``SafetyPassthroughNode``, which
 serves the C++ kernel's ``/openral/estop_reset`` contract, a subscriber on
-``/openral/estop_cleared`` and one on the prompt-router's CLI input) and runs
+``/openral/estop_cleared`` and a prompt router on its CLI input) and runs
 the real CLI as a subprocess from that fresh environment:
 
 1. without ``--robot`` (the old behaviour) neither reaches the graph;
@@ -171,7 +171,8 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
     )
     prompts: list[str] = []
     cleared: list[int] = []
-    helper.create_subscription(
+    router = rclpy.create_node("openral_prompt_router")
+    router.create_subscription(
         PromptStamped, "/openral/prompt_in/cli", lambda m: prompts.append(m.text), qos
     )
     helper.create_subscription(
@@ -179,7 +180,7 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
     )
     estop_pub = helper.create_publisher(Empty, "/openral/estop", 10)
     executor = MultiThreadedExecutor(num_threads=4)
-    for node in (safety, helper):
+    for node in (safety, helper, router):
         executor.add_node(node)
     stop = threading.Event()
 
@@ -201,8 +202,8 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
         lost = _openral(
             "prompt", "--discovery-wait-s", "2", "--wait-s", "0.5", "lost", domain=_OTHER_DOMAIN
         )
-        assert lost.returncode == 0, lost.stdout + lost.stderr
-        assert "matched_subs=0" in lost.stdout, lost.stdout
+        assert lost.returncode == 3, lost.stdout + lost.stderr
+        assert "no openral_prompt_router" in lost.stderr and "published on" not in lost.stdout
         unreached = _openral(
             "estop", "reset", "--service-timeout-s", "3", "--discovery-wait-s", "1",
             domain=_OTHER_DOMAIN,
@@ -251,7 +252,7 @@ def test_prompt_and_estop_reset_join_the_robots_derived_domain(
         stop.set()
         spinner.join(timeout=5.0)
         executor.shutdown()
-        for node in (hal, helper, safety):
+        for node in (hal, router, helper, safety):
             if node is not None:
                 node.destroy_node()
         rclpy.try_shutdown()
@@ -292,8 +293,11 @@ def test_a_bag_recorder_never_stands_for_the_node_a_command_is_for(
         ):  # fmt: skip
             # Nobody but the recorder: the command says who is missing.
             wait = "--discovery-wait-s" if args[0] == "prompt" else "--wait-s"
+            before = len(recorded)
             alone = _openral(args[0], *args[1:], wait, "1", domain=_OTHER_DOMAIN)
-            assert "no openral_prompt_router" in alone.stderr or alone.returncode == 3, alone
+            assert alone.returncode == 3 and f" on {topic}" in alone.stderr, alone
+            executor.spin_once(timeout_sec=1.0)
+            assert len(recorded) == before, "nothing is sent when nobody can act on it"
             heard: list[object] = []
             command = threading.Thread(
                 target=_openral,

@@ -281,8 +281,9 @@ the text with "new goal:"). After an e-stop reset a goal starts only when marked
 uv run openral prompt --robot so101_follower --new-goal "stop that, clear the table instead"
 ```
 
-On a cold-booted graph the router may not have discovered the publisher yet;
-`--discovery-wait-s 15` covers that (default 5 s).
+Without a prompt router on the graph the command publishes nothing and exits 3. On a
+cold-booted graph discovery can take longer; `--discovery-wait-s 15` covers that (default
+5 s).
 
 **From the dashboard**, with its `prompt` action, which posts to the same path.
 
@@ -345,7 +346,7 @@ Then export
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
 | "I will not move until you tell me to" after launch | This start was not typed by a person after a clean run; answer `continue`. |
-| `openral prompt` exits 3 | That robot's HAL node is not on the graph the command joined; check `--robot` and the `ros scope:` line. |
+| `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |
 | `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop the safety kernel never received, so no release covers it. Restart the deploy. |
 | "... starts nothing while I wait" | The robot was stopped. Answer exactly `continue`, or mark the goal: `--new-goal`, or begin with `new goal:`. |
 | Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |
