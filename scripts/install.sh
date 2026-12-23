@@ -142,10 +142,22 @@ if [[ -n "${OPENRAL_TORCH_BACKEND}" ]]; then
     torch_backend_args=(--torch-backend "${OPENRAL_TORCH_BACKEND}")
 fi
 
+# OpenRAL's OpenTelemetry requirements, repeated here because the published 0.4.0
+# wheels lack them: OpenTelemetry 1.46 removed an API every `openral` command imports,
+# and the OTLP/HTTP exporter was not a dependency. Keep in step with
+# python/observability/pyproject.toml (tests/unit/test_installer_pins.py checks it): a
+# cap left behind here would make uv pick an old openral-cli once a release needs more.
+otel_args=(
+    --with 'opentelemetry-api<1.46'
+    --with 'opentelemetry-sdk<1.46'
+    --with 'opentelemetry-exporter-otlp-proto-http'
+)
+
 info "installing ${spec} (uv tool install)"
 # --force re-installs even when the tool is already present; matches the
 # `curl … | bash` muscle memory of "running it again gives me the latest".
 uv tool install --force --python 3.12 \
+    "${otel_args[@]}" \
     ${extra_index_args[@]+"${extra_index_args[@]}"} \
     ${torch_backend_args[@]+"${torch_backend_args[@]}"} "${spec}"
 
