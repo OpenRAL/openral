@@ -229,7 +229,8 @@ def refuse_unsupported_real_hal(description: RobotDescription) -> None:
     """Refuse the real HAL of a robot whose real HAL is written but not supported.
 
     Reads ``HALBase.real_unsupported`` on the ``hal.real`` class without constructing it. A
-    manifest that names another class (a subclass you validated on your own arm) is accepted.
+    subclass inherits the refusal: one you validated on your own arm is accepted once it sets
+    ``real_unsupported = None`` and the manifest's ``hal.real`` names it.
 
     Raises:
         ROSCapabilityMismatch: The ``hal.real`` class declares itself unsupported.

@@ -544,9 +544,9 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         queries or reads. An actuating skill tagged with the ``"any"`` wildcard
         is refused too: it would otherwise pass ``check_embodiment_tags`` on
         every robot, while the reasoner palette (no wildcard) never offers it.
-        So is a wrapped ROS server that would move an arm or a gripper itself
-        (``RosIntegration.moves_joints_itself``), because the safety kernel would not see
-        the motion.
+        So is a wrapped ROS interface that is not on the reviewed list
+        (``RosIntegration.kernel_bypass``), because the safety kernel might not see the
+        motion.
         A refusal here means a skill reached dispatch around the palette.
         Logged as ``rskill.dispatch_refused``.
 
@@ -556,7 +556,7 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         Raises:
             ROSCapabilityMismatch: If ``manifest.kind`` is not dispatchable, or an
                 actuating kind declares the ``"any"`` embodiment wildcard, or the
-                wrapped ROS server commands controllers itself.
+                wrapped ROS interface is not on the reviewed list.
 
         Example:
             >>> from openral_core import RSkillManifest
@@ -580,13 +580,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
                 "perception and playbook kinds, so an actuating skill must name the "
                 "embodiments it targets"
             )
-        elif (ros := manifest.ros_integration) is not None and ros.moves_joints_itself:
-            reason = (
-                f"{ros.package}/{ros.interface_type} at {ros.interface_name!r} moves the robot "
-                "itself, so the safety kernel would not check the motion. Wrap a planner that "
-                "returns a trajectory (result_trajectory_field), which OpenRAL replays "
-                "through the kernel"
-            )
+        elif (ros := manifest.ros_integration) is not None and ros.kernel_bypass:
+            reason = ros.kernel_bypass
         else:
             return
         log.warning(

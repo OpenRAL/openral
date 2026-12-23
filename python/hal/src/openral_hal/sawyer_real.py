@@ -310,7 +310,6 @@ class SawyerRealHAL(RosControlHAL):
         >>> hal.disconnect()
     """
 
-    needs_whole_joint_rows = True
     real_unsupported = (
         "OpenRAL has never driven a physical Sawyer, and this adapter cannot read one: the "
         "manifest's gripper joint is not in the driver's joint states"
