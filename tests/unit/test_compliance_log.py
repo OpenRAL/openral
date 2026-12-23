@@ -7,6 +7,7 @@ Run with:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import signal
@@ -916,3 +917,77 @@ def test_the_cli_prints_a_bracketed_path_whole(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["compliance", "verify", "--root", str(root)])
     assert result.exit_code == 1
     assert "[robot]/recorder" in "".join(result.output.split())
+
+
+def _pruned_once(root: Path) -> list[Path]:
+    """A log after one ordinary `prune`; the stop segments it left, oldest first."""
+    _aged(root)
+    _emitter(root, writer="cli")  # as any later command
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(root)])
+    assert result.exit_code == 0 and "delete recorder/mr_safety_decision_1y" in result.output
+    assert verify(root) == []
+    left = sorted((root / "recorder" / _STOPS.value).glob("*.jsonl"))
+    assert len(left) >= 2
+    return left
+
+
+def _without_digests(root: Path) -> None:
+    """The deletion records as an earlier release wrote them (one record: no chain to mend)."""
+    for seg in (root / "cli").rglob("*.jsonl"):
+        entries = [json.loads(line) for line in seg.read_bytes().splitlines()]
+        lines: list[bytes] = []
+        for entry in entries:
+            entry["record"]["before_digest"] = None
+            if lines:
+                entry["prev_hash"] = hashlib.sha256(lines[-1]).hexdigest()
+            lines.append(json.dumps(entry, separators=(",", ":"), sort_keys=True).encode())
+        seg.write_bytes(b"\n".join(lines) + b"\n")
+        (seg.parent / "head").write_text(hashlib.sha256(lines[-1]).hexdigest() + "\n")
+
+
+@pytest.mark.parametrize("which", ["oldest", "all"])
+def test_after_a_prune_other_missing_segments_are_seen(tmp_path: Path, which: str) -> None:
+    left = _pruned_once(tmp_path)
+    for seg in left[:1] if which == "oldest" else left:
+        seg.unlink()
+    result = CliRunner().invoke(app, ["compliance", "verify", "--root", str(tmp_path)])
+    assert result.exit_code == 1 and "missing" in result.output, result.output
+    emitter, _ = _emitter(tmp_path)  # a restart, and the robot goes on
+    _stop(emitter)
+    assert any(_STOPS.value in p and "missing" in p for p in verify(tmp_path))
+
+
+def test_a_missing_shipped_segment_is_named_after_an_older_prune(tmp_path: Path) -> None:
+    """Deletions an earlier release recorded, without a hash: the shipped segments tell."""
+    left = _pruned_once(tmp_path)
+    _without_digests(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    assert verify(tmp_path) == []
+    left[0].unlink()
+    for _ in range(2):
+        assert [p for p in verify(tmp_path) if str(left[0]) in p and "now missing" in p]
+        _ship(tmp_path, FlakyCollector(ok=100))  # does not forget it
+
+
+def test_an_older_head_learns_its_day_at_the_next_start(tmp_path: Path) -> None:
+    left = _pruned_once(tmp_path)
+    _without_digests(tmp_path)
+    head = left[0].parent / "head"
+    head.write_text(head.read_text().split()[0] + "\n")  # as an earlier release wrote it
+    assert verify(tmp_path) == []
+    _emitter(tmp_path)
+    assert head.read_text().split()[1] == left[-1].stem
+    assert verify(tmp_path) == []
+    for seg in left:
+        seg.unlink()
+    assert any("newest line(s)" in p for p in verify(tmp_path))
+
+
+def test_a_class_an_older_release_emptied_is_no_loss(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    old = _stop_at(emitter, tmp_path, _days_ago(500))
+    _record_deletion(_emitter(tmp_path, writer="cli")[0], tmp_path, old)
+    delete([old])
+    assert verify(tmp_path) == []
+    _stop(_emitter(tmp_path)[0])
+    assert verify(tmp_path) == []

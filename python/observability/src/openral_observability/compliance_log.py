@@ -8,7 +8,7 @@ authority's reasoned request. Layout::
     <root>/<writer>/<retention_class>/<YYYY-MM-DD>.jsonl       one line per record
     <root>/<writer>/<retention_class>/<YYYY-MM-DD>.quarantine  a torn tail found at open
     <root>/<writer>/<retention_class>/pruned                   retention has deleted segments
-    <root>/<writer>/<retention_class>/head                     hash of the newest line
+    <root>/<writer>/<retention_class>/head                     hash and day of the newest line
     <root>/<writer>/<retention_class>/lost_tail                heads the segments no longer hold
     <root>/ship.state                                          what the collector has
     <root>/hold                                                present → nothing is deleted
@@ -36,6 +36,9 @@ What the writer, ``ship``, ``prunable`` / ``delete`` and ``verify`` hold in any 
    only when more than the host's word says they are past retention (see ``prunable``).
 4. ``verify`` reports nothing after such a prune, and a damaged state file is one more problem in
    its list, never a crash.
+5. Only a ``retention_delete`` record explains a segment that is gone: the ``pruned`` marker says
+   that retention ran, not what it deleted. The record names the segment (``diff_ref``) and the
+   hash of its last line (``before_digest``), which the first line still there must chain to.
 
 Example:
     >>> import tempfile
@@ -65,6 +68,7 @@ import re
 import tarfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -98,6 +102,7 @@ __all__ = [
     "export",
     "heads",
     "hold",
+    "last_line_hash",
     "prunable",
     "records",
     "ship",
@@ -182,13 +187,33 @@ def _record(line: bytes) -> ComplianceRecord | None:
         return None
 
 
-def _read_head(class_dir: Path) -> str | None:
-    """The recorded head hash; ``None`` for a log from before ``head`` (or a torn ``head``)."""
+def last_line_hash(segment: str | Path) -> str | None:
+    """Hash of a segment's last line, ``None`` when it has none.
+
+    The ``before_digest`` of the ``retention_delete`` record for it: the next segment's first
+    line carries the same hash as its ``prev_hash``, so ``verify`` sees that nothing else is gone.
+
+    Example:
+        >>> import tempfile
+        >>> with tempfile.NamedTemporaryFile() as empty:
+        ...     last_line_hash(empty.name) is None
+        True
+    """
+    lines = _lines(Path(segment))
+    return _line_hash(lines[-1]) if lines else None
+
+
+def _read_head(class_dir: Path) -> tuple[str, str] | None:
+    """``(hash, segment day)`` of the newest line; the day is empty in an older ``head``.
+
+    ``None`` for a log from before ``head`` (or a torn ``head``).
+    """
     try:
-        text = (class_dir / "head").read_text("ascii").strip()
+        text = (class_dir / "head").read_text("ascii")
     except (OSError, UnicodeDecodeError):
         return None
-    return text if re.fullmatch(r"[0-9a-f]{64}", text) else None
+    noted = re.match(r"([0-9a-f]{64})(?: ([0-9-]{10}))?\n", text)
+    return (noted[1], noted[2] or "") if noted else None
 
 
 def _holds_line(class_dir: Path, head: str) -> bool:
@@ -202,15 +227,18 @@ def _holds_line(class_dir: Path, head: str) -> bool:
 
 def _tail_is_gone(class_dir: Path) -> str | None:
     """The recorded head when the segments no longer hold that line, else ``None``."""
-    head = _read_head(class_dir)
-    if head is None or _holds_line(class_dir, head):
+    noted = _read_head(class_dir)
+    if noted is None or _holds_line(class_dir, noted[0]):
         return None
-    if (class_dir / "pruned").exists() and not any(_lines(seg) for seg in _segments(class_dir)):
-        return None  # an earlier release's retention could delete every line of a class
-    return head
+    head, day = noted
+    if not (class_dir / "pruned").exists() or any(_lines(seg) for seg in _segments(class_dir)):
+        return head
+    # An earlier release's retention could delete every line of a class.
+    emptied = not day or _Deletions.read(class_dir.parent.parent).explain(class_dir, day)
+    return None if emptied else head
 
 
-def _write_head(class_dir: Path, head: str) -> None:
+def _write_head(class_dir: Path, head: str, day: str) -> None:
     """Note the newest line's hash. After the line: a stale ``head`` is still in the chain.
 
     Never raises: the record itself is already in the log, so the evidence is kept.
@@ -218,7 +246,7 @@ def _write_head(class_dir: Path, head: str) -> None:
     try:
         fd = os.open(class_dir / "head", os.O_WRONLY | os.O_CREAT, 0o640)
         try:
-            os.pwrite(fd, f"{head}\n".encode(), 0)  # always 65 bytes, overwritten in place
+            os.pwrite(fd, f"{head} {day}\n".encode(), 0)  # always 76 bytes, overwritten in place
         finally:
             os.close(fd)
     except OSError as exc:
@@ -316,7 +344,10 @@ class ComplianceLog:
                 os.truncate(seg, len(keep))
                 data = keep
             if data:
-                return _line_hash(data.split(b"\n")[-2])
+                newest = _line_hash(data.split(b"\n")[-2])
+                if _read_head(class_dir) == (newest, ""):  # an earlier release's, without the day
+                    _write_head(class_dir, newest, seg.stem)
+                return newest
         return GENESIS
 
     def append(self, record: ComplianceRecord) -> None:
@@ -358,7 +389,7 @@ class ComplianceLog:
                     os.fsync(fd)
             finally:
                 os.close(fd)
-            _write_head(path.parent, self._heads[cls])
+            _write_head(path.parent, self._heads[cls], day)
 
     def _warn_on_clock_jump(self, cls: RetentionClass, own_day: str, day: str) -> None:
         """Say once per class that the host clock looks wrong: the segment's day is then too.
@@ -396,6 +427,58 @@ def records(root: str | Path, cls: RetentionClass) -> Iterator[ComplianceRecord]
                         yield record
 
 
+@dataclass(frozen=True)
+class _Deletions:
+    """What the ``retention_delete`` records say was deleted.
+
+    Attributes:
+        segments: Per ``<writer>/<class>``: the day of each deleted segment, and the hash of its
+            last line (``None``: an earlier release recorded it, or it had no line).
+        since: Retention has deleted the trace records of the days before this one, and with them
+            maybe the record of a deletion.
+    """
+
+    segments: dict[str, dict[str, str | None]]
+    since: str
+
+    @classmethod
+    def read(cls, root: Path) -> _Deletions:
+        trace = RetentionClass.MR_TRACE_5Y
+        segments: dict[str, dict[str, str | None]] = {}
+        for r in records(root, trace):
+            if (
+                isinstance(r, InterventionRecord)
+                and r.intervention_kind == "retention_delete"
+                and r.diff_ref
+            ):
+                gone = Path(r.diff_ref)
+                segments.setdefault(str(gone.parent), {})[gone.stem] = r.before_digest
+        since = (
+            next((seg.stem for seg in _segments(d)), "9999-12-31")
+            for c, d in _class_dirs(root)
+            if c is trace and (d / "pruned").exists()
+        )
+        return cls(segments, max(since, default=""))
+
+    def of(self, class_dir: Path) -> dict[str, str | None]:
+        """The recorded deletions of one class directory."""
+        return self.segments.get(f"{class_dir.parent.name}/{class_dir.name}", {})
+
+    def explain(self, class_dir: Path, day: str) -> bool:
+        """Whether retention deleted the segment of ``day``, as far as the records still tell."""
+        return day in self.of(class_dir) or day < self.since
+
+    def unexplained(self, class_dir: Path, first_link: str) -> bool:
+        """Whether more is gone before the first line left, whose ``prev_hash`` this is.
+
+        Not known (so ``False``) when the newest deletion was recorded without a hash.
+        """
+        gone = self.of(class_dir)
+        if first_link == GENESIS or not gone or gone[max(gone)] is None:
+            return False
+        return first_link not in gone.values()
+
+
 def heads(root: str | Path) -> dict[str, tuple[int, str]]:
     """``{"<writer>/<class>": (lines, hash of the newest line)}`` for every chain.
 
@@ -425,7 +508,7 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     Reports a broken ``prev_hash`` link (an edited, deleted or reordered line), a line that
     is not a compliance record, a quarantined torn tail, newest lines that ``head`` or
     ``ship.state`` knew and the segments no longer hold, a ``ship.state`` that cannot be read,
-    a ``pruned`` marker no ``retention_delete`` record accounts for, and — unless retention has
+    a segment that is gone without a ``retention_delete`` record, and — unless retention has
     pruned something, which removes records by design — a ``seq`` gap within a ``stream_id``.
 
     ``partial``: the log is an ``export`` of some classes or days, so each class's first
@@ -441,9 +524,12 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     problems: list[str] = []
     seqs: dict[str, set[int]] = {}
     pruned = False
+    deletions = _Deletions.read(root)
     for _, class_dir in _class_dirs(root):
-        pruned |= (class_dir / "pruned").exists()
-        prev = None if partial or (class_dir / "pruned").exists() else GENESIS
+        class_pruned = (class_dir / "pruned").exists()
+        pruned |= class_pruned
+        first = class_pruned and not partial  # the next line is the first one retention left
+        prev = None if partial or class_pruned else GENESIS
         for seg in _segments(class_dir):
             if seg.with_suffix(".quarantine").exists():
                 problems.append(f"{seg}: a torn tail was quarantined at open")
@@ -455,8 +541,14 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
                     link = entry["prev_hash"]
                 except (ValueError, KeyError, TypeError, ValidationError):
                     problems.append(f"{where}: not a compliance record line")
-                    prev = _line_hash(line)
+                    prev, first = _line_hash(line), False
                     continue
+                if first and deletions.unexplained(class_dir, link):
+                    problems.append(
+                        f"{class_dir}: segment(s) before {seg.name} are missing, and no "
+                        "retention_delete record names them"
+                    )
+                first = False
                 if prev is not None and link != prev:
                     problems.append(f"{where}: chain broken (prev_hash does not match)")
                 prev = _line_hash(line)
@@ -465,7 +557,7 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     if not pruned and not partial:
         problems += _seq_gaps(seqs)
     if not partial:
-        problems += _missing_tails(root) + _unrecorded_pruning(root)
+        problems += _missing_tails(root, deletions) + _unrecorded_pruning(root, deletions)
     return problems
 
 
@@ -483,7 +575,7 @@ def _seq_gaps(seqs: dict[str, set[int]]) -> list[str]:
     return problems
 
 
-def _missing_tails(root: Path) -> list[str]:
+def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
     """Newest lines that were written, or shipped, and are not in the segments any more."""
     problems = []
     for _, class_dir in _class_dirs(root):
@@ -505,7 +597,7 @@ def _missing_tails(root: Path) -> list[str]:
     for key in state.segments():
         seg = root / key
         if not seg.exists():
-            if not (seg.parent / "pruned").exists():
+            if not deletions.explain(seg.parent, seg.stem):
                 problems.append(f"{seg}: shipped before, now missing")
             continue
         if noticed := state.lost.get(key):
@@ -518,23 +610,15 @@ def _missing_tails(root: Path) -> list[str]:
     return problems
 
 
-def _unrecorded_pruning(root: Path) -> list[str]:
+def _unrecorded_pruning(root: Path, deletions: _Deletions) -> list[str]:
     """``pruned`` markers with no ``retention_delete`` record behind them."""
     marked = [d for _, d in _class_dirs(root) if (d / "pruned").exists()]
-    trace = RetentionClass.MR_TRACE_5Y
-    if not marked or any(d.name == trace.value for d in marked):
+    if deletions.since:
         return []  # the deletion records themselves may have passed retention
-    recorded = {
-        str(Path(r.diff_ref).parent)
-        for r in records(root, trace)
-        if isinstance(r, InterventionRecord)
-        and r.intervention_kind == "retention_delete"
-        and r.diff_ref
-    }
     return [
         f"{d}: marked as pruned, but no retention_delete record names it"
         for d in marked
-        if str(d.relative_to(root)) not in recorded
+        if not deletions.of(d)
     ]
 
 
@@ -593,18 +677,20 @@ def prunable(
 def delete(segments: list[Path]) -> None:
     """Delete segments ``prunable`` returned, marking their classes as pruned for ``verify``.
 
-    Callers record the deletion as an ``InterventionRecord(intervention_kind=
-    "retention_delete")`` (``openral compliance prune`` does).
+    Callers record each deletion first, as an ``InterventionRecord(intervention_kind=
+    "retention_delete")`` with the segment's path under the root as ``diff_ref`` and its
+    ``last_line_hash`` as ``before_digest`` (``openral compliance prune`` does). ``verify``
+    reports a segment that is gone without one.
     """
     for class_dir in dict.fromkeys(seg.parent for seg in segments):
         # A power cut can leave ``head`` on an older line; it must not go with that line.
-        if (head := _read_head(class_dir)) is None:
+        if (noted := _read_head(class_dir)) is None:
             continue
         doomed = [seg for seg in segments if seg.parent == class_dir]
         kept = [seg for seg in _segments(class_dir) if seg not in segments]
-        newest = next((lines[-1] for seg in reversed(kept) if (lines := _lines(seg))), None)
-        if newest is not None and head in (_line_hash(ln) for seg in doomed for ln in _lines(seg)):
-            _write_head(class_dir, _line_hash(newest))
+        newest = next(((seg, h) for seg in reversed(kept) if (h := last_line_hash(seg))), None)
+        if newest and noted[0] in (_line_hash(ln) for seg in doomed for ln in _lines(seg)):
+            _write_head(class_dir, newest[1], newest[0].stem)
     for seg in segments:
         (seg.parent / "pruned").touch()
         seg.unlink()
@@ -719,12 +805,21 @@ def _ship_state(root: Path) -> _ShipState | None:
         return None
 
 
-def _save_ship_state(root: Path, state: _ShipState) -> None:
-    """Replace ``ship.state`` whole: after a power cut there is the old one or the new one."""
-    for key in state.segments():
-        if not (root / key).exists() and ((root / key).parent / "pruned").exists():
+def _forget_deleted(root: Path, state: _ShipState) -> None:
+    """Drop the segments retention deleted; one that is gone without a record stays known."""
+    gone = [seg for key in state.segments() if not (seg := root / key).exists()]
+    if not gone:
+        return
+    deletions = _Deletions.read(root)
+    for seg in gone:
+        if deletions.explain(seg.parent, seg.stem):
+            key = str(seg.relative_to(root))
             state.forget(key)
             state.lost.pop(key, None)
+
+
+def _save_ship_state(root: Path, state: _ShipState) -> None:
+    """Replace ``ship.state`` whole: after a power cut there is the old one or the new one."""
     state.last = state.last or {}  # even empty, it says that this log is shipped
     state.skipped = {key: lines for key, lines in state.skipped.items() if lines}
     tmp = root / f"ship.{os.getpid()}.tmp"  # two overlapping runs never write into one file
@@ -806,6 +901,7 @@ def ship(
     if saved is None:
         problem(f"{root / 'ship.state'}: cannot be read; every record is sent again")
     state = saved or _ShipState()
+    _forget_deleted(root, state)
     ships = state.ships  # until then nothing is saved: a log nobody took is not a shipped log
     sender = _Sender(exporter, resource_attributes)
     try:

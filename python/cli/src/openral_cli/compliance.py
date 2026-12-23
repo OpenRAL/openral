@@ -30,6 +30,7 @@ from openral_observability.compliance_log import (
     export,
     heads,
     hold,
+    last_line_hash,
     prunable,
     records,
     ship,
@@ -183,6 +184,7 @@ def prune_command(
             actor=Actor(channel_label="openral compliance prune"),
             channel="system",
             legitimate=True,
+            before_digest=last_line_hash(seg),
             diff_ref=str(seg.relative_to(path)),
         )
     delete(doomed)

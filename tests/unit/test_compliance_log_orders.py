@@ -30,6 +30,7 @@ from openral_observability.compliance import ComplianceEmitter
 from openral_observability.compliance_log import (
     ComplianceLog,
     delete,
+    last_line_hash,
     prunable,
     ship,
     unshipped,
@@ -169,6 +170,7 @@ class Robot(RuleBasedStateMachine):
                 actor=Actor(channel_label="openral compliance prune"),
                 channel="system",
                 legitimate=True,
+                before_digest=last_line_hash(seg),
                 diff_ref=str(seg.relative_to(self.root)),
             )
         delete(doomed)

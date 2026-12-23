@@ -41,7 +41,7 @@ five-year duty outlives most SD cards.
       <YYYY-MM-DD>.jsonl                one record per line, UTC day of the record
       <YYYY-MM-DD>.quarantine           a torn last line found after a power cut
       pruned                            retention has deleted older segments
-      head                              hash of the newest line
+      head                              hash and segment day of the newest line
       lost_tail                         newest lines found missing at a start: hash and segment day
 ```
 
@@ -52,7 +52,7 @@ stream. So an edited, deleted or reordered line breaks a chain, and a missing re
 `seq` gap — `openral compliance verify` reports both. Nothing follows the newest line, so its
 hash is also kept in `head`: `verify` reports newest lines that `head`, or `ship.state`, knew
 and the segments no longer hold, until the segment they were lost from passes its retention. It
-also reports a `pruned` marker without the `retention_delete` record a prune leaves, and a
+also reports a segment that is gone without the `retention_delete` record a prune leaves, and a
 `ship.state` it cannot read. Another `*.jsonl` file in a class folder, one whose name is not a
 day, is not part of the log and is ignored.
 
@@ -96,7 +96,11 @@ class, and one only when all of this holds:
 A record more than 366 days after the newest day of the writer's log, or more than a day before
 it, logs `compliance_log.clock_jump`. Deployer policy may keep a class longer, never shorter.
 While `<root>/hold` exists nothing is deleted (AI Act Art. 73(6): no alteration before the authorities are informed of a serious incident).
-Every deletion is itself recorded as an `intervention` record (`retention_delete`).
+Every deletion is itself recorded as an `intervention` record (`retention_delete`): `diff_ref`
+names the segment and `before_digest` is the hash of its last line. The first line still in the
+class must chain to that hash, so `verify` also sees a segment that went missing after a prune.
+For segments pruned by a release that did not record the hash, it sees only missing segments that
+`ship` had delivered, and a class whose newest line is gone.
 
 Personal data is minimised at the source: operators appear only as a pseudonymous
 `actor_id`, and no camera frames are logged.
