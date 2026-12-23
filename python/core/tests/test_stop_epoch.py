@@ -8,7 +8,7 @@ the kernel's (wall-clock seeded); nothing is read back from the gate under test.
 from __future__ import annotations
 
 import pytest
-from openral_core.stop_epoch import StopEpochGate
+from openral_core.stop_epoch import KernelStatus, StopAcknowledgement, StopEpochGate
 
 BASE = 1_765_000_000_000_000  # a kernel's wall-clock microsecond seed
 
@@ -76,3 +76,19 @@ def test_a_status_without_the_field_changes_nothing() -> None:
     gate.note_stop()
     assert not gate.note_status(latched=True, stop_epoch=0)
     assert gate.floor == BASE + 1
+
+
+def test_only_a_newer_latched_status_with_a_higher_count_acknowledges_a_stop() -> None:
+    ack = StopAcknowledgement(KernelStatus(4, True, 100))  # latched before the stop
+    assert not ack.by(KernelStatus(4, True, 100)), "nothing new was received"
+    assert not ack.by(KernelStatus(5, True, 100)), "its 1 Hz repeat: this stop is not counted"
+    assert not ack.by(KernelStatus(6, False, 101)), "released since"
+    assert ack.by(KernelStatus(7, True, 101))
+
+
+def test_the_first_status_ever_acknowledges_nothing() -> None:
+    """The topic is TRANSIENT_LOCAL: the first sample may be older than the stop."""
+    ack = StopAcknowledgement(KernelStatus(0, False, 0))
+    assert not ack.by(KernelStatus(1, True, 100))
+    assert not ack.by(KernelStatus(2, True, 100))
+    assert ack.by(KernelStatus(3, True, 101))

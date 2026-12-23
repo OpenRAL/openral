@@ -167,10 +167,24 @@ def test_only_execute_rskill_kinds_naming_their_embodiments_are_dispatchable(
         ("control_msgs", "FollowJointTrajectory", None, True),
         ("control_msgs", "GripperCommand", None, True),
         ("controller_manager_msgs", "SwitchController", None, True),
+        ("franka_msgs", "Grasp", None, True),
+        ("franka_gripper_msgs", "Move", None, True),
+        ("robotiq_2f_msgs", "CommandRobotiqGripper", None, True),
+        ("ur_dashboard_msgs", "Load", None, True),
+        ("std_srvs", "SetBool", None, True),
+        ("moveit_task_constructor_msgs", "ExecuteTaskSolution", None, True),
+        # Naming a field proves nothing: these execute the plan themselves.
+        ("moveit_msgs", "HybridPlanner", "error_code", True),
+        ("moveit_msgs", "MoveGroupSequence", "response.planned_trajectories", True),
+        ("franka_msgs", "MoveGroup", "planned_trajectory.joint_trajectory", True),
+        ("nav2_msgs", "Toggle", None, True),  # collision_monitor off
         ("nav2_msgs", "NavigateToPose", None, False),
+        ("nav2_msgs", "FollowWaypoints", None, False),
+        ("nav2_msgs", "ComputePathToPose", None, False),
+        ("moveit_msgs", "GetMotionPlan", "motion_plan_response.trajectory.joint_trajectory", False),
     ],
 )
-def test_a_wrapped_server_that_moves_joints_itself_is_neither_offered_nor_dispatched(
+def test_only_reviewed_wrapped_interfaces_are_offered_and_dispatched(
     package: str, interface_type: str, trajectory_field: str | None, refused: bool
 ) -> None:
     """The kernel checks what OpenRAL replays; it never sees what such a server commands."""
@@ -185,7 +199,20 @@ def test_a_wrapped_server_that_moves_joints_itself_is_neither_offered_nor_dispat
     robot = RobotDescription.from_yaml(str(_REPO / "robots/franka_panda/robot.yaml"))
     assert rskill_matches_robot(skill, robot.capabilities) is not refused
     if refused:
-        with pytest.raises(ROSCapabilityMismatch, match="safety kernel would not check"):
+        with pytest.raises(ROSCapabilityMismatch, match="kernel"):
             rSkill.check_dispatchable(skill)
     else:
         rSkill.check_dispatchable(skill)
+
+
+def test_every_shipped_wrapped_skill_is_still_dispatched() -> None:
+    wrapped = {}
+    for path in sorted((_REPO / "rskills").glob("*/rskill.yaml")):
+        skill = RSkillManifest.from_yaml(str(path))
+        if (ros := skill.ros_integration) is not None:
+            rSkill.check_dispatchable(skill)
+            wrapped[path.parent.name] = f"{ros.package}/{ros.interface_type}"
+    assert wrapped == {
+        "rskill-moveit": "moveit_msgs/MoveGroup",
+        "rskill-nav2-navigate-to-pose": "nav2_msgs/NavigateToPose",
+    }

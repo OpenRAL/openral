@@ -33,10 +33,11 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import Any
 
 import structlog
 from openral_core import CollisionEvidence, FailureEvidence, RobotManifest
+from openral_core.stop_epoch import KernelStatus
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord, ResourceLogs
 from opentelemetry.proto.metrics.v1.metrics_pb2 import Metric, ResourceMetrics
@@ -406,31 +407,6 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
     hi = min(lo + 1, len(sorted_vals) - 1)
     frac = pos - lo
     return sorted_vals[lo] * (1 - frac) + sorted_vals[hi] * frac
-
-
-class KernelStatus(NamedTuple):
-    """The part of a ``/openral/safety_status`` that acknowledges an E-STOP."""
-
-    received: int  # how many statuses came so far, this one included
-    latched: bool
-    stop_epoch: int
-
-    def acknowledges_after(self, before: KernelStatus) -> bool:
-        """Whether this status shows a stop the kernel counted since ``before``.
-
-        Latched alone is not enough: a kernel latched before the press says so too. It counts
-        every stop it receives, so its ``stop_epoch`` must have advanced.
-
-        Example:
-            >>> before = KernelStatus(4, True, 100)
-            >>> KernelStatus(5, True, 100).acknowledges_after(before)  # its 1 Hz repeat
-            False
-            >>> KernelStatus(6, True, 101).acknowledges_after(before)
-            True
-        """
-        return (
-            self.received > before.received and self.latched and self.stop_epoch > before.stop_epoch
-        )
 
 
 class TelemetryStore:

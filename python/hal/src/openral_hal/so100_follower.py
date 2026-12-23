@@ -111,7 +111,8 @@ _TORQUE_ENABLED = 1
 
 # ── Canonical RobotDescription for the SO-100 follower arm ────────────────────
 
-# Joints, limits, base frame and safety equal robots/so100_follower/robot.yaml
+# Joints, base frame and safety equal robots/so100_follower/robot.yaml, except the speed and
+# effort limits, which stay lower here: the manifest's are not measured on this arm
 # (tests/unit/test_incode_descriptions_match_manifests.py).
 SO100_DESCRIPTION = RobotDescription(
     name="so100_follower",
@@ -124,8 +125,8 @@ SO100_DESCRIPTION = RobotDescription(
             parent_link="base",
             child_link="shoulder",
             position_limits=(-2.0944, 2.0944),
-            velocity_limit=4.5,
-            effort_limit=5.0,
+            velocity_limit=math.pi,
+            effort_limit=1.5,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
@@ -135,8 +136,8 @@ SO100_DESCRIPTION = RobotDescription(
             parent_link="shoulder",
             child_link="upper_arm",
             position_limits=(-1.7453, 1.7453),
-            velocity_limit=4.5,
-            effort_limit=5.0,
+            velocity_limit=math.pi,
+            effort_limit=1.5,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
@@ -146,8 +147,8 @@ SO100_DESCRIPTION = RobotDescription(
             parent_link="upper_arm",
             child_link="lower_arm",
             position_limits=(-1.7453, 1.7453),
-            velocity_limit=4.5,
-            effort_limit=5.0,
+            velocity_limit=math.pi,
+            effort_limit=1.5,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
@@ -157,8 +158,8 @@ SO100_DESCRIPTION = RobotDescription(
             parent_link="lower_arm",
             child_link="wrist",
             position_limits=(-1.7453, 1.7453),
-            velocity_limit=4.5,
-            effort_limit=3.0,
+            velocity_limit=math.pi,
+            effort_limit=0.5,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
@@ -168,8 +169,8 @@ SO100_DESCRIPTION = RobotDescription(
             parent_link="wrist",
             child_link="gripper_base",
             position_limits=(-3.1416, 3.1416),
-            velocity_limit=4.5,
-            effort_limit=3.0,
+            velocity_limit=math.pi,
+            effort_limit=0.5,
             has_torque_sensor=False,
             actuator_kind="servo",
         ),
@@ -179,7 +180,7 @@ SO100_DESCRIPTION = RobotDescription(
             parent_link="gripper_base",
             child_link="gripper_finger",
             position_limits=(0.0, 1.0),  # [0=closed, 1=open] normalised
-            velocity_limit=4.5,
+            velocity_limit=1.0,
             effort_limit=1.5,
             has_torque_sensor=False,
             actuator_kind="servo",
@@ -203,8 +204,8 @@ SO100_DESCRIPTION = RobotDescription(
     safety=SafetyEnvelope(
         workspace_box_min_xyz=(-0.4, -0.4, 0.0),
         workspace_box_max_xyz=(0.4, 0.4, 0.6),
-        max_ee_speed_m_s=0.5,
-        max_joint_speed_factor=0.7,
+        max_ee_speed_m_s=0.3,
+        max_joint_speed_factor=0.5,
         # Matches the shipped manifests this robot deploys with
         # (robots/so100_follower/robot.yaml, robots/so101_follower/robot.yaml).
         # Tightening only, per openral_safety.envelope_loader: a skill may

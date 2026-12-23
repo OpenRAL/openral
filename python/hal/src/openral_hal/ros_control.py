@@ -398,6 +398,8 @@ class RosControlHAL(HALBase):
     #: lifecycle node and re-aligns. Vendor adapters override deliberately.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED
 
+    needs_whole_joint_rows = True
+
     def __init__(
         self,
         description: RobotDescription,
@@ -1014,8 +1016,6 @@ class GroupedRosControlHAL(RosControlHAL):
         >>> OpenArmRealHAL(require_can_links=False).command_topics()[2]
         '/right_joint_trajectory_controller/joint_trajectory'
     """
-
-    needs_whole_joint_rows = True
 
     def __init__(
         self,

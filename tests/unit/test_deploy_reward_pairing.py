@@ -214,9 +214,9 @@ def _copy_with_kind(src: pathlib.Path, dst_root: pathlib.Path, kind: str) -> Non
 
 
 # Real ROS 2 services of the same backends, for the `ros_service` variants (the tree ships
-# no `ros_service` rSkill): Nav2's costmap clear and move_group's planning service.
+# no `ros_service` rSkill): Nav2's path check and move_group's planning service.
 _SERVICES = {
-    _NAV2: ("nav2_msgs", "ClearEntireCostmap", "/global_costmap/clear_entirely_global_costmap"),
+    _NAV2: ("nav2_msgs", "IsPathValid", "/is_path_valid"),
     _MOVEIT: ("moveit_msgs", "GetMotionPlan", "/plan_kinematic_path"),
 }
 

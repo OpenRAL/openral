@@ -21,11 +21,16 @@ Refusals fail safe. A stop this node received that the kernel never counted (the
 down, or lost that message) leaves this node one count ahead of every later release: it stays
 latched until it is restarted. A kernel restarted after the wall clock stepped back counts
 below what this node knows: restart this node too.
+
+The same count tells whoever publishes a stop whether the kernel acted on it
+(``StopAcknowledgement``): the dashboard's E-STOP and ``openral jog start``.
 """
 
 from __future__ import annotations
 
-__all__ = ["StopEpochGate"]
+from typing import NamedTuple
+
+__all__ = ["KernelStatus", "StopAcknowledgement", "StopEpochGate"]
 
 
 class StopEpochGate:
@@ -96,3 +101,55 @@ class StopEpochGate:
         if stop_epoch > self._released_through:
             self._released_through = stop_epoch
             self._stops_since = 0
+
+
+class KernelStatus(NamedTuple):
+    """The part of a ``/openral/safety_status`` that acknowledges an E-STOP."""
+
+    received: int  # how many statuses came so far, this one included
+    latched: bool
+    stop_epoch: int
+
+    def acknowledges_after(self, before: KernelStatus) -> bool:
+        """Whether this status shows a stop the kernel counted since ``before``.
+
+        Latched alone is not enough: a kernel latched before the press says so too. It counts
+        every stop it receives, so its ``stop_epoch`` must have advanced.
+
+        Example:
+            >>> before = KernelStatus(4, True, 100)
+            >>> KernelStatus(5, True, 100).acknowledges_after(before)  # its 1 Hz repeat
+            False
+            >>> KernelStatus(6, True, 101).acknowledges_after(before)
+            True
+        """
+        return (
+            self.received > before.received and self.latched and self.stop_epoch > before.stop_epoch
+        )
+
+
+class StopAcknowledgement:
+    """Whether the kernel acknowledged a stop published after this was made.
+
+    The kernel publishes its status at once when it latches; already latched, it counts the
+    stop and says so with its next 1 Hz status. Being subscribed to ``/openral/estop`` proves
+    neither: a hung kernel is subscribed too.
+
+    Example:
+        >>> ack = StopAcknowledgement(KernelStatus(0, False, 0))  # nothing received yet
+        >>> ack.by(KernelStatus(1, True, 100))  # a durable sample, maybe older than the stop
+        False
+        >>> ack.by(KernelStatus(2, True, 101))
+        True
+    """
+
+    def __init__(self, before: KernelStatus) -> None:
+        """Start from the newest status known when the stop is published."""
+        self._before = before
+
+    def by(self, status: KernelStatus) -> bool:
+        """Whether ``status``, the newest one now, shows a stop counted since ``before``."""
+        if self._before.received == 0:  # the first status ever: it may predate the stop
+            self._before = status
+            return False
+        return status.acknowledges_after(self._before)

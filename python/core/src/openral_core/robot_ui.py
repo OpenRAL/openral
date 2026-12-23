@@ -306,7 +306,7 @@ def rskill_matches_robot(
 
     The one predicate the reasoner palette (``build_tool_palette``) and the robot
     manifest share: not the scaffold template; ``kind`` in ``EXECUTE_RSKILL_KINDS``;
-    no wrapped server that moves joints itself (``RosIntegration.moves_joints_itself``);
+    no wrapped server the safety kernel might not see (``RosIntegration.kernel_bypass``);
     an ``embodiment_tags`` overlap; every ``capabilities_required`` key a ``True``
     capability flag; and, on a commercial deployment, a commercial-use licence.
 
@@ -319,7 +319,7 @@ def rskill_matches_robot(
     """
     if skill.is_scaffold_placeholder or skill.kind not in EXECUTE_RSKILL_KINDS:
         return False
-    if skill.ros_integration is not None and skill.ros_integration.moves_joints_itself:
+    if skill.ros_integration is not None and skill.ros_integration.kernel_bypass:
         return False
     if not set(skill.embodiment_tags) & set(capabilities.embodiment_tags):
         return False
