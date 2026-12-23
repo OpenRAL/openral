@@ -178,7 +178,7 @@ def _is_day(stem: str) -> bool:
 
 def _segments(class_dir: Path) -> list[Path]:
     """The class's segments, oldest first; another ``*.jsonl`` someone left there is not one."""
-    return sorted(p for p in class_dir.glob("*.jsonl") if _is_day(p.stem))
+    return sorted(p for p in class_dir.glob("*.jsonl") if _is_day(p.stem) and p.is_file())
 
 
 def _lines(seg: Path, *, torn: bool = False) -> list[bytes]:
@@ -532,7 +532,8 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     is not a compliance record, a quarantined torn tail, newest lines that ``head`` or
     ``ship.state`` knew and the segments no longer hold, a ``ship.state`` that cannot be read,
     a segment that is gone without a ``retention_delete`` record, records in a ``*.jsonl`` file
-    whose name is not a day (0.4.0 could write them there), and — unless retention has
+    whose name is not a day (0.4.0 could write them there), a folder or dead link of that name,
+    and — unless retention has
     pruned something, which removes records by design — a ``seq`` gap within a ``stream_id``.
 
     ``partial``: the log is an ``export`` of some classes or days, so each class's first
@@ -621,7 +622,7 @@ def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
         return problems
     for key in state.segments():
         seg = root / key
-        if not seg.exists():
+        if not seg.is_file():
             if not deletions.explain(seg.parent, seg.stem):
                 problems.append(f"{seg}: shipped before, now missing")
             continue
@@ -636,13 +637,16 @@ def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
 
 
 def _misplaced(root: Path) -> list[str]:
-    """Records in a file that is no segment, and in no segment either.
+    """What is named ``*.jsonl`` and is no segment, except a file with no records of its own.
 
     0.4.0 took any ``*.jsonl`` for a segment, and wrote its records to the one sorted last.
     """
     problems = []
     for _, class_dir in _class_dirs(root):
-        for other in sorted(p for p in class_dir.glob("*.jsonl") if not _is_day(p.stem)):
+        for other in sorted({*class_dir.glob("*.jsonl")} - {*_segments(class_dir)}):
+            if not other.is_file():
+                problems.append(f"{other}: not a file (a folder, or a link to nothing)")
+                continue
             held = {line for seg in _segments(class_dir) for line in _lines(seg)}
             if found := sum(
                 _record(line) is not None and line not in held for line in _lines(other)
@@ -941,7 +945,7 @@ def _ship_state(root: Path) -> _ShipState | None:
 
 def _forget_deleted(root: Path, state: _ShipState) -> None:
     """Drop the segments retention deleted; one that is gone without a record stays known."""
-    gone = [seg for key in state.segments() if not (seg := root / key).exists()]
+    gone = [seg for key in state.segments() if not (seg := root / key).is_file()]
     if not gone:
         return
     deletions = _Deletions.read(root)

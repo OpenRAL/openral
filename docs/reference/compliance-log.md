@@ -55,7 +55,8 @@ and the segments no longer hold, until the segment they were lost from passes it
 also reports a segment that is gone without the `retention_delete` record a prune leaves, and a
 `ship.state` it cannot read. Another `*.jsonl` file in a class folder, one whose name is not a
 day, is not part of the log. 0.4.0 could write records into such a file: `verify` names a file with
-records that are in no segment, and nothing else reads it.
+records that are in no segment, and nothing else reads it. It also names a folder or a dead link
+called `*.jsonl`.
 
 **What a log on the robot cannot show.** The chain has no key. Someone who can write to the
 directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find

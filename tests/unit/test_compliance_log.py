@@ -526,6 +526,29 @@ def test_a_stray_file_never_stops_a_record(tmp_path: Path, name: str) -> None:
     assert prunable(tmp_path, dt.date(2100, 1, 1)) == []
 
 
+@pytest.mark.parametrize("name", ["backup.jsonl", "2020-01-01.jsonl", "2099-01-01.jsonl"])
+@pytest.mark.parametrize("link", [False, True])
+def test_a_folder_or_a_dead_link_is_named_and_stops_nothing(
+    tmp_path: Path, name: str, link: bool
+) -> None:
+    emitter, _ = _emitter(tmp_path)
+    _stop(emitter)
+    other = tmp_path / "recorder" / _STOPS.value / name
+    if link:
+        other.symlink_to(tmp_path / "gone.jsonl")
+    else:
+        other.mkdir()
+    _stop(_emitter(tmp_path)[0])
+    root = ["--root", str(tmp_path)]
+    result = CliRunner().invoke(app, ["compliance", "verify", *root])
+    said = "".join(result.output.split())
+    assert result.exit_code == 1 and f"{name}:notafile" in said, result.output
+    assert len(verify(tmp_path)) == 1
+    assert _ship(tmp_path, FlakyCollector(ok=100)) == (2, [])
+    assert CliRunner().invoke(app, ["compliance", "prune", *root]).exit_code == 0
+    assert prunable(tmp_path, dt.date(2100, 1, 1)) == []
+
+
 def _behind_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     """A dead proxy and no exception for loopback: a collector there needs neither."""
     for name in ("no_proxy", "NO_PROXY"):
