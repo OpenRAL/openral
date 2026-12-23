@@ -81,7 +81,7 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   in good order right after one), with no stop sent since. A kernel that is ending exits without
   reading a stop that has just arrived, so the reasoner listens to `/openral/estop` itself until
   its own node closes. **Not covered:** a stop sent after that, while the rest of the launch still
-  ends (typically from a second after Ctrl-C). Nothing on the robot hears it any more and the next
+  ends (measured: from about 0.6 s after Ctrl-C). The kernel is gone by then too, and the next
   start does not know of it. Silence is no proof. Any other start (systemd, a docker restart policy,
   cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
   after a crash, a kill, a power cut or a stop that was never reset) sets the goal as the
