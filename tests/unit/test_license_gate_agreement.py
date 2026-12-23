@@ -57,7 +57,7 @@ def test_palette_offers_only_detectors_whose_node_loads(
     assert offered == ([skill.name] if allow else [])
 
 
-@pytest.mark.parametrize("value", ["2", "enabled", "ture", "commercial"])
+@pytest.mark.parametrize("value", ["2", "enabled", "yess", "commercial"])
 def test_an_unknown_commercial_value_is_refused(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
