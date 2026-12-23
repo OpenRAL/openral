@@ -993,3 +993,24 @@ def test_a_class_an_older_release_emptied_is_no_loss(tmp_path: Path) -> None:
     assert verify(tmp_path) == []
     _stop(_emitter(tmp_path)[0])
     assert verify(tmp_path) == []
+
+
+@pytest.mark.parametrize("whole", [0, 2])
+def test_an_empty_newest_segment_behind_a_torn_one_starts(tmp_path: Path, whole: int) -> None:
+    """A power cut left an empty file for the new day and a torn line in the day before."""
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(whole + 1):
+        _stop(emitter)
+    seg = _segment(tmp_path, _STOPS)
+    lines = seg.read_bytes().splitlines(keepends=True)
+    torn = lines[whole][:-20]
+    seg.write_bytes(b"".join(lines[:whole]) + torn)
+    tomorrow = dt.date.fromisoformat(seg.stem) + dt.timedelta(days=1)
+    seg.with_name(f"{tomorrow}.jsonl").write_bytes(b"")
+    emitter, _ = _emitter(tmp_path)
+    assert seg.read_bytes() == b"".join(lines[:whole])
+    assert seg.with_suffix(".quarantine").read_bytes() == torn
+    _stop(emitter)
+    problems = verify(tmp_path)
+    assert not [p for p in problems if "chain broken" in p or "not a compliance" in p], problems
+    assert len(_ids(tmp_path)) == whole + 1

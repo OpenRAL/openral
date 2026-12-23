@@ -124,6 +124,18 @@ class Robot(RuleBasedStateMachine):
             self.damaged = True
         self.boot(clock)
 
+    @rule(cls=st.sampled_from(_CLASSES), cut=st.integers(1, 2000), gap=st.integers(0, 2))
+    def power_cut_after_new_days(self, cls: RetentionClass, cut: int, gap: int) -> None:
+        """The files of the last days are there, but not what was written to them."""
+        if segments := self._segments(cls):
+            data = segments[-1].read_bytes()
+            segments[-1].write_bytes(data[: max(len(data) - cut, 0)])
+            day = dt.date.fromisoformat(segments[-1].stem)
+            for n in range(1, gap + 1):
+                segments[-1].with_name(f"{day + dt.timedelta(days=n)}.jsonl").touch()
+            self.damaged = True
+        self.boot("right")
+
     @rule(cls=st.sampled_from(_CLASSES), n=st.integers(1, 4), clock=st.sampled_from(["right"]))
     def power_cut_loses_lines(self, cls: RetentionClass, n: int, clock: str) -> None:
         if segments := self._segments(cls):

@@ -320,6 +320,8 @@ class ComplianceLog:
     def _recover(class_dir: Path) -> str:
         """Head hash of a class; a torn last line moves to ``<segment>.quarantine``.
 
+        A power cut can leave the newest segment without a complete line, and the ones before
+        it too: the newest line is then in the first segment, going back, that has one.
         New lines move ``head`` on, so a tail found missing here is noted in ``lost_tail``.
         """
         segments = _segments(class_dir)
@@ -331,9 +333,9 @@ class ComplianceLog:
                 f.flush()
                 os.fsync(f.fileno())  # before ``head``, the only other trace of the loss, goes
             (class_dir / "head").unlink()
-        for i, seg in enumerate(reversed(segments)):
+        for seg in reversed(segments):
             data = seg.read_bytes()
-            if i == 0 and data and not data.endswith(b"\n"):
+            if data and not data.endswith(b"\n"):
                 keep, _, torn = data.rpartition(b"\n")
                 keep = keep + b"\n" if keep else b""
                 quarantine = seg.with_suffix(".quarantine")
