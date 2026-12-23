@@ -231,7 +231,7 @@ sensors_required:
 
 ## License notes
 
-See [CLAUDE.md §3](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) for the full VLA license matrix. Key restrictions:
+See the [VLA license matrix](vla_compatibility.md#7-vla-license-matrix) for each VLA family's license, posture value and opt-in variable. Key restrictions:
 - **GR00T-based checkpoints** — license is version-specific: N1/N1.5/N1.6 are NVIDIA OneWay Noncommercial (`nvidia_non_commercial`; requires `OPENRAL_ALLOW_NONCOMMERCIAL=1`); N1.7+ are NVIDIA Open Model License (`nvidia_open_model`, commercial OK).
 - **LocateAnything-3B** — NVIDIA License, non-commercial research/evaluation; private HF rSkill, requires `OPENRAL_ALLOW_NONCOMMERCIAL=1` and remote-code acceptance.
 - **π0 / π0.5 weights** — permissive research (not full Apache-2.0 for commercial deployment).
