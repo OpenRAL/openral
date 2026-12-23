@@ -34,7 +34,9 @@ def test_forwards_only_while_active_and_once_after_a_second_configure() -> None:
     )
 
     def matched() -> bool:
-        return pub.get_subscription_count() > 0 and operator.count_publishers("/openral/prompt") > 0
+        return bool(
+            pub.get_subscription_count() > 0 and operator.count_publishers("/openral/prompt") > 0
+        )
 
     def send(text: str) -> None:
         assert _spin(router, operator, matched, 10.0), "no DDS match"
