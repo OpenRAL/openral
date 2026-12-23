@@ -32,6 +32,7 @@ from openral_observability.compliance_log import (
     hold,
     prunable,
     records,
+    refuse_partial_success,
     ship,
     verify,
 )
@@ -179,7 +180,9 @@ def ship_command(
 ) -> None:
     """Send records not yet shipped; resumes where the last run stopped.
 
-    Exit 1 when a line could not be read; every other record still goes. An unreachable collector is not an error: run it again.
+    Exit 1 when the collector rejected a record (shipping stops there; run it again later) or
+    a line could not be read (it is skipped, the rest still goes). An unreachable
+    collector is not an error: run it again.
     """
     if not endpoint or not serial:
         _console.print("[red]--endpoint and --serial are required[/red] (or their env vars)")
@@ -191,6 +194,7 @@ def ship_command(
     if org:
         attributes["openral.org.id"] = org
     problems: list[str] = []
+    refuse_partial_success(exporter, problems.append)
     sent = ship(_root(root), exporter, resource_attributes=attributes, on_problem=problems.append)
     _console.print(f"shipped {sent} record(s)")
     for problem in problems:

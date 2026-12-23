@@ -44,6 +44,7 @@ from typer.testing import CliRunner
 
 from tests.unit.fakes.fake_otlp_exporter import (
     FlakyCollector,
+    RejectingPlane,
     UnreachableCollector,
 )
 
@@ -411,3 +412,23 @@ def test_a_wrong_clock_never_makes_fresh_records_prunable(
     _stop(emitter)
     _stop(emitter)
     assert sum("clock_jump" in r.message for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("content_type", ["application/x-protobuf", "application/json"])
+def test_a_record_the_collector_rejects_is_not_shipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str
+) -> None:
+    """HTTP 200 with `partial_success.rejected_log_records`, over a real socket."""
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    cli = ["compliance", "ship", "--root", str(tmp_path), "--serial", "SO101-0042", "--endpoint"]
+    with RejectingPlane(content_type, "unknown schema_version [9.9]").serving() as plane:
+        result = CliRunner().invoke(app, [*cli, plane.url])
+        assert result.exit_code == 1, result.output
+        assert "shipped 0" in result.output
+        assert "unknown schema_version [9.9]" in " ".join(result.output.split())
+        assert plane.requests == 1, "a rejection is not retried"
+        plane.reason = ""  # the plane is upgraded
+        result = CliRunner().invoke(app, [*cli, plane.url])
+    assert result.exit_code == 0, result.output
+    assert "shipped 4" in result.output

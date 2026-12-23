@@ -73,6 +73,7 @@ __all__ = [
     "hold",
     "prunable",
     "records",
+    "refuse_partial_success",
     "ship",
     "verify",
 ]
@@ -548,7 +549,8 @@ def ship(
     A line that is not a record this version can read never holds back the ones after it: it
     is skipped, kept under ``skipped`` in ``ship.state``, tried again on every run (a newer
     release may read it) and named to ``on_problem`` each time, as is a segment with fewer
-    lines than were shipped.
+    lines than were shipped. ``refuse_partial_success`` makes an HTTP collector's rejected
+    records count as refused.
     """
     from opentelemetry.sdk._logs import LoggerProvider, ReadableLogRecord
     from opentelemetry.sdk._logs.export import LogRecordExportResult, SimpleLogRecordProcessor
@@ -615,3 +617,40 @@ def ship(
         _save_ship_state(root, state)
         provider.shutdown()
     return sent
+
+
+def refuse_partial_success(exporter: Any, on_problem: Callable[[str], None]) -> None:
+    """Make an OTLP/HTTP log exporter fail when the collector rejected records.
+
+    A collector may answer 200 with ``partial_success.rejected_log_records`` (a record of a
+    schema it does not know yet). The OpenTelemetry exporter reads only the status, so
+    ``ship`` would count the record as delivered. This turns such an answer into a 422, which
+    is not retried, and passes the collector's reason to ``on_problem``. Nothing to do for a
+    gRPC exporter: it drops the answer before anyone can read it.
+    """
+    session = getattr(exporter, "_session", None)
+    if session is None:
+        return
+
+    def check(resp: Any, *_: Any, **__: Any) -> None:
+        from google.protobuf import json_format
+        from google.protobuf.message import DecodeError
+        from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
+            ExportLogsServiceResponse,
+        )
+
+        answer = ExportLogsServiceResponse()
+        try:
+            if "json" in resp.headers.get("content-type", ""):
+                json_format.Parse(resp.content, answer, ignore_unknown_fields=True)
+            else:
+                answer.ParseFromString(resp.content)
+        except (DecodeError, json_format.ParseError):
+            return  # not an OTLP answer: the status alone decides, as before
+        if resp.ok and answer.partial_success.rejected_log_records > 0:
+            why = answer.partial_success.error_message or "no reason given"
+            on_problem(f"the collector rejected a record: {why}")
+            resp.status_code = 422
+            resp.reason = f"rejected: {why}"
+
+    session.hooks["response"].append(check)

@@ -130,11 +130,13 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |
 | `prune [--dry-run]` | Delete what is past retention, recording each deletion |
-| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when a line is unreadable (named on every run; the lines after it still go) |
+| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector rejected a record (it stops there and tries again next time) or a line is unreadable (named on every run; the lines after it still go) |
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
-for a hosted collector goes in the headers variable.
+for a hosted collector goes in the headers variable. Use `http/protobuf` with a collector that
+can reject single records: over gRPC the OpenTelemetry exporter does not pass that answer on, so
+a rejected record counts as shipped.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.
