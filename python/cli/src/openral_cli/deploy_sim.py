@@ -961,7 +961,7 @@ def _capability_matched_manifests(
     repo_root: Path,
     description: RobotDescription,
     *,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> list[RSkillManifest]:
     """In-tree rSkill manifests that match this robot's reasoner palette.
 
@@ -1105,7 +1105,7 @@ def _preflight_reward_vram_fit(  # noqa: PLR0912, PLR0915  # reason: linear per-
     description: RobotDescription,
     reward_manifest_path: str,
     gpu_budget_gb: float,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> list[str]:
     """Fail fast before launch when the reward model would leave nothing runnable.
 
@@ -3903,7 +3903,7 @@ def _preflight_palette_deps(  # noqa: PLR0912, PLR0915  # reason: linear flow â€
     *,
     repo_root: Path,
     robot_yaml: Path,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> None:
     """Prompt to install missing extras before the reasoner palette empties.
 

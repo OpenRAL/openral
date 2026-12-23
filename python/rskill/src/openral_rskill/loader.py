@@ -53,6 +53,7 @@ from openral_core.exceptions import (
     ROSError,
     ROSRuntimeError,
 )
+from openral_core.licensing import ALLOW_NONCOMMERCIAL_ENV, license_blocks_loading
 from openral_core.schemas import (
     EXECUTE_RSKILL_KINDS,
     ComputeSpec,
@@ -84,15 +85,11 @@ DEFAULT_REGISTRY_PATH: Path = _DATA_HOME / "rskills.json"
 # rskill.yaml from the HF Hub every time a config references it).
 _RSKILL_MANIFEST_CACHE: dict[str, RSkillManifest] = {}
 
-# ── Environment variable that gates non-commercial weights ────────────────────
-
-_ALLOW_NONCOMMERCIAL_ENV = "OPENRAL_ALLOW_NONCOMMERCIAL"
 # Fail-closed switch for operators who require verified provenance.  Skill
 # signature verification (sigstore) is not yet implemented; when this
 # is set to "1", the loader refuses to load any skill rather than silently
 # trusting unverified weights.  CLAUDE.md §1.1 (safety beats helpfulness).
 _REQUIRE_SIGNED_ENV = "OPENRAL_REQUIRE_SIGNED_SKILLS"
-"""Set to ``"1"`` to acknowledge non-commercial research use of restricted weights."""
 
 # The explicit embodiment-agnostic wildcard. An rSkill that runs on
 # every embodiment — perception kinds (detector / vlm / reward) and ``playbook``
@@ -1066,19 +1063,18 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             return
 
         if not manifest.is_commercial_use_allowed:
-            allow_env = os.environ.get(_ALLOW_NONCOMMERCIAL_ENV, "0")
-            if commercial_use and allow_env != "1":
+            if license_blocks_loading(lic, commercial_deployment=commercial_use):
                 raise ROSConfigError(
                     f"rSkill '{manifest.name}' uses non-commercial weights "
                     f"(license posture '{lic.value}'). "
                     "Commercial deployment is blocked per CLAUDE.md §1.9. "
-                    f"For research use only, set: export {_ALLOW_NONCOMMERCIAL_ENV}=1"
+                    f"For research use only, set: export {ALLOW_NONCOMMERCIAL_ENV}=1"
                 )
             log.warning(
                 "rskill.non_commercial_override",
                 repo=manifest.name,
                 license=lic.value,
-                env=_ALLOW_NONCOMMERCIAL_ENV,
+                env=ALLOW_NONCOMMERCIAL_ENV,
                 note="Non-commercial weights loaded; ensure research-only deployment.",
             )
 

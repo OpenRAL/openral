@@ -468,7 +468,7 @@ def build_tool_palette(
     robot_capabilities: RobotCapabilities,
     sensor_ids: Iterable[str] = (),
     node_ids: Iterable[str] = (),
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
     spatial_memory_available: bool = False,
     places_only: bool = False,
     detector_available: bool = False,
@@ -493,12 +493,8 @@ def build_tool_palette(
        GStreamer tee consumer; ``vlm`` / ``reward`` / ``playbook`` are S2
        components the reasoner queries or reads. Detectors are still surfaced,
        as coverage or ``locate_in_view`` options, never as tools.
-    4. If ``commercial_deployment`` is ``True``, the skill's license
-       posture allows commercial use
-       (``RSkillManifest.is_commercial_use_allowed``). Defense in
-       depth: ``ral skill install`` gates at install time too
-       (CLAUDE.md §1.9), but the palette filter prevents a smuggled
-       weights cache from reaching production.
+    4. The runner would load it under its license
+       (``openral_core.license_blocks_loading``, the rule the runner applies).
 
     Each included skill becomes an ``RSkillToolEntry`` carrying the
     manifest's ``description`` + ``actions`` + ``objects`` + ``scenes``,
@@ -513,8 +509,8 @@ def build_tool_palette(
         node_ids: Lifecycle-peer node ids known to the deployment;
             forwarded verbatim.
         commercial_deployment: When ``True`` filters out non-commercial
-            skills (e.g. NVIDIA GR00T weights). Defaults to ``False``
-            (research / lab deployment).
+            skills (e.g. GR00T N1.5 weights). ``None`` (default) reads
+            ``OPENRAL_COMMERCIAL_DEPLOYMENT``, as the runner does.
         spatial_memory_available: When ``True`` the palette advertises the
             read-only ``recall_object`` / ``resolve_place`` query tools;
             set by the reasoner when a ``SpatialMemory`` backend is wired.

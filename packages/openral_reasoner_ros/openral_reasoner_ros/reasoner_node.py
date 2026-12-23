@@ -925,9 +925,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             palette; ``None`` leaves the palette fixed and logs a warning on
             each refresh event.
         commercial_deployment: Forwarded to ``build_tool_palette`` on every
-            refresh — when ``True``, skills with
-            ``RSkillManifest.is_commercial_use_allowed`` ``False`` are
-            filtered out (defense-in-depth, CLAUDE.md §1.9).
+            refresh: ``True`` drops the skills the runner would refuse for
+            their license. ``None`` reads ``OPENRAL_COMMERCIAL_DEPLOYMENT``.
     """
 
     def __init__(  # noqa: PLR0915  # reason: lifecycle node wires many subsystems in one ctor; one attr over the 50-statement threshold
@@ -938,7 +937,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         client: ToolUseClient | None = None,
         palette: ToolPalette | None = None,
         robot_capabilities: RobotCapabilities | None = None,
-        commercial_deployment: bool = False,
+        commercial_deployment: bool | None = None,
         spatial_memory: SpatialMemoryQuerier | None = None,
     ) -> None:
         """Initialise without rclpy I/O; resources opened in on_configure.
