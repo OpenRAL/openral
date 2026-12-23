@@ -67,7 +67,12 @@ def _status(node: Any, *, latched: bool, drop: str, epoch: int) -> None:
     from openral_msgs.msg import SafetyStatus
 
     node._on_safety_status(
-        SafetyStatus(latched=latched, drop_reason=getattr(SafetyStatus, drop), stop_epoch=epoch)
+        SafetyStatus(
+            latched=latched,
+            drop_reason=getattr(SafetyStatus, drop),
+            stop_epoch=epoch,
+            never_stopped=not latched and epoch == _EPOCH,
+        )
     )
 
 
@@ -430,6 +435,47 @@ def _asked_first(node: Any) -> bool:
         and "I will not move until you tell me to" in said
         and _TASK in said
     )
+
+
+def test_a_go_does_not_count_when_the_kernel_may_have_been_stopped_before(start: Any) -> None:
+    """Stopped and reset before the reasoner came up; an older kernel reads the same."""
+    from openral_msgs.msg import SafetyStatus
+
+    node = start("go")
+    node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH))
+    _start_prompt(node)
+    assert _asked_first(node)
+
+
+def test_a_start_prompt_waits_for_the_kernel(start: Any) -> None:
+    """Until the kernel is heard, nobody knows whether the robot was stopped."""
+    node = start("go")
+    _start_prompt(node)
+    assert node._renderer.mission is None and not node._tick_in_flight
+    assert node.record.read_text().strip() == "go"
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
+
+    stopped = start("go")
+    _start_prompt(stopped)
+    _status(stopped, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH)
+    _status(stopped, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    assert _asked_first(stopped)
+
+
+@pytest.mark.parametrize("by", ["deactivated", "told-otherwise"])
+def test_a_waiting_start_prompt_can_be_overtaken(start: Any, by: str) -> None:
+    node = start("go")
+    _start_prompt(node)
+    if by == "deactivated":
+        node.trigger_deactivate()
+        node.trigger_activate()
+    else:
+        _prompt(node, "wave at me")
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    mission = node._renderer.mission
+    assert mission is None if by == "deactivated" else mission.active().text == "wave at me"
 
 
 @pytest.mark.parametrize(

@@ -1488,6 +1488,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._ladder_state_path: pathlib.Path | None = None
         self._start_record: StartRecord | None = None
         self._safety_status_at_s: float | None = None  # monotonic; None: none seen
+        # A real robot's start prompt that came before the kernel's first status.
+        self._early_start_prompt: Any = None
         self._safety_status_sub: Any = None  # rclpy Subscription, untyped
         # A spent object-query recovery budget stays stopped across ticks and restarts
         # until a genuine operator goal replaces the mission.
@@ -2063,6 +2065,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # First: a prompt/failure callback landing after this point must not
         # start a fresh tick (it would capture the bumped generation below).
         self._is_active = False
+        self._early_start_prompt = None
         if self._tick_timer is not None:
             self._tick_timer.cancel()
             self._tick_timer = None
@@ -2095,6 +2098,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._core = None
         self._occupancy_grid = None
         self._safety_status_at_s = None
+        self._early_start_prompt = None
         self._renderer = ContextRenderer(now_ns=self._now_ns)
         # Drop the spatial memory this node built; a re-configure rebuilds it from the
         # parameters instead of mistaking it for an injected backend.
@@ -2737,7 +2741,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         The start prompt of ``openral deploy`` on a real robot is an operator's word only
         when a person started this run after a clean one (``StartRecord``), and only once.
-        Otherwise it is the mission the operator is asked about.
+        Otherwise it is the mission the operator is asked about. It waits for the kernel's
+        first status: only that says whether the robot was stopped since the person typed it.
         """
         # frame_id is the canonical "who sent this"; prompt_router rewrites it to
         # the source name (cli/dashboard/auto) for external sources and preserves
@@ -2747,13 +2752,13 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         source = str(getattr(msg.header, "frame_id", "") or "")
         # Asked before this prompt arrived: then a prompt without ``new_goal`` is the reply.
         asked = self._renderer.awaiting_operator is not None
-        if is_startup_prompt(msg.metadata_json) and not self._may_start():
-            self._on_unattended_start(msg)
+        if is_startup_prompt(msg.metadata_json) and self._start_prompt_waits(msg):
             return
         operator = is_operator_prompt(source)
         hold = self._renderer.operator_hold
         reply = self._read_operator_words(msg) if operator else None
         if operator:
+            self._early_start_prompt = None  # replaced by what they say now
             # The operator spoke: whatever the reasoner asked them is answered (#660).
             self._renderer.awaiting_operator = None
             self._operator_wait_since = None  # the same question asked again waits anew
@@ -2892,15 +2897,31 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 "I was started with a goal, but I cannot tell that a person is here."
             )
 
+    def _start_prompt_waits(self, msg: Any) -> bool:
+        """Whether the start prompt waits, for the kernel or for the operator (then asked)."""
+        if self._safety_status_at_s is None and not self._in_sim():
+            self._early_start_prompt = msg
+            self.get_logger().info("start prompt kept until the safety kernel is heard")
+            return True
+        if self._may_start():
+            return False
+        self._on_unattended_start(msg)
+        return True
+
     def _may_start(self) -> bool:
         """Whether a start prompt may move the robot: always in sim, else on a person's go."""
-        if self.get_parameter("hal_mode").get_parameter_value().string_value == "sim":
+        if self._in_sim():
             return True
         return self._start_record is not None and self._start_record.take_go()
+
+    def _in_sim(self) -> bool:
+        return self.get_parameter("hal_mode").get_parameter_value().string_value == "sim"
 
     def _note_kernel_state(self, msg: Any) -> bool:
         """Feed a kernel status to the operator hold; ``True`` when it reports a new stop."""
         self._safety_status_at_s = time.monotonic()
+        if not getattr(msg, "never_stopped", False):
+            self._revoke_go()  # stopped before this node could hear it, or not known
         return self._renderer.operator_hold.note_status(
             latched=bool(msg.latched),
             jogging=int(msg.drop_reason)
@@ -2953,6 +2974,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._on_tick(force=True, tier="A", trigger="safety_latched")
         if hold.releasable and (stopped or not was_releasable):
             self._ask_operator_to_resume()
+        early, self._early_start_prompt = self._early_start_prompt, None
+        if early is not None:
+            self._on_prompt(early)
 
     def _on_stop_held(self) -> None:
         """A stop armed the operator hold: drop what has not reached the runner yet.
@@ -2961,13 +2985,18 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         accepted late is cancelled in ``_on_execute_rskill_goal_response``. The go a person
         gave this start is void: their start prompt, arriving later, was typed before the stop.
         """
-        if self._start_record is not None:
-            try:
-                self._start_record.revoke()
-            except OSError as exc:
-                self.get_logger().warning(f"start record: {exc}; the go is void in memory only")
+        self._revoke_go()
         self._abandon_execute_server_wait()
         self._persist_ladder_state()
+
+    def _revoke_go(self) -> None:
+        """Void the go a person gave this start; their start prompt then asks."""
+        if self._start_record is None:
+            return
+        try:
+            self._start_record.revoke()
+        except OSError as exc:
+            self.get_logger().warning(f"start record: {exc}; the go is void in memory only")
 
     def _ask_operator_to_resume(
         self, why: str = "The stop is released.", *, always: bool = False

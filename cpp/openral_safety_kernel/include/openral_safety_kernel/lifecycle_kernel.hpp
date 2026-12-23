@@ -1332,6 +1332,9 @@ private:
   // again); a foreign /openral/estop counts on receipt. Carried on SafetyStatus.stop_epoch
   // and every EstopCleared, so a HAL or runner refuses a release older than a stop it holds.
   std::uint64_t stop_epoch_{0};
+  // Whether a stop was in effect at any time since this process started. Never cleared: not
+  // by a reset, not by a reconfigure. Carried, negated, on SafetyStatus.never_stopped.
+  bool ever_stopped_{false};
   std::uint64_t chunks_passed_{0};
   std::uint64_t chunks_dropped_{0};
   std::uint64_t chunks_scaled_{0};

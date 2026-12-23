@@ -2975,6 +2975,92 @@ TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
   EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_NONE);
 }
 
+// A node that starts late learns from the status alone that the robot was stopped before it
+// could listen: a reset, a deactivation and a reconfigure all leave never_stopped false.
+TEST_F(LifecycleKernelTest, AStopIsRememberedOnTheStatusUntilTheProcessEnds) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_never_stopped", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");
+  const auto ok = osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+  ASSERT_EQ(node->on_configure(unconf), ok);
+
+  rclcpp::Node helper("never_stopped_helper");
+  StatusSpy spy(helper);
+  auto estop_pub = helper.create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+
+  ASSERT_EQ(node->on_activate(inactive), ok);
+  spin_until(exec, [&] { return spy.size() > 0; });
+  ASSERT_GT(spy.size(), 0U);
+  EXPECT_TRUE(spy.latest().never_stopped);
+
+  spin_until(exec, [&] { return estop_pub->get_subscription_count() > 0; });
+  estop_pub->publish(std_msgs::msg::Empty{});
+  spin_until(exec, [&] { return spy.latest().latched; });
+  ASSERT_TRUE(spy.latest().latched);
+  EXPECT_FALSE(spy.latest().never_stopped);
+
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] { return !spy.latest().latched; });
+  ASSERT_FALSE(spy.latest().latched);
+  EXPECT_FALSE(spy.latest().never_stopped) << "a reset does not undo that it was stopped";
+
+  ASSERT_EQ(node->on_deactivate(active), ok);
+  ASSERT_EQ(node->on_cleanup(inactive), ok);
+  ASSERT_EQ(node->on_configure(unconf), ok);
+  const auto before = spy.size();
+  ASSERT_EQ(node->on_activate(inactive), ok);
+  spin_until(exec, [&] { return spy.size() > before; });
+  ASSERT_GT(spy.size(), before);
+  EXPECT_FALSE(spy.latest().never_stopped) << "nor does a reconfigure";
+}
+
+// A stop heard before activation is remembered although nothing was published then.
+TEST_F(LifecycleKernelTest, AStopResetBeforeActivationIsStillReported) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stopped_inactive", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  const auto ok = osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+  ASSERT_EQ(node->on_configure(unconf), ok);
+
+  rclcpp::Node helper("stopped_inactive_helper");
+  StatusSpy spy(helper);
+  auto estop_pub = helper.create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+  spin_until(exec, [&] { return estop_pub->get_subscription_count() > 0; });
+  estop_pub->publish(std_msgs::msg::Empty{});
+  spin_until(exec, [&] { return node->fault_latched(); });
+  ASSERT_TRUE(node->fault_latched());
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] { return !node->fault_latched(); });
+  ASSERT_FALSE(node->fault_latched());
+
+  ASSERT_EQ(node->on_activate(inactive), ok);
+  spin_until(exec, [&] { return spy.size() > 0; });
+  ASSERT_GT(spy.size(), 0U);
+  EXPECT_FALSE(spy.latest().latched);
+  EXPECT_FALSE(spy.latest().never_stopped);
+}
+
 // ADR-0140: every foreign /openral/estop advances SafetyStatus.stop_epoch by one, and an
 // accepted reset publishes /openral/estop_cleared naming the newest stop it covers. Only
 // the kernel publishes the release; a HAL or runner holding a newer stop refuses it.
