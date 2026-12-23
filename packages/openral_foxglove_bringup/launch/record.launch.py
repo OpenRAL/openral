@@ -28,8 +28,9 @@ from __future__ import annotations
 
 import time
 
-from launch import LaunchDescription
+from launch import Condition, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from openral_foxglove_bringup.topics import BUCKET1_TOPIC_WHITELIST
 
@@ -52,7 +53,7 @@ def generate_launch_description() -> LaunchDescription:
             description=(
                 "Set true when a /clock is published (deploy-sim) so "
                 "bag timestamps align with sim time and the replay scrubber "
-                "matches the original session."
+                "matches the original session. Nothing is recorded until the first /clock."
             ),
         ),
     ]
@@ -63,20 +64,30 @@ def generate_launch_description() -> LaunchDescription:
     # single source of truth in ``topics.py``, never edited here.
     _regex_alternation = "|".join(BUCKET1_TOPIC_WHITELIST)
 
-    recorder = ExecuteProcess(
-        cmd=[
-            "ros2",
-            "bag",
-            "record",
-            "--storage",
-            "mcap",  # -s mcap: Foxglove's native format for offline replay
-            "--output",
-            output_dir,
-            "--regex",
-            _regex_alternation,
-        ],
-        output="screen",
-        name="openral_mcap_recorder",
-    )
+    def recorder(clock: list[str], condition: Condition) -> ExecuteProcess:
+        return ExecuteProcess(
+            cmd=[
+                "ros2",
+                "bag",
+                "record",
+                "--storage",
+                "mcap",  # -s mcap: Foxglove's native format for offline replay
+                "--output",
+                output_dir,
+                "--regex",
+                _regex_alternation,
+                *clock,
+            ],
+            output="screen",
+            name="openral_mcap_recorder",
+            condition=condition,
+        )
 
-    return LaunchDescription([*args, recorder])
+    use_sim_time = LaunchConfiguration("use_sim_time")
+    return LaunchDescription(
+        [
+            *args,
+            recorder([], UnlessCondition(use_sim_time)),
+            recorder(["--use-sim-time"], IfCondition(use_sim_time)),
+        ]
+    )
