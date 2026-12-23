@@ -37,9 +37,11 @@ In priority order. When two conflict, the earlier wins.
 
 ## 2. Coding Standards
 
-**Python 3.12 only** (`pyproject.toml` pins `>=3.12,<3.13`). `mypy --strict` must pass; no `Any` without `# type: ignore[<rule>] # reason: <why>`. **Pydantic v2** for every schema/config/manifest/external interface; plain `dataclass` only inside a single non-boundary module. **Async-first** at the application boundary; sync for hot loops. No `time.sleep` in coroutines, no blocking I/O on the event loop. Absolute imports inside the workspace. Raise typed `ROSError` subclasses (§3); never `except Exception: pass`; never silence `ROSSafetyViolation`. `structlog` only, OTel handler; no INFO logs at import; no tensors at INFO. f-strings (no `%`-format outside the logger). Google-style docstrings with runnable `Example` for user-facing behavior. Line length 100. `_private` modules are not API; `__init__` re-exports are.
+Formatting, import order, docstring style and naming are enforced by ruff, clang-format and clang-tidy; `just lint` runs the Python side. What the tools do not decide:
 
-**C++17 minimum** (C++20 where ROS 2 distro allows). `clang-format` LLVM 100 col; `clang-tidy` with `cppcoreguidelines-*`, `bugprone-*`, `performance-*`, `readability-*`. No raw `new`/`delete`. No exceptions across the safety-kernel boundary — use `Result<T,E>` / `std::expected`. Realtime code: no allocations in hot loops, no `std::cout`, no `std::string` ops, pre-reserved containers, lock-free queues. Include order: own → C system → C++ std → other libs → ROS → project.
+**Python 3.12 only.** `mypy --strict` must pass; no `Any` without `# type: ignore[<rule>] # reason: <why>`. **Pydantic v2** for every schema/config/manifest/external interface; plain `dataclass` only inside a single non-boundary module. **Async-first** at the application boundary; sync for hot loops. Absolute imports inside the workspace. Raise typed `ROSError` subclasses (§5); no `except Exception: pass`. `structlog` only, OTel handler; no INFO logs at import; no tensors at INFO. User-facing docstrings carry a runnable `Example`. `_private` modules are not API; `__init__` re-exports are.
+
+**C++17 minimum** (C++20 where ROS 2 distro allows). No raw `new`/`delete`. No exceptions across the safety-kernel boundary — use `Result<T,E>` / `std::expected`. Realtime code: no allocations in hot loops, no `std::cout`, no `std::string` ops, pre-reserved containers, lock-free queues.
 
 **ROS 2:** Lifecycle nodes for anything stateful. QoS by data class — sensors `BEST_EFFORT, VOLATILE, KEEP_LAST=5–10`; control `RELIABLE, VOLATILE, KEEP_LAST=1`; description/static `RELIABLE, TRANSIENT_LOCAL, KEEP_LAST=1`; safety/e-stop `RELIABLE, VOLATILE, KEEP_LAST=10`; action feedback `BEST_EFFORT`. Actions for >100 ms or cancellable work; services for instantaneous queries; topics for streams. Composable nodes for intra-process zero-copy. TF2 is the only source of coordinate frames — never inline a 4×4 matrix, never hardcode a `frame_id`. Middleware: Cyclone default (the dev and inference images set `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`; a bare host without it falls back to ROS's Fast-DDS); Zenoh for fleet/cloud/wireless, also selected via `RMW_IMPLEMENTATION`.
 
@@ -66,7 +68,7 @@ Adding, removing, renaming, or moving a responsibility between layers requires r
 
 **VLA license matrix.** Per-family code and weight licenses, posture values and opt-in env vars are in [`docs/reference/vla_compatibility.md`](docs/reference/vla_compatibility.md) §7 (normative); runtime pins and measured VRAM/latency are in §6 there and in [`docs/reference/aarch64-support.md`](docs/reference/aarch64-support.md). Look the exact checkpoint version up: one family can hold both commercial and non-commercial weights. Quantize for target; action chunks not single actions; embodiment tags must match `RobotCapabilities.embodiment_tags`; latency budget is contractual.
 
-**Safety.** Touching `packages/openral_safety/` or `cpp/openral_safety_kernel/` requires (a) safety-WG reviewer, (b) an update to the safety hazard log (private `OpenRAL/management` repo), (c) tests proving the new behavior is at least as conservative. **Never** add a flag that disables safety. **Never** add a debug mode that bypasses E-stop. **Never** add a path where a Python crash leaves motors energized. Python proposes; C++ disposes.
+**Safety.** Touching `packages/openral_safety/` or `cpp/openral_safety_kernel/` requires (a) safety-WG reviewer, (b) an update to the safety hazard log (private `OpenRAL/management` repo), (c) tests proving the new behavior is at least as conservative. Do not add a flag that disables safety, a debug mode that bypasses E-stop, or a path where a Python crash leaves motors energized: the kernel is the last check before a physical robot moves near people, so it has to hold when everything above it is wrong. Python proposes; C++ disposes.
 
 **Reasoner & dispatch.** LLM tool calls are Pydantic structured output via the provider's tool-use API — no free-form JSON. Tool palette generated from the local skill registry, rebuilt on `/openral/skill_registry_changed`. Bounded replanning ladder (per-kind cap in `ReasonerCore`): retry → param-tweak → substitute-skill → goal-replan → human-handoff. LLM selection is model-first (ADR-0088): `OPENRAL_REASONER_MODEL` names a curated entry in `openral_core.REASONER_MODELS`, `OPENRAL_REASONER_ENDPOINT` is the orthogonal location override, and dialect/auth/hosting defaults come from the registry. Registry membership means the model cleared OpenRAL's robotics tool-calling contract; an entry that has not is `measured=False` and must warn, as must an uncurated raw model id. No hidden library default. The model list, named endpoints, timeouts and local-model setup are in [`packages/openral_reasoner_ros/README.md`](packages/openral_reasoner_ros/README.md). Local/edge dispatch ships in the open reasoner (Apache-2.0); fleet/cloud dispatch is OpenRAL Pro. Deadline fallback mandatory. No PII in cloud logs without consent.
 
@@ -80,15 +82,15 @@ Check [`docs/decisions.md`](docs/decisions.md) when the change touches a layer, 
 
 ### 4.2 Implementing a feature
 
-1. **Plan** in 3–10 bullets in the PR description before coding. Layer boundary → record the decision in the private management decision log first.
-2. **`grep -rn <symbol> docs/methods/`** for the helper you're about to write.
-3. **Schemas first** if a typed contract is touched; validate against a real fixture.
-4. **Tests first** for actuation-path code; TDD required for safety-touching code.
-5. **Smallest viable PR.** >800 lines needs maintainer pre-approval.
-6. **Pre-existing errors → separate prior `fix(...)` commit** on the same branch (§1.15).
-7. **Update docs in the same PR** (§1.14).
-8. **Conventional Commits** (`feat(skill): …`, `fix(safety): …`). Squash on merge only when the branch is a single logical change. The type is load-bearing: it decides the next release's SemVer segment (`fix` → patch, `feat` → minor, `!`/`BREAKING CHANGE:` → minor while <1.0) and whether the change reaches `CHANGELOG.md` — `docs/test/style/ci/build/chore` are silent on both counts.
-9. **Run full local CI** before pushing: `just lint && just test` plus the relevant `just sim-<suite>` recipe (`sim-eval`, `sim-libero`, `sim-metaworld`, `sim-audit`, …) where applicable.
+A change is done when all of this is true; the order is yours, except where a rule says "first".
+
+- The decision is recorded in the private management log first if it crosses a layer boundary (§3).
+- Typed contracts change schema first, and the schema validates against a real fixture (§1.6).
+- Actuation-path code has tests in the same PR (§1.7). Safety-touching code is test-driven: write the failing test first.
+- You searched `docs/methods/` before writing a helper (§1.13), docs moved with the code (§1.14), and pre-existing errors have their own prior `fix(...)` commit (§1.15).
+- The PR is the smallest viable one, with the plan in its description. More than 800 lines needs maintainer pre-approval.
+- `just lint && just test` pass, plus the `just sim-*` recipe that covers the change (`sim-eval <config>` is the canonical one). If something could not run, say so in the PR.
+- Commits are **Conventional Commits** (`feat(skill): …`, `fix(safety): …`), because the type decides the next release: `fix` → patch, `feat` → minor, `!`/`BREAKING CHANGE:` → minor while <1.0. `docs/test/style/ci/build/chore` neither bump the version nor reach `CHANGELOG.md`. Squash on merge only when the branch is a single logical change.
 
 ### 4.3 Repo state map
 
@@ -102,25 +104,15 @@ The checklist is [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPL
 
 ## 5. Exception Hierarchy (use these, do not invent)
 
-```python
-ROSError                            # base
-├─ ROSConfigError                   # bad manifest, missing weights, invalid YAML
-├─ ROSCapabilityMismatch            # skill needs lidar; robot lacks it
-├─ ROSRuntimeError                  # ROSQuantizationError, ROSGPUMemoryError
-├─ ROSSafetyViolation               # ROSWorkspaceViolation, ROSForceLimitExceeded, ROSCollisionImminent, ROSEStopRequested
-├─ ROSPerceptionStale               # sensor older than deadline; ROSObjectNotInMemory
-├─ ROSPlanningError                 # ROSReasonerInvalidPlan
-├─ ROSFleetError                    # ROSDispatchUnavailable, ROSDeadlineMissed
-└─ ROSRskillGoalSatisfied           # typed completion signal from a wrapped-ROS rSkill (not a failure)
-```
+The hierarchy is [`python/core/src/openral_core/exceptions.py`](python/core/src/openral_core/exceptions.py), rooted at `ROSError`; raise the most specific subclass that fits. `ROSRskillGoalSatisfied` is a typed completion signal from a wrapped-ROS rSkill, not a failure.
 
-`ROSSafetyViolation` is **never** caught except at the safety supervisor boundary, where it triggers E-stop + structured incident log.
+`ROSSafetyViolation` is caught only at the safety supervisor boundary, where it triggers E-stop + a structured incident log. Catching it anywhere else hides the violation from the one component that stops the robot.
 
 ---
 
 ## 6. When in doubt
 
-Default to **safer → more typed → more observable → smaller → closer to convention**. Propose deviations from this file as a recorded decision or discussion, not a commit. STOP if you are about to disable a safety check, fake a benchmark number, bundle closed-source weights, add a new top-level package without recording the decision, refactor across all seven layers in one PR, or ship code you haven't run.
+Default to **safer → more typed → more observable → smaller → closer to convention**. Propose deviations from this file as a recorded decision or discussion, not a commit. Stop and ask if you are about to disable a safety check, fake a benchmark number, bundle closed-source weights, add a new top-level package without recording the decision, refactor across all seven layers in one PR, or ship code you haven't run.
 
 ---
 
