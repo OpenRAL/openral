@@ -9,7 +9,6 @@ node's half (topics to ``OperatorHold``) is
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 from openral_core import (
@@ -29,11 +28,6 @@ from openral_reasoner.core import PreparedTick, ReasonerCore, ReasonerTickResult
 from openral_reasoner.mission import MissionState
 from openral_reasoner.operator_hold import OperatorHold
 from openral_reasoner.palette import build_tool_palette
-from openral_reasoner.persistence import (
-    ReasonerLadderState,
-    load_ladder_state,
-    save_ladder_state,
-)
 
 from tests.integration.fakes.fake_llm import FakeToolUseClient
 
@@ -216,15 +210,3 @@ def test_a_reset_with_nothing_latched_holds_nothing() -> None:
     rig = _Rig()
     rig.cleared(reason="not_latched")
     assert not rig.renderer.operator_hold.held
-
-
-def test_the_hold_survives_a_reasoner_restart(tmp_path: Any) -> None:
-    path = tmp_path / "ladder.json"
-    save_ladder_state(
-        path, ReasonerLadderState(mission=MissionState(["pick the cube"]), operator_hold=True)
-    )
-    restored = load_ladder_state(path)
-    assert restored is not None and restored.operator_hold
-    path.write_text('{"schema_version": "0.1", "mission": null}')  # written before the field
-    old = load_ladder_state(path)
-    assert old is not None and not old.operator_hold

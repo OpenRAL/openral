@@ -53,8 +53,9 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   stop is dropped (`stopped_in_flight`), and so is a dispatch that has not reached the
   runner. While the stop is latched the model may still talk to the operator, not move. A
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
-  the mission ends as blocked. The hold survives a reasoner restart when
-  `ladder_state_path` is set.
+  the mission ends as blocked. A restarted
+  reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
+  know whether the robot was stopped and reset while it was down.
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the

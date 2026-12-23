@@ -6,6 +6,9 @@ in the cell. So a stop arms this hold, and only an operator prompt that arrives 
 kernel is running again (not latched, no operator jog open) releases it. The mission stays
 in memory; ``ReasonerCore`` sends nothing while the hold stands.
 
+A restarted reasoner cannot know what it missed, and a restarted kernel counts stops from a
+new base, so an unfinished mission it restores is held too.
+
 Pure (no rclpy) and not thread-safe: the node feeds it from its executor thread.
 """
 
@@ -59,7 +62,7 @@ class OperatorHold:
         return self._generation
 
     def arm(self) -> None:
-        """Hold now (a stop, or a held mission restored after a restart)."""
+        """Hold now (a stop, or an unfinished mission restored after a restart)."""
         self._held = True
         self._generation += 1
 

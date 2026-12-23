@@ -10,8 +10,10 @@ covers the core. Gated like the rest of the live tier::
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -136,3 +138,48 @@ def test_a_stop_drops_a_dispatch_that_has_not_reached_the_runner(node: Any) -> N
         call, 2, 0.0, SimpleNamespace(result=lambda: handle), None
     )
     assert cancelled == [True]
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["this-version", "older-snapshot"])
+def test_a_restored_mission_waits_for_the_operator(tmp_path: Path, older: bool) -> None:
+    """The stop, its reset and a kernel restart may all have happened while it was down."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_core import ExecuteRskillTool
+    from openral_msgs.msg import SafetyStatus
+    from openral_reasoner import MissionState, ToolPalette
+    from openral_reasoner.persistence import ReasonerLadderState, save_ladder_state
+    from openral_reasoner_ros import ReasonerNode
+    from rclpy.parameter import Parameter
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    path = tmp_path / "ladder.json"
+    save_ladder_state(path, ReasonerLadderState(mission=MissionState(["pick the cube", "wave"])))
+    if older:  # 0.1 as first shipped: only the mission
+        kept = json.loads(path.read_text())
+        path.write_text(json.dumps({k: kept[k] for k in ("schema_version", "mission")}))
+    client = FakeToolUseClient(
+        responses=[ExecuteRskillTool(rskill_id=_SKILL, prompt="pick the cube")] * 8
+    )
+    rclpy.init()
+    try:
+        node = ReasonerNode(
+            client=client,
+            palette=ToolPalette(execute_rskill_ids=frozenset({_SKILL})),
+            tick_hz=0.1,
+        )
+        node.set_parameters([Parameter("ladder_state_path", Parameter.Type.STRING, str(path))])
+        node.trigger_configure()
+        node.trigger_activate()
+        # Already reset, by a kernel whose count this process never saw.
+        node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH))
+        node._on_tick()
+        node._on_tick(force=True, tier="B", trigger="failure")
+        assert node._renderer.operator_hold.held
+        assert not node._tick_in_flight and client.calls == 0
+        assert "until you tell me to" in (node._renderer.awaiting_operator or "")
+        assert node._renderer.mission.active().text == "pick the cube"
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

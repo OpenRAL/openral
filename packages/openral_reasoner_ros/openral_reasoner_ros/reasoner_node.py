@@ -2022,7 +2022,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._liveness_timer = self.create_timer(1.0, self._check_liveness, clock=_STEADY_CLOCK)
         self._is_active = True
         if self._renderer.operator_hold.releasable:
-            self._ask_operator_to_resume()  # a held mission restored after a restart
+            self._ask_operator_to_resume("I restarted with an unfinished mission.")
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
 
@@ -2811,7 +2811,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._abandon_execute_server_wait()
         self._persist_ladder_state()
 
-    def _ask_operator_to_resume(self) -> None:
+    def _ask_operator_to_resume(self, why: str = "The stop is released.") -> None:
         """The robot can move again and the reasoner waits: tell the operator, once.
 
         Only when something would have run (a mission task or a queued prompt). The forced
@@ -2822,7 +2822,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if (mission is None or mission.active() is None) and not self._renderer.prompts:
             return
         self._handoff_to_operator(
-            "The stop is released. I will not move until you tell me to: send a prompt to "
+            f"{why} I will not move until you tell me to: send a prompt to "
             "continue the mission, or a new goal to replace it.",
         )
         self._on_tick(force=True, tier="A", trigger="operator_hold")
@@ -3008,7 +3008,6 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     locate_task_id=self._task_locate_budget.task_id,
                     locate_count=self._task_locate_budget.count,
                     object_query_blocked_task_id=self._object_query_blocked_task_id,
-                    operator_hold=self._renderer.operator_hold.held,
                 ),
             )
         except OSError as exc:
@@ -3019,9 +3018,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _maybe_restore_ladder_state(self) -> None:
         """Restore a persisted mission + ladder bounds at configure (crash resume).
 
-        A missing/corrupt/finished snapshot starts fresh (logged). Restoring
-        sets the mission on the renderer — the next tick resumes on the
-        restored active task instead of idling for a new operator goal.
+        A missing/corrupt/finished snapshot starts fresh (logged). A restored
+        mission is held (``OperatorHold``): the robot may have been stopped and
+        reset while this process was down, so only an operator prompt resumes it.
         """
         path = self.get_parameter("ladder_state_path").get_parameter_value().string_value
         self._ladder_state_path = pathlib.Path(path) if path else None
@@ -3043,12 +3042,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             and not restored.mission.is_complete()
         ):
             self._renderer.set_mission(restored.mission)
-            if restored.operator_hold:
-                self._renderer.operator_hold.arm()
-                self.get_logger().warning(
-                    "ladder persistence: the mission was held after a stop; waiting for an "
-                    "operator prompt"
-                )
+            self._renderer.operator_hold.arm()
             active = restored.mission.active()
             if active is not None and active.task_id == self._object_query_blocked_task_id:
                 # Its pending verdicts did not survive the restart: abandon the task at its
@@ -3058,7 +3052,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             active_txt = active.text[:60] if active is not None else "(no active task)"
             self.get_logger().info(
                 f"ladder persistence: restored mission ({len(restored.mission)} task(s), "
-                f"active={active_txt!r})",
+                f"active={active_txt!r}); waiting for an operator prompt",
             )
         elif restored.mission is not None and restored.mission.is_complete():
             # A finished mission restarts fresh (per the docstring contract) —

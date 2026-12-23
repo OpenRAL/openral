@@ -41,7 +41,7 @@ The reasoner never publishes `openral_msgs/ActionChunk`; actuation lives behind 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `tick_hz` | 0.2 | timer beat; it only runs gates |
-| `ladder_state_path` | empty (off) | JSON path; the mission ledger and every replanning bound are snapshotted after each mutation and restored at `on_configure` |
+| `ladder_state_path` | empty (off) | JSON path; the mission ledger and every replanning bound are snapshotted after each mutation and restored at `on_configure`; a restored unfinished mission waits for an operator prompt |
 | `dispatch_watchdog_s` | 30 (`<= 0` off) | bounds the dispatch phase; on expiry the node releases the busy latch, reactivates evicted peers and emits `KIND_CONTROLLER` (`state="dispatch_timeout"`) |
 | `execute_server_wait_s` | 30 (`0` fails on first miss) | how long a dispatch re-probes (every 0.25 s) for `/openral/execute_rskill` before emitting `KIND_CONTROLLER` (`state="unavailable"`) |
 | `object_tracking` | `off` | tracking mode (the deploy's `DeployRuntime.object_tracking`); when on, grasp / place declarations also carry `ObjectQuery`s |
