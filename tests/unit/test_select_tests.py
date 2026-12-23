@@ -131,6 +131,15 @@ def test_ci_runs_a_full_run_through_the_selected_targets() -> None:
     shards = [s for s in jobs["core_selected"]["strategy"]["matrix"]["shard"] if s != "isolated"]
     pick = next(s for s in jobs["core_selected"]["steps"] if s.get("id") == "shard")["run"]
     assert f"NR % {len(shards)} == k" in pick
+    # 132 files in a shard took up to 12.3 of its 15 minutes: add shards before that returns.
+    tracked = subprocess.run(
+        ["git", "ls-files", "tests/*/test_*.py", "python/*/test_*.py", "packages/*/test_*.py"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert len(tracked) / len(shards) <= 100
 
 
 def test_doc_only_change_selects_nothing() -> None:
