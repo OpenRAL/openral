@@ -112,7 +112,7 @@ class Platform(str, Enum):
     CUDA zero-copy via ``libnvbufsurface.so``.
 
     ``NVIDIA_DEEPSTREAM``: x86_64 with DeepStream (the OpenRAL Pro image,
-    ``docker/Dockerfile.pro`` FROMs ``openral:x86`` + DeepStream/NVMM/TensorRT,
+    ``docker/Dockerfile.x86-pro`` FROMs ``openral:x86`` + DeepStream/NVMM/TensorRT,
     tagged ``openral:x86-deepstream-latest``). Detected by **both**
     ``nvjpegdec`` and ``nvvideoconvert`` present. ``nvjpegdec`` decodes MJPG
     directly into ``video/x-raw(memory:NVMM)`` (only the compressed JPEG

@@ -113,6 +113,9 @@ _Gate for the release-please test short-circuit in `.github/actions/select-tests
 - `violations(base: str, head: str) -> list[str]` — Every way the `base...head` diff goes beyond a release bump. (L82)
 - `main(argv: list[str] | None = None) -> int` — CLI `BASE HEAD`; print each violation, return 1 on any. (L108)
 
+### `tools/check_wheel_install.sh`
+_Builds every `python/*` wheel, installs `openral-cli` from them into a fresh venv without `uv.lock`, then runs `openral --version` and `openral doctor`, and imports both OTLP exporters, `lerobot.policies` and, with `tools/check_wheel_imports.py` in the tree, every module of the wheels. Catches an unbounded dependency that broke us and a runtime import only the `dev` group provides. Run by `.github/workflows/wheel-install.yml` (packaging PRs, daily, before a release publishes). `UV_TORCH_BACKEND=` (empty) skips the CPU torch index._
+
 ### `tools/audit_sim_configs.py`
 _Real GPU rollout audit for every YAML under `scenes/`. Operator-driven, one episode per config; writes `outputs/audit_sim_configs.json` and prints a Markdown table (`just sim-audit`). Two modes: a full rollout, or `--check-compatibility` for a cheap in-process gate with no subprocess or GPU._
 
@@ -792,10 +795,10 @@ _Boot helper for the curated NVIDIA Cosmos 3 Edge reasoner model (`OPENRAL_REASO
 - `materialize_reasoner_view(model_dir, dest) -> Path` (L182) — build a vLLM-loadable flat view: bare-named shard symlinks + a rewritten weight index + tokenizer/config symlinks. Idempotent.
 - `resolve_served_model(model, home, *, native_edge=False) -> tuple[str, str | None]` (L265) — Resolves a repo id or local dir to a `vllm serve` target. For the Edge diffusers layout the target depends on the serving vLLM: a native-Edge-aware vLLM serves the snapshot as-is, otherwise the flattened view is required.
 - `vllm_has_native_edge_model(py) -> bool` (L230) — Asks the serving venv's own model registry whether it knows the native Edge model class, since the answer differs by platform. Fails closed to the flattened-view path on any error.
-- `build_serve_argv(*, vllm_bin, model, host, port, tool_call_parser, max_model_len, gpu_memory_utilization, enforce_eager, served_model_name=None, kv_cache_dtype="auto", max_num_seqs=4, limit_mm_per_prompt=..., kv_cache_memory_bytes=None, extra_args=()) -> list[str]` (L370) — Builds the `vllm serve` argv; `--max-model-len`, `--enforce-eager`, `--gpu-memory-utilization` and fp8 KV cache are the knobs that make an 8 GB card fit, `--kv-cache-memory-bytes` is the one a Jetson needs, and `extra_args` are appended last.
+- `build_serve_argv(*, vllm_bin, model, host, port, tool_call_parser, max_model_len, gpu_memory_utilization, enforce_eager, served_model_name=None, kv_cache_dtype="auto", max_num_seqs=4, limit_mm_per_prompt=..., kv_cache_memory_bytes=None, extra_args=()) -> list[str]` (L372) — Builds the `vllm serve` argv; `--max-model-len`, `--enforce-eager`, `--gpu-memory-utilization` and fp8 KV cache are the knobs that make an 8 GB card fit, `--kv-cache-memory-bytes` is the one a Jetson needs, and `extra_args` are appended last.
 - `serve_defaults(*, tegra) -> dict[str, object]` (L300) — Platform defaults for the four sizing flags: the 8 GB-card values off a Jetson; on one, KV in bytes, utilization 0.15, a 32K window and CUDA graphs. Weights stay BF16.
-- `pro_serve_args(*, tegra) -> list[str]` (L336) — Extra `vllm serve` flags from an OpenRAL Pro `cosmos3_serving` module (`openral.pro_modules`), via `resolve_pro_module`; `[]` when not installed, `ROSConfigError` when the module has no callable `serve_args`.
-- `main() -> int` (L452) — argparse entry point; sets the CUDA allocator config, resolves the served view, and execs into `vllm serve`.
+- `pro_serve_args(*, tegra) -> list[str]` (L336) — Extra `vllm serve` flags from an OpenRAL Pro `cosmos3_serving` module (`openral.pro_modules`), via `load_pro_module`; `[]` when not installed or not importable (logged), `ROSConfigError` when the module has no callable `serve_args`.
+- `main() -> int` (L454) — argparse entry point; sets the CUDA allocator config, resolves the served view, and execs into `vllm serve`.
 
 ### `tools/behavior_groot_sidecar.py`
 _Python 3.10 sidecar for the official 2026 BEHAVIOR-1K GR00T N1.7 checkpoint. Imports the pinned behavior runtime, wraps `Gr00tPolicy` for the R1Pro modality slices, and serves ZMQ `ping/reset/get_action/close`. Supports whole-model NF4 quantization (default) plus dropping the unused Qwen3-VL `lm_head` to fit an 8 GB host._

@@ -12,6 +12,7 @@ dependencies = [
     "opentelemetry-api>=1.37,<1.46",                   # reason: stable Tracer/Span API; LogRecord(context=) + Logger.emit of an API LogRecord (compliance records). <1.46: 1.46 deprecated `opentelemetry._logs`, and fastapi 0.165's telemetry calls its old get_logger signature
     "opentelemetry-sdk>=1.37,<1.46",                   # reason: TracerProvider, LoggerProvider. <1.46: 1.46 removed `opentelemetry.sdk._logs.LoggingHandler` (logging.py)
     "opentelemetry-exporter-otlp-proto-grpc>=1.27",    # reason: OTLP/gRPC exporter to Jaeger:4317
+    "opentelemetry-exporter-otlp-proto-http>=1.27",    # reason: OTLP/HTTP exporter, selected by OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf (`openral dashboard`, `--dashboard`, `openral compliance ship`); pins its own opentelemetry-sdk, so the cap above bounds it too
     "opentelemetry-proto>=1.27",                       # reason: dashboard decodes OTLP/HTTP protobuf bodies on its embedded receiver
     "structlog>=24.1",                                 # reason: structured logging per CLAUDE.md §2
     "mcap>=1.2",                                       # reason: bag<->OTel trace replay reads rosbag2/mcap files (openral_observability.replay.bag_reader)

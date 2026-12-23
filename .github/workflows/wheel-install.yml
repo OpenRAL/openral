@@ -1,0 +1,59 @@
+name: wheel-install
+# Does OpenRAL install and run the way a user installs it: unlocked, from wheels?
+#
+# Every other job installs from uv.lock into a clone. Dependencies release without
+# us, so a published openral-cli can break on a day nothing here changed, as it did
+# when OpenTelemetry 1.46 removed an API. Two jobs:
+#   • built:     builds this commit's wheels and installs them against today's PyPI
+#                (tools/check_wheel_install.sh). On PRs that change packaging, daily,
+#                and as a gate in release-pypi.yml before anything is published.
+#   • published: runs scripts/install.sh, the documented one-liner, which installs
+#                the latest release from PyPI. Daily, on a dispatch, and on the same PRs
+#                (not a required check: a broken release must not block its fix).
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * *"
+  pull_request:
+    branches: [master]
+    paths:
+      - "python/*/pyproject.toml"
+      - "scripts/install.sh"
+      - "tools/check_wheel_install.sh"
+      - ".github/workflows/wheel-install.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Called from release-pypi.yml, `github.workflow` is the caller's name: its own group.
+  group: wheel-install-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  built:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # No cache: the point is a fresh resolve against today's PyPI.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false
+      - run: bash tools/check_wheel_install.sh
+
+  published:
+    # Not in a release: it tests the previous version, whose failure must not block the fix.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && github.workflow == 'wheel-install' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: bash scripts/install.sh
+      - name: openral doctor
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          openral --version
+          openral doctor

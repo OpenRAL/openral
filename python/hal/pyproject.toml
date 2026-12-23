@@ -17,7 +17,10 @@ dependencies = [
     # the HAL's on_configure. The extra is small pure-Python, and the `so100`
     # optional-extra is never activated by `just sync` (nothing pulls
     # openral-hal[so100]), so the feetech deps belong in the base. Min 3.12+.
-    "lerobot[feetech]>=0.7.0",
+    # The cap goes with `torch<2.10` below: lerobot 0.7.1 (2026-12-10) compiles its praxis
+    # policy with an inductor option torch 2.9 does not know, so `import lerobot.policies`
+    # raises and no in-process policy loads. Lift both together.
+    "lerobot[feetech]>=0.7.0,<0.7.1",
     # reason: FeetechTorqueWatcher (feetech_torque_watcher.py) writes Torque_Enable=0
     # through scservo_sdk from a separate process after the HAL dies (#545). lerobot>=0.7
     # moved its bus to rustypot and no longer pulls this in, so it is declared directly.
@@ -41,7 +44,7 @@ so100 = [
     # SO-100/SO-101 servo bus. lerobot[feetech] (rustypot) + feetech-servo-sdk are
     # already in the base deps above (real hardware needs them at connect()); kept here so the
     # extra stays a self-documenting opt-in surface.
-    "lerobot[feetech]>=0.7.0",
+    "lerobot[feetech]>=0.7.0,<0.7.1",
 ]
 arm-sim = [
     "mujoco>=3.8.0",  # reason: MuJoCo physics engine for the HAL sim adapters; 3.8 made mjsJoint.damping a coefficient array (openamrobot_v2 twin)
