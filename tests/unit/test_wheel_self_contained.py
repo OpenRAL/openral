@@ -1,15 +1,64 @@
-"""The wheels work without the repository: no checkout file is read at import."""
+"""The wheels work without the repository: declared dependencies, no checkout file at import."""
 
 from __future__ import annotations
 
+import ast
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import tomllib
+
+from tools.check_import_contract import find_edges
 
 REPO = Path(__file__).resolve().parents[2]
+
+#: Imported lazily and not declared, because the other package depends on this one already
+#: (a cycle) or is ROS-only. Shrink it; do not add to it.
+_KNOWN_UNDECLARED = {
+    ("cli", "openral_msgs"),
+    ("cli", "openral_safety"),
+    ("core", "openral_hal"),
+    ("detect", "openral_cli"),
+    ("hal", "openral_msgs"),
+    ("hal", "openral_sim"),
+    ("observability", "openral_foxglove_bringup"),
+    ("observability", "openral_msgs"),
+    ("runner", "openral_msgs"),
+    ("runner", "openral_sim"),
+}
+
+
+def _declared(package: Path) -> set[str]:
+    project = tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    extras = project.get("optional-dependencies", {}).values()
+    lines = [*project["dependencies"], *(d for extra in extras for d in extra)]
+    return {re.split(r"[\[<>=!~; ]", d, maxsplit=1)[0].lower().replace("-", "_") for d in lines}
+
+
+def test_every_imported_openral_package_is_declared() -> None:
+    missing = {
+        (owner.removeprefix("python/"), module)
+        for owner, found in find_edges(REPO).items()
+        if owner.startswith("python/")
+        for module in found.keys() - _declared(REPO / owner)
+    }
+    assert missing == _KNOWN_UNDECLARED
+
+
+def test_structlog_is_declared_where_it_is_imported() -> None:
+    undeclared = set()
+    for package in REPO.glob("python/*/"):
+        if "structlog" in _declared(package):
+            continue
+        for path in (package / "src").rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import) and any(a.name == "structlog" for a in node.names):
+                    undeclared.add(path.relative_to(REPO).as_posix())
+    assert undeclared == set()
 
 
 def test_openral_hal_imports_without_a_checkout(tmp_path: Path) -> None:

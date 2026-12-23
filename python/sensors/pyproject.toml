@@ -9,6 +9,7 @@ dependencies = [
     # x-release-please-start-version
     "openral-core==0.4.0", # reason: SensorSpec / SensorBundle schemas
     # x-release-please-end
+    "structlog>=24.1", # reason: openral_sensors.ros_publisher logs
 ]
 
 [build-system]

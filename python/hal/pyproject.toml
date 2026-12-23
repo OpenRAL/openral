@@ -8,6 +8,7 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # x-release-please-start-version
     "openral-core==0.4.0", # reason: HAL Protocol uses RobotDescription, Action, JointState
+    "openral-observability==0.4.0", # reason: the HAL lifecycle node's tracing + diagnostics; sim_sensor_bridge's producer
     "openral-sensors==0.4.0", # reason: catalog-backed *_with_sensors() factories materialise SensorSpec/Bundle on canonical RobotDescriptions
     # x-release-please-end
     # reason: lerobot types.py module + the SO-100/SO-101 real servo bus. The

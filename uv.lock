@@ -2904,6 +2904,7 @@ dependencies = [
     { name = "openral-core" },
     { name = "openral-detect" },
     { name = "openral-observability", extra = ["dashboard"] },
+    { name = "openral-reasoner" },
     { name = "openral-rskill" },
     { name = "openral-sensors" },
     { name = "openral-sim" },
@@ -2921,6 +2922,7 @@ requires-dist = [
     { name = "openral-core", editable = "python/core" },
     { name = "openral-detect", editable = "python/detect" },
     { name = "openral-observability", extras = ["dashboard"], editable = "python/observability" },
+    { name = "openral-reasoner", editable = "python/reasoner" },
     { name = "openral-rskill", editable = "python/rskill" },
     { name = "openral-sensors", editable = "python/sensors" },
     { name = "openral-sim", editable = "python/sim" },
@@ -2938,6 +2940,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "structlog" },
 ]
 
 [package.metadata]
@@ -2945,6 +2948,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "structlog", specifier = ">=24.1" },
 ]
 
 [[package]]
@@ -3031,6 +3035,7 @@ dependencies = [
     { name = "feetech-servo-sdk" },
     { name = "lerobot", extra = ["feetech"] },
     { name = "openral-core" },
+    { name = "openral-observability" },
     { name = "openral-sensors" },
     { name = "structlog" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine != 'aarch64' and sys_platform == 'linux') or (platform_machine == 'aarch64' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa') or (sys_platform != 'linux' and extra == 'group-17-openral-workspace-libero' and extra == 'group-17-openral-workspace-robocasa')" },
@@ -3057,6 +3062,7 @@ requires-dist = [
     { name = "mujoco", marker = "extra == 'arm-sim'", specifier = ">=3.8.0" },
     { name = "onnxruntime", marker = "extra == 'arm-sim'", specifier = ">=1.17" },
     { name = "openral-core", editable = "python/core" },
+    { name = "openral-observability", editable = "python/observability" },
     { name = "openral-sensors", editable = "python/sensors" },
     { name = "robot-descriptions", marker = "extra == 'arm-sim'", specifier = ">=1.12.0" },
     { name = "structlog", specifier = ">=24.0" },
@@ -3208,10 +3214,14 @@ version = "0.4.0"
 source = { editable = "python/sensors" }
 dependencies = [
     { name = "openral-core" },
+    { name = "structlog" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "openral-core", editable = "python/core" }]
+requires-dist = [
+    { name = "openral-core", editable = "python/core" },
+    { name = "structlog", specifier = ">=24.1" },
+]
 
 [[package]]
 name = "openral-sim"
