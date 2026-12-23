@@ -26,6 +26,8 @@ prefixes.
 
 from __future__ import annotations
 
+import time
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.substitutions import LaunchConfiguration
@@ -37,12 +39,11 @@ def generate_launch_description() -> LaunchDescription:
     args = [
         DeclareLaunchArgument(
             "output_dir",
-            default_value="openral_foxglove_mcap",
+            default_value=f"openral_foxglove_mcap_{time.strftime('%Y%m%dT%H%M%S')}",
             description=(
-                "Output directory for the MCAP bag. ros2 bag record appends an "
-                "ISO-8601-like timestamp suffix automatically, so parallel sessions "
-                "do not overwrite each other. Override to a fixed path for "
-                "scripted pipelines."
+                "Output directory for the MCAP bag; the default carries the start time. "
+                "A path given here is used as it is, and ros2 bag record refuses one "
+                "that already exists."
             ),
         ),
         DeclareLaunchArgument(

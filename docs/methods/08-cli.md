@@ -46,12 +46,12 @@ _openral CLI entry point — `openral` command (typer-based)._
 - `_connect_so_follower(label: str, port: str) -> None` — Connect an SO-100/SO-101 follower arm via `SO100FollowerHAL`, read one state, disconnect.
 - `calibrate_camera(--sensor, --topic, --chessboard-size, --square-size, --dry-run)` (L1739) — Run ROS 2 `camera_calibration`.
 - `python/cli/src/openral_cli/compliance.py` — `openral compliance` (issue #469), over `openral_observability.compliance_log`; every command takes `--root` (default `$OPENRAL_COMPLIANCE_DIR`, exit 2 when absent):
-  - `verify_command(--root, --partial)` (`python/cli/src/openral_cli/compliance.py` L65) — Walk every chain; exit 1 on a broken link or a `seq` gap.
-  - `inventory_command(--root, --live)` (`python/cli/src/openral_cli/compliance.py` L81) — The last `SoftwareInventoryRecord` (or this host now), safety software marked.
-  - `export_command(--out, --class, --since, --root)` (`python/cli/src/openral_cli/compliance.py` L109) — Bundle for a competent authority's reasoned request.
-  - `hold_command(ON, --root)` (`python/cli/src/openral_cli/compliance.py` L126) — Legal hold on / off.
-  - `prune_command(--dry-run, --root)` (`python/cli/src/openral_cli/compliance.py` L136) — Delete past-retention segments, each recorded as a `retention_delete` intervention.
-  - `ship_command(--endpoint, --serial, --org, --root)` (`python/cli/src/openral_cli/compliance.py` L161) — Ship unshipped records to an OTLP collector (headers / protocol from the standard `OTEL_EXPORTER_OTLP_*` vars).
+  - `verify_command(--root, --partial)` (`python/cli/src/openral_cli/compliance.py` L68) — Walk every chain; exit 1 on a broken link or a `seq` gap.
+  - `inventory_command(--root, --live)` (`python/cli/src/openral_cli/compliance.py` L91) — The last `SoftwareInventoryRecord` (or this host now), safety software marked.
+  - `export_command(--out, --class, --since, --root)` (`python/cli/src/openral_cli/compliance.py` L119) — Bundle for a competent authority's reasoned request.
+  - `hold_command(ON, --root)` (`python/cli/src/openral_cli/compliance.py` L136) — Legal hold on / off.
+  - `prune_command(--dry-run, --root)` (`python/cli/src/openral_cli/compliance.py` L146) — Delete past-retention segments, each recorded as a `retention_delete` intervention.
+  - `ship_command(--endpoint, --serial, --org, --root)` (`python/cli/src/openral_cli/compliance.py` L171) — Ship unshipped records to an OTLP collector (headers / protocol from the standard `OTEL_EXPORTER_OTLP_*` vars).
 - `prompt_command(TEXT, --topic, --wait-s, --discovery-wait-s, --new-goal, --correlation-id, --robot)` (`python/cli/src/openral_cli/prompt.py` L40) — `openral prompt`: publishes a one-shot `PromptStamped` onto `/openral/prompt_in/cli`, which `prompt_router_node` fans out to the reasoner; spins up to `--discovery-wait-s` for a subscriber before publishing anyway. `--new-goal` tells the reasoner to rebuild its mission queue instead of treating the prompt as conversational context. `--correlation-id ID` names the prompt: the mission it starts carries the id (`prompt_correlation_id`, #658), so a program can tell that mission from an earlier one with the same text; a malformed id exits 2. `--robot ID` joins that real deploy's ROS scope (`join_robot_scope_or_exit`, #557) and publishes only if the robot's HAL node is on it (`require_robot_on_graph`, exit 3 otherwise); the scope used is printed first; exit 2 on a networked scope without the opt-in.
 - `estop_reset_command(--service-timeout-s, --operator, --discovery-wait-s, --robot)` (`python/cli/src/openral_cli/estop.py` L48) — `openral estop reset`: the dashboard's `estop_reset` action sequence from a shell. Calls the kernel's `/openral/estop_reset` (`std_srvs/Trigger`); on `success=true` the kernel itself publishes `/openral/estop_cleared` (`openral_msgs/EstopCleared`, ADR-0140) so every HAL and the rSkill runner un-latch. `--robot ID` joins that real deploy's ROS scope (`join_robot_scope_or_exit`, #557) and acts only if the robot's HAL node is on it (`require_robot_on_graph`); the scope used is printed first. Exit 0 all cleared, 1 kernel refused, 2 no rclpy or a networked scope without the opt-in, 3 service absent/unanswered or `--robot`'s HAL not on the graph.
 - `estop_app: typer.Typer` (`estop.py` L40) — the `openral estop` sub-app.
@@ -323,15 +323,17 @@ _`openral check`: static, host-independent validation of the declarative robot/s
 ### `python/cli/src/openral_cli/install.py`
 _`openral install <group>` — post-install escape hatch for the Tier-0 curl-bash installer; each command wraps `_install_group` for one `uv sync --group` extras group (sim physics, LIBERO, MetaWorld, ManiSkill3, SimplerEnv, RoboCasa, RLDX sidecar) or the sudo+apt ROS 2 bootstrap._
 
-- `install_sim(--force)` — `openral install sim`; installs the `sim` group (gym-aloha, gym-pusht, MuJoCo). (L292)
-- `install_libero(--force)` — `openral install libero`; installs LIBERO (mutually exclusive with `robocasa`). (L300)
-- `install_metaworld(--force)` — `openral install metaworld`; installs the MetaWorld MT50 task suite (Sawyer scenes). (L308)
-- `install_maniskill3(--force)` — `openral install maniskill3`; installs ManiSkill3 (SAPIEN GPU physics). (L316)
-- `install_simpler_env(--force)` — `openral install simpler-env`; installs the SimplerEnv real-to-sim correlator backend. (L324)
-- `install_robocasa(--force)` — `openral install robocasa`; installs RoboCasa (mutually exclusive with `libero`). (L332)
-- `install_rldx(--force)` — `openral install rldx`; installs the RLDX-1 sidecar client (pyzmq + msgpack). (L340)
-- `install_ros()` — `openral install ros`; re-runs the packaged `bootstrap_<os>.sh` (sudo + apt, Linux/macOS only); raises `ROSConfigError` on an unsupported platform or non-zero bootstrap exit. (L348)
-- `install_list()` — `openral install list`; table of every known group with package counts + conflicts. (L386)
+- `install_sim(--force)` — `openral install sim`; installs the `sim` group (gym-aloha, gym-pusht, MuJoCo). (L293)
+- `install_libero(--force)` — `openral install libero`; installs LIBERO (mutually exclusive with `robocasa`). (L301)
+- `install_metaworld(--force)` — `openral install metaworld`; installs the MetaWorld MT50 task suite (Sawyer scenes). (L309)
+- `install_maniskill3(--force)` — `openral install maniskill3`; installs ManiSkill3 (SAPIEN GPU physics). (L317)
+- `install_simpler_env(--force)` — `openral install simpler-env`; installs the SimplerEnv real-to-sim correlator backend. (L325)
+- `install_robocasa(--force)` — `openral install robocasa`; installs RoboCasa (mutually exclusive with `libero`). (L333)
+- `install_rldx(--force)` — `openral install rldx`; installs the RLDX-1 sidecar client (pyzmq + msgpack). (L341)
+- `install_vla(--force)` — `openral install vla`; installs the in-process VLA policy runtime, no simulator. (L349)
+- `install_behavior_groot(--force)` — `openral install behavior-groot`; installs the BEHAVIOR-1K GR00T sidecar client (pyzmq + msgpack). (L357)
+- `install_ros()` — `openral install ros`; re-runs the packaged `bootstrap_<os>.sh` (sudo + apt, Linux/macOS only); raises `ROSConfigError` on an unsupported platform or non-zero bootstrap exit. (L365)
+- `install_list()` — `openral install list`; table of every known group with package counts + conflicts. (L403)
 - `_GROUPS: Final[dict[str, list[str]]]` — `uv sync --group` extras group name → its package list; source of truth for `install_list` and the per-group commands. (L50)
 - `_CONFLICTS: Final[tuple[frozenset[str], ...]]` — Mutually-exclusive group pairs (`{"libero", "robocasa"}`); checked before `_install_group` runs. (L112)
 

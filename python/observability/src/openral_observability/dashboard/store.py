@@ -23,6 +23,7 @@ does the protobuf decode; the store never parses protobuf itself.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import math
@@ -139,7 +140,7 @@ _ANY_VALUE_DECODERS: dict[str, Any] = {
     # JSON has no token for inf/NaN: one such attribute held in the snapshot 500s
     # /api/state (Starlette serializes with allow_nan=False) until it is evicted.
     "double_value": lambda av: av.double_value if math.isfinite(av.double_value) else None,
-    "bytes_value": lambda av: av.bytes_value,
+    "bytes_value": lambda av: base64.b64encode(av.bytes_value).decode(),  # OTLP/JSON's encoding
 }
 
 
@@ -1679,40 +1680,29 @@ class TelemetryStore:
         unit = metric.unit or ""
         name = metric.name
         ts_unix = time.time()
+        points: list[tuple[Any, float]] = []
         if which == "histogram":
-            for hp in metric.histogram.data_points:
-                labels = _attrs_to_dict(list(hp.attributes))
-                threshold, tdir = _pop_threshold(labels)
-                series = self._series(name, "histogram", unit, labels)
-                if threshold is not None:
-                    series.threshold = threshold
-                    series.threshold_dir = tdir
-                avg = (hp.sum / hp.count) if hp.count else 0.0
-                series.samples.append((ts_unix, avg))
-                self._mirror_system_metric(name, labels, avg, ts_unix)
-        elif which == "sum":
-            for sp in metric.sum.data_points:
-                labels = _attrs_to_dict(list(sp.attributes))
-                threshold, tdir = _pop_threshold(labels)
-                series = self._series(name, "sum", unit, labels)
-                if threshold is not None:
-                    series.threshold = threshold
-                    series.threshold_dir = tdir
-                value = sp.as_double if sp.HasField("as_double") else float(sp.as_int)
+            points = [
+                (p, p.sum / p.count if p.count else 0.0) for p in metric.histogram.data_points
+            ]
+        elif which in ("sum", "gauge"):
+            points = [
+                (p, p.as_double if p.HasField("as_double") else float(p.as_int))
+                for p in getattr(metric, which).data_points
+            ]
+        for point, value in points:
+            if not math.isfinite(value):  # for the reason in ``_ANY_VALUE_DECODERS``
+                continue
+            labels = _attrs_to_dict(list(point.attributes))
+            threshold, tdir = _pop_threshold(labels)
+            series = self._series(name, which, unit, labels)
+            if threshold is not None:
+                series.threshold = threshold
+                series.threshold_dir = tdir
+            if which == "sum":
                 series.cumulative = value
-                series.samples.append((ts_unix, value))
-                self._mirror_system_metric(name, labels, value, ts_unix)
-        elif which == "gauge":
-            for gp in metric.gauge.data_points:
-                labels = _attrs_to_dict(list(gp.attributes))
-                threshold, tdir = _pop_threshold(labels)
-                series = self._series(name, "gauge", unit, labels)
-                if threshold is not None:
-                    series.threshold = threshold
-                    series.threshold_dir = tdir
-                value = gp.as_double if gp.HasField("as_double") else float(gp.as_int)
-                series.samples.append((ts_unix, value))
-                self._mirror_system_metric(name, labels, value, ts_unix)
+            series.samples.append((ts_unix, value))
+            self._mirror_system_metric(name, labels, value, ts_unix)
         # exponential_histogram + summary are not emitted by OpenRAL today.
 
     def _mirror_system_metric(

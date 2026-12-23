@@ -28,13 +28,16 @@ from openral_observability.compliance_log import (
     default_compliance_dir,
     delete,
     export,
+    heads,
     hold,
     prunable,
     records,
+    refuse_partial_success,
     ship,
     verify,
 )
 from rich.console import Console
+from rich.markup import escape
 
 __all__ = ["compliance_app"]
 
@@ -68,8 +71,15 @@ def verify_command(
         False, help="The log is an export of some classes or days: skip first links and seq gaps."
     ),
 ) -> None:
-    """Walk every hash chain; exit 1 on an edited, deleted or missing record."""
-    problems = verify(_root(root), partial=partial)
+    """Walk every hash chain; exit 1 on an edited, deleted or missing record.
+
+    Prints each chain's newest hash. Keep a copy off the robot: whoever can write to the log
+    can rewrite it whole, and only an outside copy shows that.
+    """
+    path = _root(root)
+    problems = verify(path, partial=partial)
+    for chain, (lines, head) in heads(path).items():
+        typer.echo(f"  {chain}: {lines} record(s), head {head}")
     for problem in problems:
         _console.print(f"[red]✗[/red] {problem}")
     if problems:
@@ -168,7 +178,12 @@ def ship_command(
     org: str = typer.Option(os.environ.get(ORG_ID_ENV, ""), help="Organisation id."),
     root: Path | None = _ROOT,
 ) -> None:
-    """Send records not yet shipped; resumes where the last run stopped."""
+    """Send records not yet shipped; resumes where the last run stopped.
+
+    Exit 1 when the collector rejected a record (shipping stops there; run it again later) or
+    a line could not be read (it is skipped, the rest still goes). An unreachable
+    collector is not an error: run it again.
+    """
     if not endpoint or not serial:
         _console.print("[red]--endpoint and --serial are required[/red] (or their env vars)")
         raise typer.Exit(2)
@@ -178,5 +193,11 @@ def ship_command(
     attributes = {"service.name": "openral.compliance", "openral.unit.serial": serial}
     if org:
         attributes["openral.org.id"] = org
-    sent = ship(_root(root), exporter, resource_attributes=attributes)
+    problems: list[str] = []
+    refuse_partial_success(exporter, problems.append)
+    sent = ship(_root(root), exporter, resource_attributes=attributes, on_problem=problems.append)
     _console.print(f"shipped {sent} record(s)")
+    for problem in problems:
+        _console.print(f"[red]✗[/red] {escape(problem)}")  # the collector's own words
+    if problems:
+        raise typer.Exit(1)

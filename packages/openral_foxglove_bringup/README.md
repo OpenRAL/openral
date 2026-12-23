@@ -311,6 +311,9 @@ ros2 launch openral_foxglove_bringup record.launch.py output_dir:=my_session
 ros2 launch openral_foxglove_bringup record.launch.py use_sim_time:=true
 ```
 
+Without `output_dir` the bag goes to `openral_foxglove_mcap_<start time>/`. An
+`output_dir` you give is used as it is and must not exist yet.
+
 ## Escape hatch (debug only)
 
 ```bash

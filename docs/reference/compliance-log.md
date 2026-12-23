@@ -41,17 +41,30 @@ five-year duty outlives most SD cards.
       <YYYY-MM-DD>.jsonl                one record per line, UTC day of the record
       <YYYY-MM-DD>.quarantine           a torn last line found after a power cut
       pruned                            retention has deleted older segments
+      head                              hash of the newest line
+      lost_tail                         newest lines found missing at a start, by hash
 ```
 
 Each line is `{"prev_hash": "<sha256 of the previous line>", "record": {...}}`. The chain
 runs across days inside one writer's class; the first line's `prev_hash` is 64 zeros. Each
 record carries the `stream_id` of the process that wrote it and a gap-free `seq` within that
 stream. So an edited, deleted or reordered line breaks a chain, and a missing record leaves a
-`seq` gap — `openral compliance verify` reports both.
+`seq` gap — `openral compliance verify` reports both. Nothing follows the newest line, so its
+hash is also kept in `head`: `verify` reports newest lines that `head`, or `ship.state`, knew
+and the segments no longer hold. It also reports a `pruned` marker without the
+`retention_delete` record a prune leaves.
+
+**What a log on the robot cannot show.** The chain has no key. Someone who can write to the
+directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find
+nothing wrong. It proves accidents and careless edits, not the absence of a deliberate one.
+For that, keep a copy the robot's users cannot change: `ship` the records off the machine, or
+note the line counts and head hashes `verify` prints somewhere else and compare them later. A
+log written before `head` existed has none until its next record.
 
 Writes are one `O_APPEND` write per line. Records of the safety-decision, trace and incident
 classes are `fsync`'d before the recorder moves on, so a power cut can lose at most the line
-being written; that torn tail is moved to `.quarantine` on the next start and reported.
+being written; that torn tail is moved to `.quarantine` on the next start and reported. The
+other classes can lose their last seconds, which `verify` then reports as missing newest lines.
 
 ## Retention
 
@@ -63,7 +76,10 @@ being written; that torn tail is moved to `.quarantine` on the next start and re
 | `incident_10y` | 3653 days | security incidents |
 | `telemetry_raw` | 90 days (default) | — |
 
-A segment is deleted only once its whole day is older than its class's floor. Deployer policy
+A segment is deleted only once its whole day, and the day it was last written, are older than
+its class's floor: a robot that boots with a wrong clock (no RTC, before NTP) dates fresh
+records years back. A record far ahead of or behind the class's newest day logs
+`compliance_log.clock_jump`. Records dated in the future are kept until that day has passed too. Deployer policy
 may keep a class longer, never shorter. While `<root>/hold` exists nothing is deleted
 (AI Act Art. 73(6): no alteration before the authorities are informed of a serious incident).
 Every deletion is itself recorded as an `intervention` record (`retention_delete`).
@@ -109,16 +125,18 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 
 | Command | What it does |
 |---|---|
-| `verify [--partial]` | Walk every chain; exit 1 on a broken link or a `seq` gap (`--partial` for an exported subset) |
+| `verify [--partial]` | Walk every chain and print its newest hash; exit 1 on a broken link, a `seq` gap or missing newest lines (`--partial` for an exported subset) |
 | `inventory [--live]` | The last recorded software inventory (or this host now); safety software marked with its digest |
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |
 | `prune [--dry-run]` | Delete what is past retention, recording each deletion |
-| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record |
+| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector rejected a record (it stops there and tries again next time) or a line is unreadable (named on every run; the lines after it still go) |
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
-for a hosted collector goes in the headers variable.
+for a hosted collector goes in the headers variable. Use `http/protobuf` with a collector that
+can reject single records: over gRPC the OpenTelemetry exporter does not pass that answer on, so
+a rejected record counts as shipped.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.

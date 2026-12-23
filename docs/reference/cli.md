@@ -17,7 +17,8 @@ uv run openral deploy sim --help
 | `openral install sim` | Install the `sim` group (gym-aloha, gym-pusht, MuJoCo). |
 | `openral install libero` / `robocasa` | Install LIBERO or RoboCasa. The two are mutually exclusive. |
 | `openral install maniskill3` / `metaworld` / `simpler-env` | Install the ManiSkill3, MetaWorld or SimplerEnv backends. |
-| `openral install rldx` | Install the RLDX-1 sidecar client. |
+| `openral install vla` | Install the policy runtime (LeRobot) a real robot needs to load VLA rSkills, without a simulator. |
+| `openral install rldx` / `behavior-groot` | Install the RLDX-1 or the BEHAVIOR-1K GR00T sidecar client. |
 | `openral install ros` | Re-run the ROS 2 and system-package bootstrap (sudo, Linux only). |
 
 ## Robots and sensors

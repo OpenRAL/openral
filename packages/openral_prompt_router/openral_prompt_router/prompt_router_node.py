@@ -115,6 +115,8 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
         refuse_unavailable_transitions(self)
         self._sources = dict(sources or DEFAULT_SOURCES)
         self._pub: Any = None
+        self._subs: list[Any] = []
+        self._active = False
         self._forwarded_count: int = 0
         # Declare the startup_prompt parameter so `openral deploy sim`
         # can pass `startup_prompt:=<text>` as a launch argument. The
@@ -136,11 +138,13 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
         self._pub = self.create_publisher(IDLPromptStamped, "/openral/prompt", _QOS_PROMPT)
         for source, priority in self._sources.items():
             topic = f"/openral/prompt_in/{source}"
-            self.create_subscription(
-                IDLPromptStamped,
-                topic,
-                lambda msg, _s=source, _p=priority: self._on_inbound(_s, _p, msg),
-                _QOS_PROMPT,
+            self._subs.append(
+                self.create_subscription(
+                    IDLPromptStamped,
+                    topic,
+                    lambda msg, _s=source, _p=priority: self._on_inbound(_s, _p, msg),
+                    _QOS_PROMPT,
+                )
             )
         self.get_logger().info(
             f"on_configure: routing {sorted(self._sources.keys())} → /openral/prompt",
@@ -148,8 +152,9 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
         return TransitionCallbackReturn.SUCCESS
 
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Publish the startup prompt if configured; then idle (purely reactive)."""
+        """Start forwarding, and publish the startup prompt if configured."""
         del state
+        self._active = True
         startup_prompt = self.get_parameter("startup_prompt").get_parameter_value().string_value
         if startup_prompt:
             self._publish_startup_prompt(startup_prompt)
@@ -159,12 +164,18 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
     def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Stop forwarding (subscriptions remain attached)."""
         del state
+        self._active = False
         self.get_logger().info("on_deactivate")
         return TransitionCallbackReturn.SUCCESS
 
     def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Drop the publisher; subscriptions auto-cleaned by rclpy."""
+        """Drop the subscriptions and the publisher, so a second configure starts clean."""
         del state
+        for sub in self._subs:
+            self.destroy_subscription(sub)
+        self._subs = []
+        if self._pub is not None:
+            self.destroy_publisher(self._pub)
         self._pub = None
         return TransitionCallbackReturn.SUCCESS
 
@@ -172,7 +183,8 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
 
     def _on_inbound(self, source: str, priority: int, msg: Any) -> None:
         """Forward a prompt onto ``/openral/prompt`` with the source tag."""
-        if self._pub is None:
+        if self._pub is None or not self._active:
+            self.get_logger().warning(f"dropped prompt source={source}: the router is not active")
             return
         # Merge the source tag into the existing metadata_json (preserve
         # any fields the source set, but our {source, priority} pair wins).

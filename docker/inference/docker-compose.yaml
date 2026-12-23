@@ -38,8 +38,7 @@ services:
       # - /dev/video4:/dev/video4
       []
     volumes:
-      - ../../examples:/workspace/examples:ro
-      - ../../skills:/workspace/skills:ro
+      - ../../rskills:/workspace/rskills:ro
       - ../../robots:/workspace/robots:ro
       - ../../scenes:/workspace/scenes:ro
     # ROS graph: no ROS_DOMAIN_ID default. `deploy run` confines discovery to

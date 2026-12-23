@@ -592,3 +592,14 @@ def test_bounded_decode_skips_corrupt_frames() -> None:
     assert pcm_out.size > 0
     faster_whisper = pytest.importorskip("faster_whisper")
     assert pcm_out.size == faster_whisper.decode_audio(io.BytesIO(bytes(data))).size
+
+
+@pytest.mark.asyncio
+async def test_a_null_byte_in_a_file_path_is_not_found(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<title>robot</title>")
+    app = create_app()
+    app.state.ui_dir = tmp_path
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 5))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
+        assert (await client.get("/index.html")).status_code == 200
+        assert (await client.get("/a%00b")).status_code == 404

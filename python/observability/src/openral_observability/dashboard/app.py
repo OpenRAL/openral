@@ -1587,6 +1587,8 @@ def _viz_index(root: Path, manifest: RobotManifest | None) -> Response:
 def _file_in(root: Path, rel: str, policy: str) -> Response:
     """``root/rel`` under CSP ``policy``, refusing anything outside ``root``."""
     base = root.resolve()
+    if "\0" in rel:  # resolve() raises on it
+        return _error(404, "not found")
     target = (base / (rel or "index.html")).resolve()
     if not target.is_relative_to(base) or not target.is_file():
         return _error(404, "not found")
