@@ -143,7 +143,7 @@ Counts come from the repo; the linked pages hold the full tables.
 
 ## Open and OpenRAL Pro
 
-The public repo is uniformly Apache-2.0 and ships the protocols plus the extension seams. Commercial capabilities live in the private `OpenRAL/openral-pro` monorepo and plug in through the `openral.runtime_backends`, `openral.policy_attach_hooks`, `openral.detector_tiers` and `openral.pro_modules` entry-point groups. Open code never imports `openral_pro*` (`tools/check_no_pro_imports.py`).
+The public repo is uniformly Apache-2.0 and ships the protocols plus the extension seams. Commercial capabilities live in the private `OpenRAL/openral-pro` monorepo and plug in through the `openral.runtime_backends`, `openral.policy_attach_hooks`, `openral.detector_tiers`, `openral.depth_estimator_backends` and `openral.pro_modules` entry-point groups. Open code never imports `openral_pro*` (`tools/check_no_pro_imports.py`).
 
 | Capability | Where it lives |
 |---|---|
