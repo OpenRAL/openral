@@ -30,25 +30,42 @@ import structlog
 
 from openral_core.exceptions import ROSConfigError
 
-__all__ = ["clone_head", "ensure_pinned_clone", "fetch_pinned_clone", "warn_other_commit"]
+__all__ = [
+    "clone_changes",
+    "clone_head",
+    "ensure_pinned_clone",
+    "fetch_pinned_clone",
+    "warn_other_commit",
+]
 
 _log = structlog.get_logger(__name__)
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _STAGING = ".staging-"
-# Variables that name a repository (git sets them for its hooks): they would replace the
-# folder git is run in.
+# Variables that belong to one repository (git sets them for its hooks): they would replace
+# the folder git is run in. ``git rev-parse --local-env-vars`` lists them, and GIT_NAMESPACE.
 _REPO_VARS = frozenset(
     {
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
         "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
         "GIT_INDEX_FILE",
         "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
         "GIT_OBJECT_DIRECTORY",
         "GIT_PREFIX",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
         "GIT_WORK_TREE",
     }
 )
+# Settings given in the environment (a proxy, a login): only a command that uses the network
+# gets them.
+_CONFIG_VARS = frozenset({"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"})
 
 
 def _git(repo: Path, *args: str, why: str) -> str:
@@ -56,13 +73,14 @@ def _git(repo: Path, *args: str, why: str) -> str:
 
     Git does not look for a repository above ``repo``.
     """
+    dropped = _REPO_VARS - _CONFIG_VARS if args[0] in {"fetch", "submodule"} else _REPO_VARS
     git = shutil.which("git")
     if git is None:
         raise ROSConfigError(f"{why}: `git` is not on the PATH. Install git.")
     done = subprocess.run(
         [git, "-C", str(repo), *args],
         env={
-            **{k: v for k, v in os.environ.items() if k not in _REPO_VARS},
+            **{k: v for k, v in os.environ.items() if k not in dropped},
             "GIT_CEILING_DIRECTORIES": str(repo.resolve().parent),
             "GIT_TERMINAL_PROMPT": "0",
         },
@@ -184,6 +202,19 @@ def clone_head(clone: Path) -> str:
     if Path(top).resolve() != clone.resolve():
         raise ROSConfigError(f"{why}: its .git belongs to the checkout at {top}")
     return _git(clone, "rev-parse", "HEAD", why=why)
+
+
+def clone_changes(clone: Path) -> str:
+    """The tracked files of ``clone`` that differ from its commit, as ``git status`` lists them.
+
+    ``""`` when there are none. Untracked files are not changes. Call ``clone_head`` first:
+    it refuses a folder without a repository of its own.
+
+    Raises:
+        ROSConfigError: git cannot read the clone.
+    """
+    why = f"cannot read the state of {clone}"
+    return _git(clone, "status", "--porcelain", "--untracked-files=no", why=why)
 
 
 def _move_hint(clone: Path, sha: str) -> str:

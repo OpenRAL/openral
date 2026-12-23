@@ -147,6 +147,21 @@ def test_lingbot_checkout_is_verified_on_reuse_not_only_on_clone(
     (source / "f.txt").write_text("edited")
     with pytest.raises(SystemExit, match="local changes"):
         lingbot._ensure_source(home, url=url, sha=first)
+    # Also when git's variables point at a clean checkout elsewhere, as in a git hook, or
+    # switch the comparison off.
+    clean = ensure_source("t", tmp_path / "clean", url, first)
+    for hidden in (
+        {"GIT_DIR": str(clean / ".git"), "GIT_WORK_TREE": str(clean)},
+        {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.worktree",
+            "GIT_CONFIG_VALUE_0": str(clean),
+        },
+    ):
+        with monkeypatch.context() as env, pytest.raises(SystemExit, match="local changes"):
+            for name, value in hidden.items():
+                env.setenv(name, value)
+            lingbot._ensure_source(home, url=url, sha=first)
     _git("checkout", "-q", "--", "f.txt", cwd=source)
     (source / "__pycache__").mkdir()  # untracked byproducts of running it are fine
     assert lingbot._ensure_source(home, url=url, sha=first) == source

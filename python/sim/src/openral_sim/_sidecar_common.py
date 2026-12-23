@@ -39,7 +39,7 @@ from typing import TypeVar
 
 from openral_core import gpu
 from openral_core.exceptions import ROSConfigError
-from openral_core.pinned_clone import clone_head, fetch_pinned_clone
+from openral_core.pinned_clone import clone_changes, clone_head, fetch_pinned_clone
 
 _Num = TypeVar("_Num", int, float)
 
@@ -205,15 +205,9 @@ def require_pinned_head(label: str, source: Path, sha: str, *, clean: bool = Fal
         try:
             head = clone_head(source)
             if clean:
-                changed = subprocess.run(
-                    ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout.strip()
-        except (OSError, subprocess.CalledProcessError, ROSConfigError) as exc:
-            reason = (getattr(exc, "stderr", None) or str(exc)).strip()
-            raise SystemExit(f"[{label}] {reason}. Refusing to run it. {hint}") from exc
+                changed = clone_changes(source)
+        except (OSError, ROSConfigError) as exc:
+            raise SystemExit(f"[{label}] {exc}. Refusing to run it. {hint}") from exc
     if head != sha:
         raise SystemExit(
             f"[{label}] {source} is at {head}, not the pinned {sha}: refusing to run it. {hint}"

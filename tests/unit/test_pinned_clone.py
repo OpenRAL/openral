@@ -13,7 +13,12 @@ from typing import Any, Literal
 
 import pytest
 from openral_core.exceptions import ROSConfigError
-from openral_core.pinned_clone import clone_head, ensure_pinned_clone, fetch_pinned_clone
+from openral_core.pinned_clone import (
+    _REPO_VARS,
+    clone_head,
+    ensure_pinned_clone,
+    fetch_pinned_clone,
+)
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
 
@@ -224,3 +229,7 @@ def test_moving_a_clone_waits_for_the_lock(tmp_path: Path, upstream: tuple[str, 
     out, _ = run.communicate(timeout=60)
     assert run.returncode == 0, out
     assert clone_head(dest) == pin
+
+
+def test_every_variable_git_calls_local_to_a_repository_is_dropped(tmp_path: Path) -> None:
+    assert set(_git(tmp_path, "rev-parse", "--local-env-vars").split()) <= _REPO_VARS
