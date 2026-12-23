@@ -108,6 +108,6 @@ def test_install_sh_carries_the_caps_of_the_wheels() -> None:
                 caps[req.name] = SpecifierSet(",".join(uppers))
 
     text = (_ROOT / "scripts/install.sh").read_text(encoding="utf-8")
-    withs = [Requirement(r) for r in re.findall(r"--with '([^']+)'", text)]
-    assert {r.name: r.specifier for r in withs if r.specifier} == caps
-    assert "opentelemetry-exporter-otlp-proto-http" in {r.name for r in withs}
+    pinned = [Requirement(r) for r in re.findall(r"--with '([^']+)'", text)]
+    assert {r.name: r.specifier for r in pinned if r.specifier} == caps
+    assert "opentelemetry-exporter-otlp-proto-http" in {r.name for r in pinned}

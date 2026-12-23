@@ -38,14 +38,30 @@ def test_workflow_tokens_are_read_only_by_default(path: Path) -> None:
     assert writes <= ({"packages"} if path.stem == "docker-build" else set())
 
 
+def _quality_steps() -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = _load(_REPO / ".github/workflows/quality.yml")["jobs"]["quality"][
+        "steps"
+    ]
+    return steps
+
+
+def test_quality_runs_every_pre_commit_hook() -> None:
+    """A hook runs only where a contributor installed it; a skipped one has its own step."""
+    steps = _quality_steps()
+    step = next(s for s in steps if "pre-commit run --all-files" in s.get("run", ""))
+    ran = "\n".join(s.get("run", "") for s in steps)
+    config = _load(_REPO / ".pre-commit-config.yaml")
+    entries = {h["id"]: str(h.get("entry", "")) for r in config["repos"] for h in r["hooks"]}
+    entries |= {"ruff": "uv run ruff check .", "ruff-format": "uv run ruff format --check ."}
+    skipped = step["env"]["SKIP"].split(",")
+    assert not [hook for hook in skipped if not entries[hook] or entries[hook] not in ran]
+
+
 def test_quality_runs_every_lint_check() -> None:
     """A check that only ``just lint`` runs is a check nobody is held to."""
     justfile = (_REPO / "Justfile").read_text(encoding="utf-8")
     recipe = justfile.split("\nlint:\n", 1)[1].split("\n\n", 1)[0]
     checks = [line.strip() for line in recipe.splitlines() if line.strip()]
     assert len(checks) > 5
-    ran = "\n".join(
-        step.get("run", "")
-        for step in _load(_REPO / ".github/workflows/quality.yml")["jobs"]["quality"]["steps"]
-    )
+    ran = "\n".join(step.get("run", "") for step in _quality_steps())
     assert not [check for check in checks if check not in ran]
