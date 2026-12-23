@@ -488,7 +488,9 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         return parse_rskill_manifest(path, source=repo_id), Path(path)
 
     @classmethod
-    def from_yaml(cls, path: str | Path, *, local_dir: Path | None = None) -> rSkill:
+    def from_yaml(
+        cls, path: str | Path, *, local_dir: Path | None = None, commercial_use: bool = True
+    ) -> rSkill:
         """Load an rSkill from a local ``rskill.yaml`` without network access.
 
         Does NOT register in the local registry.  Useful for offline development
@@ -498,6 +500,9 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             path: Filesystem path to ``rskill.yaml``.
             local_dir: Directory containing the skill files (defaults to the
                 directory that contains ``rskill.yaml``).
+            commercial_use: ``False`` states that the weights are not used commercially
+                here, so non-commercial ones need no acknowledgement: the scaffolder
+                checks a manifest it just wrote and loads no weights.
 
         Returns:
             A validated ``rSkill`` instance.
@@ -515,7 +520,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         resolved = Path(path).resolve()
         manifest = parse_rskill_manifest(resolved, source=str(resolved))
         cls._check_license(
-            manifest, commercial_use=_install_is_commercial(manifest, commercial_use=True)
+            manifest,
+            commercial_use=_install_is_commercial(manifest, commercial_use=commercial_use),
         )
         cls._check_provenance(manifest, source=str(resolved))
         skill_dir = local_dir or resolved.parent

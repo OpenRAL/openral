@@ -44,7 +44,12 @@ uv run openral rskill new pi05-pick-cube
 - `--license` is any `RSkillLicensePosture` value: `apache-2.0 | mit | bsd |
   permissive_research | nvidia_non_commercial | nvidia_open_model |
   rlwrld_non_commercial | cc-by-nc-sa-4.0 | flux_non_commercial | apple-amlr |
-  lfm1.0 | openmdw-1.1 | proprietary | unknown`.
+  lfm1.0 | openmdw-1.1 | proprietary | unknown`. Scaffolding with a
+  non-commercial one needs nothing else; loading the skill afterwards needs
+  `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
+- The id is `<model>-<task>` (`<model>-<robot>-<task>` works too) and must name a
+  task: `pi05` alone is refused, because the Hub name is built from it. The command
+  prints that name, `<owner>/rskill-<model>-<robot>-<task>`.
 - `--embodiment-tag` must be a tag some `robots/*/robot.yaml` declares, or `any`
   / `custom` / `multi` (for example `so100_follower`, `franka_panda`, `aloha`).
 
