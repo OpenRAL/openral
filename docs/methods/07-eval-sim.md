@@ -196,26 +196,28 @@ _Lazy asset-fetch helpers for sim backends with large CC-BY downloads (today onl
 ### `python/sim/src/openral_sim/_deps.py`
 _Lazy auto-install helpers for sim backends with bespoke install chains that go beyond `uv sync --group <name>` (editable git clones, `--no-deps` robosuite pins, compiler env overrides). `BackendInstallPlan` declares a sequence of subprocess steps + probe imports; `ensure_backend_deps` short-circuits when the probes already pass, else prints a Rich banner and auto-installs (`OPENRAL_AUTO_INSTALL_DEPS=0` prompts instead). Sibling of `openral_sim._assets`, which handles the asset-download half._
 
-- `class InstallStep` — One subprocess step in a backend install plan: `description`, `argv`, `env`, `cwd`. (L82)
-- `class BackendInstallPlan` — A backend's "what to install + how to check it's there" recipe: `backend_id`, `display_name`, `license_note`, `probe`, plus its install `steps`. (L106)
-- `const _STEP_DEFAULT_CWD = _OPEN_ROOT if (_OPEN_ROOT / 'uv.lock').is_file() else None` — Where an install step with no `cwd` of its own runs: this module's open checkout, so `uv sync` never syncs the caller's repo. A relative `$OPENRAL_CACHE_HOME` is made absolute against the caller's cwd first, so every step of a plan sees the same cache root. (L467)
-- `const _STEP_TAIL_BYTES = 8192` — Cap on a failed step's captured stdout/stderr tail. (L476)
-- `const _STEP_TAIL_LINES = 25` (L479)
-- `const _AUTO_INSTALL_ENV = 'OPENRAL_AUTO_INSTALL_DEPS'` (L48)
-- `const _DEFAULT_CACHE_HOME = Path.home() / '.cache' / 'openral'` (L47)
-- `const _INSTALL_LOCK = threading.Lock()` — Serializes concurrent `ensure_backend_deps` calls (e.g. the parallel `_build_env_and_policy` env/policy construction) so two threads never race the same install plan. (L50)
-- `const _ROBOCASA_RUNTIME_DEPS` — Import probes for the RoboCasa kitchen plan (`lxml`, `h5py`, `llvmlite`, `numba`, `robosuite`, `robosuite.examples`, `robocasa`, …). (L181)
-- `const _ROBOCASA_GR1_RUNTIME_DEPS` — `_ROBOCASA_RUNTIME_DEPS` minus `robosuite.examples` (the GR1 fork ships no examples package). (L193)
-- `const _ROBOSUITE_PIN = '5ce6643f3092639d08f7b0f90ed1c6a84f50552c'` — Pinned robosuite fork commit for the RoboCasa plans. (L647)
+- `class InstallStep` — One subprocess step in a backend install plan: `description`, `argv`, `env`, `cwd`. (L88)
+- `class PinnedSource` — A git source a plan installs at a fixed commit: `dist`, `sha`, and `spec` (the requirement that installs it; `None` for an editable clone). (L112)
+- `class BackendInstallPlan` — A backend's "what to install + how to check it's there" recipe: `backend_id`, `display_name`, `license_note`, `probe`, plus its install `steps` and pinned `sources`. (L128)
+- `const _STEP_DEFAULT_CWD = _OPEN_ROOT if (_OPEN_ROOT / 'uv.lock').is_file() else None` — Where an install step with no `cwd` of its own runs: this module's open checkout, so `uv sync` never syncs the caller's repo. A relative `$OPENRAL_CACHE_HOME` is made absolute against the caller's cwd first, so every step of a plan sees the same cache root. (L492)
+- `const _STEP_TAIL_BYTES = 8192` — Cap on a failed step's captured stdout/stderr tail. (L501)
+- `const _STEP_TAIL_LINES = 25` (L504)
+- `const _AUTO_INSTALL_ENV = 'OPENRAL_AUTO_INSTALL_DEPS'` (L54)
+- `const _DEFAULT_CACHE_HOME = Path.home() / '.cache' / 'openral'` (L53)
+- `const _INSTALL_LOCK = threading.Lock()` — Serializes concurrent `ensure_backend_deps` calls (e.g. the parallel `_build_env_and_policy` env/policy construction) so two threads never race the same install plan. (L56)
+- `const _ROBOCASA_RUNTIME_DEPS` — Import probes for the RoboCasa kitchen plan (`lxml`, `h5py`, `llvmlite`, `numba`, `robosuite`, `robosuite.examples`, `robocasa`, …). (L206)
+- `const _ROBOCASA_GR1_RUNTIME_DEPS` — `_ROBOCASA_RUNTIME_DEPS` minus `robosuite.examples` (the GR1 fork ships no examples package). (L218)
+- `const _ROBOSUITE_PIN = '5ce6643f3092639d08f7b0f90ed1c6a84f50552c'` — Pinned robosuite fork commit for the RoboCasa plans. (L672)
 - private: `_pinned_clone_argv(url, sha, dest, *, on_mismatch="warn") -> list[str]` — The `python -m openral_core.pinned_clone` command that fetches a third-party source at a fixed commit (`_ROBOCASA_KITCHEN_SHA` / `_ROBOCASA_GR1_SHA` / `_VLABENCH_SHA` / `_RLDX_SIDECAR_REPO_SHA`), used by the steps and pasted into the manual hints.
-- `const _SIMPLER_ENV_GIT_URL` — `pip`-installable git spec for SimplerEnv at a pinned commit of its maniskill3 branch (`_SIMPLER_ENV_SHA`). (L1176)
-- `const _VLABENCH_RRT_STUB_SYMBOLS` — `(module, symbol)` pairs VLABench's motion-planning stub must provide when the real RRT deps are absent. (L1698)
-- `const _RLDX_SIDECAR_REPO_URL = 'https://github.com/RLWRLD/RLDX-1.git'` (L1427)
-- `const _RLDX_SIDECAR_HOME = _DEFAULT_CACHE_HOME / 'rldx-sidecar'` (L1432)
-- `const _PLANS: dict[str, Callable[[], BackendInstallPlan]]` — Backend id → lazy plan-builder registry (`robocasa_kitchen`, `robocasa_gr1`, …). (L1876)
-- `get_plan(backend_id) -> BackendInstallPlan` — Resolve a backend id to its install plan, building lazily. (L1895)
-- `remediation(manual_hint) -> str` — Return `manual_hint`, plus a runnable equivalent when `just` is absent. (L1960)
-- `ensure_backend_deps(backend_id) -> None` — Install `backend_id` deps if missing, after the user confirms. (L2021)
+- private: `_warn_unpinned_sources(plan) -> None` — For a backend that is already installed: warns for each `PinnedSource` whose installed commit (`direct_url.json`, or the `HEAD` of its editable clone) is not the pin.
+- `const _SIMPLER_ENV_GIT_URL` — `pip`-installable git spec for SimplerEnv at a pinned commit of its maniskill3 branch (`_SIMPLER_ENV_SHA`). (L1211)
+- `const _VLABENCH_RRT_STUB_SYMBOLS` — `(module, symbol)` pairs VLABench's motion-planning stub must provide when the real RRT deps are absent. (L1734)
+- `const _RLDX_SIDECAR_REPO_URL = 'https://github.com/RLWRLD/RLDX-1.git'` (L1463)
+- `const _RLDX_SIDECAR_HOME = _DEFAULT_CACHE_HOME / 'rldx-sidecar'` (L1468)
+- `const _PLANS: dict[str, Callable[[], BackendInstallPlan]]` — Backend id → lazy plan-builder registry (`robocasa_kitchen`, `robocasa_gr1`, …). (L1913)
+- `get_plan(backend_id) -> BackendInstallPlan` — Resolve a backend id to its install plan, building lazily. (L1932)
+- `remediation(manual_hint) -> str` — Return `manual_hint`, plus a runnable equivalent when `just` is absent. (L1997)
+- `ensure_backend_deps(backend_id) -> None` — Install `backend_id` deps if missing, after the user confirms. (L2089)
 
 ### Eval adapters
 

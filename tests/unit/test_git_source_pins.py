@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 from openral_sim import _deps
+from structlog.testing import capture_logs
 
 _REPO = Path(__file__).resolve().parents[2]
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -87,6 +90,61 @@ def test_a_pasted_hint_leaves_the_shell_open(
         capture_output=True, text=True, check=False,
     )  # fmt: skip
     assert "still-here" in done.stdout, done.stderr
+
+
+def _record_install(site: Path, dist: str, origin: dict[str, object]) -> None:
+    """The metadata pip and uv leave behind for a git or an editable install."""
+    info = site / f"{dist.replace('-', '_')}-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist}\nVersion: 1.0\n")
+    (info / "direct_url.json").write_text(json.dumps(origin))
+
+
+def test_an_installed_backend_at_another_commit_is_reported(
+    tmp_path: Path, upstream: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing reinstalls a backend that already imports, so its age must be said."""
+    url, pin, head = upstream
+    clone = tmp_path / "my clones" / "VLABench"
+    subprocess.run(["git", "clone", "-q", url, str(clone)], check=True)
+    site = tmp_path / "site"
+    git_origin: dict[str, object] = {"url": url, "vcs_info": {"vcs": "git", "commit_id": head}}
+    _record_install(site, "vlabench", {"url": clone.as_uri(), "dir_info": {"editable": True}})
+    _record_install(site, "simpler_env", git_origin)
+    monkeypatch.syspath_prepend(str(site))
+    sources = (
+        _deps.PinnedSource("VLABench", pin),
+        _deps.PinnedSource("simpler-env", pin, f"simpler-env @ git+{url}@{pin}"),
+        _deps.PinnedSource("not-installed-anywhere", pin),
+    )
+    plan = replace(_deps.get_plan("vlabench"), backend_id="t", probe=lambda: True, sources=sources)
+    monkeypatch.setitem(_deps._PLANS, "t", lambda: plan)
+    with capture_logs() as logs:
+        _deps.ensure_backend_deps("t")
+    assert [(e["log_level"], e["commit"], e["pinned"]) for e in logs] == [
+        ("warning", head, pin)
+    ] * 2
+    move, reinstall = (e["fix"] for e in logs)
+    assert pin in reinstall and "uv pip install" in reinstall
+
+    # The printed command moves the clone and keeps what is only on this disk (assets).
+    (clone / "assets.zip").write_text("12 GB")
+    (clone / "setup.py").write_text("patched")
+    command = move.removeprefix("to move it: ").split(", then")[0]
+    subprocess.run(["bash", "-c", command], check=True, capture_output=True)
+    assert _git(clone, "rev-parse", "HEAD") == pin
+    assert (clone / "assets.zip").exists()
+    (site / "simpler_env-1.0.dist-info" / "direct_url.json").unlink()  # as from PyPI
+    with capture_logs() as logs:
+        _deps.ensure_backend_deps("t")
+    assert logs == []
+
+
+@pytest.mark.parametrize("backend", _PLANS)
+def test_every_fetched_source_is_compared_when_already_installed(backend: str) -> None:
+    plan = _deps.get_plan(backend)
+    fetched = {sha for step in plan.steps for sha in _SHA.findall(" ".join(step.argv))}
+    assert fetched == {source.sha for source in plan.sources}
 
 
 @pytest.mark.parametrize("backend", _PLANS)

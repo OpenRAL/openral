@@ -24,6 +24,7 @@ import contextlib
 import importlib
 import importlib.metadata
 import importlib.util
+import json
 import os
 import shlex
 import shutil
@@ -34,15 +35,20 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
+import structlog
 import typer
 from openral_core.exceptions import ROSConfigError
+from openral_core.pinned_clone import clone_head, warn_other_commit
 from rich.console import Console
 from rich.panel import Panel
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+
+_log = structlog.get_logger(__name__)
 
 _DEFAULT_CACHE_HOME = Path.home() / ".cache" / "openral"
 _AUTO_INSTALL_ENV = "OPENRAL_AUTO_INSTALL_DEPS"
@@ -103,6 +109,22 @@ class InstallStep:
 
 
 @dataclass(frozen=True)
+class PinnedSource:
+    """A git source a plan installs at a fixed commit.
+
+    Attributes:
+        dist: Distribution name it installs as.
+        sha: The pinned commit.
+        spec: The requirement that installs it at ``sha``; ``None`` for an
+            editable install of a clone, which is moved in place instead.
+    """
+
+    dist: str
+    sha: str
+    spec: str | None = None
+
+
+@dataclass(frozen=True)
 class BackendInstallPlan:
     """A backend's "what to install + how to check it's there" recipe.
 
@@ -128,6 +150,8 @@ class BackendInstallPlan:
             this interpreter, running the steps would swap it underneath
             live objects. ``_assert_no_live_dependency_swap`` refuses
             that case; see it for why a ``sys.modules`` flush cannot fix it.
+        sources: The pinned git sources, compared with what is installed when
+            the probe says there is nothing to do.
     """
 
     backend_id: str
@@ -137,6 +161,7 @@ class BackendInstallPlan:
     steps: tuple[InstallStep, ...]
     manual_hint: str
     repins: tuple[str, ...] = ()
+    sources: tuple[PinnedSource, ...] = ()
 
 
 # ── probes ───────────────────────────────────────────────────────────────────
@@ -904,6 +929,11 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
             f"uv pip install --no-deps -e {_sh(rc_dir)}"
         ),
         repins=("robosuite",),
+        sources=(
+            PinnedSource("robosuite", _ROBOSUITE_PIN),
+            PinnedSource("robosuite-models", _ROBOSUITE_MODELS_SHA, _ROBOSUITE_MODELS_SPEC),
+            PinnedSource("robocasa", _ROBOCASA_KITCHEN_SHA),
+        ),
     )
 
 
@@ -1119,6 +1149,11 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
             f"uv pip install --no-deps -e {_sh(clone_dir)}"
         ),
         repins=("robosuite",),
+        sources=(
+            PinnedSource("robosuite", _ROBOSUITE_PIN),
+            PinnedSource("robosuite-models", _ROBOSUITE_MODELS_SHA, _ROBOSUITE_MODELS_SPEC),
+            PinnedSource("robocasa", _ROBOCASA_GR1_SHA),
+        ),
     )
 
 
@@ -1223,6 +1258,7 @@ def _simpler_env_plan() -> BackendInstallPlan:
             "just sync --all-packages --group simpler-env --inexact && "
             f"uv pip install '{_SIMPLER_ENV_GIT_URL}'"
         ),
+        sources=(PinnedSource("simpler-env", _SIMPLER_ENV_SHA, _SIMPLER_ENV_GIT_URL),),
     )
 
 
@@ -1822,6 +1858,7 @@ def _vlabench_plan() -> BackendInstallPlan:
             f"export VLABENCH_ROOT={_sh(src)}/VLABench  "
             "# then stub rrt_algorithms in site-packages (see _vlabench_stub_rrt_step)"
         ),
+        sources=(PinnedSource("VLABench", _VLABENCH_SHA),),
     )
 
 
@@ -2018,6 +2055,37 @@ def _assert_no_live_dependency_swap(plan: BackendInstallPlan) -> None:
     )
 
 
+def _warn_unpinned_sources(plan: BackendInstallPlan) -> None:
+    """Warn for each installed git source of ``plan`` that is not at its pinned commit.
+
+    An installed backend is not reinstalled, so one from before a pin (or a pin bump) would
+    otherwise keep running other code unnoticed. pip records the origin of a git or editable
+    install in ``direct_url.json``; one without it (PyPI), or whose clone git cannot read, has
+    no commit to compare.
+    """
+    for source in plan.sources:
+        try:
+            raw = importlib.metadata.distribution(source.dist).read_text("direct_url.json")
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        origin = json.loads(raw or "{}")
+        url = urlsplit(origin.get("url", ""))
+        if url.scheme == "file" and "dir_info" in origin:
+            clone = Path(unquote(url.path))
+            with contextlib.suppress(ROSConfigError):
+                head = clone_head(clone)
+                if head != source.sha:
+                    warn_other_commit(clone, head, source.sha)
+        elif (head := origin.get("vcs_info", {}).get("commit_id", source.sha)) != source.sha:
+            _log.warning(
+                "sim_deps.other_commit",
+                package=source.dist,
+                commit=head,
+                pinned=source.sha,
+                fix=f'uv pip install --no-deps "{source.spec}"' if source.spec else "reinstall it",
+            )
+
+
 def ensure_backend_deps(backend_id: str) -> None:
     """Install ``backend_id`` deps if missing, after the user confirms.
 
@@ -2046,6 +2114,7 @@ def ensure_backend_deps(backend_id: str) -> None:
     """
     plan = get_plan(backend_id)
     if plan.probe():
+        _warn_unpinned_sources(plan)
         return
     _assert_no_live_dependency_swap(plan)
 
