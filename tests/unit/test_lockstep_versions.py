@@ -291,8 +291,8 @@ def test_selective_tests_short_circuit_the_release_pr() -> None:
     assert 'if [ "$EVENT_NAME" = merge_group ]; then candidate=release-please--' in select["run"]
     for output in ("any=false", "full_run=false", "lanes=[]"):
         assert output in select["run"], (
-            f"the guard must emit {output!r} — core_full is gated on full_run "
-            "alone, lane on lanes, everything else on any."
+            f"the guard must emit {output!r} — the heavy-lanes gate reads full_run, "
+            "lane is gated on lanes, everything else on any."
         )
 
 

@@ -32,8 +32,7 @@ Fork PRs run CI like any other PR, except a brand-new GitHub account's first PR,
 
 ```
 test-selective.yml (every push):
-select ──┬── core_full     (6 file-shards + isolated)   ──┐
-         └── core_selected (6 target-shards + isolated) ──┴── select-and-test (required)
+select ── core_selected (8 file-shards + isolated) ── select-and-test (required)
 
 heavy-lanes.yml (merge-queue entry; on the PR head only the gate runs):
 lanes-select ── lane (one job per dependency group) ── heavy-lanes (required)
@@ -42,7 +41,7 @@ lanes-select ── lane (one job per dependency group) ── heavy-lanes (requ
 Design points:
 
 - `select` runs `select_tests.py` in an ephemeral `uv run --isolated --with pydantic` env, so selection costs seconds.
-- `core_full`, `core_selected` and `lane` are skipped when nothing is selected; a docs-only PR does no test work.
+- `core_selected` and `lane` are skipped when nothing is selected; a docs-only PR does no test work. A blast-radius diff selects every test root, so it takes the same job.
 - A shard with nothing to run exits before setup. Fork-isolated targets get their own shard.
 - Lanes run in parallel, so wall time is the slowest lane, not the sum. The pure-CPU `lowering` lane runs round-robin over 4 processes.
 - Only `master` saves the uv and asset caches (`cache-warm.yml`); PR runs restore them.

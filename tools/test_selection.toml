@@ -34,12 +34,30 @@ full_run_globs = [
   "python/core/src/**",
 ]
 
-# Source domains the *Python* suite legitimately does not cover, so a change
-# confined to them selects nothing here rather than forcing a wasteful full
-# Python run. They are covered by their own workflows: cpp/ by `test-ros2`
-# (colcon) and the safety-kernel ctest, packages/**/*.cpp likewise.
+# Changed paths that may select nothing. Every other path that no test observes
+# forces a full run, so list a path here only when no pytest can see it. A test
+# that names a listed path (find_tests_naming_path in select_tests.py) still runs:
+# cpp/ constants mirrored in Python have such readers. cpp/ itself is covered by
+# `test-ros2` (colcon + the safety-kernel ctest), docs by `quality` (mkdocs).
 ignore_globs = [
   "cpp/**",
+  "docs/**",
+  "*.md",
+  "mkdocs.yml",
+  "LICENSE",
+  "LICENSES/**",
+  "NOTICE",
+  "DCO",
+  ".agents/**",
+  ".coderabbit.yaml",
+  ".devcontainer/**",
+  ".editorconfig",
+  ".env.example",
+  ".gitattributes",
+  ".githooks/**",
+  ".github/**",
+  ".gitignore",
+  ".pre-commit-config.yaml",
 ]
 
 # Test files that must run in their OWN pytest process, never folded into a
@@ -105,16 +123,13 @@ isolate_globs = [
   "tests/unit/test_sam3_segmenter.py",
 ]
 
-# Non-code paths (fixtures, manifests, scenes) that no `import openral_*`
-# scan can attribute to a package, mapped to the tests that load them. Keys
+# Paths whose readers the selector cannot find by itself: it already picks every
+# test that imports the changed package or names the changed path, so an entry is
+# needed only for tests that build the path (a glob over `robots/*`). Keys
 # are globs (matched against the repo-relative changed path); values are
 # pytest targets. CLAUDE.md §1.11 — these fixtures are loaded for real by the
 # listed tests, so a fixture edit must re-run them.
 [extra_triggers]
-# `.yml` is not a source suffix, and dco.yml / quality.yml are deliberately
-# not full-run globs (they run no tests) — but their merge-queue guards must run.
-".github/workflows/dco.yml" = ["tests/unit/test_lockstep_versions.py"]
-".github/workflows/quality.yml" = ["tests/unit/test_lockstep_versions.py"]
 "scenes/**" = ["tests/unit/test_examples_sim_configs_load.py"]
 "scenes/benchmark/aloha*.yaml" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "scenes/benchmark/pusht.yaml" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
