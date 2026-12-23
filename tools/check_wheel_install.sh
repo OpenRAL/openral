@@ -9,7 +9,8 @@
 #   1. every installed openral-* package is one of the wheels just built;
 #   2. `openral --version` and `openral doctor` exit 0;
 #   3. both OTLP exporters (gRPC, HTTP) import;
-#   4. lerobot.policies imports: every in-process policy needs it.
+#   4. lerobot.policies imports: every in-process policy needs it;
+#   5. every module of the wheels imports (tools/check_wheel_imports.py, when present).
 #
 # Usage: tools/check_wheel_install.sh   (from anywhere; needs uv and network)
 # Env:   UV_TORCH_BACKEND   default cpu; empty = PyPI's CUDA torch (no torch index)
@@ -58,4 +59,8 @@ for protocol in grpc http/protobuf; do
         'from openral_observability._sdk import _load_exporters; print(_load_exporters())'
 done
 "$python" -I -c 'import lerobot.policies'
+
+if [ -f "$root/tools/check_wheel_imports.py" ]; then
+    "$python" -P "$root/tools/check_wheel_imports.py"
+fi
 echo "wheel install OK"
