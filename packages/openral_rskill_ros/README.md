@@ -205,6 +205,9 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   (`ROSConfigError`).
 - Either move holds every joint the home pose does not name, the `role: gripper` joints, and
   any joint already at its home value or measured outside its range (`home_held_joints`).
+  On a robot whose HAL cannot hold a joint, `hold_unnamed_joints` (set by the deploy launch)
+  makes the runner complete the row before the kernel; see "Partial rows are refused on real
+  hardware" in `python/hal/README.md`.
 - **Isaac twin starting pose.** For the OpenAMRobot 2.0 and OpenArm Isaac scenes the launch
   sets `starting_pose_tolerance` to 0.10 rad (`_runner_starting_pose_tolerance`) because the
   arm settles short of the pose without gravity feed-forward; real hardware and MuJoCo keep

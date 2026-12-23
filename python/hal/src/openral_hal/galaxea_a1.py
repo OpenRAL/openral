@@ -622,6 +622,8 @@ class GalaxeaA1HAL(HALBase):
         >>> hal.disconnect()  # doctest: +SKIP
     """
 
+    needs_whole_joint_rows = True
+
     description = GALAXEA_A1_DESCRIPTION
     estop_recovery = EStopRecovery.RESTART_REQUIRED
 

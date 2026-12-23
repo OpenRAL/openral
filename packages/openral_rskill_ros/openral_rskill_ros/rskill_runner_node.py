@@ -841,6 +841,11 @@ if _ROS2_AVAILABLE:
             # scene override, else a real ros2_control HAL's rate-limited
             # ``~/joint_states``), the same topic world_state ingests.
             self.declare_parameter("joint_states_topic", "")
+            # The robot's real HAL cannot hold a joint a row leaves unnamed: complete a
+            # partial row (a MoveIt plan, the move home, a gripper-only ramp) with the
+            # joints' last command before the kernel checks it (``HeldJoints``). The deploy
+            # launch sets it (``openral_hal.resolver.hal_needs_whole_joint_rows``).
+            self.declare_parameter("hold_unnamed_joints", False)
             # MoveIt approach to the manifest ``starting_pose``. When
             # set, the runner dispatches this rSkill (the unified rskill-moveit
             # MoveGroup skill) retargeted at the next skill's starting_pose,
@@ -1243,6 +1248,7 @@ if _ROS2_AVAILABLE:
                 joint_state_staleness_limit_s=_require_positive_param(
                     self, "joint_state_staleness_limit_s"
                 ),
+                hold_unnamed_joints=bool(self.get_parameter("hold_unnamed_joints").value),
             )
             try:
                 self._hal.connect()
@@ -5742,6 +5748,8 @@ if _ROS2_AVAILABLE:
             self._safety_status = msg
             self._safety_status_recv_monotonic = time.monotonic()
             self._note_station_epoch(msg)
+            if bool(getattr(msg, "latched", False)):
+                self._forget_commands("kernel latched")
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
@@ -6154,8 +6162,14 @@ if _ROS2_AVAILABLE:
             self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
             self._latch_for_stop()
 
+        def _forget_commands(self, reason: str) -> None:
+            """What was last commanded is no longer what the robot holds (``HeldJoints``)."""
+            if self._hal is not None:
+                self._hal.forget_commands(reason)
+
         def _latch_for_stop(self) -> None:
             """Latch and abort the active goal; idempotent while latched."""
+            self._forget_commands("stop")
             if self._estop_latched:
                 return
             # The in-flight goal aborts at its next guard: the per-tick check, or, for a
@@ -6187,6 +6201,9 @@ if _ROS2_AVAILABLE:
                     f"needs>={self._stop_gate.floor}: granted before a stop this runner holds."
                 )
                 return
+            # A release, or the start of an operator jog: either way the arm may rest
+            # somewhere this runner never sent it.
+            self._forget_commands("stop released")
             if not self._estop_latched:
                 return
             self._estop_latched = False
@@ -6731,9 +6748,9 @@ def starting_pose_waypoint_action(
     that takes only twists never receives a joint target, and a held joint measured
     past its limit is never published.
 
-    A real HAL that maps rows by position cannot hold a joint and refuses the row
-    (UR, Franka, Sawyer, SO-100/101, ALOHA, OpenArm): the goal then aborts on the
-    apply timeout with nothing moved.
+    A real HAL that maps rows by position cannot hold a joint, so there the runner completes
+    the row before the kernel sees it (``hold_unnamed_joints``, ``openral_runner.HeldJoints``)
+    or fails the goal with the reason, nothing sent.
 
     Example:
         >>> a = starting_pose_waypoint_action(
@@ -6904,9 +6921,9 @@ def hold_action(
         return None
     last = list(action.joint_targets[-1])
     owned = list(action.joint_names or ())
-    if len(manifest_names) == len(last) and len(owned) != len(last):
-        # Full width (unnamed, or an ADR-0102 slot padded to the manifest): positional, and
-        # only the joints the slot owns are held (the padding stays as sent).
+    if len(manifest_names) == len(last):
+        # Full width: the columns are in robot order whatever order the slot names its joints
+        # in (ADR-0102), and only the joints it owns are held (the padding stays as sent).
         layout, held = list(manifest_names), set(owned or manifest_names)
     elif len(owned) == len(last):
         layout, held = owned, set(owned)

@@ -10,6 +10,8 @@ lives in the scene adapter
 [`python/sim/src/openral_sim/backends/metaworld.py`](../../python/sim/src/openral_sim/backends/metaworld.py),
 which translates inside the runner. No Sawyer-specific sim HAL ships in tree.
 
+**Simulation only.** Real hardware is unsupported: OpenRAL has never driven a physical Sawyer.
+
 ## At a glance
 
 | Field | Value |
@@ -22,7 +24,7 @@ which translates inside the runner. No Sawyer-specific sim HAL ships in tree.
 | Supported control modes | `joint_position` |
 | `sdk_kind` | `closed_with_api` (Rethink's `intera_sdk`; vendor dissolved in 2018; community forks remain the reference) |
 | `hal.sim` | `null` and no `sim:` block — no MuJoCo twin (`deploy sim` raises `ROSCapabilityMismatch`); sim runs through the `fixed_robot="sawyer"` MetaWorld scene adapter |
-| `hal.real` | `openral_hal.sawyer_real:SawyerRealHAL` ([#57](https://github.com/OpenRAL/openral/issues/57)) |
+| `hal.real` | `openral_hal.sawyer_real:SawyerRealHAL`; unsupported, `openral deploy run` refuses it ([#57](https://github.com/OpenRAL/openral/issues/57)) |
 
 The arm's `joint_state_broadcaster` does not publish `right_gripper`, so
 `SawyerRealHAL.read_state` refuses (`ROSPerceptionStale`) until the manifest

@@ -12,6 +12,8 @@ a uniform lifecycle that no real adapter wants.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import structlog
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_core.schemas import Action, ControlMode, RobotDescription
@@ -116,8 +118,11 @@ def refuse_a_row_not_placeable_by_position(
     An ADR-0102 row is always full width: ``Action.joint_names`` says which joints it
     commands and every other column is zero padding the HAL is trusted to hold. A HAL that
     sends column ``i`` to joint ``i`` holds nothing, so it would drive the unnamed joints
-    to 0.0. Only a row for every joint, named in the HAL's own order or not named at all
-    (``None``: the whole vector), is safe to forward.
+    to 0.0. Only a row for every joint (``None``: the whole vector) is safe to forward.
+
+    ``joint_names`` is a set of owners, not a column order: an rSkill slot lists its joints
+    in the policy's order while the row's columns stay in robot order, so the names'
+    order is never compared.
 
     Args:
         action: The action about to be sent.
@@ -127,9 +132,8 @@ def refuse_a_row_not_placeable_by_position(
             composed or ungrouped action. Otherwise one slot of a larger tick is refused.
 
     Raises:
-        ROSConfigError: ``joint_names`` leaves a joint unnamed, repeats one, names an
-            unknown one or lists them in another order; or the action is one slot of a
-            group this HAL cannot reassemble.
+        ROSConfigError: ``joint_names`` leaves a joint unnamed, repeats one or names an
+            unknown one; or the action is one slot of a group this HAL cannot reassemble.
 
     Example:
         >>> row = Action(
@@ -167,10 +171,6 @@ def refuse_a_row_not_placeable_by_position(
                 else "."
             )
         )
-    raise ROSConfigError(
-        f"{backend}: the action names its joints in the order {list(named)}, but this HAL "
-        f"reads the row in the order {joint_names}."
-    )
 
 
 class HALBase:
@@ -184,6 +184,14 @@ class HALBase:
 
     description: RobotDescription
     _connected: bool
+
+    #: The adapter maps an ungrouped joint row onto its joints by position and cannot hold one
+    #: the row leaves unnamed, so it refuses a partial row. The skill runner then completes
+    #: such a row before the safety kernel checks it (``openral_runner.HeldJoints``).
+    needs_whole_joint_rows: ClassVar[bool] = False
+
+    #: Why ``openral deploy run`` refuses this real adapter; ``None`` when it is supported.
+    real_unsupported: ClassVar[str | None] = None
 
     def _require_connected(self, operation: str) -> None:
         require_connected(self._connected, type(self).__name__, operation)

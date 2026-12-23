@@ -1015,6 +1015,8 @@ class GroupedRosControlHAL(RosControlHAL):
         '/right_joint_trajectory_controller/joint_trajectory'
     """
 
+    needs_whole_joint_rows = True
+
     def __init__(
         self,
         description: RobotDescription,

@@ -1228,6 +1228,31 @@ def _make_starting_pose_skill() -> Any:
     return skill
 
 
+@pytest.mark.parametrize("event", ["estop", "released", "latched_status"])
+def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
+    """A stopped arm goes limp or is jogged, so its last command is no longer a hold."""
+    from types import SimpleNamespace
+
+    from openral_core import Action, ControlMode
+
+    parameters = {"hold_unnamed_joints": True}
+    with _compose_harness(runner_parameters=parameters) as (_executor, runtime, _safety, _seen):
+        node = runtime.skill_runner_node
+        held = node._hal._held
+        held.applied(
+            [Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[[0.2] * 6])],
+            held.epoch,
+        )
+        assert held._commanded
+        if event == "estop":
+            node._on_estop(object())
+        elif event == "released":
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=node._stop_gate.floor))
+        else:
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=0, drop_reason=0))
+        assert not held._commanded
+
+
 def test_safety_loss_aborts_the_starting_pose_move() -> None:
     """The starting-pose preamble names an already-latched safety stop.
 

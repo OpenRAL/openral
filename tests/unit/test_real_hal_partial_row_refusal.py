@@ -84,6 +84,18 @@ def test_a_whole_row_is_still_sent(robot: str, name_all: bool) -> None:
 
 
 @pytest.mark.parametrize("robot", _ROBOTS)
+def test_a_whole_row_named_in_the_policys_order_is_sent(robot: str) -> None:
+    """The columns are in robot order (ADR-0102); the names only say who owns them.
+
+    An OpenArm policy that lists its right arm first aborted on every tick.
+    """
+    hal, names, sent = _connected(robot)
+    half = len(names) // 2
+    hal.send_action(_row(names, names[half:] + names[:half]))
+    assert sent() > 0
+
+
+@pytest.mark.parametrize("robot", _ROBOTS)
 def test_a_row_naming_only_the_last_joint_is_refused(robot: str) -> None:
     """The gripper ramp's shape: it used to drive every arm joint to 0.0."""
     hal, names, sent = _connected(robot)
@@ -98,10 +110,9 @@ def test_a_row_naming_only_the_last_joint_is_refused(robot: str) -> None:
     [
         (lambda n: [*n, n[0]], "twice"),
         (lambda n: [*n, "no_such_joint"], "unknown"),
-        (lambda n: [n[1], n[0], *n[2:]], "order"),
         (lambda _n: [], "unnamed"),
     ],
-    ids=["duplicate", "unknown", "reordered", "empty"],
+    ids=["duplicate", "unknown", "empty"],
 )
 def test_names_that_do_not_match_the_row_are_refused(
     robot: str, rename: Callable[[list[str]], list[str]], expected: str

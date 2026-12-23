@@ -64,14 +64,14 @@ def _import_launch_module() -> Any:
 def _compose(
     hal_mode: str, hal_params_file: str = "/tmp/openral-test-hal-params.yaml"
 ) -> list[Any]:
-    """Run the real launch composition for a plain franka_panda deploy."""
+    """Run the real launch composition for a plain ur5e deploy."""
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
 
     module = _import_launch_module()
     ctx = LaunchContext()
     cfg = ctx.launch_configurations
-    cfg["robot_yaml"] = str(_REPO_ROOT / "robots" / "franka_panda" / "robot.yaml")
+    cfg["robot_yaml"] = str(_REPO_ROOT / "robots" / "ur5e" / "robot.yaml")
     cfg["hal_package"] = "openral_hal_node"
     cfg["hal_executable"] = "lifecycle_node.py"
     cfg["hal_node_name"] = "openral_hal_test"

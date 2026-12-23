@@ -4457,7 +4457,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             f"{description.name!r}'s {manifest_rate_hz} Hz (backend_options.control_freq_hz)",
             flush=True,
         )
-    from openral_hal.resolver import hal_joint_states_topic
+    from openral_hal.resolver import hal_joint_states_topic, hal_needs_whole_joint_rows
 
     # The Python nodes' JointState topic: the scene's override, else the HAL's
     # rate-limited `~/joint_states` on a real ros2_control arm (whose global
@@ -4594,6 +4594,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         description, workcell.safety if workcell is not None else None
     )
     _refuse_twin_only_geometry_on_real(description, hal_mode)
+    if hal_mode == "real":
+        from openral_hal.resolver import refuse_unsupported_real_hal
+
+        refuse_unsupported_real_hal(description)
     collision_params, curve_robot, kernel_link_name = _kernel_collision_model(
         description, pathlib.Path(robot_yaml).parent, margin_m, carrier_links
     )
@@ -5509,6 +5513,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # Applied by runtime_node to both composed nodes (world_state
                 # ingest + the runner's joint-state cache); "" = /joint_states.
                 "joint_states_topic": runtime_joint_states_topic,
+                # A real HAL that cannot hold an unnamed joint: the runner completes the
+                # row before the kernel checks it.
+                "hold_unnamed_joints": hal_needs_whole_joint_rows(
+                    description, mode="real" if hal_mode == "real" else "sim"
+                ),
                 # ADR-0097 — the scene's committed place-phase declaration for a
                 # direct dispatch. Empty (every scene today) = no declaration, so
                 # no place witness can arm and payload contact mid-carry stops.
