@@ -1198,7 +1198,7 @@ const LAYERS = [
         title: "ROSPublishingHAL (F1)",
         pkg: "python/runner · openral_runner.ros_publishing_hal",
         status: "green",
-        desc: "HAL Protocol adapter that publishes ActionChunk on /openral/candidate_action instead of driving motors. read_state caches /joint_states. trace_id sourced from the active OTel context; skill_id / skill_revision injected via getter callables so skill_runner_node can swap them per goal.",
+        desc: "HAL Protocol adapter that publishes ActionChunk on /openral/candidate_action instead of driving motors. read_state caches /joint_states. trace_id sourced from the active OTel context; skill_id / skill_revision injected via getter callables so skill_runner_node can swap them per goal. With hold_unnamed_joints (real HALs that map rows by position) HeldJoints completes a partial joint row from the last acknowledged command before the kernel checks it, or refuses it.",
         inputs: ["Action", "/joint_states"],
         outputs: ["/openral/candidate_action (openral_msgs/ActionChunk)"],
         schemas: ["msg/ActionChunk"],

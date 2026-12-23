@@ -105,6 +105,8 @@ TARGETS=(
     # unchanged payload must release the deferred action_applied tick; when it
     # did not, a SUCCESSFUL place aborted its own goal 8 s later.
     tests/integration/test_hal_attachment_barrier_live.py
+    # A MoveIt or gripper-only row reaches the SO-101 HAL completed upstream of the kernel.
+    tests/integration/test_partial_rows_reach_the_so101.py
     # The vision attachment leg heartbeats its set only while every gripper's
     # jaw-position channel is live, and its revision survives a re-activate.
     tests/integration/test_vision_attachment_heartbeat_live.py

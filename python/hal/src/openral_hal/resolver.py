@@ -223,6 +223,33 @@ def hal_joint_states_topic(
     return f"/{hal_node_name}/joint_states" if ros_control_hal(description, mode=mode) else None
 
 
+def hal_needs_whole_joint_rows(description: RobotDescription, *, mode: HalMode) -> bool:
+    """Whether the runner must complete a partial joint row before it is published.
+
+    True for a real HAL that declares ``HALBase.needs_whole_joint_rows``, read on the class
+    without constructing it, and for a composed one when any of its parts does. Sim HALs hold
+    an unnamed joint themselves.
+
+    Raises:
+        ROSConfigError: ``hal.real`` is a malformed or unimportable entrypoint.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> desc = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> hal_needs_whole_joint_rows(desc, mode="real")
+        True
+        >>> hal_needs_whole_joint_rows(desc, mode="sim")
+        False
+    """
+    if mode != "real" or description.hal.real is None:
+        return False
+    entries = [description.hal.real]
+    parts = description.hal.parameters.defaults.get("parts")
+    if isinstance(parts, list):
+        entries += [str(p["entry"]) for p in parts if isinstance(p, dict) and "entry" in p]
+    return any(getattr(_import_object(e), "needs_whole_joint_rows", False) for e in entries)
+
+
 def ros_control_hal(description: RobotDescription, *, mode: HalMode) -> bool:
     """Whether the HAL node wires ``description``'s HAL to a ``RosControlTransport``.
 

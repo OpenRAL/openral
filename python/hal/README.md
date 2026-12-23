@@ -273,16 +273,29 @@ the other columns are zero padding (ADR-0102). The MuJoCo twins and `UnitreeHgRe
 the joints a row leaves out. The other real HALs (UR5e/UR10e, Franka, Sawyer, OpenArm, dual
 Rizon, SO-100/101, ALOHA, Galaxea A1) read the row by position and cannot hold a joint, so
 `send_action` raises `ROSConfigError` for a row that leaves out, repeats or misnames a joint,
-and nothing is sent. The names may come in any order: the columns are always in robot order. UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse
-one slot of a multi-slot tick.
+and nothing is sent. The names may come in any order: the columns are always in robot order.
+UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse one slot of a multi-slot tick.
 
-What this means on those robots today:
+For every one of those (`HALBase.needs_whole_joint_rows`, also of a `ComposedHAL` part) the
+skill runner completes such a row before it reaches the safety kernel, so the kernel checks
+the row the motors get and the HAL's refusal is a backstop. A MoveIt move, a move home and a
+gripper-only ramp then hold the joints they leave out (`openral_runner.HeldJoints`,
+`joint_position` rows only):
 
-- A MoveIt move (`approach_skill_id`, a move home) replays rows that name only the planned
-  joints. Where the manifest has a gripper joint, the HAL refuses the first waypoint and the
-  goal aborts with "not applied within ..."; the arm does not move. Leave
-  `approach_skill_id` unset there: the bounded starting-pose ramp commands every joint.
-- An rSkill whose `starting_pose` covers only some joints aborts the same way.
+- at the last position the runner commanded and the HAL acknowledged;
+- at the fresh measured position when there is none: nothing sent yet, or an e-stop, its
+  release, an operator jog or a HAL restart since;
+- at the measured position, at the start of a goal, for an arm joint that is no longer where
+  it was commanded (`safety.starting_pose_tolerance_*`). A gripper keeps its command, so a
+  held object stays held.
+
+The base joints of a mobile robot are left out: a base takes twists, not positions.
+
+The runner refuses the row, publishing nothing and failing the goal with the reason, when the
+joint state is stale or lacks the joint, when the joint rests outside its limits, or when its
+last command is not one known joint position (another control mode, a chunk whose rows differ,
+a tick that was never acknowledged). A slot group (`tick_group_size` > 1) is not completed: the
+HAL composes it and needs every joint in one of its slots.
 
 ## Pairing with the ROS 2 lifecycle node
 

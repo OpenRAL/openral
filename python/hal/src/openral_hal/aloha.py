@@ -653,6 +653,8 @@ class AlohaHAL(HALBase):
         >>> hal.disconnect()
     """
 
+    needs_whole_joint_rows = True
+
     #: Torque-off leaves the arms limp; only an operator can re-torque and
     #: re-home them, so the lifecycle node must not re-arm in process.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED

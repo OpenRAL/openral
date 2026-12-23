@@ -310,6 +310,8 @@ class SawyerRealHAL(RosControlHAL):
         >>> hal.disconnect()
     """
 
+    needs_whole_joint_rows = True
+
     #: The super stop must be cleared with ``set_super_reset`` + re-enable by
     #: an operator; the lifecycle node must not re-arm in process.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED

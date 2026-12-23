@@ -12,6 +12,8 @@ a uniform lifecycle that no real adapter wants.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import structlog
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_core.schemas import Action, ControlMode, RobotDescription
@@ -182,6 +184,11 @@ class HALBase:
 
     description: RobotDescription
     _connected: bool
+
+    #: The adapter maps an ungrouped joint row onto its joints by position and cannot hold one
+    #: the row leaves unnamed, so it refuses a partial row. The skill runner then completes
+    #: such a row before the safety kernel checks it (``openral_runner.HeldJoints``).
+    needs_whole_joint_rows: ClassVar[bool] = False
 
     def _require_connected(self, operation: str) -> None:
         require_connected(self._connected, type(self).__name__, operation)

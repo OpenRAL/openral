@@ -136,6 +136,8 @@ class _URRealHAL(RosControlHAL):
             ``/dashboard_client/stop``.
     """
 
+    needs_whole_joint_rows = True
+
     #: The dashboard ``stop`` ends the pendant program; only an operator can
     #: start it again, so the lifecycle node must not re-arm in process.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED

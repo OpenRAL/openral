@@ -158,6 +158,8 @@ class FrankaPandaRealHAL(RosControlHAL):
         >>> hal.disconnect()
     """
 
+    needs_whole_joint_rows = True
+
     #: ``stopRobot()`` ends the FCI session; the reflex must be cleared and
     #: the FCI re-armed by the operator before any command may flow.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED

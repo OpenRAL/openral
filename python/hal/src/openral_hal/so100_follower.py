@@ -419,6 +419,8 @@ class SO100FollowerHAL(HALBase):
             and no ``robot`` was injected.
     """
 
+    needs_whole_joint_rows = True
+
     # A proven torque-off keeps the motor bus open for reads only, and
     # ``reset_estop()`` re-arms it holding the present pose (Goal := Present before
     # torque on), so a release resumes without a restart. An unproven stop closes

@@ -48,6 +48,7 @@ if TYPE_CHECKING:
         SENSOR_BACKEND_REGISTRY,
         SKILL_REGISTRY,
     )
+    from openral_runner.held_joints import HeldJoints
     from openral_runner.ros_publishing_hal import ROSPublishingHAL
     from openral_runner.safety import NullSafetyClient, SafetyClient
 
@@ -55,6 +56,7 @@ __all__ = [
     "SENSOR_BACKEND_REGISTRY",
     "SKILL_REGISTRY",
     "DeployRunner",
+    "HeldJoints",
     "InferenceRunner",
     "InferenceRunnerBase",
     "NullSafetyClient",
@@ -72,6 +74,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "SENSOR_BACKEND_REGISTRY": ("openral_runner.factory", "SENSOR_BACKEND_REGISTRY"),
     "SKILL_REGISTRY": ("openral_runner.factory", "SKILL_REGISTRY"),
     "DeployRunner": ("openral_runner.deploy_runner", "DeployRunner"),
+    "HeldJoints": ("openral_runner.held_joints", "HeldJoints"),
     "NullSafetyClient": ("openral_runner.safety", "NullSafetyClient"),
     "ROSPublishingHAL": (
         "openral_runner.ros_publishing_hal",
