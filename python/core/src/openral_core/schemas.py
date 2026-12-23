@@ -10498,6 +10498,32 @@ class RosIntegration(BaseModel):
             )
         return v
 
+    @property
+    def moves_joints_itself(self) -> bool:
+        """Whether the wrapped server would move an arm or gripper with no safety-kernel check.
+
+        True for every controller interface (``control_msgs``,
+        ``controller_manager_msgs``) and for MoveIt unless OpenRAL replays the plan
+        it returns (``result_trajectory_field``). The runner refuses such a skill.
+        Nav2 is not included: a mobile base's own navigation stack is a separate
+        safety boundary.
+
+        Example:
+            >>> gripper = RosIntegration(
+            ...     package="control_msgs",
+            ...     interface_type="GripperCommand",
+            ...     interface_name="/panda_gripper/gripper_action",
+            ...     default_goal_json="{}",
+            ... )
+            >>> gripper.moves_joints_itself
+            True
+        """
+        if self.package == "moveit_msgs":
+            return self.result_trajectory_field is None or (
+                self.interface_type == "ExecuteTrajectory"
+            )
+        return self.package in {"control_msgs", "controller_manager_msgs"}
+
 
 class DetectorEngine(str, Enum):
     """Backend that executes a ``kind: "detector"`` rSkill.

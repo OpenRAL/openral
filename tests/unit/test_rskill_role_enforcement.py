@@ -17,7 +17,13 @@ from typing import get_args
 import pytest
 import structlog
 import yaml
-from openral_core import EXECUTE_RSKILL_KINDS, RSKILL_ROLE_BY_KIND, RSkillKind
+from openral_core import (
+    EXECUTE_RSKILL_KINDS,
+    RSKILL_ROLE_BY_KIND,
+    RobotDescription,
+    RSkillKind,
+    rskill_matches_robot,
+)
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_core.schemas import RSkillManifest
 from openral_rskill.loader import load_rskill_manifest, rSkill
@@ -150,3 +156,36 @@ def test_only_execute_rskill_kinds_naming_their_embodiments_are_dispatchable(
     anywhere = vla.model_copy(update={"embodiment_tags": ["any"]})
     with pytest.raises(ROSCapabilityMismatch, match="must name the embodiments"):
         rSkill.check_dispatchable(anywhere)
+
+
+@pytest.mark.parametrize(
+    ("package", "interface_type", "trajectory_field", "refused"),
+    [
+        ("moveit_msgs", "MoveGroup", "planned_trajectory.joint_trajectory", False),
+        ("moveit_msgs", "MoveGroup", None, True),
+        ("moveit_msgs", "ExecuteTrajectory", "error_code", True),
+        ("control_msgs", "FollowJointTrajectory", None, True),
+        ("control_msgs", "GripperCommand", None, True),
+        ("controller_manager_msgs", "SwitchController", None, True),
+        ("nav2_msgs", "NavigateToPose", None, False),
+    ],
+)
+def test_a_wrapped_server_that_moves_joints_itself_is_neither_offered_nor_dispatched(
+    package: str, interface_type: str, trajectory_field: str | None, refused: bool
+) -> None:
+    """The kernel checks what OpenRAL replays; it never sees what such a server commands."""
+    raw = yaml.safe_load((_REPO / "rskills/rskill-moveit/rskill.yaml").read_text(encoding="utf-8"))
+    raw["ros_integration"] |= {
+        "package": package,
+        "interface_type": interface_type,
+        "result_trajectory_field": trajectory_field,
+    }
+    raw["ros_integration"].pop("goal_builder")
+    skill = RSkillManifest.model_validate(raw)
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/franka_panda/robot.yaml"))
+    assert rskill_matches_robot(skill, robot.capabilities) is not refused
+    if refused:
+        with pytest.raises(ROSCapabilityMismatch, match="safety kernel would not check"):
+            rSkill.check_dispatchable(skill)
+    else:
+        rSkill.check_dispatchable(skill)
