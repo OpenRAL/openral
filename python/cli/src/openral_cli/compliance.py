@@ -163,7 +163,7 @@ def prune_command(
 
     On a robot that ships its log, a segment with undelivered records stays until they went,
     and so do the later segments of its chain. Until a collector has accepted a first record
-    nothing is held back: prune then warns with the number of records it deletes the only copy of.
+    nothing is held back: prune then warns with the number of records no collector is known to have.
     """
     path = _root(root)
     today = dt.datetime.now(tz=dt.UTC).date()
@@ -186,9 +186,9 @@ def prune_command(
         _console.print(f"{'would delete' if dry_run else 'delete'} {name}")
     if lost := undelivered(path, doomed):
         _console.print(
-            f"[yellow]warning:[/yellow] {lost} of these record(s) never reached a collector, so "
-            f"this {'would delete' if dry_run else 'deletes'} their only copy. To keep one, run "
-            "`openral compliance ship`, or `export` before you prune"
+            f"[yellow]warning:[/yellow] no collector is known to have {lost} of these record(s), "
+            f"so this {'would delete' if dry_run else 'deletes'} what may be their only copy. To "
+            "keep one, run `openral compliance ship`, or `export` before you prune"
         )
     if dry_run or not doomed:
         return
@@ -220,9 +220,10 @@ def ship_command(
     """Send records not yet shipped; resumes where the last run stopped.
 
     Exit 1 when the collector refused a record (a rejection, an expired token, a wrong path, a
-    login page: shipping stops there; run it again later), when a line could not be read (it is
-    skipped, the rest still goes) or when lines shipped before are missing. An unreachable or
-    busy collector is not an error: run it again. Exit 2 on a setting ship cannot use.
+    login page), when a line could not be read (it is skipped, the rest still goes) or when lines
+    shipped before are missing. A refused record is skipped too if the collector takes others,
+    and tried again later; otherwise shipping stops there. An unreachable or busy collector is not
+    an error: run it again. Exit 2 on a setting ship cannot use.
     """
     if not endpoint or not serial:
         _console.print("[red]--endpoint and --serial are required[/red] (or their env vars)")

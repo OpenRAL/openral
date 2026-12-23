@@ -55,7 +55,8 @@ and the segments no longer hold, until the segment they were lost from passes it
 also reports a segment that is gone without the `retention_delete` record a prune leaves, and a
 `ship.state` it cannot read. Another `*.jsonl` file in a class folder, one whose name is not a
 day, is not part of the log. 0.4.0 could write records into such a file: `verify` names a file with
-records that are in no segment, and nothing else reads it.
+records that are in no segment, and nothing else reads it. It also names a folder or a dead link
+called `*.jsonl`.
 
 **What a log on the robot cannot show.** The chain has no key. Someone who can write to the
 directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find
@@ -90,16 +91,17 @@ class, and one only when all of this holds:
   silent for over a year therefore keeps its older segments until its next record passes the floor.
   While it is silent nothing of it goes at all, and `prune` says so and since when.
 - A segment dated in the future (a clock that was ahead) does not hold the ones before it back. It
-  counts from the first of its records with a possible date. Every later record of the class goes
-  into that same file, so those stay until the date in its name.
+  counts from the first of its records with a possible date, or from the day after the last such gap
+  between those dates. Every later record of the class goes into that same file, so those stay until
+  the date in its name.
 - It is not the segment with the class's newest line. That one always stays.
 - On a robot that ships its log (a collector has accepted at least one record), `ship` has
   delivered everything in it and in the segments before it. `prune` says which ones it keeps for
   this; `prune --include-unshipped` deletes them too. While `ship.state` cannot be read, all are
   kept. If no collector has ever accepted a record (nobody runs `ship`, or every run was refused),
   segments past the floor do go: `prune` then warns, on the console and as
-  `compliance_log.undelivered_deleted` in the log, with the number of records it deletes the only
-  copy of.
+  `compliance_log.undelivered_deleted` in the log, with the number of records no collector is known
+  to have. A line `ship` could not read is counted there too; it does not keep its segment.
 
 A record more than 366 days after the newest day of the writer's log, or more than a day before
 it, logs `compliance_log.clock_jump`. Deployer policy may keep a class longer, never shorter.
@@ -156,7 +158,7 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |
 | `prune [--dry-run] [--include-unshipped]` | Delete what is past retention, recording each deletion. Segments with undelivered records stay on a robot that ships its log, unless `--include-unshipped` |
-| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it stops there, names the record and tries again next time), a line is unreadable (named on every run; the lines after it still go), or shipped lines are missing (named by the run that finds it; `verify` keeps reporting it). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
+| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it is named; see below), a line is unreadable (named on every run; the lines after it still go), or shipped lines are missing (named by the run that finds it; `verify` keeps reporting it). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
@@ -166,8 +168,17 @@ A record counts as shipped only when the collector took it: over HTTP a 2xx answ
 itself that is empty or an OTLP response without rejected records, over gRPC an OK without
 rejected records. A rejected record, an expired token (401), a wrong path (404), a server error
 (500), a redirect or a login page answering 200 is reported, and the record stays unshipped.
-The report quotes what the collector said, cut to 200 characters, with the request's own headers
-and anything that looks like a token masked.
+The report quotes what the collector said, cut to 200 characters. Masked in it are the values of the
+request's own headers, the password in a Basic header or a URL, and anything that looks like a token.
+
+After a refusal `ship` offers the newest records, first the last one of each chain, until about ten
+are refused. If the collector takes one, it refused that record and not everything (it may take only
+a week of history, say): the record is noted in `ship.state` as refused, and the others go on. Later
+runs send the new records first, then try the noted ones again, without naming them, until ten of
+them are refused once more. They never count as shipped: `prune` keeps their segments, unless
+`--include-unshipped`. If the collector takes none, it probably refuses everything: the run stops,
+and the next one starts at the same record.
+
 Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
 retry), pass as an outage.
@@ -178,7 +189,7 @@ again from its first line; the receiver drops duplicates by `record_id`. The sta
 100 records, so a killed run re-sends at most that many. If the file is damaged, `ship` says so and
 sends everything again. A `ship.state` of 0.4.0
 has only line counts, which do not show whether lost lines were replaced, so after the update every
-record is sent once more. A collector that does not drop duplicates by `record_id` stores them twice.
+record is sent once more. Those the collector now finds too old are noted as refused. A collector that does not drop duplicates by `record_id` stores them twice.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.

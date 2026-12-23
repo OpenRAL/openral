@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
+import json
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Self
+from typing import Any, Self
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
+import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
 from google.protobuf.json_format import MessageToJson
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
     ExportLogsServiceResponse,
@@ -54,6 +58,49 @@ class UnreachableCollector(LogRecordExporter):
 
     def force_flush(self, timeout_millis: int = 30_000) -> bool:  # abstract in newer SDKs
         return True
+
+
+class PickyCollector(OTLPLogExporter):
+    """The real OTLP/HTTP exporter; what stands for the network answers 400 to some records.
+
+    ``refuses`` gets each record as it was sent. ``asked`` are the ``record_id`` of all of them,
+    ``got`` the bodies of the accepted ones.
+    """
+
+    def __init__(self, refuses: Callable[[dict[str, Any]], bool]) -> None:  # reason: any record
+        self.got: list[str] = []
+        self.asked: list[str] = []
+        collector = self
+
+        class _Network(requests.adapters.BaseAdapter):  # type: ignore[misc,unused-ignore]  # reason: as above
+            def send(self, request: Any, **_: Any) -> Any:  # reason: requests' own types
+                data = request.body
+                if request.headers.get("Content-Encoding") == "gzip":
+                    data = gzip.decompress(data)
+                answer = requests.Response()
+                answer.request, answer.url, answer.status_code = request, request.url, 200
+                for resource in ExportLogsServiceRequest.FromString(data).resource_logs:
+                    for sent in resource.scope_logs[0].log_records:
+                        record = json.loads(sent.body.string_value)
+                        collector.asked.append(record["record_id"])
+                        if refuses(record):
+                            answer.status_code, answer.reason = 400, "Bad Request"
+                            answer.headers["Content-Type"] = "text/plain"
+                            answer._content = b"timestamp too old"
+                        else:
+                            collector.got.append(sent.body.string_value)
+                            answer._content = b""
+                return answer
+
+            def close(self) -> None:
+                return None
+
+        session = requests.Session()
+        session.mount("http://", _Network())
+        super().__init__(endpoint="http://collector.example/v1/logs", session=session)
+
+    def shutdown(self) -> None:  # the next run asks the same collector
+        return None
 
 
 class RejectingPlane:

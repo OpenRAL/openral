@@ -30,7 +30,8 @@ What the writer, ``ship``, ``prunable`` / ``delete`` and ``verify`` hold in any 
    line, not only a count: that line in its place proves, through ``prev_hash``, that the lines
    before it are the ones that were sent. In any doubt the segment is sent again (the receiver
    dedupes on ``record_id``). The one exception is a line no release can read: it is reported
-   on every run and does not hold the others back.
+   on every run and does not hold the others back. A record the collector refuses does not hold
+   the newer ones back either, but it stays noted as not shipped, and ``prune`` keeps it.
 2. Writing a record fails only when the disk does: not over a stray file, not over the clock.
 3. Pruning removes the oldest segments of a chain and nothing else, never its newest line, and
    only when more than the host's word says they are past retention (see ``prunable``).
@@ -69,6 +70,7 @@ import tarfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Annotated
 
@@ -158,6 +160,10 @@ _CLOCK_JUMP_DAYS = 366
 _SHIP_SAVE_EVERY = 100
 """``ship`` saves its state after this many records: a killed run re-sends at most so many."""
 
+_MAX_REFUSALS = 10
+"""How many refusals ``ship`` takes to find a record the collector accepts, or for the records an
+earlier run noted as refused, before it stops trying."""
+
 
 def _line_hash(line: bytes) -> str:
     return hashlib.sha256(line).hexdigest()
@@ -172,7 +178,7 @@ def _is_day(stem: str) -> bool:
 
 def _segments(class_dir: Path) -> list[Path]:
     """The class's segments, oldest first; another ``*.jsonl`` someone left there is not one."""
-    return sorted(p for p in class_dir.glob("*.jsonl") if _is_day(p.stem))
+    return sorted(p for p in class_dir.glob("*.jsonl") if _is_day(p.stem) and p.is_file())
 
 
 def _lines(seg: Path, *, torn: bool = False) -> list[bytes]:
@@ -477,8 +483,9 @@ class _Deletions:
         """Whether retention deleted the segment of ``day``, as far as the records still tell."""
         if day in self.of(class_dir):
             return True
-        if not self.since:
-            return False
+        classes = {cls.value for cls in RetentionClass}
+        if not self.since or class_dir.name not in classes or not _is_day(day):
+            return False  # nothing we could have deleted
         # Its deletion was recorded once it was past the floor, so a record from before
         # ``since`` can only be about a segment that much older.
         floor = _keep_days(RetentionClass(class_dir.name), None)
@@ -526,7 +533,8 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     is not a compliance record, a quarantined torn tail, newest lines that ``head`` or
     ``ship.state`` knew and the segments no longer hold, a ``ship.state`` that cannot be read,
     a segment that is gone without a ``retention_delete`` record, records in a ``*.jsonl`` file
-    whose name is not a day (0.4.0 could write them there), and — unless retention has
+    whose name is not a day (0.4.0 could write them there), a folder or dead link of that name,
+    and — unless retention has
     pruned something, which removes records by design — a ``seq`` gap within a ``stream_id``.
 
     ``partial``: the log is an ``export`` of some classes or days, so each class's first
@@ -615,7 +623,7 @@ def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
         return problems
     for key in state.segments():
         seg = root / key
-        if not seg.exists():
+        if not seg.is_file():
             if not deletions.explain(seg.parent, seg.stem):
                 problems.append(f"{seg}: shipped before, now missing")
             continue
@@ -630,13 +638,16 @@ def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
 
 
 def _misplaced(root: Path) -> list[str]:
-    """Records in a file that is no segment, and in no segment either.
+    """What is named ``*.jsonl`` and is no segment, except a file with no records of its own.
 
     0.4.0 took any ``*.jsonl`` for a segment, and wrote its records to the one sorted last.
     """
     problems = []
     for _, class_dir in _class_dirs(root):
-        for other in sorted(p for p in class_dir.glob("*.jsonl") if not _is_day(p.stem)):
+        for other in sorted({*class_dir.glob("*.jsonl")} - {*_segments(class_dir)}):
+            if not other.is_file():
+                problems.append(f"{other}: not a file (a folder, or a link to nothing)")
+                continue
             held = {line for seg in _segments(class_dir) for line in _lines(seg)}
             if found := sum(
                 _record(line) is not None and line not in held for line in _lines(other)
@@ -688,7 +699,8 @@ def prunable(
 
     A segment dated after ``today`` comes from a clock that was ahead, and every later record of
     its class is in it. It counts from the first of its records dated between the segments
-    before it and ``today``, or from ``today``, so it never holds the older ones back.
+    before it and ``today`` (after the last leap between those), or from ``today``, so it never
+    holds the older ones back.
 
     The segment with the class's newest line always stays, and only the oldest segments go,
     never one from the middle of the chain.
@@ -759,7 +771,8 @@ def _days(segments: list[Path], today: dt.date) -> tuple[list[dt.date], dt.date]
     """The day each segment was started, and the day of the newest record.
 
     The records after the one with the wrong date went into the same segment, so in a segment
-    dated after ``today`` the first record with a possible date tells when it was started.
+    dated after ``today`` the first record with a possible date tells when it was started, or
+    the one after the last leap between such dates.
     Without one it is no younger than the next segment.
     """
     named = [dt.date.fromisoformat(seg.stem) for seg in segments]
@@ -771,7 +784,9 @@ def _days(segments: list[Path], today: dt.date) -> tuple[list[dt.date], dt.date]
         dates = [_record_day(record) for line in _lines(seg) if (record := _record(line))]
         possible = [day for day in dates if oldest <= day <= today]
         if possible:
-            after, newest = possible[0], newest or possible[-1]
+            # Its first date may be from a clock behind: then it counts from the last leap.
+            leaps = [b for a, b in pairwise(possible) if (b - a).days > _CLOCK_JUMP_DAYS]
+            after, newest = [possible[0], *leaps][-1], newest or possible[-1]
         ahead.append(after or today)
     return [*past, *reversed(ahead)], newest or max(past, default=today)
 
@@ -842,13 +857,15 @@ class _ShipState(BaseModel):
     """``<root>/ship.state``: what the collector has, by segment (its path under the root).
 
     Top-level keys are segments, each with the number of its first lines that are done: the
-    collector accepted them, or no release could read them (``skipped``).
+    collector accepted them, or ``ship`` went past them (``skipped``, ``refused``).
 
     Attributes:
         last: Hash of the last done line of each segment. Written once a collector has accepted
             a record. 0.4.0 kept only the counts, which prove nothing: those segments are sent
             once more.
         skipped: Indexes of done lines that could not be read; tried again on every run.
+        refused: ``(segment, index)`` of the done lines the collector refused while it took
+            others. Not shipped: a few are tried again on every run, the first of the list first.
         lost: How many shipped lines each segment has been found to miss.
     """
 
@@ -857,6 +874,7 @@ class _ShipState(BaseModel):
 
     last: dict[str, Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]] | None = None
     skipped: dict[str, list[NonNegativeInt]] = {}
+    refused: list[tuple[str, NonNegativeInt]] = []
     lost: dict[str, NonNegativeInt] = {}
 
     @property
@@ -899,7 +917,10 @@ class _ShipState(BaseModel):
         return max(count - len(lines), 1)
 
     def pass_line(self, key: str, n: int, line: bytes) -> None:
-        """Line ``n`` (from 0), the first one not done, is done now."""
+        """Line ``n`` (from 0), the first one not done or a ``skipped`` one, is done now."""
+        if n < self.count(key):
+            self.skipped[key].remove(n)
+            return
         self.__pydantic_extra__[key] = n + 1
         if self.last is None:
             self.last = {}
@@ -910,6 +931,7 @@ class _ShipState(BaseModel):
         self.__pydantic_extra__.pop(key, None)
         (self.last or {}).pop(key, None)
         self.skipped.pop(key, None)
+        self.refused = [line for line in self.refused if line[0] != key]
 
 
 def _ship_state(root: Path) -> _ShipState | None:
@@ -924,7 +946,7 @@ def _ship_state(root: Path) -> _ShipState | None:
 
 def _forget_deleted(root: Path, state: _ShipState) -> None:
     """Drop the segments retention deleted; one that is gone without a record stays known."""
-    gone = [seg for key in state.segments() if not (seg := root / key).exists()]
+    gone = [seg for key in state.segments() if not (seg := root / key).is_file()]
     if not gone:
         return
     deletions = _Deletions.read(root)
@@ -970,10 +992,13 @@ def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
     if not state.ships:
         return []
     kept: list[Path] = []
+    refused = {key for key, _ in state.refused}
     for seg in sorted(segments):
-        lines = _lines(seg)
-        if any(k.parent == seg.parent for k in kept) or (
-            state.done(str(seg.relative_to(root)), lines) < len(lines)
+        key, lines = str(seg.relative_to(root)), _lines(seg)
+        if (
+            any(k.parent == seg.parent for k in kept)
+            or key in refused
+            or state.done(key, lines) < len(lines)
         ):
             kept.append(seg)
     return kept
@@ -982,7 +1007,8 @@ def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
 def undelivered(root: str | Path, segments: list[Path]) -> int:
     """How many lines of ``segments`` no collector is known to have: this log is their only copy.
 
-    Unlike ``unshipped``, also for a log no collector ever accepted a record of.
+    Unlike ``unshipped``, also for a log no collector ever accepted a record of, and with the
+    lines ``ship`` could not read.
 
     Example:
         >>> import tempfile
@@ -991,11 +1017,13 @@ def undelivered(root: str | Path, segments: list[Path]) -> int:
     """
     root = Path(root)
     state = _ship_state(root) or _ShipState()
-    return sum(
-        len(lines) - state.done(str(seg.relative_to(root)), lines)
-        for seg in segments
-        for lines in [_lines(seg)]
-    )
+    missed = 0
+    for seg in segments:
+        key, lines = str(seg.relative_to(root)), _lines(seg)
+        done = state.done(key, lines)
+        passed = state.skipped.get(key, []) + [n for name, n in state.refused if name == key]
+        missed += len(lines) - done + sum(n < done for n in passed)
+    return missed
 
 
 def ship(
@@ -1017,7 +1045,11 @@ def ship(
     else is a problem, told to ``on_problem`` (logged without one):
 
     * A record the collector refused, with its segment, line and ``record_id``. It is not
-      shipped, and the run stops there.
+      shipped. If the collector then takes another one (the newest ones are tried), the refusal
+      was about that record alone: it is noted in ``ship.state`` and the rest goes on.
+      Later runs try such records again, after the new ones and without naming them. If it
+      takes none (an expired token, a wrong path), the run stops there and the next one starts
+      there.
     * A line that is not a record this version can read. It never holds back the ones after it:
       it is skipped, tried again and named on every run (a newer release may read it).
     * Shipped lines that are gone from a segment. Told once, by the run that finds it (``verify``
@@ -1042,6 +1074,8 @@ def ship(
     state = saved or _ShipState()
     _forget_deleted(root, state)
     ships = state.ships  # until then nothing is saved: a log nobody took is not a shipped log
+    refused_before = len(state.refused)
+    ahead: tuple[str, int] | None = None  # the newer record that went before its turn
     sender = _Sender(exporter, resource_attributes)
     try:
         for seg in [seg for _, class_dir in _class_dirs(root) for seg in _segments(class_dir)]:
@@ -1057,18 +1091,23 @@ def ship(
                         state.skipped.setdefault(key, []).append(n)
                         state.pass_line(key, n, lines[n])
                     continue
-                if (why := sender.refusal(record)) is not None:
-                    if why:
-                        problem(f"{seg}:{n + 1}: record {record.record_id} not shipped: {why}")
-                    return sent
-                ships = True
-                if n >= done:
+                if (key, n) != ahead and (why := sender.refusal(record)) is not None:
+                    if not why:
+                        return sent
+                    problem(f"{seg}:{n + 1}: record {record.record_id} not shipped: {why}")
+                    ahead = ahead or _send_newest(root, state, sender, but=(key, n))
+                    if ahead is None:
+                        return sent
+                    ships = True
                     state.pass_line(key, n, lines[n])
-                else:
-                    state.skipped[key].remove(n)
+                    state.refused.append((key, n))
+                    continue
+                ships = True
+                state.pass_line(key, n, lines[n])
                 sent += 1
                 if sent % _SHIP_SAVE_EVERY == 0:
                     _save_ship_state(root, state)
+        sent += _retry_refused(root, state, sender, refused_before)
     finally:
         if ships:
             _save_ship_state(root, state)
@@ -1094,6 +1133,64 @@ def _resume(
             )
         state.forget(key)
     return done
+
+
+def _send_newest(
+    root: Path, state: _ShipState, sender: _Sender, *, but: tuple[str, int]
+) -> tuple[str, int] | None:
+    """Send the newest records of the chains until the collector takes one; return which.
+
+    ``but`` was just refused: does the collector refuse that record, or everything? The newest one
+    of every chain is tried, then older ones, until ``_MAX_REFUSALS`` were refused too.
+    """
+    refusals = 0
+    for row in zip_longest(*(_undone(root, d, state) for _, d in _class_dirs(root))):
+        for key, n, record in filter(None, row):
+            if (key, n) == but:
+                continue
+            if (why := sender.refusal(record)) is None:
+                return key, n
+            if not why:
+                return None  # nobody is there any more
+            refusals += 1
+        if refusals >= _MAX_REFUSALS:
+            break
+    return None
+
+
+def _undone(
+    root: Path, class_dir: Path, state: _ShipState
+) -> Iterator[tuple[str, int, ComplianceRecord]]:
+    """Segment, index and record of the lines of one chain that are not done, newest first."""
+    for seg in reversed(_segments(class_dir)):
+        key, lines = str(seg.relative_to(root)), _lines(seg)
+        for n in reversed(range(state.done(key, lines), len(lines))):
+            if (record := _record(lines[n])) is not None:
+                yield key, n, record
+
+
+def _retry_refused(root: Path, state: _ShipState, sender: _Sender, count: int) -> int:
+    """Try the first ``count`` refused records again, up to ``_MAX_REFUSALS`` refusals."""
+    sent = refusals = 0
+    key, lines = "", list[bytes]()
+    for _ in range(min(count, len(state.refused))):
+        line = state.refused.pop(0)
+        if line[0] != key:
+            key = line[0]
+            lines = _lines(root / key) if (root / key).is_file() else []
+        record = _record(lines[line[1]]) if line[1] < len(lines) else None
+        if record is not None and (why := sender.refusal(record)) is None:
+            sent += 1
+            if sent % _SHIP_SAVE_EVERY == 0:
+                _save_ship_state(root, state)
+            continue
+        state.refused.append(line)  # to the end: the others get their turn on the next run
+        refusals += 1
+        if refusals == _MAX_REFUSALS or (record is not None and not why):
+            break
+    if state.refused:
+        _LOG.info("compliance_log.refused_records", records=len(state.refused))
+    return sent
 
 
 class _Sender:

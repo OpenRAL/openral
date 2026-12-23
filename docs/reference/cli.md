@@ -89,7 +89,7 @@ Guide: [Deploy on a robot](../tutorials/deploy/deploy-run-and-dashboard.md).
 | `openral compliance inventory` | List the software installed on this unit, safety software marked. |
 | `openral compliance hold` | Freeze the whole log during an incident investigation. |
 | `openral compliance export` | Bundle whole segments for an authority's request. |
-| `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped. Exit 1 when the collector refused one, a line is unreadable or shipped lines are missing; an unreachable collector is exit 0. |
+| `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped, and goes past a record the collector refuses if it takes others. Exit 1 when it refused one, a line is unreadable or shipped lines are missing; an unreachable collector is exit 0. |
 | `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. On a robot that ships its log, segments with undelivered records, and the later ones of the same chain, stay (`--include-unshipped` deletes them too). |
 
 Details: [Telemetry](telemetry.md), [Compliance log](compliance-log.md).

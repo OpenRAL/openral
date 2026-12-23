@@ -17,9 +17,11 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from typing import Any
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
+import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
 from google.rpc import status_pb2  # type: ignore[import-untyped,unused-ignore]  # reason: untyped
 from openral_cli.main import app
 from openral_core import (
@@ -46,6 +48,8 @@ from openral_observability.compliance_log import (
     unshipped,
     verify,
 )
+from openral_observability.otlp import Answer, watch_answers
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import (
     InMemoryLogRecordExporter,
@@ -58,6 +62,7 @@ from tests.unit.fakes.fake_otlp_exporter import (
     AnsweringPlane,
     FlakyCollector,
     GrpcPlane,
+    PickyCollector,
     RejectingPlane,
     UnreachableCollector,
 )
@@ -524,6 +529,29 @@ def test_a_stray_file_never_stops_a_record(tmp_path: Path, name: str) -> None:
     assert prunable(tmp_path, dt.date(2100, 1, 1)) == []
 
 
+@pytest.mark.parametrize("name", ["backup.jsonl", "2020-01-01.jsonl", "2099-01-01.jsonl"])
+@pytest.mark.parametrize("link", [False, True])
+def test_a_folder_or_a_dead_link_is_named_and_stops_nothing(
+    tmp_path: Path, name: str, link: bool
+) -> None:
+    emitter, _ = _emitter(tmp_path)
+    _stop(emitter)
+    other = tmp_path / "recorder" / _STOPS.value / name
+    if link:
+        other.symlink_to(tmp_path / "gone.jsonl")
+    else:
+        other.mkdir()
+    _stop(_emitter(tmp_path)[0])
+    root = ["--root", str(tmp_path)]
+    result = CliRunner().invoke(app, ["compliance", "verify", *root])
+    said = "".join(result.output.split())
+    assert result.exit_code == 1 and f"{name}:notafile" in said, result.output
+    assert len(verify(tmp_path)) == 1
+    assert _ship(tmp_path, FlakyCollector(ok=100)) == (2, [])
+    assert CliRunner().invoke(app, ["compliance", "prune", *root]).exit_code == 0
+    assert prunable(tmp_path, dt.date(2100, 1, 1)) == []
+
+
 def _behind_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     """A dead proxy and no exception for loopback: a collector there needs neither."""
     for name in ("no_proxy", "NO_PROXY"):
@@ -547,20 +575,20 @@ def test_a_record_the_collector_rejects_is_not_shipped(
         assert result.exit_code == 1, result.output
         assert "shipped 0" in result.output
         assert "unknown schema_version [9.9]" in " ".join(result.output.split())
-        assert plane.requests == 1, "a rejection is not retried"
+        assert plane.requests == 4, "each record once"
         plane.reason = ""  # the plane is upgraded
         result = CliRunner().invoke(app, [*cli, plane.url])
     assert result.exit_code == 0, result.output
     assert "shipped 4" in result.output
 
 
-def _ship(root: Path, collector: FlakyCollector) -> tuple[int, list[str]]:
+def _ship(root: Path, collector: FlakyCollector | PickyCollector) -> tuple[int, list[str]]:
     problems: list[str] = []
     attrs = {"openral.unit.serial": "SO101-0042"}
     return ship(root, collector, resource_attributes=attrs, on_problem=problems.append), problems
 
 
-def _got(*collectors: FlakyCollector) -> set[str]:
+def _got(*collectors: FlakyCollector | PickyCollector) -> set[str]:
     return {json.loads(body)["record_id"] for c in collectors for body in c.got}
 
 
@@ -640,6 +668,78 @@ def test_a_ship_state_of_line_counts_sends_all_once_more(tmp_path: Path) -> None
     assert _ship(tmp_path, late) == (0, [])
 
 
+def _week(record: dict[str, Any]) -> bool:  # reason: any record
+    """Whether a collector that takes a week of records, as Loki does, refuses this one."""
+    return bool(record["ts_ns"] < _days_ago(7))
+
+
+@pytest.mark.parametrize("old_state", [False, True])
+def test_records_too_old_for_the_collector_do_not_block_the_new_ones(
+    tmp_path: Path, old_state: bool
+) -> None:
+    emitter, _ = _emitter(tmp_path)
+    for age in range(20, 0, -1):
+        _stop_at(emitter, tmp_path, _days_ago(age))
+    if old_state:
+        _ship(tmp_path, FlakyCollector(ok=100))
+        _only_counts(tmp_path)
+    segments = sorted(tmp_path.rglob("*.jsonl"))
+    _stop(emitter)
+    collector = PickyCollector(_week)
+    sent, problems = _ship(tmp_path, collector)
+    assert sent == 7 and len(collector.got) == 7
+    assert len(problems) == 14 and all("timestamp too old" in p for p in problems)
+    for _ in range(3):
+        _stop(emitter)
+        collector = PickyCollector(_week)
+        assert _ship(tmp_path, collector) == (1, []), "each refused record is named once"
+        assert (
+            json.loads(collector.got[0])["record_id"]
+            == list(records(tmp_path, _STOPS))[-1].record_id
+        )
+        assert len(collector.asked) <= 11, "and not all of them are sent again"
+    assert unshipped(tmp_path, segments) == segments, "nobody is known to have the first ones"
+    assert undelivered(tmp_path, segments) == 14
+    late = FlakyCollector(ok=100)
+    assert _ship(tmp_path, late)[0] == 14, "another collector takes them"
+    assert unshipped(tmp_path, segments) == [] and _ship(tmp_path, late) == (0, [])
+
+
+@pytest.mark.parametrize("bad", [{0}, {1, 2}, {0, 4}, {4}])
+def test_a_record_refused_for_good_does_not_block_the_newer_ones(
+    tmp_path: Path, bad: set[int]
+) -> None:
+    emitter, _ = _emitter(tmp_path)
+    ids = [
+        emitter.emit(SafetyStopRecord, trigger_source="kernel", latched=True).record_id
+        for _ in range(5)
+    ]
+    refused = {ids[n] for n in bad}
+    collector = PickyCollector(lambda record: record["record_id"] in refused)
+    problems: list[str] = []
+    for _ in range(2):
+        problems += _ship(tmp_path, collector)[1]
+        assert set(ids) - refused <= _got(collector)
+        emitter.emit(SafetyStopRecord, trigger_source="human", latched=True)
+    assert _got(collector) == set(ids) - refused | {list(records(tmp_path, _STOPS))[5].record_id}
+    assert len(collector.got) == len(_got(collector)), "no accepted record goes twice"
+    assert all(any(i in p for p in problems) for i in refused)
+    refused.clear()  # the collector is updated
+    _ship(tmp_path, collector)
+    assert _got(collector) == _ids(tmp_path)
+
+
+def test_a_collector_that_refuses_everything_is_not_sent_everything(tmp_path: Path) -> None:
+    emitter = _fill(tmp_path)
+    for _ in range(50):
+        _stop(emitter)
+    collector = PickyCollector(lambda _: True)
+    sent, problems = _ship(tmp_path, collector)
+    assert sent == 0 and len(problems) == 1
+    assert len(collector.asked) <= 13, "the first record, and about ten of the newest"
+    assert not (tmp_path / "ship.state").exists()
+
+
 def test_lines_0_4_0_wrote_over_lost_ones_are_shipped(tmp_path: Path) -> None:
     """It shipped 5, lost 2 and wrote 4 more, and kept no ``head`` that would tell."""
     emitter, _ = _emitter(tmp_path)
@@ -716,6 +816,36 @@ def test_pruning_the_older_segment_of_a_torn_one_is_no_loss(tmp_path: Path) -> N
     assert verify(tmp_path) == []
     ComplianceLog(tmp_path, writer="recorder")
     assert verify(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "key", ["recorder/mr_trace_7y/2020-01-01.jsonl", "2020-01-01.jsonl", "a/b/c/2020-01-01.jsonl"]
+)
+def test_a_segment_of_an_unknown_class_is_named_after_a_prune(tmp_path: Path, key: str) -> None:
+    """A newer release shipped it; retention has deleted ``cli`` trace records since."""
+    _fill(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    state = json.loads((tmp_path / "ship.state").read_text())
+    (tmp_path / "ship.state").write_text(json.dumps({**state, key: 1}))
+    _emitter(tmp_path, writer="cli")
+    trace = tmp_path / "cli" / RetentionClass.MR_TRACE_5Y.value
+    trace.mkdir(exist_ok=True)
+    (trace / "pruned").touch()
+    for _ in range(2):
+        assert [p for p in verify(tmp_path) if "now missing" in p] == [
+            f"{tmp_path / key}: shipped before, now missing"
+        ]
+        assert _ship(tmp_path, FlakyCollector(ok=100)) == (0, [])
+
+
+def test_a_head_with_an_impossible_day_stops_nothing(tmp_path: Path) -> None:
+    for writer, cls in (("recorder", _STOPS), ("cli", RetentionClass.MR_TRACE_5Y)):
+        (tmp_path / writer / cls.value).mkdir(parents=True)
+        (tmp_path / writer / cls.value / "pruned").touch()
+    (tmp_path / "recorder" / _STOPS.value / "head").write_text("a" * 64 + " 2026-02-30\n")
+    assert any("newest line(s)" in p for p in verify(tmp_path))
+    _stop(_emitter(tmp_path)[0])
+    assert len(_ids(tmp_path)) == 1
 
 
 def _record_deletion(cli: ComplianceEmitter, root: Path, seg: Path) -> None:
@@ -954,6 +1084,68 @@ def test_a_refusal_never_shows_a_token(
     assert len(output) < 600
 
 
+_BASIC = "Basic%20cm9ib3Q3Omh1bnRlcjIy"  # robot7:hunter22
+_LOGS_SERVICE = "unknown service opentelemetry.proto.collector.logs.v1.LogsService"
+_HOST = "http://otel-collector-1.observability.svc.cluster.local:4318/v1/logs"
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "headers", "body", "says"),
+    [
+        ("Bearer%20orl_s3cret", 404, _JSON, {"message": _LOGS_SERVICE}, f": {_LOGS_SERVICE}"),
+        ("Bearer%20orl_s3cret", 300, {"Location": _HOST}, None, f"redirected to {_HOST} (HTTP"),
+        ("Bearer%20orl_s3cret", 401, _JSON, {"detail": "no Bearer token"}, ": no Bearer token"),
+        ("Bearer%20a.b1.cd.ef", 401, _JSON, {"detail": "a.b1.cd.ef is old"}, ": *** is old"),
+        (_BASIC, 401, _JSON, {"detail": "robot7, not hunter22"}, ": robot7, not ***"),
+        (_BASIC, 401, _JSON, {"detail": "no robot7:hunter22 here"}, ": no *** here"),
+        (
+            _BASIC,
+            300,
+            {"Location": "https://bob:hunter2@login.example/x?t=1"},
+            None,
+            "to https://***@login.example/x",
+        ),
+        (_BASIC, 401, _JSON, {"error": {"type": "auth", "reason": "none sent"}}, '"none sent"'),
+        (_BASIC, 403, _JSON, {"errors": ["wrong site"]}, ': {"errors": ["wrong site"]}'),
+        (_BASIC, 403, _JSON, {"text": "Invalid", "code": 4}, ': {"text": "Invalid", "code": 4}'),
+        (_BASIC, 403, _JSON, {}, "HTTP 403 Forbidden"),
+        pytest.param(_BASIC, 400, _JSON, b"[" * 200_000, "HTTP 400 Bad Request: [[", id="deep"),
+    ],
+)
+def test_a_refusal_shows_what_is_useful_and_no_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+    status: int,
+    headers: dict[str, str],
+    body: dict[str, Any] | bytes | None,  # reason: any JSON
+    says: str,
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", f"authorization={sent}")
+    answer = body if isinstance(body, bytes) else json.dumps(body).encode() if body else b"{}"
+    with AnsweringPlane(status, headers, answer).serving() as plane:
+        exit_code, output = _ship_cli(tmp_path, plane.url)
+    assert exit_code == 1 and says in output, output
+    assert "hunter" not in output and "orl_s3cret" not in output
+
+
+def test_the_reason_phrase_shows_no_token() -> None:
+    answers: list[Answer] = []
+    with requests.Session() as session:
+        exporter = OTLPLogExporter(endpoint=_HOST, session=session)
+        assert watch_answers(exporter, answers.append)
+        answer = requests.Response()
+        answer.status_code, answer.reason = 401, "token orl_s3cret unknown"
+        answer._content = b""
+        headers = {"Authorization": "Bearer orl_s3cret"}
+        answer.request = requests.Request("POST", _HOST, headers=headers).prepare()
+        for hook in session.hooks["response"]:
+            hook(answer)
+    assert [a.why for a in answers] == ["HTTP 401 token *** unknown"]
+
+
 def test_ship_and_the_exporter_read_the_protocol_alike(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1120,6 +1312,24 @@ def test_two_files_from_a_clock_ahead(tmp_path: Path) -> None:
     assert one in prunable(tmp_path, today + dt.timedelta(days=372)), "older than the next record"
 
 
+@pytest.mark.parametrize("again_stale", [False, True])
+def test_a_clock_behind_and_ahead_before_it_is_right(tmp_path: Path, again_stale: bool) -> None:
+    """The clock starts in 2024, jumps to 2099, is back in 2024 and is set a week later."""
+    emitter, _ = _emitter(tmp_path)
+    first = _stop_on(emitter, tmp_path, dt.date(2024, 1, 1))
+    right = dt.date(2031, 3, 9)
+    days = [dt.date(2099, 1, 1), dt.date(2024, 1, 2), right]
+    if again_stale:
+        days += [dt.date(2024, 1, 3), right + dt.timedelta(days=1)]
+    for day in days:
+        _stop_on(emitter, tmp_path, day)
+    last = days[-1]
+    assert prunable(tmp_path, last + dt.timedelta(days=1)) == [], "written days ago"
+    _stop_on(emitter, tmp_path, last + dt.timedelta(days=300))
+    assert prunable(tmp_path, last + dt.timedelta(days=366)) == []
+    assert prunable(tmp_path, last + dt.timedelta(days=367)) == [first]
+
+
 def test_a_silent_class_keeps_all_and_prune_says_so(tmp_path: Path) -> None:
     today = dt.datetime.now(tz=dt.UTC).date()
     emitter = _monthly(tmp_path, today, 20, last=400)
@@ -1145,7 +1355,7 @@ def test_prune_warns_about_records_no_collector_has(tmp_path: Path) -> None:
     with capture_logs() as logs:
         result = CliRunner().invoke(app, ["compliance", "prune", *root])
     for output in (dry.output, result.output):
-        assert f"{lines} of these record(s) never reached a collector" in " ".join(output.split())
+        assert f"no collector is known to have {lines} of these" in " ".join(output.split())
     assert result.exit_code == 0 and not any(seg.exists() for seg in doomed), result.output
     warned = [e for e in logs if e["event"] == "compliance_log.undelivered_deleted"]
     assert [e["records"] for e in warned] == [lines]
@@ -1157,6 +1367,29 @@ def test_prune_does_not_warn_about_delivered_records(tmp_path: Path) -> None:
     assert undelivered(tmp_path, doomed) == 0
     result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
     assert "delete recorder" in result.output and "warning" not in result.output
+
+
+def test_prune_counts_the_lines_ship_could_not_read(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    with doomed[0].open("ab") as f:
+        f.write(b"from a newer release\n")
+    noon = dt.datetime.fromisoformat(f"{doomed[0].stem}T12:00:00+00:00").timestamp()
+    os.utime(doomed[0], (noon, noon))
+    _ship(tmp_path, FlakyCollector(ok=100))
+    assert undelivered(tmp_path, doomed) == 1
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
+    assert "no collector is known to have 1 of these" in " ".join(result.output.split())
+    assert not any(seg.exists() for seg in doomed), result.output
+
+
+def test_prune_claims_no_more_than_a_damaged_ship_state_tells(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    (tmp_path / "ship.state").write_bytes(b"{")
+    prune = ["compliance", "prune", "--dry-run", "--include-unshipped", "--root", str(tmp_path)]
+    said = " ".join(CliRunner().invoke(app, prune).output.split())
+    assert f"no collector is known to have {len(doomed)} of these" in said, said
+    assert "never reached" not in said
 
 
 def test_records_0_4_0_wrote_to_a_file_without_a_day_are_named(tmp_path: Path) -> None:
