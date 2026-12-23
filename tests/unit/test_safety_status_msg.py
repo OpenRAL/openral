@@ -116,6 +116,11 @@ def test_a_publisher_that_does_not_set_never_stopped_says_maybe() -> None:
     assert SafetyStatus().never_stopped is False
 
 
+def test_never_stopped_is_the_last_field() -> None:
+    """DDS carries no names: behind it, a build without it had ``station_epoch`` 1 read as True."""
+    assert list(SafetyStatus.get_fields_and_field_types())[-1] == "never_stopped"
+
+
 def test_message_carries_the_adr_field_set() -> None:
     """Fields exist with the ADR-0096 names and types, header included."""
     msg = SafetyStatus()
