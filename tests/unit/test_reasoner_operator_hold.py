@@ -9,12 +9,13 @@ node's half (topics to ``OperatorHold``) is
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 from openral_core import (
+    ClearHoldTool,
     EmitPromptTool,
     ExecuteRskillTool,
+    LifecycleTransitionTool,
     ReasonerToolCall,
     RobotDescription,
     RSkillManifest,
@@ -29,11 +30,6 @@ from openral_reasoner.core import PreparedTick, ReasonerCore, ReasonerTickResult
 from openral_reasoner.mission import MissionState
 from openral_reasoner.operator_hold import OperatorHold
 from openral_reasoner.palette import build_tool_palette
-from openral_reasoner.persistence import (
-    ReasonerLadderState,
-    load_ladder_state,
-    save_ladder_state,
-)
 
 from tests.integration.fakes.fake_llm import FakeToolUseClient
 
@@ -155,6 +151,53 @@ def test_on_a_latched_stop_the_model_may_speak_but_not_move() -> None:
     assert rig.tick(force=True).tool_call == say
 
 
+def _say(text: str = "Stopped: please check the arm.") -> EmitPromptTool:
+    return EmitPromptTool(target_topic="/openral/prompt", text=text)
+
+
+def test_the_first_answer_about_a_stop_reaches_the_operator() -> None:
+    """The failure trigger opens the tick; the status that arms the hold lands during it."""
+    rig = _Rig()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    rig.stop()
+    assert rig.core.finish_tick(prep, call=_say()).tool_call == _say()
+    assert rig.tick(force=True).suppressed_reason == "operator_hold", "still no motion"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        LifecycleTransitionTool(node="nav", transition="activate"),
+        ClearHoldTool(object_id="cube", reason="the hand is empty"),
+        WaitTool(until="timeout", timeout_s=300.0),  # would mute the model about the stop
+    ],
+    ids=lambda c: c.tool,
+)
+def test_what_a_stop_in_flight_still_drops(call: ReasonerToolCall) -> None:
+    rig = _Rig()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    rig.stop()
+    assert rig.core.finish_tick(prep, call=call).suppressed_reason == "stopped_in_flight"
+
+
+@pytest.mark.parametrize("later", ["reset", "prompt", "second stop", "stop after the prompt"])
+def test_words_about_an_older_situation_are_dropped(later: str) -> None:
+    rig = _Rig()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    rig.stop()
+    rig.reset()
+    if later == "second stop":
+        rig.stop()
+    elif later != "reset":
+        assert rig.prompt()
+        if later == "stop after the prompt":
+            rig.stop()
+    assert rig.core.finish_tick(prep, call=_say()).suppressed_reason == "stopped_in_flight"
+
+
 def test_a_prompt_during_the_latch_does_not_pre_authorise_motion() -> None:
     rig = _Rig()
     rig.stop()
@@ -209,6 +252,15 @@ def test_the_topics_may_arrive_in_any_order_around_the_prompt() -> None:
     assert not rig.renderer.operator_hold.held
 
 
+def test_a_reasoner_started_during_a_jog_holds() -> None:
+    """A jog only opens from a stop, which this process did not see."""
+    hold = OperatorHold()
+    assert hold.note_status(latched=False, jogging=True, stop_epoch=_EPOCH)
+    assert not hold.release()
+    assert not hold.note_status(latched=False, jogging=False, stop_epoch=_EPOCH)  # Done
+    assert hold.releasable
+
+
 def test_a_reset_with_nothing_latched_holds_nothing() -> None:
     hold = OperatorHold()
     hold.note_release(stop_epoch=_EPOCH, reason="not_latched")  # before any status
@@ -216,15 +268,3 @@ def test_a_reset_with_nothing_latched_holds_nothing() -> None:
     rig = _Rig()
     rig.cleared(reason="not_latched")
     assert not rig.renderer.operator_hold.held
-
-
-def test_the_hold_survives_a_reasoner_restart(tmp_path: Any) -> None:
-    path = tmp_path / "ladder.json"
-    save_ladder_state(
-        path, ReasonerLadderState(mission=MissionState(["pick the cube"]), operator_hold=True)
-    )
-    restored = load_ladder_state(path)
-    assert restored is not None and restored.operator_hold
-    path.write_text('{"schema_version": "0.1", "mission": null}')  # written before the field
-    old = load_ladder_state(path)
-    assert old is not None and not old.operator_hold

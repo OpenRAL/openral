@@ -174,6 +174,7 @@ from openral_reasoner.node_policy import (
     is_operator_prompt,
     judged_prompt_is_task,
     prompt_correlation_id,
+    reply_after_stop,
     should_rebuild_mission,
     task_step_without_verifier,
 )
@@ -2022,7 +2023,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._liveness_timer = self.create_timer(1.0, self._check_liveness, clock=_STEADY_CLOCK)
         self._is_active = True
         if self._renderer.operator_hold.releasable:
-            self._ask_operator_to_resume()  # a held mission restored after a restart
+            self._ask_operator_to_resume("I was switched on with an unfinished mission.")
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
 
@@ -2051,6 +2052,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._tick_replays = 0
         # A dispatch waiting for the runner must not fire on a deactivated node.
         self._abandon_execute_server_wait()
+        # Whoever switched it off did not say to go on with the mission on the next activate.
+        mission = self._renderer.mission
+        if mission is not None and mission.active() is not None:
+            self._renderer.operator_hold.arm()
         self.get_logger().info("on_deactivate: stopped")
         return TransitionCallbackReturn.SUCCESS
 
@@ -2659,6 +2664,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         external prompt also resets the core's consecutive-call streak and the
         active-search bounds before forcing the tick; cascade re-prompts reset
         nothing (they are responses the bounds are counting).
+
+        With an unfinished mission held after a stop, ``reply_after_stop`` reads the
+        prompt: only a plain "continue" resumes the mission, a goal replaces it, and
+        anything else moves nothing and is asked about again.
         """
         # frame_id is the canonical "who sent this"; prompt_router rewrites it to
         # the source name (cli/dashboard/auto) for external sources and preserves
@@ -2668,11 +2677,22 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         source = str(getattr(msg.header, "frame_id", "") or "")
         # Asked before this prompt arrived: then a prompt without ``new_goal`` is the reply.
         asked = self._renderer.awaiting_operator is not None
-        if is_operator_prompt(source):
+        operator = is_operator_prompt(source)
+        hold = self._renderer.operator_hold
+        held_mission = self._renderer.mission
+        reply = (
+            reply_after_stop(msg.text, msg.metadata_json)
+            if operator
+            and hold.releasable
+            and held_mission is not None
+            and held_mission.active() is not None
+            else None
+        )
+        if operator:
             # The operator spoke: whatever the reasoner asked them is answered (#660).
             self._renderer.awaiting_operator = None
             self._operator_wait_since = None  # the same question asked again waits anew
-            if self._renderer.operator_hold.release():
+            if reply != "unclear" and hold.release():
                 self.get_logger().info("reasoner.operator_hold released by an operator prompt")
                 self._persist_ladder_state()
         record = PromptRecord(
@@ -2681,6 +2701,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             stamp_ns=int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec),
         )
         record = self._renderer.append_prompt(record)  # as stored: its priority resolved
+        if reply == "unclear":
+            self._ask_operator_to_resume(
+                f'I cannot tell if "{msg.text[:80]}" means to go on or is a new goal.'
+            )
+            return
         # Reward-gated task verification §1 — a genuine operator goal (re)builds the mission
         # queue so it survives the pull-once prompt drain. Cascade re-prompts (advisory query
         # responses, spatial-memory) are NOT new goals. While a mission is IN PROGRESS, an
@@ -2694,13 +2719,18 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             self._mission_generation,
             current_active.task_id,
         )
-        if should_rebuild_mission(
+        rebuild = should_rebuild_mission(
             source,
             msg.metadata_json,
             current,
             active_succeeded_unverified=succeeded_unverified,
-            answers_question=asked and is_operator_prompt(source),
-        ):
+            answers_question=asked and operator,
+        )
+        if reply is not None:
+            rebuild = reply == "new_goal"
+        elif hold.held and not operator:
+            rebuild = False  # the operator is asked about the mission as it stands
+        if rebuild:
             if succeeded_unverified and current_active is not None:
                 self.get_logger().info(
                     f"mission: task {current_active.task_id} succeeded with no verifier; "
@@ -2715,7 +2745,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                 self._mission_generation += 1
                 self._object_query_blocked_task_id = None
                 if forgets_conversation(
-                    previous=current, asked=asked, metadata_json=msg.metadata_json
+                    previous=current,
+                    asked=asked and reply is None,
+                    metadata_json=msg.metadata_json,
                 ):
                     # A new goal: the old goal's words must not reach the model (#661).
                     self._renderer.forget_conversation(keep=record)
@@ -2811,8 +2843,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._abandon_execute_server_wait()
         self._persist_ladder_state()
 
-    def _ask_operator_to_resume(self) -> None:
-        """The robot can move again and the reasoner waits: tell the operator, once.
+    def _ask_operator_to_resume(self, why: str = "The stop is released.") -> None:
+        """The robot can move again and the reasoner waits: tell the operator what it needs.
 
         Only when something would have run (a mission task or a queued prompt). The forced
         tick is refused by the hold; it records the span the dashboard reads the wait from.
@@ -2821,9 +2853,11 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         mission = self._renderer.mission
         if (mission is None or mission.active() is None) and not self._renderer.prompts:
             return
+        active = mission.active() if mission is not None else None
+        go_on = f'reply "continue" to go on with "{active.text[:120]}", or ' if active else ""
         self._handoff_to_operator(
-            "The stop is released. I will not move until you tell me to: send a prompt to "
-            "continue the mission, or a new goal to replace it.",
+            f"{why} I will not move until you tell me to: {go_on}send a new goal"
+            f"{' to replace it' if active else ''}.",
         )
         self._on_tick(force=True, tier="A", trigger="operator_hold")
 
@@ -3008,7 +3042,6 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                     locate_task_id=self._task_locate_budget.task_id,
                     locate_count=self._task_locate_budget.count,
                     object_query_blocked_task_id=self._object_query_blocked_task_id,
-                    operator_hold=self._renderer.operator_hold.held,
                 ),
             )
         except OSError as exc:
@@ -3019,9 +3052,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _maybe_restore_ladder_state(self) -> None:
         """Restore a persisted mission + ladder bounds at configure (crash resume).
 
-        A missing/corrupt/finished snapshot starts fresh (logged). Restoring
-        sets the mission on the renderer — the next tick resumes on the
-        restored active task instead of idling for a new operator goal.
+        A missing/corrupt/finished snapshot starts fresh (logged). A restored
+        mission is held (``OperatorHold``): the robot may have been stopped and
+        reset while this process was down, so only an operator prompt resumes it.
         """
         path = self.get_parameter("ladder_state_path").get_parameter_value().string_value
         self._ladder_state_path = pathlib.Path(path) if path else None
@@ -3043,12 +3076,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             and not restored.mission.is_complete()
         ):
             self._renderer.set_mission(restored.mission)
-            if restored.operator_hold:
-                self._renderer.operator_hold.arm()
-                self.get_logger().warning(
-                    "ladder persistence: the mission was held after a stop; waiting for an "
-                    "operator prompt"
-                )
+            self._renderer.operator_hold.arm()
             active = restored.mission.active()
             if active is not None and active.task_id == self._object_query_blocked_task_id:
                 # Its pending verdicts did not survive the restart: abandon the task at its
@@ -3058,7 +3086,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             active_txt = active.text[:60] if active is not None else "(no active task)"
             self.get_logger().info(
                 f"ladder persistence: restored mission ({len(restored.mission)} task(s), "
-                f"active={active_txt!r})",
+                f"active={active_txt!r}); waiting for an operator prompt",
             )
         elif restored.mission is not None and restored.mission.is_complete():
             # A finished mission restarts fresh (per the docstring contract) —
@@ -5890,6 +5918,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         * A safety latch nobody reset for ``operator_reply_timeout_s``, or a reset no
           operator prompt followed for as long, ends the mission: every remaining task is
           abandoned as blocked (the reasoner never resets a latch, nor resumes after one).
+          An operator jog counts towards neither.
         """
         now = time.monotonic()
         self._check_inflight_goal(now)
@@ -5923,7 +5952,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                         traceparent=None,
                     )
         latched = self._renderer.safety_latched
-        if not latched and not held:
+        if not latched and not self._renderer.operator_hold.releasable:
+            # Free, or an operator is jogging: no prompt could end the hold yet, so the
+            # wait for one starts when the jog does end.
             self._latched_since = None
             return
         if self._latched_since is None:

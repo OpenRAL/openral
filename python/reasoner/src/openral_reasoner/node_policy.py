@@ -31,6 +31,7 @@ __all__ = [
     "is_operator_prompt",
     "judged_prompt_is_task",
     "prompt_correlation_id",
+    "reply_after_stop",
     "should_rebuild_mission",
     "task_step_without_verifier",
 ]
@@ -95,6 +96,84 @@ def prompt_correlation_id(metadata_json: str) -> str | None:
         return None
     value = parsed.get("correlation_id") if isinstance(parsed, dict) else None
     return value if isinstance(value, str) and CORRELATION_ID_RE.fullmatch(value) else None
+
+
+# The whole reply, not a part of it: "don't continue" and "continue with the red one" are not
+# a plain go-on. ponytail: English only; any other word for it is asked about again.
+_CONTINUE_RE = re.compile(
+    r"(?:(?:yes|ok|okay|please|now) )*"
+    r"(?:continue|resume|proceed|carry on|go on|keep going)"
+    r"(?: (?:with )?(?:the|your) (?:mission|task))?"
+    r"(?: (?:please|now))*"
+)
+_CONTINUE_WORD_RE = re.compile(
+    r"\b(?:continu\w*|resum\w*|proceed\w*|carry(?:ing)? on|go(?:ing)? on|keep going)\b"
+)
+_NO_GOAL_WORDS = frozenset(
+    [
+        "yes",
+        "yeah",
+        "yep",
+        "ok",
+        "okay",
+        "sure",
+        "fine",
+        "good",
+        "all",
+        "right",
+        "alright",
+        "no",
+        "nope",
+        "not",
+        "yet",
+        "dont",
+        "do",
+        "it",
+        "that",
+        "stop",
+        "wait",
+        "hold",
+        "on",
+        "go",
+        "ahead",
+        "please",
+        "now",
+        "thanks",
+        "thank",
+        "you",
+        "done",
+        "ready",
+        "cancel",
+    ]
+)
+
+
+def reply_after_stop(text: str, metadata_json: str) -> Literal["continue", "new_goal", "unclear"]:
+    """What an operator's prompt says about a mission held after a stop.
+
+    The words decide, never the model. ``continue`` only when that is all they say.
+    ``new_goal`` when marked so, or when they read as a goal of their own. Otherwise
+    ``unclear``: one word, a bare yes / no / wait, or a go-on with something added to it.
+
+    Example:
+        >>> reply_after_stop("Continue, please.", ""), reply_after_stop("carry on", "")
+        ('continue', 'continue')
+        >>> reply_after_stop("put everything down and go home", "")
+        'new_goal'
+        >>> reply_after_stop("ok go ahead", ""), reply_after_stop("don't continue", "")
+        ('unclear', 'unclear')
+        >>> reply_after_stop("wave", ""), reply_after_stop("wave", '{"new_goal": true}')
+        ('unclear', 'new_goal')
+    """
+    if _marks_new_goal(metadata_json):
+        return "new_goal"
+    said = " ".join(re.findall(r"\w+", re.sub(r"['\u2019]", "", text.casefold())))
+    if _CONTINUE_RE.fullmatch(said):
+        return "continue"
+    words = said.split()
+    if not words[1:] or _CONTINUE_WORD_RE.search(said) or _NO_GOAL_WORDS.issuperset(words):
+        return "unclear"
+    return "new_goal"
 
 
 def forgets_conversation(*, previous: MissionState | None, asked: bool, metadata_json: str) -> bool:

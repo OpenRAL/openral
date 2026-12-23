@@ -10,8 +10,10 @@ covers the core. Gated like the rest of the live tier::
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -92,6 +94,50 @@ def test_a_reset_asks_the_operator_and_keeps_the_mission(node: Any) -> None:
     assert node._renderer.mission.active().text.startswith("pick the cube")
 
 
+def _stop_and_reset(node: Any) -> None:
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _cleared(node, "estop_reset", _EPOCH + 1)
+
+
+def test_a_plain_new_goal_after_a_stop_replaces_the_mission(node: Any) -> None:
+    node._renderer.mission.record_attempt(rskill_id=_SKILL)
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _prompt(node, "then stack the plates")  # said while stopped
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    assert '"pick the cube' in (node._renderer.awaiting_operator or ""), "say what continue means"
+    _prompt(node, "put everything down and go home")
+    assert not node._renderer.operator_hold.held
+    [task] = node._renderer.mission.tasks
+    assert task.text == "put everything down and go home"
+    assert [p.text for p in node._renderer.prompts] == ["put everything down and go home"]
+
+
+@pytest.mark.parametrize("text", ["ok", "no", "don't continue", "continue with the red one"])
+def test_an_unclear_reply_after_a_stop_moves_nothing_and_asks_again(node: Any, text: str) -> None:
+    _stop_and_reset(node)
+    _prompt(node, text)
+    assert node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+    assert text in (node._renderer.awaiting_operator or "")
+    _prompt(node, "Continue.")
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+def test_the_machine_cascade_cannot_swap_the_mission_the_operator_is_asked_about(
+    node: Any,
+) -> None:
+    from openral_msgs.msg import PromptStamped
+
+    _stop_and_reset(node)
+    msg = PromptStamped(text="stack the plates", metadata_json='{"new_goal": true}')
+    msg.header.frame_id = "auto"
+    node._on_prompt(msg)
+    assert node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
 def test_the_operator_is_asked_after_jog_done_not_during_the_jog(node: Any) -> None:
     _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
     _cleared(node, "jog_start", _EPOCH + 1)
@@ -136,3 +182,59 @@ def test_a_stop_drops_a_dispatch_that_has_not_reached_the_runner(node: Any) -> N
         call, 2, 0.0, SimpleNamespace(result=lambda: handle), None
     )
     assert cancelled == [True]
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["this-version", "older-snapshot"])
+def test_a_restored_mission_waits_for_the_operator(tmp_path: Path, older: bool) -> None:
+    """The stop, its reset and a kernel restart may all have happened while it was down."""
+    rclpy = pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    from openral_core import ExecuteRskillTool
+    from openral_msgs.msg import SafetyStatus
+    from openral_reasoner import MissionState, ToolPalette
+    from openral_reasoner.persistence import ReasonerLadderState, save_ladder_state
+    from openral_reasoner_ros import ReasonerNode
+    from rclpy.parameter import Parameter
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    path = tmp_path / "ladder.json"
+    save_ladder_state(path, ReasonerLadderState(mission=MissionState(["pick the cube", "wave"])))
+    if older:  # 0.1 as first shipped: only the mission
+        kept = json.loads(path.read_text())
+        path.write_text(json.dumps({k: kept[k] for k in ("schema_version", "mission")}))
+    client = FakeToolUseClient(
+        responses=[ExecuteRskillTool(rskill_id=_SKILL, prompt="pick the cube")] * 8
+    )
+    rclpy.init()
+    try:
+        node = ReasonerNode(
+            client=client,
+            palette=ToolPalette(execute_rskill_ids=frozenset({_SKILL})),
+            tick_hz=0.1,
+        )
+        node.set_parameters([Parameter("ladder_state_path", Parameter.Type.STRING, str(path))])
+        node.trigger_configure()
+        node.trigger_activate()
+        # Already reset, by a kernel whose count this process never saw.
+        node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH))
+        node._on_tick()
+        node._on_tick(force=True, tier="B", trigger="failure")
+        assert node._renderer.operator_hold.held
+        assert not node._tick_in_flight and client.calls == 0
+        assert "until you tell me to" in (node._renderer.awaiting_operator or "")
+        assert node._renderer.mission.active().text == "pick the cube"
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
+def test_switching_the_reasoner_off_and_on_waits_for_the_operator(node: Any) -> None:
+    node.trigger_deactivate()
+    node.trigger_activate()
+    assert node._renderer.operator_hold.held
+    assert '"pick the cube' in (node._renderer.awaiting_operator or "")
+    node._on_tick(force=True, tier="B", trigger="failure")
+    assert not node._tick_in_flight
+    _prompt(node, "continue")
+    assert not node._renderer.operator_hold.held

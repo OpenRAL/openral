@@ -36,6 +36,10 @@ _SCHEMA_VERSION: Literal["0.1"] = "0.1"
 class ReasonerLadderState(BaseModel):
     """Everything a restarted reasoner needs to resume its ladders.
 
+    Not whether a stop was pending: a stop and its reset may both have happened while the
+    reasoner was down, so the node holds every unfinished mission it restores
+    (``OperatorHold``).
+
     Attributes:
         mission: The mission ledger snapshot, or ``None`` when no mission
             was active.
@@ -44,8 +48,6 @@ class ReasonerLadderState(BaseModel):
         collective_nudges: Per-task collective-decompose nudge counts.
         locate_task_id: Task the per-task locate budget is charging, or None.
         locate_count: Locate cycles charged against ``locate_task_id``.
-        operator_hold: The mission was held after a stop, waiting for the operator: a
-            restarted reasoner must not resume it on its own either.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
@@ -57,7 +59,6 @@ class ReasonerLadderState(BaseModel):
     locate_task_id: str | None = None
     locate_count: int = Field(default=0, ge=0)
     object_query_blocked_task_id: str | None = None
-    operator_hold: bool = False
 
     @field_validator("mission", mode="before")
     @classmethod

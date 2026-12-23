@@ -829,13 +829,24 @@ class ReasonerCore:
         """The suppressed result of a ``call`` a stop forbids sending, or ``None``.
 
         ``stopped_in_flight``: a stop, or the operator's release of one, came after the
-        context was rendered, so the model decided about another situation.
+        context was rendered, so the model decided about another situation. One case may
+        still be the model's answer about this very stop: its failure trigger opened the
+        tick and its status armed the hold during it. If the stop is still latched and
+        nothing else happened, only motion and a ``wait`` (which would keep the model from
+        looking at the stop) are dropped.
         ``operator_hold``: the model saw the latched stop and still asked for motion.
         Not booked as a decision: the retry-cap streak, a ``wait`` and the prompts the
         model saw all stay as they were.
         """
         hold = prep.renderer.operator_hold
-        if hold.generation != prep.hold_generation:
+        this_stop = (
+            hold.held
+            and prep.renderer.safety_latched
+            and hold.generation == prep.hold_generation + 1
+        )
+        if hold.generation != prep.hold_generation and not (
+            this_stop and call.tool not in _HELD_TOOLS and call.tool != "wait"
+        ):
             reason = "stopped_in_flight"
         elif hold.held and call.tool in _HELD_TOOLS:
             reason = "operator_hold"

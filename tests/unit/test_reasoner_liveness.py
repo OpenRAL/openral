@@ -309,3 +309,29 @@ def test_abandon_task_is_refused_while_a_dispatch_is_still_being_sent() -> None:
     node._rskill_inflight = True
     node._dispatch_abandon_task(AbandonTaskTool(reason="stuck"), traceparent=None)
     assert node.advanced == [] and "still running" in node.notes[-1]
+
+
+def test_a_long_jog_does_not_use_up_the_operators_wait(monkeypatch: Any) -> None:
+    """The wait runs from when a prompt can end the hold, not from the stop."""
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a", "b"])
+    hold = node._renderer.operator_hold
+    hold.note_status(latched=True, jogging=False, stop_epoch=7)
+    node._renderer.safety_latched = True
+    node._check_liveness()
+    clock["t"] += 50.0
+    hold.note_status(latched=False, jogging=True, stop_epoch=7)
+    node._renderer.safety_latched = False
+    for _ in range(4):
+        node._check_liveness()
+        clock["t"] += 50.0
+    assert node.advanced == [], "no prompt could have released the hold during the jog"
+    hold.note_status(latched=False, jogging=False, stop_epoch=7)  # Done
+    node._check_liveness()
+    clock["t"] += 59.0
+    node._check_liveness()
+    assert node.advanced == []
+    clock["t"] += 2.0
+    node._check_liveness()
+    assert len(node.advanced) == 2

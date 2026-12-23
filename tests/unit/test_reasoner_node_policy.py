@@ -22,9 +22,41 @@ from openral_reasoner.node_policy import (
     is_operator_prompt,
     judged_prompt_is_task,
     prompt_correlation_id,
+    reply_after_stop,
     should_rebuild_mission,
     task_step_without_verifier,
 )
+
+# ── reply_after_stop ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("continue", "continue"),
+        ("Yes, continue the mission please!", "continue"),
+        ("Carry on with your task.", "continue"),
+        ("OK resume", "continue"),
+        ("put everything down and go home", "new_goal"),
+        ("go home", "new_goal"),
+        ("pick the red cube", "new_goal"),
+        ("do not continue", "unclear"),
+        ("don\u2019t resume yet", "unclear"),
+        ("stop, do not proceed", "unclear"),
+        ("continue but slower", "unclear"),
+        ("put it down before continuing", "unclear"),
+        ("wait, not yet", "unclear"),
+        ("yes please", "unclear"),
+        ("go", "unclear"),
+        ("weiter", "unclear"),
+        ("", "unclear"),
+        ("?!", "unclear"),
+    ],
+)
+def test_only_a_plain_go_on_resumes_a_held_mission(text: str, want: str) -> None:
+    assert reply_after_stop(text, "") == want
+    assert reply_after_stop(text, '{"new_goal": true}') == "new_goal"
+
 
 # ── CASCADE_PROMPT_SOURCES ──────────────────────────────────────────────────
 

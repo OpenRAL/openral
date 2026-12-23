@@ -48,13 +48,21 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   operator jog, lets the robot move again but resumes nothing (`OperatorHold`). The mission
   stays in memory and the reasoner says on `/openral/prompt` that it is waiting. Until an
   operator prompt arrives, no tick reaches the LLM, forced or not (`operator_hold`). The
+  operator's words decide what happens to an unfinished mission, never the model
+  (`reply_after_stop`): "continue" (or "carry on", "resume", "go on", "proceed", "keep going")
+  and nothing more goes on with it; a goal of its own replaces it, with or without `new_goal`;
+  anything else ("ok", "wait", one word, "continue with the red one") moves nothing and the
+  reasoner asks again. The
   prompt must come after the reset: one sent while the kernel is latched or a jog is open
   does not count, nor does the reasoner's own `auto` cascade. A decision made before the
-  stop is dropped (`stopped_in_flight`), and so is a dispatch that has not reached the
+  stop is dropped (`stopped_in_flight`; while that stop is latched, words to the operator
+  still go out), and so is a dispatch that has not reached the
   runner. While the stop is latched the model may still talk to the operator, not move. A
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
-  the mission ends as blocked. The hold survives a reasoner restart when
-  `ladder_state_path` is set.
+  after the reset (or after Done; a jog itself does not count) the mission ends as blocked. A restarted
+  reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
+  know whether the robot was stopped and reset while it was down. So does one that was
+  deactivated and activated again.
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the
@@ -165,7 +173,7 @@ Rules the ROS node applies on top of the core (parameters and wiring are in the 
 
 - **Retry cap.** It is keyed on the identical tool call (same tool and arguments): a healthy navigate, pick, place sequence never trips it, a verbatim repeat does. After a capped streak, unchanged-context ticks are held before the LLM call (`retry_cap_hold`) until new context arrives.
 - **Stale plans.** An `execute_rskill` or `decompose_mission` planned for a task that ended while its LLM call was in flight is not sent; a `not sent` line in `## EXECUTION` says so.
-- **Mission prompts.** An operator prompt rebuilds the mission only when none is in progress. Mid-flight it is guidance, unless `metadata_json` has `{"new_goal": true}` (`openral prompt --new-goal`). The next prompt is also a new goal when the last task succeeded with no verifier and nothing is queued, until the reasoner itself asks the operator a question.
+- **Mission prompts.** An operator prompt rebuilds the mission only when none is in progress. Mid-flight it is guidance (after a stop see above), unless `metadata_json` has `{"new_goal": true}` (`openral prompt --new-goal`). The next prompt is also a new goal when the last task succeeded with no verifier and nothing is queued, until the reasoner itself asks the operator a question.
 - **Completion without a verifier.** A task normally completes on a reward or VLM verdict. A wrapped ROS rSkill with `ros_integration.completes_task_on_success: true` (the Nav2 skill) completes it when its goal succeeds, unless the goal was sent with `final_step: false`.
 - **Attempt caps.** `TaskState.failures` counts failed dispatches (aborted, cancelled on patience, or scored not done by the reward gate) against `DEFAULT_MAX_ATTEMPTS` (3). A success nobody can judge is not a failure. `TaskState.attempts` counts dispatches of any outcome against `DEFAULT_MAX_TASK_DISPATCHES` (10), checked before each goal is sent. Either cap abandons through the usual path: one subdivision offer, then handoff. The dashboard's `reasoner.mission_json` carries `failures`, `attempts` and `max_dispatches`.
 - **Task outcome.** When the runner's result names a source, the `## EXECUTION` line carries `task_outcome=<succeeded|failed|unknown> (<source>): <reason>`, so a run that missed its deadline with the object placed reads differently from one that never grasped it.
