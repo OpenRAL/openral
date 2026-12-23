@@ -6,6 +6,7 @@ import dataclasses
 import os
 import pty
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -235,3 +236,53 @@ def test_no_go_when_the_safety_kernel_comes_up_stopped(
         stop.write_text(f"{kernel:<63}\n")
     assert deploy_sim._begin_start_record(invocation) is not None
     assert StartRecord(path).take_go() is go
+
+
+_FULL = """
+import contextlib, resource, signal, sys
+from openral_core.start_record import StartRecord
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))  # as a full disk: no byte can be written
+with contextlib.suppress(OSError):
+    getattr(StartRecord(sys.argv[1]), sys.argv[2])(**eval(sys.argv[3]))
+"""
+
+
+@pytest.mark.parametrize(
+    ("word", "call", "kwargs"),
+    [("clear", "begin", "{'by_person': True}"), ("go", "revoke", "{}"), ("go", "take_go", "{}")],
+)
+def test_a_full_disk_leaves_no_old_word_behind(
+    tmp_path: Path, word: str, call: str, kwargs: str
+) -> None:
+    """Run 1 ends clean, the disk is full at run 2, which crashes: run 3 must ask."""
+    path = tmp_path / "robot.start"
+    path.write_text(f"{word}\n")
+    subprocess.run([sys.executable, "-c", _FULL, str(path), call, kwargs], check=True, timeout=60)
+    assert not StartRecord(path).take_go()
+    assert _start(path), "how the last run ended is not known"
+
+
+def test_a_read_only_disk_makes_the_next_start_ask(
+    tmp_path: Path,
+) -> None:
+    """The old word cannot even be deleted: said aloud, and not believed."""
+    path = tmp_path / "robot.start"
+    _clean(path)
+    if subprocess.run(["unshare", "-rm", "true"], check=False).returncode:
+        pytest.skip("no mount namespace on this host")
+    script = (
+        f"mount --bind {tmp_path} {tmp_path} && mount -o remount,bind,ro {tmp_path} && "
+        f"{sys.executable} -c 'from openral_core.start_record import StartRecord as R\n"
+        f'r = R("{path}")\n'
+        "try:\n    r.begin(by_person=True)\nexcept OSError:\n    print(r.is_stale())'"
+    )
+    done = subprocess.run(
+        ["unshare", "-rm", "sh", "-c", script], capture_output=True, text=True, check=True
+    )
+    assert done.stdout.strip() == "True", done.stderr
+    assert path.read_text() == "clear\n"
+    assert _start(path), "the next start, with the disk writable again"
+    assert not StartRecord(path).is_stale(), "a word that could be written counts again"
+    _clean(path)
+    assert _start(path) is None

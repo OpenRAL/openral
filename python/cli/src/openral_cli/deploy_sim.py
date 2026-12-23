@@ -2871,6 +2871,12 @@ def _begin_start_record(invocation: LaunchInvocation) -> StartRecord | None:
         )
     except OSError as exc:
         kept, why = False, f"how this run ends cannot be recorded ({exc})"
+        if record.is_stale():
+            _console.print(
+                f"[red]{record.path} is out of date and cannot be changed:[/red] delete it "
+                "before you restart this computer, or a later --initial-task may move the "
+                "robot without asking."
+            )
     if why and invocation.initial_task_prompt:
         _console.print(
             f"[yellow]--initial-task waits for an operator:[/yellow] {why}. The robot will ask, "

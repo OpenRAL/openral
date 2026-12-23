@@ -22,6 +22,8 @@ the kernel starts latched, there is no go either (``kernel_ended_stopped``).
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 from pathlib import Path
 from urllib.parse import quote
@@ -102,6 +104,8 @@ class StartRecord:
     def __init__(self, path: Path | str) -> None:
         """Nothing is read or written yet."""
         self.path = Path(path)
+        unit = hashlib.sha256(str(self.path.absolute()).encode()).hexdigest()[:16]
+        self._void = Path("/dev/shm") / f"openral-{unit}.start-void"
         self._asked_to_end = False
         self._revoked = False
 
@@ -109,7 +113,8 @@ class StartRecord:
         """Before the launch: ``None`` for a go, else why the start prompt must wait.
 
         Raises:
-            OSError: The record cannot be written; the start prompt must wait.
+            OSError: The record cannot be written; the start prompt must wait, and so must the
+                next one (``is_stale`` says when that is not certain).
         """
         why = None
         if not by_person:
@@ -162,14 +167,45 @@ class StartRecord:
         if self._asked_to_end and self._read() == "ended":
             self._write("clear")
 
+    def is_stale(self) -> bool:
+        """Whether an old word is still on a disk that takes no new one.
+
+        Until the computer restarts, the next start asks all the same; after that it is believed.
+        """
+        return self._void.exists()
+
     def _read(self) -> str:
+        if self.is_stale():
+            return "running"
         try:
             return self.path.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError):
             return "running"
 
     def _write(self, word: str) -> None:
-        """Replace the word atomically, and on disk before returning (a power cut)."""
+        """Replace the word atomically, and on disk before returning (a power cut).
+
+        A word that cannot be replaced is deleted: an old ``clear`` or ``go`` must not outlive
+        the run that could not write over it.
+        """
+        try:
+            self._replace(word)
+        except OSError:
+            self._forget()
+            raise
+        with contextlib.suppress(OSError):
+            self._void.unlink(missing_ok=True)
+
+    def _forget(self) -> None:
+        """Delete the record, on a full disk too; on a read-only one void it in memory."""
+        try:
+            self.path.unlink(missing_ok=True)
+            self._sync_folder()
+        except OSError:
+            with contextlib.suppress(OSError):
+                self._void.touch()
+
+    def _replace(self, word: str) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
@@ -177,6 +213,9 @@ class StartRecord:
             fh.flush()
             os.fsync(fh.fileno())
         tmp.replace(self.path)
+        self._sync_folder()
+
+    def _sync_folder(self) -> None:
         folder = os.open(self.path.parent, os.O_RDONLY)
         try:
             os.fsync(folder)
