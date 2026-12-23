@@ -85,23 +85,12 @@ def _run(cmd: list[str], *, env: dict[str, str] | None = None, dry_run: bool = F
 
 
 def _clone_pinned(url: str, sha: str, dest: Path, *, dry_run: bool = False) -> int:
-    """Fetch ``url`` at commit ``sha`` into ``dest``; moved into place only when complete."""
-    partial = dest.with_name(dest.name + ".partial")
-    if not dry_run:
-        shutil.rmtree(partial, ignore_errors=True)
-    git = ["git", "-C", str(partial)]
-    for cmd in (
-        ["git", "init", "-q", str(partial)],
-        [*git, "remote", "add", "origin", url],
-        [*git, "fetch", "-q", "--depth", "1", "origin", sha],
-        [*git, "checkout", "-q", "--detach", "FETCH_HEAD"],
-    ):
-        rc = _run(cmd, dry_run=dry_run)
-        if rc != 0:
-            return rc
-    if not dry_run:
-        partial.rename(dest)
-    return 0
+    """Have ``url`` at commit ``sha`` in ``dest``; a clone already there must be at it.
+
+    A lane that silently tested other code than the pin would prove nothing.
+    """
+    argv = [".venv/bin/python", "-m", "openral_core.pinned_clone", "--on-mismatch", "refuse"]
+    return _run([*argv, url, sha, str(dest)], dry_run=dry_run)
 
 
 def _rlbench_env() -> dict[str, str]:
@@ -199,18 +188,15 @@ def _provision_rlbench(dry_run: bool = False) -> int:  # noqa: PLR0911
         if rc != 0:
             return rc
     POLICY_SRC.mkdir(parents=True, exist_ok=True)
-    if not PYREP_DIR.exists():
-        rc = _clone_pinned(PYREP_REPO, PYREP_SHA, PYREP_DIR, dry_run=dry_run)
-        if rc != 0:
-            return rc
-    if not RLBENCH_DIR.exists():
-        rc = _clone_pinned(RLBENCH_REPO, RLBENCH_SHA, RLBENCH_DIR, dry_run=dry_run)
-        if rc != 0:
-            return rc
-    if not THREEDDA_DIR.exists():
-        rc = _clone_pinned(THREEDDA_REPO, THREEDDA_SHA, THREEDDA_DIR, dry_run=dry_run)
-        if rc != 0:
-            return rc
+    rc = _clone_pinned(PYREP_REPO, PYREP_SHA, PYREP_DIR, dry_run=dry_run)
+    if rc != 0:
+        return rc
+    rc = _clone_pinned(RLBENCH_REPO, RLBENCH_SHA, RLBENCH_DIR, dry_run=dry_run)
+    if rc != 0:
+        return rc
+    rc = _clone_pinned(THREEDDA_REPO, THREEDDA_SHA, THREEDDA_DIR, dry_run=dry_run)
+    if rc != 0:
+        return rc
     env = _rlbench_env()
     base_deps = [
         "pip",
@@ -350,12 +336,11 @@ def _provision_after_sync(  # noqa: PLR0911  # reason: one explicit provisioner 
         )
         if mujoco_rc != 0:
             return mujoco_rc
-        if not ROBOCASA_GR1_DIR.exists():
-            clone_rc = _clone_pinned(
-                ROBOCASA_GR1_REPO, ROBOCASA_GR1_SHA, ROBOCASA_GR1_DIR, dry_run=dry_run
-            )
-            if clone_rc != 0:
-                return clone_rc
+        clone_rc = _clone_pinned(
+            ROBOCASA_GR1_REPO, ROBOCASA_GR1_SHA, ROBOCASA_GR1_DIR, dry_run=dry_run
+        )
+        if clone_rc != 0:
+            return clone_rc
         return _run(
             [
                 "uv",

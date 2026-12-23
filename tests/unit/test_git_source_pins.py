@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
@@ -168,6 +170,49 @@ def _verify_tool() -> ModuleType:
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     return tool
+
+
+@pytest.mark.parametrize("name", ["ROBOCASA_GR1", "PYREP", "RLBENCH", "THREEDDA"])
+def test_verify_tool_refuses_an_older_clone(
+    name: str,
+    tmp_path: Path,
+    upstream: tuple[str, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """A clone from before the pins, or at an old one, must not be what the lane tests."""
+    url, pin, head = upstream
+    tool = _verify_tool()
+    root = tmp_path / "repo"
+    (root / ".venv/bin").mkdir(parents=True)
+    python = root / ".venv/bin/python"
+    # Runs the real clone helper. Every install is a no-op: none may touch this venv.
+    python.write_text(
+        f'#!/bin/sh\nif [ "$2" = openral_core.pinned_clone ]; then exec {sys.executable} "$@"; fi\n'
+    )
+    python.chmod(0o755)
+    monkeypatch.setattr(tool, "REPO_ROOT", root)
+    order = ["PYREP", "RLBENCH", "THREEDDA"]
+    for other in [*order, "ROBOCASA_GR1"]:
+        dest = tmp_path / other
+        monkeypatch.setattr(tool, f"{other}_DIR", dest)
+        monkeypatch.setattr(tool, f"{other}_REPO", url)
+        monkeypatch.setattr(tool, f"{other}_SHA", head if other != name else pin)
+        subprocess.run(["git", "clone", "-q", url, str(dest)], check=True)
+    if name == "ROBOCASA_GR1":
+        uv = tmp_path / "bin/uv"
+        uv.parent.mkdir()
+        uv.write_text("#!/bin/sh\nexit 0\n")
+        uv.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{uv.parent}:{os.environ['PATH']}")
+        code = tool._provision_after_sync("robocasa-gr1")
+    else:
+        monkeypatch.setattr(tool, "POLICY_SRC", tmp_path)
+        monkeypatch.setattr(tool, "COPPELIASIM_ROOT", tmp_path)
+        monkeypatch.setattr(tool, "RLBENCH_PYTHON", python)
+        code = tool._provision_rlbench()
+    assert code == 1
+    assert f"{tmp_path / name} is at {head}, not the pinned {pin}" in capfd.readouterr().err
 
 
 def test_verify_tool_uses_the_same_pins() -> None:
