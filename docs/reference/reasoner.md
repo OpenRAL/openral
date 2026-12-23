@@ -53,7 +53,7 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   stop is dropped (`stopped_in_flight`), and so is a dispatch that has not reached the
   runner. While the stop is latched the model may still talk to the operator, not move. A
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
-  the mission ends as blocked. A restarted
+  after the reset (or after Done; a jog itself does not count) the mission ends as blocked. A restarted
   reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
   know whether the robot was stopped and reset while it was down.
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:

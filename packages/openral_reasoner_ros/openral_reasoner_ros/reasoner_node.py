@@ -5884,6 +5884,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         * A safety latch nobody reset for ``operator_reply_timeout_s``, or a reset no
           operator prompt followed for as long, ends the mission: every remaining task is
           abandoned as blocked (the reasoner never resets a latch, nor resumes after one).
+          An operator jog counts towards neither.
         """
         now = time.monotonic()
         self._check_inflight_goal(now)
@@ -5917,7 +5918,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
                         traceparent=None,
                     )
         latched = self._renderer.safety_latched
-        if not latched and not held:
+        if not latched and not self._renderer.operator_hold.releasable:
+            # Free, or an operator is jogging: no prompt could end the hold yet, so the
+            # wait for one starts when the jog does end.
             self._latched_since = None
             return
         if self._latched_since is None:
