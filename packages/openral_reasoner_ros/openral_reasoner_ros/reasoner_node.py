@@ -2855,6 +2855,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         active = mission.active() if mission is not None else None
         go_on = f'reply "continue" to go on with "{active.text[:120]}", or ' if active else ""
+        # A remote console knows a held robot by "I will not move until you tell me to".
         self._handoff_to_operator(
             f"{why} I will not move until you tell me to: {go_on}send a new goal"
             f"{' to replace it' if active else ''}.",
