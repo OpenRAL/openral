@@ -265,7 +265,7 @@ On `franka_panda` and `sawyer` this refuses every read today. Their manifests ca
 synthetic gripper joint (`panda_gripper`, `right_gripper`) that the arm's
 `joint_state_broadcaster` does not publish; it used to read as 0.0. Neither has been run on
 hardware, so both are supported in simulation only: `openral deploy run`, the deploy launch and
-the HAL node on configure refuse them (`HALBase.real_unsupported`). To bring one up on your own arm, map the gripper to
+`build_hal(mode="real")` (so the HAL node on configure) refuse them (`HALBase.real_unsupported`). To bring one up on your own arm, map the gripper to
 a joint the driver reports and point `hal.real` at a subclass that sets
 `real_unsupported = None`.
 

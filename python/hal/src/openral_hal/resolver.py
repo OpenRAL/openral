@@ -102,7 +102,8 @@ def build_hal(
     Raises:
         ROSCapabilityMismatch: The robot has no HAL for ``mode`` (sim-only
             robot asked for ``"real"``, or real-only robot asked for
-            ``"sim"`` with no ``sim:`` block to derive from).
+            ``"sim"`` with no ``sim:`` block to derive from), or its real HAL
+            declares itself unsupported (``refuse_unsupported_real_hal``).
         ROSConfigError: ``mode`` is invalid, ``sim_env_yaml`` is supplied
             with ``mode="real"``, or a declared entrypoint is malformed /
             unresolvable.
@@ -152,7 +153,7 @@ def build_hal(
                 raise ROSCapabilityMismatch(
                     f"robot {description.name!r} has no simulation HAL: hal.sim is "
                     "null and there is no `sim:` block to derive MujocoArmHAL from. "
-                    "It is real-hardware-only — use `deploy run`."
+                    "It needs a simulation scene, or real hardware if its real HAL is supported."
                 )
             # Same transport as the class-based HALs, under one renamed key:
             # `deploy sim` composes a scene MJCF via
@@ -166,6 +167,7 @@ def build_hal(
             return _construct(MujocoArmHAL.from_description, description, derived)
         return _construct(_import_object(entry, setting="hal.sim"), description, resolved)
     if mode == "real":
+        refuse_unsupported_real_hal(description)
         entry = description.hal.real
         if entry is None:
             raise ROSCapabilityMismatch(
@@ -224,7 +226,7 @@ def hal_joint_states_topic(
 
 
 def refuse_unsupported_real_hal(description: RobotDescription) -> None:
-    """Refuse a real deploy of a robot whose real HAL is written but not supported.
+    """Refuse the real HAL of a robot whose real HAL is written but not supported.
 
     Reads ``HALBase.real_unsupported`` on the ``hal.real`` class without constructing it. A
     manifest that names another class (a subclass you validated on your own arm) is accepted.
@@ -243,8 +245,8 @@ def refuse_unsupported_real_hal(description: RobotDescription) -> None:
     reason = getattr(cls, "real_unsupported", None)
     if reason:
         raise ROSCapabilityMismatch(
-            f"robot {description.name!r} is supported in simulation only: {reason}. Use "
-            "`openral deploy sim`."
+            f"robot {description.name!r} is supported in simulation only: {reason}. Run it "
+            "with `openral deploy sim`, or `openral sim run` if it has only benchmark scenes."
         )
 
 

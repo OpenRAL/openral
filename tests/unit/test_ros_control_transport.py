@@ -321,7 +321,7 @@ def test_transport_merges_state_by_name_and_stamps_arrival() -> None:
 
 
 @requires_rclpy
-@pytest.mark.parametrize("robot", ["ur5e", "franka_panda", "sawyer", "openarm", "rizon_dual"])
+@pytest.mark.parametrize("robot", ["ur5e", "openarm", "rizon_dual"])
 def test_a_joint_the_topic_never_carried_makes_the_hal_refuse_the_read(robot: str) -> None:
     """Every joint but the manifest's last is live: no pose, rather than one with a made-up 0.0."""
     import rclpy
@@ -331,9 +331,7 @@ def test_a_joint_the_topic_never_carried_makes_the_hal_refuse_the_read(robot: st
     from sensor_msgs.msg import JointState as RosJointState
 
     description = RobotDescription.from_yaml(f"robots/{robot}/robot.yaml")
-    hal = build_hal(
-        description, mode="real", transport={"require_can_links": False, "fci_ip": "172.16.0.2"}
-    )
+    hal = build_hal(description, mode="real", transport={"require_can_links": False})
     assert isinstance(hal, RosControlHAL)
     names = hal.ros2_control_joint_names()
     ctx = rclpy.Context()

@@ -21,13 +21,13 @@ from openral_hal.so100_follower import SO100FollowerHAL
 from openral_hal.so100_sim import SO100DigitalTwin, SO100DigitalTwinConfig
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_ROS2_CONTROL = ("franka_panda", "openarm", "rizon_dual", "sawyer", "ur10e", "ur5e")
+_ROS2_CONTROL = ("openarm", "rizon_dual", "ur10e", "ur5e")
 _ROBOTS = (*_ROS2_CONTROL, "aloha_bimanual", "so100_follower", "so101_follower")
 #: HALs that cannot reassemble an ADR-0102 slot group (OpenArm and Rizon can).
 _UNGROUPED = tuple(r for r in _ROBOTS if r not in ("openarm", "rizon_dual"))
 
 #: Constructor inputs a real rig supplies; ``build_hal`` drops what a HAL does not take.
-_RIG: dict[str, object] = {"require_can_links": False, "fci_ip": "172.16.0.2"}
+_RIG: dict[str, object] = {"require_can_links": False}
 
 
 class _RecordingTwin(SO100DigitalTwin):
