@@ -14,7 +14,7 @@ import yaml
 from openral_cli._rskill_scaffolder import scaffold_rskill
 from openral_cli.main import app
 from openral_core.exceptions import ROSConfigError
-from openral_core.schemas import RSkillLicensePosture
+from openral_core.schemas import RSkillLicensePosture, expected_repo_name
 from openral_rskill.loader import rSkill
 from typer.testing import CliRunner
 
@@ -36,7 +36,7 @@ class TestScaffoldSkill:
             embodiment_tag="franka_panda",
         )
         pkg = rSkill.from_yaml(out / "rskill.yaml")
-        assert pkg.manifest.name == "your-org/rskill-pi05-pick-cube"
+        assert pkg.manifest.name == "your-org/rskill-pi05-franka_panda-pick_cube"
         assert pkg.manifest.license == RSkillLicensePosture.APACHE_2_0
         assert pkg.manifest.embodiment_tags == ["franka_panda"]
         # Files copied from the template directory:
@@ -54,14 +54,39 @@ class TestScaffoldSkill:
             embodiment_tag="aloha",
         )
         pkg = rSkill.from_yaml(out / "rskill.yaml")
-        assert pkg.manifest.name == "foo/rskill-pi05-pick-cube"
+        assert pkg.manifest.name == "foo/rskill-pi05-aloha-pick_cube"
         assert pkg.manifest.license == RSkillLicensePosture.MIT
         assert pkg.manifest.embodiment_tags == ["aloha"]
         # README sentinels rewritten too:
         readme = (out / "README.md").read_text(encoding="utf-8")
         assert "TEMPLATE_ORG" not in readme
         assert "TEMPLATE_ID" not in readme
-        assert "rskill-pi05-pick-cube" in readme
+        assert "rskill-pi05-aloha-pick_cube" in readme
+        assert "rskills/pi05-pick-cube" in readme  # the local directory keeps the id
+
+    @pytest.mark.parametrize(
+        ("rskill_id", "tag", "name"),
+        [
+            # Read by position, "pi05-pick-cube" is robot "pick", task "cube".
+            ("pi05-pick-cube", "franka_panda", "rskill-pi05-franka_panda-pick_cube"),
+            ("pi05-franka_panda-pick_cube", "franka_panda", "rskill-pi05-franka_panda-pick_cube"),
+            ("pi05-pen", "so101_follower", "rskill-pi05-so101-pen"),
+        ],
+    )
+    def test_the_name_carries_the_robot_and_the_task(
+        self, tmp_path: Path, rskill_id: str, tag: str, name: str
+    ) -> None:
+        """The name is the one the publisher wants, with nothing left to misread."""
+        out = tmp_path / "skill"
+        scaffold_rskill(
+            rskill_id,
+            out_dir=out,
+            owner="your-org",
+            license_=RSkillLicensePosture.APACHE_2_0,
+            embodiment_tag=tag,
+        )
+        manifest = rSkill.from_yaml(out / "rskill.yaml").manifest
+        assert manifest.name == f"your-org/{name}" == expected_repo_name(manifest)
 
     def test_weights_uri_rewritten(self, tmp_path: Path) -> None:
         """`weights_uri` and `source_repo` follow the owner / id rewrite."""
@@ -115,7 +140,7 @@ class TestScaffoldSkill:
             overwrite=True,
         )
         pkg = rSkill.from_yaml(out / "rskill.yaml")
-        assert pkg.manifest.name == "bob/rskill-pi05-twice"
+        assert pkg.manifest.name == "bob/rskill-pi05-aloha-twice"
         assert pkg.manifest.license == RSkillLicensePosture.MIT
 
 
@@ -136,7 +161,7 @@ class TestBhSkillNew:
         assert "HF Hub owner" not in result.output
         assert "License posture" not in result.output
         pkg = rSkill.from_yaml(out / "rskill.yaml")
-        assert pkg.manifest.name == "your-org/rskill-pi05-yes"
+        assert pkg.manifest.name == "your-org/rskill-pi05-franka_panda-yes"
 
     def test_explicit_flags_skip_prompts(self, tmp_path: Path) -> None:
         """When owner / license / embodiment / family are all passed, no prompt fires."""
@@ -163,7 +188,7 @@ class TestBhSkillNew:
         assert "HF Hub owner" not in result.output
         assert "Policy family" not in result.output
         pkg = rSkill.from_yaml(out / "rskill.yaml")
-        assert pkg.manifest.name == "foo/rskill-pi05-flags"
+        assert pkg.manifest.name == "foo/rskill-pi05-aloha-flags"
         assert pkg.manifest.license == RSkillLicensePosture.MIT
         assert pkg.manifest.embodiment_tags == ["aloha"]
 
@@ -183,7 +208,7 @@ class TestBhSkillNew:
         assert "Embodiment tag" in result.output
         assert "Policy family" in result.output
         pkg = rSkill.from_yaml(out / "rskill.yaml")
-        assert pkg.manifest.name == "foo/rskill-pi05-interactive"
+        assert pkg.manifest.name == "foo/rskill-act-aloha-pi05_interactive"
         assert pkg.manifest.license == RSkillLicensePosture.MIT
         assert pkg.manifest.embodiment_tags == ["aloha"]
         # Family prompt landed: model_family flipped to act.

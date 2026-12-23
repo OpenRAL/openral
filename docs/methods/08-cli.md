@@ -365,14 +365,14 @@ _`openral robot vendor-urdf <id>`: expand an upstream xacro to a flat, committed
 _Scaffolder helper backing `openral rskill new` and `tools/rskill_scaffolder.py`._
 Copies `rskills/template/` into a target directory, rewrites manifest sentinels (`name` / `license` / `embodiment_tags` / `weights_uri` / `source_repo`) plus README sentinels, then re-validates the result through `RSkillManifest.from_yaml` + `rSkill.from_yaml` so a malformed scaffold fails at scaffold-time. Partial scaffolds are cleaned up on validation failure.
 
-- `_TEMPLATE_DIR_NAME: str` — `"template"`; the directory name under `rskills/` copied by `_default_template_dir`. (L36)
-- `_MANIFEST_FILENAME: str` — `"rskill.yaml"`. (L37)
-- `_README_FILENAME: str` — `"README.md"`. (L38)
-- `_default_template_dir() -> Path` — Walks parents of this file until a `rskills/template/` directory is found. (L41)
-- `scaffold_rskill(rskill_id, *, out_dir, owner, license_, embodiment_tag, family=None, patch=None, template_dir=None, overwrite=False) -> Path` — Public entry point; copies the template, applies family defaults + introspection patch, rewrites placeholders, re-validates the manifest. (L60)
-- `_rewrite_manifest(manifest_path, *, rskill_id, owner, license_, embodiment_tag, family, patch) -> None` — Layered rewrite: (1) template baseline → (2) family defaults from `_rskill_intel.family_defaults` → (3) explicit `patch` → (4) CLI rename/license/embodiment_tags. (L173)
+- `_TEMPLATE_DIR_NAME: str` — `"template"`; the directory name under `rskills/` copied by `_default_template_dir`. (L37)
+- `_MANIFEST_FILENAME: str` — `"rskill.yaml"`. (L38)
+- `_README_FILENAME: str` — `"README.md"`. (L39)
+- `_default_template_dir() -> Path` — Walks parents of this file until a `rskills/template/` directory is found. (L42)
+- `scaffold_rskill(rskill_id, *, out_dir, owner, license_, embodiment_tag, family=None, patch=None, template_dir=None, overwrite=False) -> Path` — Public entry point; copies the template, applies family defaults + introspection patch, rewrites placeholders, re-validates the manifest. (L61)
+- `_rewrite_manifest(manifest_path, *, rskill_id, owner, license_, embodiment_tag, family, patch) -> str` — Layered rewrite: (1) template baseline → (2) family defaults from `_rskill_intel.family_defaults` → (3) explicit `patch` → (4) CLI license / embodiment tag and the canonical `name` (`expected_repo_name`), which it returns. (L177)
 - `_apply_patch(raw, patch) -> None` — Overlay patch keys onto the raw manifest dict; a `None` value removes the key (so e.g. ACT family clears `min_vram_gb`).
-- `_rewrite_readme(readme_path, *, rskill_id, owner) -> None` — Replace `TEMPLATE_ORG` / `TEMPLATE_ID` sentinels in `README.md`.
+- `_rewrite_readme(readme_path, *, rskill_id, owner, name) -> None` — Replace `TEMPLATE_ORG` / `TEMPLATE_ID` sentinels in `README.md`.
 - `_validate_scaffold(scaffold_dir) -> None` — Round-trip through `RSkillManifest.from_yaml` + `rSkill.from_yaml`.
 
 ### `python/cli/src/openral_cli/_rskill_intel.py`
