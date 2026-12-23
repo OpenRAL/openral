@@ -489,7 +489,12 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
 
     @classmethod
     def from_yaml(
-        cls, path: str | Path, *, local_dir: Path | None = None, commercial_use: bool = True
+        cls,
+        path: str | Path,
+        *,
+        local_dir: Path | None = None,
+        commercial_use: bool = True,
+        source: str | None = None,
     ) -> rSkill:
         """Load an rSkill from a local ``rskill.yaml`` without network access.
 
@@ -503,6 +508,7 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             commercial_use: ``False`` states that the weights are not used commercially
                 here, so non-commercial ones need no acknowledgement: the scaffolder
                 checks a manifest it just wrote and loads no weights.
+            source: What errors and warnings call the manifest (default: its path).
 
         Returns:
             A validated ``rSkill`` instance.
@@ -518,12 +524,13 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             >>> # rSkill.from_yaml("/path/to/my-skill/rskill.yaml")
         """
         resolved = Path(path).resolve()
-        manifest = parse_rskill_manifest(resolved, source=str(resolved))
+        source = source or str(resolved)
+        manifest = parse_rskill_manifest(resolved, source=source)
         cls._check_license(
             manifest,
             commercial_use=_install_is_commercial(manifest, commercial_use=commercial_use),
         )
-        cls._check_provenance(manifest, source=str(resolved))
+        cls._check_provenance(manifest, source=source)
         skill_dir = local_dir or resolved.parent
         cls._validate_eval_jsons(skill_dir)
         return cls(manifest=manifest, local_dir=skill_dir)

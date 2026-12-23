@@ -211,6 +211,54 @@ class TestScaffoldSkill:
         assert (out / "trained.txt").read_text() == "weeks of work"
         assert [p.name for p in tmp_path.iterdir()] == ["skill"]
 
+    @pytest.mark.parametrize("someone_else", [False, True])
+    def test_an_interrupted_swap_never_loses_the_old_package(
+        self,
+        someone_else: bool,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Ctrl-C (or a new folder of that name) between the two renames."""
+        out = tmp_path / "skill"
+        out.mkdir()
+        (out / "trained.txt").write_text("weeks of work")
+        rename = Path.rename
+
+        def interrupted(self: Path, target: Path) -> Path:
+            if self.parent.name == "new":
+                if not someone_else:
+                    raise KeyboardInterrupt
+                target.mkdir()
+                (target / "autosave").touch()
+            return rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", interrupted)
+        with pytest.raises((KeyboardInterrupt, OSError)):
+            scaffold_rskill(
+                "pi05-pick-cube",
+                out_dir=out,
+                owner="your-org",
+                license_=RSkillLicensePosture.APACHE_2_0,
+                embodiment_tag="aloha",
+                overwrite=True,
+            )
+        assert [p.read_text() for p in tmp_path.rglob("trained.txt")] == ["weeks of work"]
+        assert (out / "trained.txt").exists() is not someone_else
+
+    def test_what_is_logged_names_the_package_not_a_temporary_folder(
+        self, tmp_path: Path, events_of: Callable[[str], list[Any]]
+    ) -> None:
+        events = events_of("openral_rskill.loader.log")
+        out = tmp_path / "pi05-pick-cube"
+        scaffold_rskill(
+            "pi05-pick-cube",
+            out_dir=out,
+            owner="your-org",
+            license_=RSkillLicensePosture.APACHE_2_0,
+            embodiment_tag="aloha",
+        )
+        assert [e["source"] for e in events if "source" in e] == [str(out / "rskill.yaml")]
+
     def test_overwrite_replaces_existing_dir(self, tmp_path: Path) -> None:
         """`overwrite=True` replaces an existing scaffold."""
         out = tmp_path / "pi05-twice"
