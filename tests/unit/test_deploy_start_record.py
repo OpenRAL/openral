@@ -1,0 +1,169 @@
+"""Whether ``openral deploy run --initial-task`` may move a robot by itself."""
+
+from __future__ import annotations
+
+import os
+import pty
+import signal
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+from openral_cli import deploy_sim
+from openral_core.start_record import StartRecord
+
+_ASK = (
+    "import sys; from openral_core.start_record import started_by_a_person; "
+    "print('PERSON' if started_by_a_person() else 'NOBODY')"
+)
+
+
+def _on_a_terminal(argv: list[str], typed: str = "", home: Path | None = None) -> str:
+    """Run ``argv`` as the leader of a new terminal, type ``typed``, return what it showed."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(argv[0], argv, {**os.environ, **({"HOME": str(home)} if home else {})})
+    if typed:
+        os.write(fd, typed.encode())
+    shown = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:  # the terminal closed
+            break
+        if not chunk:
+            break
+        shown += chunk
+    os.waitpid(pid, 0)
+    return shown.decode(errors="replace")
+
+
+@pytest.fixture
+def ask(tmp_path: Path) -> str:
+    script = tmp_path / "ask.py"
+    script.write_text(_ASK)
+    return f"{sys.executable} {script}"
+
+
+def test_a_command_typed_at_a_shell_is_a_persons(ask: str, tmp_path: Path) -> None:
+    assert "PERSON" in _on_a_terminal(["bash", "-i"], f"{ask}\nexit\n", tmp_path)
+
+
+def test_a_script_a_person_typed_is_a_persons(ask: str, tmp_path: Path) -> None:
+    (tmp_path / "run.sh").write_text(f"{ask}\ntrue\n")
+    assert "PERSON" in _on_a_terminal(["bash", "-i"], f"bash {tmp_path}/run.sh\nexit\n", tmp_path)
+
+
+def test_a_supervised_command_with_a_terminal_is_nobodys(ask: str, tmp_path: Path) -> None:
+    """``tty: true`` in a compose file, ``TTYPath`` in a systemd unit."""
+    assert "NOBODY" in _on_a_terminal(ask.split())
+    assert "NOBODY" in _on_a_terminal(["bash", "-c", f"{ask}; true"])
+    (tmp_path / ".bashrc").write_text(f"{ask}\n")  # an automatic login after a power cut
+    assert "NOBODY" in _on_a_terminal(["bash", "-i"], "exit\n", tmp_path)
+
+
+def _start(path: Path) -> str | None:
+    return StartRecord(path).begin(by_person=True)
+
+
+def _clean(path: Path) -> None:
+    path.write_text("clear\n")
+
+
+def test_only_a_person_after_a_clean_run_gets_a_go(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "robot.start"
+    assert _start(path), "the first start: nothing says how an earlier run ended"
+    assert _start(path), "a run that was killed"
+    _clean(path)
+    assert StartRecord(path).begin(by_person=False), "a supervisor"
+    _clean(path)
+    assert _start(path) is None
+    assert StartRecord(path).take_go()
+    assert not StartRecord(path).take_go(), "a restarted node sends the prompt again"
+    path.write_bytes(b"\xff\x00")  # a torn write
+    assert _start(path)
+
+
+def test_a_go_never_used_is_not_kept_for_the_next_start(tmp_path: Path) -> None:
+    path = tmp_path / "robot.start"
+    _clean(path)
+    assert _start(path) is None
+    assert _start(path)
+
+
+@pytest.mark.parametrize(
+    ("graph", "sig", "clean"),
+    [
+        ("ends unlatched when asked", signal.SIGINT, True),
+        ("ends unlatched when asked", signal.SIGTERM, True),
+        ("ends unlatched when asked", signal.SIGHUP, False),  # the session dropped
+        ("ends without a word", signal.SIGINT, False),  # crashed, killed, or still latched
+        ("its reasoner was gone before", signal.SIGINT, False),
+        ("shuts down by itself", None, False),  # a node died
+    ],
+)
+def test_how_a_launch_ended_decides_the_next_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    graph: str,
+    sig: signal.Signals | None,
+    clean: bool,
+) -> None:
+    monkeypatch.setenv("OPENRAL_SKIP_ORPHAN_REAP", "1")
+    path = tmp_path / "robot.start"
+    up = tmp_path / "up"
+    record = StartRecord(path)
+    record.begin(by_person=False)
+    word = f"StartRecord({str(path)!r}).ended()"
+    before = word if graph in ("its reasoner was gone before", "shuts down by itself") else ""
+    after = word if graph == "ends unlatched when asked" else ""
+    wait = "" if sig is None else "time.sleep(60)"
+    child = (
+        "import pathlib, time\nfrom openral_core.start_record import StartRecord\n"
+        f"try:\n    {before or 'pass'}\n"
+        f"    pathlib.Path({str(up)!r}).touch()\n    {wait or 'pass'}\n"
+        f"except KeyboardInterrupt:\n    {after or 'pass'}\n"
+    )
+
+    def _signal_when_up() -> None:
+        while not up.exists():
+            pass
+        os.kill(os.getpid(), sig)
+
+    if sig is not None:
+        threading.Thread(target=_signal_when_up, daemon=True).start()
+    deploy_sim._run_launch(
+        [sys.executable, "-c", child], dict(os.environ), grace_s=10.0, start_record=record
+    )
+    assert (_start(path) is None) is clean, path.read_text()
+
+
+def test_deploy_run_hands_the_launch_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A real deploy says how it started; a sim keeps no record and acts as before."""
+    from openral_cli.deploy_sim import resolve_launch_invocation, run_launch_invocation
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
+    ran: list[list[str]] = []
+    monkeypatch.setattr(deploy_sim, "_run_launch", lambda argv, env, **_k: ran.append(argv) or 0)
+    for mode in ("real", "sim"):
+        invocation = resolve_launch_invocation(
+            config=None,
+            robot_override="so100_follower",
+            dashboard_port=4318,
+            reset_to_pose_service=None,
+            hal_mode=mode,
+            hal_param_overrides={"port": "/dev/ttyUSB0"} if mode == "real" else None,
+            initial_task_prompt="pick the cube",
+        )
+        assert run_launch_invocation(invocation, run_preflight=False) == 0
+    real, sim = ran
+    [record] = [a for a in real if a.startswith("start_record_file:=")]
+    path = Path(record.split(":=")[1])
+    assert path == tmp_path / "openral" / "deploy" / "so100_follower-unit-7.start"
+    assert path.read_text() == "wait\n", "pytest is not a person at a shell"
+    assert "waits for an operator" in " ".join(capsys.readouterr().out.split())
+    assert not any(a.startswith("start_record_file") for a in sim)

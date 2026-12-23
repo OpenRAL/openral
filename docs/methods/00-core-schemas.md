@@ -787,6 +787,19 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
   - `note_status(self, *, latched, stop_epoch) -> bool` — record a kernel status; `True` when a latched status names a stop newer than the last release honoured (the node must latch). An unlatched status moves the base forward only while no received stop is unreleased (a newer stop may overtake it, #881 review). `stop_epoch` 0 changes nothing. (L71)
   - `accept_release(self, stop_epoch) -> bool` — whether to honour a release; records it when honoured. (L87)
 
+### `python/core/src/openral_core/start_record.py`
+_Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. Not the safety kernel's stop record._
+
+- `start_record_path(robot: str, serial: str | None) -> Path` (L31) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
+- `started_by_a_person() -> bool` (L43) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
+- `class StartRecord(path)` (L59) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
+  - `begin(self, *, by_person) -> str | None` (L84) — Before the launch: writes `go` and returns `None` only for a person after `clear`, else writes `wait` and returns why.
+  - `take_go(self) -> bool` (L98) — Use up the go, once.
+  - `reopen(self) -> None` (L108) — A reasoner starts again: an earlier `ended` no longer counts.
+  - `ended(self) -> None` (L113) — The reasoner ends normally on a robot that is not stopped.
+  - `stopping(self) -> None` (L118) — The run is asked to end.
+  - `finish(self) -> None` (L122) — `clear` when the run was asked to end and the reasoner then ended.
+
 ### `python/core/src/openral_core/can.py`
 _Robot-agnostic SocketCAN transport discovery — a CAN-bus robot is invisible to USB/serial discovery, so this is the one place that reads the kernel's view of CAN links. Linux-only, dependency-free, needs no root, and never perturbs a running robot._
 

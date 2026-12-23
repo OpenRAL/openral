@@ -57,6 +57,11 @@ class OperatorHold:
         return self._held and not self._blocked
 
     @property
+    def blocked(self) -> bool:
+        """True while the kernel is latched or an operator jog is open."""
+        return self._blocked
+
+    @property
     def generation(self) -> int:
         """Moves on every stop and every release: a plan from another generation is stale."""
         return self._generation
