@@ -41,12 +41,8 @@ from openral_core.schemas import (
     gripper_command_to_position,
 )
 
-__all__ = [
-    "PANDA_MOBILE_BASE_JOINT_NAMES",
-    "PANDA_MOBILE_DESCRIPTION",
-    "PANDA_MOBILE_JOINT_NAMES",
-    "PandaMobileHAL",
-]
+# Not PANDA_MOBILE_*: those need a checkout (``__getattr__``), and ``import *`` must not.
+__all__ = ["PandaMobileHAL"]
 
 
 @cache
@@ -75,32 +71,32 @@ if TYPE_CHECKING:
     PANDA_MOBILE_DESCRIPTION: RobotDescription
     PANDA_MOBILE_BASE_JOINT_NAMES: list[str]
     PANDA_MOBILE_JOINT_NAMES: list[str]
+else:  # a type checker that sees it accepts any name from this module
 
+    def __getattr__(name: str) -> object:
+        """Build the module's manifest-derived constants on first access.
 
-def __getattr__(name: str) -> object:
-    """Build the module's manifest-derived constants on first access.
-
-    ``PANDA_MOBILE_DESCRIPTION`` is ``robots/panda_mobile/robot.yaml``;
-    ``PANDA_MOBILE_BASE_JOINT_NAMES`` its ``base_joints`` (forward, side, yaw);
-    ``PANDA_MOBILE_JOINT_NAMES`` the 11-DoF order: base (3), arm (7), gripper (1).
-    """
-    if name not in {
-        "PANDA_MOBILE_BASE_JOINT_NAMES",
-        "PANDA_MOBILE_DESCRIPTION",
-        "PANDA_MOBILE_JOINT_NAMES",
-    }:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    description = _load_panda_mobile_description()
-    base = list(description.base_joints or [])
-    arm = [j.name for j in description.joints if j.role == "arm"]
-    # The digital twin tracks the 1-DoF gripper as the trailing qpos slot.
-    gripper = next(j.name for j in description.joints if j.role == "gripper")
-    globals().update(
-        PANDA_MOBILE_DESCRIPTION=description,
-        PANDA_MOBILE_BASE_JOINT_NAMES=base,
-        PANDA_MOBILE_JOINT_NAMES=[*base, *arm, gripper],
-    )
-    return globals()[name]
+        ``PANDA_MOBILE_DESCRIPTION`` is ``robots/panda_mobile/robot.yaml``;
+        ``PANDA_MOBILE_BASE_JOINT_NAMES`` its ``base_joints`` (forward, side, yaw);
+        ``PANDA_MOBILE_JOINT_NAMES`` the 11-DoF order: base (3), arm (7), gripper (1).
+        """
+        if name not in {
+            "PANDA_MOBILE_BASE_JOINT_NAMES",
+            "PANDA_MOBILE_DESCRIPTION",
+            "PANDA_MOBILE_JOINT_NAMES",
+        }:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        description = _load_panda_mobile_description()
+        base = list(description.base_joints or [])
+        arm = [j.name for j in description.joints if j.role == "arm"]
+        # The digital twin tracks the 1-DoF gripper as the trailing qpos slot.
+        gripper = next(j.name for j in description.joints if j.role == "gripper")
+        globals().update(
+            PANDA_MOBILE_DESCRIPTION=description,
+            PANDA_MOBILE_BASE_JOINT_NAMES=base,
+            PANDA_MOBILE_JOINT_NAMES=[*base, *arm, gripper],
+        )
+        return globals()[name]
 
 
 # `BODY_TWIST` is the canonical 6-vec velocity command (linear xyz +
