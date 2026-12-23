@@ -53,7 +53,9 @@ _console = Console()
 def _root(root: Path | None) -> Path:
     path = root or default_compliance_dir()
     if not path.is_dir():
-        _console.print(f"[red]no compliance log at {path}[/red] (set $OPENRAL_COMPLIANCE_DIR)")
+        _console.print(
+            f"[red]no compliance log at {escape(str(path))}[/red] (set $OPENRAL_COMPLIANCE_DIR)"
+        )
         raise typer.Exit(2)
     return path
 
@@ -82,7 +84,7 @@ def verify_command(
     for chain, (lines, head) in heads(path).items():
         typer.echo(f"  {chain}: {lines} record(s), head {head}")
     for problem in problems:
-        _console.print(f"[red]✗[/red] {problem}")
+        _console.print(f"[red]✗[/red] {escape(problem)}")
     if problems:
         raise typer.Exit(1)
     _console.print("[green]✓[/green] no accidental damage: every chain intact, no sequence gaps")
@@ -130,7 +132,10 @@ def export_command(
         classes=retention_class,
         since=dt.date.fromisoformat(since) if since else None,
     )
-    _console.print(f"wrote {n} segment(s) to {out}; the recipient can run `verify --partial` on it")
+    _console.print(
+        f"wrote {n} segment(s) to {escape(str(out))}; the recipient can run "
+        "`verify --partial` on it"
+    )
 
 
 @compliance_app.command("hold")
@@ -159,10 +164,13 @@ def prune_command(
     doomed = prunable(path, dt.datetime.now(tz=dt.UTC).date())
     if not include_unshipped:
         for seg in unshipped(path, doomed):
-            _console.print(f"keep {seg.relative_to(path)}: it has records not shipped yet")
+            _console.print(
+                f"keep {escape(str(seg.relative_to(path)))}: it has records not shipped yet"
+            )
             doomed.remove(seg)
     for seg in doomed:
-        _console.print(f"{'would delete' if dry_run else 'delete'} {seg.relative_to(path)}")
+        name = escape(str(seg.relative_to(path)))
+        _console.print(f"{'would delete' if dry_run else 'delete'} {name}")
     if dry_run or not doomed:
         return
     emitter = ComplianceEmitter(log=ComplianceLog(path, writer="cli"))

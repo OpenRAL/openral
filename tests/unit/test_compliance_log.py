@@ -604,3 +604,12 @@ def test_ship_and_the_exporter_read_the_protocol_alike(
         code, output = _ship_cli(tmp_path, plane.url)
     assert code == 0 and "shipped 4 " in output, output
     assert set(plane.paths) == {"/v1/logs"}
+
+
+def test_the_cli_prints_a_bracketed_path_whole(tmp_path: Path) -> None:
+    root = tmp_path / "[robot]"
+    _fill(root)
+    _segment(root, RetentionClass.AI_LOG_6M).write_bytes(b"no\n")
+    result = CliRunner().invoke(app, ["compliance", "verify", "--root", str(root)])
+    assert result.exit_code == 1
+    assert "[robot]/recorder" in "".join(result.output.split())
