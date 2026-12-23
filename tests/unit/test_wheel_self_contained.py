@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import tomllib
+from packaging.requirements import Requirement
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -126,6 +127,16 @@ def test_every_third_party_import_is_declared() -> None:
                 if _distribution(module) not in declared:
                     undeclared.setdefault((package.name, root), rel)
     assert undeclared.keys() == _NOT_IN_THE_WHEEL.keys(), undeclared
+
+
+def test_the_opentelemetry_floor_has_what_compliance_log_imports() -> None:
+    """1.37 and 1.38 have no ``LogRecordExporter``; exporters fit only their own sdk minor."""
+    text = (REPO / "python/observability/pyproject.toml").read_text(encoding="utf-8")
+    for line in tomllib.loads(text)["project"]["dependencies"]:
+        requirement = Requirement(line)
+        if requirement.name.startswith("opentelemetry-"):
+            assert not requirement.specifier.contains("1.38.0"), line
+            assert requirement.specifier.contains("1.39.0"), line
 
 
 def test_structlog_is_declared_where_it_is_imported() -> None:

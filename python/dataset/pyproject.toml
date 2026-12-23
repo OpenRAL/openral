@@ -13,7 +13,7 @@ dependencies = [
     "numpy>=1.26",                   # reason: per-frame state / action / image arrays
     "structlog>=24.1",               # reason: structured logging per CLAUDE.md §2
     "mcap>=1.2",                     # reason: Rosbag2Sink mcap writer (PR3); also read by Rosbag2ToLeRobotConverter (PR4)
-    "opentelemetry-api>=1.37,<1.46",  # reason: the recorder's spans
+    "opentelemetry-api>=1.39,<1.46",  # reason: the recorder's spans
 ]
 
 [project.optional-dependencies]
