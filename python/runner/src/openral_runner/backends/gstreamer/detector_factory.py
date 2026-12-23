@@ -42,6 +42,7 @@ from openral_core.schemas import (
     RSkillManifest,
     RSkillRuntime,
 )
+from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
     pro_quantization_installed,
     require_pro_for_manifest,
@@ -186,6 +187,7 @@ def build_manifest_detector(
             f"build_manifest_detector: manifest {manifest.name!r} is not a "
             f"kind:detector with a detector block (kind={manifest.kind!r})."
         )
+    check_deployment_license(manifest)
     contract = manifest.detector
     # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro.
     dtype = require_pro_for_manifest(manifest)

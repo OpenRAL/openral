@@ -16,9 +16,10 @@ Usage::
         --port 5555 \\
         --quantization nf4
 
-Real subprocess, no mocks (§1.11). The non-commercial license guard is
-enforced upstream in the ``RSkillManifest`` loader, not here — the first
-``openral sim run`` fails loud without ``OPENRAL_ALLOW_NONCOMMERCIAL=1``.
+Real subprocess, no mocks (§1.11). RLDX-1 weights are non-commercial.
+The license guard is not here: ``openral rskill install`` and a deployment with
+``OPENRAL_COMMERCIAL_DEPLOYMENT=1`` refuse them without ``OPENRAL_ALLOW_NONCOMMERCIAL=1``;
+``openral sim run`` / ``benchmark`` do not check it.
 """
 
 from __future__ import annotations

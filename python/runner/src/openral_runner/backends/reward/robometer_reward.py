@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import require_pro_for_manifest, sidecar_token_for_dtype
 
 if TYPE_CHECKING:
@@ -263,6 +264,7 @@ def build_reward_monitor(
         )
 
         return build_topreward_monitor(manifest)
+    check_deployment_license(manifest)
     # ADR-0123/0139: bf16 upstream open, the int4 variant's NF4 pack under Pro.
     dtype = require_pro_for_manifest(manifest)
     raw = (

@@ -106,6 +106,29 @@ _EMBODIMENT_ANY_TAG: str = "any"
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def commercial_deployment() -> bool:
+    """Whether the operator declared this deployment commercial.
+
+    ``OPENRAL_COMMERCIAL_DEPLOYMENT`` set to ``1`` / ``true`` / ``yes`` / ``on`` (any
+    case). Unset or anything else is a research / evaluation deployment.
+    """
+    value = os.environ.get("OPENRAL_COMMERCIAL_DEPLOYMENT", "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+def check_deployment_license(manifest: RSkillManifest) -> None:
+    """Refuse non-commercial weights when this deployment is commercial (CLAUDE.md §1.9).
+
+    For the backends that load a manifest without ``rSkill.from_pretrained`` /
+    ``from_yaml`` (detectors, segmenters, the scene VLM, reward monitors).
+
+    Raises:
+        ROSConfigError: ``commercial_deployment()`` holds, the license is
+            non-commercial, and ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
+    """
+    rSkill._check_license(manifest, commercial_use=commercial_deployment())
+
+
 def parse_rskill_manifest(path: str | Path, *, source: str | None = None) -> RSkillManifest:
     """Parse and validate the ``rskill.yaml`` at ``path``; any failure is a ``ROSConfigError``.
 

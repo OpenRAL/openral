@@ -39,7 +39,6 @@ import importlib.util
 import itertools
 import json
 import math
-import os
 import re
 import secrets
 import sys
@@ -73,7 +72,7 @@ from openral_rskill.execution_budget import (
     ExecutionBudget,
     node_execution_budget,
 )
-from openral_rskill.loader import missing_resource_error
+from openral_rskill.loader import commercial_deployment, missing_resource_error
 
 if TYPE_CHECKING:
     from openral_core.schemas import (
@@ -646,22 +645,6 @@ def _shutdown_skill(skill: Any, logger: Any, *, why: str) -> None:
             resident_mb_before=round(before_mb, 1),
             resident_mb_after=round(after_mb, 1),
         )
-
-
-def _commercial_deployment() -> bool:
-    """Return whether the running deployment is commercial.
-
-    Convention: ``OPENRAL_COMMERCIAL_DEPLOYMENT=1`` flips the flag on.
-    Anything else (unset / ``0`` / empty) keeps the deployment in
-    non-commercial mode. This is the second of two
-    license gates (the first is ``ral skill install``).
-    """
-    return os.environ.get("OPENRAL_COMMERCIAL_DEPLOYMENT", "").strip() in (
-        "1",
-        "true",
-        "True",
-        "yes",
-    )
 
 
 def ungrounded_target_queries(queries: Any, tracked: Any, key: str) -> list[str]:
@@ -2580,7 +2563,7 @@ if _ROS2_AVAILABLE:
                     prompt_metadata_json=prompt_metadata_json,
                     goal_params_json=goal_params_json,
                     description=self._description,
-                    commercial_deployment=_commercial_deployment(),
+                    commercial_deployment=commercial_deployment(),
                     ros_node=self,
                 )
             try:
@@ -2597,7 +2580,7 @@ if _ROS2_AVAILABLE:
             check_manifest_gates(
                 manifest,
                 description=self._description,
-                commercial_deployment=_commercial_deployment(),
+                commercial_deployment=commercial_deployment(),
                 scene_gripper_convention=scene_convention or None,
             )
 
@@ -4778,7 +4761,7 @@ if _ROS2_AVAILABLE:
                     else None
                 )
                 if resolved is not None:
-                    _check_home_skill(resolved.manifest, _commercial_deployment())
+                    _check_home_skill(resolved.manifest, commercial_deployment())
                 skill = self._build_and_check(
                     rskill_id=skill_id,
                     revision="",

@@ -62,6 +62,8 @@ from openral_rskill.hub_search import (
 from openral_rskill.loader import (
     DEFAULT_REGISTRY_PATH,
     InstalledRSkillEntry,
+    check_deployment_license,
+    commercial_deployment,
     discover_intree_rskills,
     find_repo_root_from,
     gated_repo_error,
@@ -83,6 +85,8 @@ __all__ = [
     "InstalledRSkillEntry",
     "NullRuntime",
     "Runtime",
+    "check_deployment_license",
+    "commercial_deployment",
     "discover_intree_rskills",
     "find_repo_root_from",
     "gated_repo_error",

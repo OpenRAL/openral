@@ -18,7 +18,7 @@ Usage::
 
 Real subprocess, no mocks (§1.11); version isolation bridges transformers
 4.57.1 and 5.x (§3). Weights are NVIDIA non-commercial; the license guard is
-enforced upstream in the ``RSkillManifest`` loader, not here.
+enforced where the detector is built (``check_deployment_license``), not here.
 """
 
 from __future__ import annotations

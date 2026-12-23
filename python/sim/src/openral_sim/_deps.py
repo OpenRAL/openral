@@ -1497,8 +1497,8 @@ def _rldx_sidecar_setup_plan() -> BackendInstallPlan:
         display_name="RLDX-1 sidecar source + Python 3.10 venv (~6 GB CUDA deps)",
         license_note=(
             "Clones https://github.com/RLWRLD/RLDX-1 (Apache-2.0 + per-checkpoint "
-            "non-commercial weight licenses; the rSkill loader enforces the latter "
-            "via OPENRAL_ALLOW_NONCOMMERCIAL). Builds an isolated Python 3.10 "
+            "non-commercial weight licenses: research use only, not checked by sim run "
+            "or benchmark). Builds an isolated Python 3.10 "
             "venv at <source>/.venv with the upstream lockfile + bitsandbytes."
         ),
         probe=_has_rldx_sidecar_setup,

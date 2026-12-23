@@ -4343,7 +4343,9 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             "open-vocabulary LocateAnything VLM sidecar; runtime:onnx uses "
             "RT-DETR. A manifest path auto-enables the detector leg (no ONNX "
             "file needed). The VLM sidecar needs an isolated transformers==4.57.1 "
-            "venv (OPENRAL_LOCATEANYTHING_SIDECAR_VENV) + OPENRAL_ALLOW_NONCOMMERCIAL=1."
+            "venv (OPENRAL_LOCATEANYTHING_SIDECAR_VENV). Its weights are non-commercial: "
+            "with OPENRAL_COMMERCIAL_DEPLOYMENT=1 it also needs "
+            "OPENRAL_ALLOW_NONCOMMERCIAL=1."
         ),
     ),
     object_detector_query: str | None = typer.Option(
