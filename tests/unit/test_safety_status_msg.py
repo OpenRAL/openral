@@ -111,6 +111,11 @@ def test_drop_none_is_not_the_default_wire_value() -> None:
     assert SafetyStatus().latched is False
 
 
+def test_a_publisher_that_does_not_set_never_stopped_says_maybe() -> None:
+    """The default must read as "it may have been stopped": the robot then asks."""
+    assert SafetyStatus().never_stopped is False
+
+
 def test_message_carries_the_adr_field_set() -> None:
     """Fields exist with the ADR-0096 names and types, header included."""
     msg = SafetyStatus()

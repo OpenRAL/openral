@@ -2915,7 +2915,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         return self._start_record is not None and self._start_record.take_go()
 
     def _in_sim(self) -> bool:
-        return self.get_parameter("hal_mode").get_parameter_value().string_value == "sim"
+        return bool(self.get_parameter("hal_mode").get_parameter_value().string_value == "sim")
 
     def _note_kernel_state(self, msg: Any) -> bool:
         """Feed a kernel status to the operator hold; ``True`` when it reports a new stop."""
