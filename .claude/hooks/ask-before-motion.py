@@ -58,6 +58,10 @@ HEREDOC = re.compile(
     r"^([^\n]*)<<-?[ \t]*(['\"]?)(\w+)\2([^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.DOTALL | re.MULTILINE
 )
 SEPARATORS = set(";&|()\n")
+ESCAPED = re.compile(r"\\.", re.DOTALL)
+# Text the shell takes literally: an escape, a single-quoted string or a comment.
+LITERAL = re.compile(r"\\.|\$'(?:[^'\\]|\\.)*'|'[^']*'|(?<![^\s;&|()])#[^\n]*", re.DOTALL)
+BACKTICKS = re.compile(r"`((?:[^`\\]|\\.)*)`?", re.DOTALL)
 
 
 def _segments(command: str) -> list[list[str]]:
@@ -81,42 +85,53 @@ def _names(words: list[str]) -> list[str]:
 
 def _closing_parenthesis(text: str, start: int) -> int:
     """Return the index of the `)` that closes a `$(` whose content begins at `start`."""
-    depth = 1
-    for i in range(start, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[i], 0)
-        if depth == 0:
-            return i
+    depth, double, i = 0, False, start
+    while i < len(text):
+        skipped = (ESCAPED if double else LITERAL).match(text, i) or BACKTICKS.match(text, i)
+        if skipped:
+            i = skipped.end()
+            continue
+        if text.startswith("$(", i):
+            i = _closing_parenthesis(text, i + 2) + 1
+            continue
+        if text[i] == '"':
+            double = not double
+        elif text[i] == "(" and not double:
+            depth += 1
+        elif text[i] == ")" and not double:
+            words = re.findall(r"\b(case|esac)\b", text[start:i])
+            if depth:
+                depth -= 1
+            elif words.count("case") <= words.count("esac"):  # else it ends a `case` pattern
+                return i
+        i += 1
     return len(text)
 
 
 def _take_substitutions(text: str, *, quotes: bool = True) -> tuple[str, list[str]]:
     """Split `text` into the text without its `$(...)` and backtick pairs, and their contents.
 
-    `quotes=False` reads `text` as a heredoc body, where a single quote protects nothing.
+    `quotes=False` reads `text` as a heredoc body, where quotes protect nothing.
     """
     rest, inner = "", []
-    single = double = False
-    i = 0
+    double, i = False, 0
     while i < len(text):
-        char = text[i]
-        if char == "\\" and not single:
-            rest += text[i : i + 2]
-            i += 2
-            continue
-        if quotes and char == "'" and not double:
-            single = not single
-        elif quotes and char == '"' and not single:
-            double = not double
-        opens = "$(" if text.startswith("$(", i) else "`"
-        if text.startswith(opens, i) and not single:
-            start = i + len(opens)
-            end = _closing_parenthesis(text, start) if opens == "$(" else text.find("`", start)
-            end = len(text) if end < 0 else end
-            inner.append(text[start:end])
+        literal = (LITERAL if quotes and not double else ESCAPED).match(text, i)
+        backticks = BACKTICKS.match(text, i)
+        if literal:
+            rest += literal[0]
+            i = literal.end()
+        elif backticks:
+            inner.append(re.sub(r"\\([`$\\])", r"\1", backticks[1]))
+            i = backticks.end()
+        elif text.startswith("$(", i):
+            end = _closing_parenthesis(text, i + 2)
+            inner.append(text[i + 2 : end])
             i = end + 1
-            continue
-        rest += char
-        i += 1
+        else:
+            double ^= text[i] == '"'
+            rest += text[i]
+            i += 1
     return rest, inner
 
 

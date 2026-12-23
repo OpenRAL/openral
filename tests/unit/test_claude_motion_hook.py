@@ -89,6 +89,14 @@ def _decision(command: str, env: dict[str, str] | None = None) -> str | None:
         f"printf 'x' | sed 'e openral deploy run {SCENE}'",
         'out="$(just hil so101_serial_live)"',
         'echo "a $(date) b $(just hil ur5e) c"',
+        "out=\"$(printf ')'; just hil ur5e)\"",
+        'out="$(printf \\); just hil ur5e)"',
+        'out="$(case x in x) just hil ur5e;; esac)"',
+        'out="$(# a )\njust hil ur5e)"',
+        "out=`echo \\`just hil ur5e\\``",
+        "cat <<EOF\n$(printf ')'; just hil ur5e)\nEOF",
+        "echo $'it\\'s' \"$(just hil ur5e)\"",
+        'date # don\'t\nout="$(just hil ur5e)"',
     ],
 )
 def test_actuating_commands_ask(command: str) -> None:
@@ -122,6 +130,8 @@ def test_actuating_commands_ask(command: str) -> None:
         "pytest tests --ignore tests/hil/",
         "n=$(grep -c 'openral deploy run' README.md); echo $((n + 1))",
         "cat <<EOF\nThe command is openral deploy run\nEOF",
+        'echo "$(printf \')\'; date)" "${#x}" $((16#ff + (1 + 2)))',
+        'echo "$(case x in x) date;; esac)"',
         "cd python/hal && pytest -q",
     ],
 )
