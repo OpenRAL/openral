@@ -1,8 +1,36 @@
-"""Shared helpers for ``tests/hil/``."""
+"""The opt-in for ``tests/hil/``, and its shared helpers.
+
+These tests connect to a real robot and some move it, so they run only when a person asks for
+them: ``pytest --hil``, which ``just hil <robot>`` passes. Any other command that collects this
+directory (``just test-changed-run``, ``pytest tests``, an IDE) reports each file as skipped.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
+
+import pytest
+
+
+class _NotAskedFor(pytest.Module):
+    """A hardware test file that is reported, not imported: importing one probes the robot."""
+
+    def collect(self) -> Iterable[pytest.Item | pytest.Collector]:
+        pytest.skip(
+            "hardware test: pass --hil to run it on a robot (just hil <robot>)",
+            allow_module_level=True,
+        )
+
+
+def pytest_pycollect_makemodule(
+    module_path: Path, parent: pytest.Collector
+) -> pytest.Module | None:
+    """Replace every test file here by its skip, unless the command says ``--hil``."""
+    if parent.config.getoption("--hil", default=False):
+        return None
+    module: _NotAskedFor = _NotAskedFor.from_parent(parent, path=module_path)
+    return module
 
 
 def _installed_slot_rskill(embodiment: str) -> Path | None:

@@ -721,7 +721,9 @@ profile-load rskill *args:
     uv run python tools/profile_policy_load.py --rskill {{rskill}} {{args}}
 
 # Hardware-in-loop (requires connected robot + permissions)
-# HIL test driver. When no hardware is attached, the per-file module-level
+# The one way to run tests/hil: `--hil` is the opt-in, and without it every
+# command skips those files unimported (tests/hil/conftest.py).
+# When no hardware is attached, the per-file module-level
 # `pytestmark = pytest.mark.skipif(...)` fires before any test is collected,
 # which pytest reports as exit 4 ("no collectors") rather than 5 ("no tests
 # collected"). We normalise that into a clean skip-with-message so dev boxes
@@ -729,7 +731,7 @@ profile-load rskill *args:
 hil robot:
     #!/usr/bin/env bash
     set -uo pipefail
-    uv run pytest -q tests/hil/test_{{robot}}.py
+    uv run pytest --hil -q tests/hil/test_{{robot}}.py
     status=$?
     if [[ $status -eq 4 || $status -eq 5 ]]; then
         echo "SKIPPED: no hardware connected for {{robot}} (set the appropriate env var or attach the robot to run)."
@@ -763,7 +765,7 @@ hil-openarm-deploy:
     # skips), so every non-zero status is a real failure: a usage error (4)
     # or an empty collection (5) says nothing about the hardware.
     OPENARM_DEPLOY_HIL=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-        uv run pytest -q -rs tests/hil/test_openarm_deploy.py
+        uv run pytest --hil -q -rs tests/hil/test_openarm_deploy.py
 
 # Docs serve
 docs:
