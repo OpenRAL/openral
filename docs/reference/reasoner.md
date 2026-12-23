@@ -190,7 +190,8 @@ tracked and reaches for `locate_in_view` only outside that coverage.
 The palette is closed: the LLM cannot dispatch a skill that isn't installed,
 capability-matched, and licensed. The licence rule is the runner's own
 (`openral_core.license_blocks_loading`): with `OPENRAL_COMMERCIAL_DEPLOYMENT=1` a
-skill whose license is non-commercial, proprietary or unknown is not offered unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
+skill or detector whose license is non-commercial, proprietary or unknown is not offered unless
+`OPENRAL_ALLOW_NONCOMMERCIAL=1`.
 
 **The robot's rSkill set.** A robot that declares a set (`OPENRAL_RSKILLS`, the robot's
 rSkill list on openral.com, applied as an account setting) gets a palette of exactly that

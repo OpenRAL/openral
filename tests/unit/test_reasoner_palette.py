@@ -111,12 +111,15 @@ def test_palette_is_frozen() -> None:
         palette.execute_rskill_ids = frozenset({"x"})  # type: ignore[misc]  # reason: pydantic frozen
 
 
-def test_commercial_deployment_excludes_rldx_noncommercial_skill() -> None:
+def test_commercial_deployment_excludes_rldx_noncommercial_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """commercial_deployment=True drops RLDX-1's non-commercial weights (CLAUDE.md §1.9).
 
     ``rskills/rldx1-ft-libero-nf4`` carries
     ``RSkillLicensePosture.RLWRLD_NON_COMMERCIAL``.
     """
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
     manifest = _load_manifest("rldx1-ft-libero-nf4")
     if manifest.is_commercial_use_allowed:
         pytest.skip(
@@ -138,8 +141,11 @@ def test_commercial_deployment_excludes_rldx_noncommercial_skill() -> None:
     assert manifest.name not in commercial_palette.execute_rskill_ids
 
 
-def test_palette_excludes_noncommercial_skill_under_commercial_deployment() -> None:
+def test_palette_excludes_noncommercial_skill_under_commercial_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """commercial_deployment=True drops skills whose license blocks commercial use."""
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
     manifest = _load_manifest("rldx1-ft-libero-nf4")
     capabilities = RobotCapabilities(embodiment_tags=list(manifest.embodiment_tags))
     research = build_tool_palette(

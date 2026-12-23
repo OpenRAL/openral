@@ -39,3 +39,33 @@ def test_palette_offers_what_the_runner_loads(
     assert (skill.name in palette.execute_rskill_ids) is runner_loads
     refused = bool(commercial) and not allow and not posture.allows_commercial_use
     assert runner_loads is not refused
+
+
+@pytest.mark.parametrize("allow", ["", "1"])
+@pytest.mark.parametrize("name", ["sam3-locator", "sam3-continuous"])
+def test_palette_offers_only_detectors_whose_node_loads(
+    monkeypatch: pytest.MonkeyPatch, name: str, allow: str
+) -> None:
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", allow)
+    skill = RSkillManifest.from_yaml(str(_MANIFEST.parents[1] / name / "rskill.yaml"))
+    palette = build_tool_palette(
+        installed_skills=[skill], robot_capabilities=RobotCapabilities(embodiment_tags=[])
+    )
+    offered = [d.rskill_id for d in (*palette.on_demand_detectors, *palette.continuous_detectors)]
+    assert offered == ([skill.name] if allow else [])
+
+
+@pytest.mark.parametrize("value", ["2", "enabled", "ture", "commercial"])
+def test_an_unknown_commercial_value_is_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Read as "not commercial", a typo would load weights the operator meant to refuse."""
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", value)
+    with pytest.raises(ROSConfigError, match=f"OPENRAL_COMMERCIAL_DEPLOYMENT='{value}'"):
+        commercial_deployment_from_env()
+
+
+@pytest.mark.parametrize("value", ["", " ", "0", "false", "No", "OFF"])
+def test_a_no_is_not_commercial(value: str) -> None:
+    assert not commercial_deployment_from_env({"OPENRAL_COMMERCIAL_DEPLOYMENT": value})

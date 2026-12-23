@@ -246,8 +246,8 @@ def build_reward_monitor(
         TOPReward or Robometer in-process reward monitor.
 
     Raises:
-        ROSConfigError: If the manifest is not ``kind == "reward"`` or lacks a
-            ``reward`` block.
+        ROSConfigError: If the manifest is not ``kind == "reward"``, lacks a
+            ``reward`` block, or a commercial deployment may not load the weights' license.
     """
     if manifest.kind != "reward":
         raise ROSConfigError(

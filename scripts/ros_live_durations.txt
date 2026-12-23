@@ -82,6 +82,7 @@
 3 packages/openral_safety_watchdog/test/test_hardware_estop_node.py
 3 tests/integration/test_act_onnx.py
 3 tests/unit/test_policy_state_palette_gate.py
+2 packages/openral_perception_ros/test/test_license_refusal_is_logged.py
 2 packages/openral_foxglove_bringup/test/test_bucket2_markers.py
 2 packages/openral_foxglove_bringup/test/test_layout.py
 2 packages/openral_reasoner_ros/test/test_reasoner_node.py
