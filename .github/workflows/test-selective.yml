@@ -11,7 +11,7 @@ name: test-selective
 # See tools/select_tests.py and tools/test_selection.toml for selection logic.
 #
 # Job graph:
-#   select ── core_selected (matrix: 8 file-shards + isolated) ── select-and-test
+#   select ── core_selected (matrix: 12 file-shards + isolated) ── select-and-test
 #                                                              (required check, every push)
 #
 # Speed-up design (in execution order):
@@ -111,13 +111,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The selected test files round-robin over 8 shards by sorted position,
+        # The selected test files round-robin over 12 shards by sorted position,
         # plus one shard for `isolated_targets`; a narrow selection leaves the
         # rest empty, and an empty shard exits in seconds. 4 shards overran the
         # 15-min cap on a wide selection (openral#756), 6 were sized before a
-        # full run covered every test root. Keep the count in step with the
-        # `NR % 8` below.
-        shard: ["0", "1", "2", "3", "4", "5", "6", "7", "isolated"]
+        # full run covered every test root, and on 8 the slowest shard of four full
+        # runs took 11.4-12.3 min (132 files), setup included. Keep the count in step
+        # with the `NR % 12` below; test_select_tests.py caps the files per shard.
+        shard: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "isolated"]
     steps:
       # Pick this shard's slice first, so a shard with nothing to run (a
       # narrow selection, or no isolated targets) exits in seconds instead of
@@ -151,7 +152,7 @@ jobs:
                      fi
                    done | sort -u \
                    | { grep -vxF -f <(printf '%s\n' $ISOLATED_TARGETS | grep .) || true; } \
-                   | awk -v k="${{ matrix.shard }}" 'NF && NR % 8 == k')
+                   | awk -v k="${{ matrix.shard }}" 'NF && NR % 12 == k')
           fi
           # shellcheck disable=SC2086
           mine=$(echo $mine)  # collapse newlines/whitespace; empty stays empty

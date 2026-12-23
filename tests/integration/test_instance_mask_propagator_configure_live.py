@@ -11,8 +11,8 @@ import pytest
 
 rclpy = pytest.importorskip("rclpy")
 pytest.importorskip("openral_msgs")
-transformers = pytest.importorskip("transformers")
-torch = pytest.importorskip("torch")
+pytest.importorskip("transformers")
+pytest.importorskip("torch")
 
 
 def test_a_failed_model_load_is_retried_on_the_next_configure(
@@ -23,27 +23,12 @@ def test_a_failed_model_load_is_retried_on_the_next_configure(
     from lifecycle_msgs.srv import ChangeState
     from openral_world_state_ros import instance_mask_propagator_node as propagator
 
+    from tests.integration.fakes.fake_sam2_hub import FakeSam2Hub
+
     monkeypatch.setenv("ROS_DOMAIN_ID", str(110 + os.getpid() % 90))
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.setattr(sys, "argv", ["instance_mask_propagator_node", "--camera", "head"])
-    loaded: list[str] = []
-    dropped: list[str] = []
-
-    def hub(name: str) -> object:
-        """The Hugging Face download, the one part replaced; it drops once."""
-
-        def from_pretrained(*_args: object, **_kwargs: object) -> object:
-            loaded.append(name)
-            if name == "Sam2Model" and not dropped:
-                dropped.append(name)
-                raise OSError("connection dropped")
-            return torch.nn.Module()
-
-        return staticmethod(from_pretrained)
-
-    names = {"Sam2VideoModel", "Sam2VideoProcessor", "Sam2Model", "Sam2Processor"}
-    for name in names:
-        monkeypatch.setattr(getattr(transformers, name), "from_pretrained", hub(name))
+    hub = FakeSam2Hub(monkeypatch)
 
     node = threading.Thread(target=propagator.main, daemon=True)
     node.start()
@@ -65,9 +50,9 @@ def test_a_failed_model_load_is_retried_on_the_next_configure(
             return bool(future.result().success)
 
         assert not configure()
-        loaded.clear()
+        hub.requested.clear()
         assert configure()
-        assert set(loaded) == names
+        assert set(hub.requested) == set(hub.PARTS)
     finally:
         client_node.destroy_node()
         rclpy.shutdown()

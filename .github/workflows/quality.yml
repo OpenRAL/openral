@@ -54,6 +54,9 @@ jobs:
         env:
           SKIP: ruff,ruff-format,mypy,no-pro-imports,schema-export,repo-state-map,ros-topic-graph
         run: uv run pre-commit run --all-files --show-diff-on-failure
+      # Here, not in test-selective: any file can hold a git source, a doc included.
+      - name: Refuse a git source without a pinned commit
+        run: uv run pytest -q tests/unit/test_git_source_pins.py -k unpinned_git_spec
       - name: Check rSkill SKILL.md drift
         run: uv run python tools/generate_rskill_skillmd.py --check
       - name: Validate robot/skill/scene manifests

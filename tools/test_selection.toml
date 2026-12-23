@@ -177,6 +177,11 @@ isolate_globs = [
   "tests/unit/test_h2_agile_velocity_rollout.py",
   "tests/unit/test_real_hal_estop_fleet_conformance.py",
 ]
+# The import-contract test copies this package whole.
+"python/core/*.md" = [
+  "tests/unit/test_check_import_contract.py",
+  "tests/unit/test_git_source_pins.py",
+]
 "cpp/**" = ["python/observability/tests/test_declared_not_emitted.py"]
 "cpp/*/package.xml" = ["tests/unit/test_ros_launch_dependencies.py"]
 "rskills/act-aloha*/**" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]

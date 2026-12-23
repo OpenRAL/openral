@@ -46,7 +46,8 @@ def test_only_unit_tests_are_run(
     _, code, out = check.run("plan", [*selector, "--files", changed])
     assert code == 0
     plan = json.loads(out)
-    assert left_out in plan["targets"]
+    # The selector names the file or the test root it is in.
+    assert any(f"{left_out}/".startswith(f"{target}/") for target in plan["targets"].split())
     command, later = check.unit_test_command(plan)
     assert "HIL" in later
     assert kept is None or kept in command

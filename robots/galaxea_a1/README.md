@@ -146,7 +146,7 @@ docker exec \
   openral-galaxea-a1 \
   bash -lc 'source /opt/ros/jazzy/setup.bash && \
     source /workspace/install/setup.bash && \
-    pytest -q /workspace/tests/hil/test_galaxea_a1_deploy.py'
+    pytest --hil -q /workspace/tests/hil/test_galaxea_a1_deploy.py'
 ```
 
 After the current-pose full-graph gate passes, the same fixture has a separate
@@ -162,7 +162,7 @@ docker exec \
   openral-galaxea-a1 \
   bash -lc 'source /opt/ros/jazzy/setup.bash && \
     source /workspace/install/setup.bash && \
-    pytest -q /workspace/tests/hil/test_galaxea_a1_deploy.py'
+    pytest --hil -q /workspace/tests/hil/test_galaxea_a1_deploy.py'
 ```
 
 This test intentionally ends the hardware session. Restart both the sidecar

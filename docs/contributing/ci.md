@@ -33,7 +33,7 @@ Fork PRs run CI like any other PR, except a brand-new GitHub account's first PR,
 
 ```
 test-selective.yml (every push):
-select ── core_selected (8 file-shards + isolated) ── select-and-test (required)
+select ── core_selected (12 file-shards + isolated) ── select-and-test (required)
 
 heavy-lanes.yml (merge-queue entry; on the PR head only the gate runs):
 lanes-select ── lane (one job per dependency group) ── heavy-lanes (required)
@@ -113,7 +113,7 @@ Run it before merging anything that touches the kernel, the `panda_mobile` manif
 
 ## Lab HIL runners: none registered
 
-No self-hosted runner is registered for this repository, and none should be until the blocker below clears. The `[self-hosted, lab-<robot>]` labels in `tests/hil/` docstrings say where a gate would run, not a lane that exists. HIL runs by hand on the cell; every HIL file gates on an env var plus a live hardware probe and skips (never fails) off-rig.
+No self-hosted runner is registered for this repository, and none should be until the blocker below clears. The `[self-hosted, lab-<robot>]` labels in `tests/hil/` docstrings say where a gate would run, not a lane that exists. HIL runs by hand on the cell; without `--hil` ([development](development.md#hardware-in-the-loop)) every HIL file is skipped unimported; with it, each still gates on a live hardware probe and skips off-rig. No workflow passes `--hil`.
 
 **Why not.** A runner label is a routing request made by a workflow, not an access control. For `pull_request`, GitHub runs the workflow definition from the fork's ref, and this public repo has fork-reachable `pull_request` workflows (`dco`, `heavy-lanes`, `quality`, `test-ros2`, `test-selective`). A fork PR could add `runs-on: [self-hosted, lab-openarm]` with arbitrary steps and get code execution on the lab host: its SSH keys, `gh` credentials, LAN access to the robots and, for `lab-openarm`, the CAN buses of a powered arm. Safe triggers on the protected workflow do not help; the exposed asset is the runner.
 

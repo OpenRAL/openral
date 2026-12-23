@@ -300,8 +300,6 @@ ISOLATED_TARGETS=(
     packages/openral_slam_bringup/test/test_pycuvslam_launch.py
     packages/openral_slam_bringup/test/test_pycuvslam_node.py
     packages/openral_slam_bringup/test/test_slam_toolbox_launch.py
-    # A half-loaded SAM 2 is loaded again on the next configure.
-    packages/world_state/test/test_instance_mask_propagator_configure.py
     packages/world_state/test/test_lifecycle_node_image_qos.py
     packages/world_state/test/test_lifecycle_node_sigint_shape.py
     tests/integration/test_act_onnx.py
@@ -432,6 +430,8 @@ ISOLATED_TARGETS=(
     tests/integration/test_moveit_scene_node.py
     tests/integration/test_openarm_hal_lifecycle.py
     tests/integration/test_sim_attachment_fail_closed.py
+    # A half-loaded SAM 2 is loaded again on the next configure.
+    tests/integration/test_instance_mask_propagator_configure_live.py
     tests/sim/safety/test_so100_hal_mujoco_kernel_release.py
     tests/sim/test_openarm_hal_mujoco.py
     tests/unit/test_attached_collision_object.py

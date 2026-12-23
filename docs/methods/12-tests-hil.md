@@ -2,6 +2,9 @@
 
 > Part of the OpenRAL [public-symbol inventory](../METHODS.md). Hand-curated; `(LNN)` markers are refreshed by `tools/refresh_methods_linenos.py`.
 
+`tests/hil/` runs only with `pytest --hil` (`just hil <robot>`): its `conftest.py` reports every
+file as skipped, unimported, without it, and `tests/conftest.py` defines the option.
+
 Lab-runner-only `rclpy` bridges that wire the real-HW HAL adapters
 (`UR5eRealHAL` / `UR10eRealHAL` / `FrankaPandaRealHAL` / `SawyerRealHAL` /
 `AlohaHAL`) onto a live controller stack via the HALs' injected
