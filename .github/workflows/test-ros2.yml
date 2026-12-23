@@ -162,6 +162,13 @@ jobs:
           colcon test --merge-install \
             --packages-select ${PACKAGES}
           colcon test-result --verbose
+          # A build without BUILD_TESTING has no tests, and both commands above exit 0 on none.
+          for pkg in ${PACKAGES}; do
+            if ! grep -qs '<testcase' build/"$pkg"/test_results/"$pkg"/*.xml; then
+              echo "::error::$pkg ran no tests"
+              exit 1
+            fi
+          done
 
       - name: Upload test results
         if: always()
