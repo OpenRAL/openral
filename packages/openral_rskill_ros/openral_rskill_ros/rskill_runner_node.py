@@ -6734,6 +6734,10 @@ def starting_pose_waypoint_action(
     that takes only twists never receives a joint target, and a held joint measured
     past its limit is never published.
 
+    A real HAL that maps rows by position cannot hold a joint and refuses the row
+    (UR, Franka, Sawyer, SO-100/101, ALOHA, OpenArm): the goal then aborts on the
+    apply timeout with nothing moved.
+
     Example:
         >>> a = starting_pose_waypoint_action(
         ...     ["base_x", "j1"], [3.0, 0.0], [3.0, 1.0], 0.5, held_joints={"base_x"}

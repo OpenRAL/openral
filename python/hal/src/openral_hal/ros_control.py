@@ -57,6 +57,7 @@ from openral_core.schemas import Action, JointState, RobotDescription
 from openral_hal._base import (
     HALBase,
     _raw_floats,
+    refuse_a_row_not_placeable_by_position,
     require_supported_control_mode,
     resolve_staleness_limit_s,
 )
@@ -670,11 +671,15 @@ class RosControlHAL(HALBase):
         Raises:
             ROSRuntimeError: If not connected.
             ROSConfigError: If ``action.control_mode`` is not in the robot's
-                ``supported_control_modes``, or if the joint target dimensions
-                do not match the robot's joint count.
+                ``supported_control_modes``, if the joint target dimensions do
+                not match the robot's joint count, or if ``action.joint_names``
+                does not name every joint in the manifest's order (the row is
+                sent by position, so its zero padding would reach the motors).
         """
         self._require_connected("send_action")
         self._validate_action(action)
+        # The row goes to the controller by position, so it must cover every joint.
+        refuse_a_row_not_placeable_by_position(action, self._joint_names, type(self).__name__)
 
         # `joint_names` travels with the command so the transport forwards what
         # the HAL chose rather than keeping a second copy of the mapping that
@@ -1102,29 +1107,6 @@ class GroupedRosControlHAL(RosControlHAL):
             stamp_ns=stamp_ns,
         )
 
-    def _refuse_a_partial_action(self, action: Action) -> None:
-        """Refuse an action that does not command every controller.
-
-        A row whose ``joint_names`` cover only some joints (a one-arm slot dispatched
-        without a group, ``tick_group_size`` 1) is padded to full width with filler:
-        publishing it would drive the unnamed arm to the filler, and skipping the unnamed
-        controller would leave it running an earlier trajectory beside the new command.
-        Neither is a command anyone checked, so a partial command must arrive as a slot
-        group (ADR-0102), which composes every controller's target before publishing.
-
-        Raises:
-            ROSConfigError: If ``joint_names`` leaves any of the robot's joints unnamed.
-        """
-        if not action.joint_names:
-            return
-        unnamed = [j.name for j in self.description.joints if j.name not in set(action.joint_names)]
-        if unnamed:
-            raise ROSConfigError(
-                f"{type(self).__name__}: an ungrouped action must command every controller; "
-                f"it leaves {unnamed} unnamed. Send a partial command as a slot group "
-                "(tick_group_size > 1, ADR-0102)."
-            )
-
     def _refuse_a_frozen_group(self, position: list[float], velocity: list[float]) -> None:
         """Raise when one controller's joints have not changed for ``frozen_state_limit_s``.
 
@@ -1161,8 +1143,8 @@ class GroupedRosControlHAL(RosControlHAL):
                 one succeeded.
             ROSRuntimeError: If not connected.
             ROSConfigError: If the control mode is unsupported, the target width
-                does not match the manifest, or a gripper action arrives outside a
-                slot group.
+                does not match the manifest, a gripper action arrives outside a
+                slot group, or an ungrouped row does not name every joint.
         """
         self._require_connected("send_action")
 
@@ -1204,7 +1186,14 @@ class GroupedRosControlHAL(RosControlHAL):
             log.debug("hal.send_action.empty", robot=self.description.name)
             return
 
-        self._refuse_a_partial_action(action)
+        # A partial row would drive the unnamed arm to its padding, and skipping that
+        # arm's controller would leave it on an older trajectory beside the new command.
+        refuse_a_row_not_placeable_by_position(
+            action,
+            self._joint_names,
+            type(self).__name__,
+            stages_slot_groups=True,
+        )
         deadline = self.time_from_start_s(action)
         outbound = [
             (

@@ -246,6 +246,24 @@ An STS3215 enabling torque drives to its
 `Goal_Position := Present_Position`, read back, and refuses the torque-on on a
 mismatch.
 
+## Partial rows are refused on real hardware
+
+An action row is always full width; `Action.joint_names` says which joints it commands and
+the other columns are zero padding (ADR-0102). The MuJoCo twins and `UnitreeHgRealHAL` hold
+the joints a row leaves out. The other real HALs (UR5e/UR10e, Franka, Sawyer, OpenArm, dual
+Rizon, SO-100/101, ALOHA, Galaxea A1) read the row by position and cannot hold a joint, so
+`send_action` raises `ROSConfigError` for a row that leaves out, repeats, misnames or
+reorders a joint, and nothing is sent. UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse
+one slot of a multi-slot tick.
+
+What this means on those robots today:
+
+- A MoveIt move (`approach_skill_id`, a move home) replays rows that name only the planned
+  joints. Where the manifest has a gripper joint, the HAL refuses the first waypoint and the
+  goal aborts with "not applied within ..."; the arm does not move. Leave
+  `approach_skill_id` unset there: the bounded starting-pose ramp commands every joint.
+- An rSkill whose `starting_pose` covers only some joints aborts the same way.
+
 ## Pairing with the ROS 2 lifecycle node
 
 Every HAL adapter runs inside the one manifest-driven ROS 2 lifecycle node,

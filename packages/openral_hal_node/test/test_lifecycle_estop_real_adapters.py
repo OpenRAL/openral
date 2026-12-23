@@ -179,6 +179,37 @@ def _joint_action() -> object:
     return Action(control_mode=ControlMode.JOINT_POSITION, horizon=1, joint_targets=[[0.1] * 16])
 
 
+def test_a_refused_partial_row_skips_the_tick_and_leaves_the_node_running() -> None:
+    """A gripper-ramp-shaped row reaches no controller and is not acknowledged as applied.
+
+    ``_on_safe_action`` publishes ``/openral/action_applied`` only for a tick that returns
+    ``True`` here, so the runner's bounded apply-wait turns the refusal into a typed abort.
+    """
+    from openral_core.schemas import Action, ControlMode
+
+    rclpy.init()
+    try:
+        node = ManifestHALLifecycleNode("openral_hal_ur5e_partial_row")
+        transport = SimTransport(n_joints=6, controllers=[_UR_CONTROLLER])
+        hal = _ur5e(transport)
+        node._hal = cast(HAL, hal)
+        names = [j.name for j in hal.description.joints]
+        whole = Action(
+            control_mode=ControlMode.JOINT_POSITION, horizon=1, joint_targets=[[0.0] * 6]
+        )
+        partial = whole.model_copy(update={"joint_names": names[-1:]})
+        try:
+            assert node._send_action_traced(partial, source="test") is False
+            assert transport.call_count == 0
+            assert not node._estopped
+            assert node._send_action_traced(whole, source="test") is True
+            assert transport.call_count == 1
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
 def test_a_partial_fan_out_latches_the_node_and_stops_every_controller() -> None:
     """A send that reached one controller but not the rest is an e-stop, not a skipped tick."""
     rclpy.init()

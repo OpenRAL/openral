@@ -69,14 +69,12 @@ runtime:
   reward_monitor_task: null
   enable_critic: false
   spatial_memory_ingest: true
-  # Deliberately null: the MoveIt approach path needs a move_group server in
-  # the deploy graph, and the SO-101 has no MoveIt config in-repo (no SRDF /
-  # moveit_config; deploy_e2e.launch spawns no move_group). Setting an
-  # approach_skill_id here would make EVERY ExecuteRskill goal abort at the
-  # pre-inference approach step ("fatal approach attempt failed"). The
-  # starting-pose fallback is a bounded joint ramp published through the
-  # normal candidate-action -> safety-kernel -> safe-action path. Wire a
-  # MoveIt approach only after an SO-101 config + move_group land in the graph.
+  # Deliberately null: a MoveIt approach replays rows that name only the arm
+  # joints, and the SO-101 HAL writes every servo by position, so it refuses
+  # them (it cannot hold the unnamed gripper). Setting an approach_skill_id here
+  # would make EVERY ExecuteRskill goal with a starting pose abort before
+  # inference. The starting-pose fallback is a bounded ramp of all six joints
+  # through the normal candidate-action -> safety-kernel -> safe-action path.
   approach_skill_id: null
 
 # NOTE: an earlier `extra_allowed_collision_pairs: [[base, lower_arm]]` ACM

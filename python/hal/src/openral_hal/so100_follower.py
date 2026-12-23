@@ -64,7 +64,11 @@ from openral_core.schemas import (
     UrdfAsset,
 )
 
-from openral_hal._base import HALBase, resolve_staleness_limit_s
+from openral_hal._base import (
+    HALBase,
+    refuse_a_row_not_placeable_by_position,
+    resolve_staleness_limit_s,
+)
 from openral_hal._sensor_wiring import with_sensors
 from openral_hal.feetech_torque_watcher import FeetechTorqueWatcher
 from openral_hal.protocol import EStopRecovery
@@ -1124,7 +1128,10 @@ class SO100FollowerHAL(HALBase):
         chunk (``joint_targets[0]``).
 
         Raises:
-            ROSConfigError: If mode is unsupported or targets are missing.
+            ROSConfigError: If mode is unsupported, targets are missing, or
+                ``joint_names`` does not name every joint in bus order (the
+                step is read by position: a joint it leaves out would be
+                driven to its 0.0 padding).
         """
         if action.control_mode != ControlMode.JOINT_POSITION:
             raise ROSConfigError(
@@ -1139,4 +1146,5 @@ class SO100FollowerHAL(HALBase):
             raise ROSConfigError(
                 f"action.joint_targets[0] has {len(step)} values; SO-100 has {n} joints."
             )
+        refuse_a_row_not_placeable_by_position(action, list(_SO100_JOINT_NAMES), "SO100FollowerHAL")
         return _joint_values_to_lerobot(step)

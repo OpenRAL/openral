@@ -60,7 +60,7 @@ from openral_core.schemas import (
     UrdfAsset,
 )
 
-from openral_hal._base import HALBase
+from openral_hal._base import HALBase, refuse_a_row_not_placeable_by_position
 from openral_hal.protocol import EStopRecovery, HALHealthReport
 from openral_hal.ros_control import DownstreamStopReport
 
@@ -812,6 +812,10 @@ class GalaxeaA1HAL(HALBase):
 
     def _validated_joint_target(self, action: Action, state: _Snapshot) -> tuple[float, ...]:
         self._validate_action_dims(action, len(_JOINT_NAMES))
+        # The arm slot of an arm + gripper tick names all six joints, so it still passes.
+        refuse_a_row_not_placeable_by_position(
+            action, list(_JOINT_NAMES), "GalaxeaA1HAL", stages_slot_groups=True
+        )
         if action.gripper:
             raise ROSConfigError("gripper data require GRIPPER_POSITION control mode.")
         if not action.joint_targets:
