@@ -240,12 +240,12 @@ class _Registry(Generic[T]):
             self._importing.append(ep.name)
             try:
                 ep.load()
-            except ROSSafetyViolation:
-                self._forget_failed(ep, set(self._items) - before)
+            except (ROSSafetyViolation, KeyboardInterrupt, SystemExit):
+                self._forget_failed(set(self._items) - before)
                 self._pending_plugins.insert(0, ep)
                 raise
             except Exception as exc:  # reason: one broken plugin must not hide the others
-                self._forget_failed(ep, set(self._items) - before)
+                self._forget_failed(set(self._items) - before)
                 reason = f"{type(exc).__name__}: {exc}"
                 self._failed_plugins[ep.name] = reason
                 _log.error(
@@ -260,19 +260,24 @@ class _Registry(Generic[T]):
             if not self._importing:
                 self._unsettled.clear()
 
-    def _forget_failed(self, ep: EntryPoint, new: set[str]) -> None:
-        """Unregister what the modules that failed under ``ep`` registered, out of ``new``.
+    def _forget_failed(self, new: set[str]) -> None:
+        """Unregister the ids in ``new``, which appeared during a plugin import that failed.
 
-        A module that failed is no longer in ``sys.modules``. One that ``ep`` imported and
-        that finished (another plugin, a shared helper) stays there and is never run
-        again, so its ids have to stay as well.
+        Their modules are unloaded as well, so a plugin that needs one runs it again and
+        registers its ids. OpenRAL's own modules and other threads are not the plugin's:
+        their ids stay.
         """
+        own = __name__.partition(".")[0]
         names = {
             name
             for name in new
-            if (module := self._registered_by[name]) is not None
-            and (module == ep.module or module not in sys.modules)
+            if (module := self._registered_by[name]) is not None and module.partition(".")[0] != own
         }
+        for module in {self._registered_by[name] for name in names}:
+            if module is not None and sys.modules.pop(module, None) is not None:
+                package, _, child = module.rpartition(".")
+                if hasattr(parent := sys.modules.get(package), child):
+                    delattr(parent, child)  # ``from package import child`` would find it
         tables: tuple[dict[str, Any], ...] = (  # reason: the tables differ in value type
             self._items,
             self._registered_by,

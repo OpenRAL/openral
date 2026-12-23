@@ -254,3 +254,50 @@ def test_a_plugin_that_looks_up_its_own_id_too_early_gets_no_other_model(
     )
     with pytest.raises(ROSConfigError, match="plugin 'wam' is being imported"):
         fresh.get("zero/wam")
+
+
+@pytest.mark.parametrize("refusal", ["RuntimeError('licence refused')", "SystemExit(1)"])
+def test_a_plugin_that_refuses_to_load_takes_its_helpers_ids_with_it(
+    refusal: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = _plugin_module(
+        tmp_path, monkeypatch, "models", "POLICIES.register('zero/x')(mock._build_zero_policy)"
+    )
+    body = f"import {helper}\nraise {refusal}"
+    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "main", body))
+    for _ in range(2):  # never usable, and never the built-in ``zero`` instead
+        with pytest.raises((ROSConfigError, SystemExit), match=r"licence refused|1"):
+            fresh.get("zero/x")
+    assert fresh.names() == ["zero"]
+
+
+@pytest.mark.parametrize("how", ["from . import models", "from .models import mock"])
+@pytest.mark.parametrize("order", ["refusing first", "healthy first", "refusing imports healthy"])
+def test_a_helper_shared_with_a_healthy_plugin_is_loaded_again_for_it(
+    order: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = f"shared_{tmp_path.name}"
+    (tmp_path / package).mkdir()
+    head = "from openral_sim.policies import mock\nfrom openral_sim.registry import POLICIES\n"
+    neighbour = "from . import healthy\n" if order == "refusing imports healthy" else ""
+    for name, body in {
+        "__init__": "",
+        "models": "POLICIES.register('zero/x')(mock._build_zero_policy)",
+        "middle": how,  # the healthy plugin needs the helper only through this one
+        "healthy": "from . import middle\nPOLICIES.register('zero/b')(mock._build_zero_policy)",
+        "main": f"from . import models\n{neighbour}raise RuntimeError('licence refused')",
+    }.items():
+        (tmp_path / package / f"{name}.py").write_text(head + body + "\n" if body else "")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    plugins = [("a", f"{package}.main"), ("b", f"{package}.healthy")]
+    fresh = _with_plugins(
+        monkeypatch, **dict(reversed(plugins) if order == "healthy first" else plugins)
+    )
+    assert fresh.get("zero/b") is mock._build_zero_policy
+    if order == "refusing imports healthy":  # ``middle`` is loaded and does not run again
+        with pytest.raises(ROSConfigError, match="licence refused"):
+            fresh.get("zero/x")
+    else:
+        assert fresh.get("zero/x") is mock._build_zero_policy
+    with pytest.raises(ROSConfigError, match="licence refused"):
+        fresh.get("zero/y")

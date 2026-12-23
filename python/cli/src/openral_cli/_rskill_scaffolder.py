@@ -161,16 +161,22 @@ def scaffold_rskill(
             owner=owner,
             name=name,
         )
-        _validate_scaffold(built)
-        replaced = Path(staging) / "replaced"
-        if resolved_out.exists():
-            resolved_out.rename(replaced)
+        _validate_scaffold(built, resolved_out)
+        # Outside ``staging``, which is deleted on every way out.
+        replaced = resolved_out.with_name(f"{Path(staging).name}-replaced")
         try:
+            if resolved_out.exists():
+                resolved_out.rename(replaced)
             built.rename(resolved_out)
-        except OSError:
+        except BaseException:  # reason: also Ctrl-C, which would lose the old package
             if replaced.exists():
-                replaced.rename(resolved_out)
+                if resolved_out.exists():
+                    log.error("rskill_scaffolder.previous_kept", path=str(replaced))
+                else:
+                    replaced.rename(resolved_out)
             raise
+        if replaced.exists():
+            shutil.rmtree(replaced)
 
     log.info(
         "rskill_scaffolder.created",
@@ -324,8 +330,11 @@ def _rewrite_readme(readme_path: Path, *, rskill_id: str, owner: str, name: str)
     readme_path.write_text(text, encoding="utf-8")
 
 
-def _validate_scaffold(scaffold_dir: Path) -> None:
-    """Re-validate the generated manifest through the full loader path."""
+def _validate_scaffold(scaffold_dir: Path, out_dir: Path) -> None:
+    """Re-validate the generated manifest through the full loader path.
+
+    Errors and warnings name ``out_dir``, where the package will be.
+    """
     manifest_path = scaffold_dir / _MANIFEST_FILENAME
     # Pydantic-level validation first — gives the cleanest error message
     # when the rewrite produced an invalid YAML shape.
@@ -334,4 +343,4 @@ def _validate_scaffold(scaffold_dir: Path) -> None:
     # non-commercial license needs no acknowledgement to be written down.
     # An empty eval/ directory is OK (loader's _validate_eval_jsons
     # early-returns on an empty glob).
-    rSkill.from_yaml(manifest_path, commercial_use=False)
+    rSkill.from_yaml(manifest_path, commercial_use=False, source=str(out_dir / _MANIFEST_FILENAME))
