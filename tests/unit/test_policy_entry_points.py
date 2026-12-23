@@ -9,7 +9,9 @@ enumeration (installed-package metadata) is substituted, by
 
 from __future__ import annotations
 
+import importlib
 import threading
+import time
 from collections.abc import Callable
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -254,3 +256,79 @@ def test_a_plugin_that_looks_up_its_own_id_too_early_gets_no_other_model(
     )
     with pytest.raises(ROSConfigError, match="plugin 'wam' is being imported"):
         fresh.get("zero/wam")
+
+
+@pytest.mark.parametrize("refusal", ["RuntimeError('licence refused')", "SystemExit(1)"])
+def test_a_plugin_that_refuses_to_load_takes_its_helpers_ids_with_it(
+    refusal: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = _plugin_module(
+        tmp_path, monkeypatch, "models", "POLICIES.register('zero/x')(mock._build_zero_policy)"
+    )
+    body = f"import {helper}\nraise {refusal}"
+    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "main", body))
+    for _ in range(2):  # never usable, and never the built-in ``zero`` instead
+        with pytest.raises((ROSConfigError, SystemExit), match=r"licence refused|1"):
+            fresh.get("zero/x")
+    assert fresh.names() == ["zero"]
+
+
+@pytest.mark.parametrize("how", ["from . import models", "from .models import mock"])
+@pytest.mark.parametrize("order", ["refusing first", "healthy first", "refusing imports healthy"])
+def test_a_helper_shared_with_a_healthy_plugin_keeps_its_ids(
+    order: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = f"shared_{tmp_path.name}"
+    (tmp_path / package).mkdir()
+    head = "from openral_sim.policies import mock\nfrom openral_sim.registry import POLICIES\n"
+    neighbour = "from . import healthy\n" if order == "refusing imports healthy" else ""
+    for name, body in {
+        "__init__": "",
+        "models": "POLICIES.register('zero/x')(mock._build_zero_policy)",
+        "middle": how,  # the healthy plugin needs the helper only through this one
+        "healthy": "from . import middle\nPOLICIES.register('zero/b')(mock._build_zero_policy)",
+        "main": f"from . import models\n{neighbour}raise RuntimeError('licence refused')",
+    }.items():
+        (tmp_path / package / f"{name}.py").write_text(head + body + "\n" if body else "")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    plugins = [("a", f"{package}.main"), ("b", f"{package}.healthy")]
+    fresh = _with_plugins(
+        monkeypatch, **dict(reversed(plugins) if order == "healthy first" else plugins)
+    )
+    assert fresh.get("zero/b") is mock._build_zero_policy
+    assert fresh.get("zero/x") is mock._build_zero_policy
+    with pytest.raises(ROSConfigError, match="licence refused"):
+        fresh.get("zero/y")
+
+
+def test_two_threads_that_wait_for_each_others_import_are_told_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This thread imports a module that looks an id up; the plugin imports that module."""
+    monkeypatch.setattr(registry, "_PLUGIN_WAIT_S", 20.0)
+    gate = _plugin_module(
+        tmp_path,
+        monkeypatch,
+        "gate",
+        "import threading\nstarted, go = threading.Event(), threading.Event()",
+    )
+    shared = _plugin_module(
+        tmp_path,
+        monkeypatch,
+        "shared",
+        f"import {gate} as gate\ngate.go.set()\nassert gate.started.wait(30)\n"
+        "try:\n    POLICIES.get('zero/wam')\nexcept Exception as exc:\n    error = str(exc)",
+    )
+    body = (
+        f"import {gate} as gate\ngate.started.set()\nassert gate.go.wait(30)\nimport {shared}\n"
+        "POLICIES.register('zero/wam')(mock._build_zero_policy)"
+    )
+    fresh = _with_plugins(monkeypatch, wam=_plugin_module(tmp_path, monkeypatch, "slow", body))
+    other = threading.Thread(target=fresh.get, args=("zero/wam",))
+    other.start()
+    begin = time.monotonic()
+    module = importlib.import_module(shared)
+    assert "waits for a module this thread is importing" in module.error
+    assert time.monotonic() - begin < 10
+    other.join(30)
+    assert fresh.get("zero/wam") is mock._build_zero_policy
