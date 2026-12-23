@@ -21,9 +21,11 @@ import time
 import typer
 
 from openral_cli._dds_scope import (
+    KERNEL_NODE,
     ROBOT_OPTION_HELP,
     join_robot_scope_or_exit,
     require_robot_on_graph,
+    subscribers_of,
 )
 
 __all__ = [
@@ -148,7 +150,9 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
 
     No answer in time, or an interrupted start: ``/openral/estop`` latches the kernel again
     so every layer agrees the robot is stopped, rather than leave a session open until the
-    idle timeout.
+    idle timeout. Published at once and then until the kernel is among the subscribers, at
+    most ``wait_s``: a HAL or a bag recorder that heard it does not latch the kernel. When the
+    kernel never appears it says so, and never claims the robot stays stopped.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from rclpy.qos import (  # noqa: PLC0415  # reason: heavy ROS dep deferred
@@ -167,14 +171,26 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
         Empty, _ESTOP_TOPIC, qos
     )
     deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline and pub.get_subscription_count() == 0:
+    while True:
+        receivers = subscribers_of(node, _ESTOP_TOPIC)
+        pub.publish(Empty())  # idempotent: a latch
+        if KERNEL_NODE in receivers or time.monotonic() >= deadline:
+            break
         rclpy.spin_once(node, timeout_sec=0.05)
-    for _ in range(3):  # idempotent: a latch
-        pub.publish(Empty())
+    # The graph may name the kernel a moment before this publisher matches it.
     flush_deadline = time.monotonic() + 0.5
     while time.monotonic() < flush_deadline:
+        pub.publish(Empty())
         rclpy.spin_once(node, timeout_sec=0.05)
-    typer.echo(f"{cmd}: published {_ESTOP_TOPIC}: the robot stays stopped.", err=True)
+    if KERNEL_NODE in receivers:
+        typer.echo(f"{cmd}: published {_ESTOP_TOPIC}: the robot stays stopped.", err=True)
+        return
+    typer.echo(
+        f"{cmd}: published {_ESTOP_TOPIC}, but {KERNEL_NODE} is not among its subscribers "
+        f"({', '.join(receivers) or 'none'}): stopping the robot again is NOT confirmed, "
+        "press the independent E-STOP.",
+        err=True,
+    )
 
 
 def _announce_reset(node: object, operator: str, discovery_wait_s: float) -> None:

@@ -31,6 +31,7 @@ from openral_core import (
 )
 from openral_observability import semconv
 from openral_observability.dashboard import TelemetryStore, create_app
+from openral_observability.dashboard import app as dashboard_app
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord, ResourceLogs, ScopeLogs
@@ -90,9 +91,9 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
 
     ``mode`` picks the answer to ``action send_goal`` / ``service call``: ``accepted``,
     ``rejected``, ``slow`` (no answer for 5 s), ``reset_ok``, ``slow_ok`` (``reset_ok`` after
-    1 s), ``reset_cooldown`` or ``no_robot`` (``/openral/estop`` has subscribers, but neither the
-    kernel nor a HAL among them). Each call is logged before it answers, so a test can wait for one
-    to be pending.
+    1 s), ``reset_cooldown``, ``no_robot`` (``/openral/estop`` has subscribers, but neither the
+    kernel nor a HAL among them) or ``hal_only`` (a HAL, no kernel). Each call is logged before
+    it answers, so a test can wait for one to be pending.
     """
 
     def install(mode: str) -> Path:
@@ -115,15 +116,24 @@ def ros2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Pat
             '              "expected success: True\'", flush=True)\n'
             "    else:\n"
             "        print('  success: True', flush=True)\n"
+            "elif sys.argv[1:3] == ['node', 'list']:\n"
+            "    print('/openral_safety_kernel\\n/openral_hal_so101_follower')\n"
             "elif sys.argv[1:3] == ['topic', 'info']:\n"
             "    subs = ['openral_dashboard_safety_status', 'rosbag2_recorder']\n"
             "    if mode != 'no_robot':\n"
-            "        subs += ['openral_safety_kernel', 'openral_hal_so101_follower']\n"
+            "        subs.append('openral_hal_so101_follower')\n"
+            "    if mode not in ('no_robot', 'hal_only'):\n"
+            "        subs.append('openral_safety_kernel')\n"
             "    print('Type: std_msgs/msg/Empty\\n\\nPublisher count: 1\\n')\n"
             "    print('Node name: openral_hal_publisher_only\\nEndpoint type: PUBLISHER\\n')\n"
             "    print(f'Subscription count: {len(subs)}\\n')\n"
             "    for name in subs:\n"
             "        print(f'Node name: {name}\\nEndpoint type: SUBSCRIPTION\\n')\n"
+            # Like ros2cli: it publishes at 10 Hz until --times, or until it is stopped.
+            "elif sys.argv[1:3] == ['topic', 'pub'] and '--times' in sys.argv:\n"
+            "    for i in range(int(sys.argv[sys.argv.index('--times') + 1])):\n"
+            "        print(f'publishing #{i + 1}: std_msgs.msg.Empty()\\n', flush=True)\n"
+            "        time.sleep(0.1)\n"
             "elif sys.argv[1:3] == ['service', 'call']:\n"
             "    ok = mode in ('reset_ok', 'slow_ok')\n"
             "    if mode == 'slow_ok':\n"
@@ -246,17 +256,23 @@ async def test_estop_fires_without_a_manifest_from_loopback_and_lan(
 class _FakeStopNode:
     """The dashboard's persistent publisher on a graph with ``subscribers`` on the stop topic.
 
-    ``appears_after`` publishes pass before the subscribers are discovered; ``fails`` is an rclpy
-    publish error.
+    ``appears_after`` publishes pass before the subscribers are discovered, ``first`` are matched
+    from the start; ``fails`` is an rclpy publish error.
     """
 
     available = True
     prompts = False
 
     def __init__(
-        self, subscribers: list[str], *, appears_after: int = 0, fails: bool = False
+        self,
+        subscribers: list[str],
+        *,
+        first: list[str] | None = None,
+        appears_after: int = 0,
+        fails: bool = False,
     ) -> None:
         self.subscribers = subscribers
+        self.first = first or []
         self.appears_after = appears_after
         self.fails = fails
         self.published = 0
@@ -275,16 +291,23 @@ class _FakeStopNode:
     def stop_receivers(self) -> list[str]:
         from openral_observability.dashboard.estop_publisher import stop_receivers
 
-        return stop_receivers(self.subscribers) if self.published >= self.appears_after else []
+        later = self.subscribers if self.published >= self.appears_after else []
+        return stop_receivers([*self.first, *later])
+
+    def hal_nodes(self) -> list[str]:
+        from openral_observability.dashboard.estop_publisher import hal_nodes
+
+        return hal_nodes(self.stop_receivers())
 
     def operator_action(self, *_: str) -> bool:
         return True
 
 
 async def _press_estop(
-    node: _FakeStopNode, store: TelemetryStore
+    node: _FakeStopNode, store: TelemetryStore, robot_hal: str | None = None
 ) -> tuple[httpx.Response, dict[str, Any]]:
     app = create_app(store)
+    app.state.robot_hal = robot_hal  # `openral dashboard --robot`
     app.state.estop = node  # the persistent node server.py creates at launch
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
@@ -318,26 +341,129 @@ async def test_an_estop_nothing_on_the_robot_hears_is_never_reported_as_a_stop(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("receiver", ["openral_safety_kernel", "openral_hal_openarm"])
-async def test_an_estop_is_sent_again_once_its_receiver_is_discovered(receiver: str) -> None:
-    node = _FakeStopNode([receiver], appears_after=3)
+async def test_an_estop_is_sent_until_the_kernel_is_among_its_receivers() -> None:
+    """The HAL is matched from the start, the kernel later: the HAL alone never ends it."""
+    node = _FakeStopNode(["openral_safety_kernel"], first=["openral_hal_openarm"], appears_after=3)
     resp, safety = await _press_estop(node, TelemetryStore())
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"ok": True, "accepted": True, "receivers": [receiver]}
-    assert node.heard >= 1, "published after the receiver appeared, not only before"
+    assert resp.json()["receivers"] == ["openral_hal_openarm", "openral_safety_kernel"]
+    assert node.heard >= 1, "published after the kernel appeared, not only before"
     assert safety["estopped"] is True
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "status"), [("accepted", 200), ("no_robot", 503)])
-async def test_an_estop_publisher_that_raises_falls_back_to_the_shell_out(
-    ros2: Callable[[str], Path], mode: str, status: int
+async def test_an_estop_only_the_hal_received_is_not_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The HAL latches above the kernel's count: the kernel never stopped, so no 200."""
+    monkeypatch.setenv("ROS_DOMAIN_ID", "43")
+    node = _FakeStopNode(["openral_hal_makermods_metal"])
+    pressed = time.monotonic()
+    resp, safety = await _press_estop(node, TelemetryStore())
+    assert node.first_publish_at - pressed < 0.5, "the check never delays the first publish"
+    assert node.published > 3, "published on while the kernel is missing"
+    assert resp.status_code == 503, resp.text
+    body = resp.json()
+    assert body["receivers"] == ["openral_hal_makermods_metal"]
+    assert body["missing"] == ["openral_safety_kernel"]
+    assert "Not on ROS_DOMAIN_ID=43: openral_safety_kernel" in body["error"]
+    assert "Received by: openral_hal_makermods_metal" in body["error"]
+    assert len(body["error"]) <= 200, "the console cuts an error at 200 characters"
+    assert safety["estopped"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "status"), [("accepted", 200), ("hal_only", 503), ("no_robot", 503)]
+)
+async def test_an_estop_publisher_that_raises_falls_back_to_the_shell_out(
+    ros2: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch, mode: str, status: int
+) -> None:
+    monkeypatch.setattr(dashboard_app, "_ESTOP_SHELL_CONFIRM_S", 1.0, raising=False)
     log = ros2(mode)
     resp, safety = await _press_estop(_FakeStopNode([], fails=True), TelemetryStore())
     assert any(c[:2] == ["topic", "pub"] and "/openral/estop" in c for c in _calls(log))
     assert resp.status_code == status, resp.text
     assert safety["estopped"] is (status == 200)
+
+
+# ── the dashboard of one named robot (`--robot`) on a ROS domain another robot shares ─
+
+
+@pytest.mark.asyncio
+async def test_an_estop_that_only_another_robot_received_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """openarm and makermods_metal both derive domain 43: the kernel there is the other's."""
+    monkeypatch.setenv("ROS_DOMAIN_ID", "43")
+    node = _FakeStopNode(["openral_safety_kernel", "openral_hal_makermods_metal"])
+    pressed = time.monotonic()
+    resp, safety = await _press_estop(node, TelemetryStore(), "openral_hal_openarm")
+    assert node.published > 1, "the stop goes out all the same"
+    assert node.first_publish_at - pressed < 0.5, "and at once"
+    assert resp.status_code == 503, resp.text
+    body = resp.json()
+    assert body["missing"] == ["openral_hal_openarm"]
+    assert body["receivers"] == ["openral_hal_makermods_metal", "openral_safety_kernel"]
+    assert "Not on ROS_DOMAIN_ID=43: openral_hal_openarm" in body["error"]
+    assert len(body["error"]) <= 200, "the console cuts an error at 200 characters"
+    assert safety["estopped"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_estop_the_named_robot_received_is_confirmed() -> None:
+    node = _FakeStopNode(["openral_hal_openarm"], first=["openral_safety_kernel"], appears_after=3)
+    resp, safety = await _press_estop(node, TelemetryStore(), "openral_hal_openarm")
+    assert resp.status_code == 200, resp.text
+    assert node.heard >= 1
+    assert safety["estopped"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        ("estop_reset", {}),
+        ("prompt", {"text": "go"}),
+        ("jog_start", {}),
+        ("jog", {"joint": "shoulder_pan", "delta": 0.01}),
+        ("jog_stop", {}),
+        (f"skill:{_SKILL}", {}),
+    ],
+)
+@pytest.mark.parametrize("node", ["persistent", "shell-out"])
+async def test_every_action_but_estop_waits_for_the_named_robot(
+    ros2: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    args: dict[str, Any],
+    node: str,
+) -> None:
+    monkeypatch.setenv("ROS_DOMAIN_ID", "43")
+    monkeypatch.setenv("OPENRAL_DASHBOARD_WRITE_CONTROLS", "1")
+    log = ros2("reset_ok")
+    app = create_app(TelemetryStore())
+    app.state.robot_hal = "openral_hal_openarm"
+    if node == "persistent":
+        app.state.estop = _FakeStopNode(["openral_safety_kernel", "openral_hal_so101_follower"])
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as c:
+        manifest = _manifest() if action.startswith("skill:") else _jog_manifest()
+        await c.post("/v1/logs", content=_manifest_logs(manifest))
+        resp = await c.post(f"/api/actions/{action}", json={"args": args})
+        await _drain_background()
+        assert resp.status_code == 503, resp.text
+        error = resp.json()["error"]
+        assert "Nothing sent: openral_hal_openarm is not on ROS_DOMAIN_ID=43" in error
+        assert "openral_hal_so101_follower" in error
+        assert len(error) <= 200, "the console cuts an error at 200 characters"
+        asked = _calls(log) if log.exists() else []
+        assert all(call[:2] == ["node", "list"] for call in asked), "nothing reached ROS"
+        # Asked again at the next action: a robot that came up since is acted on.
+        app.state.robot_hal = "openral_hal_so101_follower"
+        again = await c.post(f"/api/actions/{action}", json={"args": args})
+        await _drain_background()
+    assert "Nothing sent" not in again.text
 
 
 # ── reset, prompt, skills ─────────────────────────────────────────────────────
