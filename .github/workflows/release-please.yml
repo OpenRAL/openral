@@ -28,7 +28,7 @@ name: release-please
 #     run the required `quality` / `DCO` checks normally, so the release PR is
 #     mergeable without an admin bypass.
 #   • Without it the job still works, but the tag lands inert. Recover by
-#     dispatching release-pypi.yml manually with target=pypi, confirm=YES.
+#     dispatching release-pypi.yml on the tag with target=pypi, confirm=YES.
 # The `check token` step below states which mode this run is in.
 
 on:
@@ -80,7 +80,7 @@ jobs:
           if [ "$HAS_APP_TOKEN" = "true" ]; then
             echo "::notice::RELEASE_PLEASE_TOKEN present — merging the release PR will trigger release-pypi.yml."
           else
-            echo "::warning::RELEASE_PLEASE_TOKEN is unset; falling back to GITHUB_TOKEN. The v*.*.* tag will NOT trigger release-pypi.yml — dispatch it manually (target=pypi, confirm=YES) after merging the release PR."
+            echo "::warning::RELEASE_PLEASE_TOKEN is unset; falling back to GITHUB_TOKEN. The v*.*.* tag will NOT trigger release-pypi.yml — dispatch it on the tag (--ref vX.Y.Z, target=pypi, confirm=YES) after merging the release PR."
           fi
 
       # release-please pages every commit since the last tag through GitHub's

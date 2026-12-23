@@ -20,19 +20,22 @@ name: release-pypi
 #   • tag push `v*.*.*` → production release to real PyPI (the tag IS the
 #     deliberate confirmation).
 #
+# Real PyPI takes only the commit tagged v<version>, and only from master
+# (tools/check_release_ref.sh), for a dispatch too: run it on the tag, not on master.
+#
 # One-time PyPI-side setup per index — register a trusted publisher for this
 # repo + this workflow file. Pending publishers cover names that don't exist
 # yet and need no org approval (https://docs.pypi.org/trusted-publishers/):
 #   owner: OpenRAL · repo: openral · workflow: release-pypi.yml · env: (none)
 #   - PyPI (https://pypi.org): WORKING. 0.1.0 and 0.2.0 are published for all
-#     14 packages; the v0.2.0 tag push (run 30795961650) exchanged its OIDC
+#     packages of that time; the v0.2.0 tag push (run 30795961650) exchanged its OIDC
 #     token successfully.
 #   - TestPyPI (https://test.pypi.org): WORKING since 2026-08-08. 0.1.0 and
-#     0.2.0 are published for all 14 packages. It was broken up to that point
+#     0.2.0 are published. It was broken up to that point
 #     — the publisher was still bound to the pre-org-move owner, so every
 #     `target=testpypi` dispatch died at the token exchange with
 #     `invalid-publisher: valid token, but no corresponding publisher`
-#     (run 31258658584, plus three on 2026-07-09). Re-registering the 14
+#     (run 31258658584, plus three on 2026-07-09). Re-registering the
 #     projects against the claims above fixed it. If that symptom returns,
 #     this is the first thing to check.
 #
@@ -47,7 +50,7 @@ name: release-pypi
 # dependency pins it exactly — nothing here bumps it. `release-please.yml`
 # derives the SemVer segment from the Conventional Commits merged since the
 # last tag (fix → patch, feat → minor, breaking → minor while <1.0) and
-# rewrites all 15 pyprojects in its release PR. Merging that PR creates the
+# rewrites all 14 pyprojects in its release PR. Merging that PR creates the
 # `v*.*.*` tag this workflow publishes from.
 #
 # Do not hand-edit a version to cut a release; see docs/contributing/releasing.md.
@@ -85,6 +88,10 @@ jobs:
       repository-url: ${{ steps.target.outputs.repository-url }}
       index: ${{ steps.target.outputs.index }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # the tags and origin/master
+          persist-credentials: false
       - name: resolve target + guard
         id: target
         env:
@@ -98,6 +105,7 @@ jobs:
               echo "::error::Publishing to real PyPI requires confirm=YES."
               exit 1
             fi
+            bash tools/check_release_ref.sh
             echo "index=pypi" >> "$GITHUB_OUTPUT"
             echo "repository-url=https://upload.pypi.org/legacy/" >> "$GITHUB_OUTPUT"
             echo "::notice::Release target = real PyPI."
@@ -133,12 +141,38 @@ jobs:
   wheel-install:
     uses: ./.github/workflows/wheel-install.yml
 
-  build-and-publish:
+  # Builds run code from the build dependencies, so this job gets no publishing
+  # rights and no cache another run could have written.
+  build:
     needs: [resolve, precheck, wheel-install]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: build every sdist + wheel
+        run: |
+          set -euo pipefail
+          for project in python/*/pyproject.toml; do
+            package=$(dirname "$project")
+            uv build "$package" --out-dir "dist/$package"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # The only job that can publish: it checks nothing out and builds nothing.
+  publish:
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     permissions:
       id-token: write   # PyPI trusted publishing — OIDC only, no API token.
-      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -159,17 +193,14 @@ jobs:
           - python/dataset
           - python/state_adapter
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          python-version: "3.12"
-      - name: build sdist + wheel
-        working-directory: ${{ matrix.package }}
-        run: uv build --out-dir dist
+          name: dist
+          path: dist
       - name: publish (${{ needs.resolve.outputs.index }}, Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
-          packages-dir: ${{ matrix.package }}/dist
+          packages-dir: dist/${{ matrix.package }}
           repository-url: ${{ needs.resolve.outputs.repository-url }}
           # Skip-existing lets a re-run of the matrix after a partial failure
           # skip the already-published packages instead of erroring out.
