@@ -7,8 +7,9 @@ that holds the built wheels and nothing from this repository::
     /tmp/venv/bin/python tools/check_wheel_imports.py              # every openral_* package
     /tmp/venv/bin/python tools/check_wheel_imports.py openral_hal  # only these
 
-An ``ImportError`` that names one of ``_OPTIONAL`` is reported, not refused: those come from
-an extra, a robot SDK or the ROS 2 installation. Anything else exits 1.
+An ``ImportError`` that names one of ``_OPTIONAL`` is reported, not refused, when that module
+is not installed: it comes from an extra, a robot SDK or the ROS 2 installation. Anything else
+exits 1, an installed one that lost a name included.
 
 Standard library only, so it runs in a venv that has just the wheels.
 """
@@ -22,7 +23,8 @@ import pkgutil
 import sys
 from pathlib import Path
 
-#: Top-level modules that come from an extra, a vendor SDK or ROS 2, never from a base wheel.
+#: Top-level modules that may be absent: an extra, a vendor SDK or ROS 2 provides them. Some
+#: base wheels bring one (openral-hal: torch, lerobot), and then it must work.
 _OPTIONAL = frozenset(
     {
         "cv2",
@@ -89,7 +91,8 @@ def check(package: str) -> tuple[list[str], list[str], int]:
             module = importlib.import_module(name)
         except ImportError as exc:
             root = (exc.name or "").partition(".")[0]
-            (skipped if root in _OPTIONAL else failures).append(f"{name}: {exc}")
+            absent = root in _OPTIONAL and importlib.util.find_spec(root) is None
+            (skipped if absent else failures).append(f"{name}: {exc}")
             continue
         except Exception as exc:  # reason: any import-time failure is what this looks for
             failures.append(f"{name}: {type(exc).__name__}: {exc}")

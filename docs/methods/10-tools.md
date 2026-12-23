@@ -116,11 +116,11 @@ _Refuses a new dependency between OpenRAL packages: `ALLOWED` freezes today's `p
 - `main(argv: list[str] | None = None) -> int` — check this repository; 1 on any difference. (L219)
 
 ### `tools/check_wheel_imports.py`
-_Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an extra, a vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._
+_Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an absent extra, vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused; an installed one that lost a name fails. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._
 
-- `installed_packages() -> list[str]` — the `openral_*` packages of the installed distributions. (L67)
-- `check(package: str) -> tuple[list[str], list[str], int]` — import *package* and its submodules: failures, skipped optional modules, modules tried. (L73)
-- `main(argv: list[str] | None = None) -> int` — check the named packages, or all; also refuses a package that resolves to the checkout. (L103)
+- `installed_packages() -> list[str]` — the `openral_*` packages of the installed distributions. (L69)
+- `check(package: str) -> tuple[list[str], list[str], int]` — import *package* and its submodules: failures, skipped optional modules, modules tried. (L75)
+- `main(argv: list[str] | None = None) -> int` — check the named packages, or all; also refuses a package that resolves to the checkout. (L106)
 
 ### `tools/check_release_diff.py`
 _Gate for the release-please test short-circuit in `.github/actions/select-tests`: a `release-please--*` branch skips tests only when every changed release file (`pyproject.toml`s, `uv.lock`, `.release-please-manifest.json`; `CHANGELOG.md` free) parses equal at both revisions once OpenRAL's own versions and the `openral-*==` pins at the file's own `project.version` are blanked, so a smuggled dependency edit or an off-release pin selects tests normally._
