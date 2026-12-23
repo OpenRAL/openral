@@ -73,14 +73,15 @@ _Runtime Protocol and NullRuntime — inference backend contract._
 ### `python/rskill/src/openral_rskill/backend_registry.py`
 _Extraction seam: entry-point-based runtime-backend + policy-attach-hook registry._
 
-- const `_RUNTIME_BACKENDS_GROUP = "openral.runtime_backends"` (L51)
-- const `_POLICY_ATTACH_HOOKS_GROUP = "openral.policy_attach_hooks"` (L52)
-- const `_PRO_MODULES_GROUP = "openral.pro_modules"` (L53)
-- const `_BUILTIN_RUNTIME_BACKENDS: dict[str, str] = {...}` — Built-in `kind` → runtime-class-name map (`pytorch`/`onnx`/`null`). (L59)
-- `resolve_runtime_backend(kind: str) -> type[Runtime]` — built-in dict (`pytorch`→`PyTorchRuntime`, `onnx`→`ONNXRuntime`, `null`→`NullRuntime`) first, else looked up via the `openral.runtime_backends` entry-point group (e.g. `openral-pro-trt` registering `tensorrt`). Miss → `ROSConfigError` naming `openral-pro-trt`. (L66)
-- `maybe_attach_pro_hooks(policy_name: str, skill, **kwargs) -> bool` — Generic policy-attach-hook lookup via the `openral.policy_attach_hooks` entry-point group (name = `policy_name`). No hook installed → debug log + `False`, never a silent skip; a hook that fails to import → `pro_hooks.load_failed` error log + `False`; hook found → invoked as `hook(skill, **kwargs)`. (L117)
-- `resolve_pro_module(name: str) -> ModuleType | None` — Logical name → privately installed helper module via the `openral.pro_modules` entry-point group (entry values are bare module paths, e.g. `nvbufsurface = openral_pro_trt.nvbufsurface`). Absent → debug log + `None`; an `ImportError` inside the module propagates; a non-module target → `ROSConfigError`. The only way open code reaches a Pro module (`tools/check_no_pro_imports.py` refuses direct imports). (L190)
-- `load_pro_module(name: str) -> tuple[ModuleType | None, str]` — `resolve_pro_module` for callers whose open path works without Pro: `(module, "")`, `(None, "not installed")`, or `(None, "installed but unusable (…)")` when the module raises on import (logged as `pro_module.unusable` at error level). `ROSSafetyViolation` propagates. (L233)
+- const `_RUNTIME_BACKENDS_GROUP = "openral.runtime_backends"` (L55)
+- const `_POLICY_ATTACH_HOOKS_GROUP = "openral.policy_attach_hooks"` (L56)
+- const `_PRO_MODULES_GROUP = "openral.pro_modules"` (L57)
+- const `_BUILTIN_RUNTIME_BACKENDS: dict[str, str] = {...}` — Built-in `kind` → runtime-class-name map (`pytorch`/`onnx`/`null`). (L63)
+- `resolve_runtime_backend(kind: str) -> type[Runtime]` — built-in dict (`pytorch`→`PyTorchRuntime`, `onnx`→`ONNXRuntime`, `null`→`NullRuntime`) first, else looked up via the `openral.runtime_backends` entry-point group (e.g. `openral-pro-trt` registering `tensorrt`). Miss → `ROSConfigError` naming `openral-pro-trt`. (L103)
+- `maybe_attach_pro_hooks(policy_name: str, skill, **kwargs) -> bool` — Generic policy-attach-hook lookup via the `openral.policy_attach_hooks` entry-point group (name = `policy_name`). No hook installed → debug log + `False`, never a silent skip; a hook that fails to import → `pro_hooks.load_failed` error log (once), `pro_hooks.fallback` warning per policy load + `False`; hook found → invoked as `hook(skill, **kwargs)`. (L154)
+- `resolve_pro_module(name: str) -> ModuleType | None` — Logical name → privately installed helper module via the `openral.pro_modules` entry-point group (entry values are bare module paths, e.g. `nvbufsurface = openral_pro_trt.nvbufsurface`). Absent → debug log + `None`; an `ImportError` inside the module propagates; a non-module target → `ROSConfigError`. The only way open code reaches a Pro module (`tools/check_no_pro_imports.py` refuses direct imports). (L229)
+- `load_pro_module(name: str) -> tuple[ModuleType | None, str]` — `resolve_pro_module` for callers whose open path works without Pro: `(module, "")`, `(None, "not installed")`, or `(None, "installed but unusable (…)")` when the module raises on import (imported and logged as `pro_module.unusable` at error level once per process, then remembered). `ROSSafetyViolation` propagates. (L267)
+- `require_pro_module(name: str, *, what: str) -> ModuleType` — `load_pro_module` for code that cannot run without the module: `ROSRuntimeError` naming `what` and the reason when it is absent or broken. (L296)
 
 > **Moved to OpenRAL Pro:** `runtime_tensorrt.py` (`TensorRTRuntime`), `smolvla_export.py`, `smolvla_trt.py`, and `act_trt.py` now live in the private `openral-pro-trt` package as `openral_pro_trt.*`, plugging in via the `openral.runtime_backends` / `openral.policy_attach_hooks` / `openral.pro_modules` entry-point groups above.
 

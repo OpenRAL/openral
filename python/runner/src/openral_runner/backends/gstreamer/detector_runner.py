@@ -37,6 +37,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402  # gi requires a version-pin before import
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError  # noqa: E402
 from openral_core.schemas import RSkillManifest  # noqa: E402
+from openral_rskill.backend_registry import require_pro_module  # noqa: E402
 
 from openral_runner.backends.gstreamer.detector_factory import (  # noqa: E402
     build_manifest_detector,
@@ -142,6 +143,7 @@ class DetectorRunner:
         self._handle: BranchHandle | None = None
         self._appsink: Any = None  # reason: GstApp.AppSink — duck-typed
         self._signal_id: int | None = None
+        self._nvbufsurface: Any = None  # reason: a private Pro module, set by start() on NVMM
 
         log.debug(
             "detector_runner.created",
@@ -170,9 +172,14 @@ class DetectorRunner:
         Raises:
             ROSConfigError: If the NVMM aggregator tier is selected but no NVMM
                 colour-convert element is registered on the host.
-            ROSRuntimeError: If the appsink element cannot be found after attach.
+            ROSRuntimeError: If the appsink element cannot be found after attach, or the
+                NVMM tier's OpenRAL Pro ``nvbufsurface`` module is absent or broken.
         """
         if self._tier is DetectorTier.NVMM_AGGREGATOR:
+            # Resolved once here, not per frame: without it every frame would be lost.
+            self._nvbufsurface = require_pro_module(
+                "nvbufsurface", what="DetectorRunner: the NVMM aggregator tier"
+            )
             conv = nvmm_convert_element()
             if conv is None:
                 raise ROSConfigError(
@@ -284,19 +291,7 @@ class DetectorRunner:
         """
         import ctypes  # noqa: PLC0415  # reason: only the NVMM path needs ctypes
 
-        from openral_rskill.backend_registry import load_pro_module  # noqa: PLC0415
-
         ok_flow = int(Gst.FlowReturn.OK)
-        nvbufsurface, reason = load_pro_module("nvbufsurface")
-        if nvbufsurface is None:  # only reachable if the NVMM tier resolved without it
-            log.error(
-                "detector_runner.nvmm_module_absent",
-                sensor_id=self._sensor_id,
-                reason=f"openral-pro-trt 'nvbufsurface' module {reason}",
-            )
-            return ok_flow
-        wrap_buffer = nvbufsurface.wrap_buffer
-
         sample = appsink.emit("pull-sample")
         if sample is None:  # pragma: no cover — EOS edge
             return ok_flow
@@ -318,7 +313,7 @@ class DetectorRunner:
             buffer_address = ctypes.cast(struct_bytes, ctypes.c_void_p).value
             if buffer_address is None:  # pragma: no cover — NULL base
                 return ok_flow
-            handle = wrap_buffer(buffer_address)
+            handle = self._nvbufsurface.wrap_buffer(buffer_address)
             md = self._detector.detect_nvmm(handle, self._sensor_id)
         except Exception:  # reason: guard the streaming thread from any unwrap/infer error
             log.warning(
