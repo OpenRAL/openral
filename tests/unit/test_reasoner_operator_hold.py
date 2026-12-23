@@ -9,6 +9,7 @@ node's half (topics to ``OperatorHold``) is
 from __future__ import annotations
 
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from openral_core import (
@@ -30,6 +31,7 @@ from openral_reasoner.core import PreparedTick, ReasonerCore, ReasonerTickResult
 from openral_reasoner.mission import MissionState
 from openral_reasoner.operator_hold import OperatorHold
 from openral_reasoner.palette import build_tool_palette
+from pydantic import BaseModel
 
 from tests.integration.fakes.fake_llm import FakeToolUseClient
 
@@ -149,6 +151,33 @@ def test_on_a_latched_stop_the_model_may_speak_but_not_move() -> None:
     say = EmitPromptTool(target_topic="/openral/prompt", text="Stopped: please check the arm.")
     rig.act = say
     assert rig.tick(force=True).tool_call == say
+
+
+_MAY_WHILE_HELD = {
+    "emit_prompt",
+    "wait",
+    "query_scene",
+    "query_task_progress",
+    "memory_search",
+    "memory_write",
+}
+
+
+@pytest.mark.parametrize("tool", get_args(get_args(ReasonerToolCall)[0]), ids=lambda t: t.__name__)
+def test_a_held_robot_takes_only_the_named_tools(tool: type[BaseModel]) -> None:
+    """Every variant of the union, so a new tool is refused until someone names it."""
+    name = tool.model_fields["tool"].default
+    rig = _Rig()
+    rig.stop()
+    prep = rig.prepare(force=True)
+    assert isinstance(prep, PreparedTick)
+    # Only the tag decides; the other fields differ per tool.
+    call = _say() if name == "emit_prompt" else tool.model_construct(tool=name)
+    result = rig.core.finish_tick(prep, call=call)
+    if name in _MAY_WHILE_HELD:
+        assert not result.suppressed_reason and result.tool_call == call
+    else:
+        assert result.suppressed_reason == "operator_hold" and result.tool_call is None
 
 
 def _say(text: str = "Stopped: please check the arm.") -> EmitPromptTool:

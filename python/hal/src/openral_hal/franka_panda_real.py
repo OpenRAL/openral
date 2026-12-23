@@ -158,7 +158,6 @@ class FrankaPandaRealHAL(RosControlHAL):
         >>> hal.disconnect()
     """
 
-    needs_whole_joint_rows = True
     real_unsupported = (
         "OpenRAL has never driven a physical Panda, and this adapter cannot read one: the "
         "manifest's gripper joint is not in the driver's joint states"

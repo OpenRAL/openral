@@ -47,17 +47,28 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
 - **After a stop the reasoner waits for its operator.** An e-stop reset, or "Done" after an
   operator jog, lets the robot move again but resumes nothing (`OperatorHold`). The mission
   stays in memory and the reasoner says on `/openral/prompt` that it is waiting. Until an
-  operator prompt arrives, no tick reaches the LLM, forced or not (`operator_hold`). The
-  operator's words decide what happens to an unfinished mission, never the model
-  (`reply_after_stop`): "continue" (or "carry on", "resume", "go on", "proceed", "keep going")
-  and nothing more goes on with it; a goal of its own replaces it, with or without `new_goal`;
-  anything else ("ok", "wait", one word, "continue with the red one") moves nothing and the
-  reasoner asks again. The
-  prompt must come after the reset: one sent while the kernel is latched or a jog is open
-  does not count, nor does the reasoner's own `auto` cascade. A decision made before the
+  operator prompt ends the hold, no tick reaches the LLM, forced or not (`operator_hold`). The
+  operator's words decide, never the model (`reply_after_stop`), and only two things move the
+  robot:
+  - "continue" (or "carry on", "resume", "go on", "proceed", "keep going") and nothing more,
+    in English, goes on with the unfinished mission. It is always about that mission, which the
+    question quotes; with no unfinished mission it starts nothing.
+  - A goal marked as new: `new_goal` in the prompt's metadata (`openral prompt --new-goal`, or
+    `"new_goal": true` in the dashboard's `prompt` action), or a text that begins with
+    "new goal:".
+
+  Any other text, in any language ("don't move", "what happened?", "pick the cube", "continue
+  with the red one"), moves nothing and the reasoner asks again. This holds on a robot that had
+  no mission when it was stopped, too. A program that sends goals must therefore mark them. The
+  prompt must come after the reset: one sent while the kernel is latched or a jog is open does
+  not end the hold (a marked goal becomes the mission the operator is then asked about), nor
+  does the reasoner's own `auto` cascade. A decision made before the
   stop is dropped (`stopped_in_flight`; while that stop is latched, words to the operator
   still go out), and so is a dispatch that has not reached the
-  runner. While the stop is latched the model may still talk to the operator, not move. A
+  runner. While the stop is latched the model may only talk to the operator, look and take notes
+  (`emit_prompt`, `wait`, `query_scene`, `query_task_progress`, `memory_search`,
+  `memory_write`; `_TOOLS_WHILE_HELD` in `core.py`). Every other tool is refused, so it cannot
+  move the robot, or end or rewrite the mission the operator is asked about. A
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
   after the reset (or after Done; a jog itself does not count) the mission ends as blocked. A restarted
   reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
@@ -68,7 +79,8 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   and did, with the robot not stopped. Any other start (systemd, a docker restart policy,
   cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
   after a crash, a kill, a power cut or a stop that was never reset) sets the goal as the
-  mission but holds it as above: the reasoner asks, and "continue" starts it. The go counts
+  mission but holds it as above: the reasoner asks, and "continue" starts it. A stop before the
+  prompt arrives does the same, reset or not: the task was typed before it. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
   is one word in `$XDG_STATE_HOME/openral/deploy/<robot>-<serial>.start`
   (`openral_core.start_record`); a missing file means asking. `deploy sim` always acts on its
@@ -185,7 +197,7 @@ Rules the ROS node applies on top of the core (parameters and wiring are in the 
 
 - **Retry cap.** It is keyed on the identical tool call (same tool and arguments): a healthy navigate, pick, place sequence never trips it, a verbatim repeat does. After a capped streak, unchanged-context ticks are held before the LLM call (`retry_cap_hold`) until new context arrives.
 - **Stale plans.** An `execute_rskill` or `decompose_mission` planned for a task that ended while its LLM call was in flight is not sent; a `not sent` line in `## EXECUTION` says so.
-- **Mission prompts.** An operator prompt rebuilds the mission only when none is in progress. Mid-flight it is guidance (after a stop see above), unless `metadata_json` has `{"new_goal": true}` (`openral prompt --new-goal`). The next prompt is also a new goal when the last task succeeded with no verifier and nothing is queued, until the reasoner itself asks the operator a question.
+- **Mission prompts.** An operator prompt rebuilds the mission only when none is in progress. Mid-flight it is guidance (after a stop see above), unless `metadata_json` has `{"new_goal": true}` (`openral prompt --new-goal`) or the text begins with "new goal:". The next prompt is also a new goal when the last task succeeded with no verifier and nothing is queued, until the reasoner itself asks the operator a question.
 - **Completion without a verifier.** A task normally completes on a reward or VLM verdict. A wrapped ROS rSkill with `ros_integration.completes_task_on_success: true` (the Nav2 skill) completes it when its goal succeeds, unless the goal was sent with `final_step: false`.
 - **Attempt caps.** `TaskState.failures` counts failed dispatches (aborted, cancelled on patience, or scored not done by the reward gate) against `DEFAULT_MAX_ATTEMPTS` (3). A success nobody can judge is not a failure. `TaskState.attempts` counts dispatches of any outcome against `DEFAULT_MAX_TASK_DISPATCHES` (10), checked before each goal is sent. Either cap abandons through the usual path: one subdivision offer, then handoff. The dashboard's `reasoner.mission_json` carries `failures`, `attempts` and `max_dispatches`.
 - **Task outcome.** When the runner's result names a source, the `## EXECUTION` line carries `task_outcome=<succeeded|failed|unknown> (<source>): <reason>`, so a run that missed its deadline with the object placed reads differently from one that never grasped it.

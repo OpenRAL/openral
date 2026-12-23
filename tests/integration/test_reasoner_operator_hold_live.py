@@ -16,7 +16,8 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -76,10 +77,10 @@ def _cleared(node: Any, reason: str, epoch: int) -> None:
     node._on_estop_cleared(EstopCleared(stop_epoch=epoch, reason=reason))
 
 
-def _prompt(node: Any, text: str, source: str = "dashboard") -> None:
+def _prompt(node: Any, text: str, source: str = "dashboard", metadata: str = "") -> None:
     from openral_msgs.msg import PromptStamped
 
-    msg = PromptStamped(text=text)
+    msg = PromptStamped(text=text, metadata_json=metadata)
     msg.header.frame_id = source
     node._on_prompt(msg)
 
@@ -104,29 +105,116 @@ def _stop_and_reset(node: Any) -> None:
     _cleared(node, "estop_reset", _EPOCH + 1)
 
 
-def test_a_plain_new_goal_after_a_stop_replaces_the_mission(node: Any) -> None:
+@pytest.mark.parametrize(
+    ("said", "metadata"),
+    [
+        ("put everything down and go home", '{"new_goal": true}'),
+        ("New goal: put everything down and go home", ""),
+    ],
+    ids=["marked-by-the-sender", "typed"],
+)
+def test_a_marked_goal_after_a_stop_replaces_the_mission(
+    node: Any, said: str, metadata: str
+) -> None:
     node._renderer.mission.record_attempt(rskill_id=_SKILL)
     _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
     _prompt(node, "then stack the plates")  # said while stopped
     _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
     assert '"pick the cube' in (node._renderer.awaiting_operator or ""), "say what continue means"
-    _prompt(node, "put everything down and go home")
+    _prompt(node, said, metadata=metadata)
     assert not node._renderer.operator_hold.held
     [task] = node._renderer.mission.tasks
     assert task.text == "put everything down and go home"
     assert [p.text for p in node._renderer.prompts] == ["put everything down and go home"]
 
 
-@pytest.mark.parametrize("text", ["ok", "no", "don't continue", "continue with the red one"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ok",
+        "don't move",
+        "wait, my hand is in there",
+        "what happened?",
+        "continue with the red one",
+        "put everything down and go home",
+        "nicht bewegen, meine Hand ist noch drin",
+    ],
+)
 def test_an_unclear_reply_after_a_stop_moves_nothing_and_asks_again(node: Any, text: str) -> None:
     _stop_and_reset(node)
     _prompt(node, text)
+    assert "I will not move until you tell me to" in (node._renderer.awaiting_operator or "")
     assert node._renderer.operator_hold.held
     assert node._renderer.mission.active().text.startswith("pick the cube")
     assert text in (node._renderer.awaiting_operator or "")
     _prompt(node, "Continue.")
     assert not node._renderer.operator_hold.held
     assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+def test_a_continue_to_an_old_question_does_not_outlive_a_newer_stop(node: Any) -> None:
+    _stop_and_reset(node)
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 2)
+    _prompt(node, "continue")
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 2)
+    _cleared(node, "estop_reset", _EPOCH + 2)
+    assert node._renderer.operator_hold.held
+    assert '"pick the cube' in (node._renderer.awaiting_operator or "")
+
+
+def test_an_idle_robot_that_was_stopped_starts_only_a_marked_goal(node: Any) -> None:
+    """No mission to go on with, and a warning is still not a goal."""
+    node._renderer.set_mission(None)
+    _stop_and_reset(node)
+    for text in ("wait, my hand is in there", "continue"):
+        _prompt(node, text)
+        assert node._renderer.operator_hold.held and node._renderer.mission is None
+        assert "new goal:" in (node._renderer.awaiting_operator or "")
+    _prompt(node, "new goal: wave")
+    assert not node._renderer.operator_hold.held
+    assert [t.text for t in node._renderer.mission.tasks] == ["wave"]
+
+
+@pytest.mark.parametrize("text", ["don't move", "stack the plates"])
+def test_text_said_while_stopped_does_not_become_the_mission(node: Any, text: str) -> None:
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _prompt(node, text)
+    assert node._renderer.mission.active().text.startswith("pick the cube")
+
+
+@pytest.mark.parametrize("tool", ["abandon_task", "decompose_mission"])
+def test_the_model_cannot_end_the_mission_of_a_stopped_robot(node: Any, tool: str) -> None:
+    from openral_core import AbandonTaskTool, DecomposeMissionTool, GroundedSubtask, WaitTool
+
+    from tests.integration.fakes.fake_llm import FakeToolUseClient
+
+    call = {
+        "abandon_task": AbandonTaskTool(reason="the robot was stopped"),
+        "decompose_mission": DecomposeMissionTool(
+            subtasks=[GroundedSubtask(object_ref="cube", text="lift the cube")]
+        ),
+    }[tool]
+    client = FakeToolUseClient(responses=[call, *[WaitTool()] * 8])
+    node._core._client = client
+    before = [(t.text, t.status) for t in node._renderer.mission.tasks]
+    _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    _spin_until(node, lambda: client.calls > 0 and not node._tick_in_flight)
+    assert [(t.text, t.status) for t in node._renderer.mission.tasks] == before
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _cleared(node, "estop_reset", _EPOCH + 1)
+    assert '"pick the cube' in (node._renderer.awaiting_operator or ""), "the operator is asked"
+
+
+def _spin_until(node: Any, done: Callable[[], bool], timeout_s: float = 10.0) -> None:
+    from rclpy.executors import SingleThreadedExecutor
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    until = time.monotonic() + timeout_s
+    while not done():
+        assert time.monotonic() < until, "timed out"
+        executor.spin_once(timeout_sec=0.05)
+    executor.remove_node(node)
 
 
 def test_the_machine_cascade_cannot_swap_the_mission_the_operator_is_asked_about(
@@ -249,10 +337,14 @@ _TASK = "pick the cube and put it in the box"
 
 def _started(node: Any, *, latched: bool = False) -> None:
     """The kernel is heard, then the router delivers ``--initial-task``."""
-    from openral_msgs.msg import PromptStamped
-
     drop = "DROP_EXTERNAL_ESTOP" if latched else "DROP_NONE"
     _status(node, latched=latched, drop=drop, epoch=_EPOCH)
+    _start_prompt(node)
+
+
+def _start_prompt(node: Any) -> None:
+    from openral_msgs.msg import PromptStamped
+
     msg = PromptStamped(text=_TASK, metadata_json='{"source": "cli", "startup": true}')
     msg.header.frame_id = "openral_prompt_router"
     node._on_prompt(msg)
@@ -273,7 +365,7 @@ def start(tmp_path: Path) -> Iterator[Any]:
     record = tmp_path / "robot.start"
     nodes: list[Any] = []
 
-    def _start(word: str | None, *, hal_mode: str = "real") -> Any:
+    def _start(word: str | None, *, hal_mode: str = "real", keep_record: bool = False) -> Any:
         if word is not None:
             record.write_text(word)
         node = ReasonerNode(
@@ -282,7 +374,10 @@ def start(tmp_path: Path) -> Iterator[Any]:
             tick_hz=0.1,
         )
         nodes.append(node)
-        params = {"hal_mode": hal_mode, "start_record_file": str(record) if word else ""}
+        params = {
+            "hal_mode": hal_mode,
+            "start_record_file": str(record) if word or keep_record else "",
+        }
         for name, value in params.items():
             if node.has_parameter(name):
                 node.set_parameters([Parameter(name, Parameter.Type.STRING, value)])
@@ -326,6 +421,60 @@ def test_a_go_starts_the_robot_once(start: Any) -> None:
     again = start("running")  # the reasoner and the router restart
     _started(again)
     assert again._renderer.operator_hold.held
+
+
+def _asked_first(node: Any) -> bool:
+    said = node._renderer.awaiting_operator or ""
+    return (
+        node._renderer.operator_hold.held
+        and "I will not move until you tell me to" in said
+        and _TASK in said
+    )
+
+
+@pytest.mark.parametrize("seen", ["latched", "only-the-count", "only-the-release"])
+def test_a_go_does_not_outlive_a_stop_before_its_prompt(start: Any, seen: str) -> None:
+    """The person typed the task before the stop; its reset is not a new go."""
+    node = start("go")
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    if seen == "latched":
+        _status(node, latched=True, drop="DROP_EXTERNAL_ESTOP", epoch=_EPOCH + 1)
+    if seen != "only-the-count":
+        _cleared(node, "estop_reset", _EPOCH + 1)
+    if seen != "only-the-release":
+        _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH + 1)
+    _start_prompt(node)
+    assert _asked_first(node)
+    _prompt(node, "continue")
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
+
+
+def test_a_go_does_not_replace_what_a_person_said_after_the_stop(start: Any) -> None:
+    node = start("go")
+    _stop_and_reset(node)
+    _prompt(node, "new goal: wave")
+    _start_prompt(node)
+    assert [t.text for t in node._renderer.mission.tasks] == ["wave"]
+
+
+def test_a_reasoner_restarted_after_the_stop_does_not_find_the_go(start: Any) -> None:
+    """It is a new process that saw no stop; only the record on disk can tell it."""
+    _stop_and_reset(start("go"))
+    again = start(None, keep_record=True)
+    _started(again)
+    assert _asked_first(again)
+
+
+def test_a_typed_start_replaces_the_mission_an_earlier_clean_run_left(start: Any) -> None:
+    from openral_reasoner import MissionState
+
+    node = start("go")
+    node._renderer.set_mission(MissionState.from_prompt("stack the plates"))
+    node._renderer.operator_hold.arm()  # as a restored mission is
+    _started(node)
+    assert not node._renderer.operator_hold.held
+    assert node._renderer.mission.active().text == _TASK
 
 
 def test_an_unattended_start_does_not_replace_a_mission_being_asked_about(start: Any) -> None:
@@ -372,9 +521,13 @@ def test_the_record_says_ended_only_on_a_robot_that_is_not_stopped(
     assert node.record.read_text().strip() == word
 
 
-@pytest.mark.parametrize(("latched", "word"), [(False, "ended"), (True, "running")])
+@pytest.mark.parametrize(
+    ("latched", "then_stopped", "word"),
+    [(False, False, "ended"), (True, False, "running"), (False, True, "running")],
+    ids=["free", "stopped", "stopped-as-it-is-asked-to-end"],
+)
 def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
-    tmp_path: Path, latched: bool, word: str
+    tmp_path: Path, latched: bool, then_stopped: bool, word: str
 ) -> None:
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
@@ -383,25 +536,33 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import DurabilityPolicy, QoSProfile
 
+    # Names of its own: another test on this host and domain must not answer for the reasoner,
+    # nor its kernel be heard.
+    name = f"reasoner_{uuid.uuid4().hex}"
+    topic = f"/{name}/safety_status"
     record = tmp_path / "robot.start"
     record.write_text("running")
+    log = tmp_path / "reasoner.log"
     reasoner = subprocess.Popen(
         [
             sys.executable,
             "-m",
             "openral_reasoner_ros.reasoner_node",
             "--ros-args",
-            *("-r", "__node:=reasoner_process"),
+            *("-r", f"__node:={name}"),
+            *("-r", f"/openral/safety_status:={topic}"),
             *("-p", f"start_record_file:={record}"),
         ],
         env={**os.environ, "OPENRAL_REASONER_MODEL": "qwen3.5-4b"},  # local: needs no key
+        stdout=log.open("w"),
+        stderr=subprocess.STDOUT,
     )
     rclpy.init()
     kernel = rclpy.create_node("test_kernel")
     try:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        status = kernel.create_publisher(SafetyStatus, "/openral/safety_status", qos)
-        change = kernel.create_client(ChangeState, "/reasoner_process/change_state")
+        status = kernel.create_publisher(SafetyStatus, topic, qos)
+        change = kernel.create_client(ChangeState, f"/{name}/change_state")
         assert change.wait_for_service(timeout_sec=60.0)
         request = ChangeState.Request()
         request.transition.id = 1  # configure
@@ -414,13 +575,24 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         deadline = time.monotonic() + 30.0
         while status.get_subscription_count() == 0 and time.monotonic() < deadline:
             time.sleep(0.05)
-        for _ in range(3):
+
+        def _say(latched: bool, epoch: int) -> None:
             drop = SafetyStatus.DROP_EXTERNAL_ESTOP if latched else SafetyStatus.DROP_NONE
-            status.publish(SafetyStatus(latched=latched, drop_reason=drop, stop_epoch=_EPOCH))
+            status.publish(SafetyStatus(latched=latched, drop_reason=drop, stop_epoch=epoch))
+
+        for _ in range(3):
+            _say(latched, _EPOCH)
             time.sleep(0.3)
+        if then_stopped:  # the stop is sent, but not handled, when the request arrives
+            reasoner.send_signal(signal.SIGSTOP)
+            _say(True, _EPOCH + 1)
+            time.sleep(0.2)
         reasoner.send_signal(signal.SIGINT)
-        assert reasoner.wait(timeout=30.0) == 0
-        assert record.read_text().strip() == word
+        reasoner.send_signal(signal.SIGCONT)
+        time.sleep(0.1)
+        reasoner.send_signal(signal.SIGINT)  # Ctrl-C, and the launch passing it on
+        ended = (reasoner.wait(timeout=30.0), record.read_text().strip())
+        assert ended == (0, word), log.read_text()[-4000:]
     finally:
         reasoner.kill()
         reasoner.wait()

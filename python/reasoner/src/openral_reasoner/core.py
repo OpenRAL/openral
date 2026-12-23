@@ -144,10 +144,21 @@ QUIET_SUPPRESSIONS: frozenset[str] = frozenset(
 )
 
 
-#: Tool calls that start motion or change what runs on the robot. None is sent while an
-#: ``OperatorHold`` stands; talking to the operator and reading stay allowed on a latch.
-_HELD_TOOLS: frozenset[str] = frozenset(
-    {"execute_rskill", "lifecycle_transition", "reload_gst_pipeline", "clear_hold"}
+#: The only tool calls sent while an ``OperatorHold`` stands: talk to the operator, look, take
+#: notes. A tool not named here is refused, so a new one is refused by default. Left out on
+#: purpose: whatever starts motion or changes what runs, ``abandon_task`` and
+#: ``decompose_mission`` (the operator is asked about the mission as it stands), and the object
+#: searches (``recall_object``, ``resolve_place``, ``locate_in_view``), whose used-up budget
+#: ends a task.
+_TOOLS_WHILE_HELD: frozenset[str] = frozenset(
+    {
+        "emit_prompt",
+        "wait",
+        "query_scene",
+        "query_task_progress",
+        "memory_search",
+        "memory_write",
+    }
 )
 
 
@@ -845,10 +856,10 @@ class ReasonerCore:
             and hold.generation == prep.hold_generation + 1
         )
         if hold.generation != prep.hold_generation and not (
-            this_stop and call.tool not in _HELD_TOOLS and call.tool != "wait"
+            this_stop and call.tool in _TOOLS_WHILE_HELD and call.tool != "wait"
         ):
             reason = "stopped_in_flight"
-        elif hold.held and call.tool in _HELD_TOOLS:
+        elif hold.held and call.tool not in _TOOLS_WHILE_HELD:
             reason = "operator_hold"
             self._last_seen_seq = prep.seq  # it saw the latch: do not ask again
         else:

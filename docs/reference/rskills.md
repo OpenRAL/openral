@@ -198,7 +198,15 @@ The reasoner also maintains a self-written **`MEMORY.md`** — a persistent sema
 
 `kind: ros_action` rSkills wrap an existing ROS 2 action/service server (MoveIt, Nav2) behind the rSkill contract instead of shipping learned weights — the `RosIntegration` block (see manifest format below) names the package, interface type, and running server, and `ROSActionRskill` builds the client at configure time. They are `role: s1` (actuation) and dispatch through `execute_rskill` + the safety kernel like any policy, but carry **no `model.safetensors`**.
 
-A wrapped server must not move an arm or a gripper itself, because the safety kernel would not see the motion. The runner refuses `control_msgs` (`FollowJointTrajectory`, `GripperCommand`, …), `controller_manager_msgs`, and any `moveit_msgs` interface without a `result_trajectory_field`. Wrap a planner that returns a trajectory; OpenRAL replays it through the kernel.
+A wrapped server must not move the robot where the safety kernel cannot see it, so the runner and the reasoner accept only reviewed interface types and refuse the rest, custom packages included:
+
+| Accepted | On condition |
+|---|---|
+| `moveit_msgs/MoveGroup` | `result_trajectory_field` is set and the goal keeps `planning_options.plan_only: true`: OpenRAL replays the plan through the kernel |
+| `nav2_msgs` `NavigateToPose`, `NavigateThroughPoses`, `FollowWaypoints`, `FollowGPSWaypoints`, `FollowPath`; `DockRobot` and `UndockRobot` (also from `opennav_docking_msgs`) | they drive only the base |
+| `moveit_msgs` `GetMotionPlan`, `GetCartesianPath`; `nav2_msgs` `ComputePathToPose`, `ComputePathThroughPoses`, `SmoothPath`, `IsPathValid`, `Wait` | none: they move nothing |
+
+To add a type, change the lists next to `RosIntegration` in `python/core/src/openral_core/schemas.py` in a reviewed pull request that shows the type starts no motion, or that its motion passes the kernel. A manifest cannot grant it. For an arm or a gripper, wrap a planner that returns a trajectory instead.
 
 | rSkill | Wraps | Targets | License |
 |---|---|---|---|
