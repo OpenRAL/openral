@@ -22,6 +22,7 @@ fall back to the shell-out path.
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterable
 from typing import Any
 
 from openral_observability.rclpy_spin import spin_executor_until_shutdown
@@ -41,6 +42,27 @@ def routers_subscribed(infos: Any, router_node: str) -> int:
         0
     """
     return sum(1 for i in infos or [] if getattr(i, "node_name", "") == router_node)
+
+
+#: The nodes that stop the robot on ``/openral/estop``: the safety kernel and the HAL
+#: (``openral_hal_<robot id>``, the name every deploy gives it).
+_KERNEL_NODE = "openral_safety_kernel"
+_HAL_NODE_PREFIX = "openral_hal_"
+
+
+def stop_receivers(node_names: Iterable[str]) -> list[str]:
+    """The nodes among a topic's subscribers that stop the robot: the kernel and the HAL.
+
+    Any other subscriber (the dashboard's own status node, a bag recorder, ``ros2 topic
+    echo``) stops nothing, so it never confirms an E-STOP.
+
+    Example:
+        >>> stop_receivers(["openral_hal_openarm", "rosbag2_recorder", "openral_safety_kernel"])
+        ['openral_hal_openarm', 'openral_safety_kernel']
+        >>> stop_receivers(["openral_dashboard_safety_status"])
+        []
+    """
+    return sorted({n for n in node_names if n == _KERNEL_NODE or n.startswith(_HAL_NODE_PREFIX)})
 
 
 class EstopPublisher:
@@ -163,8 +185,23 @@ class EstopPublisher:
         return self._estop_pub is not None
 
     def trigger(self) -> bool:
-        """Publish /openral/estop instantly. Returns False if unavailable."""
+        """Publish /openral/estop instantly. Returns False if unavailable.
+
+        ``True`` says it was published, not that anything heard it: see ``stop_receivers``.
+        """
         return self._publish(self._estop_pub)
+
+    def stop_receivers(self) -> list[str]:
+        """The kernel / HAL nodes now matched on ``/openral/estop``; empty when none is.
+
+        Read after ``trigger``, never as a condition for it: discovery may still be running.
+        """
+        if self._estop_pub is None or self._node is None:
+            return []
+        if self._estop_pub.get_subscription_count() == 0:
+            return []
+        infos = self._node.get_subscriptions_info_by_topic(self.ESTOP_TOPIC)
+        return stop_receivers(str(getattr(i, "node_name", "")) for i in infos or [])
 
     @property
     def prompts(self) -> bool:

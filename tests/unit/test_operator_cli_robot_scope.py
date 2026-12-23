@@ -11,6 +11,9 @@ on plain environment dicts, and the real CLI app through Typer's runner.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 from openral_cli import _dds_scope
 from openral_cli.main import app
@@ -72,7 +75,7 @@ def test_a_networked_scope_is_refused_like_the_deploy_refuses_it() -> None:
     assert env == {"ROS_STATIC_PEERS": "10.0.0.5"}  # a refusal leaves the env alone
 
 
-@pytest.mark.parametrize("command", [["prompt", "hi"], ["estop", "reset"]])
+@pytest.mark.parametrize("command", [["prompt", "hi"], ["estop", "reset"], ["dashboard"]])
 def test_the_cli_exits_2_before_touching_ros_on_a_refused_scope(
     command: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -85,6 +88,28 @@ def test_the_cli_exits_2_before_touching_ros_on_a_refused_scope(
     result = CliRunner().invoke(app, [*command, "--robot", "openarm"])
     assert result.exit_code == 2, result.output
     assert _dds_scope.ALLOW_NETWORK_ROS_ENV in result.output
+
+
+def test_the_dashboard_joins_the_robots_graph_and_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started beside a deploy, its E-STOP must land on the deploy's domain, not domain 0."""
+    monkeypatch.setenv("ROS_DOMAIN_ID", "")
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET")
+    for name in (_dds_scope.ALLOW_NETWORK_ROS_ENV, "ROS_LOCALHOST_ONLY", "RMW_IMPLEMENTATION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))  # no enrolment, no account settings
+    # A bad --world-pose ends the command after the scope is joined, before it serves.
+    result = CliRunner().invoke(app, ["dashboard", "--robot", "openarm", "--world-pose", "x"])
+    assert result.exit_code == 2, result.output
+    assert "openral dashboard: ros scope: ROS_DOMAIN_ID=43 (robot 'openarm')" in result.output
+    assert os.environ["ROS_DOMAIN_ID"] == "43"
+
+
+def test_the_stop_confirmation_knows_the_hal_by_the_deploys_name() -> None:
+    from openral_observability.dashboard.estop_publisher import stop_receivers
+
+    assert stop_receivers([_dds_scope.hal_node_name("openarm")]) == ["openral_hal_openarm"]
 
 
 def test_the_hal_node_name_is_the_one_the_deploy_launches() -> None:

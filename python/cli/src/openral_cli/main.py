@@ -3999,6 +3999,16 @@ def dashboard(
             "(the deploy launch passes it, so a deploy without the reasoner has a manifest)."
         ),
     ),
+    robot: str | None = typer.Option(
+        None,
+        "--robot",
+        help=(
+            "The robot id a running deploy was started with (`openral deploy run --robot ID`): "
+            "join its ROS graph, so E-STOP, reset, prompt and jog reach it. Needed when this "
+            "dashboard is not started by that deploy; telemetry alone arrives without it. An "
+            "exported ROS_DOMAIN_ID still wins."
+        ),
+    ),
     log_level: str = typer.Option(
         "warning",
         "--log-level",
@@ -4027,6 +4037,11 @@ def dashboard(
 ) -> None:
     """Serve the OpenRAL live dashboard."""
     import shlex
+
+    from openral_cli._dds_scope import join_robot_scope_or_exit
+
+    # Before any rclpy.init(), and printed: on another domain its E-STOP reaches nothing.
+    join_robot_scope_or_exit("openral dashboard", robot_id=robot)
 
     from openral_core.ros_security import default_operator_enclave
     from openral_observability.dashboard import run_dashboard

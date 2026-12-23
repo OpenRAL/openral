@@ -66,6 +66,9 @@ def ros2_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "    print('Goal accepted with ID: g-1', flush=True)\n"
         "elif sys.argv[1:3] == ['service', 'call']:\n"
         "    print(\"response: success=True, message=''\", flush=True)\n"
+        "elif sys.argv[1:3] == ['topic', 'info']:\n"
+        "    print('Publisher count: 0\\n\\nSubscription count: 1\\n')\n"
+        "    print('Node name: openral_safety_kernel\\n', flush=True)\n"
     )
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")

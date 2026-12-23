@@ -321,7 +321,10 @@ install, no root, and the tunnel survives reboots. See the
 points the dashboard at a local build of the robot UI instead of the released one.
 
 For headless runs use `--no-dashboard`. To run the dashboard on its own, start
-`uv run openral dashboard` (binds `127.0.0.1:4318`), then export
+`uv run openral dashboard --robot so101_follower` (binds `127.0.0.1:4318`) with the
+deploy's robot id. `--robot` puts it on the deploy's `ROS_DOMAIN_ID`; without it the
+page still shows telemetry, but its E-STOP reaches nothing and says "NOT CONFIRMED".
+Then export
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` and
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` for the workload.
 
