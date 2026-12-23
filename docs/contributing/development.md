@@ -118,10 +118,12 @@ The SO-101 bench arm gate is non-motion serial. On the host the arm is plugged i
 
 [`.claude/settings.json`](https://github.com/OpenRAL/openral/blob/master/.claude/settings.json) applies to every contributor who starts Claude Code at the repo root:
 
-- **Deny rules** refuse what cannot be taken back: reading `.env`, private keys or the Hugging Face token, discarding uncommitted work, force-pushing, merging a PR, and publishing to the HF Hub, PyPI, GHCR or GitHub releases. Run those yourself. `git push --force-with-lease` and dry runs of the publishers stay allowed.
+- **Deny rules** refuse what cannot be taken back: reading `.env`, private keys or the Hugging Face token, discarding uncommitted work, force-pushing, and publishing to the HF Hub, PyPI, GHCR or GitHub releases. Run those yourself. `git push --force-with-lease` and dry runs of the publishers stay allowed.
+- **Ask rules** need your approval for merging a PR or changing its auto-merge.
+- **A motion hook** (`.claude/hooks/ask-before-motion.py`) needs your approval for a command that energises or moves a real robot: `openral deploy run`, `connect`, `jog`, `prompt` and `estop reset`, the real bringup launches, commands sent with `ros2`, and the HIL tests that move a joint. Dry runs, read-only HIL tests, publishing `/openral/estop`, and live commands while only a simulated graph runs on the host pass without a prompt. It does not see what a script does inside.
 - **A Stop hook** runs `scripts/check.py` before Claude may end a turn, in cloud sessions only. After three failures in a row it lets Claude stop with a warning.
 
-A Bash rule matches the text of the command, so it catches mistakes, not a determined bypass; the branch ruleset is what protects `master`. Claude cannot edit the settings, the hook or `scripts/check.py`, so a person changes them.
+A Bash rule matches the text of the command, so it catches mistakes, not a determined bypass; the branch ruleset is what protects `master`. Claude cannot edit the settings, the hooks or `scripts/check.py`, so a person changes them.
 
 `python3 scripts/check.py` also works by hand (about 15 s, no `just sync` needed). It is a subset of CI and prints what it left out.
 
