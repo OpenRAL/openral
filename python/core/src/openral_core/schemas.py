@@ -10366,6 +10366,36 @@ reasoner palette, the runner's resolver and its pre-load gate all read this one 
 # treats ``"any"`` in a skill's tags as match-any.
 
 
+#: Wrapped ROS goals that drive only a mobile base, planned on Nav2's costmap. Spin, BackUp and
+#: DriveOnHeading are left out: newer Nav2 lets the goal itself turn their collision checks off.
+_ROS_BASE_GOALS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("nav2_msgs", "NavigateToPose"),
+        ("nav2_msgs", "NavigateThroughPoses"),
+        ("nav2_msgs", "FollowWaypoints"),
+        ("nav2_msgs", "FollowGPSWaypoints"),
+        ("nav2_msgs", "FollowPath"),
+        ("nav2_msgs", "DockRobot"),
+        ("nav2_msgs", "UndockRobot"),
+        ("opennav_docking_msgs", "DockRobot"),
+        ("opennav_docking_msgs", "UndockRobot"),
+    }
+)
+#: Wrapped ROS interfaces that only compute or wait. A plan one returns moves the robot only
+#: when OpenRAL replays it.
+_ROS_MOVES_NOTHING: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("moveit_msgs", "GetMotionPlan"),
+        ("moveit_msgs", "GetCartesianPath"),
+        ("nav2_msgs", "ComputePathToPose"),
+        ("nav2_msgs", "ComputePathThroughPoses"),
+        ("nav2_msgs", "SmoothPath"),
+        ("nav2_msgs", "IsPathValid"),
+        ("nav2_msgs", "Wait"),
+    }
+)
+
+
 class RosIntegration(BaseModel):
     """Wiring for an rSkill that wraps an existing ROS 2 action or service.
 
@@ -10499,30 +10529,42 @@ class RosIntegration(BaseModel):
         return v
 
     @property
-    def moves_joints_itself(self) -> bool:
-        """Whether the wrapped server would move an arm or gripper with no safety-kernel check.
+    def kernel_bypass(self) -> str:
+        """Why the safety kernel might not see the wrapped server's motion; ``""`` when it does.
 
-        True for every controller interface (``control_msgs``,
-        ``controller_manager_msgs``) and for MoveIt unless OpenRAL replays the plan
-        it returns (``result_trajectory_field``). The runner refuses such a skill.
-        Nav2 is not included: a mobile base's own navigation stack is a separate
-        safety boundary.
+        An allowlist of ``(package, interface_type)``: MoveIt ``MoveGroup`` when OpenRAL
+        replays the plan (``ROSActionRskill`` also requires ``plan_only``), Nav2 goals (their
+        twist is the base's own boundary) and interfaces that move nothing. The runner and
+        the reasoner palette refuse every other type. A type joins by a reviewed change to
+        the sets above this class, never by a manifest field: a skill could set that itself.
 
         Example:
             >>> gripper = RosIntegration(
-            ...     package="control_msgs",
-            ...     interface_type="GripperCommand",
-            ...     interface_name="/panda_gripper/gripper_action",
+            ...     package="franka_msgs",
+            ...     interface_type="Grasp",
+            ...     interface_name="/franka_gripper/grasp",
             ...     default_goal_json="{}",
             ... )
-            >>> gripper.moves_joints_itself
+            >>> "not on the reviewed list" in gripper.kernel_bypass
             True
         """
-        if self.package == "moveit_msgs":
-            return self.result_trajectory_field is None or (
-                self.interface_type == "ExecuteTrajectory"
+        wrapped = (self.package, self.interface_type)
+        if wrapped in _ROS_BASE_GOALS or wrapped in _ROS_MOVES_NOTHING:
+            return ""
+        what = f"{self.package}/{self.interface_type} at {self.interface_name!r}"
+        if wrapped == ("moveit_msgs", "MoveGroup"):
+            if self.result_trajectory_field is not None:
+                return ""
+            return (
+                f"{what} has no result_trajectory_field, so OpenRAL would not replay the plan "
+                "through the safety kernel"
             )
-        return self.package in {"control_msgs", "controller_manager_msgs"}
+        return (
+            f"{what} is not on the reviewed list of wrapped ROS interfaces, so the safety "
+            "kernel might not check a motion it starts. Wrap a planner that returns a "
+            "trajectory OpenRAL replays, or add the type to the list in openral_core/schemas.py "
+            "(RosIntegration.kernel_bypass) in a reviewed change"
+        )
 
 
 class DetectorEngine(str, Enum):

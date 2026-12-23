@@ -6279,7 +6279,7 @@ def _check_home_skill(manifest: RSkillManifest, commercial_deployment: bool) -> 
         manifest.kind != "ros_action"
         or ros is None
         or ros.interface_type != "MoveGroup"
-        or ros.result_trajectory_field is None
+        or ros.kernel_bypass
     ):
         raise ROSConfigError(
             f"home_skill_id {manifest.name!r} is not a plan-only MoveIt (MoveGroup) wrapper "
