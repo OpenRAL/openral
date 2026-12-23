@@ -6,6 +6,7 @@ Run with:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -687,7 +688,7 @@ def test_records_too_old_for_the_collector_do_not_block_the_new_ones(
     _stop(emitter)
     collector = PickyCollector(_week)
     sent, problems = _ship(tmp_path, collector)
-    assert sent == 7 and len(collector.got) == 7
+    assert sent == 7 and len(_got(collector)) == 7
     assert len(problems) == 14 and all("timestamp too old" in p for p in problems)
     for _ in range(3):
         _stop(emitter)
@@ -722,11 +723,90 @@ def test_a_record_refused_for_good_does_not_block_the_newer_ones(
         assert set(ids) - refused <= _got(collector)
         emitter.emit(SafetyStopRecord, trigger_source="human", latched=True)
     assert _got(collector) == set(ids) - refused | {list(records(tmp_path, _STOPS))[5].record_id}
-    assert len(collector.got) == len(_got(collector)), "no accepted record goes twice"
+    twice = len(collector.got) - len(_got(collector))
+    assert twice <= (bad == {1, 2}), "only to tell two refusals in a row from an expired token"
     assert all(any(i in p for p in problems) for i in refused)
     refused.clear()  # the collector is updated
     _ship(tmp_path, collector)
     assert _got(collector) == _ids(tmp_path)
+
+
+def test_an_interrupted_ship_loses_no_refused_record(tmp_path: Path) -> None:
+    """Ctrl-C at every request of a run, while it passes, retries or sends records."""
+    for at in range(1, 16):
+        root = tmp_path / str(at)
+        emitter, _ = _emitter(root)
+        ids = [
+            emitter.emit(SafetyStopRecord, trigger_source="kernel", latched=True).record_id
+            for _ in range(8)
+        ]
+        got: set[str] = set()
+        for bad in ({0, 1, 2}, {0, 3, 5}, {8}):
+            asked: list[str] = []
+
+            def refuses(
+                record: dict[str, Any],  # reason: any record
+                bad: set[int] = bad,
+                asked: list[str] = asked,
+            ) -> bool:
+                asked.append(record["record_id"])
+                if len(asked) == at:  # noqa: B023  # reason: called before the next round
+                    raise KeyboardInterrupt
+                return ids.index(record["record_id"]) in bad  # noqa: B023  # reason: as above
+
+            collector = PickyCollector(refuses)
+            with contextlib.suppress(KeyboardInterrupt):
+                _ship(root, collector)
+            got |= _got(collector)
+            segments = sorted(root.rglob("*.jsonl"))
+            assert undelivered(root, segments) >= len(set(ids) - got)
+            assert bool(set(ids) - got) <= bool(unshipped(root, segments)) or not got
+        last = FlakyCollector(ok=100)
+        _ship(root, last)
+        assert got | _got(last) == set(ids)
+
+
+def test_a_run_killed_among_refused_records_keeps_what_it_did(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    ids = [
+        emitter.emit(SafetyStopRecord, trigger_source="kernel", latched=True).record_id
+        for _ in range(160)
+    ]
+    state = tmp_path / "ship.state"
+    seen: list[int] = []
+
+    def refuses(record: dict[str, Any]) -> bool:  # reason: any record
+        seen.append(len(json.loads(state.read_text())["refused"]) if state.exists() else 0)
+        return record["record_id"] in ids[:150]
+
+    _ship(tmp_path, PickyCollector(refuses))
+    assert seen[3] >= 1, "saved after the first acceptance"
+    assert max(seen[:-15]) >= 101, "and every hundred lines, refused or not"
+
+
+def test_a_token_that_expires_during_a_run_makes_no_record_refused(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    ids = [
+        emitter.emit(SafetyStopRecord, trigger_source="kernel", latched=True).record_id
+        for _ in range(50)
+    ]
+    expired = PickyCollector(lambda r: r["record_id"] == ids[0] or len(expired.asked) > 8)
+    _, problems = _ship(tmp_path, expired)
+    assert len(expired.asked) <= 11 and len(problems) <= 3
+    refused = json.loads((tmp_path / "ship.state").read_text())["refused"]
+    assert len(refused) <= 2, "the one that is, and at most one more"
+
+
+def test_an_expired_token_is_reported_with_only_refused_records_left(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(3):
+        _stop(emitter)
+    first = PickyCollector(lambda _: len(first.asked) == 1)
+    assert _ship(tmp_path, first)[0] == 2
+    sent, problems = _ship(tmp_path, PickyCollector(lambda _: True))
+    assert sent == 0 and len(problems) == 1 and "HTTP 400" in problems[0]
+    assert _ship(tmp_path, FlakyCollector(ok=0)) == (0, []), "an outage is no problem"
+    assert _ship(tmp_path, FlakyCollector(ok=9)) == (1, [])
 
 
 def test_a_collector_that_refuses_everything_is_not_sent_everything(tmp_path: Path) -> None:
@@ -939,7 +1019,7 @@ def test_a_killed_ship_resends_a_hundred_records_at_most(tmp_path: Path) -> None
     done = subprocess.run([sys.executable, str(script), str(tmp_path)], env=env, check=False)
     assert done.returncode == -signal.SIGKILL
     late = FlakyCollector(ok=1000)
-    assert _ship(tmp_path, late)[0] == 50
+    assert _ship(tmp_path, late)[0] == 49
 
 
 def _ship_cli(root: Path, url: str) -> tuple[int, str]:
@@ -1096,6 +1176,16 @@ _HOST = "http://otel-collector-1.observability.svc.cluster.local:4318/v1/logs"
         ("Bearer%20orl_s3cret", 300, {"Location": _HOST}, None, f"redirected to {_HOST} (HTTP"),
         ("Bearer%20orl_s3cret", 401, _JSON, {"detail": "no Bearer token"}, ": no Bearer token"),
         ("Bearer%20a.b1.cd.ef", 401, _JSON, {"detail": "a.b1.cd.ef is old"}, ": *** is old"),
+        (
+            401,
+            _JSON,
+            ": no ***",
+        ),
+        (
+            401,
+            _JSON,
+            "Bearer token ***",
+        ),
         (_BASIC, 401, _JSON, {"detail": "robot7, not hunter22"}, ": robot7, not ***"),
         (_BASIC, 401, _JSON, {"detail": "no robot7:hunter22 here"}, ": no *** here"),
         (
