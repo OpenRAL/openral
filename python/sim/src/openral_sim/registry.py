@@ -28,7 +28,8 @@ from collections.abc import Callable, Iterator, Mapping
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, Generic, TypeVar
 
-from openral_core.exceptions import ROSConfigError
+import structlog
+from openral_core.exceptions import ROSConfigError, ROSSafetyViolation
 from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
     from openral_sim.policy import PolicyAdapter
     from openral_sim.rollout import SimRollout
 
+
+_log = structlog.get_logger(__name__)
 
 T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., object])
@@ -58,6 +61,8 @@ class _Registry(Generic[T]):
         # Installed packages (OpenRAL Pro) register more ids here; each entry
         # point names a module whose ``@register`` decorators run on import.
         self._entry_point_group = entry_point_group
+        # Entry-point name -> why its module did not load.
+        self._failed_plugins: dict[str, str] = {}
         self._items: dict[str, Callable[..., T]] = {}
         self._fixed_robots: dict[str, frozenset[str]] = {}
         self._provisioners: dict[str, Callable[[], None]] = {}
@@ -154,16 +159,31 @@ class _Registry(Generic[T]):
 
         ``robocasa/gr1/PnPCupToDrawerClose`` -> ``robocasa/gr1`` ->
         ``robocasa``: a backend family registers once and the task stays
-        data in the id. ``None`` when no prefix is registered.
+        data in the id. ``None`` when no prefix is registered, or when the
+        plugin named after the id (or a longer prefix) is installed but did not
+        load: running the built-in family instead would be the wrong model.
         """
         if name not in self._items and self._entry_point_group is not None:
             # Discover installed ids first, so an exact id registered there wins over a
             # built-in family prefix (``openvla/wam`` must not resolve to ``openvla``).
             group, self._entry_point_group = self._entry_point_group, None
             for ep in entry_points(group=group):
-                ep.load()
+                try:
+                    ep.load()
+                except ROSSafetyViolation:
+                    raise
+                except Exception as exc:  # reason: one broken plugin must not hide the others
+                    reason = f"{type(exc).__name__}: {exc}"
+                    self._failed_plugins[ep.name] = reason
+                    _log.error(
+                        "registry.plugin_unusable",
+                        kind=self._kind,
+                        entry_point=ep.name,
+                        module=ep.value,
+                        error=reason,
+                    )
         key = name
-        while key not in self._items and "/" in key:
+        while key not in self._items and key not in self._failed_plugins and "/" in key:
             key = key.rsplit("/", 1)[0]
         return key if key in self._items else None
 
@@ -285,13 +305,19 @@ class _Registry(Generic[T]):
 
         Raises:
             ROSConfigError: If ``name`` is unknown — the message lists the
-                ids that ARE registered to make typos easy to fix.
+                ids that ARE registered to make typos easy to fix, and any
+                installed plugin that failed to load, with its error.
         """
         key = self._key(name)
         if key is None:
             known = sorted(self._items)
+            failed = "".join(
+                f"; installed plugin {plugin!r} did not load ({reason})"
+                for plugin, reason in sorted(self._failed_plugins.items())
+            )
             raise ROSConfigError(
-                f"unknown {self._kind} id {name!r}; registered ids: {known if known else '<none>'}"
+                f"unknown {self._kind} id {name!r}; registered ids: "
+                f"{known if known else '<none>'}{failed}"
             )
         return self._items[key]
 

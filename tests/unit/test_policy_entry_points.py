@@ -9,6 +9,7 @@ enumeration (installed-package metadata) is substituted, by
 
 from __future__ import annotations
 
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,3 +56,26 @@ def test_an_installed_exact_id_wins_over_a_builtin_family_prefix(
 
     assert fresh.get("zero/wam") is mock._build_zero_policy
     assert fresh.get("zero/other") is mock._build_random_policy
+
+
+def test_a_broken_plugin_hides_nothing_and_never_falls_back_to_the_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh: registry._Registry[PolicyAdapter] = registry._Registry(
+        "policy", entry_point_group="openral.policies"
+    )
+    fresh.register("zero")(mock._build_random_policy)
+    monkeypatch.setattr(registry, "POLICIES", fresh)
+    install_policy_entry_point(tmp_path, monkeypatch, registry, "fake_wam")
+    (healthy,) = registry.entry_points(group="openral.policies")
+    broken = EntryPoint(
+        name="zero/wam", value="openral_no_such_module_xyz", group="openral.policies"
+    )
+    monkeypatch.setattr(registry, "entry_points", lambda group: (broken, healthy))
+
+    assert fresh.get("fake_wam") is mock._build_zero_policy  # listed after the broken one
+    assert fresh.get("zero/other") is mock._build_random_policy
+    for _ in range(2):  # the second lookup gives the same answer as the first
+        with pytest.raises(ROSConfigError, match=r"'zero/wam' did not load \(ModuleNotFound"):
+            fresh.get("zero/wam")
+    assert "zero/wam" not in fresh
