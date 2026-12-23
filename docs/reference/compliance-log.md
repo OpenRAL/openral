@@ -95,7 +95,10 @@ class, and one only when all of this holds:
 - On a robot that ships its log (a collector has accepted at least one record), `ship` has
   delivered everything in it and in the segments before it. `prune` says which ones it keeps for
   this; `prune --include-unshipped` deletes them too. While `ship.state` cannot be read, all are
-  kept.
+  kept. If no collector has ever accepted a record (nobody runs `ship`, or every run was refused),
+  segments past the floor do go: `prune` then warns, on the console and as
+  `compliance_log.undelivered_deleted` in the log, with the number of records it deletes the only
+  copy of.
 
 A record more than 366 days after the newest day of the writer's log, or more than a day before
 it, logs `compliance_log.clock_jump`. Deployer policy may keep a class longer, never shorter.

@@ -107,6 +107,7 @@ __all__ = [
     "records",
     "ship",
     "silent",
+    "undelivered",
     "unshipped",
     "verify",
 ]
@@ -763,8 +764,12 @@ def delete(segments: list[Path]) -> None:
     Callers record each deletion first, as an ``InterventionRecord(intervention_kind=
     "retention_delete")`` with the segment's path under the root as ``diff_ref`` and its
     ``last_line_hash`` as ``before_digest`` (``openral compliance prune`` does). ``verify``
-    reports a segment that is gone without one.
+    reports a segment that is gone without one. Records no collector has are deleted too, with
+    a ``compliance_log.undelivered_deleted`` warning that counts them.
     """
+    for root in dict.fromkeys(seg.parents[2] for seg in segments):
+        if lost := undelivered(root, [seg for seg in segments if seg.parents[2] == root]):
+            _LOG.warning("compliance_log.undelivered_deleted", root=str(root), records=lost)
     for class_dir in dict.fromkeys(seg.parent for seg in segments):
         # A power cut can leave ``head`` on an older line; it must not go with that line.
         if (noted := _read_head(class_dir)) is None:
@@ -943,6 +948,25 @@ def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
         ):
             kept.append(seg)
     return kept
+
+
+def undelivered(root: str | Path, segments: list[Path]) -> int:
+    """How many lines of ``segments`` no collector is known to have: this log is their only copy.
+
+    Unlike ``unshipped``, also for a log no collector ever accepted a record of.
+
+    Example:
+        >>> import tempfile
+        >>> undelivered(tempfile.mkdtemp(), [])
+        0
+    """
+    root = Path(root)
+    state = _ship_state(root) or _ShipState()
+    return sum(
+        len(lines) - state.done(str(seg.relative_to(root)), seg, lines)
+        for seg in segments
+        for lines in [_lines(seg)]
+    )
 
 
 def ship(

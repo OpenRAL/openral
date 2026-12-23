@@ -41,6 +41,7 @@ from openral_observability.compliance_log import (
     records,
     ship,
     silent,
+    undelivered,
     unshipped,
     verify,
 )
@@ -1077,3 +1078,27 @@ def test_a_silent_class_keeps_all_and_prune_says_so(tmp_path: Path) -> None:
     assert silent(tmp_path, today - dt.timedelta(days=100)) == {}
     _stop(emitter)
     assert silent(tmp_path, today) == {}
+
+
+def test_prune_warns_about_records_no_collector_has(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    lines = sum(len(seg.read_bytes().splitlines()) for seg in doomed)
+    _ship(tmp_path, FlakyCollector(ok=0))
+    assert undelivered(tmp_path, doomed) == lines
+    root = ["--root", str(tmp_path)]
+    dry = CliRunner().invoke(app, ["compliance", "prune", "--dry-run", *root])
+    with capture_logs() as logs:
+        result = CliRunner().invoke(app, ["compliance", "prune", *root])
+    for output in (dry.output, result.output):
+        assert f"{lines} of these record(s) never reached a collector" in " ".join(output.split())
+    assert result.exit_code == 0 and not any(seg.exists() for seg in doomed), result.output
+    warned = [e for e in logs if e["event"] == "compliance_log.undelivered_deleted"]
+    assert [e["records"] for e in warned] == [lines]
+
+
+def test_prune_does_not_warn_about_delivered_records(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    assert undelivered(tmp_path, doomed) == 0
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
+    assert "delete recorder" in result.output and "warning" not in result.output

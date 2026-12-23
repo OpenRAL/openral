@@ -35,6 +35,7 @@ from openral_observability.compliance_log import (
     records,
     ship,
     silent,
+    undelivered,
     unshipped,
     verify,
 )
@@ -161,7 +162,8 @@ def prune_command(
     """Delete segments past their retention floor; each deletion is itself recorded.
 
     On a robot that ships its log, a segment with undelivered records stays until they went,
-    and so do the later segments of its chain.
+    and so do the later segments of its chain. Until a collector has accepted a first record
+    nothing is held back: prune then warns with the number of records it deletes the only copy of.
     """
     path = _root(root)
     today = dt.datetime.now(tz=dt.UTC).date()
@@ -182,6 +184,12 @@ def prune_command(
     for seg in doomed:
         name = escape(str(seg.relative_to(path)))
         _console.print(f"{'would delete' if dry_run else 'delete'} {name}")
+    if lost := undelivered(path, doomed):
+        _console.print(
+            f"[yellow]warning:[/yellow] {lost} of these record(s) never reached a collector, so "
+            f"this {'would delete' if dry_run else 'deletes'} their only copy. To keep one, run "
+            "`openral compliance ship`, or `export` before you prune"
+        )
     if dry_run or not doomed:
         return
     emitter = ComplianceEmitter(log=ComplianceLog(path, writer="cli"))
