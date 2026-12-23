@@ -397,6 +397,7 @@ def _build_act(env_cfg: Any) -> _ACTAdapter:
             "act",
             policy,
             repo_id=repo_id,
+            revision=revision,
             onnx_uri=onnx_uri if isinstance(onnx_uri, str) else None,
             device=device,
         )
