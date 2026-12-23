@@ -153,7 +153,7 @@ def _build(family: str, checkpoint: _Checkpoint) -> Any:
     )
 
 
-def _raw_and_returned(family: str, adapter: Any) -> tuple[Any, np.ndarray]:
+def _raw_and_returned(family: str, adapter: Any) -> tuple[Any, np.ndarray[Any, Any]]:
     """Step once; return the policy's own output and what the adapter handed on."""
     raw: list[Any] = []
     select = adapter._policy.select_action
