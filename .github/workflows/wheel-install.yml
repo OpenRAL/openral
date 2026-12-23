@@ -52,8 +52,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: bash scripts/install.sh
+      # Not `openral --version`: 0.4.0 has no such option.
       - name: openral doctor
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          openral --version
           openral doctor
