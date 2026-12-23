@@ -92,6 +92,15 @@ def test_every_package_is_in_the_publish_matrix() -> None:
     )
 
 
+def test_publishing_waits_for_an_unlocked_wheel_install() -> None:
+    """The wheels run against today's PyPI before any of them is published."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/release-pypi.yml").read_text())["jobs"]
+    assert "wheel-install" in jobs["build-and-publish"]["needs"]
+    called = REPO_ROOT / jobs["wheel-install"]["uses"]
+    steps = yaml.safe_load(called.read_text())["jobs"]["built"]["steps"]
+    assert any("tools/check_wheel_install.sh" in s.get("run", "") for s in steps)
+
+
 def _release_please_config() -> dict[str, Any]:
     config: dict[str, Any] = json.loads(
         (REPO_ROOT / "release-please-config.json").read_text(encoding="utf-8")

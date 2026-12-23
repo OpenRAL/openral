@@ -129,8 +129,12 @@ jobs:
       - name: Build docs (mkdocs --strict)
         run: uv run mkdocs build --strict
 
+  # The wheels about to be published, installed unlocked against today's PyPI.
+  wheel-install:
+    uses: ./.github/workflows/wheel-install.yml
+
   build-and-publish:
-    needs: [resolve, precheck]
+    needs: [resolve, precheck, wheel-install]
     runs-on: ubuntu-24.04
     permissions:
       id-token: write   # PyPI trusted publishing — OIDC only, no API token.

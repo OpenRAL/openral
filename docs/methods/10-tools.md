@@ -111,6 +111,9 @@ _Gate for the release-please test short-circuit in `.github/actions/select-tests
 - `violations(base: str, head: str) -> list[str]` — Every way the `base...head` diff goes beyond a release bump. (L82)
 - `main(argv: list[str] | None = None) -> int` — CLI `BASE HEAD`; print each violation, return 1 on any. (L108)
 
+### `tools/check_wheel_install.sh`
+_Builds every `python/*` wheel, installs `openral-cli` from them into a fresh venv without `uv.lock`, then runs `openral --version` and `openral doctor` and imports both OTLP exporters. Catches an unbounded dependency that broke us and a runtime import only the `dev` group provides. Run by `.github/workflows/wheel-install.yml` (packaging PRs, daily, before a release publishes). `UV_TORCH_BACKEND=` (empty) skips the CPU torch index._
+
 ### `tools/audit_sim_configs.py`
 _Real GPU rollout audit for every YAML under `scenes/`. Operator-driven, one episode per config; writes `outputs/audit_sim_configs.json` and prints a Markdown table (`just sim-audit`). Two modes: a full rollout, or `--check-compatibility` for a cheap in-process gate with no subprocess or GPU._
 

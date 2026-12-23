@@ -25,7 +25,7 @@ merge PRs to master  →  release-please computes the bump  →  release PR
 
 2. **The release PR** (`chore(release): vX.Y.Z`) is the human gate. It rewrites every version and `openral-*==` pin and regenerates `CHANGELOG.md`; the changelog body is editable, so curate it there. A second commit, `chore(release): refresh uv.lock for the version bump`, runs `uv lock` (no `--upgrade`) so the lock's workspace versions match. The workflow pins uv to the version that wrote master's lock, because a newer uv re-locks in its own format and `tools/check_release_diff.py` refuses that as more than version churn.
 
-3. **Merging it** tags `vX.Y.Z` and publishes the GitHub release. The tag triggers [`release-pypi.yml`](https://github.com/OpenRAL/openral/blob/master/.github/workflows/release-pypi.yml): the same quality gate as PR CI, then one Trusted Publishing upload per package.
+3. **Merging it** tags `vX.Y.Z` and publishes the GitHub release. The tag triggers [`release-pypi.yml`](https://github.com/OpenRAL/openral/blob/master/.github/workflows/release-pypi.yml): the same quality gate as PR CI, an unlocked install of the built wheels (`tools/check_wheel_install.sh`), then one Trusted Publishing upload per package.
 
 ## CI on the release PR
 
