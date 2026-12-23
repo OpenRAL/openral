@@ -236,10 +236,8 @@ uv run openral rskill list                 # see it in the local registry
 
 Two identifiers: `pi05-pick-cube` is only the **local directory** under
 `rskills/` you chose in step 1. You install the **Hub repo id**, the manifest's
-canonical `name`. For this example that is
-`rskill-pi05-franka_panda-pick_cube`. The scaffolder writes `rskill-pi05-pick-cube`,
-which the publisher accepts but reads as robot `pick`, task `cube`: put the robot tag
-in `name:` before you publish.
+canonical `name`, which the scaffolder builds from the id, the model family and the
+embodiment tag. For this example that is `rskill-pi05-franka_panda-pick_cube`.
 
 `rskill install` needs the full `owner/name`; a bare name fails with an
 `OpenRAL/...` suggestion. `rskill search [QUERY]` takes

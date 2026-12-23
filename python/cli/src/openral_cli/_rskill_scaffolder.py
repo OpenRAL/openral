@@ -25,6 +25,7 @@ from openral_core.schemas import (
     EmbodimentTag,
     RSkillLicensePosture,
     RSkillManifest,
+    expected_repo_name,
 )
 from openral_rskill.loader import rSkill
 from pydantic import ValidationError
@@ -73,8 +74,10 @@ def scaffold_rskill(
 
     Args:
         rskill_id: Local skill id, convention ``<policy>-<task>`` (e.g.
-            ``pi05-pick-cube``). Becomes the ``<repo>`` segment of the
-            generated manifest ``name`` field.
+            ``pi05-pick-cube``). Names the directory; the manifest ``name``
+            is the canonical ``<owner>/rskill-<model>-<robot>-<task>`` built
+            from it, the model family and ``embodiment_tag``
+            (``rskill-pi05-franka_panda-pick_cube``).
         out_dir: Destination directory. The scaffold lands here directly
             (no extra ``rskill_id`` segment is appended).
         owner: HF Hub owner segment for the manifest ``name`` field
@@ -136,7 +139,7 @@ def scaffold_rskill(
     shutil.copytree(src, resolved_out)
 
     try:
-        _rewrite_manifest(
+        name = _rewrite_manifest(
             resolved_out / _MANIFEST_FILENAME,
             rskill_id=rskill_id,
             owner=owner,
@@ -149,6 +152,7 @@ def scaffold_rskill(
             resolved_out / _README_FILENAME,
             rskill_id=rskill_id,
             owner=owner,
+            name=name,
         )
         _validate_scaffold(resolved_out)
     except (ROSConfigError, ValidationError):
@@ -179,8 +183,8 @@ def _rewrite_manifest(
     embodiment_tag: EmbodimentTag,
     family: RSkillFamily | None,
     patch: RSkillPatch | None,
-) -> None:
-    """Rewrite the scaffolded fields in ``rskill.yaml`` in place.
+) -> str:
+    """Rewrite the scaffolded fields in ``rskill.yaml`` in place; return the ``name``.
 
     Application order (lowest → highest precedence):
 
@@ -222,11 +226,15 @@ def _rewrite_manifest(
         not str(raw["source_repo"]).startswith("hf://") or "TEMPLATE" in str(raw["source_repo"])
     ):
         raw["source_repo"] = f"hf://{owner}/{rskill_id}"
+    # ``pi05-pick-cube`` read by position would be robot "pick", task "cube".
+    name = expected_repo_name(RSkillManifest.model_validate(raw))
+    raw["name"] = name
 
     manifest_path.write_text(
         yaml.safe_dump(raw, sort_keys=False, default_flow_style=False),
         encoding="utf-8",
     )
+    return name
 
 
 def _apply_patch(raw: dict[str, object], patch: dict[str, object]) -> None:
@@ -244,12 +252,13 @@ def _apply_patch(raw: dict[str, object], patch: dict[str, object]) -> None:
             raw[key] = value
 
 
-def _rewrite_readme(readme_path: Path, *, rskill_id: str, owner: str) -> None:
+def _rewrite_readme(readme_path: Path, *, rskill_id: str, owner: str, name: str) -> None:
     """Replace ``TEMPLATE_ORG`` / ``TEMPLATE_ID`` sentinels in the README."""
     if not readme_path.is_file():
         return
     text = readme_path.read_text(encoding="utf-8")
-    text = text.replace("TEMPLATE_ORG/rskill-TEMPLATE_ID", f"{owner}/rskill-{rskill_id}")
+    text = text.replace("TEMPLATE_ORG/rskill-TEMPLATE_ID", name)
+    text = text.replace("rskill-TEMPLATE_ID", name.split("/", 1)[1])
     text = text.replace("TEMPLATE_ORG", owner)
     text = text.replace("TEMPLATE_ID", rskill_id)
     readme_path.write_text(text, encoding="utf-8")
