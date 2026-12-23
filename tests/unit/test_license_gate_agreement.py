@@ -52,7 +52,8 @@ def test_palette_offers_only_detectors_whose_node_loads(
     palette = build_tool_palette(
         installed_skills=[skill], robot_capabilities=RobotCapabilities(embodiment_tags=[])
     )
-    offered = [d.rskill_id for d in (*palette.on_demand_detectors, *palette.continuous_detectors)]
+    offered = [d.rskill_id for d in palette.on_demand_detectors]
+    offered += [d.rskill_id for d in palette.continuous_detectors]
     assert offered == ([skill.name] if allow else [])
 
 

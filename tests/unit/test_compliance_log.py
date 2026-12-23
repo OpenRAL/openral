@@ -767,7 +767,7 @@ def test_a_killed_ship_resends_a_hundred_records_at_most(tmp_path: Path) -> None
     script.write_text(
         "import os, signal, sys\n"
         "from openral_observability.compliance_log import ship\n"
-        "from tests.unit.fakes.fake_otlp_exporter import FlakyCollector\n"
+        "from fake_otlp_exporter import FlakyCollector\n"
         "class Killer(FlakyCollector):\n"
         "    def export(self, batch):\n"
         "        if len(self.got) == 230:\n"
@@ -775,7 +775,9 @@ def test_a_killed_ship_resends_a_hundred_records_at_most(tmp_path: Path) -> None
         "        return super().export(batch)\n"
         "ship(sys.argv[1], Killer(ok=1000), resource_attributes={})\n"
     )
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    # By its folder: a dependency may install a ``tests`` package of its own.
+    fakes = str(Path(__file__).parent / "fakes")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([fakes, *sys.path])}
     done = subprocess.run([sys.executable, str(script), str(tmp_path)], env=env, check=False)
     assert done.returncode == -signal.SIGKILL
     late = FlakyCollector(ok=1000)

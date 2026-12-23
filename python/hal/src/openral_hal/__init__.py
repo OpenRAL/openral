@@ -147,7 +147,12 @@ from openral_hal.ur_real import (
 )
 
 if TYPE_CHECKING:
-    from openral_hal.panda_mobile import PANDA_MOBILE_BASE_JOINT_NAMES, PANDA_MOBILE_JOINT_NAMES
+    from openral_hal.panda_mobile import (
+        PANDA_MOBILE_BASE_JOINT_NAMES as PANDA_MOBILE_BASE_JOINT_NAMES,
+    )
+    from openral_hal.panda_mobile import (
+        PANDA_MOBILE_JOINT_NAMES as PANDA_MOBILE_JOINT_NAMES,
+    )
 
 __all__ = [
     "ALOHA_DESCRIPTION",
