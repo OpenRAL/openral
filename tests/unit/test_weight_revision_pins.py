@@ -66,7 +66,7 @@ def test_pinned_reference_and_local_dir_are_quiet(tmp_path: Path) -> None:
 def test_mask_propagator_loads_the_segmenter_skills_pinned_sam2() -> None:
     tree = ast.parse(_PROPAGATOR.read_text(encoding="utf-8"))
     constants_ = {
-        node.targets[0].id: node.value.value
+        node.targets[0].id: str(node.value.value)
         for node in tree.body
         if isinstance(node, ast.Assign)
         and isinstance(node.targets[0], ast.Name)
