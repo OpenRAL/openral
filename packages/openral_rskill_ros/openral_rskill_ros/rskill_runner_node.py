@@ -1117,6 +1117,7 @@ if _ROS2_AVAILABLE:
             # reset lets new goals in, it does not hand the old one the robot back.
             self._stops_latched: int = 0
             self._goal_stops_known: int | None = None
+            self._stops_at_accept: dict[bytes, int] = {}  # by goal id, until it starts
             # ADR-0140: which /openral/estop_cleared may release the latch.
             from openral_core.stop_epoch import StopEpochGate
 
@@ -1278,6 +1279,7 @@ if _ROS2_AVAILABLE:
                 "/openral/execute_rskill",
                 execute_callback=self._execute_cb,
                 goal_callback=self._goal_cb,
+                handle_accepted_callback=self._accepted_cb,
                 cancel_callback=self._cancel_cb,
                 callback_group=self._action_cb_group,
             )
@@ -2009,6 +2011,16 @@ if _ROS2_AVAILABLE:
                 return GoalResponse.REJECT
             return GoalResponse.ACCEPT
 
+        def _accepted_cb(self, goal_handle: ServerGoalHandle) -> None:
+            """Note the stops known when this goal was accepted, then start it.
+
+            A busy executor starts it later: a stop and its reset in between end it too.
+            """
+            self._stops_at_accept[bytes(goal_handle.goal_id.uuid)] = self._stops_latched - int(
+                self._estop_latched
+            )
+            goal_handle.execute()
+
         def _cancel_cb(self, _goal_handle: Any) -> Any:
             """Acknowledge a cancel; the executor drains."""
             with self._goal_lock:
@@ -2023,8 +2035,8 @@ if _ROS2_AVAILABLE:
             (accept/cancel/result stay live meanwhile), so exactly one goal
             ever touches the resident skill at a time.
             """
-            # Before the wait for the previous goal: a stop during it ends this goal too.
-            stops_known = self._stops_latched - int(self._estop_latched)
+            # From its acceptance, so also through the wait for the previous goal.
+            stops_known = self._stops_at_accept.pop(bytes(goal_handle.goal_id.uuid))
             with self._execute_serial:
                 self._goal_stops_known = stops_known
                 try:

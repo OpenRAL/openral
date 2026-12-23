@@ -2617,9 +2617,13 @@ def test_a_goal_that_completes_under_a_latched_estop_is_not_a_success() -> None:
     assert "while a safety stop was latched" in result.failure_reason, result.failure_reason
 
 
-@pytest.mark.parametrize("busy", ["loading", "stepping"])
-def test_a_goal_that_was_stopped_never_moves_after_the_reset(busy: str) -> None:
-    """A stop and its reset both land while the skill loads, or while one step computes.
+@pytest.mark.parametrize("busy", ["queued", "loading", "stepping"])
+def test_a_goal_that_was_stopped_never_moves_after_the_reset(
+    busy: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop and its reset both land while the goal waits to start, loads, or steps.
+
+    Queued: accepted, but the executor is too busy to start it before both.
 
     The guards only read whether a stop is in effect now, so the goal went on after the
     reset and commanded the robot although nobody had asked for motion since the stop.
@@ -2679,6 +2683,21 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(busy: str) -> None:
     goal.rskill_id = "openral/test-slow-skill"
     goal.prompt = "go"
     goal.deadline_s = 3.0
+    waiting: list[Any] = []
+    if busy == "queued":
+        from rclpy.action.server import ServerGoalHandle
+
+        start = ServerGoalHandle.execute
+
+        def _start_later(handle: Any, callback: Any = None) -> None:
+            if started.is_set():
+                start(handle, callback)
+            else:
+                waiting.append(lambda: start(handle, callback))
+                started.set()
+
+        monkeypatch.setattr(ServerGoalHandle, "execute", _start_later)
+
     with _compose_harness(resolver=_resolver) as (executor, runtime, _s, observed):
         rig = _EstopRig(executor, runtime)
         runner = runtime.skill_runner_node
@@ -2698,6 +2717,8 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(busy: str) -> None:
                 "the reset",
             )
             release.set()
+            for start_now in waiting:
+                start_now()
             result = rig.result(handle, 10.0)
             assert not observed["candidate"], "the stopped goal commanded the robot"
             again = rig.send(goal)  # a new goal, after the reset, is a new word
@@ -2710,7 +2731,8 @@ def test_a_goal_that_was_stopped_never_moves_after_the_reset(busy: str) -> None:
 
     assert not result.success
     assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
-    assert "stopped while this goal was running" in result.failure_reason, result.failure_reason
+    said = {"queued": "e-stop latched before the skill loaded"}
+    assert said.get(busy, "stopped while this goal was running") in result.failure_reason
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:
