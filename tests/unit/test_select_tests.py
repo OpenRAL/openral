@@ -152,7 +152,7 @@ def test_cpp_change_selects_only_the_tests_that_read_cpp() -> None:
     [
         "deployments/new_cell.yaml",
         "brand_new_dir/model.bin",
-        "packages/openral_new_pkg/package.xml",
+        "packages/openral_new_pkg/package.xml",  # several [guards] match it; none observes it
     ],
 )
 def test_a_path_nothing_observes_forces_a_full_run(changed: str) -> None:
@@ -199,12 +199,37 @@ def test_a_path_nothing_observes_forces_a_full_run(changed: str) -> None:
             "robots/panda_mobile/robot.yaml",
             "tests/sim/safety/test_kernel_graded_scaling_approach.py",
         ),
+        ("robots/so101_follower/robot.yaml", "python/core/tests/test_asset_resolution.py"),
+        ("scenes/deploy/g1_vln.yaml", "tests/unit/test_all_manifests_validate.py"),
+        ("benchmarks/aloha.yaml", "tests/unit/test_cli_benchmark_run_dry_run.py"),
+        # Rules over a whole tree: the file that breaks one is seldom one its test names.
+        ("packages/openral_hal_node/package.xml", "tests/unit/test_ros_launch_dependencies.py"),
+        (
+            "packages/openral_foxglove_bringup/openral_foxglove_bringup/layout.py",
+            "tests/unit/test_dds_scope_guard.py",
+        ),
+        ("python/hal/pyproject.toml", "tests/unit/test_installer_pins.py"),
+        ("python/sim/src/openral_sim/policies/act.py", "tests/unit/test_wheel_self_contained.py"),
+        ("cpp/opentelemetry_cpp_vendor/package.xml", "tests/unit/test_ros_launch_dependencies.py"),
+        (
+            "packages/openral_hal_unitree/config/h2/policies/agile_velocity.yaml",
+            "tests/unit/test_real_hal_estop_fleet_conformance.py",
+        ),
+        ("tests/unit/test_a_new_ros_test.py", "tests/unit/test_ros_live_targets.py"),
     ],
 )
 def test_a_changed_path_selects_the_tests_that_read_it(changed: str, reader: str) -> None:
     result = select_tests.select(REPO_ROOT, [changed], CONFIG)
     assert not result.full_run, result.full_run_reason
     assert any(reader == tgt or reader.startswith(f"{tgt}/") for tgt in result.targets)
+
+
+def test_every_configured_target_exists() -> None:
+    """A renamed test would leave its trigger selecting nothing."""
+    targets = {
+        t for table in (CONFIG.extra_triggers, CONFIG.guards) for ts in table.values() for t in ts
+    }
+    assert not [target for target in sorted(targets) if not (REPO_ROOT / target).exists()]
 
 
 def test_unattributed_python_source_forces_full_run() -> None:
@@ -237,7 +262,8 @@ def test_deleted_test_file_is_not_emitted_as_target() -> None:
     assert not (REPO_ROOT / rel).exists()
     result = select_tests.select(REPO_ROOT, [rel], CONFIG)
     assert not result.full_run
-    assert result.targets == []
+    assert rel not in result.targets
+    assert all((REPO_ROOT / target).exists() for target in result.targets)
 
 
 def test_ros_package_change_selects_its_test_dir() -> None:
@@ -251,7 +277,7 @@ def test_ros_package_change_selects_its_test_dir() -> None:
 
 def test_fixture_change_triggers_loader_test() -> None:
     result = select_tests.select(REPO_ROOT, ["scenes/kitchen/pick.yaml"], CONFIG)
-    assert "tests/unit/test_examples_sim_configs_load.py" in result.targets
+    assert "tests/unit" in result.targets, "every loader of a scene is a unit test"
 
 
 def test_aloha_sim_test_selects_sim_dependency_lane() -> None:
