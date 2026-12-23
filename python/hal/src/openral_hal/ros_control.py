@@ -611,9 +611,10 @@ class RosControlHAL(HALBase):
         """Return the latest joint state snapshot.
 
         Raises:
-            ROSRuntimeError: If not connected.
-            ROSPerceptionStale: If the last reading is older than
-                ``staleness_limit_s``.
+            ROSRuntimeError: If not connected, or the state lacks one of the
+                robot's joints.
+            ROSPerceptionStale: If any joint's last reading is older than
+                ``staleness_limit_s``, or it has never been read.
 
         Returns:
             Latest ``JointState`` for all joints in ``description.joints``.
@@ -623,6 +624,8 @@ class RosControlHAL(HALBase):
         raw: dict[str, object] = {}
         if self._state_fn is not None:
             raw = self._state_fn()
+            if absent := self._joints_absent_from(raw):
+                raise self._absent_joints_error(absent)
 
         return JointState(
             name=self._joint_names,
@@ -630,6 +633,26 @@ class RosControlHAL(HALBase):
             velocity=_raw_floats(raw, "velocity", n),
             effort=_raw_floats(raw, "effort", n),
             stamp_ns=stamp_ns,
+        )
+
+    def _joints_absent_from(self, raw: dict[str, object]) -> list[str]:
+        """The ros2_control joints ``raw`` does not carry; a state without names is positional.
+
+        A positional state shorter than the robot lacks its last joints.
+        """
+        wanted = self.ros2_control_joint_names()
+        incoming = raw.get("name")
+        if isinstance(incoming, list):
+            heard = {str(n) for n in incoming}
+            return [n for n in wanted if n not in heard]
+        positions = raw.get("position")
+        return wanted[len(positions) if isinstance(positions, list) else 0 :]
+
+    def _absent_joints_error(self, absent: list[str]) -> ROSRuntimeError:
+        return ROSRuntimeError(
+            f"{self._joint_state_topic} is missing {len(absent)} joint(s) "
+            f"declared by '{self.description.name}': {absent}. Check that every "
+            "controller is active — each publishes its own joints."
         )
 
     def _fresh_sample_stamp_ns(self) -> int:
@@ -641,15 +664,22 @@ class RosControlHAL(HALBase):
         """
         self._require_connected("read_state")
         # With a transport attached, age is measured from the arrival of the
-        # newest joint state — the only thing that actually says whether the
-        # robot is still talking to us. Without one, the best available
+        # joint heard longest ago — the only thing that actually says whether
+        # the whole robot is still talking to us. Without one, the best available
         # reference is `connect()`; that is a liveness floor, not a freshness
         # check, and it is why a transport must supply `stamp_fn` on real
         # hardware. A transport that has received nothing yet reports 0.0,
         # which must read as "infinitely stale", never as "fresh at epoch".
         if self._stamp_fn is not None:
             last = self._stamp_fn()
-            age = float("inf") if last <= 0.0 else time.monotonic() - last
+            if last <= 0.0:
+                unheard = self._joints_absent_from(self._state_fn() if self._state_fn else {})
+                raise ROSPerceptionStale(
+                    f"no position has arrived on {self._joint_state_topic} for "
+                    f"{unheard or 'any joint'} of '{self.description.name}': the robot's pose "
+                    "is not known, so nothing is read in its place."
+                )
+            age = time.monotonic() - last
         else:
             age = time.monotonic() - self._last_state_time
         sample_age_s = age if self._stamp_fn is not None else 0.0
@@ -1071,13 +1101,8 @@ class GroupedRosControlHAL(RosControlHAL):
             )
 
         index_of = {str(n): i for i, n in enumerate(incoming)}
-        absent = [n for n in self._ros2_names if n not in index_of]
-        if absent:
-            raise ROSRuntimeError(
-                f"{self._joint_state_topic} is missing {len(absent)} joint(s) "
-                f"declared by '{self.description.name}': {absent}. Check that every "
-                "controller is active — each publishes its own joints."
-            )
+        if absent := self._joints_absent_from(raw):
+            raise self._absent_joints_error(absent)
 
         def _reordered(key: str, *, absent: list[float]) -> list[float]:
             values = raw.get(key)

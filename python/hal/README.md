@@ -246,6 +246,20 @@ An STS3215 enabling torque drives to its
 `Goal_Position := Present_Position`, read back, and refuses the torque-on on a
 mismatch.
 
+## A joint nobody reported is not read as 0.0
+
+`RosControlHAL.read_state` (UR, Franka, Sawyer, OpenArm, dual Rizon, Unitree) returns a pose
+only when every joint in the manifest has its own fresh reading. It raises
+`ROSPerceptionStale`, naming the joints, until each one has been heard, and again when one
+joint goes quiet for longer than `safety.joint_state_staleness_limit_s` while the others keep
+arriving.
+
+On `franka_panda` and `sawyer` this refuses every read today. Their manifests carry a
+synthetic gripper joint (`panda_gripper`, `right_gripper`) that the arm's
+`joint_state_broadcaster` does not publish; it used to read as 0.0. Until those manifests
+map the gripper to a real joint, `hal_mode:=real` publishes no HAL joint state on them.
+Neither has been run on hardware.
+
 ## Partial rows are refused on real hardware
 
 An action row is always full width; `Action.joint_names` says which joints it commands and
