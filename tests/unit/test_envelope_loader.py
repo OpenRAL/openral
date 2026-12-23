@@ -199,6 +199,29 @@ class TestDeployEnvelope:
         with pytest.raises(ROSConfigError, match="deploy envelope"):
             merge_deploy_envelope(robot.safety, SafetyEnvelope(max_force_n=20.0))
 
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"workspace_box_min_xyz": None, "workspace_box_max_xyz": None},
+            {"workspace_box_min_xyz": None},
+            {"workspace_box_max_xyz": None},
+        ],
+        ids=["both", "min", "max"],
+    )
+    def test_a_null_box_cannot_remove_the_robot_box(self, fields: dict[str, None]) -> None:
+        robot = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/so101_follower/robot.yaml"))
+        assert robot.safety.workspace_box_min_xyz is not None
+        with pytest.raises(ROSConfigError, match="deploy envelope sets workspace_box"):
+            merge_deploy_envelope(robot.safety, SafetyEnvelope.model_validate(fields))
+
+    def test_a_null_box_is_accepted_where_the_robot_has_none(self) -> None:
+        robot = RobotDescription.from_yaml(str(_REPO_ROOT / "robots/so101_follower/robot.yaml"))
+        boxless = robot.safety.model_copy(
+            update={"workspace_box_min_xyz": None, "workspace_box_max_xyz": None}
+        )
+        deploy = SafetyEnvelope(workspace_box_min_xyz=None, workspace_box_max_xyz=None)
+        assert merge_deploy_envelope(boxless, deploy).workspace_box_min_xyz is None
+
     def test_robot_deploy_skill_box_intersects_componentwise(self) -> None:
         robot = _toy_robot(workspace_min=(-1.0, -1.0, 0.0), workspace_max=(1.0, 1.0, 1.0))
         deploy = SafetyEnvelope(

@@ -246,13 +246,19 @@ def _check_box_subset(
     skill must declare a workspace **at most as large** as the robot's
     on every axis (i.e. ``skill_min >= robot_min`` and ``skill_max <=
     robot_max`` componentwise). When the robot leaves the box unset, the
-    skill may declare anything (the ceiling is unbounded).
+    skill may declare anything (the ceiling is unbounded). Called only when the
+    skill names the box, so ``None`` on both corners is an explicit ``null``:
+    it would remove the robot's box, and is refused like any other loosening.
     """
-    if skill_min is None and skill_max is None:
-        return
     if robot_min is None or robot_max is None:
         # The robot leaves the box unset: anything goes; nothing to compare.
         return
+    if skill_min is None and skill_max is None:
+        raise ROSConfigError(
+            f"{label} envelope sets workspace_box_{{min,max}}_xyz to null, which removes the "
+            f"robot ceiling {robot_min!r}..{robot_max!r}; loosening rejected. Omit the fields "
+            "to keep the robot's box."
+        )
     if skill_min is None or skill_max is None:
         raise ROSConfigError(
             f"{label} envelope declared one of workspace_box_{{min,max}}_xyz "
