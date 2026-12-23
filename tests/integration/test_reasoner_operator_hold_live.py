@@ -478,6 +478,35 @@ def test_a_go_does_not_count_when_the_kernel_may_have_been_stopped_before(start:
     assert _asked_first(node)
 
 
+@pytest.mark.parametrize("words", ["continue", "yes, go on", "sure, the red one"])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_the_answer_to_a_question_after_the_mission_reaches_the_model(
+    node: Any, words: str, stopped: bool
+) -> None:
+    """Never as a mission; and after a stop a go-on is about the stopped robot, not about this."""
+    node._renderer.set_mission(None)
+    node._renderer.awaiting_operator = "The table is clear. Shall I go on with the second one?"
+    if stopped:
+        _stop_and_reset(node)
+    model = node._tool_use_client
+    before = model.calls
+    said: list[str] = []
+    node._prompt_pub = SimpleNamespace(publish=lambda m: said.append(m.text))
+    _prompt(node, words)
+    if stopped:
+        assert node._renderer.mission is None and node._renderer.operator_hold.held
+        until = time.monotonic() + 0.5
+        _spin_until(node, lambda: time.monotonic() > until)
+        assert model.calls == before
+        return
+    assert (node._renderer.mission is None) is (words != "sure, the red one")
+    _spin_until(node, lambda: model.calls > before)
+    assert words in model.traces[before].context_text
+    if node._renderer.mission is None:
+        _prompt(node, "continue")  # nothing is asked any more
+        assert said == ["Nothing to continue: tell me the task."]
+
+
 @pytest.mark.parametrize("words", ["wave", "new goal: wave"])
 @pytest.mark.parametrize("never_stopped", [True, False])
 def test_a_task_sent_before_the_kernel_is_heard_is_held_after_an_unheard_stop(

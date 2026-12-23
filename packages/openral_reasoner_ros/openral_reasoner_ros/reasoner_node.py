@@ -2831,7 +2831,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         reply = self._read_operator_words(msg) if operator else None
         if operator:
             self._note_operator_spoke(may_release=reply != "unclear")
-        if self._has_nothing_to_continue(msg, source):
+        if not (asked and operator) and self._has_nothing_to_continue(msg, source):
             return
         # Replaced by what the operator says now.
         self._early_start_prompt = None if operator else self._early_start_prompt
@@ -2924,6 +2924,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _has_nothing_to_continue(self, msg: Any, source: str) -> bool:
         """Refuse a plain go-on to a robot with no unfinished mission, and tell the operator.
 
+        Not called when the reasoner had asked the operator something: the model reads the
+        answer then, and it still becomes no mission (``should_rebuild_mission``).
         Not while held: the hold asks its own question. Nothing waits for the answer, so
         ``awaiting_operator`` stays empty: a fleet program would take the robot for blocked.
         """
