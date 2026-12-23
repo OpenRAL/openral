@@ -630,7 +630,7 @@ async def _estop_reset_response(
     # Trigger response renders as `success=True/False, message='…'`.
     accepted = "success=True" in stdout
     if accepted and not _released_since(store, generation):
-        return _stale_release_response(stdout, await _relatch(estop))
+        return _stale_release_response(stdout, await _relatch(estop, store))
     return JSONResponse(
         {
             "ok": accepted,
@@ -650,7 +650,7 @@ def _jog_owner(principal: Principal, client_ip: str) -> str:
 _RELATCH_UNCONFIRMED = " — stopping the robot again was NOT confirmed: press the independent E-STOP"
 
 
-async def _relatch(estop: Any = None) -> str:
+async def _relatch(estop: Any = None, store: Any = None) -> str:
     """Stop again: a release the kernel accepted was not carried through (#847 review).
 
     A newer stop may have reached the kernel first, so the release cleared it there; or the
@@ -658,7 +658,7 @@ async def _relatch(estop: Any = None) -> str:
     runner stay latched. Returns ``""`` when the stop was sent, else a note for the error
     that the operator must stop the robot themselves (#877 review).
     """
-    resp = await _send_estop(estop)
+    resp = await _send_estop(estop, store=store)
     return "" if resp.status_code == http.HTTPStatus.OK else _RELATCH_UNCONFIRMED
 
 
@@ -706,7 +706,7 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         try:
             answer = await asyncio.to_thread(estop.jog_session, service, session_id, 15.0)
         except TimeoutError:
-            note = await _relatch(estop) if service == "/openral/jog_start" else ""
+            note = await _relatch(estop, store) if service == "/openral/jog_start" else ""
             return _error(
                 504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
             ), ""
@@ -734,7 +734,7 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         except TimeoutError:
             proc.kill()
             await proc.wait()
-            note = await _relatch(estop) if service == "/openral/jog_start" else ""
+            note = await _relatch(estop, store) if service == "/openral/jog_start" else ""
             return _error(
                 504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
             ), ""
@@ -749,10 +749,10 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         new_id = match.group(1) if accepted and match else ""
         stdout = _JOG_SESSION_ID.sub("session_id='<held by the dashboard>'", stdout)
     if accepted and service == "/openral/jog_start" and not new_id:
-        note = await _relatch(estop)
+        note = await _relatch(estop, store)
         return _error(502, f"{service} returned no session id: {stdout!r}{note}"), ""
     if accepted and service == "/openral/jog_start" and not _released_since(store, generation):
-        return _stale_release_response(stdout, await _relatch(estop)), ""
+        return _stale_release_response(stdout, await _relatch(estop, store)), ""
     return JSONResponse(
         {
             "ok": accepted,
@@ -837,8 +837,10 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
 _NO_DAEMON = ("--no-daemon", "--spin-time", "2")
 
 #: How long an E-STOP is repeated for the safety kernel before it answers "not confirmed".
-_ESTOP_CONFIRM_S = 1.5
+#: A kernel that was latched already answers with its 1 Hz status, so well over a second.
+_ESTOP_CONFIRM_S = 2.5
 _ESTOP_CONFIRM_POLL_S = 0.1
+_ESTOP_ACK_LOOKS = 10
 #: The same for the ``ros2`` shell-out, whose publisher and graph query each start cold.
 _ESTOP_SHELL_CONFIRM_S = 10.0
 #: How long the shell-out goes on publishing once the kernel is listed: its publisher may match
@@ -861,6 +863,8 @@ def _estop_missing(receivers: list[str], robot_hal: str | None) -> list[str]:
 def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse:
     """503: the stop was published, but ``missing`` is not known to have heard it.
 
+    Nothing missing: the kernel is subscribed, but its status never showed the stop.
+
     Never "failed": discovery may be slow and the stop may still land. What to do comes first:
     the console cuts an error at 200 characters.
     """
@@ -871,26 +875,79 @@ def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse
             "accepted": False,
             "receivers": receivers,
             "missing": missing,
+            "acknowledged": False,
             "error": "E-STOP NOT CONFIRMED: assume the robot moves, use its hardware E-stop. "
-            f"Not on ROS_DOMAIN_ID={domain}: {', '.join(missing)}. "
-            f"Received by: {', '.join(receivers) or 'none'}.",
+            + (
+                f"Not on ROS_DOMAIN_ID={domain}: {', '.join(missing)}. "
+                f"Received by: {', '.join(receivers) or 'none'}."
+                if missing
+                else f"{KERNEL_NODE} is on ROS_DOMAIN_ID={domain} but did not report the stop."
+            ),
         },
         status_code=503,
     )
 
 
-async def _send_estop(estop: Any = None, robot_hal: str | None = None) -> JSONResponse:
-    """Publish ``/openral/estop`` and answer 200 only when the safety kernel is there to latch.
+class _EstopAck:
+    """Whether the safety kernel acknowledged one E-STOP, on ``/openral/safety_status``.
 
-    With ``robot_hal`` the named robot's HAL must be there too (``_estop_missing``). The stop
+    Made before the first copy is published. The kernel publishes its status at once when it
+    latches; already latched, it counts the stop and says so with its next 1 Hz status.
+    """
+
+    def __init__(self, store: TelemetryStore | None) -> None:
+        self._store = store if store is not None and store.safety_status_feed else None
+        self._before = None if self._store is None else self._store.kernel_status
+
+    @property
+    def expected(self) -> bool:
+        """False when nothing here listens to the kernel: then being subscribed must do."""
+        return self._store is not None
+
+    def received(self) -> bool:
+        """True once a status newer than the press shows a stop the kernel counted."""
+        if self._store is None or self._before is None:
+            return False
+        now = self._store.kernel_status
+        if self._before.received == 0:  # the first status ever: it may predate the press
+            self._before = now
+            return False
+        return now.acknowledges_after(self._before)
+
+
+def _estop_confirmed(receivers: list[str], ack: _EstopAck) -> JSONResponse:
+    """200: the kernel acknowledged the stop, or received it and nothing here hears its answer."""
+    return JSONResponse(
+        {
+            "ok": True,
+            "accepted": True,
+            "receivers": receivers,
+            "acknowledged": ack.expected,
+            "detail": "the safety kernel reports the robot stopped"
+            if ack.expected
+            else "E-STOP sent and received by the safety kernel; received, not acknowledged: "
+            "this dashboard has no safety status feed to show the kernel's answer",
+        }
+    )
+
+
+async def _send_estop(
+    estop: Any = None, robot_hal: str | None = None, store: TelemetryStore | None = None
+) -> JSONResponse:
+    """Publish ``/openral/estop`` and answer 200 only when the safety kernel acknowledged it.
+
+    The acknowledgement is the kernel's own status (``_EstopAck``). Without a status feed,
+    the kernel being subscribed is all there is to know: 200 with ``acknowledged`` false. With
+    ``robot_hal`` the named robot's HAL must be there too (``_estop_missing``). The stop
     goes out either way: it is never withheld from a graph that may be another robot's.
 
-    The publish comes first and is never held back by the check. A receiver found after it may
-    have been discovered in between, and the topic is VOLATILE, so the stop is published again
-    until both are known, and once more after that (it is a latch: repeats are harmless).
-    Not within ``_ESTOP_CONFIRM_S``: ``_estop_unconfirmed``, which names who did receive
-    it. A publisher that is missing or raises falls back to the shell-out.
+    The publish comes first and is never held back by the check. The topic is VOLATILE and a
+    receiver may be discovered late, so the stop is published again until it is confirmed (it
+    is a latch: repeats are harmless). Not within ``_ESTOP_CONFIRM_S``: ``_estop_unconfirmed``,
+    which names who did receive it. A publisher that is missing or raises falls back to the
+    shell-out.
     """
+    ack = _EstopAck(store)  # a lock-free read
     sent = False
     if estop is not None and estop.available:
         try:
@@ -898,21 +955,30 @@ async def _send_estop(estop: Any = None, robot_hal: str | None = None) -> JSONRe
         except Exception as exc:  # reason: rclpy raises untyped RCLErrors; a stop has a fallback
             _logger.error("dashboard.estop_publish_failed", error=str(exc))
     if not sent:
-        return await _estop_trigger_response(robot_hal)
+        return await _estop_trigger_response(robot_hal, ack)
     deadline = time.monotonic() + _ESTOP_CONFIRM_S
     try:
         while True:
+            acked = ack.received()
             receivers = estop.stop_receivers()
-            estop.trigger()
+            if acked:  # it received it, whether or not discovery names it yet
+                receivers = sorted({*receivers, KERNEL_NODE})
             missing = _estop_missing(receivers, robot_hal)
-            if not missing:
-                return JSONResponse({"ok": True, "accepted": True, "receivers": receivers})
+            if not missing and acked:
+                return _estop_confirmed(receivers, ack)
+            estop.trigger()
+            if not missing and not ack.expected:
+                return _estop_confirmed(receivers, ack)
             if time.monotonic() >= deadline:
                 break
-            await asyncio.sleep(_ESTOP_CONFIRM_POLL_S)
+            # Repeat at 10 Hz, but look for the acknowledgement more often.
+            for _ in range(_ESTOP_ACK_LOOKS):
+                await asyncio.sleep(_ESTOP_CONFIRM_POLL_S / _ESTOP_ACK_LOOKS)
+                if not acked and ack.received():
+                    break
     except Exception as exc:  # reason: as above; the first publish went out
         _logger.error("dashboard.estop_confirm_failed", error=str(exc))
-        return await _estop_trigger_response(robot_hal)
+        return await _estop_trigger_response(robot_hal, ack)
     _logger.error(
         "dashboard.estop_unconfirmed",
         domain=os.environ.get("ROS_DOMAIN_ID", ""),
@@ -986,7 +1052,9 @@ async def _estop_pub_started(pub: asyncio.subprocess.Process, timeout_s: float) 
     return True
 
 
-async def _estop_trigger_response(robot_hal: str | None = None) -> JSONResponse:
+async def _estop_trigger_response(
+    robot_hal: str | None = None, ack: _EstopAck | None = None
+) -> JSONResponse:
     """Trigger a graph-wide safety e-stop by publishing to ``/openral/estop``.
 
     The C++ safety kernel AND every HAL subscribe to this ``std_msgs/Empty``
@@ -994,9 +1062,11 @@ async def _estop_trigger_response(robot_hal: str | None = None) -> JSONResponse:
     until ``/openral/estop_reset``. No rclpy node here, so it shells out to
     ``ros2 topic pub``, which goes on publishing (a latch: repeats are harmless) until
     ``ros2 topic info`` lists the safety kernel (and ``robot_hal``) among the subscribers and
-    for ``_ESTOP_SHELL_REPEAT_S`` after that. Only then the answer is 200; otherwise, after
+    for ``_ESTOP_SHELL_REPEAT_S`` after that; with a status feed (``ack``), until the kernel
+    acknowledged the stop. Only then the answer is 200; otherwise, after
     ``_ESTOP_SHELL_CONFIRM_S``, it is ``_estop_unconfirmed``.
     """
+    ack = ack or _EstopAck(None)
     ros2 = shutil.which("ros2")
     if ros2 is None:
         return _error(
@@ -1011,13 +1081,21 @@ async def _estop_trigger_response(robot_hal: str | None = None) -> JSONResponse:
         while True:
             # One short look can miss a node an earlier one found: all of this press count.
             receivers = sorted({*receivers, *await _estop_receivers_from_cli(ros2)})
+            acked = ack.received()
+            if acked:
+                receivers = sorted({*receivers, KERNEL_NODE})
             missing = _estop_missing(receivers, robot_hal)
+            if acked and not missing:
+                return _estop_confirmed(receivers, ack)
             if pub.returncode == 0:  # published them all: go on until the kernel is known
                 pub = await _spawn_estop_pub(ros2)
-            if not missing and await _estop_pub_started(pub, max(1.0, deadline - time.monotonic())):
+            started = not missing and await _estop_pub_started(
+                pub, max(1.0, deadline - time.monotonic())
+            )
+            if started and not ack.expected:
                 await asyncio.sleep(0 if pub.returncode == 0 else _ESTOP_SHELL_REPEAT_S)
                 if not pub.returncode:
-                    return JSONResponse({"ok": True, "accepted": True, "receivers": receivers})
+                    return _estop_confirmed(receivers, ack)
             if pub.returncode:
                 stderr = b"" if pub.stderr is None else await pub.stderr.read()
                 return JSONResponse(
@@ -1032,7 +1110,9 @@ async def _estop_trigger_response(robot_hal: str | None = None) -> JSONResponse:
                 )
             if time.monotonic() >= deadline:
                 # Listed, yet our publisher matched nothing: the kernel did not hear it.
-                return _estop_unconfirmed(receivers, missing or [KERNEL_NODE])
+                if not missing and not started:
+                    missing = [KERNEL_NODE]
+                return _estop_unconfirmed(receivers, missing)
             await asyncio.sleep(0.2)
     finally:
         if pub.returncode is None:
@@ -1519,7 +1599,7 @@ async def _run_jog_start(app_state: Any, principal: Principal, client_ip: str) -
     # The kernel released the HAL and runner itself (ADR-0140). A stop recorded while the
     # start was awaited stops it again (which ends its session), as a reset does.
     if not _released_since(app_state.store, generation):
-        note = await _relatch(app_state.estop)
+        note = await _relatch(app_state.estop, app_state.store)
         stdout = str(json.loads(bytes(resp.body)).get("stdout", ""))
         return _stale_release_response(stdout, note)
     app_state.jog_session = (session_id, _jog_owner(principal, client_ip))
@@ -1574,11 +1654,11 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
     if action.kind == "estop":
         # Counted before it is sent: a release awaited across this press is refused.
         app_state.store.note_stop()
-        resp = await _send_estop(app_state.estop, app_state.robot_hal)
+        resp = await _send_estop(app_state.estop, app_state.robot_hal, app_state.store)
         if resp.status_code == http.HTTPStatus.OK:
-            # The kernel heard it, so the latch is set; it stops emitting the safety.check
-            # spans that would otherwise flip the flag. A stop the kernel is not known to
-            # have heard is never shown as one.
+            # The kernel latched (or at least received it, without a status feed); it stops
+            # emitting the safety.check spans that would otherwise flip the flag. A stop
+            # the kernel is not known to have heard is never shown as one.
             app_state.store.set_estopped(True)
         # Announced after the stop, never before: attribution must not delay it.
         _in_background(_announce_operator_action("estop", principal, client_ip))

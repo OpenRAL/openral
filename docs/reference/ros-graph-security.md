@@ -42,8 +42,8 @@ anyone on the same network as the robot host can:
   it came from, and act only if `openral_hal_<robot_id>` is on the joined graph
   (`require_robot_on_graph`, exit 3 otherwise). `openral dashboard --robot <robot_id>`
   joins the same way and prints the scope, but starts even when the robot is not up yet:
-  its E-STOP answers "NOT CONFIRMED" until the safety kernel and
-  `openral_hal_<robot_id>` are on its graph, and it refuses reset, prompt, jog and skills
+  its E-STOP answers "NOT CONFIRMED" until the safety kernel reports
+  the stop and `openral_hal_<robot_id>` is on its graph, and it refuses reset, prompt, jog and skills
   while that HAL is absent (checked at every action, not only at start).
 - Before starting, the deploy refuses a graph that is already occupied
   (`assert_graph_unoccupied`; no env var overrides that). The separate refusal

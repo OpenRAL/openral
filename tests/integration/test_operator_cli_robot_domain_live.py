@@ -326,8 +326,9 @@ def test_a_named_robots_dashboard_never_acts_on_the_robot_that_shares_its_domain
     """`openral dashboard --robot openarm` started first, on a graph where another robot is up."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
-    from openral_msgs.msg import PromptStamped
+    from openral_msgs.msg import PromptStamped, SafetyStatus
     from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile
     from std_msgs.msg import Empty
 
     monkeypatch.setenv("ROS_DOMAIN_ID", _OTHER_DOMAIN)
@@ -384,7 +385,22 @@ def test_a_named_robots_dashboard_never_acts_on_the_robot_that_shares_its_domain
         rclpy.create_node(n)
         for n in ("openral_safety_kernel", "openral_hal_makermods_metal", "openral_prompt_router")
     ]
-    nodes[0].create_subscription(Empty, "/openral/estop", stops.append, 10)
+    status_pub = nodes[0].create_publisher(
+        SafetyStatus,
+        "/openral/safety_status",
+        QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL),
+    )
+
+    def report() -> None:  # the kernel's: at the latch, then at 1 Hz, with its stop count
+        status_pub.publish(SafetyStatus(latched=bool(stops), stop_epoch=100 + len(stops)))
+
+    def on_stop(msg: object) -> None:
+        stops.append(msg)
+        if len(stops) == 1:
+            report()
+
+    nodes[0].create_subscription(Empty, "/openral/estop", on_stop, 10)
+    nodes[0].create_timer(1.0, report)
     nodes[1].create_subscription(Empty, "/openral/estop", lambda _m: None, 10)
     nodes[2].create_subscription(
         PromptStamped, "/openral/prompt_in/dashboard", lambda m: prompts.append(m.text), 10
@@ -408,6 +424,8 @@ def test_a_named_robots_dashboard_never_acts_on_the_robot_that_shares_its_domain
         nodes.append(hal)
         executor.add_node(hal)
         assert _wait_until(lambda: press("estop", {})[0] == 200, timeout_s=15)
+        status, body = press("estop", {})
+        assert (status, body["acknowledged"]) == (200, True), body
         assert press("prompt", {"text": "go"})[0] == 200
         assert _wait_until(lambda: prompts == ["go"]), prompts
     finally:
