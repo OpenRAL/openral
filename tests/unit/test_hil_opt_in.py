@@ -28,7 +28,7 @@ _LAB_SHELL = {
 _RUN = """
 import sys, pytest
 rc = pytest.main(sys.argv[1:])
-print("imported:", [m for m in sys.modules if "hil.test_" in m])
+print("imported:", [m for m in sys.modules if "tests.hil._" in m or "hil.test_" in m])
 sys.exit(rc)
 """
 
@@ -58,11 +58,20 @@ def test_every_hardware_test_is_skipped_and_never_imported(target: str) -> None:
 def test_the_modules_the_motion_hook_lets_an_agent_run_exist_and_need_the_option_too() -> None:
     """The hook lets `just hil <name>` through for these: a rename must not go stale."""
     hook = runpy.run_path(str(_REPO / ".claude/hooks/ask-before-motion.py"))
-    listed = sorted(f"tests/hil/test_{name}.py" for name in hook["READ_ONLY_HIL"])
+    found = {name: list(_REPO.glob(f"tests/*/test_{name}.py")) for name in hook["READ_ONLY_HIL"]}
+    assert [name for name, paths in found.items() if len(paths) != 1] == []
+    # One that turned out to need no robot has moved to another tier: its entry is harmless.
+    listed = sorted(str(path) for (path,) in found.values() if path.parent.name == "hil")
     assert listed
-    assert [path for path in listed if not (_REPO / path).is_file()] == []
     output = _pytest(*listed)
     assert f"\n{len(listed)} skipped in " in output, output
+    assert "imported: []" in output
+
+
+def test_doctest_collection_does_not_import_them() -> None:
+    """`--doctest-modules` adds a second collector per file, helpers included."""
+    output = _pytest("--doctest-modules", "tests/hil")
+    assert f"\n{len(_HIL)} skipped in " in output, output
     assert "imported: []" in output
 
 

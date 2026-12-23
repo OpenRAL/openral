@@ -8,11 +8,13 @@ No file is exempt. ``READ_ONLY_HIL`` in ``.claude/hooks/ask-before-motion.py`` l
 that never energise a motor, so that an agent may run one by name without a prompt. That is not
 the same as harmless when nobody asked: ``test_openarm_deploy.py`` ends by e-stopping the deploy
 it attaches to, and ``test_openarm_can_live.py`` opens the motor bus.
+
+Limit: ``--noconftest`` drops this file, and with it the rule. The per-robot gates still apply.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
 from pathlib import Path
 
 import pytest
@@ -36,6 +38,17 @@ def pytest_pycollect_makemodule(
         return None
     module: _NotAskedFor = _NotAskedFor.from_parent(parent, path=module_path)
     return module
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collect_file(
+    parent: pytest.Collector,
+) -> Generator[None, list[pytest.Collector], list[pytest.Collector]]:
+    """Drop the collectors other plugins add: ``--doctest-modules`` imports every file."""
+    collectors = yield
+    if parent.config.getoption("--hil", default=False):
+        return collectors
+    return [found for found in collectors if isinstance(found, _NotAskedFor)]
 
 
 def _installed_slot_rskill(embodiment: str) -> Path | None:
