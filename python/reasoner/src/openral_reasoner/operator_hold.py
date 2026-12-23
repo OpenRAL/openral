@@ -62,7 +62,7 @@ class OperatorHold:
         return self._generation
 
     def arm(self) -> None:
-        """Hold now (a stop, or an unfinished mission restored after a restart)."""
+        """Hold now: a stop, or an unfinished mission after a restart or a deactivation."""
         self._held = True
         self._generation += 1
 
@@ -71,10 +71,11 @@ class OperatorHold:
 
         A stop count that moved is a stop even when this status is not latched: the stop
         and its reset both happened between two statuses. The first count seen is only the
-        baseline.
+        baseline. An open jog seen while nothing is held is a stop too: it only opens from one.
         """
         newer = stop_epoch > self._epoch
-        stopped = (latched and (newer or not self._held)) or (newer and self._epoch > 0)
+        stopped = (latched and newer) or (newer and self._epoch > 0)
+        stopped = stopped or ((latched or jogging) and not self._held)
         self._epoch = max(self._epoch, stop_epoch)
         self._blocked = latched or jogging
         if stopped:

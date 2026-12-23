@@ -2023,7 +2023,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._liveness_timer = self.create_timer(1.0, self._check_liveness, clock=_STEADY_CLOCK)
         self._is_active = True
         if self._renderer.operator_hold.releasable:
-            self._ask_operator_to_resume("I restarted with an unfinished mission.")
+            self._ask_operator_to_resume("I was switched on with an unfinished mission.")
         self.get_logger().info("on_activate: ticking")
         return TransitionCallbackReturn.SUCCESS
 
@@ -2052,6 +2052,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         self._tick_replays = 0
         # A dispatch waiting for the runner must not fire on a deactivated node.
         self._abandon_execute_server_wait()
+        # Whoever switched it off did not say to go on with the mission on the next activate.
+        mission = self._renderer.mission
+        if mission is not None and mission.active() is not None:
+            self._renderer.operator_hold.arm()
         self.get_logger().info("on_deactivate: stopped")
         return TransitionCallbackReturn.SUCCESS
 

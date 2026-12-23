@@ -252,6 +252,15 @@ def test_the_topics_may_arrive_in_any_order_around_the_prompt() -> None:
     assert not rig.renderer.operator_hold.held
 
 
+def test_a_reasoner_started_during_a_jog_holds() -> None:
+    """A jog only opens from a stop, which this process did not see."""
+    hold = OperatorHold()
+    assert hold.note_status(latched=False, jogging=True, stop_epoch=_EPOCH)
+    assert not hold.release()
+    assert not hold.note_status(latched=False, jogging=False, stop_epoch=_EPOCH)  # Done
+    assert hold.releasable
+
+
 def test_a_reset_with_nothing_latched_holds_nothing() -> None:
     hold = OperatorHold()
     hold.note_release(stop_epoch=_EPOCH, reason="not_latched")  # before any status

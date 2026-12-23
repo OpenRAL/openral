@@ -61,7 +61,8 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   restarted safety kernel counts as a stop. With no prompt for `operator_reply_timeout_s`
   after the reset (or after Done; a jog itself does not count) the mission ends as blocked. A restarted
   reasoner holds every unfinished mission it restores from `ladder_state_path`: it cannot
-  know whether the robot was stopped and reset while it was down.
+  know whether the robot was stopped and reset while it was down. So does one that was
+  deactivated and activated again.
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the

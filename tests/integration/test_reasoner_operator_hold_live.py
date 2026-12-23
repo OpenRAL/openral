@@ -227,3 +227,14 @@ def test_a_restored_mission_waits_for_the_operator(tmp_path: Path, older: bool) 
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_switching_the_reasoner_off_and_on_waits_for_the_operator(node: Any) -> None:
+    node.trigger_deactivate()
+    node.trigger_activate()
+    assert node._renderer.operator_hold.held
+    assert '"pick the cube' in (node._renderer.awaiting_operator or "")
+    node._on_tick(force=True, tier="B", trigger="failure")
+    assert not node._tick_in_flight
+    _prompt(node, "continue")
+    assert not node._renderer.operator_hold.held
