@@ -65,9 +65,12 @@ site/
 *.tmp
 *.bak
 tmp/
-# Claude Code state stays local at every depth; only the repo skills are tracked. They are
-# linked one by one so that a contributor's own .claude/skills/<name>/ survives a pull.
+# Claude Code state stays local at every depth; only the repo settings, hooks and skills are
+# tracked. The skills are linked one by one so that a contributor's own
+# .claude/skills/<name>/ survives a pull.
 **/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
 !/.claude/skills/
 /.claude/skills/*
 !/.claude/skills/robot-bring-up-guide

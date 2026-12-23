@@ -114,6 +114,21 @@ The SO-101 bench arm gate is non-motion serial. On the host the arm is plugged i
 
 `just hil-openarm-deploy`: non-motion, but it attaches to a graph that is not. `openral deploy run` on real OpenArm hardware moves both arms to zero at bringup, unramped. Start the graph yourself, with the cell clear and a hand on the hardware E-stop, then run the gate.
 
+## Claude Code guardrails
+
+[`.claude/settings.json`](https://github.com/OpenRAL/openral/blob/master/.claude/settings.json) applies to every contributor who starts Claude Code at the repo root:
+
+- **Deny rules** refuse what cannot be taken back: reading `.env`, private keys or the Hugging Face token, discarding uncommitted work, force-pushing, and publishing to the HF Hub, PyPI, GHCR or GitHub releases. Run those yourself. `git push --force-with-lease` and dry runs of the publishers stay allowed.
+- **Ask rules** need your approval for merging a PR, changing its auto-merge, a GraphQL call, and `tools/quantize_rskill.py` (it uploads by default).
+- **A motion hook** (`.claude/hooks/ask-before-motion.py`) needs your approval for a command that energises or moves a real robot: `openral deploy run`, `connect`, `jog`, `prompt` and `estop reset`, the real bringup launches, commands sent with `ros2`, and the HIL tests that move a joint. Dry runs, read-only HIL tests, publishing `/openral/estop`, and live commands that can only reach a simulation on this host pass without a prompt. For that last case, start Claude Code with `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` exported: otherwise a live command can reach a robot elsewhere on the network, so it asks. A test run that merely includes `tests/hil/` asks on your machine but not in a cloud session. If the hook cannot run, the command is blocked. It does not see what a script does inside.
+- **A Stop hook** runs `scripts/check.py` before Claude may end a turn, in cloud sessions only. After three failures in a row it lets Claude stop with a warning. It runs the checked-out branch's own script and tests with the session's access, so do not check out a branch you do not trust in a cloud session: read its diff instead.
+
+Personal settings go in `.claude/settings.local.json`. If you already have your own `.claude/settings.json`, move it there **before** you pull the version that tracks this file: git overwrites an ignored file without a warning. The same goes for a local `.claude/skills/<name>/` that has the name of a repo skill: rename it first.
+
+A Bash rule matches the text of the command, so it catches mistakes, not a determined bypass; the branch ruleset is what protects `master`. Claude cannot edit the settings, the hooks or `scripts/check.py`, so a person changes them.
+
+`python3 scripts/check.py` also works by hand (about 15 s, no `just sync` needed). It is a subset of CI and prints what it left out.
+
 ## Pull requests
 
 1. Branch: `git switch -c feat/your-feature`.
