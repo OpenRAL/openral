@@ -424,6 +424,9 @@ class TelemetryStore:
         # (``set_safety_status``): a release awaited across a newer stop must not clear it
         # (``clear_estopped_if``, and the HAL release in ``app``).
         self._estop_generation = 0
+        # When the newest stop was recorded (wall clock, as span times are): a clean
+        # ``safety.check`` that began before it says nothing about the latch since.
+        self._last_stop_unix = 0.0
         # #847: the safety kernel's recent jog verdicts by the sender's step id (``jog_verdict``),
         # the oldest dropped past ``_JOG_VERDICTS_KEPT``.
         self._jog_verdicts: dict[str, tuple[bool, str]] = {}
@@ -689,7 +692,7 @@ class TelemetryStore:
         with self._lock:
             self._topics["safety"]["estopped"] = bool(value)
             if value:
-                self._estop_generation += 1
+                self._count_stop()
             payload = self._snapshot_locked()
         self._publish(payload)
 
@@ -713,7 +716,12 @@ class TelemetryStore:
         a pending release is never refused by a repeat.
         """
         with self._lock:
-            self._estop_generation += 1
+            self._count_stop()
+
+    def _count_stop(self) -> None:
+        """One more stop, now (lock held)."""
+        self._estop_generation += 1
+        self._last_stop_unix = time.time()
 
     @property
     def estop_generation(self) -> int:
@@ -860,7 +868,7 @@ class TelemetryStore:
             if latched:
                 self._topics["safety"]["estopped"] = True
                 if not was_latched:  # a new stop: a release awaited across it must not clear it
-                    self._estop_generation += 1
+                    self._count_stop()
             elif was_latched:
                 self._topics["safety"]["estopped"] = False
             payload = self._snapshot_locked()
@@ -1571,10 +1579,16 @@ class TelemetryStore:
             # `estop_latched` early). The null client is excluded (emits
             # "info" unconditionally, runner/safety.py) so it can't be
             # mistaken for evidence of a clear.
+            # Spans arrive in batches, seconds late: a pass whose check began before the
+            # newest stop never clears it.
+            began_unix = ts_unix - duration_ms / 1000.0
             if severity == "violation":
                 self._topics["safety"]["estopped"] = True
-            elif severity == "info" and attrs.get(semconv.SAFETY_KERNEL) != (
-                semconv.SAFETY_KERNEL_NULL
+                self._last_stop_unix = max(self._last_stop_unix, min(began_unix, time.time()))
+            elif (
+                severity == "info"
+                and attrs.get(semconv.SAFETY_KERNEL) != semconv.SAFETY_KERNEL_NULL
+                and began_unix >= self._last_stop_unix
             ):
                 self._topics["safety"]["estopped"] = False
             if severity == "violation":
