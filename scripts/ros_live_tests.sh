@@ -405,6 +405,7 @@ ISOLATED_TARGETS=(
     # OPENRAL_TEST_ROS_LIVE gate, not ROS_DISTRO, importorskip or find_spec.
     packages/openral_hal_node/test/test_lifecycle_joint_state_stamp.py
     packages/openral_perception_ros/test/test_detector_continuous_leg_gate.py
+    packages/openral_perception_ros/test/test_license_refusal_is_logged.py
     packages/openral_prompt_router/test/test_prompt_router_lifecycle.py
     packages/openral_rskill_ros/test/test_deploy_e2e_mjcf_dof_guard.py
     packages/openral_rskill_ros/test/test_deploy_e2e_nav2_gate.py

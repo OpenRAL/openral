@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import tomllib
 
 REPO = Path(__file__).resolve().parents[2]
@@ -73,6 +74,8 @@ def test_openral_hal_imports_without_a_checkout(tmp_path: Path) -> None:
 import openral_hal, openral_hal.panda_mobile as pm
 from openral_core.exceptions import ROSConfigError
 assert openral_hal.__file__.startswith({str(tmp_path)!r}), openral_hal.__file__
+from openral_hal import *
+from openral_hal.panda_mobile import *
 try:
     pm.PANDA_MOBILE_DESCRIPTION
 except ROSConfigError as exc:
@@ -90,6 +93,14 @@ except ROSConfigError as exc:
     )
     assert run.returncode == 0, run.stderr
     assert "ships with the OpenRAL repository" in run.stdout
+
+
+@pytest.mark.parametrize("module", ["__init__", "panda_mobile"])
+def test_a_type_checker_does_not_see_the_module_getattr(module: str) -> None:
+    """Seen, it gives every misspelled or removed ``openral_hal`` name type ``object``."""
+    path = REPO / "python/hal/src/openral_hal" / f"{module}.py"
+    top_level = ast.parse(path.read_text(encoding="utf-8")).body
+    assert "__getattr__" not in {n.name for n in top_level if isinstance(n, ast.FunctionDef)}
 
 
 def test_the_panda_mobile_constants_still_import_from_a_checkout() -> None:

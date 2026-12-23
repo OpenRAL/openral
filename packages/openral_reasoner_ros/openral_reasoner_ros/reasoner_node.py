@@ -85,6 +85,7 @@ from openral_core import (
     WaitTool,
     allowed_rskills_from_env,
     assert_vla_reward_fits,
+    commercial_deployment_from_env,
     control_modes_for_representation,
     detect_gpu_vram_gb,
     is_collective_target,
@@ -1531,6 +1532,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     ) -> TransitionCallbackReturn:
         """Build the tool-use client + subscribers; no ticking yet."""
         del state
+        commercial_deployment_from_env()  # neither yes nor no: refused, not an empty palette
         if (
             IDLPromptStamped is None
             or IDLFailureTrigger is None

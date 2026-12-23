@@ -35,6 +35,7 @@ from openral_core import (
     RSkillManifest,
     TaskSpace,
     casefold_rskills,
+    license_blocks_loading,
     rskill_listed,
     rskill_matches_robot,
     task_space_compatible,
@@ -580,6 +581,9 @@ def build_tool_palette(
         # tool, but as coverage the LLM reads from world state — so it can reserve
         # the on-demand ``locate_in_view`` locator for objects outside that bank.
         if skill.kind == "detector":
+            # Its node refuses these weights here, so the planner must not count on it.
+            if license_blocks_loading(skill.license, commercial_deployment=commercial_deployment):
+                continue
             if skill.detector is not None and skill.detector.mode is DetectorMode.CONTINUOUS:
                 continuous_detectors.append(
                     ContinuousDetectorEntry(

@@ -50,7 +50,8 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
 
     Raises:
         ROSConfigError: If the manifest is not a ``kind: segmenter`` with a
-            ``segmenter`` block, or names an engine with no backend.
+            ``segmenter`` block, names an engine with no backend, or a commercial
+            deployment may not load the weights' license.
 
     Example:
         >>> from openral_core import RSkillManifest

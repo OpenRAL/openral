@@ -179,8 +179,9 @@ def build_manifest_detector(
         backend exposes ``detect(frame_bgr, width, height, sensor_id)``.
 
     Raises:
-        ROSConfigError: If the manifest is not a detector, or an ONNX runtime is
-            requested without an ``onnx_path``.
+        ROSConfigError: If the manifest is not a detector, an ONNX runtime is
+            requested without an ``onnx_path``, or a commercial deployment may not
+            load the weights' license.
     """
     if manifest.kind != "detector" or manifest.detector is None:
         raise ROSConfigError(
