@@ -149,6 +149,9 @@ def default_compliance_dir() -> Path:
     return Path(state) / "openral" / "compliance"
 
 
+_PRUNE_WRITER = "cli"
+"""The writer whose trace holds the ``retention_delete`` records (``openral compliance prune``)."""
+
 _CLOCK_JUMP_DAYS = 366
 """A gap in the log longer than this may be a wrong clock as well as a robot that was off."""
 
@@ -442,8 +445,8 @@ class _Deletions:
     Attributes:
         segments: Per ``<writer>/<class>``: the day of each deleted segment, and the hash of its
             last line (``None``: an earlier release recorded it, or it had no line).
-        since: Retention has deleted the trace records of the days before this one, and with them
-            maybe the record of a deletion.
+        since: Retention has deleted the ``cli`` writer's trace records of the days before this
+            one, and with them maybe the record of a deletion. Empty when it deleted none.
     """
 
     segments: dict[str, dict[str, str | None]]
@@ -461,12 +464,10 @@ class _Deletions:
             ):
                 gone = Path(r.diff_ref)
                 segments.setdefault(str(gone.parent), {})[gone.stem] = r.before_digest
-        since = (
-            next((seg.stem for seg in _segments(d)), "9999-12-31")
-            for c, d in _class_dirs(root)
-            if c is trace and (d / "pruned").exists()
-        )
-        return cls(segments, max(since, default=""))
+        recorder = root / _PRUNE_WRITER / trace.value
+        if not (recorder / "pruned").exists():
+            return cls(segments, "")
+        return cls(segments, next((seg.stem for seg in _segments(recorder)), "9999-12-31"))
 
     def of(self, class_dir: Path) -> dict[str, str | None]:
         """The recorded deletions of one class directory."""
@@ -474,7 +475,15 @@ class _Deletions:
 
     def explain(self, class_dir: Path, day: str) -> bool:
         """Whether retention deleted the segment of ``day``, as far as the records still tell."""
-        return day in self.of(class_dir) or day < self.since
+        if day in self.of(class_dir):
+            return True
+        if not self.since:
+            return False
+        # Its deletion was recorded once it was past the floor, so a record from before
+        # ``since`` can only be about a segment that much older.
+        floor = _keep_days(RetentionClass(class_dir.name), None)
+        since, segment = dt.date.fromisoformat(self.since), dt.date.fromisoformat(day)
+        return (since - segment).days > floor
 
     def unexplained(self, class_dir: Path, first_link: str) -> bool:
         """Whether more is gone before the first line left, whose ``prev_hash`` this is.
@@ -782,11 +791,12 @@ def _ends(started: list[dt.date]) -> list[dt.date]:
 def delete(segments: list[Path]) -> None:
     """Delete segments ``prunable`` returned, marking their classes as pruned for ``verify``.
 
-    Callers record each deletion first, as an ``InterventionRecord(intervention_kind=
-    "retention_delete")`` with the segment's path under the root as ``diff_ref`` and its
-    ``last_line_hash`` as ``before_digest`` (``openral compliance prune`` does). ``verify``
-    reports a segment that is gone without one. Records no collector has are deleted too, with
-    a ``compliance_log.undelivered_deleted`` warning that counts them.
+    Callers record each deletion first, in the log of the writer ``cli``, as an
+    ``InterventionRecord(intervention_kind="retention_delete")`` with the segment's path under
+    the root as ``diff_ref`` and its ``last_line_hash`` as ``before_digest`` (``openral
+    compliance prune`` does). ``verify`` reports a segment that is gone without one. Records no
+    collector has are deleted too, with a ``compliance_log.undelivered_deleted`` warning that
+    counts them.
     """
     for root in dict.fromkeys(seg.parents[2] for seg in segments):
         if lost := undelivered(root, [seg for seg in segments if seg.parents[2] == root]):

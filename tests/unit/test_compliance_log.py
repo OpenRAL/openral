@@ -1144,3 +1144,30 @@ def test_records_0_4_0_wrote_to_a_file_without_a_day_are_named(tmp_path: Path) -
     _cut(seg, 1)
     (seg.parent / "head").unlink()
     assert any(str(other) in p and "2 record(s)" in p for p in verify(tmp_path))
+
+
+@pytest.mark.parametrize("pruned", ["recorder", "cli"])
+def test_a_missing_segment_whose_deletion_would_still_be_recorded(
+    tmp_path: Path, pruned: str
+) -> None:
+    """Retention took old trace records: the recorder's, or `cli`'s from before this deletion."""
+    seg = _pruned_once(tmp_path)[0]
+    _without_digests(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    trace = tmp_path / pruned / RetentionClass.MR_TRACE_5Y.value
+    trace.mkdir(parents=True, exist_ok=True)
+    (trace / "pruned").touch()
+    if pruned == "recorder":
+        _emitter(tmp_path)[0].emit(
+            InterventionRecord,
+            intervention_kind="estop_reset",
+            actor=Actor(channel_label="pendant"),
+            channel="pendant",
+            legitimate=None,
+        )
+    else:  # its oldest trace is from the day after the segment, too early to delete it
+        (old,) = trace.glob("*.jsonl")
+        day = dt.date.fromisoformat(seg.stem) + dt.timedelta(days=1)
+        old.rename(old.with_name(f"{day}.jsonl"))
+    seg.unlink()
+    assert any(str(seg) in p and "now missing" in p for p in verify(tmp_path))
