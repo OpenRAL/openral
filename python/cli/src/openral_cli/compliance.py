@@ -158,14 +158,16 @@ def prune_command(
 ) -> None:
     """Delete segments past their retention floor; each deletion is itself recorded.
 
-    On a robot that ships its log, a segment with undelivered records stays until they went.
+    On a robot that ships its log, a segment with undelivered records stays until they went,
+    and so do the later segments of its chain.
     """
     path = _root(root)
     doomed = prunable(path, dt.datetime.now(tz=dt.UTC).date())
     if not include_unshipped:
         for seg in unshipped(path, doomed):
             _console.print(
-                f"keep {escape(str(seg.relative_to(path)))}: it has records not shipped yet"
+                f"keep {escape(str(seg.relative_to(path)))}: it, or a segment before it, has "
+                "records not shipped yet"
             )
             doomed.remove(seg)
     for seg in doomed:

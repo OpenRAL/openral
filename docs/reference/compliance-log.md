@@ -35,14 +35,14 @@ five-year duty outlives most SD cards.
 ```
 <root>/
   hold                                  present → nothing is deleted (legal hold)
-  ship.state                            what `ship` has sent, per segment
+  ship.state                            what `ship` has delivered: lines per segment, hash of the last
   <writer>/                             one per recording process: recorder, runtime, cli
     <retention_class>/
       <YYYY-MM-DD>.jsonl                one record per line, UTC day of the record
       <YYYY-MM-DD>.quarantine           a torn last line found after a power cut
       pruned                            retention has deleted older segments
       head                              hash of the newest line
-      lost_tail                         newest lines found missing at a start, by hash
+      lost_tail                         newest lines found missing at a start: hash and segment day
 ```
 
 Each line is `{"prev_hash": "<sha256 of the previous line>", "record": {...}}`. The chain
@@ -51,8 +51,10 @@ record carries the `stream_id` of the process that wrote it and a gap-free `seq`
 stream. So an edited, deleted or reordered line breaks a chain, and a missing record leaves a
 `seq` gap — `openral compliance verify` reports both. Nothing follows the newest line, so its
 hash is also kept in `head`: `verify` reports newest lines that `head`, or `ship.state`, knew
-and the segments no longer hold. It also reports a `pruned` marker without the
-`retention_delete` record a prune leaves.
+and the segments no longer hold, until the segment they were lost from passes its retention. It
+also reports a `pruned` marker without the `retention_delete` record a prune leaves, and a
+`ship.state` it cannot read. Another `*.jsonl` file in a class folder, one whose name is not a
+day, is not part of the log and is ignored.
 
 **What a log on the robot cannot show.** The chain has no key. Someone who can write to the
 directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find
@@ -76,12 +78,24 @@ other classes can lose their last seconds, which `verify` then reports as missin
 | `incident_10y` | 3653 days | security incidents |
 | `telemetry_raw` | 90 days (default) | — |
 
-A segment is deleted only once its whole day, and the day it was last written, are older than
-its class's floor: a robot that boots with a wrong clock (no RTC, before NTP) dates fresh
-records years back. A record far ahead of or behind the class's newest day logs
-`compliance_log.clock_jump`. Records dated in the future are kept until that day has passed too. Deployer policy
-may keep a class longer, never shorter. While `<root>/hold` exists nothing is deleted
-(AI Act Art. 73(6): no alteration before the authorities are informed of a serious incident).
+A robot that boots with a wrong clock (no RTC, before NTP) dates fresh records years back, so
+the day in a segment's name does not decide alone. `prune` deletes the oldest segments of a
+class, and one only when all of this holds:
+
+- The **next** segment of its class was started longer ago than the floor: the records are older
+  than that, whatever their own day says. The day the file was last written must be, too.
+- No gap of more than 366 days follows it, up to today, or the day after the last such gap is
+  itself past the floor. A gap that long can be a clock that was set. A class that was really
+  silent for over a year therefore keeps its older segments until its next record passes the floor.
+- It is not the segment with the class's newest line. That one always stays.
+- On a robot that ships its log (a collector has accepted at least one record), `ship` has
+  delivered everything in it and in the segments before it. `prune` says which ones it keeps for
+  this; `prune --include-unshipped` deletes them too. While `ship.state` cannot be read, all are
+  kept.
+
+A record more than 366 days after the newest day of the writer's log, or more than a day before
+it, logs `compliance_log.clock_jump`. Deployer policy may keep a class longer, never shorter.
+While `<root>/hold` exists nothing is deleted (AI Act Art. 73(6): no alteration before the authorities are informed of a serious incident).
 Every deletion is itself recorded as an `intervention` record (`retention_delete`).
 
 Personal data is minimised at the source: operators appear only as a pseudonymous
@@ -129,8 +143,8 @@ free. On `deploy run` the recorder is required: a deploy whose recorder cannot s
 | `inventory [--live]` | The last recorded software inventory (or this host now); safety software marked with its digest |
 | `export --out bundle.tar.gz [--class C …] [--since YYYY-MM-DD]` | Whole segments for an authority; the recipient can run `verify --partial` on the unpacked bundle |
 | `hold true\|false` | Legal hold on or off |
-| `prune [--dry-run]` | Delete what is past retention, recording each deletion |
-| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it stops there, names the record and tries again next time) or a line is unreadable (named on every run; the lines after it still go). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
+| `prune [--dry-run] [--include-unshipped]` | Delete what is past retention, recording each deletion. Segments with undelivered records stay on a robot that ships its log, unless `--include-unshipped` |
+| `ship [--endpoint URL --serial S --org O]` | Send not-yet-shipped records to an OTLP collector; resumes after an outage, never re-sends an accepted record. Exit 1 when the collector refused a record (it stops there, names the record and tries again next time), a line is unreadable (named on every run; the lines after it still go), or shipped lines are missing (named by the run that finds it; `verify` keeps reporting it). Exit 0 when the collector cannot be reached or is busy: run it again. Exit 2 on a protocol or URL it cannot use |
 
 All take `--root` (default `$OPENRAL_COMPLIANCE_DIR`). `ship` reads the standard
 `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_PROTOCOL` variables, so a bearer token
@@ -143,6 +157,12 @@ rejected records. A rejected record, an expired token (401), a wrong path (404),
 Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
 retry), pass as an outage.
+
+`ship.state` remembers the hash of the last delivered line of each segment. When that line is not
+where it was (a power cut took it, and new records may be in its place), `ship` sends the segment
+again from its first line; the receiver drops duplicates by `record_id`. The state is saved every
+100 records, so a killed run re-sends at most that many. If the file is damaged, `ship` says so and
+sends everything again. A `ship.state` from an earlier release goes on where it was.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.

@@ -1160,22 +1160,22 @@ _Compliance records out as OTLP log records (issue #467)._
 ### `python/observability/src/openral_observability/compliance_log.py`
 _The on-robot compliance log: append-only, hash-chained JSONL per writer and retention class (issue #469). `<root>/<writer>/<class>/<YYYY-MM-DD>.jsonl`, each line `{"prev_hash", "record"}`._
 
-- `const COMPLIANCE_DIR_ENV: str = "OPENRAL_COMPLIANCE_DIR"` (L86) — set → the log is on; the deploy launch always sets it on real hardware.
-- `const GENESIS: str` (L89) — `"0" * 64`, the `prev_hash` of a writer-class's first line.
-- `const RAW_TELEMETRY_DAYS: int = 90` (L92) — default keep for `telemetry_raw`, which has no floor.
-- `default_compliance_dir() -> Path` (L108) — `$OPENRAL_COMPLIANCE_DIR`, else `$XDG_STATE_HOME/openral/compliance`.
-- `class ComplianceLog` (L175) — One process's writer (`writer=` `recorder` / `runtime` / `cli`), so two processes never fork a chain; opening quarantines a torn tail to `<segment>.quarantine`.
-  - `append(record) -> None` (L242) — One `O_APPEND` write, fsync'd for the safety / trace / incident classes; `OSError` propagates.
-  - `from_env(*, writer) -> ComplianceLog | None` [@classmethod] (L208) — The log at `$OPENRAL_COMPLIANCE_DIR`, `None` when unset.
-- `records(root, cls) -> Iterator[ComplianceRecord]` (L314) — Every record of a class, all writers; a line that is not a record is skipped with a warning.
-- `heads(root) -> dict[str, tuple[int, str]]` (L329) — Lines and newest-line hash per `<writer>/<class>`, to note down off the robot (`verify` prints them).
-- `verify(root, *, partial=False) -> list[str]` (L349) — `partial` (an `export` of some classes or days) skips first links and `seq` gaps. Broken `prev_hash` links, non-record lines, quarantined tails, newest lines missing against `head` / `ship.state`, a `pruned` marker without its `retention_delete` record, and (unless retention pruned something) `seq` gaps per `stream_id`.
-- `hold(root, *, on) -> None` (L449) — Legal hold on the whole log (AI Act Art. 73(6)); `prunable` returns nothing while held.
-- `prunable(root, today, keep_days=None) -> list[Path]` (L459) — Segments past `max(RETENTION_FLOOR_DAYS, keep_days)`, by their day and by when they were last written; a floor never shrinks.
-- `delete(segments) -> None` (L483) — Deletes and marks the class `pruned` for `verify`; the CLI records each as a `retention_delete` intervention.
-- `export(root, out, *, classes, since) -> int` (L495) — Whole segments to a `.tar.gz` the recipient can `verify`.
-- `ship(root, exporter, *, resource_attributes, on_problem=None) -> int` (L559) — Sends unshipped records, one acknowledged export each, resuming from `ship.state`; stops at the first record the collector did not take, and tells `on_problem` which and why unless nobody was there to answer. An unreadable line is skipped, retried every run and named to `on_problem`.
-- `unshipped(root, segments) -> list[Path]` (L537) — The segments with records `ship` has not delivered; empty when the log was never shipped. `openral compliance prune` keeps them.
+- `const COMPLIANCE_DIR_ENV: str = "OPENRAL_COMPLIANCE_DIR"` (L110) — set → the log is on; the deploy launch always sets it on real hardware.
+- `const GENESIS: str` (L113) — `"0" * 64`, the `prev_hash` of a writer-class's first line.
+- `const RAW_TELEMETRY_DAYS: int = 90` (L116) — default keep for `telemetry_raw`, which has no floor.
+- `default_compliance_dir() -> Path` (L132) — `$OPENRAL_COMPLIANCE_DIR`, else `$XDG_STATE_HOME/openral/compliance`.
+- `class ComplianceLog` (L253) — One process's writer (`writer=` `recorder` / `runtime` / `cli`), so two processes never fork a chain; opening quarantines a torn tail to `<segment>.quarantine`.
+  - `append(record) -> None` (L322) — One `O_APPEND` write, fsync'd for the safety / trace / incident classes; `OSError` propagates, and nothing but the disk raises it (not a stray file, not the clock). Warns `compliance_log.clock_jump` once per class.
+  - `from_env(*, writer) -> ComplianceLog | None` [@classmethod] (L286) — The log at `$OPENRAL_COMPLIANCE_DIR`, `None` when unset.
+- `records(root, cls) -> Iterator[ComplianceRecord]` (L384) — Every record of a class, all writers; a line that is not a record is skipped with a warning.
+- `heads(root) -> dict[str, tuple[int, str]]` (L399) — Lines and newest-line hash per `<writer>/<class>`, to note down off the robot (`verify` prints them).
+- `verify(root, *, partial=False) -> list[str]` (L422) — `partial` (an `export` of some classes or days) skips first links and `seq` gaps. Broken `prev_hash` links, non-record lines, quarantined tails, newest lines missing against `head` / `ship.state` (until their segment passes retention), a damaged `ship.state`, a `pruned` marker without its `retention_delete` record, and (unless retention pruned something) `seq` gaps per `stream_id`.
+- `hold(root, *, on) -> None` (L541) — Legal hold on the whole log (AI Act Art. 73(6)); `prunable` returns nothing while held.
+- `prunable(root, today, keep_days=None) -> list[Path]` (L551) — Oldest segments of each chain past `max(RETENTION_FLOOR_DAYS, keep_days)`, counted from the day of the next segment, or of the one after the last gap over 366 days (a wrong clock); never the segment with the newest line.
+- `delete(segments) -> None` (L593) — Deletes and marks the class `pruned` for `verify`, moving a stale `head` off a deleted line; the CLI records each as a `retention_delete` intervention.
+- `export(root, out, *, classes, since) -> int` (L614) — Whole segments to a `.tar.gz` the recipient can `verify`.
+- `ship(root, exporter, *, resource_attributes, on_problem=None) -> int` (L770) — Sends unshipped records, one acknowledged export each, resuming after the last delivered line, found by its hash (`ship.state`; a segment without it is sent again); stops at the first record the collector did not take, and tells `on_problem` which and why unless nobody was there to answer. An unreadable line is skipped, retried every run and named to `on_problem`; missing shipped lines and a damaged `ship.state` are named too.
+- `unshipped(root, segments) -> list[Path]` (L741) — The segments with records `ship` has not delivered, and the later ones of their chain; empty until a collector has accepted a record, all when `ship.state` is damaged. `openral compliance prune` keeps them.
 
 ### `python/observability/src/openral_observability/failure_bus.py`
 _Publisher helper + IDL-mirror constants for the namespaced `/openral/failure/{...}` bus._

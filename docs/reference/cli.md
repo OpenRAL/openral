@@ -85,11 +85,11 @@ Guide: [Deploy on a robot](../tutorials/deploy/deploy-run-and-dashboard.md).
 | `openral profile session` | Start, stop or view an LTTng session for the realtime hot path (needs `OPENRAL_ROS2_TRACING=1` on the traced process). |
 | `openral dataset from-bag` | Convert a recorded MCAP bag into a LeRobotDataset v3. |
 | `openral dataset push` | Upload a LeRobotDataset v3 to the Hub (private, consent-gated). |
-| `openral compliance verify` | Walk every hash chain of the compliance log; exit 1 on a damaged or missing record. Finds accidents, not deliberate rewriting. |
+| `openral compliance verify` | Walk every hash chain of the compliance log; exit 1 on a damaged or missing record or an unreadable `ship.state`. Finds accidents, not deliberate rewriting. |
 | `openral compliance inventory` | List the software installed on this unit, safety software marked. |
 | `openral compliance hold` | Freeze the whole log during an incident investigation. |
 | `openral compliance export` | Bundle whole segments for an authority's request. |
-| `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped. Exit 1 when the collector refused one or a line is unreadable; an unreachable collector is exit 0. |
-| `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. On a robot that ships its log, segments with undelivered records stay (`--include-unshipped` deletes them too). |
+| `openral compliance ship` | Send records not yet shipped; resumes where the last run stopped. Exit 1 when the collector refused one, a line is unreadable or shipped lines are missing; an unreachable collector is exit 0. |
+| `openral compliance prune` | Delete segments past their retention floor; each deletion is recorded. On a robot that ships its log, segments with undelivered records, and the later ones of the same chain, stay (`--include-unshipped` deletes them too). |
 
 Details: [Telemetry](telemetry.md), [Compliance log](compliance-log.md).
