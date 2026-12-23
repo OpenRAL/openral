@@ -77,6 +77,24 @@ Other switches: `OPENRAL_ISAAC_AUTO_SPAWN=0` stops the client from launching the
 
 Each run logs a `sim_init_parallel` record with `env_ms`, `policy_ms`, `total_ms` and `saved_ms`.
 
+## Environment variables
+
+Settings for the sidecars and for debugging. All are optional.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OPENRAL_{BEHAVIOR,BEHAVIOR_GROOT,INTERNVLA_N1,ISAAC,RLBENCH,RLDX,ROBOTWIN}_AUTO_SPAWN` | on | `0` stops the client from launching that sidecar; start it yourself |
+| `OPENRAL_{BEHAVIOR,BEHAVIOR_GROOT,RLDX}_PORT`, `OPENRAL_INTERNVLA_N1_SIDECAR_PORT` | per sidecar | The port the client and its sidecar use |
+| `OPENRAL_{BEHAVIOR,BEHAVIOR_GROOT,ISAAC,LINGBOT_VLA,LINGBOT_VLA2,RLBENCH,ROBOTWIN,XR1}_SIDECAR_PYTHON` | the managed venv | Run that sidecar on a python you built |
+| `OPENRAL_{COSMOS3,DA3_DEPTH,DEPTH_PRO2,LINGBOT_VLA,LINGBOT_VLA2,LOCATEANYTHING,OVB,QWEN_VLM,XR1}_SIDECAR_HOME` | under `~/.cache/openral/` | Where that sidecar keeps its venv and source |
+| `OPENRAL_RLDX_BOOT_TIMEOUT_S` | `900` | How long to wait for the RLDX-1 sidecar to load |
+| `OPENRAL_MOLMOACT2_MAX_CROPS` | the manifest's `image_max_crops` | Image crops per frame for MolmoAct2; fewer crops use less VRAM |
+| `OPENRAL_VLABENCH_ROOT` | the installed package | The `VLABench/` directory that holds `assets/`; `VLABENCH_ROOT` wins over it |
+| `OPENRAL_CINECAM_DIR` | unset (off) | In `deploy sim` on MuJoCo, write JPGs from a pulled-back camera to this directory. `OPENRAL_CINECAM_SIZE` (`1280x960`) and `OPENRAL_CINECAM_FPS` (`12`) tune it |
+| `OPENRAL_DUMP_OBS_TICK` | unset (off) | Comma-separated tick numbers to dump. Writes the camera frames, robot state, task text and policy action of those ticks to `OPENRAL_DUMP_OBS_PATH` (`/tmp/openral_obs_dump`). It also works on a real robot, and nothing deletes the files |
+
+`openral install` installs into the python that runs the CLI; `OPENRAL_INSTALL_PYTHON` names another one.
+
 ## Troubleshooting
 
 | Symptom | Fix |

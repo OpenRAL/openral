@@ -397,6 +397,7 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 | `OPENRAL_DASHBOARD_ALLOWED_ORIGINS` | openral.com's origins | Origins the tunnel listener answers (CORS + `/ws` upgrade) |
 | `OPENRAL_DASHBOARD_UI_DIR` | unset | Serve a local robot-UI build at `/` instead of the pinned release |
 | `OPENRAL_ROBOT_ENROLMENT` | `~/.config/openral/robot.json` | The enrolment `openral robot link` writes; opens the remote listener |
+| `OPENRAL_GIT_SHA` | `GIT_SHA`, then `GITHUB_SHA`, then the checkout's commit in a deploy | The commit recorded as `openral.run.git_sha`; set it on a host without the git checkout |
 | `OPENRAL_UNIT_SERIAL` | unit file's `serial` | `openral.unit.serial`; **required** for a hardware deploy |
 | `OPENRAL_ORG_ID` | unit file's `org_id` | `openral.org.id` |
 | `OPENRAL_SITE_ID` | unset | `openral.site.id` |
