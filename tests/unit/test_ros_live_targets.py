@@ -14,17 +14,22 @@ Run with:
 
 from __future__ import annotations
 
+import fnmatch
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.unit.conftest import _script_targets
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts" / "ros_live_tests.sh"
 _INTEGRATION = _REPO_ROOT / "tests" / "integration"
+_DOCKER_BUILD = _REPO_ROOT / ".github" / "workflows" / "docker-build.yml"
+_DOCKERFILE = _REPO_ROOT / "docker" / "inference" / "Dockerfile.x86"
 _DURATIONS = _REPO_ROOT / "scripts" / "ros_live_durations.txt"
 
 
@@ -40,6 +45,40 @@ def test_every_live_gated_integration_test_is_in_targets() -> None:
         f"live-ROS-gated tests missing from {_SCRIPT.relative_to(_REPO_ROOT)} TARGETS "
         f"(they will run on NO CI surface): {sorted(missing)}"
     )
+
+
+def _docker_build_on_push() -> tuple[dict[str, object], list[str]]:
+    """docker-build.yml, and the paths whose change on master starts it."""
+    workflow = yaml.safe_load(_DOCKER_BUILD.read_text(encoding="utf-8"))
+    paths = workflow[True]["push"]["paths"]  # PyYAML parses the bare `on:` key as True
+    return workflow, [p for p in paths if not p.startswith("!")]
+
+
+def test_a_change_to_the_image_or_the_live_suite_starts_docker_build() -> None:
+    """A path outside the filter merges without its only ROS run."""
+    _, paths = _docker_build_on_push()
+    copied = {
+        source.rstrip("/")
+        for line in re.findall(
+            r"^COPY (?!--from)(.+)$", _DOCKERFILE.read_text(encoding="utf-8"), flags=re.MULTILINE
+        )
+        for source in line.split()[:-1]
+    }
+    assert {"robots", "rskills", "scenes", "tools", "python", "uv.lock"} <= copied
+    inputs = {f"{c}/x" if (_REPO_ROOT / c).is_dir() else c for c in copied}
+    suite = {"conftest.py", "tests/conftest.py", "scripts/ros_live_tests.sh"}
+    for path in sorted(inputs | suite | _script_targets(_SCRIPT)):
+        assert any(fnmatch.fnmatch(path, glob) for glob in paths), (
+            f"{path} is outside docker-build's paths filter"
+        )
+
+
+def test_a_push_to_master_does_not_cancel_the_run_before_it() -> None:
+    """12 of 40 master runs were cancelled by the next merge, live-ROS failures included."""
+    workflow, _ = _docker_build_on_push()
+    concurrency = workflow["concurrency"]
+    assert isinstance(concurrency, dict)
+    assert concurrency["cancel-in-progress"] == "${{ github.ref != 'refs/heads/master' }}"
 
 
 def test_targets_only_lists_files_that_exist() -> None:

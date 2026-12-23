@@ -18,7 +18,7 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 | `wheel-install` | PRs that change a `python/*/pyproject.toml` or `scripts/install.sh`, daily, and before `release-pypi` publishes | Builds the wheels, installs `openral-cli` from them without `uv.lock`, then runs `openral doctor` and imports both OTLP exporters and lerobot's policies. The daily run also runs the published one-line installer. |
 | `release-please`, `release-pypi` | `master` / tags | See [Releasing](releasing.md). |
 
-Queueing needs `quality`, `select-and-test`, `heavy-lanes` and `Verify Signed-off-by` green on the PR head and every review thread resolved; merging needs the same four green on the PR's merge-queue entry (see [Merge flow](#merge-flow)). Stale runs on the same branch are cancelled when you push again.
+Queueing needs `quality`, `select-and-test`, `heavy-lanes` and `Verify Signed-off-by` green on the PR head and every review thread resolved; merging needs the same four green on the PR's merge-queue entry (see [Merge flow](#merge-flow)). Stale runs on the same branch are cancelled when you push again, except `docker-build` on `master`.
 
 ## Review policy
 
@@ -68,7 +68,7 @@ The `protect_default_branch` ruleset carries a `merge_queue` rule: squash merge,
 
 ## `docker-build` and the live-ROS suite
 
-`docker-build` builds the open GStreamer-free deploy image `openral:x86` from `docker/inference/Dockerfile.x86` (about 15-20 min). It is **not** a PR check. On push to `master` it runs only when a build input changes: `docker/inference/**`, `pyproject.toml`, `uv.lock`, `packages/**`, `cpp/**`, `python/**`, or one of the live-ROS test files listed in its `paths:` filter. Run it against your branch with `gh workflow run docker-build.yml --ref <branch>`; a manual run never pushes the image.
+`docker-build` builds the open GStreamer-free deploy image `openral:x86` from `docker/inference/Dockerfile.x86` (about 15-20 min). It is **not** a PR check. On push to `master` it runs only when something it builds or tests changes: any path the Dockerfile copies (`python/**`, `packages/**`, `cpp/**`, `robots/**`, `rskills/**`, `scenes/**`, `benchmarks/**`, `tools/**`, the lock files) or the tests (`tests/**` except `tests/hil/**`). A run on `master` is never cancelled by the next merge; a merge that lands meanwhile waits for it, and only the newest one waiting runs. Run it against your branch with `gh workflow run docker-build.yml --ref <branch>`; a manual run never pushes the image.
 
 The job then commits a Fast-DDS-enabled copy as `openral:x86-live` and runs the live-ROS suite in it. These tests (reasoner dispatch, Tier-C critic producer, HAL sim-sensor `/tf` guard, kernel bands, Nav2 scan filter, ...) need a real DDS graph and the colcon overlay, so they are gated behind `OPENRAL_TEST_ROS_LIVE=1`. `docker-build` is the only CI surface with a real ROS 2 install: the `test-selective` runner has none, so anything not run here would `importorskip` silently.
 
@@ -83,7 +83,6 @@ To add a live-ROS test:
 
 1. Put it under `tests/integration/` (a live test under `tests/unit/` would run on no lane).
 2. Add the file to `TARGETS` in `scripts/ros_live_tests.sh`.
-3. Add it to the `paths:` filter in `.github/workflows/docker-build.yml`, so a diff touching only that test still triggers the run.
 
 `tests/unit/test_ros_live_targets.py` fails if a gated file under `tests/integration/` is missing from `TARGETS`.
 
