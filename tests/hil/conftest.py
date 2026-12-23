@@ -3,6 +3,11 @@
 These tests connect to a real robot and some move it, so they run only when a person asks for
 them: ``pytest --hil``, which ``just hil <robot>`` passes. Any other command that collects this
 directory (``just test-changed-run``, ``pytest tests``, an IDE) reports each file as skipped.
+
+No file is exempt. ``READ_ONLY_HIL`` in ``.claude/hooks/ask-before-motion.py`` lists the modules
+that never energise a motor, so that an agent may run one by name without a prompt. That is not
+the same as harmless when nobody asked: ``test_openarm_deploy.py`` ends by e-stopping the deploy
+it attaches to, and ``test_openarm_can_live.py`` opens the motor bus.
 """
 
 from __future__ import annotations

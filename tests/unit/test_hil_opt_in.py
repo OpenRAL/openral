@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +52,17 @@ def test_every_hardware_test_is_skipped_and_never_imported(target: str) -> None:
     expected = _HIL if target == "tests/hil" else [_REPO / target]
     assert f"\n{len(expected)} skipped in " in output, output
     assert "pass --hil" in output
+    assert "imported: []" in output
+
+
+def test_the_modules_the_motion_hook_lets_an_agent_run_exist_and_need_the_option_too() -> None:
+    """The hook lets `just hil <name>` through for these: a rename must not go stale."""
+    hook = runpy.run_path(str(_REPO / ".claude/hooks/ask-before-motion.py"))
+    listed = sorted(f"tests/hil/test_{name}.py" for name in hook["READ_ONLY_HIL"])
+    assert listed
+    assert [path for path in listed if not (_REPO / path).is_file()] == []
+    output = _pytest(*listed)
+    assert f"\n{len(listed)} skipped in " in output, output
     assert "imported: []" in output
 
 
