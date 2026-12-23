@@ -60,7 +60,7 @@ on:
       - cpp/**
       - python/**
       - .github/workflows/docker-build.yml
-      # COPYed into the image too; the launch resolves manifests, scenes and tools there.
+      # Copied into the image too; the launch resolves manifests, scenes and tools there.
       - robots/**
       - rskills/**
       - benchmarks/**

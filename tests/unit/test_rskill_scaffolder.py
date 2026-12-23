@@ -7,6 +7,7 @@ No mocks: the scaffolder is local I/O against the real on-disk
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,9 @@ class TestScaffoldSkill:
             ("pi05-pick-cube", "franka_panda", "rskill-pi05-franka_panda-pick_cube"),
             ("pi05-franka_panda-pick_cube", "franka_panda", "rskill-pi05-franka_panda-pick_cube"),
             ("pi05-pen", "so101_follower", "rskill-pi05-so101-pen"),
+            ("pi05-so101_follower-pen", "so101_follower", "rskill-pi05-so101-pen"),
+            ("pi05-so101-pen", "so101_follower", "rskill-pi05-so101-pen"),
+            ("pi05-pen-bf16", "so101_follower", "rskill-pi05-so101-pen"),
         ],
     )
     def test_the_name_carries_the_robot_and_the_task(
@@ -87,6 +91,73 @@ class TestScaffoldSkill:
         )
         manifest = rSkill.from_yaml(out / "rskill.yaml").manifest
         assert manifest.name == f"your-org/{name}" == expected_repo_name(manifest)
+
+    @pytest.mark.parametrize("rskill_id", ["pi05", "pi05-aloha", "pi05-pick.cube", "pi05-fp32"])
+    def test_an_id_without_a_task_is_refused(self, tmp_path: Path, rskill_id: str) -> None:
+        """All of these got the same ``…-tabletop`` name, so one would overwrite another."""
+        out = tmp_path / "skill"
+        with pytest.raises(ROSConfigError, match="names no task"):
+            scaffold_rskill(
+                rskill_id,
+                out_dir=out,
+                owner="your-org",
+                license_=RSkillLicensePosture.APACHE_2_0,
+                embodiment_tag="aloha",
+            )
+        assert not out.exists()
+
+    @pytest.mark.parametrize("license_", list(RSkillLicensePosture))
+    @pytest.mark.parametrize("commercial", ["", "1"])
+    def test_every_license_can_be_scaffolded(
+        self,
+        tmp_path: Path,
+        license_: RSkillLicensePosture,
+        commercial: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Writing a manifest loads no weights; loading them still asks (from_yaml)."""
+        monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+        monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", commercial)
+        out = scaffold_rskill(
+            "pi05-pen",
+            out_dir=tmp_path / "skill",
+            owner="your-org",
+            license_=license_,
+            embodiment_tag="aloha",
+        )
+        if license_ is RSkillLicensePosture.NVIDIA_NON_COMMERCIAL:
+            with pytest.raises(ROSConfigError, match="OPENRAL_ALLOW_NONCOMMERCIAL"):
+                rSkill.from_yaml(out / "rskill.yaml")
+
+    def test_no_template_placeholder_is_left_in_the_manifest(self, tmp_path: Path) -> None:
+        out = scaffold_rskill(
+            "pi05-pen",
+            out_dir=tmp_path / "skill",
+            owner="bar",
+            license_=RSkillLicensePosture.APACHE_2_0,
+            embodiment_tag="aloha",
+        )
+        text = (out / "rskill.yaml").read_text(encoding="utf-8")
+        assert "TEMPLATE" not in text
+        processors = yaml.safe_load(text)["processors"]
+        assert processors["preprocessor_uri"] == "hf://bar/pi05-pen/policy_preprocessor.json"
+        assert processors["postprocessor_uri"] == "hf://bar/pi05-pen/policy_postprocessor.json"
+
+    def test_the_standalone_tool_defaults_to_the_rskills_directory(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``openral rskill list`` and the palette only look under ``rskills/``."""
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[2] / "tools" / "rskill_scaffolder.py"
+        spec = importlib.util.spec_from_file_location("rskill_scaffolder_tool", path)
+        assert spec is not None and spec.loader is not None
+        tool = importlib.util.module_from_spec(spec)
+        monkeypatch.setattr("sys.path", list(sys.path))  # the script prepends to it
+        spec.loader.exec_module(tool)
+        monkeypatch.setattr(tool, "_REPO_ROOT", tmp_path)
+        assert tool.main(["pi05-pen"]) == 0
+        assert (tmp_path / "rskills" / "pi05-pen" / "rskill.yaml").is_file()
 
     def test_weights_uri_rewritten(self, tmp_path: Path) -> None:
         """`weights_uri` and `source_repo` follow the owner / id rewrite."""
@@ -160,8 +231,21 @@ class TestBhSkillNew:
         # No prompts in the captured stdout:
         assert "HF Hub owner" not in result.output
         assert "License posture" not in result.output
+        assert "your-org/rskill-pi05-franka_panda-yes" in result.output
         pkg = rSkill.from_yaml(out / "rskill.yaml")
         assert pkg.manifest.name == "your-org/rskill-pi05-franka_panda-yes"
+
+    def test_an_id_that_names_another_model_warns(self, tmp_path: Path) -> None:
+        """Without ``--family`` the template is π0.5, whatever the id says."""
+        out = tmp_path / "skill"
+        args = ["rskill", "new", "smolvla-libero", "--yes", "--out-dir", str(out)]
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "id_names_another_model" in result.output
+        assert "rskill-pi05-franka_panda-smolvla_libero" in result.output
+        result = runner.invoke(app, [*args, "--overwrite", "--family", "smolvla"])
+        assert "id_names_another_model" not in result.output
+        assert "rskill-smolvla-franka_panda-libero" in result.output
 
     def test_explicit_flags_skip_prompts(self, tmp_path: Path) -> None:
         """When owner / license / embodiment / family are all passed, no prompt fires."""

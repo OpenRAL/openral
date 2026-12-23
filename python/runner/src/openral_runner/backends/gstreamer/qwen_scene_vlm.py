@@ -241,7 +241,8 @@ def build_scene_vlm(
         first ``QwenSceneVlm.query``).
 
     Raises:
-        ROSConfigError: If the manifest is not ``kind == "vlm"``.
+        ROSConfigError: If the manifest is not ``kind == "vlm"``, or a commercial
+            deployment may not load the weights' license.
     """
     if manifest.kind != "vlm":
         raise ROSConfigError(

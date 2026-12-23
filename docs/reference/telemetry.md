@@ -384,7 +384,8 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 | Variable | Default | Effect |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard. Any case. Anything else, such as `http/json`, is not supported: a node logs `observability.unsupported_protocol` and uses gRPC, `openral compliance ship` exits 2 |
+| `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. An endpoint on loopback (the robot's own dashboard) is never sent through a proxy, with or without `NO_PROXY` |
 | `OPENRAL_LOG_LEVEL` | `INFO` | Log-record floor. Names or integers; unparseable falls back to the default rather than raising. Does **not** affect span bands. |
 | `OPENRAL_OTEL_SAMPLE_RATIO` | always-on | Head-based ratio; `deploy`/`connect` set 0.1 in the CLI process |
 | `OPENRAL_OTEL_METRIC_INTERVAL_MS` | 5000 | Metric export interval |

@@ -1089,7 +1089,12 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
     # openral-pro-trt package, looked up by name; a host without it falls
     # through to the torch path unwired above.
     trt = maybe_attach_pro_hooks(
-        "pi05", policy, repo_id=repo_id, device=device, n_cameras=len(cam_keys)
+        "pi05",
+        policy,
+        repo_id=repo_id,
+        revision=revision,
+        device=device,
+        n_cameras=len(cam_keys),
     )
     if trt:
         _log.info("pi05.runtime_tensorrt", repo_id=repo_id, n_cameras=len(cam_keys))

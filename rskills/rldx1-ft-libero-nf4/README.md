@@ -133,7 +133,7 @@ So RLDX-1 runs as an **out-of-process sidecar** over its native ZMQ + msgpack wi
 openral sim run --config scenes/sim/libero_spatial.yaml --rskill rskills/rldx1-ft-libero-nf4
 ```
 
-The first run on a fresh host clones https://github.com/RLWRLD/RLDX-1, builds the 3.10 venv with `uv sync`, downloads the ~14 GiB bf16 checkpoint, and NF4-quantizes the backbone. Subsequent runs reuse all of that.
+The first run on a fresh host clones https://github.com/RLWRLD/RLDX-1, builds the 3.10 venv with `uv sync`, and downloads the ~14 GiB bf16 checkpoint, which it runs at bf16 (18 GB of VRAM). With OpenRAL Pro the `int4` variant is the default instead: it NF4-quantizes the weights on load and fits 7 GB. Subsequent runs reuse all of that.
 
 **Manual / debugging boot:** to keep a long-running sidecar (e.g. on a shared GPU host) or debug a server crash, set `OPENRAL_RLDX_AUTO_SPAWN=0` and run the helper yourself:
 

@@ -49,6 +49,11 @@ jobs:
         run: uv run python tools/check_repo_state_map.py
       - name: Refuse openral_pro* imports (Apache-2.0 / Pro boundary)
         run: uv run python tools/check_no_pro_imports.py
+      # The hooks no step above runs: codespell, clang-format, YAML / TOML syntax, private keys.
+      - name: Run the other pre-commit hooks
+        env:
+          SKIP: ruff,ruff-format,mypy,no-pro-imports,schema-export,repo-state-map,ros-topic-graph
+        run: uv run pre-commit run --all-files --show-diff-on-failure
       - name: Check rSkill SKILL.md drift
         run: uv run python tools/generate_rskill_skillmd.py --check
       - name: Validate robot/skill/scene manifests

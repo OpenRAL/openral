@@ -24,13 +24,15 @@ from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 
 import pytest
-from openral_core.exceptions import ROSConfigError, ROSSafetyViolation
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError, ROSSafetyViolation
 from openral_rskill.backend_registry import (
     load_pro_module,
     maybe_attach_pro_hooks,
+    require_pro_module,
     resolve_pro_module,
     resolve_runtime_backend,
 )
+from openral_rskill.quantization_gate import require_pro_for_dtype
 from openral_rskill.runtime import NullRuntime
 from openral_rskill.runtime_onnx import ONNXRuntime
 from openral_rskill.runtime_pytorch import PyTorchRuntime
@@ -259,6 +261,39 @@ class TestLoadProModule:
         assert module is None
         assert reason.startswith("installed but unusable")
         assert "pro_module.unusable" in capsys.readouterr().out
+
+    def test_a_broken_module_is_imported_and_logged_once(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Per camera frame, a second import and error line would drown the log."""
+        name = _broken_module(tmp_path, monkeypatch, "OSError('undefined symbol')")
+        source = tmp_path / f"{name}.py"
+        source.write_text("print('IMPORTED')\n" + source.read_text(encoding="utf-8"))
+        _register_pro_module(monkeypatch, "nvbufsurface", name)
+        reasons = {load_pro_module("nvbufsurface")[1] for _ in range(3)}
+        assert reasons == {"installed but unusable (OSError: undefined symbol)"}
+        with pytest.raises(OSError, match="undefined symbol"):
+            resolve_pro_module("nvbufsurface")
+        with pytest.raises(ROSRuntimeError, match=r"camera needs .*undefined symbol"):
+            require_pro_module("nvbufsurface", what="camera")
+        out = capsys.readouterr().out
+        assert out.count("IMPORTED") == 1
+        assert out.count("pro_module.unusable") == 1
+
+    def test_a_refused_sub_16_bit_load_reports_the_broken_module_once(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        name = _broken_module(tmp_path, monkeypatch, "ImportError('libcuda.so.1')")
+        _register_pro_module(monkeypatch, "quantization", name)
+        with pytest.raises(ROSConfigError, match=r"libcuda\.so\.1"):
+            require_pro_for_dtype("nf4", what="smolvla")
+        assert capsys.readouterr().out.count("pro_module.unusable") == 1
 
     def test_a_safety_violation_is_never_swallowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

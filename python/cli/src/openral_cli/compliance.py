@@ -21,7 +21,7 @@ from openral_core import (
     RetentionClass,
     SoftwareInventoryRecord,
 )
-from openral_observability._sdk import _load_exporters
+from openral_core.exceptions import ROSConfigError
 from openral_observability.compliance import ComplianceEmitter, software_inventory
 from openral_observability.compliance_log import (
     ComplianceLog,
@@ -30,13 +30,14 @@ from openral_observability.compliance_log import (
     export,
     heads,
     hold,
+    last_line_hash,
     prunable,
     records,
-    refuse_partial_success,
     ship,
     unshipped,
     verify,
 )
+from openral_observability.otlp import log_exporter
 from rich.console import Console
 from rich.markup import escape
 
@@ -53,7 +54,9 @@ _console = Console()
 def _root(root: Path | None) -> Path:
     path = root or default_compliance_dir()
     if not path.is_dir():
-        _console.print(f"[red]no compliance log at {path}[/red] (set $OPENRAL_COMPLIANCE_DIR)")
+        _console.print(
+            f"[red]no compliance log at {escape(str(path))}[/red] (set $OPENRAL_COMPLIANCE_DIR)"
+        )
         raise typer.Exit(2)
     return path
 
@@ -82,7 +85,7 @@ def verify_command(
     for chain, (lines, head) in heads(path).items():
         typer.echo(f"  {chain}: {lines} record(s), head {head}")
     for problem in problems:
-        _console.print(f"[red]✗[/red] {problem}")
+        _console.print(f"[red]✗[/red] {escape(problem)}")
     if problems:
         raise typer.Exit(1)
     _console.print("[green]✓[/green] no accidental damage: every chain intact, no sequence gaps")
@@ -130,7 +133,10 @@ def export_command(
         classes=retention_class,
         since=dt.date.fromisoformat(since) if since else None,
     )
-    _console.print(f"wrote {n} segment(s) to {out}; the recipient can run `verify --partial` on it")
+    _console.print(
+        f"wrote {n} segment(s) to {escape(str(out))}; the recipient can run "
+        "`verify --partial` on it"
+    )
 
 
 @compliance_app.command("hold")
@@ -153,16 +159,21 @@ def prune_command(
 ) -> None:
     """Delete segments past their retention floor; each deletion is itself recorded.
 
-    On a robot that ships its log, a segment with undelivered records stays until they went.
+    On a robot that ships its log, a segment with undelivered records stays until they went,
+    and so do the later segments of its chain.
     """
     path = _root(root)
     doomed = prunable(path, dt.datetime.now(tz=dt.UTC).date())
     if not include_unshipped:
         for seg in unshipped(path, doomed):
-            _console.print(f"keep {seg.relative_to(path)}: it has records not shipped yet")
+            _console.print(
+                f"keep {escape(str(seg.relative_to(path)))}: it, or a segment before it, has "
+                "records not shipped yet"
+            )
             doomed.remove(seg)
     for seg in doomed:
-        _console.print(f"{'would delete' if dry_run else 'delete'} {seg.relative_to(path)}")
+        name = escape(str(seg.relative_to(path)))
+        _console.print(f"{'would delete' if dry_run else 'delete'} {name}")
     if dry_run or not doomed:
         return
     emitter = ComplianceEmitter(log=ComplianceLog(path, writer="cli"))
@@ -173,6 +184,7 @@ def prune_command(
             actor=Actor(channel_label="openral compliance prune"),
             channel="system",
             legitimate=True,
+            before_digest=last_line_hash(seg),
             diff_ref=str(seg.relative_to(path)),
         )
     delete(doomed)
@@ -191,22 +203,25 @@ def ship_command(
 ) -> None:
     """Send records not yet shipped; resumes where the last run stopped.
 
-    Exit 1 when the collector rejected a record (shipping stops there; run it again later) or
-    a line could not be read (it is skipped, the rest still goes). An unreachable
-    collector is not an error: run it again.
+    Exit 1 when the collector refused a record (a rejection, an expired token, a wrong path, a
+    login page: shipping stops there; run it again later), when a line could not be read (it is
+    skipped, the rest still goes) or when lines shipped before are missing. An unreachable or
+    busy collector is not an error: run it again. Exit 2 on a setting ship cannot use.
     """
     if not endpoint or not serial:
         _console.print("[red]--endpoint and --serial are required[/red] (or their env vars)")
         raise typer.Exit(2)
-    _, _, log_exporter_cls = _load_exporters()
-    is_http = "http" in os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "")
-    exporter = log_exporter_cls(endpoint=f"{endpoint.rstrip('/')}/v1/logs" if is_http else endpoint)
+    path = _root(root)
+    try:
+        exporter = log_exporter(endpoint)
+    except ROSConfigError as exc:
+        _console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(2) from exc
     attributes = {"service.name": "openral.compliance", "openral.unit.serial": serial}
     if org:
         attributes["openral.org.id"] = org
     problems: list[str] = []
-    refuse_partial_success(exporter, problems.append)
-    sent = ship(_root(root), exporter, resource_attributes=attributes, on_problem=problems.append)
+    sent = ship(path, exporter, resource_attributes=attributes, on_problem=problems.append)
     _console.print(f"shipped {sent} record(s)")
     for problem in problems:
         _console.print(f"[red]✗[/red] {escape(problem)}")  # the collector's own words

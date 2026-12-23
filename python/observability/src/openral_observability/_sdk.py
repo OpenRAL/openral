@@ -27,8 +27,10 @@ import atexit
 import contextlib
 import os
 import threading
-from typing import Any
+from typing import Any, Literal
 
+import structlog
+from openral_core.exceptions import ROSConfigError
 from opentelemetry import metrics, trace
 from opentelemetry._logs import set_logger_provider
 from opentelemetry.sdk._logs import LoggerProvider
@@ -46,6 +48,7 @@ from opentelemetry.sdk.trace.sampling import (
 )
 
 from openral_observability import semconv
+from openral_observability.otlp import exporter_kwargs, otlp_protocol
 
 __all__ = [
     "configure_observability",
@@ -54,7 +57,6 @@ __all__ = [
 ]
 
 _ENV_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
-_ENV_PROTOCOL = "OTEL_EXPORTER_OTLP_PROTOCOL"
 _ENV_METRIC_INTERVAL_MS = "OPENRAL_OTEL_METRIC_INTERVAL_MS"
 _DEFAULT_METRIC_INTERVAL_MS = 5_000
 _ENV_SAMPLE_RATIO = "OPENRAL_OTEL_SAMPLE_RATIO"
@@ -62,11 +64,27 @@ _ENV_SPAN_SCHEDULE_DELAY_MS = "OPENRAL_OTEL_SPAN_SCHEDULE_DELAY_MS"
 _DEFAULT_SPAN_SCHEDULE_DELAY_MS = 30
 
 
-def _load_exporters() -> tuple[type, type, type]:
+def _protocol() -> Literal["grpc", "http/protobuf"]:
+    """``otlp_protocol``, but gRPC with a warning when the variable names something else.
+
+    A robot node must start even with a telemetry typo in its environment.
+    """
+    try:
+        return otlp_protocol()
+    except ROSConfigError as exc:
+        structlog.get_logger(__name__).warning(
+            "observability.unsupported_protocol", error=str(exc), used="grpc"
+        )
+        return "grpc"
+
+
+def _load_exporters(
+    protocol: Literal["grpc", "http/protobuf"] | None = None,
+) -> tuple[type, type, type]:
     """Return the (span, metric, log) OTLP exporter classes.
 
     Picks gRPC by default and switches to HTTP when
-    ``OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`` is set. The HTTP
+    ``OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`` is set (``_protocol``). The HTTP
     transport is what the in-tree `openral dashboard` speaks; without
     honouring the protocol env var, a user following the documented
     `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` recipe sees a stream
@@ -76,8 +94,7 @@ def _load_exporters() -> tuple[type, type, type]:
     Imports are deferred so the gRPC dep doesn't need to be importable
     when HTTP is selected and vice versa.
     """
-    protocol = os.environ.get(_ENV_PROTOCOL, "").lower().strip()
-    if protocol in {"http/protobuf", "http-protobuf", "http"}:
+    if (protocol or _protocol()) == "http/protobuf":
         from opentelemetry.exporter.otlp.proto.http._log_exporter import (
             OTLPLogExporter as _HttpLog,
         )
@@ -170,21 +187,16 @@ def configure_observability(
 
         resource = Resource.create({"service.name": service_name})
 
-        span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters()
-        is_http = os.environ.get(_ENV_PROTOCOL, "").lower().strip() in {
-            "http/protobuf",
-            "http-protobuf",
-            "http",
-        }
-        if is_http:
-            base = resolved.rstrip("/")
-            span_exporter = span_exporter_cls(endpoint=f"{base}/v1/traces")
-            metric_exporter = metric_exporter_cls(endpoint=f"{base}/v1/metrics")
-            log_exporter = log_exporter_cls(endpoint=f"{base}/v1/logs")
-        else:
-            span_exporter = span_exporter_cls(endpoint=resolved, insecure=True)
-            metric_exporter = metric_exporter_cls(endpoint=resolved, insecure=True)
-            log_exporter = log_exporter_cls(endpoint=resolved, insecure=True)
+        protocol = _protocol()
+        span_exporter_cls, metric_exporter_cls, log_exporter_cls = _load_exporters(protocol)
+        insecure = {"insecure": True} if protocol == "grpc" else {}
+        span_exporter = span_exporter_cls(
+            **exporter_kwargs(resolved, "traces", protocol), **insecure
+        )
+        metric_exporter = metric_exporter_cls(
+            **exporter_kwargs(resolved, "metrics", protocol), **insecure
+        )
+        log_exporter = log_exporter_cls(**exporter_kwargs(resolved, "logs", protocol), **insecure)
 
         sampler = _resolve_sampler(sample_ratio)
         tracer_provider = TracerProvider(resource=resource, sampler=sampler)

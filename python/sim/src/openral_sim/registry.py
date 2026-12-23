@@ -25,8 +25,8 @@ Example::
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from importlib.metadata import entry_points
-from typing import TYPE_CHECKING, Generic, TypeVar
+from importlib.metadata import EntryPoint, entry_points
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 import structlog
 from openral_core.exceptions import ROSConfigError, ROSSafetyViolation
@@ -61,7 +61,10 @@ class _Registry(Generic[T]):
         # Installed packages (OpenRAL Pro) register more ids here; each entry
         # point names a module whose ``@register`` decorators run on import.
         self._entry_point_group = entry_point_group
-        # Entry-point name -> why its module did not load.
+        # The group's entry points still to import; ``None`` until the first lookup.
+        self._pending_plugins: list[EntryPoint] | None = None
+        # Entry-point name -> why its module did not load. Kept for the process: a
+        # broken plugin is imported and logged once, and every later lookup reads this.
         self._failed_plugins: dict[str, str] = {}
         self._items: dict[str, Callable[..., T]] = {}
         self._fixed_robots: dict[str, frozenset[str]] = {}
@@ -159,33 +162,82 @@ class _Registry(Generic[T]):
 
         ``robocasa/gr1/PnPCupToDrawerClose`` -> ``robocasa/gr1`` ->
         ``robocasa``: a backend family registers once and the task stays
-        data in the id. ``None`` when no prefix is registered, or when the
-        plugin named after the id (or a longer prefix) is installed but did not
-        load: running the built-in family instead would be the wrong model.
+        data in the id. ``None`` when no prefix is registered. Once an
+        installed plugin failed to load, only an exact id resolves: a plugin
+        module may register any id, so falling back to the built-in family
+        could run the wrong model.
         """
         if name not in self._items and self._entry_point_group is not None:
             # Discover installed ids first, so an exact id registered there wins over a
             # built-in family prefix (``openvla/wam`` must not resolve to ``openvla``).
-            group, self._entry_point_group = self._entry_point_group, None
-            for ep in entry_points(group=group):
-                try:
-                    ep.load()
-                except ROSSafetyViolation:
-                    raise
-                except Exception as exc:  # reason: one broken plugin must not hide the others
-                    reason = f"{type(exc).__name__}: {exc}"
-                    self._failed_plugins[ep.name] = reason
-                    _log.error(
-                        "registry.plugin_unusable",
-                        kind=self._kind,
-                        entry_point=ep.name,
-                        module=ep.value,
-                        error=reason,
-                    )
+            self._load_plugins(self._entry_point_group)
         key = name
-        while key not in self._items and key not in self._failed_plugins and "/" in key:
+        while key not in self._items and not self._failed_plugins and "/" in key:
             key = key.rsplit("/", 1)[0]
         return key if key in self._items else None
+
+    def _load_plugins(self, group: str) -> None:
+        """Import each installed plugin of ``group`` once and remember those that fail.
+
+        Raises:
+            ROSSafetyViolation: Raised by a plugin's import. That plugin and the ones
+                after it stay pending, so the next lookup meets the violation again.
+        """
+        if self._pending_plugins is None:
+            self._pending_plugins = list(entry_points(group=group))
+        while self._pending_plugins:
+            # Taken off the list first: a plugin that looks an id up while it is
+            # imported must not start its own import again.
+            ep = self._pending_plugins.pop(0)
+            before = set(self._items)
+            try:
+                ep.load()
+            except ROSSafetyViolation:
+                self._forget(set(self._items) - before)
+                self._pending_plugins.insert(0, ep)
+                raise
+            except Exception as exc:  # reason: one broken plugin must not hide the others
+                self._forget(set(self._items) - before)
+                reason = f"{type(exc).__name__}: {exc}"
+                self._failed_plugins[ep.name] = reason
+                _log.error(
+                    "registry.plugin_unusable",
+                    kind=self._kind,
+                    entry_point=ep.name,
+                    module=ep.value,
+                    error=reason,
+                )
+
+    def _forget(self, names: set[str]) -> None:
+        """Unregister ``names``: a module that failed half-way leaves nothing usable."""
+        tables: tuple[dict[str, Any], ...] = (
+            self._items,
+            self._fixed_robots,
+            self._provisioners,
+            self._options_models,
+            self._meta,
+        )
+        for table in tables:
+            for name in names:
+                table.pop(name, None)
+
+    def plugin_error(self, name: str) -> str | None:
+        """Why ``name`` may be missing: the installed plugins that did not load, or ``None``.
+
+        ``None`` when ``name`` resolves, or when every installed plugin loaded (then the
+        id is simply unknown).
+
+        Example:
+            >>> from openral_sim import POLICIES
+            >>> POLICIES.plugin_error("zero") is None
+            True
+        """
+        if self._key(name) is not None or not self._failed_plugins:
+            return None
+        return "; ".join(
+            f"installed plugin {plugin!r} did not load ({reason})"
+            for plugin, reason in sorted(self._failed_plugins.items())
+        )
 
     def allowed_robots(self, name: str) -> frozenset[str] | None:
         """Return the robot ids the scene can instantiate, or ``None`` if free-axis.
@@ -311,13 +363,10 @@ class _Registry(Generic[T]):
         key = self._key(name)
         if key is None:
             known = sorted(self._items)
-            failed = "".join(
-                f"; installed plugin {plugin!r} did not load ({reason})"
-                for plugin, reason in sorted(self._failed_plugins.items())
-            )
+            error = self.plugin_error(name)
             raise ROSConfigError(
                 f"unknown {self._kind} id {name!r}; registered ids: "
-                f"{known if known else '<none>'}{failed}"
+                f"{known if known else '<none>'}" + (f"; {error}" if error else "")
             )
         return self._items[key]
 

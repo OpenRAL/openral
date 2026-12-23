@@ -56,11 +56,13 @@
   <exec_depend>openral_compliance</exec_depend>
   <!-- Everything else `deploy_e2e.launch.py` starts, and what it imports to do so. Optional,
        so not declared: moveit_ros_move_group (started only when installed) and
-       openral_slam_bringup (only with SLAM on; the inference image does not build it). -->
+       openral_slam_bringup (only with SLAM on) and openral_hal_{openarm,rizon,unitree} (the
+       vendor bringup of one real robot: build that robot's package too). -->
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>openral_hal_node</exec_depend>
   <exec_depend>openral_human_estop</exec_depend>
   <exec_depend>openral_nav2_bringup</exec_depend>
   <exec_depend>openral_octomap_bridge</exec_depend>

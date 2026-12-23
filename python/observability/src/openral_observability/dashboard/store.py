@@ -201,6 +201,8 @@ def _pop_threshold(labels: dict[str, Any]) -> tuple[float | None, str | None]:
         value = float(raw)
     except (TypeError, ValueError):
         return None, None
+    if not math.isfinite(value):  # for the reason in ``_ANY_VALUE_DECODERS``
+        return None, None
     return value, ("lower" if direction == "lower" else "upper")
 
 
@@ -222,6 +224,18 @@ def _reshape_xy_pairs(flat: object) -> list[list[float]] | None:
     return [[float(flat[i]), float(flat[i + 1])] for i in range(0, len(flat), 2)]
 
 
+def _finite_json(raw: str) -> Any:  # reason: whatever JSON the producer sent
+    """``json.loads`` with non-finite numbers as ``None``, as ``_ANY_VALUE_DECODERS`` does.
+
+    Producers write a NaN pose as the bare word ``NaN``, and ``1e999`` reads as infinity.
+    """
+
+    def finite(text: str) -> float | None:
+        return value if math.isfinite(value := float(text)) else None
+
+    return json.loads(raw, parse_float=finite, parse_constant=lambda _: None)
+
+
 def _parse_object_list(raw: object) -> list[dict[str, object]]:
     """Decode the ``world.scene_objects.list`` JSON attr into a list of dicts.
 
@@ -231,7 +245,7 @@ def _parse_object_list(raw: object) -> list[dict[str, object]]:
     if not isinstance(raw, str) or not raw:
         return []
     try:
-        parsed = json.loads(raw)
+        parsed = _finite_json(raw)
     except (ValueError, TypeError):
         return []
     if not isinstance(parsed, list):
@@ -1647,7 +1661,7 @@ class TelemetryStore:
         mission: Any = None
         if isinstance(mission_raw, str):
             try:
-                mission = json.loads(mission_raw)
+                mission = _finite_json(mission_raw)
             except json.JSONDecodeError:
                 mission = None
         self._topics["reasoner"].update(

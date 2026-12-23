@@ -427,6 +427,34 @@ def test_a_non_finite_metric_value_never_breaks_the_snapshot(bad: float) -> None
     assert json.dumps(snapshot["metrics"], allow_nan=False, sort_keys=True) == before
 
 
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_a_non_finite_number_in_a_json_attribute_never_breaks_the_snapshot(
+    _make_span: Callable[..., Span], _wrap_spans: Callable[..., list[ResourceSpans]], bad: str
+) -> None:
+    """A detector's NaN pose is written as the bare word ``NaN``, which ``json.loads`` accepts."""
+    store = TelemetryStore()
+    objects = f'[{{"label": "cup", "pose": {{"x": {bad}, "y": 0.5}}}}]'
+    scene = _make_span(
+        "world.scene_objects", attrs={"openral.world_state.scene_objects.list": objects}
+    )
+    tick = _make_span("reasoner.tick", attrs={"reasoner.mission_json": f'{{"progress": {bad}}}'})
+    store.ingest_spans(_wrap_spans([scene, tick]))
+    topics = store.snapshot()["topics"]
+    json.dumps(topics, allow_nan=False)
+    assert topics["scene_objects"]["objects"] == [{"label": "cup", "pose": {"x": None, "y": 0.5}}]
+    assert topics["reasoner"]["mission"] == {"progress": None}
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf"])
+def test_a_non_finite_threshold_is_dropped(bad: str) -> None:
+    store = TelemetryStore()
+    label = KeyValue(key="openral.metric.threshold_ms", value=AnyValue(string_value=bad))
+    point = NumberDataPoint(as_double=1.0, attributes=[label])
+    metric = Metric(name="openral.a.latency", gauge=Gauge(data_points=[point]))
+    store.ingest_metrics([ResourceMetrics(scope_metrics=[ScopeMetrics(metrics=[metric])])])
+    json.dumps(store.snapshot(), allow_nan=False)
+
+
 def test_a_bytes_attribute_keeps_the_snapshot_serializable() -> None:
     store = TelemetryStore()
     record = LogRecord(

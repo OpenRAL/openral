@@ -264,7 +264,12 @@ class TOPRewardMonitor:
 
 
 def build_topreward_monitor(manifest: RSkillManifest, *, device: str = "cuda") -> TOPRewardMonitor:
-    """Build a ``TOPRewardMonitor`` from a ``reward.backend == "topreward"`` manifest."""
+    """Build a ``TOPRewardMonitor`` from a ``reward.backend == "topreward"`` manifest.
+
+    Raises:
+        ROSConfigError: If the manifest is not a reward manifest, or a commercial
+            deployment may not load the weights' license.
+    """
     if manifest.kind != "reward" or manifest.reward is None:
         raise ROSConfigError(
             f"build_topreward_monitor requires a reward manifest, got {manifest.name!r}"

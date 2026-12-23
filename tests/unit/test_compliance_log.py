@@ -7,11 +7,18 @@ Run with:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
+import signal
+import socket
+import subprocess
+import sys
 import tarfile
+import time
 from pathlib import Path
 
+import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 import pytest
 from openral_cli.main import app
 from openral_core import (
@@ -41,10 +48,13 @@ from opentelemetry.sdk._logs.export import (
     InMemoryLogRecordExporter,
     SimpleLogRecordProcessor,
 )
+from structlog.testing import capture_logs
 from typer.testing import CliRunner
 
 from tests.unit.fakes.fake_otlp_exporter import (
+    AnsweringPlane,
     FlakyCollector,
+    GrpcPlane,
     RejectingPlane,
     UnreachableCollector,
 )
@@ -139,12 +149,16 @@ def test_two_writers_keep_separate_chains(tmp_path: Path) -> None:
 
 
 def test_retention_keeps_floors_and_holds(tmp_path: Path) -> None:
-    _fill(tmp_path)
+    emitter = _fill(tmp_path)
+    t1 = (
+        1_761_700_000 * 10**9 + _DAY
+    )  # the class's newest line stays, so the first day needs a next
+    emitter.emit(SessionRecord, ts_ns=t1, start_ts_ns=t1, run_mode="hardware")
     for seg in tmp_path.rglob("*.jsonl"):  # last written on its own day, as on a robot
         day = dt.datetime.fromisoformat(f"{seg.stem}T23:00:00+00:00").timestamp()
         os.utime(seg, (day, day))
     first_day = dt.date.fromisoformat(_segment(tmp_path, RetentionClass.AI_LOG_6M).stem)
-    assert prunable(tmp_path, first_day + dt.timedelta(days=184)) == []
+    assert prunable(tmp_path, first_day + dt.timedelta(days=185)) == []
     after_6m = prunable(tmp_path, first_day + dt.timedelta(days=186))
     assert {p.parent.name for p in after_6m} == {"ai_log_6m"}
     extended = prunable(
@@ -169,7 +183,7 @@ def test_retention_keeps_floors_and_holds(tmp_path: Path) -> None:
     )
     delete(after_6m)
     assert verify(tmp_path) == []  # pruning removes records by design; no gap reported
-    ComplianceLog(tmp_path, writer="recorder")  # an empty, pruned class is no missing tail
+    ComplianceLog(tmp_path, writer="recorder")
     assert verify(tmp_path) == []
 
 
@@ -399,23 +413,38 @@ def test_one_unreadable_line_never_blocks_the_rest_and_is_always_reported(tmp_pa
     assert len(list(records(tmp_path, RetentionClass.AI_LOG_6M))) == 2
 
 
-def _aged(root: Path) -> None:
-    """A log whose files were last written long ago, so only the day in their name counts."""
-    _fill(root)
-    for seg in root.rglob("*.jsonl"):
-        os.utime(seg, (1_420_000_000, 1_420_000_000))
+def _days_ago(days: float) -> int:
+    return time.time_ns() - int(days * _DAY)
+
+
+def _aged(root: Path) -> list[Path]:
+    """Sessions and stops 450, 449, 400, 180 and 0 days old; the files of the first two days.
+
+    Each file's mtime is its own day, as the kernel stamps it.
+    """
+    emitter, _ = _emitter(root)
+    for age in (450, 449, 400, 180, 0):
+        ts = _days_ago(age)
+        emitter.emit(SessionRecord, ts_ns=ts, start_ts_ns=ts, run_mode="hardware")
+        emitter.emit(SafetyStopRecord, ts_ns=ts, trigger_source="kernel", latched=True)
+    segments = sorted(root.rglob("*.jsonl"))
+    for seg in segments:
+        day = dt.datetime.fromisoformat(f"{seg.stem}T12:00:00+00:00").timestamp()
+        os.utime(seg, (day, day))
+    cutoff = (dt.datetime.now(tz=dt.UTC) - dt.timedelta(days=400)).date().isoformat()
+    return [seg for seg in segments if seg.stem < cutoff]
 
 
 def test_prune_keeps_what_the_collector_never_got(tmp_path: Path) -> None:
     """A collector that refuses one record holds back every later one, safety stops included."""
     attrs = {"openral.unit.serial": "SO101-0042"}
-    _aged(tmp_path)
-    doomed = prunable(tmp_path, dt.datetime.now(tz=dt.UTC).date())
-    assert len(doomed) > 1
+    doomed = _aged(tmp_path)
+    assert prunable(tmp_path, dt.datetime.now(tz=dt.UTC).date()) == doomed
     assert unshipped(tmp_path, doomed) == [], "a log that is never shipped is pruned by age alone"
     prune = ["compliance", "prune", "--root", str(tmp_path)]
 
     assert ship(tmp_path, FlakyCollector(ok=1), resource_attributes=attrs) == 1
+    assert len(doomed) == 4
     held = unshipped(tmp_path, doomed)
     assert held and len(held) < len(doomed)
     result = CliRunner().invoke(app, prune)
@@ -428,20 +457,76 @@ def test_prune_keeps_what_the_collector_never_got(tmp_path: Path) -> None:
     assert not any(seg.exists() for seg in doomed)
 
 
-def test_a_wrong_clock_never_makes_fresh_records_prunable(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """No RTC: the robot boots in 1970, records a stop, then NTP sets the clock."""
+_STOPS = RetentionClass.MR_SAFETY_DECISION_1Y
+
+
+def _stop_at(emitter: ComplianceEmitter, root: Path, ts_ns: int) -> Path:
+    """One stop, in a file whose mtime comes from the same clock; returns that file."""
+    emitter.emit(SafetyStopRecord, ts_ns=ts_ns, trigger_source="kernel", latched=True)
+    seg = sorted((root / "recorder" / _STOPS.value).glob("*.jsonl"))[-1]
+    os.utime(seg, (ts_ns / 1e9, ts_ns / 1e9))
+    return seg
+
+
+def test_a_wrong_clock_never_makes_fresh_records_prunable(tmp_path: Path) -> None:
+    """No RTC: the robot boots in 1970, records stops for days, then NTP sets the clock."""
     emitter, _ = _emitter(tmp_path)
-    emitter.emit(SafetyStopRecord, ts_ns=5 * 10**9, trigger_source="kernel", latched=True)
-    assert _segment(tmp_path, RetentionClass.MR_SAFETY_DECISION_1Y).stem == "1970-01-01"
+    first = _stop_at(emitter, tmp_path, 5 * 10**9)
+    assert first.stem == "1970-01-01"
+    second = _stop_at(emitter, tmp_path, 2 * _DAY)
     today = dt.datetime.now(tz=dt.UTC).date()
+    assert prunable(tmp_path, today) == [], "the clock was set, nothing recorded since"
+    with capture_logs() as logs:
+        _stop_at(emitter, tmp_path, time.time_ns())
+        _stop_at(emitter, tmp_path, time.time_ns())
+    assert [e["record_day"] for e in logs if e["event"] == "compliance_log.clock_jump"] == [
+        today.isoformat()
+    ], "said once, with fields"
     assert prunable(tmp_path, today) == []
-    assert prunable(tmp_path, today + dt.timedelta(days=365)) == []
-    assert len(prunable(tmp_path, today + dt.timedelta(days=368))) == 1
+    assert prunable(tmp_path, today + dt.timedelta(days=366)) == []
+    later = time.time_ns() + 300 * _DAY
+    newest = _stop_at(emitter, tmp_path, later)
+    a_year_on = prunable(tmp_path, today + dt.timedelta(days=367))
+    assert a_year_on == [first, second], "their retention counts from the day the clock was right"
+    assert newest not in prunable(tmp_path, today + dt.timedelta(days=5000)), (
+        "the newest line stays"
+    )
+
+
+def test_a_long_quiet_class_is_no_clock_jump(tmp_path: Path) -> None:
+    """No stop for 470 days, a session yesterday: the clock is fine, and a real jump still tells."""
+    emitter, _ = _emitter(tmp_path)
+    _stop_at(emitter, tmp_path, _days_ago(470))
+    for age in (300, 1):
+        ts = _days_ago(age)
+        emitter.emit(SessionRecord, ts_ns=ts, start_ts_ns=ts, run_mode="hardware")
+    with capture_logs() as logs:
+        _stop_at(emitter, tmp_path, time.time_ns())
+    assert logs == []
+    with capture_logs() as logs:
+        _stop_at(emitter, tmp_path, time.time_ns() + 4000 * _DAY)
+    assert [e["event"] for e in logs] == ["compliance_log.clock_jump"]
+
+
+@pytest.mark.parametrize("name", ["filtered.jsonl", "2026-13-01.jsonl", "9999-copy.jsonl"])
+def test_a_stray_file_never_stops_a_record(tmp_path: Path, name: str) -> None:
+    emitter, _ = _emitter(tmp_path)
     _stop(emitter)
-    _stop(emitter)
-    assert sum("clock_jump" in r.message for r in caplog.records) == 1
+    stray = tmp_path / "recorder" / _STOPS.value / name
+    stray.write_bytes(b"an engineer's copy\n")
+    reopened, _ = _emitter(tmp_path)
+    _stop(reopened)
+    assert len(list(records(tmp_path, _STOPS))) == 2
+    assert verify(tmp_path) == []
+    assert prunable(tmp_path, dt.date(2100, 1, 1)) == []
+
+
+def _behind_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dead proxy and no exception for loopback: a collector there needs neither."""
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
 
 
 @pytest.mark.parametrize("status", [200, 422])
@@ -450,6 +535,7 @@ def test_a_record_the_collector_rejects_is_not_shipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_type: str, status: int
 ) -> None:
     """HTTP 200 or 422 with `partial_success.rejected_log_records`, over a real socket."""
+    _behind_a_proxy(monkeypatch)
     _fill(tmp_path)
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
     cli = ["compliance", "ship", "--root", str(tmp_path), "--serial", "SO101-0042", "--endpoint"]
@@ -463,3 +549,445 @@ def test_a_record_the_collector_rejects_is_not_shipped(
         result = CliRunner().invoke(app, [*cli, plane.url])
     assert result.exit_code == 0, result.output
     assert "shipped 4" in result.output
+
+
+def _ship(root: Path, collector: FlakyCollector) -> tuple[int, list[str]]:
+    problems: list[str] = []
+    attrs = {"openral.unit.serial": "SO101-0042"}
+    return ship(root, collector, resource_attributes=attrs, on_problem=problems.append), problems
+
+
+def _got(*collectors: FlakyCollector) -> set[str]:
+    return {json.loads(body)["record_id"] for c in collectors for body in c.got}
+
+
+def _ids(root: Path) -> set[str]:
+    return {r.record_id for r in records(root, _STOPS)}
+
+
+def _cut(seg: Path, lines: int) -> None:
+    seg.write_bytes(b"".join(seg.read_bytes().splitlines(keepends=True)[:lines]))
+
+
+def test_an_unreadable_line_index_never_outlives_the_line(tmp_path: Path) -> None:
+    """5 lines and an unreadable 6th shipped, cut to 3, 5 more: lines 4 and 5 must still go."""
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(5):
+        _stop(emitter)
+    seg = _segment(tmp_path, _STOPS)
+    with seg.open("ab") as f:
+        f.write(b"not a record\n")
+    first, gone = FlakyCollector(ok=100), FlakyCollector(ok=1)
+    assert _ship(tmp_path, first)[0] == 5
+    _cut(seg, 3)
+    emitter, _ = _emitter(tmp_path)
+    _, problems = _ship(tmp_path, FlakyCollector(ok=0))
+    assert any("were shipped" in p for p in problems)
+    for _ in range(5):
+        _stop(emitter)
+    _ship(tmp_path, gone)
+    last = FlakyCollector(ok=100)
+    _ship(tmp_path, last)
+    assert _ids(tmp_path) <= _got(first, gone, last)
+
+
+@pytest.mark.parametrize("old_state", [False, True])
+def test_new_lines_in_the_place_of_lost_ones_are_shipped(tmp_path: Path, old_state: bool) -> None:
+    """Shipped 5, a power cut takes 2, the robot writes 4 before the next ship."""
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(5):
+        _stop(emitter)
+    first = FlakyCollector(ok=100)
+    _ship(tmp_path, first)
+    seg = _segment(tmp_path, _STOPS)
+    if old_state:  # as an earlier release wrote it: line counts and nothing else
+        state = json.dumps({str(seg.relative_to(tmp_path)): 5})
+        (tmp_path / "ship.state").write_text(state)
+    _cut(seg, 3)
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(4):
+        _stop(emitter)
+    assert unshipped(tmp_path, [seg]) == [seg]
+    assert any("missing" in p for p in verify(tmp_path))
+    last = FlakyCollector(ok=100)
+    _, problems = _ship(tmp_path, last)
+    assert _ids(tmp_path) <= _got(first, last)
+    assert old_state or any("were shipped" in p for p in problems)
+    assert unshipped(tmp_path, [seg]) == []
+
+
+def test_a_ship_state_of_line_counts_goes_on_where_it_was(tmp_path: Path) -> None:
+    _fill(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    state = json.loads((tmp_path / "ship.state").read_text())
+    counts = {key: n for key, n in state.items() if isinstance(n, int)}
+    assert len(counts) == 4
+    (tmp_path / "ship.state").write_text(json.dumps(counts))
+    assert verify(tmp_path) == []
+    assert unshipped(tmp_path, sorted(tmp_path.rglob("*.jsonl"))) == []
+    late = FlakyCollector(ok=100)
+    assert _ship(tmp_path, late) == (0, []), "nothing goes twice"
+    emitter, _ = _emitter(tmp_path)
+    _stop(emitter)
+    assert _ship(tmp_path, late)[0] == 1
+
+
+@pytest.mark.parametrize("text", [b"", b'{"recorder/ai_log', b"[]", b'{"a": "b"}', b"\x00" * 64])
+def test_a_damaged_ship_state_stops_nothing(tmp_path: Path, text: bytes) -> None:
+    doomed = _aged(tmp_path)
+    assert _ship(tmp_path, FlakyCollector(ok=100))[0] == 10
+    (tmp_path / "ship.state").write_bytes(text)
+    root = ["--root", str(tmp_path)]
+    result = CliRunner().invoke(app, ["compliance", "verify", *root])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.output
+    assert "ship.state" in result.output
+    result = CliRunner().invoke(app, ["compliance", "prune", *root])
+    assert result.exit_code == 0, result.output
+    assert all(seg.exists() for seg in doomed), "what was delivered is not known"
+    sent, problems = _ship(tmp_path, FlakyCollector(ok=0))
+    assert sent == 0 and any("ship.state" in p for p in problems)
+    assert unshipped(tmp_path, doomed) == doomed, "still not known"
+    assert _ship(tmp_path, FlakyCollector(ok=100))[0] == 10
+    assert verify(tmp_path) == []
+
+
+def test_a_failed_ship_is_no_proof_that_the_log_is_shipped(tmp_path: Path) -> None:
+    doomed = _aged(tmp_path)
+    assert _ship(tmp_path, FlakyCollector(ok=0)) == (0, [])
+    assert not (tmp_path / "ship.state").exists()
+    assert unshipped(tmp_path, doomed) == []
+    (tmp_path / "ship.state").write_text("{}")  # as an earlier release left it
+    assert unshipped(tmp_path, doomed) == []
+
+
+def test_a_held_segment_holds_the_later_ones_of_its_chain(tmp_path: Path) -> None:
+    doomed = [seg for seg in _aged(tmp_path) if seg.parent.name == _STOPS.value]
+    assert _ship(tmp_path, FlakyCollector(ok=100))[0] == 10
+    with doomed[0].open("ab") as f:
+        f.write(b"\n")
+    assert unshipped(tmp_path, doomed) == doomed
+    _, problems = _ship(tmp_path, FlakyCollector(ok=100))
+    assert any(f"{doomed[0]}:2: not a compliance record" in p for p in problems)
+    assert unshipped(tmp_path, doomed) == [], "ship has passed the blank line"
+
+
+def test_pruning_the_older_segment_of_a_torn_one_is_no_loss(tmp_path: Path) -> None:
+    """The newer segment's only line was torn: it is empty, and `head` is in the older one."""
+    emitter, _ = _emitter(tmp_path)
+    old = _stop_at(emitter, tmp_path, _days_ago(500))
+    torn = old.with_name(f"{dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=490)}.jsonl")
+    torn.write_bytes(b'{"prev_hash": "abc", "rec')
+    ComplianceLog(tmp_path, writer="recorder")
+    assert torn.read_bytes() == b""
+    torn.with_suffix(".quarantine").unlink()
+    assert verify(tmp_path) == []
+    assert prunable(tmp_path, dt.datetime.now(tz=dt.UTC).date()) == [], "it has the newest line"
+    cli, _ = _emitter(tmp_path, writer="cli")
+    _record_deletion(cli, tmp_path, old)
+    delete([old])  # as an earlier release did
+    assert verify(tmp_path) == []
+    ComplianceLog(tmp_path, writer="recorder")
+    assert verify(tmp_path) == []
+
+
+def _record_deletion(cli: ComplianceEmitter, root: Path, seg: Path) -> None:
+    cli.emit(  # as `openral compliance prune` does
+        InterventionRecord,
+        intervention_kind="retention_delete",
+        actor=Actor(channel_label="openral compliance prune"),
+        channel="system",
+        legitimate=True,
+        diff_ref=str(seg.relative_to(root)),
+    )
+
+
+def test_a_stale_head_does_not_go_with_a_pruned_segment(tmp_path: Path) -> None:
+    """A power cut kept the fsync'd line and lost the `head` written after it."""
+    emitter, _ = _emitter(tmp_path)
+    old = _stop_at(emitter, tmp_path, _days_ago(450))
+    head = (old.parent / "head").read_bytes()
+    _stop_at(emitter, tmp_path, _days_ago(440))
+    (old.parent / "head").write_bytes(head)
+    _stop_at(_emitter(tmp_path)[0], tmp_path, _days_ago(200))
+    (old.parent / "head").write_bytes(head)
+    assert old in prunable(tmp_path, dt.datetime.now(tz=dt.UTC).date())
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
+    assert result.exit_code == 0 and not old.exists(), result.output
+    assert verify(tmp_path) == []
+
+
+def test_a_loss_is_forgotten_with_the_segment_it_was_in(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    old = _stop_at(emitter, tmp_path, _days_ago(450))
+    for _ in range(2):
+        _stop_at(emitter, tmp_path, _days_ago(450))
+    with old.open("ab") as f:
+        f.write(b"not a record\n")
+    _ship(tmp_path, FlakyCollector(ok=100))
+    _cut(old, 1)
+    os.utime(old, (_days_ago(450) / 1e9,) * 2)
+    emitter, _ = _emitter(tmp_path)
+    for age in (440, 200, 0):
+        _stop_at(emitter, tmp_path, _days_ago(age))
+    _, problems = _ship(tmp_path, FlakyCollector(ok=100))
+    assert any("were shipped" in p for p in problems)
+    _, problems = _ship(tmp_path, FlakyCollector(ok=100))
+    assert problems == [], "ship tells once"
+    found = verify(tmp_path)
+    assert any("newest line(s)" in p for p in found), "verify goes on telling"
+    assert any("shipped line(s) are missing" in p for p in found)
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(tmp_path)])
+    assert result.exit_code == 0 and not old.exists(), result.output
+    assert verify(tmp_path) == []
+    _ship(tmp_path, FlakyCollector(ok=100))
+    assert old.name not in (tmp_path / "ship.state").read_text()
+
+
+def test_a_damaged_lost_tail_note_is_one_more_problem(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    _stop(emitter)
+    (tmp_path / "recorder" / _STOPS.value / "lost_tail").write_bytes(b"\xff\x00\n")
+    assert len(verify(tmp_path)) == 1
+
+
+def test_a_damaged_seq_does_not_hang_verify(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    _stop(emitter)
+    seg = _segment(tmp_path, _STOPS)
+    seg.write_bytes(seg.read_bytes().replace(b'"seq":0', b'"seq":9000000000000000000'))
+    assert any("seq [0, 1, 2, 3, 4] missing" in p for p in verify(tmp_path))
+
+
+def test_a_killed_ship_resends_a_hundred_records_at_most(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(250):
+        _stop(emitter)
+    # A real process, killed by its collector after the 230th record.
+    script = tmp_path / "ship.py"
+    script.write_text(
+        "import os, signal, sys\n"
+        "from openral_observability.compliance_log import ship\n"
+        "from tests.unit.fakes.fake_otlp_exporter import FlakyCollector\n"
+        "class Killer(FlakyCollector):\n"
+        "    def export(self, batch):\n"
+        "        if len(self.got) == 230:\n"
+        "            os.kill(os.getpid(), signal.SIGKILL)\n"
+        "        return super().export(batch)\n"
+        "ship(sys.argv[1], Killer(ok=1000), resource_attributes={})\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run([sys.executable, str(script), str(tmp_path)], env=env, check=False)
+    assert done.returncode == -signal.SIGKILL
+    late = FlakyCollector(ok=1000)
+    assert _ship(tmp_path, late)[0] == 50
+
+
+def _ship_cli(root: Path, url: str) -> tuple[int, str]:
+    cli = ["compliance", "ship", "--root", str(root), "--serial", "SO101-0042", "--endpoint", url]
+    result = CliRunner().invoke(app, cli)
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    return result.exit_code, " ".join(result.output.split())
+
+
+_HTML = {"Content-Type": "text/html"}
+_JSON = {"Content-Type": "application/json"}
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "says"),
+    [
+        (400, {}, b"", "HTTP 400"),
+        (401, {}, b"", "HTTP 401"),
+        (403, _JSON, b'{"error": "expired"}', "HTTP 403"),
+        (404, _HTML, b"<html>no</html>", "HTTP 404"),
+        (500, {}, b"", "HTTP 500"),
+        (200, _HTML, b"<html>log in</html>", "not from an OTLP collector"),
+        (200, _JSON, b'{"login": "required"}', "not from an OTLP collector"),
+        (200, _JSON, b"[1]", "not from an OTLP collector"),
+        (302, {"Location": "/login"}, b"", "redirected"),
+        (304, {}, b"", "redirected"),
+    ],
+)
+def test_any_answer_but_acceptance_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    says: str,
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with AnsweringPlane(status, headers, body).serving() as plane:
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 1, output
+    assert "shipped 0" in output and says in output
+    first = next(records(tmp_path, RetentionClass.AI_LOG_6M))
+    assert first.record_id in output, "the operator is told which record blocks the rest"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "sent"),
+    [
+        (200, {}, b"", 4),
+        (200, _JSON, b"{}", 4),
+        (200, _JSON, b'{"partialSuccess": {}}', 4),
+        (429, {}, b"", 0),
+        (503, {}, b"", 0),
+    ],
+)
+def test_acceptance_and_a_busy_collector_are_no_problem(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    sent: int,
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with AnsweringPlane(status, headers, body).serving() as plane:
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 0 and f"shipped {sent} " in output, output
+
+
+@pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+def test_a_collector_nobody_runs_is_no_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with socket.socket() as taken:  # bound, not listening: the port refuses
+        taken.bind(("127.0.0.1", 0))
+        code, output = _ship_cli(tmp_path, f"http://127.0.0.1:{taken.getsockname()[1]}")
+    assert code == 0 and "shipped 0 " in output, output
+
+
+def test_a_record_rejected_over_grpc_is_not_shipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
+    _behind_a_proxy(monkeypatch)
+    with GrpcPlane("unknown schema_version [9.9]", busy=1).serving() as plane:
+        code, output = _ship_cli(tmp_path, plane.url)
+        assert code == 1 and "shipped 0 " in output, output
+        assert "unknown schema_version [9.9]" in output
+        plane.reason = ""
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 0 and "shipped 4 " in output and plane.got == 4, output
+
+
+@pytest.mark.parametrize(
+    "code", [grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.RESOURCE_EXHAUSTED]
+)
+def test_a_grpc_refusal_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: grpc.StatusCode
+) -> None:
+    _fill(tmp_path)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "1")
+    with GrpcPlane(code=code).serving() as plane:
+        exit_code, output = _ship_cli(tmp_path, plane.url)
+    assert exit_code == 1 and f"gRPC {code.name}: no" in output, output
+
+
+def test_ship_and_the_exporter_read_the_protocol_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill(tmp_path)
+    with RejectingPlane("application/x-protobuf", "").serving() as plane:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        code, output = _ship_cli(tmp_path, plane.url)
+        assert code == 2 and "http/json" in output, output
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", " HTTP/protobuf")
+        assert _ship_cli(tmp_path, "127.0.0.1:4318")[0] == 2, "no URL"
+        code, output = _ship_cli(tmp_path, plane.url)
+    assert code == 0 and "shipped 4 " in output, output
+    assert set(plane.paths) == {"/v1/logs"}
+
+
+def test_the_cli_prints_a_bracketed_path_whole(tmp_path: Path) -> None:
+    root = tmp_path / "[robot]"
+    _fill(root)
+    _segment(root, RetentionClass.AI_LOG_6M).write_bytes(b"no\n")
+    result = CliRunner().invoke(app, ["compliance", "verify", "--root", str(root)])
+    assert result.exit_code == 1
+    assert "[robot]/recorder" in "".join(result.output.split())
+
+
+def _pruned_once(root: Path) -> list[Path]:
+    """A log after one ordinary `prune`; the stop segments it left, oldest first."""
+    _aged(root)
+    _emitter(root, writer="cli")  # as any later command
+    result = CliRunner().invoke(app, ["compliance", "prune", "--root", str(root)])
+    assert result.exit_code == 0 and "delete recorder/mr_safety_decision_1y" in result.output
+    assert verify(root) == []
+    left = sorted((root / "recorder" / _STOPS.value).glob("*.jsonl"))
+    assert len(left) >= 2
+    return left
+
+
+def _without_digests(root: Path) -> None:
+    """The deletion records as an earlier release wrote them (one record: no chain to mend)."""
+    for seg in (root / "cli").rglob("*.jsonl"):
+        entries = [json.loads(line) for line in seg.read_bytes().splitlines()]
+        lines: list[bytes] = []
+        for entry in entries:
+            entry["record"]["before_digest"] = None
+            if lines:
+                entry["prev_hash"] = hashlib.sha256(lines[-1]).hexdigest()
+            lines.append(json.dumps(entry, separators=(",", ":"), sort_keys=True).encode())
+        seg.write_bytes(b"\n".join(lines) + b"\n")
+        (seg.parent / "head").write_text(hashlib.sha256(lines[-1]).hexdigest() + "\n")
+
+
+@pytest.mark.parametrize("which", ["oldest", "all"])
+def test_after_a_prune_other_missing_segments_are_seen(tmp_path: Path, which: str) -> None:
+    left = _pruned_once(tmp_path)
+    for seg in left[:1] if which == "oldest" else left:
+        seg.unlink()
+    result = CliRunner().invoke(app, ["compliance", "verify", "--root", str(tmp_path)])
+    assert result.exit_code == 1 and "missing" in result.output, result.output
+    emitter, _ = _emitter(tmp_path)  # a restart, and the robot goes on
+    _stop(emitter)
+    assert any(_STOPS.value in p and "missing" in p for p in verify(tmp_path))
+
+
+def test_a_missing_shipped_segment_is_named_after_an_older_prune(tmp_path: Path) -> None:
+    """Deletions an earlier release recorded, without a hash: the shipped segments tell."""
+    left = _pruned_once(tmp_path)
+    _without_digests(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    assert verify(tmp_path) == []
+    left[0].unlink()
+    for _ in range(2):
+        assert [p for p in verify(tmp_path) if str(left[0]) in p and "now missing" in p]
+        _ship(tmp_path, FlakyCollector(ok=100))  # does not forget it
+
+
+def test_an_older_head_learns_its_day_at_the_next_start(tmp_path: Path) -> None:
+    left = _pruned_once(tmp_path)
+    _without_digests(tmp_path)
+    head = left[0].parent / "head"
+    head.write_text(head.read_text().split()[0] + "\n")  # as an earlier release wrote it
+    assert verify(tmp_path) == []
+    _emitter(tmp_path)
+    assert head.read_text().split()[1] == left[-1].stem
+    assert verify(tmp_path) == []
+    for seg in left:
+        seg.unlink()
+    assert any("newest line(s)" in p for p in verify(tmp_path))
+
+
+def test_a_class_an_older_release_emptied_is_no_loss(tmp_path: Path) -> None:
+    emitter, _ = _emitter(tmp_path)
+    old = _stop_at(emitter, tmp_path, _days_ago(500))
+    _record_deletion(_emitter(tmp_path, writer="cli")[0], tmp_path, old)
+    delete([old])
+    assert verify(tmp_path) == []
+    _stop(_emitter(tmp_path)[0])
+    assert verify(tmp_path) == []

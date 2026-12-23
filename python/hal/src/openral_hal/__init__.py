@@ -164,8 +164,6 @@ __all__ = [
     "HAL",
     "OPENARM_DESCRIPTION",
     "OPENARM_REAL_DESCRIPTION",
-    "PANDA_MOBILE_BASE_JOINT_NAMES",
-    "PANDA_MOBILE_JOINT_NAMES",
     "RIZON4_DESCRIPTION",
     "SAWYER_DESCRIPTION",
     "SAWYER_REAL_DESCRIPTION",
@@ -222,8 +220,11 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> object:
-    # Read from robots/panda_mobile/robot.yaml, which a wheel install does not have.
-    if name in {"PANDA_MOBILE_BASE_JOINT_NAMES", "PANDA_MOBILE_JOINT_NAMES"}:
-        return getattr(_panda_mobile, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+if not TYPE_CHECKING:  # a type checker that sees it accepts any name from this module
+
+    def __getattr__(name: str) -> object:
+        # Read from robots/panda_mobile/robot.yaml, which a wheel install does not have;
+        # so neither name is in ``__all__``: ``import *`` must work without a checkout.
+        if name in {"PANDA_MOBILE_BASE_JOINT_NAMES", "PANDA_MOBILE_JOINT_NAMES"}:
+            return getattr(_panda_mobile, name)
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

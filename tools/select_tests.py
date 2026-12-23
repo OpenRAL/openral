@@ -78,6 +78,7 @@ class SelectionConfig(BaseModel):
     ignore_globs: list[str] = Field(default_factory=list)
     isolate_globs: list[str] = Field(default_factory=list)
     extra_triggers: dict[str, list[str]] = Field(default_factory=dict)
+    guards: dict[str, list[str]] = Field(default_factory=dict)
     requirement_globs: dict[str, list[str]] = Field(default_factory=dict)
     capability_gaps: dict[str, CapabilityGap] = Field(default_factory=dict)
     ros_live_gaps: dict[str, CapabilityGap] = Field(default_factory=dict)
@@ -503,7 +504,13 @@ def select(
         elif kind == "test":
             hits[key] = f"test file {rel} changed"
 
-        for tgt, why in hits.items():
+        guards: dict[str, str] = {
+            tgt: f"checks a rule over {glob!r}"
+            for glob, guard_targets in config.guards.items()
+            if not inert and fnmatch.fnmatch(rel, glob)
+            for tgt in guard_targets
+        }
+        for tgt, why in (guards | hits).items():
             direct_tests.add(tgt)
             reasons[tgt].append(why)
         # Fail safe (CLAUDE.md §1.4): a path nothing observes, and that nobody

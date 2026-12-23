@@ -473,6 +473,7 @@ def _node_class() -> type:
     """
     import numpy as np
     from openral_core import RobotDescription, ROSConfigError
+    from openral_observability import log_lifecycle_errors
     from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
     from rclpy.qos import (
         QoSDurabilityPolicy,
@@ -548,6 +549,7 @@ def _node_class() -> type:
 
         # ── lifecycle ────────────────────────────────────────────────────────
 
+        @log_lifecycle_errors
         def on_configure(self, state: LifecycleState) -> TransitionCallbackReturn:
             """Wire cameras, TF, subscriptions and the service (no model yet)."""
             del state
@@ -666,6 +668,7 @@ def _node_class() -> type:
                 ),
             )
 
+        @log_lifecycle_errors
         def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
             """Build the segmenter backend and burn the cold forward pass."""
             if self._segmenter is None:
@@ -674,7 +677,11 @@ def _node_class() -> type:
                 # Not optional: the first call is ~742 ms vs ~53 ms warmed, and
                 # only the warmed figure fits inside the HAL's deferred-ack
                 # barrier. Paying it here moves the cost off the first grasp.
-                self._segmenter.warm_up()
+                try:
+                    self._segmenter.warm_up()
+                except Exception:  # reason: re-raised; a retried activate must build again
+                    self._release_segmenter()
+                    raise
                 # The service handler's own lazy imports are part of the cold
                 # first call too: `openral_hal`'s package __init__ pulls in every
                 # HAL, measured 839 ms on Thor (2026-10-03) — that alone made the

@@ -130,7 +130,7 @@ isolate_globs = [
 # pytest targets. CLAUDE.md §1.11 — these fixtures are loaded for real by the
 # listed tests, so a fixture edit must re-run them.
 [extra_triggers]
-"scenes/**" = ["tests/unit/test_examples_sim_configs_load.py"]
+"scenes/**" = ["tests/unit", "python/hal/tests/test_sim_attached_env_hooks.py"]
 "scenes/benchmark/aloha*.yaml" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "scenes/benchmark/pusht.yaml" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
 "scenes/sim/libero*.yaml" = ["tests/sim/test_franka_panda_smolvla_libero.py"]
@@ -143,6 +143,10 @@ isolate_globs = [
 # been raising `AttributeError` ever since, with nothing on any lane to see it.
 "robots/**" = [
   "tests/unit",
+  "python/core/tests",
+  "python/dataset/tests",
+  "python/hal/tests",
+  "packages/openral_hal_node/test",
   "packages/openral_nav2_bringup/test",
   "packages/openral_rskill_ros/test/test_kernel_params_no_empty_lists.py",
   "packages/openral_safety/test/test_urdf_lowering_always_colliding.py",
@@ -165,11 +169,55 @@ isolate_globs = [
   "tests/sim/test_openarm_scene_pnp.py",
   "python/hal/tests/test_sim_attached_openarm_action_dim.py",
 ]
-"rskills/**" = ["tests/unit"]
+"rskills/**" = ["tests/unit", "python/observability/tests/test_dashboard_actions.py"]
+"benchmarks/**" = ["tests/unit"]
+"tests/unit/fixtures/**" = ["tests/unit"]
+"python/observability/tests/fixtures/**" = ["tests/unit/test_dashboard_remote.py"]
+"packages/openral_hal_unitree/config/**" = [
+  "tests/unit/test_h2_agile_velocity_rollout.py",
+  "tests/unit/test_real_hal_estop_fleet_conformance.py",
+]
+"cpp/**" = ["python/observability/tests/test_declared_not_emitted.py"]
+"cpp/*/package.xml" = ["tests/unit/test_ros_launch_dependencies.py"]
 "rskills/act-aloha*/**" = ["tests/sim/test_aloha_bimanual_act_aloha.py"]
 "rskills/diffusion-pusht/**" = ["tests/sim/test_pusht_2d_diffusion_pusht.py"]
 "rskills/*libero*/**" = ["tests/sim/test_franka_panda_smolvla_libero.py"]
 "rskills/*robotwin*/**" = ["tests/sim/test_aloha_agilex_smolvla_robotwin.py"]
+
+# Tests that check a rule over a whole tree. They run on every change to that tree, in
+# addition to what the change selects otherwise, and never count as observing a path: one
+# that nothing else observes is still a full run. The scans that `quality` runs as steps
+# (Pro imports, topic graph, state map, nav2 visual, import contract) need no entry.
+[guards]
+"packages/**" = [
+  "python/observability/tests/test_declared_not_emitted.py",
+  "tests/unit/test_camera_topic_layout.py",
+  "tests/unit/test_dds_scope_guard.py",
+  "tests/unit/test_robot_manifests_match_hal_constants.py",
+  "tests/unit/test_ros_launch_dependencies.py",
+  "tests/unit/test_ros_node_exec_bits.py",
+  "tests/unit/test_ros_script_imports.py",
+  "tests/unit/test_tracking_thresholds.py",
+]
+"python/*/src/**" = [
+  "python/observability/tests/test_declared_not_emitted.py",
+  "tests/unit/test_camera_topic_layout.py",
+  "tests/unit/test_dds_scope_guard.py",
+  "tests/unit/test_wheel_self_contained.py",
+]
+# Robot manifests name the function that builds their asset.
+"python/hal/src/openral_hal/_*_assets.py" = ["python/core/tests/test_asset_resolution.py"]
+"python/*/src/*/__init__.py" = ["tests/unit/test_lockstep_versions.py"]
+"python/sim/src/openral_sim/policies/*" = ["tests/unit/test_every_adapter_is_instrumented.py"]
+"python/cli/src/openral_cli/bootstrap/*" = ["tests/unit/test_installer_pins.py"]
+"python/*/pyproject.toml" = [
+  "tests/unit/test_installer_pins.py",
+  "tests/unit/test_lockstep_versions.py",
+  "tests/unit/test_wheel_self_contained.py",
+]
+# A ROS-gated test that no live list names never runs; a test file no CI job collects neither.
+"*/test_*.py" = ["tests/unit/test_ros_live_targets.py", "tests/unit/test_select_tests.py"]
+"tests/sim/**" = ["tests/unit/test_robocasa_sim_targets.py"]
 
 # ---------------------------------------------------------------------------
 # Hosted-runner capability policy (issue #163).

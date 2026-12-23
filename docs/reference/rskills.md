@@ -233,7 +233,7 @@ sensors_required:
 
 ## License notes
 
-See [CLAUDE.md §3](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) for the full VLA license matrix. `OPENRAL_ALLOW_NONCOMMERCIAL=1` acknowledges research use of non-commercial weights. `openral rskill install` (unless given `--non-commercial`) and the depth-estimator sidecar always require it for them; the deploy graph (skill runner, detectors, segmenters, scene VLM, reward monitor) requires it when `OPENRAL_COMMERCIAL_DEPLOYMENT=1`; `openral sim run` and `openral benchmark` do not check it. Key restrictions:
+See [CLAUDE.md §3](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) for the full VLA license matrix. `OPENRAL_ALLOW_NONCOMMERCIAL=1` acknowledges research use of non-commercial weights. `openral rskill install` (unless given `--non-commercial`) and the depth-estimator sidecar always require it for them; the deploy graph (skill runner, detectors, segmenters, scene VLM, reward monitor) requires it when `OPENRAL_COMMERCIAL_DEPLOYMENT=1` (`1`/`true`/`yes`/`on`; a value that is neither yes nor no is refused), and `openral deploy` checks every perception skill it is about to start, before the graph comes up; `openral sim run` and `openral benchmark` do not check it. Key restrictions:
 
 - **GR00T-based checkpoints** — license is version-specific: N1/N1.5/N1.6 are NVIDIA OneWay Noncommercial (`nvidia_non_commercial`; requires `OPENRAL_ALLOW_NONCOMMERCIAL=1`); N1.7+ are NVIDIA Open Model License (`nvidia_open_model`, commercial OK).
 - **LocateAnything-3B** — NVIDIA License, non-commercial research/evaluation; private HF rSkill, requires `OPENRAL_ALLOW_NONCOMMERCIAL=1` and remote-code acceptance.

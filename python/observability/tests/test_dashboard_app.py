@@ -595,11 +595,12 @@ def test_bounded_decode_skips_corrupt_frames() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_null_byte_in_a_file_path_is_not_found(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["a%00b", "a" * 300, "a" * 300 + "/b"])
+async def test_a_name_no_file_can_have_is_not_found(tmp_path: Path, name: str) -> None:
     (tmp_path / "index.html").write_text("<title>robot</title>")
     app = create_app()
     app.state.ui_dir = tmp_path
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 5))
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
         assert (await client.get("/index.html")).status_code == 200
-        assert (await client.get("/a%00b")).status_code == 404
+        assert (await client.get(f"/{name}")).status_code == 404

@@ -470,6 +470,8 @@ def _validate_manifest_content(manifest: RSkillManifest) -> list[DocValidationIs
     _candidates = (
         ("weights_uri", manifest.weights_uri),
         ("source_repo", manifest.source_repo),
+        ("processors.preprocessor_uri", getattr(manifest.processors, "preprocessor_uri", None)),
+        ("processors.postprocessor_uri", getattr(manifest.processors, "postprocessor_uri", None)),
     )
     for field_name, value in _candidates:
         if value and "TEMPLATE" in value:

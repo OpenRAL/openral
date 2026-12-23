@@ -1151,6 +1151,7 @@ if _ROS2_AVAILABLE:
             from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
             from std_msgs.msg import Empty
 
+            commercial_deployment_from_env()  # neither yes nor no: refused now, not per goal
             if self._description is None:
                 self.get_logger().error(
                     "robot_description was not supplied; rskill_runner_node "

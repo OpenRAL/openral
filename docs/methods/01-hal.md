@@ -198,20 +198,20 @@ _Real-hardware HAL adapter for the Rethink Sawyer 7-DoF arm._
 ### `python/hal/src/openral_hal/panda_mobile.py`
 _In-process digital-twin HAL for the `panda_mobile` embodiment (Franka 7-DoF arm on a holonomic 3-DoF base). Built by `build_hal` for the manifest-driven `ManifestHALLifecycleNode` and by tests; ROS node entrypoint is the generic `packages/openral_hal_node/`._
 
-- const `PANDA_MOBILE_BASE_JOINT_NAMES: list[str]` — Base joints `[base_x, base_y, base_yaw]`, derived from `PANDA_MOBILE_DESCRIPTION.base_joints` (not hardcoded). (L76)
-- const `PANDA_MOBILE_JOINT_NAMES: list[str]` — Full 11-DoF order: base (3) + arm (7, role-derived) + gripper (1, role-derived) — all from the description. (L77)
-- const `PANDA_MOBILE_DESCRIPTION: RobotDescription` — Canonical RobotDescription, loaded from `robots/panda_mobile/robot.yaml` on first access (module `__getattr__`, as the two name lists), so a wheel install without the repository can import `openral_hal`; there the access raises `ROSConfigError`. Single source of truth for joint metadata + `sim_joint_name` overrides; the arm/base/gripper name constants above derive from it via `JointSpec.role`. (L75)
-- `class PandaMobileHAL` — In-process digital-twin HAL, `PandaMobileHAL(*, initial_pose=None, dt_s=0.05, description=None)`. `description` is the loaded manifest (`build_hal` threads it, so `panda_mobile_vslam` reports its own sensors); `None` falls back to `robots/panda_mobile/robot.yaml`. Joint layout (base from `base_joints`, arm/gripper by `role`) is read per instance from it. Routes `BODY_TWIST` → planar Euler integration of (vx, vy, wz); routes `JOINT_POSITION` → 7-vec arm targets or 11-vec base+arm+gripper targets. (L119)
-  - `connect() -> None` (L199) — Idempotent; flips the connected flag.
-  - `disconnect() -> None` (L203) — Idempotent; clears the connected flag.
-  - `read_state() -> JointState` (L207) — Fresh 10-DoF snapshot; raises `ROSConfigError` if called before `connect()`.
-  - `send_action(action: Action) -> None` (L220) — Applies the action to in-memory state; accepts `JOINT_POSITION` / `BODY_TWIST` / `CARTESIAN_DELTA` / `GRIPPER_POSITION`, each reading its matching `Action` field. No-ops while e-stop is latched. Raises `ROSConfigError` for an unsupported mode or a missing/mis-shaped payload.
-  - `estop() -> None` (L277) — Latch the e-stop flag; subsequent `send_action` calls no-op until `reset_estop`.
-  - `reset_estop() -> None` (L288) — Clear the e-stop latch; caller asserts the cause has been resolved.
-  - **(property)** `estop_latched -> bool` (L293)
-  - **(property)** `base_pose -> tuple[float, float, float]` (L298) — Current base `(x, y, yaw)` for tests / odom publishers.
-  - **(property)** `base_twist -> tuple[float, ...]` (L303) — Last commanded base body twist `(vx, vy, vz, wx, wy, wz)`; zeroed once a non-BODY_TWIST action is sent, and reads zero once no BODY_TWIST arrived for `_TWIST_STALE_PERIODS` (2) control periods — the base only moves on a command, so a stopped stream is a still base.
-- module const `_PLANAR_TWIST_EPS` (L111) — tolerance for detecting a non-planar `BODY_TWIST` component.
+- const `PANDA_MOBILE_BASE_JOINT_NAMES: list[str]` — Base joints `[base_x, base_y, base_yaw]`, derived from `PANDA_MOBILE_DESCRIPTION.base_joints` (not hardcoded). (L72)
+- const `PANDA_MOBILE_JOINT_NAMES: list[str]` — Full 11-DoF order: base (3) + arm (7, role-derived) + gripper (1, role-derived) — all from the description. (L73)
+- const `PANDA_MOBILE_DESCRIPTION: RobotDescription` — Canonical RobotDescription, loaded from `robots/panda_mobile/robot.yaml` on first access (module `__getattr__`, as the two name lists), so a wheel install without the repository can import `openral_hal`; there the access raises `ROSConfigError`. Single source of truth for joint metadata + `sim_joint_name` overrides; the arm/base/gripper name constants above derive from it via `JointSpec.role`. (L71)
+- `class PandaMobileHAL` — In-process digital-twin HAL, `PandaMobileHAL(*, initial_pose=None, dt_s=0.05, description=None)`. `description` is the loaded manifest (`build_hal` threads it, so `panda_mobile_vslam` reports its own sensors); `None` falls back to `robots/panda_mobile/robot.yaml`. Joint layout (base from `base_joints`, arm/gripper by `role`) is read per instance from it. Routes `BODY_TWIST` → planar Euler integration of (vx, vy, wz); routes `JOINT_POSITION` → 7-vec arm targets or 11-vec base+arm+gripper targets. (L115)
+  - `connect() -> None` (L195) — Idempotent; flips the connected flag.
+  - `disconnect() -> None` (L199) — Idempotent; clears the connected flag.
+  - `read_state() -> JointState` (L203) — Fresh 10-DoF snapshot; raises `ROSConfigError` if called before `connect()`.
+  - `send_action(action: Action) -> None` (L216) — Applies the action to in-memory state; accepts `JOINT_POSITION` / `BODY_TWIST` / `CARTESIAN_DELTA` / `GRIPPER_POSITION`, each reading its matching `Action` field. No-ops while e-stop is latched. Raises `ROSConfigError` for an unsupported mode or a missing/mis-shaped payload.
+  - `estop() -> None` (L273) — Latch the e-stop flag; subsequent `send_action` calls no-op until `reset_estop`.
+  - `reset_estop() -> None` (L284) — Clear the e-stop latch; caller asserts the cause has been resolved.
+  - **(property)** `estop_latched -> bool` (L289)
+  - **(property)** `base_pose -> tuple[float, float, float]` (L294) — Current base `(x, y, yaw)` for tests / odom publishers.
+  - **(property)** `base_twist -> tuple[float, ...]` (L299) — Last commanded base body twist `(vx, vy, vz, wx, wy, wz)`; zeroed once a non-BODY_TWIST action is sent, and reads zero once no BODY_TWIST arrived for `_TWIST_STALE_PERIODS` (2) control periods — the base only moves on a command, so a stopped stream is a still base.
+- module const `_PLANAR_TWIST_EPS` (L107) — tolerance for detecting a non-planar `BODY_TWIST` component.
 - _(removed: the `base_sim_joint_names` re-export wrapper — callers now import `openral_core.extract_base_sim_joint_names` directly.)_
 
 ### `python/hal/src/openral_hal/depth_cloud.py`
