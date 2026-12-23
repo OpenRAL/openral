@@ -35,6 +35,8 @@ sent once.
   They tell it their count on `/openral/stop_held`, so one reset still frees all of them.
 - **A kernel restarted with an earlier clock** counts below the last status heard. The first status
   with a lower count becomes the one to compare with; the next repeat it counts confirms the stop.
+- **A full or read-only disk** does not keep a stop back: ROS refuses to start without a log
+  folder, so each node first picks one that works (`openral_core.ros_log_dir`).
 - **A kernel that never answers** keeps being sent the stop while the node is configured, also
   after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
   with the number of subscribers and kernel statuses. A kernel that comes back is latched by the

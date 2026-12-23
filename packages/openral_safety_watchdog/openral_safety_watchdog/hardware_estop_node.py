@@ -37,6 +37,7 @@ import sys
 from typing import Any
 
 import rclpy
+from openral_core.ros_log_dir import writable_ros_log_dir
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -276,6 +277,7 @@ class HardwareEstopNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy u
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog hardware_estop_node``."""
+    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     rclpy.init(args=args)
     try:
         node = HardwareEstopNode()

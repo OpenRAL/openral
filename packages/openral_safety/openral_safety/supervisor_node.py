@@ -40,11 +40,13 @@ the C++ kernel (``cpp/openral_safety_kernel``), not here.
 from __future__ import annotations
 
 import math
+import os
 import sys
 import time
 from typing import Any, Protocol
 
 import rclpy
+from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_observability import refuse_unavailable_transitions, safety_span, semconv
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
@@ -938,6 +940,7 @@ def main(args: list[str] | None = None) -> int:
     # rest of the graph is publishing to.
     configure_observability(service_name="openral.safety")
 
+    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     rclpy.init(args=args)
     try:
         node = SafetyPassthroughNode()

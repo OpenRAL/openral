@@ -12,10 +12,12 @@ to ``/openral/estop`` independently (defense in depth, CLAUDE.md §1.1).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any
 
 import rclpy
+from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_safety_watchdog.stop_repeater import StopRepeater
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
@@ -126,6 +128,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_human_estop forwarder_node``."""
+    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     rclpy.init(args=args)
     try:
         node = HumanEstopForwarderNode()

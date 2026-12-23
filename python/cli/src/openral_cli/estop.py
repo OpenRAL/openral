@@ -181,7 +181,8 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
     context = node.context  # type: ignore[attr-defined]  # reason: node is object
     if not context.ok():  # Ctrl+C or SIGTERM: rclpy shut the caller's context down already
         context = rclpy.Context()
-        context.init()
+        # No log file: on a full or read-only disk rcl would refuse to start, and no stop go out.
+        context.init(initialize_logging=False)
         node = rclpy.create_node("openral_cli_relatch", context=context)
     executor = SingleThreadedExecutor(context=context)
     executor.add_node(node)

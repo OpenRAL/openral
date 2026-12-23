@@ -67,6 +67,7 @@ from openral_core import (
     robot_secret_path,
 )
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
+from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_core.stop_epoch import StopAcknowledgement
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -86,7 +87,6 @@ from openral_observability.dashboard.estop_publisher import (
     KERNEL_NODE,
     hal_nodes,
     stop_receivers,
-    writable_ros_log_dir,
 )
 from openral_observability.dashboard.remote_auth import (
     ROLE_RANK,

@@ -40,11 +40,13 @@ runner executes one goal at a time).
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from typing import Any
 
 import rclpy
+from openral_core.ros_log_dir import writable_ros_log_dir
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -641,6 +643,7 @@ class DeadmanWatchdogNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog deadman_watchdog_node``."""
+    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     rclpy.init(args=args)
     try:
         node = DeadmanWatchdogNode()

@@ -779,6 +779,10 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 - `default_operator_enclave(env: MutableMapping[str, str]) -> None` — When security is on, defaults `ROS_SECURITY_ENCLAVE_OVERRIDE` to `OPERATOR_ENCLAVE` in place (an exported one wins); called by `openral estop reset`, `openral prompt` and `openral dashboard`. (L216)
 - `render_sros2_policy(onboard_compute: Mapping[str, object]) -> str` — The sros2 0.2.0 policy for one robot: per enclave, deny rules for the protected surfaces it does not need (command topics incl. the manifest's `command_topic` / `gripper_command_topic`, state topics incl. `joint_state_topic`, `/openral/estop_reset` / `jog_start` / `jog_stop` (served by the kernel alone), `/openral/jog_step` (published by the operator alone, #847), `/controller_manager/*`, the trajectory action, and `change_state` / `set_parameters*` on the kernel, HAL, E-stop producers, compliance recorder and `safety_controller`), then allow `/*`. The operator keeps `/safety_controller` parameters (the G1 blend-in). (L276)
 
+### `python/core/src/openral_core/ros_log_dir.py`
+
+- `writable_ros_log_dir() -> dict[str, str]` (L11) — `ROS_LOG_DIR` for a process that must be able to stop the robot when ROS's own log folder cannot take a file, else empty: `rcl` refuses to initialise without one. Called before `rclpy.init()` by the dashboard's E-STOP, the deadman, the pendant, the human forwarder, the compliance recorder and the passthrough node.
+
 ### `python/core/src/openral_core/stop_epoch.py`
 
 - `STOP_HELD_TOPIC: Final[str]` (L46) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.

@@ -105,6 +105,8 @@ TARGETS=(
     tests/integration/test_estop_repeats_until_confirmed_live.py
     # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
     tests/integration/test_stop_counts_meet_live.py
+    # A stop goes out when ROS has no log folder and the disk is full.
+    tests/integration/test_stop_without_a_log_folder_live.py
     tests/integration/test_safety_status_latched_topic.py
     tests/integration/test_perception_overlay_live_topic.py
     # ADR-0097 place-witness attachment barrier. A bumped revision on an
