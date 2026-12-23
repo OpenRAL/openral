@@ -124,6 +124,18 @@ class Robot(RuleBasedStateMachine):
             self.damaged = True
         self.boot(clock)
 
+    @rule(cls=st.sampled_from(_CLASSES), cut=st.integers(1, 2000), gap=st.integers(0, 2))
+    def power_cut_after_new_days(self, cls: RetentionClass, cut: int, gap: int) -> None:
+        """The files of the last days are there, but not what was written to them."""
+        if segments := self._segments(cls):
+            data = segments[-1].read_bytes()
+            segments[-1].write_bytes(data[: max(len(data) - cut, 0)])
+            day = dt.date.fromisoformat(segments[-1].stem)
+            for n in range(1, gap + 1):
+                segments[-1].with_name(f"{day + dt.timedelta(days=n)}.jsonl").touch()
+            self.damaged = True
+        self.boot("right")
+
     @rule(cls=st.sampled_from(_CLASSES), n=st.integers(1, 4), clock=st.sampled_from(["right"]))
     def power_cut_loses_lines(self, cls: RetentionClass, n: int, clock: str) -> None:
         if segments := self._segments(cls):
@@ -148,6 +160,18 @@ class Robot(RuleBasedStateMachine):
     def ship_state_breaks(self, text: bytes) -> None:
         (self.root / "ship.state").write_bytes(text)
         self.damaged = self.state_broken = True
+
+    @rule()
+    def ran_0_4_0(self) -> None:
+        """The state then had only counts, and there was no ``head`` or ``lost_tail``."""
+        path = self.root / "ship.state"
+        if path.exists() and not self.state_broken:
+            state = json.loads(path.read_text())
+            if counts := {k: n for k, n in state.items() if isinstance(n, int)}:
+                path.write_text(json.dumps(counts))
+        for cls in _CLASSES:
+            for name in ("head", "lost_tail"):
+                (self.root / "recorder" / cls.value / name).unlink(missing_ok=True)
 
     @rule()
     def prune(self) -> None:

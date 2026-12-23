@@ -106,6 +106,8 @@ __all__ = [
     "prunable",
     "records",
     "ship",
+    "silent",
+    "undelivered",
     "unshipped",
     "verify",
 ]
@@ -147,6 +149,9 @@ def default_compliance_dir() -> Path:
     return Path(state) / "openral" / "compliance"
 
 
+_PRUNE_WRITER = "cli"
+"""The writer whose trace holds the ``retention_delete`` records (``openral compliance prune``)."""
+
 _CLOCK_JUMP_DAYS = 366
 """A gap in the log longer than this may be a wrong clock as well as a robot that was off."""
 
@@ -185,6 +190,10 @@ def _record(line: bytes) -> ComplianceRecord | None:
         return _ADAPTER.validate_python(json.loads(line)["record"])
     except (ValueError, KeyError, TypeError):  # ValidationError is a ValueError
         return None
+
+
+def _record_day(record: ComplianceRecord) -> dt.date:
+    return dt.datetime.fromtimestamp(record.ts_ns / 1e9, tz=dt.UTC).date()
 
 
 def last_line_hash(segment: str | Path) -> str | None:
@@ -320,6 +329,8 @@ class ComplianceLog:
     def _recover(class_dir: Path) -> str:
         """Head hash of a class; a torn last line moves to ``<segment>.quarantine``.
 
+        A power cut can leave the newest segment without a complete line, and the ones before
+        it too: the newest line is then in the first segment, going back, that has one.
         New lines move ``head`` on, so a tail found missing here is noted in ``lost_tail``.
         """
         segments = _segments(class_dir)
@@ -331,9 +342,9 @@ class ComplianceLog:
                 f.flush()
                 os.fsync(f.fileno())  # before ``head``, the only other trace of the loss, goes
             (class_dir / "head").unlink()
-        for i, seg in enumerate(reversed(segments)):
+        for seg in reversed(segments):
             data = seg.read_bytes()
-            if i == 0 and data and not data.endswith(b"\n"):
+            if data and not data.endswith(b"\n"):
                 keep, _, torn = data.rpartition(b"\n")
                 keep = keep + b"\n" if keep else b""
                 quarantine = seg.with_suffix(".quarantine")
@@ -362,7 +373,7 @@ class ComplianceLog:
                 swallows it; the caller decides whether that stops the machine (#468).
         """
         cls = record.retention_class
-        own_day = dt.datetime.fromtimestamp(record.ts_ns / 1e9, tz=dt.UTC).date().isoformat()
+        own_day = _record_day(record).isoformat()
         with self._lock:
             day = max(own_day, self._newest_day[cls])
             self._warn_on_clock_jump(cls, own_day, day)
@@ -434,8 +445,8 @@ class _Deletions:
     Attributes:
         segments: Per ``<writer>/<class>``: the day of each deleted segment, and the hash of its
             last line (``None``: an earlier release recorded it, or it had no line).
-        since: Retention has deleted the trace records of the days before this one, and with them
-            maybe the record of a deletion.
+        since: Retention has deleted the ``cli`` writer's trace records of the days before this
+            one, and with them maybe the record of a deletion. Empty when it deleted none.
     """
 
     segments: dict[str, dict[str, str | None]]
@@ -453,12 +464,10 @@ class _Deletions:
             ):
                 gone = Path(r.diff_ref)
                 segments.setdefault(str(gone.parent), {})[gone.stem] = r.before_digest
-        since = (
-            next((seg.stem for seg in _segments(d)), "9999-12-31")
-            for c, d in _class_dirs(root)
-            if c is trace and (d / "pruned").exists()
-        )
-        return cls(segments, max(since, default=""))
+        recorder = root / _PRUNE_WRITER / trace.value
+        if not (recorder / "pruned").exists():
+            return cls(segments, "")
+        return cls(segments, next((seg.stem for seg in _segments(recorder)), "9999-12-31"))
 
     def of(self, class_dir: Path) -> dict[str, str | None]:
         """The recorded deletions of one class directory."""
@@ -466,7 +475,15 @@ class _Deletions:
 
     def explain(self, class_dir: Path, day: str) -> bool:
         """Whether retention deleted the segment of ``day``, as far as the records still tell."""
-        return day in self.of(class_dir) or day < self.since
+        if day in self.of(class_dir):
+            return True
+        if not self.since:
+            return False
+        # Its deletion was recorded once it was past the floor, so a record from before
+        # ``since`` can only be about a segment that much older.
+        floor = _keep_days(RetentionClass(class_dir.name), None)
+        since, segment = dt.date.fromisoformat(self.since), dt.date.fromisoformat(day)
+        return (since - segment).days > floor
 
     def unexplained(self, class_dir: Path, first_link: str) -> bool:
         """Whether more is gone before the first line left, whose ``prev_hash`` this is.
@@ -508,7 +525,8 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
     Reports a broken ``prev_hash`` link (an edited, deleted or reordered line), a line that
     is not a compliance record, a quarantined torn tail, newest lines that ``head`` or
     ``ship.state`` knew and the segments no longer hold, a ``ship.state`` that cannot be read,
-    a segment that is gone without a ``retention_delete`` record, and — unless retention has
+    a segment that is gone without a ``retention_delete`` record, records in a ``*.jsonl`` file
+    whose name is not a day (0.4.0 could write them there), and — unless retention has
     pruned something, which removes records by design — a ``seq`` gap within a ``stream_id``.
 
     ``partial``: the log is an ``export`` of some classes or days, so each class's first
@@ -558,6 +576,7 @@ def verify(root: str | Path, *, partial: bool = False) -> list[str]:
         problems += _seq_gaps(seqs)
     if not partial:
         problems += _missing_tails(root, deletions) + _unrecorded_pruning(root, deletions)
+        problems += _misplaced(root)
     return problems
 
 
@@ -610,6 +629,25 @@ def _missing_tails(root: Path, deletions: _Deletions) -> list[str]:
     return problems
 
 
+def _misplaced(root: Path) -> list[str]:
+    """Records in a file that is no segment, and in no segment either.
+
+    0.4.0 took any ``*.jsonl`` for a segment, and wrote its records to the one sorted last.
+    """
+    problems = []
+    for _, class_dir in _class_dirs(root):
+        for other in sorted(p for p in class_dir.glob("*.jsonl") if not _is_day(p.stem)):
+            held = {line for seg in _segments(class_dir) for line in _lines(seg)}
+            if found := sum(
+                _record(line) is not None and line not in held for line in _lines(other)
+            ):
+                problems.append(
+                    f"{other}: {found} record(s) in a file whose name is not a day, so they are "
+                    "not checked, shipped, exported or pruned"
+                )
+    return problems
+
+
 def _unrecorded_pruning(root: Path, deletions: _Deletions) -> list[str]:
     """``pruned`` markers with no ``retention_delete`` record behind them."""
     marked = [d for _, d in _class_dirs(root) if (d / "pruned").exists()]
@@ -645,43 +683,124 @@ def prunable(
     the day of the next one. That day may come from the wrong clock too, so where the
     class's days, up to ``today``, leap by more than ``_CLOCK_JUMP_DAYS``, everything before the
     leap counts from the day after it. A robot that was really silent for so long keeps those
-    segments longer than it must. The segment with the class's newest line always stays, and
-    only the oldest segments go, never one from the middle of the chain.
+    segments longer than it must. In a class whose newest record is that old, the leap is up to
+    ``today`` itself: nothing of it goes until it gets a new record (``silent`` names it).
+
+    A segment dated after ``today`` comes from a clock that was ahead, and every later record of
+    its class is in it. It counts from the first of its records dated between the segments
+    before it and ``today``, or from ``today``, so it never holds the older ones back.
+
+    The segment with the class's newest line always stays, and only the oldest segments go,
+    never one from the middle of the chain.
     """
     root = Path(root)
     if (root / "hold").exists():
         return []
-    out: list[Path] = []
-    for cls, class_dir in _class_dirs(root):
-        days = max(RETENTION_FLOOR_DAYS[cls] or RAW_TELEMETRY_DAYS, (keep_days or {}).get(cls, 0))
-        segments = _segments(class_dir)
-        newest = next((seg for seg in reversed(segments) if _lines(seg)), None)
-        if newest is None:
-            continue
-        ends: list[dt.date] = []  # when each segment was surely finished, newest first
-        after, leap = today, None
-        for seg in reversed(segments):
-            day = dt.date.fromisoformat(seg.stem)
-            if leap is None and (after - day).days > _CLOCK_JUMP_DAYS:
-                leap = after
-            ends.append(leap or after)
-            after = day
-        for seg, end in zip(segments, reversed(ends), strict=True):
+    return [
+        seg
+        for cls, class_dir in _class_dirs(root)
+        for seg in _past_retention(class_dir, today, _keep_days(cls, keep_days))[0]
+    ]
+
+
+def silent(
+    root: str | Path, today: dt.date, keep_days: dict[RetentionClass, int] | None = None
+) -> dict[Path, dt.date]:
+    """Class directories ``prunable`` leaves alone only because they are silent, and since when.
+
+    Their newest record is more than ``_CLOCK_JUMP_DAYS`` old, so a wrong clock and a robot that
+    had nothing to record look the same. Nothing of them goes until a new record is written.
+
+    Example:
+        >>> import tempfile
+        >>> silent(tempfile.mkdtemp(), dt.date(2026, 1, 1))
+        {}
+    """
+    root = Path(root)
+    if (root / "hold").exists():
+        return {}
+    found = (
+        (class_dir, _past_retention(class_dir, today, _keep_days(cls, keep_days))[1])
+        for cls, class_dir in _class_dirs(root)
+    )
+    return {class_dir: since for class_dir, since in found if since is not None}
+
+
+def _keep_days(cls: RetentionClass, keep_days: dict[RetentionClass, int] | None) -> int:
+    return max(RETENTION_FLOOR_DAYS[cls] or RAW_TELEMETRY_DAYS, (keep_days or {}).get(cls, 0))
+
+
+def _past_retention(
+    class_dir: Path, today: dt.date, days: int
+) -> tuple[list[Path], dt.date | None]:
+    """The segments ``prunable`` returns for one class, and the day ``silent`` gives for it."""
+    segments = _segments(class_dir)
+    newest = next((seg for seg in reversed(segments) if _lines(seg)), None)
+    if newest is None:
+        return [], None
+
+    def go(ends: list[dt.date]) -> list[Path]:
+        out: list[Path] = []
+        for seg, end in zip(segments, ends, strict=True):
             written = dt.datetime.fromtimestamp(seg.stat().st_mtime, tz=dt.UTC).date()
-            if seg == newest or (today - max(end, written)).days <= days:
+            last = max(end, written) if written <= today else end  # a clock ahead says nothing
+            if seg == newest or (today - last).days <= days:
                 break
             out.append(seg)
-    return out
+        return out
+
+    started, newest_record = _days(segments, today)
+    if (today - newest_record).days <= _CLOCK_JUMP_DAYS:
+        return go(_ends(started)), None
+    return [], newest_record if go(_ends(started)) else None
+
+
+def _days(segments: list[Path], today: dt.date) -> tuple[list[dt.date], dt.date]:
+    """The day each segment was started, and the day of the newest record.
+
+    The records after the one with the wrong date went into the same segment, so in a segment
+    dated after ``today`` the first record with a possible date tells when it was started.
+    Without one it is no younger than the next segment.
+    """
+    named = [dt.date.fromisoformat(seg.stem) for seg in segments]
+    past = [day for day in named if day <= today]
+    oldest = max(past, default=dt.date.min)
+    ahead: list[dt.date] = []
+    after = newest = None
+    for seg in reversed(segments[len(past) :]):
+        dates = [_record_day(record) for line in _lines(seg) if (record := _record(line))]
+        possible = [day for day in dates if oldest <= day <= today]
+        if possible:
+            after, newest = possible[0], newest or possible[-1]
+        ahead.append(after or today)
+    return [*past, *reversed(ahead)], newest or max(past, default=today)
+
+
+def _ends(started: list[dt.date]) -> list[dt.date]:
+    """When each segment was surely finished: the day of the next, or after the last leap."""
+    ends: list[dt.date] = []
+    after, leap = started[-1], None
+    for day in reversed(started):
+        if leap is None and (after - day).days > _CLOCK_JUMP_DAYS:
+            leap = after
+        ends.append(leap or after)
+        after = day
+    return ends[::-1]
 
 
 def delete(segments: list[Path]) -> None:
     """Delete segments ``prunable`` returned, marking their classes as pruned for ``verify``.
 
-    Callers record each deletion first, as an ``InterventionRecord(intervention_kind=
-    "retention_delete")`` with the segment's path under the root as ``diff_ref`` and its
-    ``last_line_hash`` as ``before_digest`` (``openral compliance prune`` does). ``verify``
-    reports a segment that is gone without one.
+    Callers record each deletion first, in the log of the writer ``cli``, as an
+    ``InterventionRecord(intervention_kind="retention_delete")`` with the segment's path under
+    the root as ``diff_ref`` and its ``last_line_hash`` as ``before_digest`` (``openral
+    compliance prune`` does). ``verify`` reports a segment that is gone without one. Records no
+    collector has are deleted too, with a ``compliance_log.undelivered_deleted`` warning that
+    counts them.
     """
+    for root in dict.fromkeys(seg.parents[2] for seg in segments):
+        if lost := undelivered(root, [seg for seg in segments if seg.parents[2] == root]):
+            _LOG.warning("compliance_log.undelivered_deleted", root=str(root), records=lost)
     for class_dir in dict.fromkeys(seg.parent for seg in segments):
         # A power cut can leave ``head`` on an older line; it must not go with that line.
         if (noted := _read_head(class_dir)) is None:
@@ -723,12 +842,12 @@ class _ShipState(BaseModel):
     """``<root>/ship.state``: what the collector has, by segment (its path under the root).
 
     Top-level keys are segments, each with the number of its first lines that are done: the
-    collector accepted them, or no release could read them (``skipped``). Files from before
-    ``last`` hold only those counts.
+    collector accepted them, or no release could read them (``skipped``).
 
     Attributes:
         last: Hash of the last done line of each segment. Written once a collector has accepted
-            a record; without it, the counts alone tell.
+            a record. 0.4.0 kept only the counts, which prove nothing: those segments are sent
+            once more.
         skipped: Indexes of done lines that could not be read; tried again on every run.
         lost: How many shipped lines each segment has been found to miss.
     """
@@ -755,7 +874,7 @@ class _ShipState(BaseModel):
         """How many lines of the segment were done when the state was saved."""
         return self.__pydantic_extra__.get(key, 0)
 
-    def done(self, key: str, seg: Path, lines: list[bytes]) -> int:
+    def done(self, key: str, lines: list[bytes]) -> int:
         """How many of the segment's ``lines`` are done; 0 when that is not certain.
 
         A power cut can take shipped lines, and new records can take their place before
@@ -763,11 +882,9 @@ class _ShipState(BaseModel):
         does: its hash covers, through ``prev_hash``, every line before it.
         """
         count = self.count(key)
-        if count > len(lines):
+        if not 0 < count <= len(lines):
             return 0
-        if (last := (self.last or {}).get(key)) is None:  # a state from before ``last``
-            return 0 if (seg.parent / "lost_tail").exists() else count
-        return count if count and _line_hash(lines[count - 1]) == last else 0
+        return count if _line_hash(lines[count - 1]) == (self.last or {}).get(key) else 0
 
     def missing(self, key: str, lines: list[bytes]) -> int:
         """At least how many shipped lines ``lines`` no longer holds."""
@@ -856,10 +973,29 @@ def unshipped(root: str | Path, segments: list[Path]) -> list[Path]:
     for seg in sorted(segments):
         lines = _lines(seg)
         if any(k.parent == seg.parent for k in kept) or (
-            state.done(str(seg.relative_to(root)), seg, lines) < len(lines)
+            state.done(str(seg.relative_to(root)), lines) < len(lines)
         ):
             kept.append(seg)
     return kept
+
+
+def undelivered(root: str | Path, segments: list[Path]) -> int:
+    """How many lines of ``segments`` no collector is known to have: this log is their only copy.
+
+    Unlike ``unshipped``, also for a log no collector ever accepted a record of.
+
+    Example:
+        >>> import tempfile
+        >>> undelivered(tempfile.mkdtemp(), [])
+        0
+    """
+    root = Path(root)
+    state = _ship_state(root) or _ShipState()
+    return sum(
+        len(lines) - state.done(str(seg.relative_to(root)), lines)
+        for seg in segments
+        for lines in [_lines(seg)]
+    )
 
 
 def ship(
@@ -887,6 +1023,9 @@ def ship(
     * Shipped lines that are gone from a segment. Told once, by the run that finds it (``verify``
       goes on reporting it); what the segment holds now is sent again from its first line.
     * A ``ship.state`` that cannot be read: every record is sent again.
+
+    A ``ship.state`` of 0.4.0 has counts without hashes: every record is sent once more, which is
+    logged and no problem.
     """
     root = Path(root)
 
@@ -947,10 +1086,12 @@ def _resume(
             "the rest is sent again"
         )
         state.lost[key] = state.lost.get(key, 0) + gone
-    done = state.done(key, seg, lines)
-    if done:
-        state.pass_line(key, done - 1, lines[done - 1])  # adds ``last`` to an older state
-    else:
+    done = state.done(key, lines)
+    if not done:
+        if state.count(key) and key not in (state.last or {}):
+            _LOG.info(
+                "compliance_log.ship_state_without_hashes", segment=str(seg), again=len(lines)
+            )
         state.forget(key)
     return done
 

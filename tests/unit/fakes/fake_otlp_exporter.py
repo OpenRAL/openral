@@ -127,17 +127,19 @@ class AnsweringPlane(RejectingPlane):
 
 
 class GrpcPlane(LogsServiceServicer):
-    """An OTLP/gRPC collector: rejects each record while ``reason`` is set, or fails with ``code``.
+    """An OTLP/gRPC collector: rejects each record while ``reason`` is set, or fails with ``code``,
+    saying ``says``.
 
     ``busy`` calls are refused as UNAVAILABLE first: the exporter then reconnects.
     """
 
     def __init__(
-        self, reason: str = "", code: grpc.StatusCode | None = None, busy: int = 0
+        self, reason: str = "", code: grpc.StatusCode | None = None, busy: int = 0, says: str = "no"
     ) -> None:
         self.reason = reason
         self.code = code
         self.busy = busy
+        self.says = says
         self.got = 0
         self.url = ""
 
@@ -148,7 +150,7 @@ class GrpcPlane(LogsServiceServicer):
             self.busy -= 1
             context.abort(grpc.StatusCode.UNAVAILABLE, "starting")
         if self.code is not None:
-            context.abort(self.code, "no")
+            context.abort(self.code, self.says)
         answer = ExportLogsServiceResponse()
         if self.reason:
             answer.partial_success.rejected_log_records = 1

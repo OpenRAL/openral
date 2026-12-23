@@ -21,8 +21,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from http.client import HTTPResponse
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -215,17 +216,80 @@ class _Response(Protocol):
     def content(self) -> bytes: ...
 
 
+_SAID_MAX = 200
+"""How much of a collector's own words is shown."""
+
+_TOKEN = re.compile(r"(?i)\b(?:bearer|basic)\s+(?=\S*\d)\S{6,}|(?=\S*\d)[a-z0-9_.+=-]{32,}")
+"""What a credential looks like, when it is not one this exporter sent."""
+
+_SECRET_MIN = 6
+"""A shorter header value is no secret, and could be part of any word."""
+
+_PLAIN_HEADERS = frozenset(
+    {
+        *("accept", "accept-encoding", "connection", "content-encoding", "content-length"),
+        *("content-type", "host", "user-agent"),
+    }
+)
+"""Request headers that hold no secret; any other may."""
+
+
+def _said(text: object, sent: Iterable[tuple[str, str | bytes]] = ()) -> str:
+    """A collector's own words for one line of output: short, printable, without credentials.
+
+    ``sent`` are the headers of the request: a collector may quote the token it refuses.
+    """
+    if not isinstance(text, str):
+        return ""
+    text = _TOKEN.sub("***", text[: 10 * _SAID_MAX])  # first: it needs the word ``Bearer``
+    secrets: set[str] = set()
+    for name, raw in sent:
+        if name.lower() not in _PLAIN_HEADERS:
+            value = raw.decode("latin-1") if isinstance(raw, bytes) else raw
+            secrets |= {value, *re.split(r"[\s,;=:]+", value)}
+    for secret in sorted((s for s in secrets if len(s) >= _SECRET_MIN), key=len, reverse=True):
+        text = text.replace(secret, "***")
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text if len(text) <= _SAID_MAX else f"{text[: _SAID_MAX - 3]}..."
+
+
+def _error_text(resp: _Response) -> object:
+    """The message in a refusal: OTLP's ``google.rpc.Status``, or what other servers write."""
+    from google.protobuf.message import DecodeError
+    from google.rpc import status_pb2  # type: ignore[import-untyped,unused-ignore]  # reason: stubs
+
+    kind = resp.headers.get("content-type", "").lower()
+    if "protobuf" in kind:
+        try:
+            return status_pb2.Status.FromString(resp.content).message
+        except DecodeError:
+            return ""
+    text = resp.content.decode("utf-8", errors="replace")
+    if "json" in kind:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return text
+        while isinstance(data, dict):
+            data = next((data[k] for k in ("message", "detail", "error") if data.get(k)), "")
+        return data if isinstance(data, str) else json.dumps(data)
+    return text if kind.startswith("text/plain") else ""  # not a login page's HTML
+
+
 def _http_answer(resp: _Response) -> Answer:
-    status = f"HTTP {resp.status_code} {resp.reason}".strip()
+    status = f"HTTP {resp.status_code} {_said(resp.reason)}".strip()
     body = _otlp_body(resp)
-    said = body.partial_success.error_message if body is not None else ""
+    sent = list(cast(Any, resp).request.headers.items())  # reason: untyped, see _Response
+    said = _said(body.partial_success.error_message, sent) if body is not None else ""
     if body is not None and body.partial_success.rejected_log_records:
         why = said or "no reason given"
         return Answer(False, f"the collector rejected it ({status}): {why}")
     if resp.status_code in _HTTP_REDIRECT:
         # Followed or not, this answer took nothing; if followed, the next one is noted too.
-        return Answer(False, f"redirected to {resp.headers.get('location', 'nowhere')} ({status})")
+        to = _said(resp.headers.get("location", "nowhere").partition("?")[0], sent)
+        return Answer(False, f"redirected to {to} ({status})")
     if resp.status_code not in _HTTP_OK:
+        said = said or _said(_error_text(resp), sent)
         why = f"{status}: {said}" if said else status
         return Answer(False, why, try_later=resp.status_code in _HTTP_TRY_LATER)
     if cast(Any, resp).request.method != "POST":  # reason: a redirect turned it into a GET
@@ -267,6 +331,7 @@ class _WatchedStub:
     def Export(self, **call: Any) -> Any:  # noqa: N802  # reason: the gRPC method's name and args
         import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
 
+        sent = list(call.get("metadata") or ())
         try:
             answer: ExportLogsServiceResponse = self._stub.Export(**call)
         except grpc.RpcError as error:
@@ -276,11 +341,12 @@ class _WatchedStub:
                 code is grpc.StatusCode.RESOURCE_EXHAUSTED
                 and "google.rpc.retryinfo-bin" in dict(error.trailing_metadata() or ())
             )
-            self._note(Answer(False, f"gRPC {code.name}: {error.details()}", try_later=try_later))
+            why = f"gRPC {code.name}: {_said(error.details(), sent)}"
+            self._note(Answer(False, why, try_later=try_later))
             raise
         partial = answer.partial_success
         if partial.rejected_log_records:
-            why = partial.error_message or "no reason given"
+            why = _said(partial.error_message, sent) or "no reason given"
             self._note(Answer(False, f"the collector rejected it: {why}"))
         else:
             self._note(Answer(True))

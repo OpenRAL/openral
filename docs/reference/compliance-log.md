@@ -54,7 +54,8 @@ hash is also kept in `head`: `verify` reports newest lines that `head`, or `ship
 and the segments no longer hold, until the segment they were lost from passes its retention. It
 also reports a segment that is gone without the `retention_delete` record a prune leaves, and a
 `ship.state` it cannot read. Another `*.jsonl` file in a class folder, one whose name is not a
-day, is not part of the log and is ignored.
+day, is not part of the log. 0.4.0 could write records into such a file: `verify` names a file with
+records that are in no segment, and nothing else reads it.
 
 **What a log on the robot cannot show.** The chain has no key. Someone who can write to the
 directory can rewrite the segments, `head` and `ship.state` together, and `verify` will find
@@ -87,11 +88,18 @@ class, and one only when all of this holds:
 - No gap of more than 366 days follows it, up to today, or the day after the last such gap is
   itself past the floor. A gap that long can be a clock that was set. A class that was really
   silent for over a year therefore keeps its older segments until its next record passes the floor.
+  While it is silent nothing of it goes at all, and `prune` says so and since when.
+- A segment dated in the future (a clock that was ahead) does not hold the ones before it back. It
+  counts from the first of its records with a possible date. Every later record of the class goes
+  into that same file, so those stay until the date in its name.
 - It is not the segment with the class's newest line. That one always stays.
 - On a robot that ships its log (a collector has accepted at least one record), `ship` has
   delivered everything in it and in the segments before it. `prune` says which ones it keeps for
   this; `prune --include-unshipped` deletes them too. While `ship.state` cannot be read, all are
-  kept.
+  kept. If no collector has ever accepted a record (nobody runs `ship`, or every run was refused),
+  segments past the floor do go: `prune` then warns, on the console and as
+  `compliance_log.undelivered_deleted` in the log, with the number of records it deletes the only
+  copy of.
 
 A record more than 366 days after the newest day of the writer's log, or more than a day before
 it, logs `compliance_log.clock_jump`. Deployer policy may keep a class longer, never shorter.
@@ -158,6 +166,8 @@ A record counts as shipped only when the collector took it: over HTTP a 2xx answ
 itself that is empty or an OTLP response without rejected records, over gRPC an OK without
 rejected records. A rejected record, an expired token (401), a wrong path (404), a server error
 (500), a redirect or a login page answering 200 is reported, and the record stays unshipped.
+The report quotes what the collector said, cut to 200 characters, with the request's own headers
+and anything that looks like a token masked.
 Only no answer at all, and the "try again later" ones (HTTP 408, 429, 502, 503 and 504, gRPC
 `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`, `ABORTED`, and `RESOURCE_EXHAUSTED` with a time to
 retry), pass as an outage.
@@ -166,7 +176,9 @@ retry), pass as an outage.
 where it was (a power cut took it, and new records may be in its place), `ship` sends the segment
 again from its first line; the receiver drops duplicates by `record_id`. The state is saved every
 100 records, so a killed run re-sends at most that many. If the file is damaged, `ship` says so and
-sends everything again. A `ship.state` from an earlier release goes on where it was.
+sends everything again. A `ship.state` of 0.4.0
+has only line counts, which do not show whether lost lines were replaced, so after the update every
+record is sent once more. A collector that does not drop duplicates by `record_id` stores them twice.
 
 Run `prune` from a daily timer and `ship` as often as the site's network allows; `verify`
 before any export.
