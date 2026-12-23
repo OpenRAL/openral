@@ -37,5 +37,5 @@ def test_palette_offers_what_the_runner_loads(
     except ROSConfigError:
         runner_loads = False
     assert (skill.name in palette.execute_rskill_ids) is runner_loads
-    if commercial and not allow and posture is RSkillLicensePosture.NVIDIA_NON_COMMERCIAL:
-        assert not runner_loads
+    refused = bool(commercial) and not allow and not posture.allows_commercial_use
+    assert runner_loads is not refused

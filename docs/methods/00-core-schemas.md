@@ -821,9 +821,9 @@ _The depth-camera extrinsic a real world-voxel deploy runs on. OpenRAL does not 
 _The one rule for which rSkill weights a deployment may load: loader, runner, palette, CLI preflight and console manifest._
 
 - `COMMERCIAL_DEPLOYMENT_ENV = "OPENRAL_COMMERCIAL_DEPLOYMENT"` (L22) — True values: `1`, `true`, `yes`, `on`, any letter case.
-- `ALLOW_NONCOMMERCIAL_ENV = "OPENRAL_ALLOW_NONCOMMERCIAL"` (L24) — `"1"` acknowledges non-commercial research use of restricted weights.
-- `commercial_deployment_from_env(environ=None) -> bool` (L29) — Whether this is a commercial deployment.
-- `license_blocks_loading(posture, *, commercial_deployment=None, environ=None) -> bool` (L44) — Whether weights under `posture` may not load here. `None` reads the environment. `proprietary` / `unknown` are not blocked (the loader warns).
+- `ALLOW_NONCOMMERCIAL_ENV = "OPENRAL_ALLOW_NONCOMMERCIAL"` (L25) — `"1"` acknowledges weights whose license does not clear commercial use (research use, or rights held).
+- `commercial_deployment_from_env(environ=None) -> bool` (L28) — Whether this is a commercial deployment.
+- `license_blocks_loading(posture, *, commercial_deployment=None, environ=None) -> bool` (L43) — Whether weights under `posture` may not load here. `None` reads the environment. `proprietary` and `unknown` are blocked in a commercial deployment like the non-commercial postures.
 
 ### `python/core/src/openral_core/robot_ui.py`
 _Contracts between a robot and its dashboard UI (ADR-0129): the robot manifest (Interface A) the deploy emits and `GET /api/manifest` serves, and the robot enrolment (Interface B) `openral robot link` writes. Re-exported by `openral_core.__init__`._

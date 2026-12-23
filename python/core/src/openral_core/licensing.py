@@ -20,10 +20,9 @@ __all__ = [
 
 #: Set to a true value on a commercial deployment.
 COMMERCIAL_DEPLOYMENT_ENV = "OPENRAL_COMMERCIAL_DEPLOYMENT"
-#: Set to ``"1"`` to acknowledge non-commercial research use of restricted weights.
+#: Set to ``"1"`` to acknowledge weights whose license does not clear commercial use: the
+#: operator holds them for research, or has their own agreement or review.
 ALLOW_NONCOMMERCIAL_ENV = "OPENRAL_ALLOW_NONCOMMERCIAL"
-
-_WARN_ONLY = frozenset({RSkillLicensePosture.PROPRIETARY, RSkillLicensePosture.UNKNOWN})
 
 
 def commercial_deployment_from_env(environ: Mapping[str, str] | None = None) -> bool:
@@ -49,9 +48,9 @@ def license_blocks_loading(
 ) -> bool:
     """Whether weights under ``posture`` may not be loaded in this deployment.
 
-    A commercial deployment refuses every posture that forbids commercial use, unless
-    ``OPENRAL_ALLOW_NONCOMMERCIAL=1``. ``proprietary`` and ``unknown`` are not refused:
-    the loader warns, because they need a review no environment variable can stand for.
+    A commercial deployment refuses every posture that does not clear commercial use,
+    ``proprietary`` (vendor terms) and ``unknown`` included, unless
+    ``OPENRAL_ALLOW_NONCOMMERCIAL=1``.
 
     Args:
         posture: The rSkill manifest's ``license``.
@@ -64,10 +63,14 @@ def license_blocks_loading(
         True
         >>> license_blocks_loading(nc, commercial_deployment=False, environ={})
         False
+        >>> license_blocks_loading(
+        ...     RSkillLicensePosture.UNKNOWN, commercial_deployment=True, environ={}
+        ... )
+        True
     """
     if commercial_deployment is None:
         commercial_deployment = commercial_deployment_from_env(environ)
-    if not commercial_deployment or posture.allows_commercial_use or posture in _WARN_ONLY:
+    if not commercial_deployment or posture.allows_commercial_use:
         return False
     env = os.environ if environ is None else environ
     return env.get(ALLOW_NONCOMMERCIAL_ENV, "0") != "1"

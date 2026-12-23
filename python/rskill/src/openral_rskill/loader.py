@@ -107,15 +107,48 @@ _EMBODIMENT_ANY_TAG: str = "any"
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
+# Per posture: the log event when it loads, what the refusal calls the weights, the log note.
+_NON_COMMERCIAL_TEXT = (
+    "rskill.non_commercial_override",
+    "non-commercial weights",
+    "Non-commercial weights loaded; ensure research-only deployment.",
+)
+_RESTRICTED_LICENSE_TEXT = {
+    RSkillLicensePosture.PROPRIETARY: (
+        "rskill.proprietary_license",
+        "weights under a vendor's own terms",
+        "Proprietary weights (e.g. SAM 3, Helix). Review and comply with the vendor's terms.",
+    ),
+    RSkillLicensePosture.UNKNOWN: (
+        "rskill.unknown_license",
+        "weights with no known license",
+        "No license is declared for these weights. Verify before deployment.",
+    ),
+}
+
+
+def _install_is_commercial(manifest: RSkillManifest, *, commercial_use: bool) -> bool:
+    """Whether an install or a local open of ``manifest`` is judged as commercial.
+
+    Non-commercial weights ask for the acknowledgement at install time on every host.
+    Vendor-terms and undeclared licenses are refused only where the operator declared a
+    commercial deployment; elsewhere they install with a warning.
+    """
+    if manifest.license in _RESTRICTED_LICENSE_TEXT:
+        return commercial_use and commercial_deployment_from_env()
+    return commercial_use
+
+
 def check_deployment_license(manifest: RSkillManifest) -> None:
-    """Refuse non-commercial weights when this deployment is commercial (CLAUDE.md §1.9).
+    """Refuse weights not cleared for commercial use in a commercial deployment (§1.9).
 
     For the backends that load a manifest without ``rSkill.from_pretrained`` /
     ``from_yaml`` (detectors, segmenters, the scene VLM, reward monitors).
 
     Raises:
         ROSConfigError: ``OPENRAL_COMMERCIAL_DEPLOYMENT`` is set, the license is
-            non-commercial, and ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
+            non-commercial, proprietary or unknown, and
+            ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
     """
     rSkill._check_license(manifest, commercial_use=commercial_deployment_from_env())
 
@@ -296,7 +329,9 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         manifest, manifest_path = cls.fetch_manifest(
             repo_id, revision=revision, cache_dir=cache_dir, force_download=force_download
         )
-        cls._check_license(manifest, commercial_use=commercial_use)
+        cls._check_license(
+            manifest, commercial_use=_install_is_commercial(manifest, commercial_use=commercial_use)
+        )
         return cls.install_snapshot(
             repo_id,
             manifest,
@@ -479,7 +514,9 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         """
         resolved = Path(path).resolve()
         manifest = parse_rskill_manifest(resolved, source=str(resolved))
-        cls._check_license(manifest, commercial_use=True)
+        cls._check_license(
+            manifest, commercial_use=_install_is_commercial(manifest, commercial_use=True)
+        )
         cls._check_provenance(manifest, source=str(resolved))
         skill_dir = local_dir or resolved.parent
         cls._validate_eval_jsons(skill_dir)
@@ -1040,18 +1077,13 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
     def _check_license(manifest: RSkillManifest, *, commercial_use: bool) -> None:
         """Enforce license posture guards (CLAUDE.md §1.9).
 
-        Hard-blocks **any** non-commercial weight posture — NVIDIA OneWay
-        Noncommercial (GR00T N1-N1.6), RLWRLD Model License (RLDX-1), and
-        permissive-research (π0.5) — in a commercial deployment unless the
-        ``OPENRAL_ALLOW_NONCOMMERCIAL`` environment variable is set to ``"1"``.
-        The block is driven by ``RSkillManifest.is_commercial_use_allowed``
-        so a new restricted posture is gated by construction rather than needing
-        a hand-maintained branch here.
-
-        PROPRIETARY and UNKNOWN licenses are surfaced as structured warnings
-        rather than hard-blocked: they need out-of-band vendor review or an
-        undeclared-license decision that the research env var cannot stand in
-        for — so it never unlocks them.
+        In a commercial deployment, refuses every posture that does not clear
+        commercial use unless ``OPENRAL_ALLOW_NONCOMMERCIAL`` is ``"1"``: the
+        non-commercial ones (GR00T N1-N1.6, RLDX-1, π0.5), ``proprietary`` (vendor
+        terms, e.g. SAM 3) and ``unknown``. The block is driven by
+        ``license_blocks_loading``, so a new restricted posture is gated without a
+        branch here. Outside a commercial deployment ``proprietary`` and
+        ``unknown`` weights load with a warning.
 
         Args:
             manifest: The rSkill manifest whose license to check.
@@ -1061,39 +1093,18 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
             ROSConfigError: If the license blocks commercial deployment.
         """
         lic = manifest.license
-
-        if lic == RSkillLicensePosture.PROPRIETARY:
-            log.warning(
-                "rskill.proprietary_license",
-                repo=manifest.name,
-                note="Proprietary weights (e.g. Helix, Gemini Robotics). "
-                "Review and comply with vendor terms before any deployment.",
-            )
+        if manifest.is_commercial_use_allowed:
             return
-
-        if lic == RSkillLicensePosture.UNKNOWN:
-            log.warning(
-                "rskill.unknown_license",
-                repo=manifest.name,
-                note="License is not declared in rskill.yaml. Verify before deployment.",
+        event, terms, note = _RESTRICTED_LICENSE_TEXT.get(lic, _NON_COMMERCIAL_TEXT)
+        if license_blocks_loading(lic, commercial_deployment=commercial_use):
+            raise ROSConfigError(
+                f"rSkill '{manifest.name}' uses {terms} "
+                f"(license posture '{lic.value}'). "
+                "Commercial deployment is blocked per CLAUDE.md §1.9. "
+                f"For research use, or once you hold the rights to use these weights, "
+                f"set: export {ALLOW_NONCOMMERCIAL_ENV}=1"
             )
-            return
-
-        if not manifest.is_commercial_use_allowed:
-            if license_blocks_loading(lic, commercial_deployment=commercial_use):
-                raise ROSConfigError(
-                    f"rSkill '{manifest.name}' uses non-commercial weights "
-                    f"(license posture '{lic.value}'). "
-                    "Commercial deployment is blocked per CLAUDE.md §1.9. "
-                    f"For research use only, set: export {ALLOW_NONCOMMERCIAL_ENV}=1"
-                )
-            log.warning(
-                "rskill.non_commercial_override",
-                repo=manifest.name,
-                license=lic.value,
-                env=ALLOW_NONCOMMERCIAL_ENV,
-                note="Non-commercial weights loaded; ensure research-only deployment.",
-            )
+        log.warning(event, repo=manifest.name, license=lic.value, note=note)
 
     @staticmethod
     def _check_provenance(manifest: RSkillManifest, *, source: str) -> None:

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from openral_core import RSkillLicensePosture, RSkillManifest
+from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
 
@@ -31,16 +31,11 @@ def _build(manifest: RSkillManifest) -> object:
     return builders[manifest.kind](manifest)
 
 
-# Vendor-reviewed licences (SAM 3) warn instead of being refused; the ack never applies.
-_REVIEWED = {RSkillLicensePosture.PROPRIETARY, RSkillLicensePosture.UNKNOWN}
-
-
 def _manifests(*, noncommercial: bool) -> list[Any]:
     found = []
     for path in sorted(_RSKILLS.glob("*/rskill.yaml")):
         manifest = RSkillManifest.from_yaml(str(path))
-        refusable = not manifest.is_commercial_use_allowed and manifest.license not in _REVIEWED
-        if manifest.kind in _KINDS and refusable is noncommercial:
+        if manifest.kind in _KINDS and manifest.is_commercial_use_allowed is not noncommercial:
             found.append(pytest.param(manifest, id=path.parent.name))
     return found
 

@@ -209,7 +209,8 @@ stamped into the model card.
 - **Repos are private unless you pass `--public`.** A private repo is invisible
   to `rskill search` and to everyone else, so step 7 fails for them. Visibility
   has no license gate; the manifest's license still binds: a commercial
-  deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses a non-commercial skill
+  deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses a skill
+  whose license is non-commercial, proprietary or unknown
   unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. `--gated` (exclusive with `--public`)
   publishes a premium rSkill: a public repo whose files sit behind Hugging Face
   manual access approval, set and verified before any upload. Other flags:
