@@ -307,13 +307,23 @@ Which families run in the workspace interpreter and which run out-of-process in 
 
 ## 7. VLA license matrix
 
-Normative. Update it in the PR that adds or changes a model family; `RSkillManifest.license` carries the posture value.
+Normative. Update it in the PR that adds or changes a model family. **Posture** is the `RSkillManifest.license` value (`RSkillLicensePosture`); a finetune inherits its base's posture unless its own license says otherwise.
 
-- SmolVLA, OpenVLA/OFT, Octo, ACT, DP/DP3, UnifoLM-VLA-0/WMA-0, Xiaomi Robotics XR-1, LingBot-VLA 1/2 — Apache-2.0 / MIT (XR-1: the three public benchmark checkpoints — RoboCasa, RoboCasa365, VLABench — are custom-code repos needing `OPENRAL_ALLOW_REMOTE_CODE=1`; the public `Xiaomi-Robotics-1-5B/model_states.pt` is a post-training seed, **not** an executable policy or rSkill; LingBot-VLA is Apache-2.0 code **and** weights).
-- π0 / π0.5 / π0.6 / π0.7 — code Apache-2.0; weights permissive research (flag in manifest).
-- NaT VLA (`ahad-j/nat-vla-450m`) — code Apache-2.0 (lerobot `nat_vla`); weights LFM Open License v1.0, commercial use only under $10M annual revenue (`lfm1.0` posture, treated as not commercial-allowed).
-- GR00T N1 / N1.5 / N1.6 — NVIDIA OneWay **Noncommercial** (install-time guard); GR00T **N1.7+** — NVIDIA Open Model License, **commercial OK** (`nvidia_open_model` posture), including the official 2026 BEHAVIOR-1K organizer checkpoint; N2 announced, unreleased.
-- NVIDIA Cosmos 3 (Edge / Nano) — OpenMDW-1.1 weights, **commercial OK** (`openmdw-1.1` posture); its LeRobot LIBERO finetune runs in-process on lerobot as an action policy (`cosmos3`), separate from the `cosmos3-edge` reasoner.
-- RLDX-1 is a GR00T-N1.5 finetune.
-- InternVLA-N1 / DualVLN (navigation) — code MIT, weights **CC-BY-NC-SA-4.0 noncommercial** (`cc-by-nc-sa-4.0` posture, install-time guard).
-- Helix / Gemini Robotics / Skild Brain — closed, API-only.
+**Non-commercial postures** ("no" below) block a commercial deployment unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. **Remote code** marks checkpoints that run repo-shipped code and refuse to load without `OPENRAL_ALLOW_REMOTE_CODE=1`.
+
+| Family | License | Posture | Commercial | Remote code |
+| --- | --- | --- | --- | --- |
+| SmolVLA, X-VLA, MolmoAct2, LingBot-VLA 1/2, LingBot-VA (Galaxea A1) | Apache-2.0 (LingBot-VLA: code **and** weights) | `apache-2.0` | yes | no |
+| Xiaomi Robotics XR-1 | Apache-2.0. Only the RoboCasa, RoboCasa365 and VLABench checkpoints are executable; `Xiaomi-Robotics-1-5B/model_states.pt` is a post-training seed, **not** a policy or rSkill | `apache-2.0` | yes | **yes** |
+| OpenVLA / OFT | MIT | `mit` | yes | **yes** |
+| ACT, DP | Apache-2.0 or MIT, per checkpoint | `apache-2.0` / `mit` | yes | no |
+| 3D Diffuser Actor | MIT (code and checkpoints) | `mit` | yes | no |
+| Octo, DP3, UnifoLM-VLA-0 / WMA-0 (no in-tree rSkill) | Apache-2.0 / MIT | `apache-2.0` / `mit` | yes | check the repo |
+| π0 / π0.5 / π0.6 / π0.7 | code Apache-2.0; weights permissive research | `permissive_research` | no | no |
+| NaT VLA (`ahad-j/nat-vla-450m`) | code Apache-2.0 (lerobot `nat_vla`); weights LFM Open License v1.0, commercial use only under $10M annual revenue | `lfm1.0` | no (treated as) | no |
+| GR00T N1 / N1.5 / N1.6 | NVIDIA OneWay **Noncommercial** | `nvidia_non_commercial` | no | no |
+| GR00T **N1.7+**, including the 2026 BEHAVIOR-1K organizer checkpoint (N2 announced, unreleased) | NVIDIA Open Model License | `nvidia_open_model` | yes | no |
+| NVIDIA Cosmos 3 (Edge / Nano); its LeRobot LIBERO finetune runs in-process as the `cosmos3` action policy, separate from the `cosmos3-edge` reasoner | OpenMDW-1.1 | `openmdw-1.1` | yes | no |
+| RLDX-1 (a GR00T-N1.5 finetune with its own license) | RLWRLD Model License, non-commercial | `rlwrld_non_commercial` | no | no |
+| InternVLA-N1 / DualVLN (navigation) | code MIT; weights **CC-BY-NC-SA-4.0** | `cc-by-nc-sa-4.0` | no | no |
+| Helix / Gemini Robotics / Skild Brain | closed, API-only | `proprietary` | vendor terms (warned, not blocked) | n/a |
