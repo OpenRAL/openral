@@ -1194,6 +1194,24 @@ def test_two_files_from_a_clock_ahead(tmp_path: Path) -> None:
     assert one in prunable(tmp_path, today + dt.timedelta(days=372)), "older than the next record"
 
 
+@pytest.mark.parametrize("again_stale", [False, True])
+def test_a_clock_behind_and_ahead_before_it_is_right(tmp_path: Path, again_stale: bool) -> None:
+    """The clock starts in 2024, jumps to 2099, is back in 2024 and is set a week later."""
+    emitter, _ = _emitter(tmp_path)
+    first = _stop_on(emitter, tmp_path, dt.date(2024, 1, 1))
+    right = dt.date(2031, 3, 9)
+    days = [dt.date(2099, 1, 1), dt.date(2024, 1, 2), right]
+    if again_stale:
+        days += [dt.date(2024, 1, 3), right + dt.timedelta(days=1)]
+    for day in days:
+        _stop_on(emitter, tmp_path, day)
+    last = days[-1]
+    assert prunable(tmp_path, last + dt.timedelta(days=1)) == [], "written days ago"
+    _stop_on(emitter, tmp_path, last + dt.timedelta(days=300))
+    assert prunable(tmp_path, last + dt.timedelta(days=366)) == []
+    assert prunable(tmp_path, last + dt.timedelta(days=367)) == [first]
+
+
 def test_a_silent_class_keeps_all_and_prune_says_so(tmp_path: Path) -> None:
     today = dt.datetime.now(tz=dt.UTC).date()
     emitter = _monthly(tmp_path, today, 20, last=400)

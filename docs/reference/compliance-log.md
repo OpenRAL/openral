@@ -90,8 +90,9 @@ class, and one only when all of this holds:
   silent for over a year therefore keeps its older segments until its next record passes the floor.
   While it is silent nothing of it goes at all, and `prune` says so and since when.
 - A segment dated in the future (a clock that was ahead) does not hold the ones before it back. It
-  counts from the first of its records with a possible date. Every later record of the class goes
-  into that same file, so those stay until the date in its name.
+  counts from the first of its records with a possible date, or from the day after the last such gap
+  between those dates. Every later record of the class goes into that same file, so those stay until
+  the date in its name.
 - It is not the segment with the class's newest line. That one always stays.
 - On a robot that ships its log (a collector has accepted at least one record), `ship` has
   delivered everything in it and in the segments before it. `prune` says which ones it keeps for

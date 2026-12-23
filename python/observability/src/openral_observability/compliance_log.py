@@ -70,7 +70,7 @@ import tarfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from itertools import zip_longest
+from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Annotated
 
@@ -694,7 +694,8 @@ def prunable(
 
     A segment dated after ``today`` comes from a clock that was ahead, and every later record of
     its class is in it. It counts from the first of its records dated between the segments
-    before it and ``today``, or from ``today``, so it never holds the older ones back.
+    before it and ``today`` (after the last leap between those), or from ``today``, so it never
+    holds the older ones back.
 
     The segment with the class's newest line always stays, and only the oldest segments go,
     never one from the middle of the chain.
@@ -765,7 +766,8 @@ def _days(segments: list[Path], today: dt.date) -> tuple[list[dt.date], dt.date]
     """The day each segment was started, and the day of the newest record.
 
     The records after the one with the wrong date went into the same segment, so in a segment
-    dated after ``today`` the first record with a possible date tells when it was started.
+    dated after ``today`` the first record with a possible date tells when it was started, or
+    the one after the last leap between such dates.
     Without one it is no younger than the next segment.
     """
     named = [dt.date.fromisoformat(seg.stem) for seg in segments]
@@ -777,7 +779,9 @@ def _days(segments: list[Path], today: dt.date) -> tuple[list[dt.date], dt.date]
         dates = [_record_day(record) for line in _lines(seg) if (record := _record(line))]
         possible = [day for day in dates if oldest <= day <= today]
         if possible:
-            after, newest = possible[0], newest or possible[-1]
+            # Its first date may be from a clock behind: then it counts from the last leap.
+            leaps = [b for a, b in pairwise(possible) if (b - a).days > _CLOCK_JUMP_DAYS]
+            after, newest = [possible[0], *leaps][-1], newest or possible[-1]
         ahead.append(after or today)
     return [*past, *reversed(ahead)], newest or max(past, default=today)
 
