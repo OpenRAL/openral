@@ -483,8 +483,9 @@ class _Deletions:
         """Whether retention deleted the segment of ``day``, as far as the records still tell."""
         if day in self.of(class_dir):
             return True
-        if not self.since:
-            return False
+        classes = {cls.value for cls in RetentionClass}
+        if not self.since or class_dir.name not in classes or not _is_day(day):
+            return False  # nothing we could have deleted
         # Its deletion was recorded once it was past the floor, so a record from before
         # ``since`` can only be about a segment that much older.
         floor = _keep_days(RetentionClass(class_dir.name), None)

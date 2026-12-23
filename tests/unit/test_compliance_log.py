@@ -815,6 +815,36 @@ def test_pruning_the_older_segment_of_a_torn_one_is_no_loss(tmp_path: Path) -> N
     assert verify(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    "key", ["recorder/mr_trace_7y/2020-01-01.jsonl", "2020-01-01.jsonl", "a/b/c/2020-01-01.jsonl"]
+)
+def test_a_segment_of_an_unknown_class_is_named_after_a_prune(tmp_path: Path, key: str) -> None:
+    """A newer release shipped it; retention has deleted ``cli`` trace records since."""
+    _fill(tmp_path)
+    _ship(tmp_path, FlakyCollector(ok=100))
+    state = json.loads((tmp_path / "ship.state").read_text())
+    (tmp_path / "ship.state").write_text(json.dumps({**state, key: 1}))
+    _emitter(tmp_path, writer="cli")
+    trace = tmp_path / "cli" / RetentionClass.MR_TRACE_5Y.value
+    trace.mkdir(exist_ok=True)
+    (trace / "pruned").touch()
+    for _ in range(2):
+        assert [p for p in verify(tmp_path) if "now missing" in p] == [
+            f"{tmp_path / key}: shipped before, now missing"
+        ]
+        assert _ship(tmp_path, FlakyCollector(ok=100)) == (0, [])
+
+
+def test_a_head_with_an_impossible_day_stops_nothing(tmp_path: Path) -> None:
+    for writer, cls in (("recorder", _STOPS), ("cli", RetentionClass.MR_TRACE_5Y)):
+        (tmp_path / writer / cls.value).mkdir(parents=True)
+        (tmp_path / writer / cls.value / "pruned").touch()
+    (tmp_path / "recorder" / _STOPS.value / "head").write_text("a" * 64 + " 2026-02-30\n")
+    assert any("newest line(s)" in p for p in verify(tmp_path))
+    _stop(_emitter(tmp_path)[0])
+    assert len(_ids(tmp_path)) == 1
+
+
 def _record_deletion(cli: ComplianceEmitter, root: Path, seg: Path) -> None:
     cli.emit(  # as `openral compliance prune` does
         InterventionRecord,
