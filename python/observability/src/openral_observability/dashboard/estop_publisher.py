@@ -21,6 +21,8 @@ fall back to the shell-out path.
 
 from __future__ import annotations
 
+import os
+import tempfile
 import threading
 from collections.abc import Iterable
 from typing import Any
@@ -76,6 +78,31 @@ def hal_nodes(node_names: Iterable[str]) -> list[str]:
     return sorted({n for n in node_names if n.startswith(_HAL_NODE_PREFIX)})
 
 
+def writable_ros_log_dir() -> dict[str, str]:
+    """``ROS_LOG_DIR`` for a stop when ROS's own log folder cannot take a file, else empty.
+
+    ``rcl`` refuses to initialise without one, so on a read-only disk neither this node nor a
+    ``ros2 topic pub`` would start and no E-STOP would go out.
+
+    Example:
+        >>> set(writable_ros_log_dir()) <= {"ROS_LOG_DIR"}
+        True
+    """
+    home = os.environ.get("ROS_HOME") or os.path.join(os.path.expanduser("~"), ".ros")
+    own = os.environ.get("ROS_LOG_DIR") or os.path.join(home, "log")
+    for folder in (own, "/dev/shm", "/run", "/tmp"):
+        try:
+            if folder == own:
+                os.makedirs(folder, exist_ok=True)
+            fd, probe = tempfile.mkstemp(prefix=".openral-", dir=folder)
+            os.close(fd)
+            os.unlink(probe)
+        except OSError:
+            continue
+        return {} if folder == own else {"ROS_LOG_DIR": folder}
+    return {}
+
+
 class EstopPublisher:
     """A launch-time-created, always-matched publisher for the e-stop topics."""
 
@@ -117,6 +144,7 @@ class EstopPublisher:
         from std_msgs.msg import Empty
 
         if not rclpy.ok():
+            os.environ.update(writable_ros_log_dir())
             rclpy.init()
             self._owns_rclpy = True
         self._empty_cls = Empty

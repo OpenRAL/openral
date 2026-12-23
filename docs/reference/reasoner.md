@@ -78,20 +78,28 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   command was typed at an interactive shell, and the last run on this robot was asked to end
   and did, provably free: no skill was running or being sent, no stop waited for its operator, and
   the safety kernel's last state is known (it published a status after the request, or it ended
-  in good order right after one). Silence is no proof. Any other start (systemd, a docker restart policy,
+  in good order right after one), with no stop sent since. A kernel that is ending exits without
+  reading a stop that has just arrived, so the reasoner listens to `/openral/estop` itself until
+  its own node closes. **Not covered:** a stop sent after that, while the rest of the launch still
+  ends (measured: from about 0.6 s after Ctrl-C). The kernel is gone by then too, and the next
+  start does not know of it. Silence is no proof. Any other start (systemd, a docker restart policy,
   cron, a bare `ros2 launch`, an automatic login, the first start on a computer, the start
-  after a crash, a kill, a power cut or a stop that was never reset, the safety kernel's own
-  stop record included) sets the goal as the
+  after a crash, a kill, a power cut or a stop that was never reset) sets the goal as the
   mission but holds it as above: the reasoner asks, and "continue" starts it. A stop before the
   prompt arrives does the same, reset or not: the task was typed before it. That includes a stop
   the reasoner started too late to hear (`SafetyStatus.never_stopped`), so the goal is kept until
-  the safety kernel is heard, and nothing moves without a kernel. The go counts
+  the safety kernel is heard, and nothing moves without a kernel. The safety kernel itself does
+  not remember a stop across its own restart: it starts free, and only the start record below
+  knows how the last run ended. The go counts
   once, so a reasoner or prompt router that restarts alone asks too. How the last run ended
   is one word in `$XDG_STATE_HOME/openral/deploy/<robot>-<serial>.start`
-  (`openral_core.start_record`); a missing file means asking. `deploy sim` always acts on its
+  (`openral_core.start_record`); a missing file means asking. A word that cannot be written (a
+  full disk) deletes the file. On a read-only disk the file stays: it is ignored until the
+  computer restarts, and `openral deploy run` tells you to delete it before that. `deploy sim` always acts on its
   prompt: nothing real moves, and headless runs have nobody to ask. A prompt sent later
   (`openral prompt`, the dashboard, voice, a fleet program) is a fresh instruction and is
-  not affected.
+  not affected, unless it came before the reasoner first heard the safety kernel and that
+  kernel had been stopped before: then the robot asks first (not in sim).
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the
@@ -202,7 +210,7 @@ Rules the ROS node applies on top of the core (parameters and wiring are in the 
 
 - **Retry cap.** It is keyed on the identical tool call (same tool and arguments): a healthy navigate, pick, place sequence never trips it, a verbatim repeat does. After a capped streak, unchanged-context ticks are held before the LLM call (`retry_cap_hold`) until new context arrives.
 - **Stale plans.** An `execute_rskill` or `decompose_mission` planned for a task that ended while its LLM call was in flight is not sent; a `not sent` line in `## EXECUTION` says so.
-- **Mission prompts.** An operator prompt rebuilds the mission only when none is in progress. Mid-flight it is guidance (after a stop see above), unless `metadata_json` has `{"new_goal": true}` (`openral prompt --new-goal`) or the text begins with "new goal:". A plain "continue" (as after a stop, above) never starts or replaces a mission, so one that arrives twice or late changes none; with no unfinished mission the reasoner answers "Nothing to continue: tell me the task." and does nothing. The next prompt is also a new goal when the last task succeeded with no verifier and nothing is queued, until the reasoner itself asks the operator a question.
+- **Mission prompts.** An operator prompt rebuilds the mission only when none is in progress. Mid-flight it is guidance (after a stop see above), unless `metadata_json` has `{"new_goal": true}` (`openral prompt --new-goal`) or the text begins with "new goal:". A plain "continue" (as after a stop, above) never starts or replaces a mission, so one that arrives twice or late changes none; with no unfinished mission the reasoner answers "Nothing to continue: tell me the task." and does nothing, unless it had asked you something: then the model reads "continue" as your answer. The next prompt is also a new goal when the last task succeeded with no verifier and nothing is queued, until the reasoner itself asks the operator a question.
 - **Completion without a verifier.** A task normally completes on a reward or VLM verdict. A wrapped ROS rSkill with `ros_integration.completes_task_on_success: true` (the Nav2 skill) completes it when its goal succeeds, unless the goal was sent with `final_step: false`.
 - **Attempt caps.** `TaskState.failures` counts failed dispatches (aborted, cancelled on patience, or scored not done by the reward gate) against `DEFAULT_MAX_ATTEMPTS` (3). A success nobody can judge is not a failure. `TaskState.attempts` counts dispatches of any outcome against `DEFAULT_MAX_TASK_DISPATCHES` (10), checked before each goal is sent. Either cap abandons through the usual path: one subdivision offer, then handoff. The dashboard's `reasoner.mission_json` carries `failures`, `attempts` and `max_dispatches`.
 - **Task outcome.** When the runner's result names a source, the `## EXECUTION` line carries `task_outcome=<succeeded|failed|unknown> (<source>): <reason>`, so a run that missed its deadline with the object placed reads differently from one that never grasped it.

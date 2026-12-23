@@ -1494,6 +1494,9 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         # A real robot's start prompt that came before the kernel's first status.
         self._early_start_prompt: Any = None
         self._safety_status_sub: Any = None  # rclpy Subscription, untyped
+        self._estop_sub: Any = None  # rclpy Subscription, untyped
+        self._estop_heard_at_s: float | None = None  # time.monotonic()
+        self._ended_clean_at_s: float | None = None  # ``note_clean_end`` said so, and when
         # A spent object-query recovery budget stays stopped across ticks and restarts
         # until a genuine operator goal replaces the mission.
         self._object_query_blocked_task_id: str | None = None
@@ -1662,6 +1665,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=10,
         )
+        # Only for the start record: the kernel says when the robot is stopped, but one that is
+        # ending exits with a stop still in its queue (``note_clean_end``).
+        if IDLEmpty is not None:
+            self._estop_sub = self.create_subscription(
+                IDLEmpty,
+                "/openral/estop",
+                lambda _msg: self._note_estop(),
+                _estop_qos,
+            )
         self.create_subscription(
             IDLEstopCleared,
             "/openral/estop_cleared",
@@ -2204,16 +2216,21 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         ``main`` calls it when the node is asked to end, never on a crash, and before the ROS
         context goes. Proven means: no skill was running or being sent, no stop waits for its
-        operator, and the kernel's last word is known (``_heard_the_last_word``). A stop on
+        operator, the kernel's last word is known (``_heard_the_last_word``), and no stop was
+        sent around the end: a kernel that is ending exits without reading it. A stop on
         its way here can be late, so silence proves nothing: the next start then asks.
+        ``destroy_node`` looks for a stop once more.
         """
         if self._start_record is None:
             return
+        asked = time.monotonic()
         why = None
         if self._rskill_inflight or self._active_rskill_goal is not None:
             why = "a skill was running"
         elif not self._heard_the_last_word():
             why = "the safety kernel's last state is not known"
+        elif self._estop_heard_since(asked - _KERNEL_HEARD_S):
+            why = "a stop was sent as the robot was asked to end"
         elif self._renderer.operator_hold.held or self._renderer.operator_hold.blocked:
             why = "the robot was stopped, or waits for its operator"
         if why:
@@ -2221,6 +2238,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             return
         try:
             self._start_record.ended()
+            self._ended_clean_at_s = asked
         except OSError as exc:
             self.get_logger().warning(f"start record: {exc}; the next start will ask")
 
@@ -2233,13 +2251,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         A kernel that was killed stays on the graph for seconds, which is no proof.
         """
         sub = self._safety_status_sub
-        if sub is None:
+        if sub is None or self._estop_sub is None:
             return False
         asked_ns, asked = time.time_ns(), time.monotonic()
         heard = self._safety_status_at_s
         proven = False
         while self.context.ok():
             gone = sub.get_publisher_count() == 0  # before the queue: what it sent is in there
+            if self._estop_heard_since(asked):
+                return proven  # it is not a clean end, so there is no more to wait for
             newest_ns = self._take_waiting_safety_status()
             if newest_ns:
                 heard = time.monotonic()
@@ -2256,14 +2276,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
 
         Returns when the newest was published (system clock, ns); 0 when there was none.
         """
-        sub = self._safety_status_sub
         newest_ns = 0
-        with sub.handle:
-            while (taken := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
-                msg, info = taken
-                newest_ns = max(newest_ns, int(info["source_timestamp"]))
-                self._note_kernel_state(msg)
+        for msg, info in _take_waiting(self._safety_status_sub):
+            newest_ns = max(newest_ns, int(info["source_timestamp"]))
+            self._note_kernel_state(msg)
         return newest_ns
+
+    def _note_estop(self) -> None:
+        self._estop_heard_at_s = time.monotonic()
+
+    def _estop_heard_since(self, since_s: float) -> bool:
+        """Whether a stop was sent after ``since_s``; for a node that spins no more."""
+        if self._estop_sub is not None and _take_waiting(self._estop_sub):
+            self._note_estop()
+        return self._estop_heard_at_s is not None and self._estop_heard_at_s >= since_s
 
     def destroy_node(self) -> None:
         """Reap the LLM / VLM workers' hand-back path, then destroy the node.
@@ -2280,7 +2306,20 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         """
         self._shutdown_worker_pools()
         self._release_inbox_guard()
+        self._take_back_clean_end()
         super().destroy_node()
+
+    def _take_back_clean_end(self) -> None:
+        """The last thing this node hears: a stop since ``note_clean_end`` was not a clean end."""
+        since, self._ended_clean_at_s = self._ended_clean_at_s, None
+        if self._start_record is None or since is None or not self.context.ok():
+            return
+        if self._estop_heard_since(since):
+            self.get_logger().warning("not a clean end: a stop was sent; the next start will ask")
+            try:
+                self._start_record.reopen()
+            except OSError as exc:
+                self.get_logger().warning(f"start record: {exc}; the next start will ask")
 
     @log_lifecycle_errors
     def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
@@ -2792,7 +2831,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         reply = self._read_operator_words(msg) if operator else None
         if operator:
             self._note_operator_spoke(may_release=reply != "unclear")
-        if self._has_nothing_to_continue(msg, source):
+        if not (asked and operator) and self._has_nothing_to_continue(msg, source):
             return
         # Replaced by what the operator says now.
         self._early_start_prompt = None if operator else self._early_start_prompt
@@ -2885,6 +2924,8 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
     def _has_nothing_to_continue(self, msg: Any, source: str) -> bool:
         """Refuse a plain go-on to a robot with no unfinished mission, and tell the operator.
 
+        Not called when the reasoner had asked the operator something: the model reads the
+        answer then, and it still becomes no mission (``should_rebuild_mission``).
         Not while held: the hold asks its own question. Nothing waits for the answer, so
         ``awaiting_operator`` stays empty: a fleet program would take the robot for blocked.
         """
@@ -2981,11 +3022,23 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         return bool(self.get_parameter("hal_mode").get_parameter_value().string_value == "sim")
 
     def _note_kernel_state(self, msg: Any) -> bool:
-        """Feed a kernel status to the operator hold; ``True`` when it reports a new stop."""
-        self._safety_status_at_s = time.monotonic()
+        """Feed a kernel status to the operator hold; ``True`` when it reports a new stop.
+
+        The first status may tell of a stop that came and went before this node could hear it.
+        A mission a person sent by then may be older than that stop, so it is held as well.
+        """
+        first, self._safety_status_at_s = self._safety_status_at_s is None, time.monotonic()
+        unseen = False
         if not getattr(msg, "never_stopped", False):
             self._revoke_go()  # stopped before this node could hear it, or not known
-        return self._renderer.operator_hold.note_status(
+            mission = self._renderer.mission
+            if first and mission is not None and mission.active() is not None:
+                unseen = not self._in_sim()  # a sim may have nobody to ask
+        if unseen:
+            self._renderer.operator_hold.arm()
+            if self._active_rskill_goal is not None:  # no runner aborts it for a stop long over
+                self._cancel_accepted_goal(self._active_rskill_goal[0])
+        return unseen | self._renderer.operator_hold.note_status(
             latched=bool(msg.latched),
             jogging=int(msg.drop_reason)
             in (int(IDLSafetyStatus.DROP_JOG_ACTIVE), int(IDLSafetyStatus.DROP_JOG_REFUSED)),
@@ -8364,6 +8417,15 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             if block is not None:
                 self.get_logger().info("## RSKILLS: " + block.replace("\n", " | "))
         self._renderer.set_rskills_block(block)
+
+
+def _take_waiting(sub: Any) -> list[tuple[Any, Any]]:
+    """Take what waits in a subscription's queue, as ``(message, info)``, without an executor."""
+    taken = []
+    with sub.handle:
+        while (one := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
+            taken.append(one)
+    return taken
 
 
 def main(args: list[str] | None = None) -> int:

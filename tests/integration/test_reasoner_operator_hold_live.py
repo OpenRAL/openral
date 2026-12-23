@@ -478,6 +478,74 @@ def test_a_go_does_not_count_when_the_kernel_may_have_been_stopped_before(start:
     assert _asked_first(node)
 
 
+@pytest.mark.parametrize("words", ["continue", "yes, go on", "sure, the red one"])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_the_answer_to_a_question_after_the_mission_reaches_the_model(
+    node: Any, words: str, stopped: bool
+) -> None:
+    """Never as a mission; and after a stop a go-on is about the stopped robot, not about this."""
+    node._renderer.set_mission(None)
+    node._renderer.awaiting_operator = "The table is clear. Shall I go on with the second one?"
+    if stopped:
+        _stop_and_reset(node)
+    model = node._tool_use_client
+    before = model.calls
+    said: list[str] = []
+    node._prompt_pub = SimpleNamespace(publish=lambda m: said.append(m.text))
+    _prompt(node, words)
+    if stopped:
+        assert node._renderer.mission is None and node._renderer.operator_hold.held
+        until = time.monotonic() + 0.5
+        _spin_until(node, lambda: time.monotonic() > until)
+        assert model.calls == before
+        return
+    assert (node._renderer.mission is None) is (words != "sure, the red one")
+    _spin_until(node, lambda: model.calls > before)
+    assert words in model.traces[before].context_text
+    if node._renderer.mission is None:
+        _prompt(node, "continue")  # nothing is asked any more
+        assert said == ["Nothing to continue: tell me the task."]
+
+
+@pytest.mark.parametrize("words", ["wave", "new goal: wave"])
+@pytest.mark.parametrize("never_stopped", [True, False])
+def test_a_task_sent_before_the_kernel_is_heard_is_held_after_an_unheard_stop(
+    start: Any, words: str, never_stopped: bool
+) -> None:
+    """The first status says free, but stopped before: the task may be older than that stop."""
+    from openral_msgs.msg import SafetyStatus
+
+    node = start("running")
+    _prompt(node, words)
+    status = SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH)
+    status.never_stopped = never_stopped
+    node._on_safety_status(status)
+    assert node._renderer.operator_hold.held is not never_stopped
+    asked = node._renderer.awaiting_operator or ""
+    assert ('reply "continue" to go on with "wave"' in asked) is not never_stopped
+    _prompt(node, "continue")
+    node._on_safety_status(status)
+    assert not node._renderer.operator_hold.held, "only the first status tells of the past"
+    assert node._renderer.mission.active().text == "wave"
+
+
+def test_a_skill_already_running_at_that_status_is_cancelled(start: Any) -> None:
+    from openral_core import ExecuteRskillTool
+    from openral_msgs.msg import SafetyStatus
+
+    node = start("running")
+    _prompt(node, "wave")
+    cancelled: list[bool] = []
+    handle = SimpleNamespace(
+        goal_id=SimpleNamespace(uuid=uuid.uuid4().bytes),
+        cancel_goal_async=lambda: cancelled.append(True),
+    )
+    call = ExecuteRskillTool(rskill_id=_SKILL, prompt="wave", rationale="asked")
+    node._active_rskill_goal = (handle, call, None)
+    node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH))
+    assert cancelled
+
+
 def test_a_start_prompt_waits_for_the_kernel(start: Any) -> None:
     """Until the kernel is heard, nobody knows whether the robot was stopped."""
     node = start("go")
@@ -678,6 +746,57 @@ def test_silence_after_the_request_is_no_proof_of_a_clean_end(
         _later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
     node.note_clean_end()
     assert node.record.read_text().strip() == "running"
+
+
+@pytest.fixture
+def press() -> Iterator[Callable[[], None]]:
+    """Send one stop as an operator does: its own ROS context, already matched."""
+    import rclpy
+    from rclpy.qos import QoSProfile
+    from std_msgs.msg import Empty
+
+    context = rclpy.context.Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node("test_operator", context=context)
+    pub = node.create_publisher(Empty, "/openral/estop", QoSProfile(depth=10))
+
+    def _press(*, matched: bool = False) -> None:
+        until = time.monotonic() + 10.0
+        while matched and not pub.get_subscription_count() and time.monotonic() < until:
+            time.sleep(0.02)
+        pub.publish(Empty())
+
+    yield _press
+    node.destroy_node()
+    rclpy.shutdown(context=context)
+
+
+@pytest.mark.parametrize("when", ["just before", "during", "after the record", "long before"])
+def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
+    kernel: _Kernel, start: Any, press: Any, when: str
+) -> None:
+    """The kernel says free and leaves in good order: it exits with the stop in its queue."""
+    node = start("running")
+    kernel.heard_by(node)
+    if when == "long before":  # it was read, reset and answered since
+        press(matched=True)
+        _spin_until(node, lambda: node._estop_heard_at_s is not None)
+        node._estop_heard_at_s -= 60.0
+    kernel.say()
+    time.sleep(0.2)
+    kernel.leave()
+    if when == "just before":
+        press(matched=True)
+    elif when == "during":
+        press_at = threading.Timer(0.2, press)
+        press_at.start()
+    node.note_clean_end()
+    if when == "after the record":
+        assert node.record.read_text().strip() == "ended"
+        press()
+        time.sleep(0.2)
+    node.destroy_node()
+    assert node.record.read_text().strip() == ("ended" if when == "long before" else "running")
 
 
 def test_no_kernel_heard_is_no_clean_end(start: Any) -> None:

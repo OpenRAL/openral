@@ -798,19 +798,20 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
   - `by_release(self, stop_epoch, reason) -> bool` (L202) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
 ### `python/core/src/openral_core/start_record.py`
-_Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. Not the safety kernel's stop record._
+_Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps no such record of its own yet._
 
-- `start_record_path(robot: str, serial: str | None) -> Path` (L36) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
-- `started_by_a_person() -> bool` (L66) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
-- `kernel_ended_stopped(robot, serial) -> bool` (L48) — Whether the safety kernel's stop record (`openral/safety/<manifest name>[-<serial>].stop`) says the next kernel starts latched; `False` without a record.
-- `class StartRecord(path)` (L82) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
-  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L108) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
-  - `take_go(self) -> bool` (L124) — Use up the go, once.
-  - `revoke(self) -> None` (L134) — The robot was stopped: the go no longer counts, on disk too.
-  - `reopen(self) -> None` (L146) — A reasoner starts again: an earlier `ended` no longer counts.
-  - `ended(self) -> None` (L151) — The reasoner ends normally on a robot that is not stopped.
-  - `stopping(self) -> None` (L156) — The run is asked to end.
-  - `finish(self) -> None` (L160) — `clear` when the run was asked to end and the reasoner then ended.
+- `start_record_path(robot: str, serial: str | None) -> Path` (L38) — `$XDG_STATE_HOME/openral/deploy/<robot>[-<serial>].start`.
+- `started_by_a_person() -> bool` (L68) — Whether this process was typed at an interactive shell: stdin is a terminal, this process group is in its foreground, and it is not the session leader's group (a supervised command, or one from a shell's start-up file, is).
+- `kernel_ended_stopped(robot, serial) -> bool` (L50) — Whether a stop record of the safety kernel (`openral/safety/<manifest name>[-<serial>].stop`) says the next kernel starts latched. No kernel writes one yet, so it is always `False` today.
+- `class StartRecord(path)` (L84) — Words `go` / `wait` / `running` / `ended` / `clear`; anything unreadable counts as `running`.
+  - `begin(self, *, by_person, kernel_stopped=False) -> str | None` (L112) — Before the launch: writes `go` and returns `None` only for a person after `clear` whose kernel does not start latched, else writes `wait` and returns why.
+  - `take_go(self) -> bool` (L129) — Use up the go, once.
+  - `revoke(self) -> None` (L139) — The robot was stopped: the go no longer counts, on disk too.
+  - `reopen(self) -> None` (L151) — A reasoner starts again: an earlier `ended` no longer counts.
+  - `ended(self) -> None` (L156) — The reasoner ends normally on a robot that is not stopped.
+  - `stopping(self) -> None` (L161) — The run is asked to end.
+  - `finish(self) -> None` (L165) — `clear` when the run was asked to end and the reasoner then ended.
+  - `is_stale(self) -> bool` (L170) — Whether an old word is still on a disk that takes no new one. Any word that cannot be written deletes the record, so the next start asks; on a read-only disk a mark in `/dev/shm` voids it until the computer restarts, and `openral deploy run` tells the operator to delete it.
 
 ### `python/core/src/openral_core/can.py`
 _Robot-agnostic SocketCAN transport discovery — a CAN-bus robot is invisible to USB/serial discovery, so this is the one place that reads the kernel's view of CAN links. Linux-only, dependency-free, needs no root, and never perturbs a running robot._

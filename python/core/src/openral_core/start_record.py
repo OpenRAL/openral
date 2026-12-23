@@ -16,20 +16,22 @@ clear    The run was asked to end, and did (the only word that allows a ``go``).
 ======== ==========================================================================
 
 A missing, unreadable or unknown word counts as ``running``: when it is not known how the
-last run ended, the robot waits. The safety kernel's own stop record is separate; when it says
-the kernel starts latched, there is no go either (``kernel_ended_stopped``).
+last run ended, the robot waits. This word is all there is: the safety kernel does not keep a
+stop across its own restart yet. ``kernel_ended_stopped`` is where a record of its own will count.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 from pathlib import Path
 from urllib.parse import quote
 
 __all__ = ["StartRecord", "kernel_ended_stopped", "start_record_path", "started_by_a_person"]
 
-# The whole of the safety kernel's stop record when its last run ended cleanly and unlatched
-# (``stop_record_file``, cpp/openral_safety_kernel); padded with spaces.
+# What the safety kernel's own stop record is to say when its last run ended cleanly and
+# unlatched, padded with spaces. No kernel writes that record yet.
 _KERNEL_CLEAR = "openral-stop-record 1 clear"
 
 
@@ -46,12 +48,12 @@ def start_record_path(robot: str, serial: str | None) -> Path:
 
 
 def kernel_ended_stopped(robot: str, serial: str | None) -> bool:
-    """Whether the safety kernel's stop record says this unit's next kernel starts latched.
+    """Whether a stop record of the safety kernel says this unit's next kernel starts latched.
 
-    The reasoner may come up after that latch was reset and is never told of it, so the go
-    must be refused before the launch. The record is
-    ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's name; without
-    one (a kernel that keeps none, or a first start) only the start record decides.
+    Always ``False`` today: the kernel in this version writes no such record and starts free, so
+    only the start record decides. It is read already, so that a kernel that starts latched
+    voids the go: the reasoner may come up after that latch was reset. Its place is
+    ``$XDG_STATE_HOME/openral/safety/<robot>[-<serial>].stop``, by the manifest's name.
     """
     path = start_record_path(robot, serial)
     record = path.parent.parent / "safety" / f"{path.stem}.stop"
@@ -102,6 +104,8 @@ class StartRecord:
     def __init__(self, path: Path | str) -> None:
         """Nothing is read or written yet."""
         self.path = Path(path)
+        unit = hashlib.sha256(str(self.path.absolute()).encode()).hexdigest()[:16]
+        self._void = Path("/dev/shm") / f"openral-{unit}.start-void"
         self._asked_to_end = False
         self._revoked = False
 
@@ -109,7 +113,8 @@ class StartRecord:
         """Before the launch: ``None`` for a go, else why the start prompt must wait.
 
         Raises:
-            OSError: The record cannot be written; the start prompt must wait.
+            OSError: The record cannot be written; the start prompt must wait, and so must the
+                next one (``is_stale`` says when that is not certain).
         """
         why = None
         if not by_person:
@@ -162,14 +167,45 @@ class StartRecord:
         if self._asked_to_end and self._read() == "ended":
             self._write("clear")
 
+    def is_stale(self) -> bool:
+        """Whether an old word is still on a disk that takes no new one.
+
+        Until the computer restarts, the next start asks all the same; after that it is believed.
+        """
+        return self._void.exists()
+
     def _read(self) -> str:
+        if self.is_stale():
+            return "running"
         try:
             return self.path.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError):
             return "running"
 
     def _write(self, word: str) -> None:
-        """Replace the word atomically, and on disk before returning (a power cut)."""
+        """Replace the word atomically, and on disk before returning (a power cut).
+
+        A word that cannot be replaced is deleted: an old ``clear`` or ``go`` must not outlive
+        the run that could not write over it.
+        """
+        try:
+            self._replace(word)
+        except OSError:
+            self._forget()
+            raise
+        with contextlib.suppress(OSError):
+            self._void.unlink(missing_ok=True)
+
+    def _forget(self) -> None:
+        """Delete the record, on a full disk too; on a read-only one void it in memory."""
+        try:
+            self.path.unlink(missing_ok=True)
+            self._sync_folder()
+        except OSError:
+            with contextlib.suppress(OSError):
+                self._void.touch()
+
+    def _replace(self, word: str) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
@@ -177,6 +213,9 @@ class StartRecord:
             fh.flush()
             os.fsync(fh.fileno())
         tmp.replace(self.path)
+        self._sync_folder()
+
+    def _sync_folder(self) -> None:
         folder = os.open(self.path.parent, os.O_RDONLY)
         try:
             os.fsync(folder)
