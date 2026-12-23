@@ -478,6 +478,45 @@ def test_a_go_does_not_count_when_the_kernel_may_have_been_stopped_before(start:
     assert _asked_first(node)
 
 
+@pytest.mark.parametrize("words", ["wave", "new goal: wave"])
+@pytest.mark.parametrize("never_stopped", [True, False])
+def test_a_task_sent_before_the_kernel_is_heard_is_held_after_an_unheard_stop(
+    start: Any, words: str, never_stopped: bool
+) -> None:
+    """The first status says free, but stopped before: the task may be older than that stop."""
+    from openral_msgs.msg import SafetyStatus
+
+    node = start("running")
+    _prompt(node, words)
+    status = SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH)
+    status.never_stopped = never_stopped
+    node._on_safety_status(status)
+    assert node._renderer.operator_hold.held is not never_stopped
+    asked = node._renderer.awaiting_operator or ""
+    assert ('reply "continue" to go on with "wave"' in asked) is not never_stopped
+    _prompt(node, "continue")
+    node._on_safety_status(status)
+    assert not node._renderer.operator_hold.held, "only the first status tells of the past"
+    assert node._renderer.mission.active().text == "wave"
+
+
+def test_a_skill_already_running_at_that_status_is_cancelled(start: Any) -> None:
+    from openral_core import ExecuteRskillTool
+    from openral_msgs.msg import SafetyStatus
+
+    node = start("running")
+    _prompt(node, "wave")
+    cancelled: list[bool] = []
+    handle = SimpleNamespace(
+        goal_id=SimpleNamespace(uuid=uuid.uuid4().bytes),
+        cancel_goal_async=lambda: cancelled.append(True),
+    )
+    call = ExecuteRskillTool(rskill_id=_SKILL, prompt="wave", rationale="asked")
+    node._active_rskill_goal = (handle, call, None)
+    node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE, stop_epoch=_EPOCH))
+    assert cancelled
+
+
 def test_a_start_prompt_waits_for_the_kernel(start: Any) -> None:
     """Until the kernel is heard, nobody knows whether the robot was stopped."""
     node = start("go")

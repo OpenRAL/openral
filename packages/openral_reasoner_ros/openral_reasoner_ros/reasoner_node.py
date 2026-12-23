@@ -3020,11 +3020,23 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         return bool(self.get_parameter("hal_mode").get_parameter_value().string_value == "sim")
 
     def _note_kernel_state(self, msg: Any) -> bool:
-        """Feed a kernel status to the operator hold; ``True`` when it reports a new stop."""
-        self._safety_status_at_s = time.monotonic()
+        """Feed a kernel status to the operator hold; ``True`` when it reports a new stop.
+
+        The first status may tell of a stop that came and went before this node could hear it.
+        A mission a person sent by then may be older than that stop, so it is held as well.
+        """
+        first, self._safety_status_at_s = self._safety_status_at_s is None, time.monotonic()
+        unseen = False
         if not getattr(msg, "never_stopped", False):
             self._revoke_go()  # stopped before this node could hear it, or not known
-        return self._renderer.operator_hold.note_status(
+            mission = self._renderer.mission
+            if first and mission is not None and mission.active() is not None:
+                unseen = not self._in_sim()  # a sim may have nobody to ask
+        if unseen:
+            self._renderer.operator_hold.arm()
+            if self._active_rskill_goal is not None:  # no runner aborts it for a stop long over
+                self._cancel_accepted_goal(self._active_rskill_goal[0])
+        return unseen | self._renderer.operator_hold.note_status(
             latched=bool(msg.latched),
             jogging=int(msg.drop_reason)
             in (int(IDLSafetyStatus.DROP_JOG_ACTIVE), int(IDLSafetyStatus.DROP_JOG_REFUSED)),

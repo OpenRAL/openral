@@ -97,7 +97,8 @@ The reasoner calls the LLM when something happens, never on a fixed timer:
   computer restarts, and `openral deploy run` tells you to delete it before that. `deploy sim` always acts on its
   prompt: nothing real moves, and headless runs have nobody to ask. A prompt sent later
   (`openral prompt`, the dashboard, voice, a fleet program) is a fresh instruction and is
-  not affected.
+  not affected, unless it came before the reasoner first heard the safety kernel and that
+  kernel had been stopped before: then the robot asks first (not in sim).
 - **`wait(until=…, timeout_s=…)`** lets one decision cover a whole wait:
   `skill_result` ignores perception churn until the skill ends, `operator` waits
   for a reply, `next_event` ends on any new context, `timeout` only on the
