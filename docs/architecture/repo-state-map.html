@@ -1427,7 +1427,7 @@ const LAYERS = [
         title: "prompt_router_node (F10)",
         pkg: "packages/openral_prompt_router",
         status: "green",
-        desc: "Single lifecycle node that fans in operator prompts from any external source (CLI via `openral prompt`; dashboard via its `prompt` manifest action, POST /api/actions/prompt; voice / Slack adapters are post-v1) onto /openral/prompt with normalised source + priority tags merged into metadata_json. CLI and dashboard sources both have priority 100 (human), auto cascade source has priority 10. RELIABLE + VOLATILE + KEEP_LAST=10 on every per-source input and on the fan-out topic. No silent drops — saturated subscribers surface as structlog warnings.",
+        desc: "Single lifecycle node that fans in operator prompts from any external source (CLI via `openral prompt`; dashboard via its `prompt` manifest action, POST /api/actions/prompt; voice / Slack adapters are post-v1) onto /openral/prompt with normalised source + priority tags merged into metadata_json. CLI and dashboard sources both have priority 100 (human), auto cascade source has priority 10. RELIABLE + VOLATILE + KEEP_LAST=10 on every per-source input and on the fan-out topic. The inputs are subscribed only while the node is active, so a sender sees no router instead of a prompt that is accepted and lost; one that arrived but was not read when the node stops is logged as dropped, never forwarded.",
         inputs: ["/openral/prompt_in/cli", "/openral/prompt_in/dashboard", "/openral/prompt_in/auto"],
         outputs: ["/openral/prompt (PromptStamped, RELIABLE+VOLATILE+KL=10)"],
         schemas: ["msg/PromptStamped"],

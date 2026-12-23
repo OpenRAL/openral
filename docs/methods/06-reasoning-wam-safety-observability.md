@@ -765,19 +765,21 @@ _`reasoner_node` lifecycle wrapper. Thin rclpy shell around `openral_reasoner.Re
 ### `packages/openral_prompt_router/openral_prompt_router/prompt_router_node.py`
 _Single lifecycle node that fans in operator prompts from any external source into `/openral/prompt`. CLI is the only v1 adapter; WebSocket / voice / Slack are out of scope._
 
-- module constant `DEFAULT_SOURCES: dict[str, int] = {"cli": 100, "dashboard": 100, "auto": 10}` — Default source → priority registry; human sources get 100, machine cascades get 10. (L80)
-- module constant `_QOS_PROMPT` (L60) — `KEEP_LAST=10, RELIABLE, VOLATILE`, the fan-out publisher / per-source subscriber QoS.
-- module constant `_STARTUP_PROMPT_SUBSCRIBER_TIMEOUT_S: float = 30.0` (L71) — how long `on_activate` waits for a subscriber before publishing the configured startup prompt anyway.
-- `class PromptRouterNode(LifecycleNode)` (L87) — Lifecycle node.
+- module constant `DEFAULT_SOURCES: dict[str, int] = {"cli": 100, "dashboard": 100, "auto": 10}` — Default source → priority registry; human sources get 100, machine cascades get 10. (L83)
+- module constant `_QOS_PROMPT` (L63) — `KEEP_LAST=10, RELIABLE, VOLATILE`, the fan-out publisher / per-source subscriber QoS.
+- module constant `_STARTUP_PROMPT_SUBSCRIBER_TIMEOUT_S: float = 30.0` (L74) — how long `on_activate` waits for a subscriber before publishing the configured startup prompt anyway.
+- `class PromptRouterNode(LifecycleNode)` (L90) — Lifecycle node.
   - `__init__(*, node_name="openral_prompt_router", sources=None)` — Initialise with a source → priority registry. Defaults to `DEFAULT_SOURCES`.
-  - `on_configure(self, state) -> TransitionCallbackReturn` (L130) — Build the `/openral/prompt` fan-out publisher and one `/openral/prompt_in/<source>` subscriber per allowed source.
-  - `on_activate(self, state) -> TransitionCallbackReturn` (L154) — Start forwarding, and publish the startup prompt if configured.
-  - `_reasoner_subscribed(self) -> bool` (L256) — The startup prompt's release condition: the `openral_reasoner` node's `/openral/prompt` subscription is in the graph AND this publisher has matched every discovered subscription (graph discovery precedes the endpoint match; a sample published in between is dropped under VOLATILE; #421 review). A subscriber with incompatible QoS never matches, so the wait then ends on its timeout.
-  - `on_deactivate(self, state) -> TransitionCallbackReturn` (L164) — Stop forwarding (subscriptions remain attached); a prompt that arrives while inactive is dropped with a warning.
-  - `on_cleanup(self, state) -> TransitionCallbackReturn` (L171) — Destroy the subscriptions and the publisher, so a second configure starts clean.
+  - `on_configure(self, state) -> TransitionCallbackReturn` (L133) — Build the `/openral/prompt` fan-out publisher. The inputs are subscribed on activate.
+  - `on_activate(self, state) -> TransitionCallbackReturn` (L147) — Subscribe one `/openral/prompt_in/<source>` per allowed source, and publish the startup prompt if configured.
+  - `_reasoner_subscribed(self) -> bool` (L279) — The startup prompt's release condition: the `openral_reasoner` node's `/openral/prompt` subscription is in the graph AND this publisher has matched every discovered subscription (graph discovery precedes the endpoint match; a sample published in between is dropped under VOLATILE; #421 review). A subscriber with incompatible QoS never matches, so the wait then ends on its timeout.
+  - `on_deactivate(self, state) -> TransitionCallbackReturn` (L166) — Destroy the subscriptions, so a sender sees that no router listens; a prompt that arrived but was not read yet is logged as dropped.
+  - `on_cleanup(self, state) -> TransitionCallbackReturn` (L173) — Destroy the subscriptions and the publisher, so a second configure starts clean.
+  - `on_shutdown(self, state) -> TransitionCallbackReturn` (L182) — `on_cleanup`: a shutdown straight from active forwards nothing more.
+  - `on_error(self, state) -> TransitionCallbackReturn` (L186) — `on_cleanup`: a transition that raised part way leaves nothing subscribed.
   - `_on_inbound(source, priority, msg)` — Forward the inbound PromptStamped onto `/openral/prompt` after merging `{"source": ..., "priority": ...}` into `metadata_json` (preserving any per-source fields).
-  - `forwarded_count(self) -> int` (L275) — Number of prompts forwarded since `on_configure` (for tests).
-- `main(args=None) -> int` (L280) — Entry point for `ros2 run openral_prompt_router prompt_router_node`.
+  - `forwarded_count(self) -> int` (L298) — Number of prompts forwarded since `on_configure` (for tests).
+- `main(args=None) -> int` (L303) — Entry point for `ros2 run openral_prompt_router prompt_router_node`.
 
 ### `python/cli/src/openral_cli/prompt.py`
 _`openral prompt "do X"` CLI adapter. Publishes a one-shot `PromptStamped` onto `/openral/prompt_in/cli` for the prompt-router to fan out. `rclpy` lazy-imported so `openral --help` stays sub-second._
