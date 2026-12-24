@@ -14,6 +14,7 @@ not yet run on hardware.
 | Combined URDF | [`openAMRobot/openamr-upperbody-sw`](https://github.com/openAMRobot/openamr-upperbody-sw) @ `6687f65` (v2.0.0-rc.1 candidate 2, 2026-11-26: the pin of `openamrobot-manifest` branch `release/v2.0.0-rc.1-pins`; not yet tagged upstream), `ros2/src/openamrobot_upperbody_description/urdf/combined_robot.xacro` | MIT (software); CAD-derived geometry CERN-OHL-P-2.0 |
 | Base meshes | [`openAMRobot/openamr-platform-sw`](https://github.com/openAMRobot/openamr-platform-sw) @ `2ac4070` (rc.1 candidate 2; base masses from the BOM 7.15 mass export, #126), fetched on first use (`openral_hal._openamrobot_platform_assets`) | MIT / CERN-OHL-P-2.0 |
 | Arm and gripper meshes | [`enactic/openarm_description`](https://github.com/enactic/openarm_description), fetched on first use (our pin `c103041`; upstream builds against `14ff67b`, and the meshes are byte-identical between the two) | Apache-2.0 |
+| Finger collision parts (MuJoCo twin only) | [`enactic/openarm_mujoco`](https://github.com/enactic/openarm_mujoco) @ `1daab06`, `v2/assets/collision`, fetched on first use | Apache-2.0 |
 
 The OpenAMRobot name and logos are trademarks and are excluded from upstream's
 licences.
@@ -118,27 +119,6 @@ carriage masses.
   scrub, about 0.05 rad of odometry yaw drift over a 0.5 rad/s arc). Before
   `/scan` published missed beams as `+inf`, the map under-counted travel by ~14 %
   (3.72 m mapped, 4.31 m driven) and Nav2 overshot, as it did in the Isaac aisle.
-- **MuJoCo, grocery store:** `scenes/sim/openamrobot_v2_upstream_grocery_store.yaml`
-  (`openral sim run`, scene id `grocery_store`; for `openral deploy sim`,
-  `scenes/deploy/openamrobot_v2_upstream_grocery_store.yaml`) stands the robot at the pick station of upstream's grocery scene (openamr-upperbody-sw #169, the
-  embodied-ai Gym's `grocery` scene for task `grocery-pick-lift`): a free tote on shelf
-  R1's 0.82 m board holds the free `target_product`. The robot there is
-  `robots/openamrobot_v2_upstream`, upstream's own URDF and cameras built into this
-  twin (not upstream's generated bp000 MJCF, so upstream's `model_sha256` does not
-  apply). The store is
-  `scenes/deploy/assets/grocery_store/layout.json`, upstream `store.py`'s
-  `layout()` at upperbody-sw `ea20059` + `a9d0451`, exported with no MuJoCo or ROS.
-  Re-export it with `python tools/export_grocery_store_layout.py <upperbody-sw checkout>`
-  (`--check` compares instead, including the recorded `store_yaml_sha256`). The twin starts in
-  the roadmap arm home (MJCF keyframe `home`, the manifest's `arms_down_pose`), not
-  upstream's grocery keyframe `L1000_home` (every arm joint 0), whose fingers would sit
-  in the robot's tote floors. The tote
-  and product contacts are stiff (solref 0.004, priority 1) and the scene runs elliptic
-  friction cones with noslip, so the fingers pinch the product instead of sinking through it.
-  The task there is upstream's embodied-ai grocery-pick-lift: one target per manifest joint (20) per 30 Hz tick, `is_success` once one
-  hand has held the product 3 cm up, clear of the tote, for 1 s.
-  `tests/sim/test_openamrobot_v2_upstream_hal_grocery_store.py` grasps it with upstream's
-  scripted path.
 - **Isaac Sim:** run `scenes/deploy/isaac_openamrobot_v2_warehouse.yaml`, which
   places the robot in the shelf aisle of `warehouse_multiple_shelves.usd`. The base
   rolls on its wheels here too: the scene reads upstream's Gazebo `DiffDrive` block
