@@ -21,7 +21,7 @@ Fixture constants:
 from __future__ import annotations
 
 import pathlib
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint, entry_points
 
 import numpy as np
 import pytest
@@ -37,6 +37,9 @@ from openral_core import (  # noqa: E402  # reason: after importorskip guard
     ObjectsMetadata,
 )
 from openral_core.exceptions import ROSConfigError  # noqa: E402  # reason: after importorskip guard
+from openral_runner.backends.gstreamer import (  # noqa: E402  # reason: after importorskip guard
+    objects_detector,
+)
 from openral_runner.backends.gstreamer.objects_detector import (  # noqa: E402  # reason: after importorskip guard
     DetectorTier,
     ObjectsDetector,
@@ -47,7 +50,6 @@ from openral_runner.backends.gstreamer.objects_detector import (  # noqa: E402  
 )
 from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402  # reason: after importorskip guard
     Platform,
-    inspect_element_present,
 )
 
 from tests.unit.conftest import _write_rtdetr_like_onnx  # noqa: E402
@@ -300,12 +302,31 @@ class TestObjectsDetectorSummarise:
 class TestTierSelection:
     """Tests for ``select_detector_tier`` and ``make_objects_detector``."""
 
-    def test_select_tier_cpu_without_nvinfer(self) -> None:
-        """On CPU_ONLY platform, tier is CPU_ONNX — unless nvinfer is present."""
-        if inspect_element_present("nvinfer"):
-            pytest.skip("nvinfer is present on this host — NVINFER tier would be returned")
-        result = select_detector_tier(platform=Platform.CPU_ONLY)
-        assert result is DetectorTier.CPU_ONNX
+    def test_select_tier_cpu(self) -> None:
+        """Off a Jetson the tier is CPU_ONNX, also on a host with DeepStream."""
+        assert select_detector_tier(platform=Platform.CPU_ONLY) is DetectorTier.CPU_ONNX
+
+    def test_a_jetson_without_the_zero_copy_tier_selects_one_it_can_build(
+        self, onnx_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An open install on a Jetson used to select a tier that always refused."""
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: ())
+        tier = select_detector_tier(platform=Platform.TEGRA)
+        assert tier is DetectorTier.CPU_ONNX
+        det = make_objects_detector(onnx_path, labels=_LABELS, model_id="m", tier=tier)
+        assert isinstance(det, ObjectsDetector)
+
+    def test_a_jetson_with_the_zero_copy_tier_selects_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ep = EntryPoint(
+            name=DetectorTier.NVMM_AGGREGATOR.value,
+            value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
+            group="openral.detector_tiers",
+        )
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: (ep,))
+        assert select_detector_tier(platform=Platform.TEGRA) is DetectorTier.NVMM_AGGREGATOR
+        assert select_detector_tier(platform=Platform.CPU_ONLY) is DetectorTier.CPU_ONNX
 
     def test_make_detector_cpu_default(self, onnx_path: pathlib.Path) -> None:
         """Passing tier=CPU_ONNX explicitly returns an ObjectsDetector."""
@@ -361,8 +382,6 @@ class TestTierSelection:
         real, importable class), independent of whether openral-pro-trt
         itself is installed on this host.
         """
-        from importlib.metadata import EntryPoint
-
         ep = EntryPoint(
             name=DetectorTier.NVMM_AGGREGATOR.value,
             value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",

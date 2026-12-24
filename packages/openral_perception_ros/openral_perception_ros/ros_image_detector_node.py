@@ -697,10 +697,15 @@ def _detector_node_class() -> type:
                 from openral_runner.backends.gstreamer.detector_factory import (
                     build_manifest_detector,
                 )
+                from openral_runner.backends.gstreamer.objects_detector import DetectorTier
 
                 manifest = RSkillManifest.from_yaml(manifest_path)
                 with phase_timer("build", prefix="detector", gpu_mb=True, model=str(manifest.name)):
-                    detector, tier = build_manifest_detector(manifest, onnx_path=onnx_path or None)
+                    # This node feeds system-memory BGR frames, which the zero-copy
+                    # tier of a Jetson cannot read: never select a tier by platform.
+                    detector, tier = build_manifest_detector(
+                        manifest, onnx_path=onnx_path or None, tier=DetectorTier.CPU_ONNX
+                    )
                 self.get_logger().info(f"detector tier={tier.value} model={manifest.name}")
                 return detector
 

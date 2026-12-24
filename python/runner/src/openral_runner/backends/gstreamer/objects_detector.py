@@ -13,11 +13,9 @@ pre-sigmoid and **boxes** ``(1, N, 4)`` cx/cy/w/h normalised ``[0, 1]``.
 
 Tier selection
 --------------
-``select_detector_tier`` probes the local GStreamer plugin registry to
-decide whether a DeepStream ``nvinfer`` element is available, then falls back
-to the platform-detection logic from
-``openral_runner.backends.gstreamer.pipeline``.  ``make_objects_detector``
-dispatches the resolved tier:
+``select_detector_tier`` picks a tier this installation can build: the
+zero-copy tier on a Jetson that has it installed, the CPU tier everywhere else.
+``make_objects_detector`` dispatches the resolved tier:
 
 * ``DetectorTier.CPU_ONNX`` → ``ObjectsDetector`` (ONNXRuntime,
   system-memory BGR frames).
@@ -26,9 +24,8 @@ dispatches the resolved tier:
   zero-copy NVMM path ships in the private ``openral-pro-trt`` package, not
   here. A miss raises a typed ``ROSConfigError``
   naming it.
-* ``DetectorTier.NVINFER`` is the spike-gated DeepStream follow-up
-  and raises a clear
-  ``ROSConfigError``.
+* ``DetectorTier.NVINFER`` is the spike-gated DeepStream follow-up: never
+  selected automatically, and a clear ``ROSConfigError`` when asked for.
 
 Lazy import
 -----------
@@ -53,7 +50,6 @@ from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_runner.backends.gstreamer.pipeline import (
     Platform,
     detect_platform,
-    inspect_element_present,
 )
 
 __all__ = [
@@ -135,22 +131,24 @@ class DetectorTier(str, Enum):
 # ── Tier selection ─────────────────────────────────────────────────────────────
 
 
+def _nvmm_tier_installed() -> bool:
+    """Whether a package registered the NVMM tier (``openral-pro-trt`` does)."""
+    return any(
+        ep.name == DetectorTier.NVMM_AGGREGATOR.value
+        for ep in entry_points(group=_DETECTOR_TIERS_GROUP)
+    )
+
+
 def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
-    """Probe the host and return the best available detector tier.
+    """Return the best detector tier that this installation can build.
 
-    Decision order (first match wins):
+    ``DetectorTier.NVMM_AGGREGATOR`` on a Jetson (``Platform.TEGRA``) whose
+    ``openral.detector_tiers`` entry-point group has it, otherwise
+    ``DetectorTier.CPU_ONNX``. ``DetectorTier.NVINFER`` is never returned: it is
+    not built yet, also on a host with DeepStream.
 
-    1. If ``gst-inspect-1.0 nvinfer`` succeeds, DeepStream is present →
-       ``DetectorTier.NVINFER``.
-    2. Else if the resolved platform is ``Platform.TEGRA`` →
-       ``DetectorTier.NVMM_AGGREGATOR`` (NVMM without DeepStream).
-    3. Otherwise → ``DetectorTier.CPU_ONNX``.
-
-    Note:
-        The ``nvinfer`` probe always wins over any explicit ``platform``
-        argument — if DeepStream is installed, ``NVINFER`` is returned even on
-        ``Platform.CPU_ONLY``.  To force ``CPU_ONNX`` unconditionally, pass
-        ``tier=DetectorTier.CPU_ONNX`` to ``make_objects_detector``.
+    Both tiers read a GStreamer branch. A caller that feeds system-memory frames
+    itself must pass ``DetectorTier.CPU_ONNX`` instead of selecting a tier.
 
     Args:
         platform: Override the platform detection.  ``None`` calls
@@ -160,15 +158,20 @@ def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
         The selected ``DetectorTier``.
 
     Example:
-        >>> # Safe on any host: DetectorTier.CPU_ONNX membership test
-        >>> DetectorTier.CPU_ONNX in DetectorTier
-        True
+        >>> from openral_runner.backends.gstreamer.pipeline import Platform
+        >>> select_detector_tier(Platform.CPU_ONLY)
+        <DetectorTier.CPU_ONNX: 'cpu_onnx'>
     """
-    if inspect_element_present("nvinfer"):
-        return DetectorTier.NVINFER
     resolved = platform if platform is not None else detect_platform()
-    if resolved is Platform.TEGRA:
+    if resolved is not Platform.TEGRA:
+        return DetectorTier.CPU_ONNX
+    if _nvmm_tier_installed():
         return DetectorTier.NVMM_AGGREGATOR
+    log.info(
+        "detector_tier.fallback",
+        tier=DetectorTier.CPU_ONNX.value,
+        reason="this Jetson has no zero-copy detector tier installed (openral-pro-trt)",
+    )
     return DetectorTier.CPU_ONNX
 
 
