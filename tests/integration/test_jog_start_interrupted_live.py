@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,7 @@ class _Graph:
         self.context = rclpy.Context()
         self.context.init(domain_id=_DOMAIN)
         self.node: Any = rclpy.create_node("jog_interrupt_test", context=self.context)
-        self.kernel_name: Any = None
+        self.stand_in: Any = None
         durable = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
         def stopped(_msg: Empty) -> None:
@@ -80,12 +81,10 @@ class _Graph:
         """It has the request, says nothing to it, and reports a stop only if it ``confirms``."""
         import rclpy
         from openral_msgs.msg import SafetyStatus
-        from openral_msgs.srv import JogSession
-        from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
         from rclpy.qos import DurabilityPolicy, QoSProfile
 
-        self.kernel_name = rclpy.create_node("openral_safety_kernel", context=self.context)
-        status = self.kernel_name.create_publisher(
+        self.stand_in = rclpy.create_node("openral_safety_kernel", context=self.context)
+        status = self.stand_in.create_publisher(
             SafetyStatus,
             "/openral/safety_status",
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
@@ -94,18 +93,49 @@ class _Graph:
         def report() -> None:
             status.publish(SafetyStatus(latched=bool(self.stops), stop_epoch=100 + len(self.stops)))
 
+        self._hold_start_requests(self.stand_in)
+        report()
+        if confirms:
+            self.on_stop = report
+        self.executor.add_node(self.stand_in)
+
+    def _hold_start_requests(self, node: Any) -> None:
+        """``node`` offers the start's service: ``asked`` is set when it has a request, and the
+        answer waits until the test is ``over``."""
+        from openral_msgs.srv import JogSession
+        from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+
         def never(_request: object, response: object) -> object:
             self.asked.set()
             self.over.wait(60)
             return response
 
-        self.kernel_name.create_service(
+        node.create_service(
             JogSession, "/openral/jog_start", never, callback_group=MutuallyExclusiveCallbackGroup()
         )
-        report()
-        if confirms:
-            self.on_stop = report
-        self.executor.add_node(self.kernel_name)
+
+    @contextmanager
+    def seeing_start_requests(self) -> Iterator[None]:
+        """Next to the real kernel: a request goes to every node that offers the service, so
+        ``asked`` tells that it is out, whether the kernel is held up or not."""
+        import rclpy
+        from rclpy.executors import SingleThreadedExecutor
+
+        node = rclpy.create_node("jog_start_witness", context=self.context)
+        self.asked.clear()
+        self.over.clear()
+        self._hold_start_requests(node)
+        executor = SingleThreadedExecutor(context=self.context)
+        executor.add_node(node)
+        spinning = threading.Thread(target=executor.spin, daemon=True)
+        spinning.start()
+        try:
+            yield
+        finally:
+            self.over.set()
+            executor.shutdown()
+            spinning.join()
+            node.destroy_node()
 
     def call(self, service_type: Any, name: str, request: Any) -> Any:
         client = self.node.create_client(service_type, name)
@@ -118,8 +148,8 @@ class _Graph:
         self.over.set()
         self.executor.shutdown()
         self.node.destroy_node()
-        if self.kernel_name is not None:
-            self.kernel_name.destroy_node()
+        if self.stand_in is not None:
+            self.stand_in.destroy_node()
         self.context.try_shutdown()
 
 
@@ -149,8 +179,35 @@ def _jog_start(wait_s: float) -> subprocess.Popen[str]:
             sys.executable, "-c", "from openral_cli.main import app; app()",
             "jog", "start", "--wait-s", str(wait_s),
         ],
-        env=_env(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )  # fmt: skip
+
+
+def _jog_start_that_asked(graph: _Graph, wait_s: float) -> subprocess.Popen[str]:
+    """A ``jog start`` whose request the stand-in has.
+
+    A request sent before the stand-in has found the command is lost: DDS finds the two
+    directions separately. The command must then say that it got no answer, and stop the robot
+    again. After that, a person starts it once more.
+    """
+    for _ in range(5):
+        graph.asked.clear()
+        graph.over.clear()
+        graph.stops.clear()
+        command = _jog_start(wait_s)
+        while not graph.asked.is_set() and command.poll() is None:
+            time.sleep(0.01)
+        if graph.asked.is_set():
+            return command
+        _, said = command.communicate()
+        assert command.returncode == 3 and "did not answer within" in said, said
+        assert graph.stops, "an unanswered start stops the robot again"
+        print("the request was lost:", said)
+    raise AssertionError("5 start requests in a row were lost")
+
+
+#: For a command that hangs. How long it may take is asserted where a test is about that.
+_ENDS_S = 60.0
 
 
 def _end(process: subprocess.Popen[Any]) -> None:
@@ -167,16 +224,12 @@ def test_two_signals_a_millisecond_apart_do_not_lose_the_stop(
     graph.stand_in_for_a_kernel_that_never_answers_the_start(confirms=True)
     lost = []
     for gap_s in (0.0003, 0.0007, 0.001, 0.002):
-        graph.asked.clear()
-        graph.over.clear()
-        graph.stops.clear()
-        command = _jog_start(20.0)
+        command = _jog_start_that_asked(graph, 20.0)
         try:
-            assert graph.asked.wait(30), "the start reached the kernel"
             command.send_signal(first)
             time.sleep(gap_s)
             command.send_signal(second)
-            _, said = command.communicate(timeout=15)
+            _, said = command.communicate(timeout=_ENDS_S)
             assert command.returncode != 0
             if not graph.stops or "the robot stays stopped" not in said:
                 lost.append((gap_s, len(graph.stops), command.returncode, said))
@@ -186,13 +239,13 @@ def test_two_signals_a_millisecond_apart_do_not_lose_the_stop(
     assert not lost
 
 
+@pytest.mark.wall_clock  # how soon it speaks and ends: the quiet lane, after the shards
 def test_a_long_wait_does_not_lengthen_the_time_without_ctrl_c(graph: _Graph) -> None:
     """``--wait-s 60`` and nobody confirms: Ctrl+C is ignored for 5 s, not for 60, and the
     command says at once why."""
     graph.stand_in_for_a_kernel_that_never_answers_the_start(confirms=False)
-    command = _jog_start(60.0)
+    command = _jog_start_that_asked(graph, 60.0)
     try:
-        assert graph.asked.wait(30), "the start reached the kernel"
         interrupted_at = time.monotonic()
         command.send_signal(signal.SIGINT)
         assert command.stderr is not None
@@ -203,7 +256,7 @@ def test_a_long_wait_does_not_lengthen_the_time_without_ctrl_c(graph: _Graph) ->
         assert time.monotonic() - interrupted_at < 2.0
         time.sleep(1.0)
         command.send_signal(signal.SIGINT)
-        _, said = command.communicate(timeout=15)
+        _, said = command.communicate(timeout=_ENDS_S)
         assert 4.0 < time.monotonic() - interrupted_at < 9.0
         assert "NOT confirmed, press the independent E-STOP" in said
         assert command.returncode != 0
@@ -215,68 +268,119 @@ def test_a_closed_terminal_does_not_shorten_the_stop(graph: _Graph) -> None:
     """A dropped SSH session sends SIGHUP and takes the terminal away: what the command prints
     then fails, and the stop must go on."""
     graph.stand_in_for_a_kernel_that_never_answers_the_start(confirms=False)
-    command = _jog_start(3.0)
+    command = _jog_start_that_asked(graph, 3.0)
     try:
-        assert graph.asked.wait(30), "the start reached the kernel"
         assert command.stderr is not None
         command.stderr.close()
         command.send_signal(signal.SIGHUP)
-        command.wait(15)
+        command.wait(_ENDS_S)
         assert graph.stops[-1] - graph.stops[0] > 2.0
     finally:
         _end(command)
 
 
-def test_the_real_kernel_is_latched_after_an_interrupted_start(graph: _Graph) -> None:
+def test_the_real_kernel_is_latched_after_an_interrupted_start(
+    graph: _Graph, tmp_path: Path
+) -> None:
     """The kernel is held up while the request is on its way, and the operator gives up. It then
-    gets the request and the stops: it must end latched, with no session open."""
-    from lifecycle_msgs.srv import ChangeState
-    from openral_msgs.srv import JogSession
-    from std_msgs.msg import Empty
+    gets the request and the stops: it must end latched, with no session open.
 
-    kernel = subprocess.Popen(
-        _kernel_command(), env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-    )
-    command = None
+    Who comes first is not in the test's hands: the kernel may answer before it is held, and then
+    the operator has the session and no stop is due; or it takes the stop before the request, and
+    opens nothing. Every round must end stopped, and the test goes on until one was the round it
+    is about: a session that the kernel opened and the operator never saw.
+    """
+    from lifecycle_msgs.srv import ChangeState
+
+    log = tmp_path / "kernel.log"
+    with log.open("w") as out:
+        kernel = subprocess.Popen(
+            _kernel_command(), env=_env(), stdout=out, stderr=subprocess.STDOUT
+        )
     try:
         for transition in (1, 3):
             request = ChangeState.Request()
             request.transition.id = transition
             answer = graph.call(ChangeState, "/openral_safety_kernel/change_state", request)
             assert answer.success
-        stop = graph.node.create_publisher(Empty, "/openral/estop", 10)
-        deadline = time.monotonic() + 20.0
-        while not (graph.statuses and graph.statuses[-1][0]):  # as a real source: until latched
-            assert time.monotonic() < deadline, "latched"
+        assert any(
+            _interrupted_start_opened_a_session(graph, kernel, log) for _ in range(_ROUNDS)
+        ), "the kernel never opened a session for an interrupted start"
+    finally:
+        _end(kernel)
+        print(log.read_text())
+
+
+#: More than enough: nearly every round is the one the test is about.
+_ROUNDS = 10
+
+
+def _interrupted_start_opened_a_session(
+    graph: _Graph, kernel: subprocess.Popen[Any], log: Path
+) -> bool:
+    """One interrupted start against the real kernel, which must end latched.
+
+    Returns:
+        Whether the kernel had opened a session for it.
+    """
+    from openral_msgs.srv import JogSession
+    from rclpy.duration import Duration
+    from std_msgs.msg import Empty
+
+    stop = graph.node.create_publisher(Empty, "/openral/estop", 10)
+
+    def latch() -> None:
+        """As a real source does: until the kernel reports it. The last repeat has arrived."""
+        heard = len(graph.statuses)
+
+        def latched() -> bool:
             stop.publish(Empty())
             time.sleep(0.2)
-        time.sleep(1.0)  # past the reset cooldown: a start is granted now
-        graph.stops.clear()
+            return any(status[0] for status in graph.statuses[heard:])
 
+        assert _until(latched, 20.0), "latched"
+        assert stop.wait_for_all_acked(Duration(seconds=10))
+
+    latch()
+    time.sleep(1.0)  # the reset cooldown (0.5 s): a start is granted now
+    opened_before = log.read_text().count("safety.jog_started")
+    graph.stops.clear()
+    with graph.seeing_start_requests():
         graph.on_announced = lambda: kernel.send_signal(signal.SIGSTOP)  # just before the request
         command = _jog_start(20.0)
-        assert graph.announced.wait(30)
-        time.sleep(1.5)  # the request is out
-        command.send_signal(signal.SIGINT)
-        time.sleep(0.001)
-        command.send_signal(signal.SIGTERM)
-        assert _until(lambda: graph.stops, 10.0), "the stop went out"
-        kernel.send_signal(signal.SIGCONT)
-        _, said = command.communicate(timeout=15)
-        assert "the kernel reports the stop: the robot stays stopped" in said
-        assert "stopping the robot again" in said
-
-        time.sleep(1.5)  # a further 1 Hz status, and past the cooldown
-        assert graph.statuses[-1][0], "latched"
-        # A session still open would refuse this one.
-        mine = graph.call(JogSession, "/openral/jog_start", JogSession.Request())
-        assert mine.success, mine.message
-    finally:
-        if command is not None:
+        try:
+            while not graph.asked.is_set() and command.poll() is None:
+                time.sleep(0.01)
+            command.send_signal(signal.SIGINT)
+            time.sleep(0.001)
+            command.send_signal(signal.SIGTERM)
+            _until(lambda: graph.stops or command.poll() is not None, _ENDS_S)
+            stopped = bool(graph.stops)  # before the kernel goes on
+            graph.on_announced = lambda: None
+            kernel.send_signal(signal.SIGCONT)
+            printed, said = command.communicate(timeout=_ENDS_S)
+        finally:
+            graph.on_announced = lambda: None
+            kernel.send_signal(signal.SIGCONT)
             _end(command)
-        _end(kernel)
-        assert kernel.stdout is not None
-        print(kernel.stdout.read())  # shows whether it took the request before a stop
+    graph.node.destroy_publisher(stop)
+    if "OPENRAL_JOG_SESSION=" in printed or not graph.asked.is_set():
+        print("not the round this is about:", printed, said)
+        return False  # the next round's stop ends that session
+    assert stopped, "the stop went out"
+    assert "the kernel reports the stop: the robot stays stopped" in said
+    assert "stopping the robot again" in said
+
+    heard = len(graph.statuses)
+    assert _until(lambda: len(graph.statuses) >= heard + 2, 10.0)  # its 1 Hz status
+    assert graph.statuses[-1][0], "latched"
+    opened = log.read_text().count("safety.jog_started") > opened_before
+    # A session still open would refuse this for a minute. The cooldown refuses it for 0.5 s.
+    until = time.monotonic() + 15.0
+    while not (mine := graph.call(JogSession, "/openral/jog_start", JogSession.Request())).success:
+        assert time.monotonic() < until, mine.message
+        time.sleep(0.2)
+    return opened
 
 
 def _kernel_command() -> list[str]:

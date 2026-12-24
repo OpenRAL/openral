@@ -42,6 +42,7 @@ rclpy.init(); _relatch(rclpy.create_node("openral_cli_jog"), 3.0, "jog")
 """
 _ONE_STOP = """
 import rclpy, sys, time
+from rclpy.duration import Duration
 from std_msgs.msg import Empty
 rclpy.init(); node = rclpy.create_node("stop_source")
 pub = node.create_publisher(Empty, "/openral/estop", 10)
@@ -49,7 +50,7 @@ end = time.monotonic() + 5.0
 while pub.get_subscription_count() < 2 and time.monotonic() < end:
     rclpy.spin_once(node, timeout_sec=0.05)
 sys.stdin.read()  # until the HAL and the runner have found this node too: before, a stop is lost
-pub.publish(Empty()); time.sleep(0.5)
+pub.publish(Empty()); assert pub.wait_for_all_acked(Duration(seconds=10))
 """
 _SOURCES = {"stalled": _REPEATER, "jog": _JOG_RELATCH, "no_kernel": _ONE_STOP}
 
@@ -107,9 +108,13 @@ try:
     before = [sub.get_publisher_count() for sub in listeners]
     stop = subprocess.Popen(
         [sys.executable, "-c", source], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if case == "stalled":
-        pause(1.5)
-        os.killpg(kernel.pid, signal.SIGSTOP); pause(5.0); os.killpg(kernel.pid, signal.SIGCONT)
+    if case == "stalled":  # the source is found, and stops 2 s later: with the kernel held up
+        assert until(lambda: hal._estop_sub.get_publisher_count() > before[0], 20.0)
+        pause(0.5)
+        os.killpg(kernel.pid, signal.SIGSTOP)
+        assert until(lambda: hal._estopped and runner._estop_latched, 20.0)
+        pause(4.0)
+        os.killpg(kernel.pid, signal.SIGCONT)
     if case == "no_kernel":
         assert until(lambda: all(
             sub.get_publisher_count() > n for sub, n in zip(listeners, before)), 20.0)

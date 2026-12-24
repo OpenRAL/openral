@@ -147,14 +147,16 @@ try:
         request = ChangeState.Request(); request.transition.id = transition
         assert call(change, request).success
     seen["latched"] = until(lambda: statuses and statuses[-1][0], 15.0)
-    until(lambda: False, 2.0)  # the kernel counts a stop it already holds with its 1 Hz status
+    told = len(statuses)  # the kernel counts a stop it already holds with its 1 Hz status
+    assert until(lambda: len(statuses) >= told + 2, 15.0)
+    until(lambda: False, 0.5)
     settled = len(stops)
     until(lambda: False, 1.5)
     seen["ended"] = len(stops) == settled
     if ended_by:
         seen["source_exit"] = children[0].wait(10.0)
     seen["reset"] = call(reset, Trigger.Request()).message
-    until(lambda: not statuses[-1][0], 3.0)
+    until(lambda: not statuses[-1][0], 10.0)
     epoch = statuses[-1][1]
     until(lambda: False, 3.0)
     seen["still_reset"] = not any(l for l, e in statuses if e > epoch) and not statuses[-1][0]

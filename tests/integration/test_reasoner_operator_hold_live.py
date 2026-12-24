@@ -690,6 +690,12 @@ class _Kernel:
         code = getattr(SafetyStatus, drop)
         self._pub.publish(SafetyStatus(latched=latched, drop_reason=code, stop_epoch=epoch))
 
+    def arrived(self) -> None:
+        """Wait until every reader has what was said."""
+        from rclpy.duration import Duration
+
+        assert self._pub.wait_for_all_acked(Duration(seconds=10)), "a status is still on its way"
+
     def heard_by(self, reasoner: Any) -> None:
         """Wait until ``reasoner``'s subscription has this publisher."""
         until = time.monotonic() + 10.0
@@ -757,7 +763,7 @@ def test_silence_after_the_request_is_no_proof_of_a_clean_end(
     node = start("running")
     kernel.heard_by(node)
     kernel.say()
-    time.sleep(0.2)
+    kernel.arrived()
     if stopped_after_s:
         _later(stopped_after_s, lambda: kernel.say(latched=True, epoch=_EPOCH + 1))
     node.note_clean_end()
@@ -773,6 +779,7 @@ def press() -> Iterator[Callable[..., None]]:
     A real E-STOP is repeated for that reason; this one is sent once.
     """
     import rclpy
+    from rclpy.duration import Duration
     from rclpy.qos import QoSProfile
     from std_msgs.msg import Empty
 
@@ -790,6 +797,7 @@ def press() -> Iterator[Callable[..., None]]:
             time.sleep(0.02)
         if send:
             pub.publish(Empty())
+            assert pub.wait_for_all_acked(Duration(seconds=10)), "the stop is still on its way"
 
     yield _press
     node.destroy_node()
@@ -809,7 +817,7 @@ def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
         _spin_until(node, lambda: node._estop_heard_at_s is not None)
         node._estop_heard_at_s -= 60.0
     kernel.say()
-    time.sleep(0.2)
+    kernel.arrived()
     kernel.leave()
     if when == "just before":
         press()
@@ -820,7 +828,6 @@ def test_a_stop_an_ending_kernel_never_read_is_no_clean_end(
     if when == "after the record":
         assert node.record.read_text().strip() == "ended"
         press()
-        time.sleep(0.2)
     node.destroy_node()
     assert node.record.read_text().strip() == ("ended" if when == "long before" else "running")
 
@@ -858,6 +865,7 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     pytest.importorskip("openral_msgs.msg")
     from lifecycle_msgs.srv import ChangeState
     from openral_msgs.msg import SafetyStatus
+    from rclpy.duration import Duration
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import DurabilityPolicy, QoSProfile
 
@@ -909,6 +917,7 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         for _ in range(3):
             _say(latched, _EPOCH)
             time.sleep(0.3)
+        assert status.wait_for_all_acked(Duration(seconds=30)), "the reasoner has every status"
         if then_stopped:  # the stop is sent, but not handled, when the request arrives
             reasoner.send_signal(signal.SIGSTOP)
             _say(True, _EPOCH + 1)

@@ -356,6 +356,7 @@ def _asked(graph: _Graph) -> bool:
 
 def _assert_the_robot_waits_for_a_person(graph: _Graph) -> None:
     graph.spin(2.5)
+    graph.spin_until(lambda: _asked(graph), required=False)
     assert not graph.goals, "the robot was moved without a person's fresh word"
     assert _asked(graph), "nobody was asked"
     graph.operator_says("continue")
