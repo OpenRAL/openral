@@ -89,6 +89,37 @@ def head_commit(api: HfApi, repo_id: str) -> str | None:
         return None
 
 
+def commit_on_head(
+    api: HfApi, repo_id: str, commit: Callable[[str | None], object], *, attempts: int = 3
+) -> None:
+    """Call ``commit`` with the repo's newest commit, to be used as ``parent_commit``.
+
+    When someone else pushed in between, the Hub refuses that commit. ``commit`` is then called
+    again with the new parent and has to read again what it keeps of the repo: the notice that
+    was there before may be gone, or another one may be there.
+
+    Args:
+        api: The client that reads the newest commit.
+        repo_id: The model repo.
+        commit: Reads what it needs at the parent it gets, and uploads on top of it.
+        attempts: How often it is called at most.
+
+    Raises:
+        HfHubHTTPError: Any other refusal, or the repo changed during every attempt.
+    """
+    from huggingface_hub.errors import HfHubHTTPError  # noqa: PLC0415  # reason: optional at import
+
+    for attempt in range(1, attempts + 1):
+        try:
+            commit(head_commit(api, repo_id))
+            return
+        except HfHubHTTPError as exc:
+            conflict = exc.response is not None and exc.response.status_code in (409, 412)
+            if not conflict or attempt == attempts:
+                raise
+            log.warning("hf_publish.repo_changed_meanwhile", repo_id=repo_id, attempt=attempt)
+
+
 def published_file(
     api: HfApi, repo_id: str, name: str, revision: str | None = None
 ) -> bytes | None:
