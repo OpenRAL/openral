@@ -62,7 +62,12 @@ from openral_core import (
     EmbodimentKind,
     commercial_deployment_from_env,
 )
-from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
+from openral_core.exceptions import (
+    ROSCapabilityMismatch,
+    ROSConfigError,
+    ROSRuntimeError,
+    ROSSafetyViolation,
+)
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
@@ -2762,6 +2767,7 @@ def _prepare_launch_env(*, hal_mode: str = "sim", robot_id: str = "") -> dict[st
     venv_site = sysconfig.get_paths()["purelib"]
     env["OPENRAL_VENV_SITE"] = venv_site
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
+    env.update(_plugin_launch_env())
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{venv_site}{os.pathsep}{existing}" if existing else venv_site
     venv_bin = os.path.dirname(sys.executable)
@@ -2877,6 +2883,29 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
     finally:
         with contextlib.suppress(OSError):
             Path(hal_params_tmp.name).unlink(missing_ok=True)
+
+
+#: Entry points an installed package adds variables to a deploy's environment with: each is a
+#: ``() -> dict[str, str]``, called once per deploy, before anything starts.
+_LAUNCH_ENV_GROUP: Final[str] = "openral.launch_env"
+
+
+def _plugin_launch_env() -> dict[str, str]:
+    """What the installed ``openral.launch_env`` plugins want every process of the graph to know.
+
+    For a check that belongs to a deploy's start: OpenRAL Pro asks for its licence here, so
+    that a robot never has to ask in the middle of a run. A plugin that fails adds nothing and
+    is named; the deploy goes on without it.
+    """
+    added: dict[str, str] = {}
+    for ep in importlib.metadata.entry_points(group=_LAUNCH_ENV_GROUP):
+        try:
+            added.update(ep.load()())
+        except ROSSafetyViolation:
+            raise
+        except Exception as exc:  # reason: a private package must not stop an open deploy
+            _console.print(f"[yellow]warning:[/yellow] {ep.name}: {exc}", soft_wrap=True)
+    return added
 
 
 def _assert_graph_unoccupied_or_exit(env: dict[str, str], *, hal_mode: str) -> None:
