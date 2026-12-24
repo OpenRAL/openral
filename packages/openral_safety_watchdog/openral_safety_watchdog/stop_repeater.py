@@ -16,11 +16,12 @@ ERROR after ``FIRST_LOG_S`` and then every ``LOG_PERIOD_S``. A kernel that comes
 therefore latched by the first repeat it receives.
 
 **A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
-goes on with it for up to ``FINISH_S``, and the node exits that much later. SIGHUP (a closed
-terminal) counts as one, see ``openral_core.ros_signals.hangup_as_terminate``. The finisher starts
-anew: it sends at once and does not wait to hear that the kernel had counted the stop. A reset
-granted while no repeat arrived, which takes longer than the cooldown, is therefore undone. That
-is the safe side: what the ended node knew cannot tell its own stop from another source's.
+goes on with it for up to ``FINISH_S``, and the node exits that much later. The deadman also
+sends one there when it leaves a running goal unwatched. SIGHUP (a closed terminal) counts as
+such a signal, see ``openral_core.ros_signals.hangup_as_terminate``. The finisher starts anew:
+it sends at once and does not wait to hear that the kernel had counted the stop. A reset granted
+while no repeat arrived, which takes longer than the cooldown, is therefore undone. That is the
+safe side: what the ended node knew cannot tell its own stop from another source's.
 """
 
 from __future__ import annotations

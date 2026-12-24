@@ -66,9 +66,19 @@ sent once.
   (`reason='read_hung'`, at ERROR): the hung read may hide a press. The forwarder does the same with
   `reason='read_interrupted'` when a signal cuts off its last look. `ros2 launch` sends SIGKILL
   after 10 s, and then no stop goes out.
-- **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a
-  deadman started by hand therefore ends its watch, also while a goal runs: the arm goes on and
-  nobody watches it. `nohup` keeps it running. In a deploy the whole graph goes down with it.
+- **A deadman that a signal ends while a goal runs** (Ctrl+C, SIGTERM, a closed terminal) sends a
+  stop, repeated in the same way, because nobody would watch the goal any more. It logs
+  `safety.deadman_ended_during_goal` at ERROR. "While a goal runs" is an open execution window
+  (below; free-running: while the node is active) unless the kernel has already reported the
+  stop. With no goal it ends at once and sends nothing, as do the two other sources. Ctrl+C on a
+  whole deploy with a goal running therefore latches the kernel, if it is still there to hear it.
+- **A deadman that is deactivated or shut down while a goal runs** sends the stop too, and logs
+  `safety.deadman_disarmed_during_goal` at ERROR. The transition does not wait for the kernel: the
+  node goes on repeating the stop until it is confirmed, also after a cleanup.
+- **What sends no stop:** SIGKILL and a crash of the Python interpreter itself. An uncaught Python
+  exception does send it. In a deploy the launch ends the whole graph when the deadman process
+  exits, for any reason. For a deadman started by hand nothing covers these: the kernel still
+  checks each command, but nobody notices when the commands stop.
 
 This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
 nodes do not start, and the deploy refuses to run without its deadman.
@@ -244,6 +254,9 @@ other E-stop sources.
   the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs). The same with
   the source ended by Ctrl+C or a closed terminal before the kernel can hear it; with no kernel, it
   ends in time.
+* `tests/integration/test_deadman_ends_during_a_goal_live.py` — Ctrl+C, SIGTERM and a closed
+  terminal during a goal latch the real kernel, and a reset then holds; without a goal, after it, or
+  with the robot already stopped nothing is sent (both RMWs).
 * `test/test_parameter_guard.py` — a peer's `set_parameters` on a configured
   deadman is refused over the real service and the deadlines stay put, also
   across cleanup → configure; a failed hardware-estop configure locks too; a

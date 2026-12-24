@@ -435,6 +435,85 @@ def test_a_still_latched_safety_status_does_not_release_the_latch(ros_context: N
         harness.close()
 
 
+def test_a_goal_counts_as_watched_until_the_kernel_reports_the_stop(ros_context: None) -> None:
+    """What ``main`` asks when a signal ends the node: does a goal go on unwatched?"""
+    harness = _Harness(_gated_node("deadman_leaves"), "deadman_leaves")
+    watched = harness.node.watches_a_running_goal
+    try:
+        harness.activate()
+        assert not watched()  # no goal
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, watched)
+        # A stop that the kernel may not have is no reason to leave.
+        harness.foreign_stop_source().publish(Empty())
+        assert _spin_until(harness.executor, lambda: harness.node._triggered)
+        assert watched()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=True))
+        assert _spin_until(harness.executor, lambda: not watched())
+        # Reset with the goal still live.
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False))
+        assert _spin_until(harness.executor, watched)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+        assert _spin_until(harness.executor, lambda: not watched())
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("leave", [("deactivate",), ("shutdown",), ("deactivate", "cleanup")])
+def test_a_transition_during_a_goal_stops_the_robot_until_the_kernel_confirms(
+    ros_context: None, leave: tuple[str, ...]
+) -> None:
+    harness = _Harness(_gated_node("deadman_disarmed"), "deadman_disarmed")
+    try:
+        harness.activate()
+        harness.status_pub.publish(_safety_status(harness.helper, latched=False, epoch=100))
+        assert _spin_until(harness.executor, lambda: harness.node._stop._status.received > 0)
+        harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+        assert _spin_until(harness.executor, harness.node.watches_a_running_goal)
+        for transition in leave:
+            done = getattr(harness.node, f"trigger_{transition}")()
+            assert done == TransitionCallbackReturn.SUCCESS
+        assert not harness.node.watches_a_running_goal()
+        # Repeated: nobody has confirmed it, whatever was released meanwhile.
+        assert _spin_until(harness.executor, lambda: len(harness.estop) >= 3)
+        assert harness.node._stop is not None and harness.node._stop.pending  # for finish_stop
+        harness.status_pub.publish(_safety_status(harness.helper, latched=True, epoch=101))
+        assert _spin_until(harness.executor, lambda: not harness.node._stop.pending)
+        sent = len(harness.estop)
+        harness.idle(0.6)
+        assert len(harness.estop) == sent
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("leave", ["deactivate", "shutdown"])
+@pytest.mark.parametrize("goal", ["none", "ended", "stopped"])
+def test_a_transition_with_no_goal_to_watch_sends_no_stop(
+    ros_context: None, goal: str, leave: str
+) -> None:
+    harness = _Harness(_gated_node("deadman_quiet"), "deadman_quiet")
+    watched = harness.node.watches_a_running_goal
+    try:
+        harness.activate()
+        if goal != "none":
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_EXECUTING))
+            assert _spin_until(harness.executor, watched)
+        if goal == "ended":
+            harness.arm_pub.publish(_status(GoalStatus.STATUS_SUCCEEDED))
+            assert _spin_until(harness.executor, lambda: not watched())
+        if goal == "stopped":
+            harness.foreign_stop_source().publish(Empty())
+            assert _spin_until(harness.executor, lambda: harness.node._triggered)
+            harness.status_pub.publish(_safety_status(harness.helper, latched=True))
+            assert _spin_until(harness.executor, lambda: not watched())
+        heard = len(harness.estop)
+        assert getattr(harness.node, f"trigger_{leave}")() == TransitionCallbackReturn.SUCCESS
+        harness.idle(0.5)
+        assert len(harness.estop) == heard
+    finally:
+        harness.close()
+
+
 def test_the_live_goal_status_set_matches_the_real_message_constants() -> None:
     """The gate's "still running" set must track action_msgs, not a copy.
 
