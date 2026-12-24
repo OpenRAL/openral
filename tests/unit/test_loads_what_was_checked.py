@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
+import traceback
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,7 +280,7 @@ def test_nat_vla_builds_from_what_was_checked(
 def _recorder(folder: Path) -> tuple[Path, Path]:
     """An interpreter that only notes its arguments, and the file it notes them in."""
     python, noted = folder / "python", folder / "arguments"
-    python.write_text(f'#!/bin/sh\necho "$@" > {noted}\nexit 1\n')
+    python.write_text(f'#!/bin/sh\necho "$@" > {shlex.quote(str(noted))}\nexit 1\n')
     python.chmod(0o755)
     return python, noted
 
@@ -348,11 +350,17 @@ def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skil
     }[_BACKENDS[skill]]
     backend = build()
     backend._auto_spawn = False  # the VLM: no sidecar process
-    with pytest.raises(Exception):  # noqa: B017  # reason: each library's own error
+    with pytest.raises(Exception) as caught:  # each library's own error
         backend._ensure_ready()
+    if isinstance(caught.value, ImportError) or isinstance(caught.value.__cause__, ImportError):
+        pytest.skip(f"{skill}: {caught.value}")
     assert {commit for repo, commit in hub.served if repo == _REPO} == {_CHECKED}
     if _BACKENDS[skill] == "vlm":
         assert backend._weights_source == f"{_REPO}@{_CHECKED}"
+        return
+    # The check alone asks for that commit too, so the error has to come out of the loader.
+    loader = "_load_full_precision" if skill == "robometer-4b" else "from_pretrained"
+    assert loader in {frame.name for frame in traceback.extract_tb(caught.value.__traceback__)}
 
 
 def test_the_depth_launcher_passes_the_commit_that_was_checked(
