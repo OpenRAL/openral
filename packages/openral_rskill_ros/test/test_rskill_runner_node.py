@@ -1288,7 +1288,8 @@ def test_safety_loss_aborts_ungrouped_dispatch_instead_of_the_deadline() -> None
     # The safety layer is named, and named as the CAUSE.
     assert reason.startswith("safety_estop:"), reason
     assert "/openral/safety_status:stale" in reason, reason
-    assert "inference tick" in reason, reason
+    # Noticed before the next tick is sent, or, when the HAL is slow, while this one is applied.
+    assert "inference tick" in reason or "waiting for action tick" in reason, reason
     # The budget is emphatically not the story any more.
     assert "deadline_exceeded" not in reason, reason
     assert result_msg.result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, (
