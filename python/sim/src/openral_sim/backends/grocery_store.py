@@ -103,7 +103,8 @@ class _GroceryStoreRollout:
         self._max_steps = max_steps
         self._rng = np.random.default_rng(seed)
         self._renderer: Any = None
-        self._last_rgb: NDArray[np.uint8] | None = None
+        self._images: dict[str, NDArray[np.uint8]] = {}
+        self._images_time = -1.0  # sim time (s) they show
         model, _ = self.mujoco_handles()
         body = model.body(_PRODUCT)
         self._product = int(body.id)
@@ -115,11 +116,11 @@ class _GroceryStoreRollout:
             side: frozenset(int(model.body(n).id) for n in names)
             for side, names in _FINGERS.items()
         }
-        tick = twin.sim_dt_per_tick_s or 1.0 / 30.0
-        self._hold_steps = max(1, math.ceil(options.hold_s / tick - 1e-9))
+        self._tick_s = twin.sim_dt_per_tick_s or 1.0 / 30.0
         self._settle_steps = round(options.settle_s / float(model.opt.timestep))
         self._start_low = 0.0
-        self._held = 0
+        self._held_since: float | None = None  # sim time (s)
+        self._held_s = 0.0  # held without a break up to the last tick
         self._steps = 0
 
     @property
@@ -142,7 +143,7 @@ class _GroceryStoreRollout:
         self._twin.advance(self._settle_steps)
         data.time = 0.0
         self._start_low = self._lowest_z()
-        self._held = 0
+        self._held_since, self._held_s = None, 0.0
         self._steps = 0
         return self._observation()
 
@@ -159,11 +160,11 @@ class _GroceryStoreRollout:
         row[:3] = self._twin.read_joint_state().position[:3]
         self._twin.step([float(x) for x in row])
         self._steps += 1
-        self._held = self._held + 1 if self._is_held() else 0
-        success = self._held >= self._hold_steps
+        self._judge_hold()
+        success = self.task_success()
         info: dict[str, Any] = {
             "lift_m": self._lowest_z() - self._start_low,
-            "held_steps": self._held,
+            "held_s": self._held_s,
         }
         if self.task.success_key is not None:
             info[self.task.success_key] = success
@@ -179,16 +180,32 @@ class _GroceryStoreRollout:
         """A tick with no command: the twin holds its last targets (``SimAttachedHAL``).
 
         Without it the idle tick steps a zero row, and zero arm targets drive the hands
-        down into the robot's tote floors.
+        down into the robot's tote floors. The hold goes on, or ends, as in ``step``.
         """
-        return self._twin.idle_step(wall_dt_s)
+        stepped = self._twin.idle_step(wall_dt_s)
+        if stepped:
+            self._judge_hold()
+        return stepped
+
+    def read_images(self) -> dict[str, NDArray[np.uint8]]:
+        """The current state's frames (``SimAttachedHAL``); ``{}`` once the twin is closed.
+
+        An idle tick moves the physics but returns no observation, so its frames are
+        rendered here, on demand. A state that was already rendered is not again.
+        """
+        if self._twin.data is None:
+            return {}
+        if float(self._twin.data.time) != self._images_time:
+            self._render_cameras()
+        return dict(self._images)
 
     def task_success(self) -> bool:
-        """Live verdict: the product has been held ``hold_s`` up to this step."""
-        return self._held >= self._hold_steps
+        """Live verdict: the product has been held ``hold_s`` up to now."""
+        return self._held_s >= self.options.hold_s - 1e-6
 
     def render(self) -> NDArray[np.uint8] | None:
-        return None if self._last_rgb is None else self._last_rgb.copy()
+        first = self._images.get(self._cameras[0])
+        return None if first is None else first.copy()
 
     def close(self) -> None:
         if self._renderer is not None:
@@ -230,6 +247,21 @@ class _GroceryStoreRollout:
         rot = data.geom_xmat[g].reshape(3, 3)
         return float(data.geom_xpos[g][2] - np.abs(rot[2]) @ model.geom_size[g])
 
+    def _judge_hold(self) -> None:
+        """Start, continue or end the hold on the state physics has just reached.
+
+        The slice a hold is first seen in counts as one control period, as upstream counts
+        its held steps; a longer idle slice adds no more.
+        """
+        if not self._is_held():
+            self._held_since, self._held_s = None, 0.0
+            return
+        _, data = self.mujoco_handles()
+        now = float(data.time)
+        if self._held_since is None:
+            self._held_since = max(0.0, now - self._tick_s)
+        self._held_s = now - self._held_since
+
     def _is_held(self) -> bool:
         model, data = self.mujoco_handles()
         touching: set[int] = set()
@@ -242,17 +274,20 @@ class _GroceryStoreRollout:
         grasped = any(fingers <= touching for fingers in self._fingers.values())
         return grasped and self._lowest_z() - self._start_low >= self.options.lift_height_m
 
-    def _observation(self) -> Observation:
+    def _render_cameras(self) -> None:
         model, data = self.mujoco_handles()
         images: dict[str, NDArray[np.uint8]] = {}
         for name in self._cameras:
             self._renderer, images[name] = render_named_rgb_mujoco(
                 self._renderer, model, data, name, height=self._height, width=self._width
             )
-        self._last_rgb = images[self._cameras[0]] if images else None
+        self._images, self._images_time = images, float(data.time)
+
+    def _observation(self) -> Observation:
+        self._render_cameras()
         state = self._twin.read_joint_state()
         return {
-            "images": images,
+            "images": dict(self._images),
             "state": np.asarray(state.position, dtype=np.float32),
             "task": self.task.instruction,
         }

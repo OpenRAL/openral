@@ -27,8 +27,6 @@
 #
 #   openral sim run --config scenes/sim/openamrobot_v2_upstream_grocery_store.yaml --rskill <rskill>
 
-robot_id: openamrobot_v2_upstream
-
 scene:
   id: grocery_store       # @SCENES.register("grocery_store", fixed_robot="openamrobot_v2_upstream")
   backend: mujoco

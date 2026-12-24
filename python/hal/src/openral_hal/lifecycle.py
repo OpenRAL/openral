@@ -58,13 +58,13 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import fcntl
 import hashlib
 import logging
 import math
 import sys
 import threading
 import time
-import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from time import monotonic, perf_counter
@@ -76,6 +76,8 @@ from openral_core import check_urdf_curve, curve_slope, curve_value
 from openral_hal.mobile_base_bridge import describes_mobile_base, platform_owns_navigation
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from openral_core import JointState, RobotDescription
 
     from openral_hal.proprio_snapshot import ProprioFrame
@@ -748,8 +750,35 @@ def make_lifecycle_main_from_manifest(node_name: str) -> Callable[[], None]:
     return main
 
 
-#: Composed scene MJCFs untouched this long are pruned (``_compose_scene_mjcf``).
+#: Composed scene MJCFs untouched this long are pruned (``_write_composed_scene``).
 _COMPOSED_SCENE_TTL_S = 86_400.0
+
+
+def _write_composed_scene(folder: Path, robot: str, xml: str) -> Path:
+    """Write a composed scene into ``folder``, prune ``robot``'s old ones, return its path.
+
+    One file per scene content, renamed into place: two nodes on one host composing
+    different scenes (or params) never load each other's. A file untouched for a day is
+    pruned (a scenario replay writes one per ``product_pose``); a node loads its file at
+    configure, long before that. The lock keeps one node from pruning the old file
+    another has just written again.
+    """
+    digest = hashlib.sha256(xml.encode()).hexdigest()[:16]
+    scene = folder / f"{robot}_composed_scene_{digest}.xml"
+    with open(folder / f".{robot}_composed_scene.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tmp = scene.with_name(f".{scene.name}.tmp")
+        tmp.write_text(xml)
+        tmp.replace(scene)
+        # ponytail: age cutoff, not reference counting; a node reloading its scene a
+        # day later re-composes it.
+        stale = time.time() - _COMPOSED_SCENE_TTL_S
+        for old in folder.glob(f"{robot}_composed_scene_*.xml"):
+            with contextlib.suppress(OSError):  # reason: a leftover file is harmless
+                if old.stat().st_mtime < stale:
+                    old.unlink()
+    return scene
+
 
 if _ROS2_AVAILABLE:
 
@@ -2809,22 +2838,7 @@ if _ROS2_AVAILABLE:
                 setting="composition.composer",
             )
             xml, meshdir = composer(**composition.params)  # type: ignore[attr-defined,operator]  # reason: import_code_ref returns object; the composer contract is (xml, meshdir)
-            # One file per scene content, written atomically: two nodes on one host
-            # composing different scenes (or params) never load each other's.
-            digest = hashlib.sha256(xml.encode()).hexdigest()[:16]
-            scene_path = meshdir.parent / f"{description.name}_composed_scene_{digest}.xml"
-            tmp = scene_path.with_name(f".{scene_path.name}.{uuid.uuid4().hex}")
-            tmp.write_text(xml)
-            tmp.replace(scene_path)
-            # Prune this robot's compositions untouched for a day (a scenario replay writes
-            # one per product_pose); a node loads its file at configure, long before that.
-            # ponytail: age cutoff, not reference counting; a node reloading its scene a
-            # day later re-composes it.
-            stale = time.time() - _COMPOSED_SCENE_TTL_S
-            for old in meshdir.parent.glob(f"{description.name}_composed_scene_*.xml"):
-                with contextlib.suppress(OSError):  # reason: another node pruned it first
-                    if old != scene_path and old.stat().st_mtime < stale:
-                        old.unlink()
+            scene_path = _write_composed_scene(meshdir.parent, description.name, xml)
             self.get_logger().info(
                 f"composed scene MJCF for {description.name} at {scene_path} "
                 f"via {composition.composer}"  # type: ignore[attr-defined]
