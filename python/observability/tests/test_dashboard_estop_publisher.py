@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -161,7 +162,8 @@ def test_an_estop_goes_out_with_every_disk_unusable(tmp_path: Path, no_memory: b
     said = done.stderr.decode()
     assert sent.exists() and "/openral/estop" in sent.read_text(), said
     # Nobody saw it published without a log: then it is never called confirmed.
-    assert said.rpartition("\n")[2].startswith("503 " if no_memory else "200 "), said
+    # Python may add that it could not flush the full stdout as it exits.
+    assert re.findall(r"^(\d{3}) \{", said, re.MULTILINE) == ["503" if no_memory else "200"], said
 
 
 def test_the_estop_publisher_starts_without_a_folder_for_ros_logs(
