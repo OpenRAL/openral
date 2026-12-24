@@ -247,6 +247,7 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         self._connect()
         if not self._try_ping():
             if not self._auto_spawn:
+                self._disconnect()
                 raise ROSConfigError(
                     f"no LocateAnything sidecar at tcp://{self._host}:{self._port} "
                     "and auto_spawn=False"

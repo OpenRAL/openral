@@ -346,25 +346,25 @@ _Open-vocabulary detector backend for the LocateAnything-3B sidecar. Same interf
 - `build_objects_metadata(answer, *, width, height, model_id, sensor_id, fallback_label="object", norm=1000) -> ObjectsMetadata | None` (L97) — Scales `parse_grounding_answer` boxes into `width`×`height` pixels (clipped), builds `ObjectDetection2D` at `confidence=1.0` (a grounding model has no per-box score); `None` if no valid detections.
 - `class LocateAnythingDetector(ZmqSidecarMixin)` (L151) — `__init__(*, labels, model_id, weights_source="nvidia/LocateAnything-3B", host="127.0.0.1", port=5757, query=None, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=1024, mode="hybrid", quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); static default `query = "</c>".join(labels)`; no connection (lazy).
   - `check_weights() -> None` (L210) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L293) — Runtime open-vocab override for the continuous leg.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L299) — One-shot detect of the persistent query (delegates to `detect_with_query`).
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L305) — One-shot detect for `query` WITHOUT mutating the persistent query; used by the `locate_in_view` service so an on-demand reasoner query doesn't change what the continuous leg grounds.
-  - `close() -> None` (L345) — Closes the socket and terminates the sidecar if spawned; idempotent.
+  - `set_query(text) -> None` (L294) — Runtime open-vocab override for the continuous leg.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L300) — One-shot detect of the persistent query (delegates to `detect_with_query`).
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L306) — One-shot detect for `query` WITHOUT mutating the persistent query; used by the `locate_in_view` service so an on-demand reasoner query doesn't change what the continuous leg grounds.
+  - `close() -> None` (L346) — Closes the socket and terminates the sidecar if spawned; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/ovb_detector.py`
 _On-demand referring-segmentation locator backed by the Open Vision Banana sidecar (`tools/ovb_sidecar.py`). The sidecar returns OVB's painted image; the prompt, colour decode and region split live here (unit-testable without a GPU). Same `detect`/`detect_with_query` interface as the other detector backends; lazy connect + auto-spawn via `ZmqSidecarMixin`. Every box is `confidence=1.0` (OVB emits no score)._
 
-- module constant `REFSEG_PAINT_RGB = (220, 30, 30)` (L59) — paint colour of the upstream quick-start referring-segmentation prompt.
-- `build_refseg_prompt(expression, paint_rgb=REFSEG_PAINT_RGB) -> str` (L66) — OVB's `[TASK: REFERRING_SEGMENTATION]` prompt for `expression`; raises `ROSConfigError` on an empty expression or one containing `"`.
-- `decode_painted_mask(rgb, paint_rgb=REFSEG_PAINT_RGB) -> NDArray[bool]` (L97) — snaps each pixel to the nearer of the paint colour or black (upstream's `rgb_to_foreground` rule).
-- `mask_regions_xyxy(mask, *, min_region_frac=0.001) -> list[tuple[int,int,int,int]]` (L122) — 4-connected regions → exclusive-corner pixel boxes in row-major first-appearance order; drops speckle below `min_region_frac` of the frame.
-- `build_objects_metadata_from_paint(rgb, *, label, model_id, sensor_id) -> ObjectsMetadata | None` (L166) — painted answer at frame size → one `ObjectDetection2D` per region; `None` when nothing is painted.
-- `class OpenVisionBananaDetector(ZmqSidecarMixin)` (L220) — `__init__(*, labels, model_id, weights_source, base_pipeline, transformer_subfolder, num_inference_steps=28, guidance_scale=3.5, seed=0, max_side=1024, host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1800.0, request_timeout_s=300.0)` — stores config, no connection (lazy).
-  - `check_weights() -> None` (L270) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too; covers the transformer folder and the base pipeline's `text_encoder` and `vae`. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L348) — overrides the persistent referring expression.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L354) — delegates to `detect_with_query` with the persistent query.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L360) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
-  - `close() -> None` (L403) — closes the socket and terminates the sidecar if spawned; idempotent.
+- module constant `REFSEG_PAINT_RGB = (220, 30, 30)` (L60) — paint colour of the upstream quick-start referring-segmentation prompt.
+- `build_refseg_prompt(expression, paint_rgb=REFSEG_PAINT_RGB) -> str` (L67) — OVB's `[TASK: REFERRING_SEGMENTATION]` prompt for `expression`; raises `ROSConfigError` on an empty expression or one containing `"`.
+- `decode_painted_mask(rgb, paint_rgb=REFSEG_PAINT_RGB) -> NDArray[bool]` (L98) — snaps each pixel to the nearer of the paint colour or black (upstream's `rgb_to_foreground` rule).
+- `mask_regions_xyxy(mask, *, min_region_frac=0.001) -> list[tuple[int,int,int,int]]` (L123) — 4-connected regions → exclusive-corner pixel boxes in row-major first-appearance order; drops speckle below `min_region_frac` of the frame.
+- `build_objects_metadata_from_paint(rgb, *, label, model_id, sensor_id) -> ObjectsMetadata | None` (L167) — painted answer at frame size → one `ObjectDetection2D` per region; `None` when nothing is painted.
+- `class OpenVisionBananaDetector(ZmqSidecarMixin)` (L221) — `__init__(*, labels, model_id, weights_source, base_pipeline, transformer_subfolder, num_inference_steps=28, guidance_scale=3.5, seed=0, max_side=1024, host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1800.0, request_timeout_s=300.0)` — stores config, no connection (lazy).
+  - `check_weights() -> None` (L271) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too; covers the transformer folder and the base pipeline's `text_encoder` and `vae`. A finished check is not repeated; one the Hub could not answer is.
+  - `set_query(text) -> None` (L357) — overrides the persistent referring expression.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L363) — delegates to `detect_with_query` with the persistent query.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L369) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
+  - `close() -> None` (L412) — closes the socket and terminates the sidecar if spawned; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/qwen_scene_vlm.py`
 
@@ -372,9 +372,9 @@ _Scene-VLM backend backed by the Qwen3.5-4B sidecar — the scene-reasoning coun
 
 - `class QwenSceneVlm(ZmqSidecarMixin)` (L55) — `__init__(*, model_id, weights_source="Qwen/Qwen3.5-4B", host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=None, quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); no connection (lazy).
   - `warm_up() -> None` (L100) — Connects to (or spawns) the sidecar now (a spawned sidecar that never answers within `boot_timeout_s` is closed before the `ROSConfigError`); `scene_vlm_node` calls it at configure (Spark R225: the first query's spawn + load outlasted the completion check's hold). `max_new_tokens=None` leaves the sidecar's own 1024 budget (thinking on; a fixed 256 truncated every answer, R230).
-  - `query(frame_bgr, width, height, question) -> str` (L175) — Encode BGR→PNG, RPC `{"op":"query",...}`, return the whitespace-stripped answer; raises `ROSConfigError` on empty question or sidecar error.
-  - `close() -> None` (L219) — Closes the socket + terminates the spawned sidecar; idempotent.
-- `build_scene_vlm(manifest, *, host="127.0.0.1", port=5759) -> QwenSceneVlm` (L235) — build from a `kind:"vlm"` manifest; `model_id=manifest.name`, `weights_source` from `weights_uri` (the deployable pre-quant checkpoint) stripped of `hf://` but keeping any `@rev` pin, which `_qwen_vlm_server._load` passes as `revision=` to every loader. Raises `ROSConfigError` if `manifest.kind != "vlm"`. Lazy.
+  - `query(frame_bgr, width, height, question) -> str` (L176) — Encode BGR→PNG, RPC `{"op":"query",...}`, return the whitespace-stripped answer; raises `ROSConfigError` on empty question or sidecar error.
+  - `close() -> None` (L220) — Closes the socket + terminates the spawned sidecar; idempotent.
+- `build_scene_vlm(manifest, *, host="127.0.0.1", port=5759) -> QwenSceneVlm` (L236) — build from a `kind:"vlm"` manifest; `model_id=manifest.name`, `weights_source` from `weights_uri` (the deployable pre-quant checkpoint) stripped of `hf://` but keeping any `@rev` pin, which `_qwen_vlm_server._load` passes as `revision=` to every loader. Raises `ROSConfigError` if `manifest.kind != "vlm"`. Lazy.
 
 ### `python/runner/src/openral_runner/backends/reward/frame_source.py`
 _Transport-agnostic rolling frame buffer for the reward monitor. Pure Python + stdlib only (no numpy/torch), so it unit-tests without ROS, torch, or a GPU._

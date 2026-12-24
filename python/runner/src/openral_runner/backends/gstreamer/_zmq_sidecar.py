@@ -29,6 +29,11 @@ class ZmqSidecarMixin:
     _ctx: Any
     _sock: Any
 
+    def _disconnect(self) -> None:
+        """Forget a sidecar that may not be used, so the next call asks and checks again."""
+        self._sock.close(linger=0)
+        self._sock = None
+
     def _connect(self) -> None:
         if self._sock is not None:
             self._sock.close(linger=0)
@@ -81,6 +86,7 @@ class ZmqSidecarMixin:
         reply = getattr(self, "_ping_reply", {}) or {}
         wrong = {k: reply.get(k) for k, v in expected.items() if reply.get(k) != v}
         if wrong:
+            self._disconnect()
             raise ROSConfigError(
                 f"the {what} sidecar at tcp://{self._host}:{self._port} serves {wrong}, not "
                 f"{ {k: expected[k] for k in wrong} }; stop it (or pick another port) so this "

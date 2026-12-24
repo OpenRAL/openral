@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
 from openral_rskill.quantization_gate import require_pro_for_checkpoint
+from openral_rskill.weight_files import Loader
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -281,15 +282,16 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
             return
         # The sidecar takes the transformer from one folder and two of the base pipeline.
         # diffusers loads all but the text encoder.
+        loads: list[tuple[str, str, Loader]] = [
+            (self._weights_source, self._transformer_subfolder, "diffusers"),
+            (self._base_pipeline, "text_encoder", "transformers"),
+            (self._base_pipeline, "vae", "diffusers"),
+        ]
         checked = [
             require_pro_for_checkpoint(
-                source, what=f"rSkill {self._model_id!r}", subfolder=folder, diffusers=diffusers
+                source, what=f"rSkill {self._model_id!r}", subfolder=folder, loader=loader
             )
-            for source, folder, diffusers in (
-                (self._weights_source, self._transformer_subfolder, True),
-                (self._base_pipeline, "text_encoder", False),
-                (self._base_pipeline, "vae", True),
-            )
+            for source, folder, loader in loads
         ]
         self._weights_checked = all(check.finished for check in checked)
 
@@ -311,10 +313,17 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
         self._connect()
         if not self._try_ping():
             if not self._auto_spawn:
+                self._disconnect()
                 raise ROSConfigError(
                     f"no OVB sidecar at tcp://{self._host}:{self._port} and auto_spawn=False"
                 )
             self._spawn_and_wait()
+        self._require_sidecar_identity(
+            "Open Vision Banana",
+            model=self._weights_source,
+            subfolder=self._transformer_subfolder,
+            base=self._base_pipeline,
+        )
 
     def _spawn_and_wait(self) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path

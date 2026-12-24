@@ -261,16 +261,18 @@ def test_a_running_sidecar_with_another_precision_is_refused() -> None:
     port = rep.bind_to_random_port("tcp://127.0.0.1")
 
     def serve() -> None:
-        msgpack.unpackb(rep.recv(), raw=False)
-        reply = {"ok": True, "model": "m", "quantization": "nf4"}
-        rep.send(msgpack.packb(reply, use_bin_type=True))
+        reply = {"ok": True, "model": "m", "quantization": "nf4", "answer": "yes"}
+        while rep.poll(2000):  # ends by itself once nobody asks
+            rep.recv()
+            rep.send(msgpack.packb(reply, use_bin_type=True))
 
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
     try:
         vlm = QwenSceneVlm(model_id="m", port=port, auto_spawn=False)
-        with pytest.raises(ROSConfigError, match="quantization"):
-            vlm.query(b"\x00" * 12, 2, 2, "done?")
+        for _ in range(2):  # the second call used the refused sidecar
+            with pytest.raises(ROSConfigError, match="quantization"):
+                vlm.query(b"\x00" * 12, 2, 2, "done?")
         vlm.close()
     finally:
         worker.join(timeout=5)
