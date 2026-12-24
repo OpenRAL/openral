@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -357,8 +357,21 @@ _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def _files_under(root: Path, subfolder: str) -> list[str]:
-    folder = root / subfolder
-    return [p.relative_to(root).as_posix() for p in folder.rglob("*") if p.is_file()]
+    """Every file a loader can reach in ``subfolder``, linked folders included."""
+
+    def walk(folder: Path, above: frozenset[Path]) -> Iterator[Path]:
+        real = folder.resolve()
+        if real in above:
+            return  # a link back up: following it would never end
+        for entry in folder.iterdir():
+            if entry.is_dir():
+                yield from walk(entry, above | {real})
+            elif entry.is_file():
+                yield entry
+
+    start = root / subfolder
+    found = walk(start, frozenset()) if start.is_dir() else ()
+    return [path.relative_to(root).as_posix() for path in found]
 
 
 def _in_folder(files: Iterable[str], subfolder: str) -> list[str]:
@@ -403,7 +416,10 @@ def _checkpoint_tensors(source: str, subfolder: str = "") -> dict[str, Any]:
     raw = source.removeprefix("local://")
     local = Path(raw)
     if local.is_file():
-        return read_safetensors_entries(local) if local.suffix == ".safetensors" else {}
+        if local.suffix == ".safetensors":
+            return read_safetensors_entries(local)
+        _log_opaque_weights(source, [local.name])
+        return {}
     if local.is_dir():
         return _directory_tensors(source, local, subfolder)
     return {} if source.startswith("local://") else _hub_tensors(source, subfolder)

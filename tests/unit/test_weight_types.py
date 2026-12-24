@@ -385,6 +385,30 @@ def test_a_single_weight_file_is_checked_by_its_path(tmp_path: Path) -> None:
         require_pro_for_checkpoint(str(model), what="one file")
 
 
+@pytest.mark.parametrize("source", ["{folder}/policy.pt", "{folder}"])
+def test_pickled_weights_are_logged_as_not_checked(
+    tmp_path: Path, source: str, events_of: Callable[[str], list[Any]]
+) -> None:
+    """Named by its own path, the file passed without a word."""
+    logs = events_of("openral_rskill.quantization_gate.log")
+    (tmp_path / "policy.pt").write_bytes(b"\x80\x02}q\x00.")
+    require_pro_for_checkpoint(source.format(folder=tmp_path), what="pickled")
+    found = [log for log in logs if log["event"] == "quantization.weights_not_inspectable"]
+    assert [log["files"] for log in found] == [["policy.pt"]]
+
+
+def test_a_linked_folder_of_a_checkpoint_is_checked(tmp_path: Path) -> None:
+    """A loader follows the link; the check read no file behind it."""
+    elsewhere, checkpoint = tmp_path / "elsewhere", tmp_path / "checkpoint"
+    elsewhere.mkdir()
+    checkpoint.mkdir()
+    save_file({"q.weight": np.ones((8, 8), np.int8)}, elsewhere / "model.safetensors")
+    (elsewhere / "up").symlink_to(checkpoint, target_is_directory=True)  # and it still ends
+    (checkpoint / "transformer").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        require_pro_for_checkpoint(str(checkpoint), what="linked folder")
+
+
 def _varint(value: int) -> bytes:
     out = bytearray()
     while value > 0x7F:
