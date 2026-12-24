@@ -144,15 +144,17 @@ class Sam3Detector:
         """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
 
         The owner calls it once at start-up; ``acquire_sam3`` checks again when it loads the
-        model, for every backend that shares it.
+        model, for every backend that shares it. From then on the source is the commit that
+        was checked.
 
         Raises:
             ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
         """
         if self._weights_checked:
             return
-        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
-        self._weights_checked = True
+        self._weights_source, self._weights_checked = require_pro_for_checkpoint(
+            self._weights_source, what=f"rSkill {self._model_id!r}"
+        )
 
     def _ensure_ready(self) -> None:
         """Take a reference on the process's shared SAM 3 (``acquire_sam3``) on first use."""

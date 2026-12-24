@@ -105,11 +105,15 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         # One cache key per physical GPU: "cuda" and "cuda:0" must share a model.
         device = f"cuda:{torch.cuda.current_device()}"
     key = (weights_source, device)
-    repo, revision = split_repo_revision_or_main(weights_source, what="SAM 3")
     with _CACHE_LOCK:
         entry = _CACHE.get(key)
         if entry is None:
-            require_pro_for_checkpoint(weights_source, what="SAM 3")
+            # A model is kept under the commit that was checked, so ``repo`` and its
+            # ``repo@<sha>`` share one.
+            key = (require_pro_for_checkpoint(weights_source, what="SAM 3").source, device)
+            entry = _CACHE.get(key)
+        repo, revision = split_repo_revision_or_main(key[0], what="SAM 3")
+        if entry is None:
             dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
             try:
                 # ``Any``: transformers types the decorated ``.to`` as taking a model.

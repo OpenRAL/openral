@@ -59,7 +59,8 @@ def fake_hub(repo: str, sha: str, files: Mapping[str, bytes]) -> Iterator[FakeHu
         def _serve(self) -> None:
             path = unquote(urlparse(self.path).path)
             if not f"{path}/".startswith((f"/api/models/{repo}/", f"/{repo}/")):
-                hub.served.append((path.removeprefix("/api/models/").partition("/resolve/")[0], ""))
+                other = path.removeprefix("/api/models").split("/")[1:3]
+                hub.served.append(("/".join(other), ""))
                 self._send(404, b"", X_Error_Code="RepoNotFound")
             elif not path.startswith("/api/"):
                 self._serve_file(*path.partition("/resolve/")[2].split("/", 1))

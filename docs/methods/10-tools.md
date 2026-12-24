@@ -528,18 +528,18 @@ _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `
 _Package and publish a local rSkill directory to the HF Hub._
 
 - `_REPO_ROOT: Path` (L70) — Repo root, derived from `__file__`.
-- `_REQUIRED_FILES: list[str]` (L94) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
-- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L117)
-- `_validate_manifest(skill_dir) -> RSkillManifest` (L136)
+- `_REQUIRED_FILES: list[str]` (L98) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
+- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L121)
+- `_validate_manifest(skill_dir) -> RSkillManifest` (L140)
 - `_validate_docs(skill_dir, manifest) -> DocValidationReport` — Print + return the README / manifest documentation report via `_rskill_doc_validator.validate_rskill_docs`. Runs in both dry-run and `--publish` paths; the caller decides whether to exit on errors.
 - `_rewrite_manifest_name(manifest_path, old_name, new_name) -> None` — Rewrite the top-level `name:` value of `rskill.yaml` in place (column-0 line only, so nested `name:` keys are untouched; preserves quotes + trailing comment). Exits 1 if the line isn't found exactly once. Backs `--fix-name`.
 - `_enforce_repo_name(skill_dir, manifest, *, fix_name) -> RSkillManifest` — Enforces the ratified rSkill naming grammar; no kind is exempt. `fix_name=True` rewrites to the expected name and reloads, `fix_name=False` hard-fails printing the suggested name. A canonical id that still ends in a dtype segment passes with a `rskill_publisher.name_has_dtype` warning (ADR-0139). `main` then refuses a skill folder holding a TensorRT engine (`refuse_device_bound_artifacts`).
-- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L338)
-- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L389)
+- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L342)
+- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L393)
 - `_ensure_public(api, repo_id) -> None` — The `--public` counterpart: abort if the (reused) repo is private, so a `--public` publish never lands in a private repo.
 - `_ensure_gated(api, repo_id) -> None` — The `--gated` gate: sets `gated="manual"` via `update_repo_settings` before any upload and re-verifies via `model_info` (manual + not private); refuses a reused repo that is private or ungated with files in it.
 - `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`. The files, the card and the license files go up in one commit, so a failed publish leaves the published package as it was.
-- `main() -> None` (L590) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
+- `main() -> None` (L598) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
 
 ### `tools/cloud_transport_probe.py`
 
@@ -744,8 +744,8 @@ _Boot helper + server for the Depth Anything 3 monocular metric-depth sidecar, c
 _Manifest-driven entry point for `kind: depth_estimator` rSkills; the deploy launch starts every depth sidecar through it._
 
 - `BACKEND_GROUP = "openral.depth_estimator_backends"` (L29) — entry-point group out-of-tree depth backends register under, keyed by `runtime` value (OpenRAL Pro ships `tensorrt`). The entry point is `(manifest_path, host, port) -> int` and serves the same wire protocol.
-- `family_command(manifest_path, host, port) -> list[str]` (L35) — argv for the in-tree `runtime: pytorch` sidecar of the contract's `family` (`da3_depth_sidecar.py` / `depth_pro2_sidecar.py`), with repo + revision from `weights_uri` and, for `da3` only, `process_res` (the Depth Pro 2 launcher takes none).
-- `main() -> int` (L67) — `--manifest`, `--host`, `--port`; loads the skill through `rSkill.from_yaml` (license gate: a non-commercial skill needs `OPENRAL_ALLOW_NONCOMMERCIAL=1`), then execs the family sidecar or calls the entry-point backend.
+- `family_command(manifest_path, host, port, *, weights=None) -> list[str]` (L35) — argv for the in-tree `runtime: pytorch` sidecar of the contract's `family` (`da3_depth_sidecar.py` / `depth_pro2_sidecar.py`), with repo + revision from `weights` (the commit `main` checked), else `weights_uri`, and, for `da3` only, `process_res` (the Depth Pro 2 launcher takes none).
+- `main() -> int` (L70) — `--manifest`, `--host`, `--port`; loads the skill through `rSkill.from_yaml` (license gate: a non-commercial skill needs `OPENRAL_ALLOW_NONCOMMERCIAL=1`), then execs the family sidecar or calls the entry-point backend.
 
 ### `tools/depth_pro2_sidecar.py` + `tools/_depth_pro2_server.py`
 _Boot helper + server for Apple Depth Pro 2 (`apple/DepthPro2-*`), the same ZMQ REQ/REP + msgpack wire as the DA3 sidecar. Installs `depth_pro_2` from GitHub at a pinned commit into an isolated py3.12 venv; research-only weights, so start it through `depth_estimator_sidecar.py`._
@@ -950,7 +950,7 @@ _Pre-quantizes LingBot-VLA 2.0's Qwen3-VL backbone to an NF4 pack ahead of time 
 ### `tools/quantize_rskill.py`
 _Quantize a lerobot policy and upload the result to the HuggingFace Hub. Policy-agnostic counterpart to the in-process fast-path in `openral_sim._quantization`. Loads any lerobot policy via `from_pretrained`, quantizes in place, saves `model.safetensors` + `quantization_metadata.json`, and uploads to a target rSkill repo — the adapter's `load_prequantized_state_for_rskill` detects the metadata sentinel and skips the on-line nf4 conversion on every subsequent launch. Not part of CI — a one-shot Hub-mutating tool gated on `HF_TOKEN`._
 
-- `main() -> int` (L590) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
+- `main() -> int` (L594) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
 
 ### `tools/verify_test_envs.py`
 _Verifies selected optional test environments locally: syncs the matching dependency group declared in `tools/test_selection.toml`, runs its selected targets, and fails if any test skips. Hardware and externally-provisioned sidecars are opt-in since this script cannot create physical devices or proprietary simulator installs._

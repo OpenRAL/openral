@@ -109,7 +109,9 @@ class TOPRewardMonitor:
         """Load lerobot's stock TOPRewardModel (bf16, or 4-bit from a pack) + encoder once."""
         if self._model is not None:
             return
-        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self._weights_source = require_pro_for_checkpoint(
+            self._weights_source, what=f"rSkill {self._model_id!r}"
+        ).source
         # expandable_segments must precede the first CUDA alloc (8 GB NF4 fit);
         # never on Jetson, where it crashes torch's NVML fabric query.
         from openral_sim._sidecar_common import default_expandable_segments  # noqa: PLC0415

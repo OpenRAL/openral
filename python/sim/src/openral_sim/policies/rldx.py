@@ -1826,17 +1826,12 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
     model_id_override = os.environ.get("OPENRAL_RLDX_MODEL_ID") or extra.get("model_id")
     # Shared resolver; normalises the schema's `int4` onto the `nf4` token the
     # sidecar CLI expects ("none" keeps the backbone at bf16).
-    quantization = sidecar_quant_token(
-        resolve_quant_plan(
-            spec,
-            load_manifest_for_spec(spec),
-            default="nf4",
-            checkpoint=model_id_override
-            or getattr(load_manifest_for_spec(spec), "weights_uri", None),
-        ),
-        frozenset({"none", "nf4", "int8"}),
-        "rldx",
-    )
+    asked = model_id_override or getattr(load_manifest_for_spec(spec), "weights_uri", None)
+    plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
+    quantization = sidecar_quant_token(plan, frozenset({"none", "nf4", "int8"}), "rldx")
+    if asked and plan.weights not in (None, asked):
+        # A branch or no revision: the sidecar loads the commit that was checked.
+        model_id_override = str(plan.weights).removeprefix("hf://")
     embodiment_tag = str(
         os.environ.get("OPENRAL_RLDX_EMBODIMENT_TAG")
         or extra.get("embodiment_tag", "GENERAL_EMBODIMENT")

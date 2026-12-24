@@ -45,9 +45,8 @@ import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError
 from openral_observability import inference_span
-from openral_rskill._vla_core import resolve_rskill_repo_revision
 
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import checkpoint_to_load, resolve_quant_plan, sidecar_quant_token
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
@@ -222,15 +221,16 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
             "(e.g. rskills/internvla-n1-mobile-vln-nf4) — raw URIs carry no "
             "action contract."
         )
+    plan = resolve_quant_plan(env_cfg.vla, manifest, default="bf16")
     # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
     # ignores one glued onto the repo id.
-    repo, revision = resolve_rskill_repo_revision(
-        str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
+    repo, revision = checkpoint_to_load(
+        plan, str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
     )
     model_ref = f"{repo}@{revision}" if revision else repo
 
     quantization = sidecar_quant_token(
-        resolve_quant_plan(env_cfg.vla, manifest, default="bf16"),
+        plan,
         frozenset({"none", "nf4", "int8"}),
         "internvla_n1",
     )

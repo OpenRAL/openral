@@ -112,7 +112,9 @@ class QwenSceneVlm(ZmqSidecarMixin):
         if self._sock is not None:
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
-        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self._weights_source = require_pro_for_checkpoint(
+            self._weights_source, what=f"rSkill {self._model_id!r}"
+        ).source
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard

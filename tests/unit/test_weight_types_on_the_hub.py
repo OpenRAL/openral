@@ -24,7 +24,7 @@ from openral_rskill.quantization_gate import (
 )
 from safetensors.numpy import save
 
-from tests.unit.fakes.fake_hub import FakeHub, fake_hub
+from tests.unit.fakes.fake_hub import FakeHub, fake_hub, use_hub
 
 pytestmark = pytest.mark.skipif(
     pro_quantization_installed(), reason="OpenRAL Pro is installed: 8-bit weights are allowed"
@@ -43,22 +43,13 @@ Serve = Callable[[Mapping[str, bytes]], FakeHub]
 @pytest.fixture
 def serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Serve]:
     """Point the client at a loopback Hub with these files, and at an empty cache."""
-    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
-    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
-    for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(name, "127.0.0.1")
     opened = []
 
     def start(files: Mapping[str, bytes]) -> FakeHub:
         context = fake_hub(_REPO, _SHA, files)
         hub = context.__enter__()
         opened.append(context)
-        monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", hub.url)
-        monkeypatch.setattr(
-            "huggingface_hub.constants.HUGGINGFACE_CO_URL_TEMPLATE",
-            hub.url + "/{repo_id}/resolve/{revision}/{filename}",
-        )
-        close_session()
+        use_hub(hub.url, tmp_path, monkeypatch)
         return hub
 
     yield start
@@ -189,11 +180,7 @@ def test_the_config_of_the_loaded_folder_is_read(serve: Serve) -> None:
         require_pro_for_checkpoint(_SOURCE, what="one folder", subfolder="used")
 
 
-@pytest.mark.parametrize("folder", ["transformer-0.1", "text_encoder", "vae"])
-def test_the_image_model_detector_checks_the_folders_its_server_loads(
-    serve: Serve, folder: str
-) -> None:
-    """The server never opens the other folders, so those do not refuse the load."""
+def _image_model_detector() -> Any:
     from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
 
     manifest = load_rskill_manifest("rskills/open-vision-banana-4b")
@@ -201,18 +188,23 @@ def test_the_image_model_detector_checks_the_folders_its_server_loads(
     ovb = manifest.detector.ovb.model_copy(
         update={"transformer_subfolder": "transformer-0.1", "base_pipeline_uri": _SOURCE}
     )
-    patched = manifest.model_copy(
-        update={
-            "weights_uri": _SOURCE,
-            "detector": manifest.detector.model_copy(update={"ovb": ovb}),
-        }
-    )
+    detector = manifest.detector.model_copy(update={"ovb": ovb})
+    return build_manifest_detector(
+        manifest.model_copy(update={"weights_uri": _SOURCE, "detector": detector})
+    )[0]
+
+
+@pytest.mark.parametrize("folder", ["transformer-0.1", "text_encoder", "vae"])
+def test_the_image_model_detector_checks_the_folders_its_server_loads(
+    serve: Serve, folder: str
+) -> None:
+    """The server never opens the other folders, so those do not refuse the load."""
     folders = ("transformer-0.1", "text_encoder", "vae")
     weights = {f"{name}/model.safetensors": _FP16 for name in folders}
     hub = serve(
         {**weights, "unused/model.safetensors": _INT8, f"{folder}/model.safetensors": _INT8}
     )
-    detector, _tier = build_manifest_detector(patched)
+    detector = _image_model_detector()
     assert hub.asked == []
     with pytest.raises(ROSConfigError, match=r"q\.weight"):
         detector._ensure_ready()
@@ -313,8 +305,8 @@ _DETECTORS = ("sam3-locator", "omdet-turbo-locator", "locateanything-3b-nf4")
 
 
 @pytest.mark.parametrize("skill", _DETECTORS)
-def test_a_detector_repeats_a_refused_weight_check_but_not_a_passed_one(
-    serve: Serve, skill: str
+def test_a_detector_repeats_a_refused_or_offline_weight_check_but_not_a_finished_one(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, skill: str
 ) -> None:
     """The owner asks at start-up; each frame asked the Hub again while the load failed."""
     manifest = load_rskill_manifest(f"rskills/{skill}").model_copy(update={"weights_uri": _SOURCE})
@@ -323,13 +315,36 @@ def test_a_detector_repeats_a_refused_weight_check_but_not_a_passed_one(
     for _ in range(2):
         with pytest.raises(ROSConfigError, match=r"q\.weight"):
             refused.check_weights()
-    hub = serve({"model.safetensors": _FP16, "config.json": b"{}"})
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
     allowed = _build(manifest)
+    allowed.check_weights()  # nothing could be read, so nothing counts as checked
+    hub = serve({"model.safetensors": _FP16, "config.json": b"{}"})
     allowed.check_weights()
     asked = list(hub.asked)
     assert asked
     allowed.check_weights()
     assert hub.asked == asked
+
+
+@pytest.mark.parametrize("folder", ["transformer-0.1", "text_encoder", "vae"])
+def test_the_image_model_detector_is_checked_only_when_all_its_folders_are(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    """One folder was not in the cache of an offline robot; the check runs again online."""
+    weights = {
+        f"{name}/model.safetensors": _FP16 for name in ("transformer-0.1", "text_encoder", "vae")
+    }
+    serve({**weights, f"{folder}/model.safetensors": _INT8})
+    for name in weights:
+        if not name.startswith(folder):
+            hf_hub_download(_REPO, name, revision=_SHA)
+    local_snapshot_dir(_REPO, revision=_SHA, allow_patterns=["none"])  # caches the file list
+    detector = _image_model_detector()
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    detector.check_weights()
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        detector.check_weights()
 
 
 @pytest.mark.parametrize("weights", ["local://{folder}", "hf://lerobot/smolvla_libero@main"])
@@ -414,3 +429,26 @@ def test_the_checkpoint_an_adapter_opens_instead_is_the_one_checked(
     with pytest.raises(ROSConfigError, match=r"q\.weight"):
         resolve_quant_plan(spec, manifest, checkpoint=_SOURCE)
     assert "model.safetensors" in hub.asked
+
+
+def test_a_diffusers_folder_is_read_as_diffusers_reads_it(serve: Serve) -> None:
+    """Each loader opens its own weight file; the other one may be anything."""
+    serve({"vae/model.safetensors": _FP16, "vae/diffusion_pytorch_model.safetensors": _INT8})
+    require_pro_for_checkpoint(_SOURCE, what="transformers", subfolder="vae")
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        require_pro_for_checkpoint(_SOURCE, what="diffusers", subfolder="vae", diffusers=True)
+
+
+def test_an_unreadable_file_of_another_loader_does_not_refuse_the_load(
+    serve: Serve, tmp_path: Path
+) -> None:
+    files = {
+        _INDEX: json.dumps({"weight_map": {"q.weight": "part.safetensors"}}).encode(),
+        "part.safetensors": _FP16,
+        "diffusion_pytorch_model.safetensors": b"not a weight file",
+    }
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    require_pro_for_checkpoint(str(tmp_path), what="a folder")
+    serve(files)
+    require_pro_for_checkpoint(_SOURCE, what="the Hub")

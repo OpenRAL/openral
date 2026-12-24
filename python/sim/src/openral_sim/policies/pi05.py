@@ -41,7 +41,6 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     resolve_state_dim,
     rtc_enabled_in_extra,
     to_numpy_action,
@@ -57,6 +56,7 @@ from openral_rskill.quantization_gate import pro_quantization
 
 from openral_sim._quantization import (
     KeyMap,
+    checkpoint_to_load,
     default_dtype_for_device,
     expand_covered_keys_via_tied_storage,
     peek_safetensors_keys,
@@ -682,31 +682,10 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
         torch, make_pre_post_processors = lazy_import_lerobot("π0.5")
         from lerobot.policies.pi05.modeling_pi05 import PI05Policy
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="π0.5")
-
     # Loaded once, reused below for dtype/chunk-replay/image-preprocessing
     # resolution. Returns None for bare hf:// / local URIs; pi05 tolerates
     # either shape.
     manifest = load_manifest_for_spec(spec)
-
-    # A LoRA rSkill (`base_weights_uri` set): config + processors come from the
-    # adapter repo (`repo_id`), the weights from the base, and the low-rank pairs
-    # are merged right after the load, before any quantization (`_merge_lora`).
-    base_uri = getattr(manifest, "base_weights_uri", None)
-    weights_repo, weights_rev = (
-        resolve_base_weights(base_uri) if base_uri is not None else (repo_id, revision)
-    )
-
-    def _merge_lora(loaded: Any) -> None:
-        if base_uri is None:
-            return
-        with _pi05_phase("lora_merge", repo=repo_id, base=weights_repo):
-            merge_lora_into_policy(
-                loaded,
-                fetch_adapter_dir(repo_id, revision),
-                torch=torch,
-                base_repo_id=None if base_uri.startswith("local://") else weights_repo,
-            )
 
     # Load dtype: nf4/int4 -> bitsandbytes NF4, 3.4B backbone fits <=4 GiB;
     # int8 -> bnb.nn.Linear8bitLt, ~7 GiB peak, more accurate than nf4 on
@@ -722,6 +701,30 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
     use_nf4 = dtype_str == "nf4"
     use_int8 = dtype_str == "int8"
     torch_dtype = torch_dtype_for(torch, None if (use_nf4 or use_int8) else dtype_str, device)
+
+    # What `resolve_quant_plan` checked is what is loaded.
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="π0.5")
+
+    # A LoRA rSkill (`base_weights_uri` set): config + processors come from the
+    # adapter repo (`repo_id`), the weights from the base, and the low-rank pairs
+    # are merged right after the load, before any quantization (`_merge_lora`).
+    base_uri = getattr(manifest, "base_weights_uri", None)
+    weights_repo, weights_rev = (
+        resolve_base_weights(plan.base_weights or base_uri)
+        if base_uri is not None
+        else (repo_id, revision)
+    )
+
+    def _merge_lora(loaded: Any) -> None:
+        if base_uri is None:
+            return
+        with _pi05_phase("lora_merge", repo=repo_id, base=weights_repo):
+            merge_lora_into_policy(
+                loaded,
+                fetch_adapter_dir(repo_id, revision),
+                torch=torch,
+                base_repo_id=None if base_uri.startswith("local://") else weights_repo,
+            )
 
     # PI05Policy.__init__ ends with `self.model.to(config.device)` — if
     # device="cuda" we'd OOM before `from_pretrained` returns. Construct

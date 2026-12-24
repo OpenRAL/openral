@@ -32,7 +32,9 @@ _TOOLS = Path(__file__).resolve().parent
 _FAMILY_LAUNCHER = {"da3": "da3_depth_sidecar.py", "depth_pro2": "depth_pro2_sidecar.py"}
 
 
-def family_command(manifest_path: str, host: str, port: int) -> list[str]:
+def family_command(
+    manifest_path: str, host: str, port: int, *, weights: str | None = None
+) -> list[str]:
     """The argv that boots the in-tree ``pytorch`` sidecar for this manifest.
 
     Example:
@@ -50,9 +52,10 @@ def family_command(manifest_path: str, host: str, port: int) -> list[str]:
     contract = manifest.depth_estimator
     if contract is None or manifest.weights_uri is None:
         raise SystemExit(f"{manifest_path}: not a kind: depth_estimator rSkill")
-    if not manifest.weights_uri.startswith("hf://"):
+    weights = weights or manifest.weights_uri
+    if not weights.startswith("hf://"):
         raise SystemExit(f"{manifest_path}: weights_uri must be hf://<repo>@<revision>")
-    repo, _, revision = manifest.weights_uri.removeprefix("hf://").partition("@")
+    repo, _, revision = weights.removeprefix("hf://").partition("@")
     cmd = [sys.executable, str(_TOOLS / _FAMILY_LAUNCHER[contract.family.value])]
     cmd += ["--model", repo]
     if revision:
@@ -74,16 +77,22 @@ def main() -> int:
     args = p.parse_args()
 
     from openral_rskill.loader import rSkill
-    from openral_rskill.quantization_gate import require_pro_for_manifest
+    from openral_rskill.quantization_gate import (
+        require_pro_for_checkpoint,
+        runtime_dtype_for_manifest,
+    )
 
     manifest = rSkill.from_yaml(args.manifest).manifest  # kind + license gate
     if manifest.kind != "depth_estimator":
         raise SystemExit(f"{args.manifest}: kind {manifest.kind!r}, not depth_estimator")
-    require_pro_for_manifest(manifest)
+    runtime_dtype_for_manifest(manifest)
+    weights = manifest.weights_uri
+    if weights is not None:  # the launcher loads the commit that was checked
+        weights = require_pro_for_checkpoint(weights, what=f"rSkill {manifest.name!r}").source
     runtime = str(getattr(manifest.runtime, "value", manifest.runtime))
     print(f"[depth-sidecar] {manifest.name} runtime={runtime} port={args.port}", flush=True)
     if runtime == "pytorch":
-        cmd = family_command(args.manifest, args.host, args.port)
+        cmd = family_command(args.manifest, args.host, args.port, weights=weights)
         os.execv(cmd[0], cmd)
     found = [ep for ep in entry_points(group=BACKEND_GROUP) if ep.name == runtime]
     if not found:

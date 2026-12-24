@@ -37,14 +37,17 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     resolve_state_dim,
     run_inference,
     to_numpy_action,
 )
 from openral_rskill.backend_registry import load_pro_module, maybe_attach_pro_hooks
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._processors import require_norm_stats
 from openral_sim.registry import POLICIES
 
@@ -349,11 +352,12 @@ def _build_act(env_cfg: Any) -> _ACTAdapter:
                 "just sync --all-packages --group sim"
             ) from exc
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="ACT")
     manifest = _load_manifest_for_spec(spec)
     # Loads at the checkpoint's stored precision; there is no cast or packing
     # path, so any other requested dtype fails here instead of being ignored.
-    require_supported_dtype(resolve_quant_plan(spec, manifest), frozenset({"fp32"}), "act")
+    plan = resolve_quant_plan(spec, manifest)
+    require_supported_dtype(plan, frozenset({"fp32"}), "act")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="ACT")
     # Snapshot first so we can (a) probe for modern processor sidecars
     # below and (b) sanitize a ``config.json`` that may carry training-only
     # fields the installed lerobot ACTConfig doesn't recognize (e.g.

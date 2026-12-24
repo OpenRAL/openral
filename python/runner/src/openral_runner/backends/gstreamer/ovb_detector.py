@@ -270,8 +270,9 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
     def check_weights(self) -> None:
         """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
 
-        The owner calls it once at start-up; the load calls it too. A passed check is not
-        repeated, so a load that fails later asks the Hub nothing more.
+        The owner calls it once at start-up; the load calls it too. A finished check is not
+        repeated, so a load that fails later asks the Hub nothing more. Both repos are pinned
+        to a commit, so what is checked is what the sidecar loads.
 
         Raises:
             ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
@@ -279,13 +280,18 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
         if self._weights_checked:
             return
         # The sidecar takes the transformer from one folder and two of the base pipeline.
-        for source, folder in (
-            (self._weights_source, self._transformer_subfolder),
-            (self._base_pipeline, "text_encoder"),
-            (self._base_pipeline, "vae"),
-        ):
-            require_pro_for_checkpoint(source, what=f"rSkill {self._model_id!r}", subfolder=folder)
-        self._weights_checked = True
+        # diffusers loads all but the text encoder.
+        checked = [
+            require_pro_for_checkpoint(
+                source, what=f"rSkill {self._model_id!r}", subfolder=folder, diffusers=diffusers
+            )
+            for source, folder, diffusers in (
+                (self._weights_source, self._transformer_subfolder, True),
+                (self._base_pipeline, "text_encoder", False),
+                (self._base_pipeline, "vae", True),
+            )
+        ]
+        self._weights_checked = all(check.finished for check in checked)
 
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""

@@ -778,8 +778,6 @@ def _build_molmoact2(env_cfg: Any) -> _MolmoAct2Adapter:
     source_repo, source_revision = split_repo_revision(
         _strip_hf_uri(manifest.source_repo, field_name="source_repo")
     )
-    # Resolved once: the camera order and the model's lazy stats read share it.
-    norm_stats = _norm_stats_path(source_repo, source_revision)
 
     # Without Pro the weights come from ``source_repo`` too, not from ``weights_uri``.
     plan = resolve_quant_plan(
@@ -788,6 +786,10 @@ def _build_molmoact2(env_cfg: Any) -> _MolmoAct2Adapter:
         default=default_dtype_for_device(device),
         checkpoint=manifest.source_repo,
     )
+    if plan.weights is not None:  # the commit that was checked is the one loaded
+        source_repo, source_revision = split_repo_revision(plan.weights.removeprefix("hf://"))
+    # Resolved once: the camera order and the model's lazy stats read share it.
+    norm_stats = _norm_stats_path(source_repo, source_revision)
     # No int8 path: the load either NF4-packs or casts to a plain precision.
     require_supported_dtype(plan, frozenset({"nf4", "bf16", "fp16", "fp32", "none"}), "molmoact2")
     dtype_str = plan.dtype or default_dtype_for_device(device)

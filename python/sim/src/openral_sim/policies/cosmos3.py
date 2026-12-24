@@ -44,7 +44,6 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     rtc_enabled_in_extra,
     run_inference,
     suppress_hf_weight_init,
@@ -52,7 +51,11 @@ from openral_rskill._vla_core import (
     validate_processor_steps,
 )
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.policies._video_capture import to_input_frame
 from openral_sim.registry import POLICIES
@@ -140,8 +143,12 @@ class _Cosmos3Adapter:
         )
 
 
-def _require_processors_in_weights_snapshot(manifest: Any) -> None:
-    """Refuse processor URIs naming another repo or revision than ``weights_uri``.
+def _require_processors_in_weights_snapshot(
+    manifest: Any, variant_weights_uri: str | None = None
+) -> None:
+    """Refuse processor URIs naming another repo or revision than the weights that load.
+
+    Those are the manifest's ``weights_uri``, or the selected quantization variant's own.
 
     The pipelines load from the weights snapshot itself (the tokenizer step needs the
     snapshot's ``tokenizer/`` directory, which a per-file fetch of the two JSONs would
@@ -152,7 +159,7 @@ def _require_processors_in_weights_snapshot(manifest: Any) -> None:
     """
     if manifest is None or manifest.processors is None:
         return
-    weights_uri = str(manifest.weights_uri or "")
+    weights_uri = str(variant_weights_uri or manifest.weights_uri or "")
     if not weights_uri.startswith("hf://"):
         # Processor URIs are hf:// file pointers; non-Hub weights cannot hold them.
         raise ROSConfigError(
@@ -226,8 +233,8 @@ def _build_cosmos3(env_cfg: Any) -> _Cosmos3Adapter:
             "cosmos3: real-time chunking is not verified for this family; drop policy_extras.rtc."
         )
     manifest = load_manifest_for_spec(spec)
-    _require_processors_in_weights_snapshot(manifest)
     plan = resolve_quant_plan(spec, manifest)
+    _require_processors_in_weights_snapshot(manifest, plan.variant_weights_uri)
     require_supported_dtype(plan, frozenset({"bf16", "fp32"}), "cosmos3")
     dtypes = {"bf16": torch.bfloat16, "fp32": torch.float32}
     if plan.dtype not in dtypes:
@@ -236,7 +243,7 @@ def _build_cosmos3(env_cfg: Any) -> _Cosmos3Adapter:
             "(declare quantization.dtype in the manifest)."
         )
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="cosmos3")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="cosmos3")
     # One snapshot holds weights + the processor JSONs + the tokenizer directory.
     ckpt = local_snapshot_dir(repo_id, revision=revision)
     for name in ("policy_preprocessor.json", "policy_postprocessor.json"):

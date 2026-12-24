@@ -25,6 +25,7 @@ from typing import Any, NamedTuple
 import structlog
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import QuantizationDtype
+from openral_rskill._vla_core import resolve_rskill_repo_revision, split_repo_revision
 from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
     manifest_checkpoints,
@@ -566,6 +567,11 @@ class QuantPlan(NamedTuple):
             what ``RSkillManifest.weights_uri_for`` returns for it; ``None`` =
             load the manifest's ``weights_uri`` (quantizing it at load when
             ``quantize``).
+        weights: The checkpoint :func:`resolve_quant_plan` checked, at the commit it checked
+            (``CheckedCheckpoint.source``). An adapter loads this one, through
+            :func:`checkpoint_to_load`; ``None`` from ``plan_quantization``.
+        base_weights: The same for the base model under an adapter
+            (``manifest.base_weights_uri``).
     """
 
     dtype: str | None
@@ -573,6 +579,8 @@ class QuantPlan(NamedTuple):
     source: str
     extra: Mapping[str, Any]
     variant_weights_uri: str | None = None
+    weights: str | None = None
+    base_weights: str | None = None
 
 
 def quantization_extra(manifest: Any | None) -> Mapping[str, Any]:
@@ -772,7 +780,8 @@ def resolve_quant_plan(
             (a ``model_id`` override, a machine-local directory, ``source_repo``).
 
     Returns:
-        A :class:`QuantPlan`.
+        A :class:`QuantPlan`. Its ``weights`` / ``base_weights`` are what to load: the commit
+        that was checked, where the manifest names a branch or no revision.
 
     Raises:
         ROSConfigError: Sub-16-bit weights requested, or a quantized checkpoint,
@@ -799,9 +808,52 @@ def resolve_quant_plan(
             or plan.variant_weights_uri
             or (str(bundled) if bundled is not None else manifest.weights_uri),
         )
-    for source in filter(None, sources):
-        require_pro_for_checkpoint(source, what=what)
-    return plan
+        if checkpoint and plan.variant_weights_uri not in (None, checkpoint) and not plan.quantize:
+            log.warning(
+                "quantization.variant_weights_not_loaded",
+                skill=getattr(manifest, "name", None),
+                dtype=plan.dtype,
+                variant=plan.variant_weights_uri,
+                loaded=checkpoint,
+            )
+    checked = [
+        require_pro_for_checkpoint(source, what=what).source for source in filter(None, sources)
+    ]
+    return plan._replace(
+        weights=checked[0] if checked else None,
+        base_weights=checked[1] if len(checked) > 1 else None,
+    )
+
+
+def checkpoint_to_load(
+    plan: QuantPlan, weights_uri: str, *, adapter_name: str
+) -> tuple[str, str | None]:
+    """``(repo or folder, revision)`` of the checkpoint an in-process adapter loads for ``plan``.
+
+    The one :func:`resolve_quant_plan` checked, so the check and the load cannot differ: the
+    selected variant's own checkpoint (ADR-0139), else the skill's, at the commit that was
+    checked. A plan that quantizes keeps the skill's checkpoint: OpenRAL Pro quantizes that
+    one at load, or finds the variant's pre-quantized pack itself.
+
+    Args:
+        plan: What :func:`resolve_quant_plan` returned, without a ``checkpoint`` of its own.
+        weights_uri: The bare rSkill reference (``spec.weights_uri``).
+        adapter_name: Names the adapter in the errors.
+
+    Raises:
+        ROSConfigError: As ``resolve_rskill_repo_revision``, or the variant's ``local://``
+            folder does not exist.
+    """
+    # Also the provenance check and the warning for an unpinned skill.
+    repo, revision = resolve_rskill_repo_revision(weights_uri, adapter_name=adapter_name)
+    if plan.quantize or plan.weights is None:
+        return repo, revision
+    if not plan.weights.startswith("local://"):
+        return split_repo_revision(plan.weights.removeprefix("hf://"))
+    folder = Path(plan.weights.removeprefix("local://")).resolve()
+    if not folder.exists():
+        raise ROSConfigError(f"{adapter_name}: {plan.weights} is not on disk (looked at {folder})")
+    return str(folder), None
 
 
 def require_supported_dtype(plan: QuantPlan, supported: frozenset[str], family: str) -> None:
@@ -1004,6 +1056,7 @@ __all__ = [
     "WEIGHTS_FILE",
     "BufferRebuilder",
     "KeyMap",
+    "checkpoint_to_load",
     "default_dtype_for_device",
     "expand_covered_keys_via_tied_storage",
     "normalise_manifest_dtype",

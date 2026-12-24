@@ -198,7 +198,9 @@ class Sam2Segmenter:
         """Load torch + transformers and the model/processor on first use."""
         if self._model is not None:
             return
-        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self._weights_source = require_pro_for_checkpoint(
+            self._weights_source, what=f"rSkill {self._model_id!r}"
+        ).source
         try:
             import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
             from transformers import Sam2Model, Sam2Processor  # noqa: PLC0415

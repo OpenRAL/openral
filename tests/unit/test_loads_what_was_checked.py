@@ -1,0 +1,283 @@
+"""A load opens the checkpoint the Pro 8-bit rule checked: the same repo, the same commit.
+
+The Hub client is the real one on a loopback Hub, whose ``main`` moves to a second commit as
+soon as the check has read the file list. The checkpoints hold no loadable model, so each load
+stops at the config; which commit it asked for is what counts.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from openral_core import VLASpec
+from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import load_rskill_manifest
+from openral_rskill.quantization_gate import (
+    pro_quantization_installed,
+    require_pro_for_checkpoint,
+)
+from openral_sim._quantization import checkpoint_to_load, resolve_quant_plan, resolve_weights_files
+from openral_sim.registry import POLICIES
+from safetensors.numpy import save
+
+from tests.unit.fakes.fake_hub import FakeHub, fake_hub, use_hub
+
+pytestmark = pytest.mark.skipif(
+    pro_quantization_installed(), reason="OpenRAL Pro is installed: 8-bit weights are allowed"
+)
+
+_REPO = "lerobot/smolvla_libero"
+_CHECKED, _MOVED = "a" * 40, "b" * 40
+_FP16 = save({"q.weight": np.ones((8, 8), np.float16)})
+_INT8 = save({"q.weight": np.ones((8, 8), np.int8)})
+_CONFIG = b'{"type": "no such policy", "hidden_size": "no such size", "text_config": 1}'
+_PROCESSORS = {
+    f"{name}processor_uri": f"hf://{_REPO}@{_CHECKED}/policy_{name}processor.json"
+    for name in ("pre", "post")
+}
+
+
+@pytest.fixture
+def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeHub]:
+    files = {"model.safetensors": _FP16, "config.json": _CONFIG}
+    with fake_hub(_REPO, _CHECKED, files) as served:
+        served.commits[_MOVED] = {**files, "model.safetensors": _INT8}
+        served.moves_to = _MOVED
+        use_hub(served.url, tmp_path / "hub", monkeypatch)
+        yield served
+
+
+def _skill(folder: Path, name: str, **changes: Any) -> str:
+    """A copy of an in-tree rSkill with other weights, as the reference to load it by."""
+    manifest = yaml.safe_load(Path(f"rskills/{name}/rskill.yaml").read_text())
+    folder.mkdir(exist_ok=True)
+    (folder / "rskill.yaml").write_text(yaml.safe_dump({**manifest, **changes}))
+    return str(folder)
+
+
+@pytest.mark.parametrize("source", [_REPO, f"hf://{_REPO}", f"hf://{_REPO}@main"])
+def test_the_check_answers_with_the_commit_it_read(hub: FakeHub, source: str) -> None:
+    checked = require_pro_for_checkpoint(source, what="a branch")
+    assert checked == (f"{source.partition('@')[0]}@{_CHECKED}", True)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        require_pro_for_checkpoint(source, what="after the branch moved")
+
+
+def test_an_offline_start_loads_the_commit_the_first_start_noted(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = require_pro_for_checkpoint(_REPO, what="first start")
+    repo, _, commit = first.source.partition("@")
+    resolve_weights_files(repo, revision=commit)
+    hub.main = _MOVED
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    assert require_pro_for_checkpoint(_REPO, what="second start").source == first.source
+
+
+def test_nothing_reachable_and_nothing_cached_is_not_a_finished_check(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    for source in (_REPO, f"{_REPO}@{_CHECKED}"):
+        assert require_pro_for_checkpoint(source, what="offline") == (source, False)
+
+
+def test_the_streaming_loader_opens_the_checked_commit(hub: FakeHub, tmp_path: Path) -> None:
+    """π0.5 streams the shards itself; it resolved the branch again and got int8 weights."""
+    skill = _skill(tmp_path / "skill", "pi05-libero-int8", weights_uri=f"hf://{_REPO}")
+    spec = VLASpec(id="pi05", weights_uri=skill, extra={"dtype": "bf16"})
+    plan = resolve_quant_plan(spec, load_rskill_manifest(skill))
+    repo, revision = checkpoint_to_load(plan, skill, adapter_name="π0.5")
+    (path,) = resolve_weights_files(repo, revision=revision)
+    assert Path(path).read_bytes() == _FP16
+
+
+_POLICIES = {
+    "act": "act-libero",
+    "diffusion": "diffusion-pusht",
+    "smolvla": "smolvla-libero",
+    "xvla": "xvla-libero",
+    "pi05": "pi05-libero-int8",
+    "cosmos3": "cosmos3-edge-libero-bf16",
+    "lingbot_vla_v2": "lingbot-vla-v2-robotwin-bf16",
+    "gr00t": "gr00t-n17-libero",
+}
+
+
+def _load(family: str, skill: str) -> None:
+    """Build the policy up to the config that names no policy."""
+    scene = SimpleNamespace(cameras=None, observation_height=64, observation_width=64)
+    env = SimpleNamespace(
+        vla=VLASpec(id=family, weights_uri=skill, device="cpu"),
+        scene=scene,
+        task=None,
+        robot_description=None,
+    )
+    with pytest.raises(Exception) as caught:  # each library's own error
+        POLICIES.get(family)(env)
+    if isinstance(caught.value, ImportError) or "install with" in str(caught.value):
+        pytest.skip(f"{family}: {caught.value}")
+
+
+@pytest.mark.parametrize("family", _POLICIES)
+def test_a_policy_loads_the_commit_that_was_checked(
+    hub: FakeHub, tmp_path: Path, family: str
+) -> None:
+    unpinned = {k: uri.replace(f"@{_CHECKED}", "") for k, uri in _PROCESSORS.items()}
+    changes = {"weights_uri": f"hf://{_REPO}", "processors": unpinned}
+    _load(family, _skill(tmp_path / "skill", _POLICIES[family], **changes))
+    assert hub.main == _MOVED  # the check has read the file list
+    assert {commit for repo, commit in hub.served if repo == _REPO} == {_CHECKED}
+
+
+@pytest.mark.parametrize("family", _POLICIES)
+def test_a_policy_loads_the_variant_that_was_checked(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    """The check read the variant's own checkpoint; the load took the skill's default one."""
+    name = _POLICIES[family]
+    dtype = str(load_rskill_manifest(f"rskills/{name}").quantization.dtype.value)
+    dtype = "bf16" if dtype == "int8" else dtype
+    skill = _skill(
+        tmp_path / "skill",
+        name,
+        weights_uri="hf://lerobot/the_default",
+        processors=_PROCESSORS,
+        quantization={
+            "dtype": "fp16",
+            "variants": {dtype: {"weights_uri": f"hf://{_REPO}@{_CHECKED}"}},
+        },
+    )
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", dtype)
+    _load(family, skill)
+    asked = {repo for repo, _ in hub.served}
+    assert _REPO in asked
+    assert "lerobot/the_default" not in asked
+
+
+@pytest.mark.parametrize("variant", [False, True], ids=["branch", "variant"])
+def test_nat_vla_builds_from_what_was_checked(
+    hub: FakeHub,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    events_of: Any,
+    variant: bool,
+) -> None:
+    """Its load stops at the tokenizer, before the weights, so the event before that counts."""
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
+    events = events_of("openral_sim.policies.nat_vla._log")
+    changes: dict[str, Any] = {"weights_uri": f"hf://{_REPO}"}
+    if variant:
+        own = {"bf16": {"weights_uri": f"hf://{_REPO}@{_CHECKED}"}}
+        changes = {
+            "weights_uri": "hf://lerobot/the_default",
+            "quantization": {"dtype": "fp16", "variants": own},
+        }
+    _load("nat_vla", _skill(tmp_path / "skill", "nat-vla-so101-pretrained-bf16", **changes))
+    (load,) = [event for event in events if event["event"] == "nat_vla.load"]
+    assert (load["repo"], load["revision"]) == (_REPO, _CHECKED)
+
+
+def _recorder(folder: Path) -> tuple[Path, Path]:
+    """An interpreter that only notes its arguments, and the file it notes them in."""
+    python, noted = folder / "python", folder / "arguments"
+    python.write_text(f'#!/bin/sh\necho "$@" > {noted}\nexit 1\n')
+    python.chmod(0o755)
+    return python, noted
+
+
+@pytest.mark.parametrize(
+    ("family", "skill", "cameras"),
+    [
+        ("rldx", "rldx1-ft-libero-nf4", 2),
+        ("lingbot_vla", "lingbot-vla-4b-robotwin", 3),
+        ("internvla_n1", "rskill-internvla_n1-mobile_base-vln", 1),
+    ],
+)
+def test_a_sidecar_is_told_to_load_the_commit_that_was_checked(
+    hub: FakeHub,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    family: str,
+    skill: str,
+    cameras: int,
+) -> None:
+    """The interpreter that runs the launcher only notes the arguments and exits.
+
+    RLDX would first install its sidecar; with auto-spawn off its error shows the command.
+    """
+    monkeypatch.setenv("OPENRAL_RLDX_AUTO_SPAWN", "0")
+    python, noted = _recorder(tmp_path)
+    monkeypatch.setattr(sys, "executable", str(python))
+    reference = _skill(tmp_path / "skill", skill, weights_uri=f"hf://{_REPO}")
+    slots = [f"camera{i + 1}" for i in range(cameras)]
+    scene = SimpleNamespace(id="scene", cameras=slots, backend_options={})
+    env = SimpleNamespace(
+        vla=VLASpec(id=family, weights_uri=reference, extra={"camera_keys": slots}),
+        scene=scene,
+        sensors=[],
+        robot_description=None,
+    )
+    with pytest.raises(ROSConfigError) as caught:
+        POLICIES.get(family)(env).reset()
+    assert _CHECKED in (noted.read_text() if noted.exists() else str(caught.value))
+
+
+_BACKENDS = {
+    "sam3-locator": "detector",
+    "omdet-turbo-locator": "detector",
+    "rskill-sam2_1-any-grasped_object_mask": "segmenter",
+    "sam3-grasped-object-mask": "segmenter",
+    "qwen35-4b-nf4": "vlm",
+    "robometer-4b": "reward",
+    "topreward-qwen3vl-4b-nf4": "reward",
+}
+
+
+@pytest.mark.parametrize("skill", _BACKENDS)
+def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skill: str) -> None:
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+    from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
+    from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
+    from openral_runner.backends.reward.robometer_reward import build_reward_monitor
+
+    manifest = load_rskill_manifest(f"rskills/{skill}")
+    manifest = manifest.model_copy(update={"weights_uri": f"hf://{_REPO}"})
+    build: Any = {
+        "detector": lambda: build_manifest_detector(manifest)[0],
+        "segmenter": lambda: build_manifest_segmenter(manifest),
+        "vlm": lambda: build_scene_vlm(manifest),
+        "reward": lambda: build_reward_monitor(manifest),
+    }[_BACKENDS[skill]]
+    backend = build()
+    backend._auto_spawn = False  # the VLM: no sidecar process
+    with pytest.raises(Exception):  # noqa: B017  # reason: each library's own error
+        backend._ensure_ready()
+    assert {commit for repo, commit in hub.served if repo == _REPO} == {_CHECKED}
+    if _BACKENDS[skill] == "vlm":
+        assert backend._weights_source == f"{_REPO}@{_CHECKED}"
+
+
+def test_the_depth_launcher_passes_the_commit_that_was_checked(
+    hub: FakeHub, tmp_path: Path
+) -> None:
+    """In a process of its own, since the launcher replaces itself with the sidecar."""
+    python, noted = _recorder(tmp_path)
+    skill = _skill(tmp_path / "skill", "rskill-da3_small-any-depth", weights_uri=f"hf://{_REPO}")
+    argv = ["depth", "--manifest", f"{skill}/rskill.yaml", "--port", "1"]
+    code = (
+        f"import runpy, sys; sys.argv, sys.executable = {argv!r}, {str(python)!r}; "
+        "runpy.run_path('tools/depth_estimator_sidecar.py', run_name='__main__')"
+    )
+    env = {**os.environ, "HF_ENDPOINT": hub.url, "HF_HUB_CACHE": str(tmp_path / "hub")}
+    subprocess.run([sys.executable, "-c", code], env={**env, "HF_HUB_OFFLINE": "0"}, check=False)
+    assert _CHECKED in noted.read_text()
