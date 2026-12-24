@@ -26,6 +26,7 @@ benchmarks describe its declared dtype (CLAUDE.md §1.4).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Iterable, Mapping
@@ -328,7 +329,9 @@ def _checkpoint_config(  # noqa: PLR0911  # reason: one return per place it can 
     try:
         import httpx  # noqa: PLC0415  # reason: optional at import, comes with huggingface_hub
         from huggingface_hub import (  # noqa: PLC0415  # reason: optional at import
+            get_hf_file_metadata,
             hf_hub_download,
+            hf_hub_url,
             try_to_load_from_cache,
         )
         from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
@@ -341,6 +344,13 @@ def _checkpoint_config(  # noqa: PLR0911  # reason: one return per place it can 
         return None, False
     name = f"{subfolder}/{file}" if subfolder else file
     try:
+        if _COMMIT_SHA.fullmatch(revision):
+            known = try_to_load_from_cache(repo, name, revision=revision)
+            if known is not None:  # its path, or the note that the commit has no such file
+                return (_read_config(Path(known)) if isinstance(known, str) else None), True
+        # Without an answer the download would ask six times, for 23 s.
+        with contextlib.suppress(EntryNotFoundError):  # the download notes that in the cache
+            get_hf_file_metadata(hf_hub_url(repo, name, revision=revision or None))
         downloaded = hf_hub_download(repo, name, revision=revision or None)
     except (httpx.HTTPError, OSError, EntryNotFoundError, HFValidationError) as exc:
         if isinstance(exc, (EntryNotFoundError, HFValidationError)) and not isinstance(

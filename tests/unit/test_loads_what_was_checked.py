@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Iterator
 from pathlib import Path
@@ -30,6 +31,7 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill import local_snapshot_dir, quantization_gate
 from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import (
+    _checkpoint_config,
     pro_quantization_installed,
     require_pro_for_checkpoint,
 )
@@ -714,3 +716,18 @@ def test_a_transformers_policy_finishes_the_check_before_it_loads(
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
     message = _load(str(family), _skill(tmp_path / "skill", skill, **changes))
     assert "could not be checked for weights of 8 bits" in message
+
+
+def test_a_hub_that_does_not_answer_is_asked_once(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each description file missing from the cache took six attempts and 23 s."""
+    source = f"{_REPO}@{_CHECKED}"
+    assert _checkpoint_config(source) == (json.loads(_CONFIG), True)
+    assert _checkpoint_config(source, file="adapter_config.json") == (None, True)
+    use_hub("http://127.0.0.1:9", tmp_path / "hub", monkeypatch)
+    start = time.monotonic()
+    assert _checkpoint_config(source) == (json.loads(_CONFIG), True)
+    assert _checkpoint_config(source, file="adapter_config.json") == (None, True)  # noted
+    assert _checkpoint_config(source, file="processor_config.json") == (None, False)
+    assert time.monotonic() - start < 5
