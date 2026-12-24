@@ -47,6 +47,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -65,6 +66,8 @@ from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRu
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
+
+from openral_cli._launch_guard import _same, _stat
 
 if TYPE_CHECKING:
     from openral_core import (
@@ -2980,6 +2983,10 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
     as ``[RTPS_TRANSPORT_SHM Error] Failed init_port
     fastrtps_port7000`` on the safety_kernel, slam_toolbox,
     prompt_router, etc.
+
+    Raises:
+        ROSConfigError: The graph is another running deploy's, or a leftover safety process
+            did not end (``_stop_leftover_graph``).
     """
     if os.environ.get("OPENRAL_SKIP_ORPHAN_REAP") == "1":
         # Parallel workers (``tools/ceiling_battery.sh``) share a host and an
@@ -2999,7 +3006,7 @@ def _reap_orphans_with_log(hal_mode: str = "sim", robot_id: str = "") -> None:
     env = os.environ.copy()
     _confine_launch_scope(env, hal_mode=hal_mode, robot_id=robot_id)
     env[GRAPH_ROOT_ENV] = str(repo_root_from(Path(__file__)))
-    killed = _kill_orphan_openral_graph_processes(env)
+    killed = _stop_leftover_graph(env)
     if killed:
         _console.print(
             f"[yellow]reaped {killed} orphan openral-graph process(es) from a prior run[/yellow]"
@@ -3118,6 +3125,11 @@ def _cmdline_is_openral_graph_process(cmdline: str) -> bool:
 GRAPH_ROOT_ENV: Final[str] = "OPENRAL_DEPLOY_GRAPH_ROOT"
 
 
+#: Set by ``_run_launch`` on its launch's environment: ``<pid>:<start time>`` of the CLI. While
+#: that process runs, no other deploy takes the graph for a crashed one's leftover.
+DEPLOY_OWNER_ENV: Final[str] = "OPENRAL_DEPLOY_OWNER"
+
+
 def _graph_identity(env: Mapping[str, str]) -> tuple[str, str]:
     """``(ROS_DOMAIN_ID, checkout)`` a graph launched with ``env`` runs under."""
     root = env.get(GRAPH_ROOT_ENV) or str(repo_root_from(Path(__file__)))
@@ -3135,7 +3147,10 @@ def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
 
 
 def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -> int:
-    """SIGKILL orphaned openral-graph processes from a prior ``openral deploy sim``.
+    """SIGKILL what is left of this CLI's own graph once its launch has ended.
+
+    The sweep at a deploy's *start* is ``_stop_leftover_graph``. A member another running
+    ``openral deploy`` started (``DEPLOY_OWNER_ENV``) is never touched.
 
     A graceful ``Ctrl-C`` doesn't always propagate through ``ros2
     launch`` to every child — under load, the launch dispatcher
@@ -3160,46 +3175,123 @@ def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -
     SIGKILL failures (permission denied, race) are silently
     skipped. Returns the count of processes killed for logging.
     """
+    killed = 0
+    # The robot's HAL before what supervises it.
+    for member in sorted(_graph_members(env), key=lambda m: m.supervises):
+        if not member.owned:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(member.pid, signal.SIGKILL)
+                killed += 1
+    return killed
+
+
+#: Graph members that may stop the robot: never SIGKILLed while a new deploy starts.
+_SUPERVISOR_NEEDLES: Final = ("/safety_kernel_node", "deadman_watchdog_node.py")
+
+
+@dataclass(frozen=True)
+class _GraphMember:
+    """A running process of this domain's and checkout's deploy graph."""
+
+    pid: int
+    start: int  # clock ticks: with ``pid``, one process and not a later one
+    cmdline: str
+    owned: bool  # another ``openral deploy`` that still runs started it
+
+    @property
+    def supervises(self) -> bool:
+        return any(needle in self.cmdline for needle in _SUPERVISOR_NEEDLES)
+
+    @property
+    def runs(self) -> bool:
+        return _same(self.pid, self.start)
+
+
+def _has_live_owner(entry: Path) -> bool:
+    """Whether another live deploy started ``/proc/<pid>`` (``DEPLOY_OWNER_ENV``)."""
+    try:
+        pairs = (entry / "environ").read_bytes().decode(errors="replace").split("\x00")
+        owner = dict(kv.split("=", 1) for kv in pairs if "=" in kv).get(DEPLOY_OWNER_ENV, "")
+        # In another container the owner's pid means nothing here; its graph ends with it.
+        if os.readlink(entry / "ns/pid") != os.readlink("/proc/self/ns/pid"):
+            return True
+        pid, start = map(int, owner.split(":"))
+    except (OSError, ValueError):
+        return False  # gone, or not tagged: an older CLI's
+    return pid != os.getpid() and _same(pid, start)
+
+
+def _graph_members(env: Mapping[str, str] | None = None) -> list[_GraphMember]:
+    """This user's processes of the graph ``env`` (default: the CLI's own) launches."""
     proc_root = Path("/proc")
     if not proc_root.is_dir():
         # No procfs (macOS dev hosts) — nothing to sweep. Deployment
         # targets are Linux; on Darwin the reap is a no-op rather than a
         # FileNotFoundError crash inside _run_launch.
-        return 0
+        return []
     me = os.getuid()
     identity = _graph_identity(os.environ if env is None else env)
-    killed = 0
+    members = []
     for entry in proc_root.iterdir():
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        if pid == os.getpid():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
             continue
         try:
-            st = entry.stat()
-        except (FileNotFoundError, PermissionError):
+            if entry.stat().st_uid != me:
+                continue  # other users' processes are not ours to kill
+            raw = (entry / "cmdline").read_bytes()
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
-        if st.st_uid != me:
-            continue  # other users' processes are not ours to kill
-        try:
-            cmdline = (
-                (entry / "cmdline")
-                .read_bytes()
-                .replace(b"\x00", b" ")
-                .decode(
-                    errors="replace",
-                )
-            )
-        except (FileNotFoundError, PermissionError):
-            continue
+        cmdline = raw.replace(b"\x00", b" ").decode(errors="replace")
         if not _cmdline_is_openral_graph_process(cmdline):
             continue
         if _proc_identity(entry) != identity:
             continue  # another graph's (domain or checkout), or untagged
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(pid, signal.SIGKILL)
-            killed += 1
-    return killed
+        stat = _stat(int(entry.name))
+        if stat is not None:
+            members.append(_GraphMember(int(entry.name), stat[1], cmdline, _has_live_owner(entry)))
+    return members
+
+
+def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> int:
+    """End what a crashed deploy left of this graph, before a new one starts; return the count.
+
+    A graph whose ``openral deploy`` still runs is no leftover: it is left alone and refused.
+    A leftover gets the stop a deploy's own end gives it: SIGINT, to its ``ros2 launch`` when
+    that still runs (which passes it on), then ``grace_s`` for the HAL to let go of the robot.
+    Only then is the rest SIGKILLed, and never the safety kernel or the deadman watchdog.
+
+    Raises:
+        ROSConfigError: Another deploy runs this graph, or a leftover safety kernel or
+            watchdog did not end. Nothing may start beside it.
+    """
+    leftover = _graph_members(env)
+    if owned := [m for m in leftover if m.owned]:
+        raise ROSConfigError(
+            f"another `openral deploy` already runs this robot's graph (pid {owned[0].pid}: "
+            f"{owned[0].cmdline[:120]}). Nothing was stopped. End that deploy first (Ctrl-C "
+            "where it runs)."
+        )
+
+    def ask(members: list[_GraphMember], signum: signal.Signals, wait_s: float) -> None:
+        for m in members:
+            if m.runs:
+                with contextlib.suppress(OSError):
+                    os.kill(m.pid, signum)
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline and any(m.runs for m in leftover):
+            time.sleep(0.1)
+
+    launches = [m for m in leftover if "deploy_e2e.launch.py" in m.cmdline]
+    ask(launches or leftover, signal.SIGINT, grace_s)
+    ask([m for m in leftover if not m.supervises], signal.SIGKILL, 1.0)
+    ask([m for m in leftover if m.supervises], signal.SIGINT, 5.0)
+    if stuck := [m for m in leftover if m.runs and m.supervises]:
+        raise ROSConfigError(
+            "a crashed deploy left a safety process that does not end: "
+            f"{', '.join(f'pid {m.pid} ({m.cmdline[:80].strip()})' for m in stuck)}. Check that "
+            "the robot stands still, end it by hand, then start again."
+        )
+    return len(leftover)
 
 
 def _terminate_launch_group(proc: subprocess.Popen[bytes], *, grace_s: float = 12.0) -> None:
@@ -3306,6 +3398,8 @@ def _run_launch(
     with no recorded returncode).
     """
     launch_tag = uuid.uuid4().hex
+    if (me := _stat(os.getpid())) is not None:  # no /proc, no sweep
+        env = {**env, DEPLOY_OWNER_ENV: f"{os.getpid()}:{me[1]}"}
     if orphan_guard:
         env = {**env, "OPENRAL_LAUNCH_TAG": launch_tag}  # _launch_guard.LAUNCH_TAG_ENV
     proc: subprocess.Popen[bytes] | None = None
@@ -4727,7 +4821,11 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
     # 11 GB download. See ``_preflight_scene_assets``.
     _preflight_scene_assets(config)
 
-    _reap_orphans_with_log()
+    try:
+        _reap_orphans_with_log()
+    except ROSConfigError as exc:
+        _console.print(f"[red]refusing to launch:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     # Probe the in-tree rSkill registry against this robot's
     # capabilities. If every capability-matching skill is blocked by a
