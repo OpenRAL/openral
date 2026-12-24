@@ -540,14 +540,8 @@ def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(
         local_snapshot_dir(_REPO, revision=_CHECKED)
 
 
-@pytest.mark.parametrize("branch", [None, "main"])
-def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
-    hub: FakeHub, tmp_path: Path, branch: str | None
-) -> None:
-    """Without ``embodiment_id.json`` lerobot takes the robot's id from a table of its own.
-
-    That a cached branch names the same commit says nothing about the files.
-    """
+def _gr00t_files() -> dict[str, bytes]:
+    """A raw GR00T N1.7 checkpoint, with a model of no size."""
     robot = "libero_sim"
     modalities = {
         "state": {"modality_keys": ["x"], "delta_indices": [0]},
@@ -562,7 +556,18 @@ def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
         "embodiment_id.json": {robot: 7},
     }
     small = {name: json.dumps(content).encode() for name, content in layout.items()}
-    hub.commits[_CHECKED] = {"model.safetensors": _FP16, **small}
+    return {"model.safetensors": _FP16, **small}
+
+
+@pytest.mark.parametrize("branch", [None, "main"])
+def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
+    hub: FakeHub, tmp_path: Path, branch: str | None
+) -> None:
+    """Without ``embodiment_id.json`` lerobot takes the robot's id from a table of its own.
+
+    That a cached branch names the same commit says nothing about the files.
+    """
+    hub.commits[_CHECKED] = _gr00t_files()
     skill = _skill(
         tmp_path / "skill",
         "gr00t-n17-libero",
@@ -577,6 +582,28 @@ def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
     local_snapshot_dir(_REPO, revision=_CHECKED)  # an earlier start: it leaves the file list
     hub.listing_status = 503
     assert "503" not in _load("gr00t", skill)  # lerobot's own error: this holds no model
+
+
+@pytest.mark.parametrize("start", ["offline", "a folder"])
+@pytest.mark.parametrize("ids", [None, {"another_robot": 3}])
+def test_gr00t_refuses_a_checkpoint_that_does_not_name_its_action_head(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str, ids: Any
+) -> None:
+    """Offline the Hub client takes its cache as it is, and a folder is not checked at all."""
+    files = _gr00t_files()
+    del files["embodiment_id.json"]
+    if ids is not None:
+        files["embodiment_id.json"] = json.dumps(ids).encode()
+    hub.commits[_CHECKED] = files
+    hub.moves_to = ""
+    folder = {Path(hf_hub_download(_REPO, name)).parent for name in files}.pop()
+    source = f"local://{folder}" if start == "a folder" else f"hf://{_REPO}"
+    skill = _skill(tmp_path / "skill", "gr00t-n17-libero", weights_uri=source, processors=None)
+    if start == "offline":
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    hub.listing_status = 503
+    assert "embodiment_id.json" in (message := _load("gr00t", skill)), message
+    assert "action head" in message
 
 
 def test_a_policy_that_opens_single_files_still_starts_from_them(hub: FakeHub) -> None:
