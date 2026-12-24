@@ -38,7 +38,7 @@ from typing import Any
 
 import rclpy
 from openral_core.ros_log_dir import writable_ros_log_dir
-from openral_core.ros_signals import hangup_as_terminate
+from openral_core.ros_signals import hangup_as_terminate, one_interrupt_per_burst
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 
@@ -280,18 +280,20 @@ def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_safety_watchdog hardware_estop_node``."""
     os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     hangup_as_terminate()  # a closed terminal: finish the stop, as after SIGTERM
-    rclpy.init(args=args)
-    try:
-        node = HardwareEstopNode()
+    # A second signal right behind the first must not end the process before the stop is out.
+    with one_interrupt_per_burst():
+        rclpy.init(args=args)
         try:
-            rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass  # context already shut down by the SIGINT handler
+            node = HardwareEstopNode()
+            try:
+                rclpy.spin(node)
+            except (KeyboardInterrupt, ExternalShutdownException):
+                pass  # context already shut down by the SIGINT handler
+            finally:
+                finish_stop(node._stop, args)  # the kernel may not have the last stop yet
+                node.destroy_node()
         finally:
-            finish_stop(node._stop, args)  # the kernel may not have the last stop yet
-            node.destroy_node()
-    finally:
-        rclpy.try_shutdown()  # idempotent — no-op if already shut down
+            rclpy.try_shutdown()  # idempotent — no-op if already shut down
     return 0
 
 

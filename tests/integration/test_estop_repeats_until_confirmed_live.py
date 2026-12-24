@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -249,3 +250,63 @@ def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> 
     finally:
         source.kill()
         source.wait()
+
+
+#: Seconds between the two signals, around the moments at which a stop was lost: most between
+#: 1.5 and 3 ms, some up to 20 ms (measured on a busy machine).
+_GAPS_S = (0.0005, 0.001, 0.0015, 0.002, 0.0025, 0.003, 0.006, 0.013)
+
+
+@pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
+@pytest.mark.parametrize("second", [signal.SIGINT, signal.SIGTERM], ids=lambda s: s.name)
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_a_second_signal_right_behind_the_first_does_not_lose_the_stop(
+    source: str, second: signal.Signals, rmw: str
+) -> None:
+    """A launch that passes Ctrl+C on next to the terminal sends two within a millisecond. The
+    second one landed between the end of ``rclpy.spin`` and the finisher, and ended the process
+    there. No kernel runs, so a source that goes on with its stop says at the end that nobody
+    confirmed it."""
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs.msg")
+    if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
+        pytest.skip(f"{rmw} is not installed")
+    children = [
+        subprocess.Popen(
+            # A goal and a stop of its own for each: a deadman that hears a stop does not fire.
+            [*_source_command(source), "--ros-args",
+             "-r", f"/goal_status:=/goal_status_{i}", "-r", f"/openral/estop:=/estop_{i}"],
+            env=_env(rmw), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        for i in range(len(_GAPS_S))
+    ]  # fmt: skip
+    lost = {}
+    # A source that never stops is killed, which ends the reading below.
+    guards = [threading.Timer(90.0, child.kill) for child in children]
+    try:
+        for guard in guards:
+            guard.start()
+        said = [""] * len(children)
+        for i, child in enumerate(children):
+            assert child.stdout is not None
+            while "safety.stop_unconfirmed" not in said[i]:  # it is stopping, and nobody answers
+                line = child.stdout.readline()
+                assert line, said[i]
+                said[i] += line
+        for child, gap_s in zip(children, _GAPS_S, strict=True):
+            child.send_signal(signal.SIGINT)
+            due = time.perf_counter() + gap_s
+            while time.perf_counter() < due:  # sleep() is not this exact
+                pass
+            child.send_signal(second)
+        for child, gap_s in zip(children, _GAPS_S, strict=True):
+            rest, _ = child.communicate(timeout=60)
+            # Not the exit code: rclpy may raise out of spin() when the signal closes its context.
+            if "safety.stop_abandoned" not in rest:
+                lost[gap_s] = (child.returncode, rest[-1500:])
+    finally:
+        for guard, child in zip(guards, children, strict=True):
+            guard.cancel()
+            child.kill()
+            child.wait()
+    assert not lost

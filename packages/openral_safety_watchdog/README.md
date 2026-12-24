@@ -47,7 +47,8 @@ sent once.
   most 4 s (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after that). Then
   `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
   exits up to about 4.5 s later than without a stop pending. A kernel that comes up later still
-  is not latched.
+  is not latched. A second signal right behind the first (within 1 s) counts as the same one
+  (`openral_core.ros_signals.one_interrupt_per_burst`).
 - **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a
   deadman started by hand therefore ends its watch, also while a goal runs: the arm goes on and
   nobody watches it. `nohup` keeps it running. In a deploy the whole graph goes down with it.
