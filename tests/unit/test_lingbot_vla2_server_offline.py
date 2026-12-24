@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from huggingface_hub import constants
@@ -193,6 +194,6 @@ def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
             POLICIES.get(policy)(_env(policy, str(wanted)))
     finally:
         monkeypatch.setenv(f"{prefix}_CKPT", str(other))
-        adapter = POLICIES.get(policy)(_env(policy, str(wanted)))
+        adapter: Any = POLICIES.get(policy)(_env(policy, str(wanted)))
         adapter._client.call("close")
         sidecar.join(timeout=10)
