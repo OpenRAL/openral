@@ -322,6 +322,7 @@ class _Node:
     outputs: list[str] = field(default_factory=list)
     tensor: _Buffer | None = None
     graphs: list[_Buffer] = field(default_factory=list)
+    scan_inputs: int = 0  # a Scan's inputs after its states
 
 
 def _node(scan: _Scan, buf: _Buffer) -> _Node:
@@ -337,12 +338,27 @@ def _node(scan: _Scan, buf: _Buffer) -> _Node:
             case 7:
                 node.domain = scan.text(value)
             case 5:
+                attribute, number_value = "", 0
                 for attr_number, attr_value in scan.fields(value):
-                    if attr_number == 5:  # noqa: PLR2004  # reason: AttributeProto.t
+                    if attr_number == 1:
+                        attribute = scan.text(attr_value)
+                    elif attr_number == 3 and isinstance(attr_value, int):  # noqa: PLR2004  # reason: AttributeProto.i
+                        number_value = attr_value
+                    elif attr_number == 5:  # noqa: PLR2004  # reason: AttributeProto.t
                         node.tensor = attr_value
                     elif attr_number in (6, 11):  # AttributeProto.g, .graphs
                         node.graphs.append(attr_value)
+                if attribute == "num_scan_inputs":
+                    node.scan_inputs = number_value
     return node
+
+
+def _any_of(sources: Sequence[_Stored | None]) -> _Stored | None:
+    """What a value is that comes from one of ``sources``: one low-bit weight is enough."""
+    low = [s for s in sources if s is not None and s.low_bit is not None]
+    if low:
+        return min(low, key=lambda s: (s.single, s.looked_up))
+    return None if None in sources else sources[0]
 
 
 def _scan_bodies(
@@ -350,22 +366,31 @@ def _scan_bodies(
 ) -> None:
     """Follow stored tensors into a node's body graphs, and those the bodies hand back out."""
     first, skipped = _BODIES.get(node.op, (None, 0))
-    returned: list[list[_Stored | None]] = []
-    for graph in node.graphs:
-        given = [] if first is None else [stored.get(name) for name in node.inputs[first:]]
-        outputs = _scan_graph(
-            scan, graph, ChainMap({}, stored), depth + 1, [None] * (first or 0) + given
-        )
-        returned.append(outputs[skipped:])
+    given = [] if first is None else [stored.get(name) for name in node.inputs[first:]]
+    carried = max(0, len(given) - node.scan_inputs)  # the states of a Loop or a Scan
+    while True:
+        returned = [
+            _scan_graph(
+                scan, graph, ChainMap({}, stored), depth + 1, [None] * (first or 0) + given
+            )[skipped:]
+            for graph in node.graphs
+        ]
+        # A state holds what it started with, also when the body never runs, or what a pass
+        # returned. Repeated until no pass brings anything new: a state only ever gets lower.
+        states = [
+            _any_of([state, *(outputs[index] for outputs in returned if index < len(outputs))])
+            for index, state in enumerate(given[:carried])
+        ]
+        if states == given[:carried]:
+            break
+        given[:carried] = states
     if node.op not in _BODIES:
         return
-    for output, sources in zip(node.outputs, zip(*returned, strict=False), strict=False):
-        # One branch that returns a low-bit weight is enough: it runs in that branch.
-        low = [s for s in sources if s is not None and s.low_bit is not None]
-        low.sort(key=lambda s: (s.single, s.looked_up))
-        whole = [s for s in sources if s is not None]
-        if low or len(whole) == len(sources):
-            stored[output] = (low or whole)[0]
+    results = [_any_of(sources) for sources in zip(*returned, strict=False)]
+    results[:carried] = states
+    for output, result in zip(node.outputs, results, strict=False):
+        if result is not None:
+            stored[output] = result
 
 
 def _scan_nodes(  # noqa: PLR0912  # reason: one linear walk, a branch per operator class

@@ -341,6 +341,73 @@ def test_a_weight_that_goes_through_a_loop_is_found(tmp_path: Path, read_inside:
     assert low_bit_onnx_weights(model) == {"wq": "int8"}
 
 
+@pytest.mark.parametrize("op", ["Loop", "Scan"])
+@pytest.mark.parametrize("states", ["replaced", "swapped", "handed-on"])
+def test_a_weight_that_only_some_passes_of_a_loop_hold_is_found(
+    tmp_path: Path, op: str, states: str
+) -> None:
+    """A body that never runs returns the first states, and a second pass reads what the first
+    one returned."""
+    info = helper.make_tensor_value_info
+    int8, bool_ = TensorProto.INT8, TensorProto.BOOL
+    # Three states, so that a weight needs three passes to reach the one that is read.
+    outs = {"replaced": ["z", "z", "z"], "swapped": ["b", "a", "z"], "handed-on": ["b", "c", "z"]}
+    nodes = [
+        helper.make_node("Identity", [name], [f"{state}_out"])
+        for state, name in zip("abc", outs[states], strict=True)
+    ]
+    read_inside = states != "replaced"
+    if read_inside:
+        nodes += [
+            helper.make_node("Cast", ["a"], ["w"], to=TensorProto.FLOAT),
+            helper.make_node("MatMul", ["x", "w"], ["product"]),
+        ]
+    before: list[Any] = [info("i", TensorProto.INT64, []), info("go", bool_, [])]
+    more: list[Any] = [helper.make_node("Identity", ["go"], ["go_out"])]
+    is_loop = op == "Loop"
+    body = helper.make_graph(
+        [*(more if is_loop else []), *nodes],
+        "body",
+        [
+            *(before if is_loop else []),
+            *(info(state, int8, [8, 8]) for state in "abc"),
+            *([] if is_loop else [info("row", TensorProto.FLOAT, [8])]),
+        ],
+        [
+            *([info("go_out", bool_, [])] if is_loop else []),
+            *(info(f"{state}_out", int8, [8, 8]) for state in "abc"),
+        ],
+    )
+    first = {
+        "replaced": ["wq", "z", "z"],
+        "swapped": ["z", "wq", "z"],
+        "handed-on": ["z", "z", "wq"],
+    }
+    lasts = ["a_last", "b_last", "c_last"]
+    node = (
+        helper.make_node("Loop", ["", "flag", *first[states]], lasts, body=body)
+        if is_loop
+        else helper.make_node("Scan", [*first[states], "x"], lasts, body=body, num_scan_inputs=1)
+    )
+    after = [
+        helper.make_node("Cast", ["a_last"], ["w_float"], to=TensorProto.FLOAT),
+        helper.make_node("MatMul", ["x", "w_float"], ["y"]),
+    ]
+    inputs, outputs = _in_and_out()
+    model = _save(
+        tmp_path / "states.onnx",
+        [
+            helper.make_node("Cast", ["x"], ["z"], to=int8),  # made at run time, not stored
+            node,
+            *([helper.make_node("Identity", ["x"], ["y"])] if read_inside else after),
+        ],
+        inputs,
+        outputs,
+        [numpy_helper.from_array(np.ones((8, 8), np.int8), "wq")],
+    )
+    assert low_bit_onnx_weights(model) == {"wq": "int8"}
+
+
 @pytest.mark.parametrize(
     "content", [b"", b"not a model at all", b"\x18\x00\x00\x00ORTM" + b"\0" * 64]
 )
