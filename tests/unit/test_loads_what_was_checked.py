@@ -456,3 +456,22 @@ def test_a_folder_without_one_of_its_shards_is_not_a_finished_check(tmp_path: Pa
     assert require_pro_for_checkpoint(str(tmp_path), what="all of it").finished
     missing = f"local://{tmp_path / 'later'}"
     assert not require_pro_for_checkpoint(missing, what="not there yet").finished
+
+
+def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub) -> None:
+    """Reading one file leaves a folder; without a file list the client returned that folder."""
+    hf_hub_download(_REPO, "config.json", revision=_CHECKED)
+    hub.listing_status = 503
+    with pytest.raises(httpx.HTTPError):
+        local_snapshot_dir(_REPO, revision=_CHECKED)
+    index = json.dumps(
+        {"weight_map": {"q.weight": "part-1.safetensors", "r": "part-2.safetensors"}}
+    )
+    shards = {"part-1.safetensors": _FP16, "part-2.safetensors": _FP16}
+    hub.commits[_MOVED] = {"model.safetensors.index.json": index.encode(), **shards}
+    for name in ("model.safetensors.index.json", "part-1.safetensors"):
+        hf_hub_download(_REPO, name, revision=_MOVED)
+    with pytest.raises(httpx.HTTPError):
+        local_snapshot_dir(_REPO, revision=_MOVED)
+    folder = Path(hf_hub_download(_REPO, "part-2.safetensors", revision=_MOVED)).parent
+    assert local_snapshot_dir(_REPO, revision=_MOVED) == str(folder)

@@ -1458,7 +1458,7 @@ def local_snapshot_dir(
     LIBERO checkpoint, 2026-09-23). A directory is returned as is — it is
     already the pinned snapshot, so ``revision`` has nothing to add — and a
     repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded. When the
-    Hub does not answer, the cached snapshot is used and logged.
+    Hub does not answer, a complete cached snapshot is used and logged.
 
     Args:
         repo_id: Hub repo id, or a local checkpoint directory.
@@ -1501,10 +1501,35 @@ def local_snapshot_dir(
             folder = str(snapshot_download(**{**extra, "local_files_only": True}))
         except LocalEntryNotFoundError:
             raise exc from None
+        if not _cached_in_full(folder, repo_id, extra.get("cache_dir")):
+            raise
         structlog.get_logger("openral_rskill._vla_core").warning(
             "rskill.hub_unavailable_using_cache", repo=repo_id, revision=revision, reason=repr(exc)
         )
         return folder
+
+
+def _cached_in_full(folder: str, repo_id: str, cache_dir: str | None) -> bool:
+    """Whether a cached snapshot is known to be whole, not a part that some file reads left.
+
+    ``snapshot_download`` compares it with the cached file list. Without one it answers with
+    whatever is there; then every shard of the weights has to be.
+    """
+    from pathlib import Path
+
+    from openral_rskill.quantization_gate import _weights_present
+
+    root = Path(folder)
+    try:
+        from huggingface_hub import get_cached_repo_tree  # absent from older clients
+        from huggingface_hub.errors import CachedRepoTreeNotFoundError
+    except ImportError:
+        return _weights_present(root, "", loader="transformers")
+    try:
+        get_cached_repo_tree(repo_id, revision=root.name, cache_dir=cache_dir)
+    except CachedRepoTreeNotFoundError:
+        return _weights_present(root, "", loader="transformers")
+    return True
 
 
 def split_repo_revision(ref: str) -> tuple[str, str | None]:
