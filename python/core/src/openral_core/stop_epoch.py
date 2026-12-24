@@ -96,7 +96,7 @@ class StopEpochGate:
         Always past the newest epoch heard: that status or release may predate this stop, and
         the kernel's own count may run ahead of the copies that reached this node.
         """
-        self._floor += 1
+        self._floor = max(self._floor, self._kernel) + 1
         self._holds_stop = True
 
     def note_status(self, *, latched: bool, stop_epoch: int) -> bool:

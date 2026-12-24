@@ -100,6 +100,16 @@ def test_a_stop_counts_past_a_latched_status_that_ran_ahead_of_it() -> None:
     assert not gate.accept_release(BASE + 20)
 
 
+def test_a_stop_counts_past_a_kernel_restarted_while_another_was_held() -> None:
+    gate = _gate()
+    gate.note_stop()
+    gate.note_status(latched=False, stop_epoch=BASE + 5000)  # restarted: it holds no stop
+    gate.note_stop()  # the new kernel missed this one
+    assert gate.unheard_floor(latched=True) == BASE + 5001
+    assert not gate.accept_release(BASE + 5000)
+    assert gate.accept_release(BASE + 5001)
+
+
 def test_a_kernel_restarted_with_an_earlier_clock_still_acknowledges_a_stop() -> None:
     ack = StopAcknowledgement(KernelStatus(4, False, BASE))
     assert not ack.by(KernelStatus(5, True, 100)), "may predate the stop"

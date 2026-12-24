@@ -329,6 +329,14 @@ def test_a_held_stop_the_node_missed_latches_it_and_an_older_report_does_not(
         node._on_stop_held(UInt64(data=count + 2))
         assert node._estopped
         assert node._stop_epoch == count + 2
+        # Too far ahead: only a stop. A little ahead: taken, or its reporter stays stopped.
+        for report, taken in (
+            (2**64 - 1, count + 2),
+            (2**63 - 1, 2**63 - 1),
+            (2**63 + 1, 2**63 + 1),
+        ):
+            node._on_stop_held(UInt64(data=report))
+            assert node._stop_epoch == taken
     finally:
         node.trigger_cleanup()
         node.destroy_node()

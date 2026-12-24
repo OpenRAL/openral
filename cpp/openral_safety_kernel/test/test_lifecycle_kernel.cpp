@@ -3034,6 +3034,14 @@ TEST_F(LifecycleKernelTest, AHeldStopTheKernelMissedLatchesItAndRaisesTheCount) 
   EXPECT_TRUE(node->fault_latched());
   spin_until(exec, [&] { return spy.latest().latched; });
   EXPECT_EQ(spy.latest().stop_epoch, seed + 5);
+
+  // A count that high may still be taken: a HAL one stop ahead of it must not stay stuck.
+  const auto half = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+  for (const std::uint64_t count : {half, half + 2}) {
+    report(count);
+    spin_until(exec, [&] { return spy.latest().stop_epoch == count; });
+    EXPECT_EQ(spy.latest().stop_epoch, count);
+  }
 }
 
 // A node that starts late learns from the status alone that the robot was stopped before it

@@ -806,7 +806,8 @@ class SafetyPassthroughNode(LifecycleNode):  # type: ignore[misc]  # reason: rcl
         """Take a stop that a HAL or runner holds and this node missed; the kernel's rule."""
         if int(msg.data) <= self._stop_epoch:
             return
-        if int(msg.data) < 1 << 63:  # above it a later count could pass uint64: only latch
+        # A jump past half the range could let a later count pass uint64: it only latches.
+        if int(msg.data) < 1 << 63 or int(msg.data) - self._stop_epoch < 1 << 32:
             self._stop_epoch = int(msg.data)
         self._latch_external()
         self._publish_safety_status_now()

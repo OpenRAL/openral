@@ -4295,8 +4295,11 @@ void SafetyKernelLifecycleNode::on_stop_held(const std_msgs::msg::UInt64::Shared
   RCLCPP_WARN(this->get_logger(), "safety.stop_held_reported count=%llu reported=%llu latched=%d",
               static_cast<unsigned long long>(stop_epoch_),
               static_cast<unsigned long long>(msg->data), static_cast<int>(fault_latch_));
-  // Above this a later ++stop_epoch_ could wrap: such a report only latches.
-  if (msg->data <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+  // A jump past half the range could let a later ++stop_epoch_ wrap: it only latches. A count a
+  // little ahead is real wherever it is: refused, its reporter could never be released.
+  constexpr std::uint64_t kHalf = std::numeric_limits<std::int64_t>::max();
+  constexpr std::uint64_t kLittle = std::uint64_t{1} << 32U;
+  if (msg->data <= kHalf || msg->data - stop_epoch_ < kLittle) {
     stop_epoch_ = msg->data;
   }
   on_external_estop(nullptr, false, false);
