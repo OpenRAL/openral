@@ -16,7 +16,8 @@ ERROR after ``FIRST_LOG_S`` and then every ``LOG_PERIOD_S``. A kernel that comes
 therefore latched by the first repeat it receives.
 
 **A signal that ends the node** does not end a stop that is still unconfirmed: ``finish_stop``
-goes on with it for up to ``FINISH_S``.
+goes on with it for up to ``FINISH_S``, and the node exits that much later. SIGHUP (a closed
+terminal) counts as one, see ``openral_core.ros_signals.hangup_as_terminate``.
 """
 
 from __future__ import annotations
@@ -41,7 +42,8 @@ REPEAT_PERIOD_S: Final[float] = 0.2
 #: An already latched kernel answers with its next 1 Hz status, so not sooner than that.
 FIRST_LOG_S: Final[float] = 2.0
 LOG_PERIOD_S: Final[float] = 10.0
-#: Shorter than the 5 s that ``ros2 launch`` and ``openral deploy`` leave a node before SIGKILL.
+#: With the set-up around it, about the 5 s after which ``ros2 launch`` and ``openral deploy``
+#: follow their SIGINT with a SIGTERM (ignored here), and well before the SIGKILL at 10 s.
 FINISH_S: Final[float] = 4.0
 
 

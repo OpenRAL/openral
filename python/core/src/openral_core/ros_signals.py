@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import threading
 import time
@@ -11,6 +12,7 @@ from typing import Any, Final
 
 __all__ = [
     "SIGNAL_BURST_S",
+    "hangup_as_terminate",
     "one_interrupt_per_burst",
     "stop_through_signals",
 ]
@@ -64,6 +66,32 @@ def one_interrupt_per_burst() -> Iterator[Callable[[], None]]:
         yield give_back
     finally:
         give_back()
+
+
+def hangup_as_terminate() -> None:
+    """Make a closed terminal (SIGHUP) end this process as SIGTERM does, not kill it at once.
+
+    rclpy handles SIGINT and SIGTERM only. A Python handler alone would not do: it runs once the
+    ROS wait returns, which can be never. So a thread hears of the signal through
+    ``signal.set_wakeup_fd``, which this takes for the process, and passes it on. Main thread
+    only, before ``rclpy.init()``. ``nohup`` keeps its meaning.
+
+    Example:
+        >>> hangup_as_terminate()  # doctest: +SKIP
+    """
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_DFL:
+        return
+    heard, wakeup = os.pipe()
+    os.set_blocking(wakeup, False)
+    signal.set_wakeup_fd(wakeup, warn_on_full_buffer=False)
+    signal.signal(signal.SIGHUP, lambda *_: None)
+
+    def pass_on() -> None:
+        while signums := os.read(heard, 64):
+            if signal.SIGHUP in signums:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=pass_on, name="hangup", daemon=True).start()
 
 
 def stop_through_signals(stop: Callable[[], None]) -> None:

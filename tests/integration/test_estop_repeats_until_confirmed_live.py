@@ -2,9 +2,9 @@
 
 The deadman watchdog, the hardware pendant bridge and the human forwarder each stop while no
 kernel runs. The real C++ kernel is started seconds later and must latch, without a second
-press. A person's reset after that must hold: no old repeat may undo it. The same when a signal
-ends the source meanwhile: it finishes the stop first. Real nodes in their own processes, run by
-their own ``main``, on both RMWs.
+press. A person's reset after that must hold: no old repeat may undo it. The same when Ctrl+C or
+a closed terminal ends the source meanwhile: it finishes the stop first. Real nodes in their own
+processes, run by their own ``main``, on both RMWs.
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ from openral_msgs.msg import SafetyStatus
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Empty
 from std_srvs.srv import Trigger
-source, kernel, source_is_ended = json.loads(sys.argv[1])
+source, kernel, ended_by = json.loads(sys.argv[1])
 rclpy.init(); node = rclpy.create_node("openral_estop_repeat_driver")
 stops, statuses, seen = [], [], {}
 node.create_subscription(Empty, "/openral/estop", lambda m: stops.append(time.monotonic()), 100)
@@ -139,9 +139,9 @@ try:
     until(lambda: False, 2.5)
     children.append(subprocess.Popen(kernel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     assert change.wait_for_service(20.0)  # up, but it hears no stop until it is configured
-    if source_is_ended:
+    if ended_by:
         for _ in range(2):  # Ctrl+C, and the launch passing it on
-            children[0].send_signal(signal.SIGINT)
+            children[0].send_signal(ended_by)
             until(lambda: False, 0.05)
     for transition in (1, 3):
         request = ChangeState.Request(); request.transition.id = transition
@@ -151,7 +151,7 @@ try:
     settled = len(stops)
     until(lambda: False, 1.5)
     seen["ended"] = len(stops) == settled
-    if source_is_ended:
+    if ended_by:
         seen["source_exit"] = children[0].wait(10.0)
     seen["reset"] = call(reset, Trigger.Request()).message
     until(lambda: not statuses[-1][0], 3.0)
@@ -189,17 +189,21 @@ def _kernel_command() -> list[str]:
 
 
 @pytest.mark.parametrize("rmw", ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"])
-@pytest.mark.parametrize("ended", [False, True], ids=["running", "ended-by-a-signal"])
+@pytest.mark.parametrize(
+    "ended_by",
+    [None, signal.SIGINT, signal.SIGHUP],
+    ids=["running", "ended-by-a-signal", "ended-by-a-closed-terminal"],
+)
 @pytest.mark.parametrize("source", sorted(_SOURCES))
 def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
-    source: str, ended: bool, rmw: str
+    source: str, ended_by: signal.Signals | None, rmw: str
 ) -> None:
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     # Cyclone is OpenRAL's RMW: its lane fails, never skips, when the RMW is missing.
     if rmw != "rmw_cyclonedds_cpp" and not ros_pkg_available(rmw):
         pytest.skip(f"{rmw} is not installed")
-    case = json.dumps([_source_command(source), _kernel_command(), ended])
+    case = json.dumps([_source_command(source), _kernel_command(), ended_by])
     done = subprocess.run(
         [sys.executable, "-c", _DRIVER, case],
         env=_env(rmw), capture_output=True, text=True, timeout=120, check=False,
@@ -212,12 +216,13 @@ def test_a_stop_sent_before_the_kernel_runs_latches_it_and_a_reset_holds(
         "ended": True,
         "reset": "estop cleared",
         "still_reset": True,
-        **({"source_exit": 0} if ended else {}),
+        **({"source_exit": 0} if ended_by else {}),
     }, done.stderr
 
 
 def test_a_stop_that_no_kernel_confirms_does_not_hold_the_process_for_long() -> None:
-    """``ros2 launch`` kills a node 5 s after its signal: it says before that what is left open."""
+    """``ros2 launch`` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s later: the node says
+    before that what is left open."""
     pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     from openral_safety_watchdog.stop_repeater import FINISH_S

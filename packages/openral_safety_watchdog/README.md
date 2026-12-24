@@ -41,11 +41,13 @@ sent once.
   after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
   with the number of subscribers and kernel statuses. A kernel that comes back is latched by the
   first repeat it receives.
-- **A signal that ends the node** (Ctrl+C, the launch going down) does not end a stop still
-  unconfirmed. ROS is shut down in the process by then, so `stop_repeater.finish_stop` repeats
+- **A signal that ends the node** (Ctrl+C, the launch going down, a closed terminal) does not end
+  a stop still unconfirmed. ROS is shut down in the process by then, so `stop_repeater.finish_stop` repeats
   it from a context of its own, ignoring further signals, until the kernel confirms it, for at
-  most 4 s (`ros2 launch` kills a node 5 s after its signal). Then `safety.stop_abandoned` is
-  logged at ERROR.
+  most 4 s (`ros2 launch` sends SIGTERM 5 s after its SIGINT, and SIGKILL 5 s after that). Then
+  `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
+  exits up to about 4.5 s later than without a stop pending. A kernel that comes up later still
+  is not latched.
 
 This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
 nodes do not start, and the deploy refuses to run without its deadman.
@@ -219,7 +221,8 @@ other E-stop sources.
   kernel does not end it; a source that was held up does not undo a reset.
 * `tests/integration/test_estop_repeats_until_confirmed_live.py` — all three sources stop before
   the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs). The same with
-  the source ended by Ctrl+C before the kernel can hear it; with no kernel, it ends in time.
+  the source ended by Ctrl+C or a closed terminal before the kernel can hear it; with no kernel, it
+  ends in time.
 * `test/test_parameter_guard.py` — a peer's `set_parameters` on a configured
   deadman is refused over the real service and the deadlines stay put, also
   across cleanup → configure; a failed hardware-estop configure locks too; a
