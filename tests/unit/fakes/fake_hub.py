@@ -31,6 +31,7 @@ class FakeHub:
     main: str = ""  # the commit ``main`` names, and every other name that is no commit
     commits: dict[str, Mapping[str, bytes]] = field(default_factory=dict)
     served: list[tuple[str, str]] = field(default_factory=list)  # (repo, commit) of each answer
+    opened: list[tuple[str, str]] = field(default_factory=list)  # (commit, file) of each file
     moves_to: str = ""  # ``main`` moves to this commit once the file list has been read
 
 
@@ -82,6 +83,7 @@ def fake_hub(repo: str, sha: str, files: Mapping[str, bytes]) -> Iterator[FakeHu
         def _serve_file(self, revision: str, name: str) -> None:
             files, commit = self._at(revision)
             hub.asked.append(name)
+            hub.opened.append((commit, name))
             if hub.gated:
                 self._send(401, b"", X_Error_Code="GatedRepo")
                 return

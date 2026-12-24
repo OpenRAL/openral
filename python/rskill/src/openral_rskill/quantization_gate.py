@@ -700,3 +700,84 @@ def require_pro_for_checkpoint(
     tensors, tensors_read = _checkpoint_tensors(commit, subfolder, loader=loader)
     _refuse_low_bit(low_bit_safetensors_weights(tensors), commit, what=what)
     return CheckedCheckpoint(commit, finished=config_read and tensors_read)
+
+
+#: What a checkpoint says about its inputs and outputs: the features and their sizes, the
+#: chunk length, the image size, the tokenizer, the normalisation, the adapter's base model.
+_DESCRIPTIONS = (
+    "config.json",
+    "processor_config.json",
+    "preprocessor_config.json",
+    "adapter_config.json",
+)
+#: Keys that differ between two precisions of one policy and change neither.
+_PRECISION_OR_ORIGIN = frozenset(
+    {
+        "dtype", "torch_dtype", "device", "transformers_version", "_name_or_path", "repo_id",
+        "pretrained_path", "pretrained_revision", "push_to_hub", "private", "license", "tags",
+    }
+)  # fmt: skip
+
+
+def _described(value: object) -> object:
+    if isinstance(value, dict):
+        return _description(value)
+    return [_described(item) for item in value] if isinstance(value, list) else value
+
+
+def _description(config: Mapping[str, object]) -> dict[str, object]:
+    return {k: _described(v) for k, v in config.items() if k not in _PRECISION_OR_ORIGIN}
+
+
+def require_own_files(
+    manifest: RSkillManifest, variant: str, default: str | None, extra: Mapping[str, object]
+) -> None:
+    """Refuse a variant's own weights when the manifest may describe the default ones.
+
+    A manifest has one set of processors, statistics and contracts for all its variants. Read
+    with another checkpoint's normalisation, a policy moves the robot to the wrong place
+    without an error. So every file the manifest names must be in the variant's checkpoint, and
+    the two checkpoints must describe the same policy.
+
+    Args:
+        manifest: The rSkill.
+        variant: The selected variant's ``weights_uri``.
+        default: The checkpoint the rSkill loads without the variant.
+        extra: The run's adapter settings, on top of the manifest's ``policy_extras``.
+
+    Raises:
+        ROSConfigError: A processor, a statistics file or another Hub file is from elsewhere,
+            or the checkpoints differ or cannot be compared.
+    """
+    what = f"rSkill {manifest.name!r}"
+    hint = "Publish these weights as an rSkill of their own."
+    named = {k: v for k, v in {**manifest.policy_extras, **extra}.items() if isinstance(v, str)}
+    files = {f"policy_extras.{key}": uri for key, uri in named.items() if uri.startswith("hf://")}
+    if manifest.processors is not None:
+        files["processors.preprocessor_uri"] = str(manifest.processors.preprocessor_uri)
+        files["processors.postprocessor_uri"] = str(manifest.processors.postprocessor_uri)
+    elif manifest.dataset_uri and "norm_stats" not in named and manifest.model_family == "nat_vla":
+        files["dataset_uri"] = manifest.dataset_uri  # its statistics normalise the actions
+    for key, uri in files.items():
+        if not uri.startswith(f"{variant}/"):
+            raise ROSConfigError(
+                f"{what}: the selected variant loads {variant}, but {key} is {uri}, which "
+                f"belongs to other weights; a wrong normalisation moves the robot wrongly. {hint}"
+            )
+    for file in _DESCRIPTIONS:
+        (own, own_read), (other, other_read) = (
+            _checkpoint_config(source, file=file) if source else (None, False)
+            for source in (variant, default)
+        )
+        if not (own_read and other_read) or (file == "config.json" and None in (own, other)):
+            raise ROSConfigError(
+                f"{what}: the {file} of the selected variant {variant} cannot be compared with "
+                f"the one of {default}, so nothing shows that the manifest fits it. {hint}"
+            )
+        mine, theirs = _description(own or {}), _description(other or {})
+        wrong = sorted(k for k in {*mine, *theirs} if mine.get(k) != theirs.get(k))
+        if wrong:
+            raise ROSConfigError(
+                f"{what}: the selected variant {variant} and the default {default} differ in "
+                f"{file}: {', '.join(wrong[:8])}. The manifest describes the default. {hint}"
+            )

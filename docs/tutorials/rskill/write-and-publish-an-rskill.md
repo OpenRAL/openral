@@ -126,6 +126,13 @@ Loaders read the checkpoint for the dtype they load through
 `RSkillManifest.weights_uri_for(dtype)`: the variant's own `weights_uri` when it
 has one, else `weights_uri`.
 
+A manifest has one set of processors, statistics and contracts for all its variants. So a
+16- or 32-bit variant with its own `weights_uri` loads only when every file the manifest
+names (`processors`, `policy_extras`, the nat_vla `dataset_uri`) is in that same checkpoint
+at the same commit, and its `config.json` and processor configs match the default's apart
+from the precision. Otherwise the load is refused: another checkpoint's normalisation moves
+the robot wrongly without an error. Publish such weights as an rSkill of their own.
+
 A run picks a variant with `OPENRAL_QUANTIZATION_DTYPE` or the scene's `dtype`;
 asking for a dtype the rSkill does not declare is an error. Variants of 8 bits or
 fewer need OpenRAL Pro to load (ADR-0123). Publish safetensors (including

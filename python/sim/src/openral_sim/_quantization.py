@@ -34,6 +34,7 @@ from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
     manifest_checkpoints,
     pro_quantization_installed,
+    require_own_files,
     require_pro_for_checkpoint,
     require_pro_for_dtype,
 )
@@ -796,7 +797,8 @@ def resolve_quant_plan(
 
     Raises:
         ROSConfigError: Sub-16-bit weights requested, or a quantized checkpoint,
-            and OpenRAL Pro's quantization module is not installed.
+            and OpenRAL Pro's quantization module is not installed; or the selected variant
+            has its own weights and the manifest describes others (``require_own_files``).
     """
     plan = plan_quantization(spec, manifest, default=default)
     what = (
@@ -816,6 +818,10 @@ def resolve_quant_plan(
         default_weights = str(bundled) if bundled is not None else manifest.weights_uri
         variant = plan.variant_weights_uri
         sources = manifest_checkpoints(manifest, checkpoint or variant or default_weights)
+        if variant is not None and checkpoint in (None, variant) and not plan.quantize:
+            require_own_files(
+                manifest, variant, default_weights, getattr(spec, "extra", None) or {}
+            )
         if checkpoint and plan.variant_weights_uri not in (None, checkpoint) and not plan.quantize:
             log.warning(
                 "quantization.variant_weights_not_loaded",

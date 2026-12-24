@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _REPO = "lerobot/smolvla_libero"
-_CHECKED, _MOVED = "a" * 40, "b" * 40
+_CHECKED, _MOVED, _DEFAULT = "a" * 40, "b" * 40, "c" * 40
 _FP16 = save({"q.weight": np.ones((8, 8), np.float16)})
 _INT8 = save({"q.weight": np.ones((8, 8), np.int8)})
 _CONFIG = b'{"type": "no such policy", "hidden_size": "no such size", "text_config": 1}'
@@ -55,6 +55,7 @@ _PROCESSORS = {
     f"{name}processor_uri": f"hf://{_REPO}@{_CHECKED}/policy_{name}processor.json"
     for name in ("pre", "post")
 }
+_DEFAULT_PROCESSORS = {k: uri.replace(_CHECKED, _DEFAULT) for k, uri in _PROCESSORS.items()}
 
 
 @pytest.fixture
@@ -62,6 +63,7 @@ def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeHub]:
     files = {"model.safetensors": _FP16, "config.json": _CONFIG}
     with fake_hub(_REPO, _CHECKED, files) as served:
         served.commits[_MOVED] = {**files, "model.safetensors": _INT8}
+        served.commits[_DEFAULT] = files
         served.moves_to = _MOVED
         use_hub(served.url, tmp_path / "hub", monkeypatch)
         yield served
@@ -151,29 +153,94 @@ def test_a_policy_loads_the_commit_that_was_checked(
     assert {commit for repo, commit in hub.served if repo == _REPO} == {_CHECKED}
 
 
+def _with_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, **changes: Any
+) -> str:
+    """A skill whose selected variant is the checkpoint at ``_CHECKED``, not the default."""
+    quantization = load_rskill_manifest(f"rskills/{name}").quantization
+    assert quantization is not None
+    dtype = quantization.dtype.value
+    own = {dtype: {"weights_uri": f"hf://{_REPO}@{_CHECKED}"}}
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", dtype)
+    settings = {
+        "weights_uri": f"hf://{_REPO}@{_DEFAULT}",
+        "processors": _PROCESSORS,
+        "quantization": {"dtype": "fp16", "variants": own},
+    }
+    folder = tmp_path / f"skill{len(list(tmp_path.glob('skill*')))}"  # manifests are cached by path
+    return _skill(folder, name, **{**settings, **changes})
+
+
 @pytest.mark.parametrize("family", _POLICIES)
 def test_a_policy_loads_the_variant_that_was_checked(
     hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str
 ) -> None:
     """The check read the variant's own checkpoint; the load took the skill's default one."""
-    name = _POLICIES[family]
-    dtype = str(load_rskill_manifest(f"rskills/{name}").quantization.dtype.value)
-    dtype = "bf16" if dtype == "int8" else dtype
-    skill = _skill(
-        tmp_path / "skill",
-        name,
-        weights_uri="hf://lerobot/the_default",
-        processors=_PROCESSORS,
-        quantization={
-            "dtype": "fp16",
-            "variants": {dtype: {"weights_uri": f"hf://{_REPO}@{_CHECKED}"}},
-        },
-    )
-    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", dtype)
-    _load(family, skill)
-    asked = {repo for repo, _ in hub.served}
-    assert _REPO in asked
-    assert "lerobot/the_default" not in asked
+    _load(family, _with_variant(tmp_path, monkeypatch, _POLICIES[family]))
+    assert (_CHECKED, "config.json") in hub.opened
+    # Of the default only the descriptions are read, to compare them with the variant's.
+    of_default = {name for commit, name in hub.opened if commit == _DEFAULT}
+    assert of_default
+    assert all(name.endswith("config.json") for name in of_default)
+
+
+@pytest.mark.parametrize("family", _POLICIES)
+def test_a_variant_is_not_run_with_the_processors_of_the_default(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    """ACT gave an action of 1.0 for 100, without an error: the default's normalisation."""
+    skill = _with_variant(tmp_path, monkeypatch, _POLICIES[family], processors=_DEFAULT_PROCESSORS)
+    message = _load(family, skill)
+    assert f"{_REPO}@{_CHECKED}, but processors" in message
+    assert _DEFAULT_PROCESSORS["preprocessor_uri"] in message
+
+
+def _describe(hub: FakeHub, commit: str, **config: object) -> None:
+    files = dict(hub.commits[commit])
+    files["config.json"] = json.dumps({"chunk_size": 50, "dtype": "float16", **config}).encode()
+    hub.commits[commit] = files
+
+
+@pytest.mark.parametrize(
+    ("config", "names"),
+    [
+        ({"dtype": "bfloat16", "transformers_version": "5.6"}, ""),
+        ({"chunk_size": 100}, "chunk_size"),
+        ({"output_features": {"action": {"shape": [7]}}}, "output_features"),
+        ({"resize_imgs_with_padding": [224, 224]}, "resize_imgs_with_padding"),
+        ({"normalization_mapping": {"ACTION": "MIN_MAX"}}, "normalization_mapping"),
+        ({"text_config": {"max_position_embeddings": 48}}, "text_config"),
+    ],
+)
+def test_a_variant_has_to_describe_the_same_policy_as_the_default(
+    hub: FakeHub,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: dict[str, object],
+    names: str,
+) -> None:
+    """The manifest's contracts, chunk length and image size describe the default."""
+    skill = _with_variant(tmp_path, monkeypatch, "act-libero")
+    _describe(hub, _DEFAULT)
+    _describe(hub, _CHECKED, **config)
+    spec, manifest = VLASpec(id="act", weights_uri=skill), load_rskill_manifest(skill)
+    if not names:
+        assert resolve_quant_plan(spec, manifest).weights == f"hf://{_REPO}@{_CHECKED}"
+        # A robot starts offline: what the first start read is enough.
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+        assert resolve_quant_plan(spec, manifest).variant_weights_uri is not None
+        return
+    with pytest.raises(ROSConfigError, match=f"differ in config.json: {names}"):
+        resolve_quant_plan(spec, manifest)
+
+
+def test_a_variant_that_cannot_be_compared_with_the_default_is_refused(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill = _with_variant(tmp_path, monkeypatch, "act-libero")
+    hub.commits[_DEFAULT] = {"model.safetensors": _FP16}
+    with pytest.raises(ROSConfigError, match="cannot be compared"):
+        resolve_quant_plan(VLASpec(id="act", weights_uri=skill), load_rskill_manifest(skill))
 
 
 @pytest.mark.parametrize("variant", [False, True], ids=["branch", "variant"])
@@ -188,13 +255,22 @@ def test_nat_vla_builds_from_what_was_checked(
     monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
     events = events_of("openral_sim.policies.nat_vla._log")
     changes: dict[str, Any] = {"weights_uri": f"hf://{_REPO}"}
+    name = "nat-vla-so101-pretrained-bf16"
     if variant:
-        own = {"bf16": {"weights_uri": f"hf://{_REPO}@{_CHECKED}"}}
-        changes = {
-            "weights_uri": "hf://lerobot/the_default",
-            "quantization": {"dtype": "fp16", "variants": own},
-        }
-    _load("nat_vla", _skill(tmp_path / "skill", "nat-vla-so101-pretrained-bf16", **changes))
+        extras = load_rskill_manifest(f"rskills/{name}").policy_extras
+        # As shipped, its statistics are those of the default weights.
+        skill = _with_variant(tmp_path, monkeypatch, name, processors=None)
+        assert f"policy_extras.norm_stats is {extras['norm_stats']}" in _load("nat_vla", skill)
+        without = {k: v for k, v in extras.items() if k not in {"norm_stats", "norm_tag"}}
+        data = {"policy_extras": without, "dataset_uri": "hf://lerobot/svla_so101_pickplace"}
+        skill = _with_variant(tmp_path, monkeypatch, name, processors=None, **data)
+        assert "dataset_uri is hf://lerobot/svla_so101_pickplace" in _load("nat_vla", skill)
+        assert not events
+        own = {**extras, "norm_stats": f"hf://{_REPO}@{_CHECKED}/norm_stats.json"}
+        skill = _with_variant(tmp_path, monkeypatch, name, processors=None, policy_extras=own)
+    else:
+        skill = _skill(tmp_path / "skill", name, **changes)
+    _load("nat_vla", skill)
     (load,) = [event for event in events if event["event"] == "nat_vla.load"]
     assert (load["repo"], load["revision"]) == (_REPO, _CHECKED)
 
