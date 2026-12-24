@@ -43,8 +43,14 @@ def _wait_until(ready: Callable[[], bool], timeout_s: float) -> bool:
     return True
 
 
-def _acts_after_the_dashboard(tmp_path: Path, call: str, end: signal.Signals) -> str:
-    """Run ``call``, end the dashboard while its command waits; what the command then did."""
+def _acts_after_the_dashboard(
+    tmp_path: Path, call: str, end: signal.Signals, *, within_s: float = 2.0
+) -> str:
+    """Run ``call``, end the dashboard while its command waits; what the command then did.
+
+    ``within_s`` is how long it gets once its receiver is there. Raise it where the command must
+    act: it returns as soon as that happens, and a loaded machine may need more than 2 s.
+    """
     waiting, receiver, acted = (tmp_path / n for n in ("waiting", "receiver", "acted"))
     for name in ("ros2", "openral"):
         command = tmp_path / name
@@ -81,7 +87,7 @@ def _acts_after_the_dashboard(tmp_path: Path, call: str, end: signal.Signals) ->
         dashboard.wait(timeout=20)
         time.sleep(0.2)
         receiver.touch()  # the robot appears only now
-        _wait_until(acted.exists, 2.0)
+        _wait_until(lambda: acted.exists() and acted.read_text().endswith("\n"), within_s)
         return acted.read_text() if acted.exists() else ""
     finally:
         if dashboard.poll() is None:
@@ -112,6 +118,6 @@ def test_no_command_acts_once_the_dashboard_is_gone(
 def test_an_estop_on_its_way_still_arrives(tmp_path: Path, end: signal.Signals) -> None:
     """The exception: a stop that comes late is safe, one that is lost is not. SIGINT is Ctrl+C
     in the dashboard's terminal, which the publisher must not get either."""
-    sent = _acts_after_the_dashboard(tmp_path, "_estop_trigger_response()", end)
+    sent = _acts_after_the_dashboard(tmp_path, "_estop_trigger_response()", end, within_s=15.0)
     assert "/openral/estop std_msgs/msg/Empty" in sent
     assert "--max-wait-time-secs 20.0 --times 200" in sent, "and it ends by itself"
