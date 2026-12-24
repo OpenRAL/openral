@@ -66,6 +66,7 @@ from openral_hal._floating_base import (
     validate_planar_body_twist,
     write_base_pin,
 )
+from openral_hal._gl_context import release_gl_context
 from openral_hal._slot_group import compose_slot_group_action
 
 if TYPE_CHECKING:
@@ -250,9 +251,8 @@ class MujocoTwinRollout:
         self.model: mujoco.MjModel | None = None
         self.data: mujoco.MjData | None = None
         # Lazily-created offscreen renderers keyed by (height, width): every camera
-        # renders at ITS OWN declared intrinsics, not a shared max. Created on the
-        # first ``read_images`` call so the EGL context binds on the caller's thread
-        # (EGL contexts are thread-affine).
+        # renders at ITS OWN declared intrinsics, not a shared max. A context is
+        # current in one thread at a time: ``read_images`` gives it up when it is done.
         self.renderers: dict[tuple[int, int], Any] = {}  # (h, w) -> mujoco.Renderer
         # Serialises a render (the bridge's camera timer) against the renderers'
         # teardown (``close``, from a lifecycle transition on another thread):
@@ -618,10 +618,15 @@ class MujocoTwinRollout:
         camera absent from the MJCF, or a render error, is skipped with a one-shot
         warning, never raising. ``{}`` before ``load``, after ``close``, without RGB
         sensors, or after a renderer failure. Holds ``render_lock`` throughout, so
-        a concurrent ``close`` waits for it.
+        a concurrent ``close`` waits for it, and leaves no OpenGL context current, so
+        any thread may read or ``close`` next.
         """
         with self.render_lock:
-            return self._read_images_locked()
+            try:
+                return self._read_images_locked()
+            finally:
+                if self.renderers:  # ``close`` may come from another thread
+                    release_gl_context()
 
     def _read_images_locked(self) -> dict[str, Any]:
         if self.model is None or self.data is None:
