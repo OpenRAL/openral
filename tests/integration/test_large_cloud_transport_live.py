@@ -144,8 +144,10 @@ def test_megabyte_clouds_cross_the_real_self_filter(hz: float, tmp_path: pathlib
     )  # fmt: skip
     try:
         assert sub.stdout is not None
-        while '"ready": true' not in (line := sub.stdout.readline()):
-            assert line, "the probe subscriber exited before it was ready"
+        # Matched with the filter, not merely created: discovery can take seconds on a loaded
+        # host, and the clouds the filter sends before it are no loss of the transport's.
+        while '"matched": true' not in (line := sub.stdout.readline()):
+            assert line, "the probe subscriber never found the self-filter"
         pub = subprocess.run(
             [
                 sys.executable, str(_PROBE), "pub", "--topic", "/probe/cloud",
