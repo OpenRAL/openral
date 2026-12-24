@@ -783,6 +783,10 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 - `writable_ros_log_dir() -> dict[str, str]` (L11) — `ROS_LOG_DIR` for a process that must be able to stop the robot when ROS's own log folder cannot take a file, else empty: `rcl` refuses to initialise without one. Called before `rclpy.init()` by the dashboard's E-STOP, the deadman, the pendant, the human forwarder, the compliance recorder and the passthrough node.
 
+### `python/core/src/openral_core/ros_signals.py`
+
+- `stop_through_signals(stop: Callable[[], None]) -> None` (L13) — Runs `stop`, which must be bounded in time, to its end whatever SIGINT, SIGTERM or SIGHUP arrives: rclpy's handlers are removed first (its signal thread is joined, so no ROS context can close in the middle of the stop), then the signals are ignored until it returns. Used by `openral jog start` stopping again and by `finish_stop`.
+
 ### `python/core/src/openral_core/stop_epoch.py`
 
 - `STOP_HELD_TOPIC: Final[str]` (L46) — `/openral/stop_held` (`std_msgs/UInt64`): the stop count a latched HAL or runner holds and the kernel has not shown; the kernel latches and takes it.

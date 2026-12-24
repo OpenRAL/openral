@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import time
 
 import typer
@@ -96,9 +97,16 @@ def _node(cmd: str, robot: str | None, wait_s: float) -> object:
 
 
 def _relatch_keeping_error(node: object, wait_s: float, cmd: str) -> None:
-    """Stop again while another error unwinds: a failed stop never replaces that error."""
+    """Stop again while another error unwinds: a failed stop never replaces that error.
+
+    Nor does a signal end it (``stop_through_signals``), a second Ctrl+C included.
+    """
+    from openral_core.ros_signals import (  # noqa: PLC0415  # reason: lazy CLI import
+        stop_through_signals,
+    )
+
     try:
-        _relatch(node, wait_s, cmd)
+        stop_through_signals(lambda: _relatch(node, wait_s, cmd))
     except BaseException as exc:  # the caller re-raises its own error
         typer.echo(
             f"{cmd}: stopping the robot again FAILED ({exc!r}): press the independent E-STOP.",
@@ -141,7 +149,9 @@ def _session_call(
         raise typer.Exit(code=3)
     progress.add("dispatched")
     future = client.call_async(JogSession.Request(session_id=session))
-    rclpy.spin_until_future_complete(node, future, timeout_sec=wait_s)
+    deadline = time.monotonic() + wait_s
+    while not future.done() and time.monotonic() < deadline:  # short: only rclpy's own signals
+        rclpy.spin_until_future_complete(node, future, timeout_sec=0.1)  # wake it (not SIGHUP)
     response = future.result() if future.done() else None
     if response is None:
         typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
@@ -175,6 +185,8 @@ def jog_start_command(
         # Opening a session clears the latch: the recorder files it as a reset.
         announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
         progress: set[str] = set()
+        if signal.getsignal(signal.SIGHUP) is signal.SIG_DFL:  # a dropped SSH session: as Ctrl+C
+            signal.signal(signal.SIGHUP, signal.default_int_handler)
         try:
             message, session = _session_call(
                 cmd, node, JOG_START_SERVICE, wait_s, progress=progress

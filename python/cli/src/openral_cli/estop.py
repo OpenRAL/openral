@@ -157,6 +157,7 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
     ``/openral/safety_status`` (``StopAcknowledgement``, the dashboard's rule), at most
     ``wait_s``: a HAL or a bag recorder that heard it does not latch the kernel, and neither
     does a hung kernel that is subscribed. Without that it never claims the robot stays stopped.
+    Run it with ``stop_through_signals``: a signal may still be closing ``node``'s context.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
     from openral_core.stop_epoch import (  # noqa: PLC0415  # reason: lazy CLI import
