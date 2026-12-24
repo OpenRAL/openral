@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from openral_hal import _openamrobot_platform_assets as platform_assets
 from openral_hal import _openamrobot_v2_assets as assets
 
 pytest.importorskip("mujoco")
@@ -76,7 +77,7 @@ def test_both_twins_build_from_an_empty_cache_in_time(tmp_path: Path) -> None:
             meshes.setdefault(package, {})[str(Path(stem).with_suffix(".stl"))] = stl
     assert set(meshes) == {"openarm_description", "openamrobot_description"}
     arm = _repo(tmp_path / "arm", meshes["openarm_description"])
-    prefix = assets._openamrobot_platform_assets._PACKAGE_REL
+    prefix = platform_assets._PACKAGE_REL
     platform = _repo(
         tmp_path / "platform",
         {f"{prefix}/{k}": v for k, v in meshes["openamrobot_description"].items()}
