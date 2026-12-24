@@ -198,7 +198,7 @@ def _pause_s(exc: BaseException, attempt: int) -> float:
     except ValueError:
         try:
             at = email.utils.parsedate_to_datetime(value)
-        except ValueError:
+        except (ValueError, OverflowError):  # no date, or numbers beyond any date
             return pause_s
         # "-0000" parses as a date without a zone; HTTP dates are UTC.
         at = at.replace(tzinfo=at.tzinfo or datetime.UTC)
