@@ -15,11 +15,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 import yaml
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import LocalEntryNotFoundError
 from openral_core import VLASpec
 from openral_core.exceptions import ROSConfigError
+from openral_rskill import local_snapshot_dir
 from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import (
     pro_quantization_installed,
@@ -281,3 +285,26 @@ def test_the_depth_launcher_passes_the_commit_that_was_checked(
     env = {**os.environ, "HF_ENDPOINT": hub.url, "HF_HUB_CACHE": str(tmp_path / "hub")}
     subprocess.run([sys.executable, "-c", code], env={**env, "HF_HUB_OFFLINE": "0"}, check=False)
     assert _CHECKED in noted.read_text()
+
+
+def _cache_without_a_file_list() -> str:
+    """The checked commit in the cache, file by file: the client then has no list of its files."""
+    for name in ("config.json", "model.safetensors"):
+        file = hf_hub_download(_REPO, name, revision=_CHECKED)
+    return str(Path(file).parent)
+
+
+@pytest.mark.parametrize("answer", ["unreachable", 401, 503])
+def test_a_cached_skill_loads_when_the_hub_does_not_answer(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str | int
+) -> None:
+    """An unpinned skill loads a commit, for which the Hub client does not try its cache."""
+    folder = _cache_without_a_file_list()
+    if isinstance(answer, int):
+        hub.listing_status = answer
+    else:
+        use_hub("http://127.0.0.1:9", tmp_path / "hub", monkeypatch)
+    assert local_snapshot_dir(_REPO, revision=_CHECKED) == folder
+    with pytest.raises((httpx.HTTPError, OSError)) as caught:
+        local_snapshot_dir(_REPO, revision=_MOVED)
+    assert not isinstance(caught.value, LocalEntryNotFoundError)  # the Hub's own error

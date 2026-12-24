@@ -1457,7 +1457,8 @@ def local_snapshot_dir(
     Diffusion, GR00T and the processor-sidecar fallback (found on the ACT
     LIBERO checkpoint, 2026-09-23). A directory is returned as is — it is
     already the pinned snapshot, so ``revision`` has nothing to add — and a
-    repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded.
+    repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded. When the
+    Hub does not answer, the cached snapshot is used and logged.
 
     Args:
         repo_id: Hub repo id, or a local checkpoint directory.
@@ -1479,18 +1480,31 @@ def local_snapshot_dir(
     candidate = Path(repo_id)
     if candidate.is_dir():
         return str(candidate.resolve())
+    import httpx
     from huggingface_hub import is_offline_mode, snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
 
     # huggingface_hub 1.33+ (not 1.13) skips its offline cache lookup for a sha-pinned
     # snapshot_download unless local_files_only=True (it lists the repo tree instead and
     # raises OfflineModeIsEnabled on caches written before tree listings were cached).
     # The one place workspace code applies this (#720); a forced re-download stays online.
     extra.setdefault("local_files_only", is_offline_mode() and not extra.get("force_download"))
-    return str(
-        snapshot_download(
-            repo_id=repo_id, revision=revision, ignore_patterns=list(ignore_patterns), **extra
+    extra.update(repo_id=repo_id, revision=revision, ignore_patterns=list(ignore_patterns))
+    try:
+        return str(snapshot_download(**extra))
+    except (httpx.HTTPError, OSError) as exc:
+        # It reads the cache itself when it cannot resolve a branch, but not for a sha whose
+        # file list it cannot get.
+        if extra["local_files_only"] or extra.get("force_download"):
+            raise
+        try:
+            folder = str(snapshot_download(**{**extra, "local_files_only": True}))
+        except LocalEntryNotFoundError:
+            raise exc from None
+        structlog.get_logger("openral_rskill._vla_core").warning(
+            "rskill.hub_unavailable_using_cache", repo=repo_id, revision=revision, reason=repr(exc)
         )
-    )
+        return folder
 
 
 def split_repo_revision(ref: str) -> tuple[str, str | None]:
