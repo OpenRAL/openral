@@ -14,8 +14,7 @@ import os
 from pathlib import Path
 
 from openral_core.exceptions import ROSConfigError
-
-from openral_hal._pinned_clone import fetch_pinned_clone
+from openral_core.pinned_clone import fetch_pinned_clone
 
 __all__ = ["ensure_openamrobot_description"]
 

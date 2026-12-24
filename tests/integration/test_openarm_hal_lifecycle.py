@@ -175,7 +175,11 @@ def test_cameras_publish_rgb_frames() -> None:
         )
         sub_node.create_subscription(RosImage, "/openral/cameras/top/image", frames.append, qos)
         executor.add_node(sub_node)
-        _spin_for(executor, 1.5)
+        # The first frame needs the GL context and a render, which software GL takes
+        # seconds over; what is asserted is that one arrives.
+        deadline = time.monotonic() + 30.0
+        while not frames and time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=0.02)
         sub_node.destroy_node()
 
     assert frames, "no frame published on /openral/cameras/top/image"

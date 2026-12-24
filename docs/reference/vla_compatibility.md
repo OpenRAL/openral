@@ -24,10 +24,10 @@ RoboSuite/LIBERO policies use `[0.05, 0.05, 0.05, 0.5, 0.5, 0.5]`: the raw
 multiplies it into metres/radians before Jacobian look-ahead.
 
 Hardware-in-loop gates:
-- **UR5e / UR10e / Franka Panda / Sawyer / ALOHA**: `tests/hil/` gates require the
-  matching self-hosted lab runner and vendor controller environment; none has a
+- **UR5e / UR10e / Franka Panda / Sawyer / ALOHA**: run by hand on the cell with
+  `just hil <robot>` (`pytest --hil`) in the vendor controller environment; none has a
   recorded run (per-robot status in [robots.md](robots.md)).
-- **SO-101**: `tests/hil/test_so101_serial_live.py` checks bench wiring and the live
+- **SO-101**: `just hil-so101` (`tests/hil/test_so101_serial_live.py`) checks bench wiring and the live
   Feetech servo bus for the `scenes/deploy/so101_bench.yaml` bench (it issues no position
   commands).
 
@@ -208,11 +208,11 @@ therefore not packaged as an rSkill and cannot be claimed as real-robot ready.
 |---|---|---|---|---|---|
 | LIBERO | MuJoCo (robosuite) | `CC=/usr/bin/gcc just sync --group libero` + fix `~/.libero/config.yaml` to point at conda/pip libero data dirs | Franka Panda | libero_spatial, libero_object, libero_goal, libero_10 (= LIBERO-Long) | agentview + wrist 256×256; raw keys `image`/`image2` renamed to `camera1`/`camera2` by stored preprocessor; flip 180° |
 | RLBench | CoppeliaSim/PyRep sidecar | `just sync --group rlbench` for the openral-side ZMQ wire; CoppeliaSim 4.1.0 + PyRep + RLBench@peract live in an external py3.10 venv | Franka Panda | RLBench PerAct starter subset (`open_drawer`, `meat_off_grill`, `close_jar`) | left/right shoulder + wrist + front RGB-D point clouds at 256×256 |
-| MetaWorld | MuJoCo | `uv run pip install metaworld==3.0.0 --no-deps` | Sawyer (MT50) | MT50 (50 tasks, v3) | 1 camera `corner2` 480×480 → resize to 256×256; `observation.image` key renamed to `camera1` |
+| MetaWorld | MuJoCo | `uv pip install metaworld==3.0.0 --no-deps` | Sawyer (MT50) | MT50 (50 tasks, v3) | 1 camera `corner2` 480×480 → resize to 256×256; `observation.image` key renamed to `camera1` |
 | RoboCasa | MuJoCo (robosuite fork) | `just sync --group robocasa`; the matching `robocasa` fork (editable) and its ~11 GB asset bundle are provisioned on first run | Panda mobile; GR1 (`robocasa/gr1/*`) | Kitchen manipulation (RoboCasa / RoboCasa365); GR1 tabletop | Panda mobile: `robot0_agentview_left` / `_right` + `robot0_eye_in_hand`; GR1: head `egoview` |
 | SO-100 Digital Twin | MuJoCo (in-process, `python/sim/`) | `just sync --group sim` | SO-100 | Smoke-test only (no task suite) | None — joint-space smoketest |
 | SO-101 Box (`so101_box`) | MuJoCo (raw, `python/sim/src/openral_sim/backends/so101_box/`) | `just sync --group sim` | SO-101 | tube-insertion (geometric success: tube vertical + lower tip ≥ 10 mm below the slotted-block hole top) — both block and tube spawn at random (x, y, yaw) on the floor each `reset()` | OAK-D Pro overhead (RGB + depth, default 640×480) + wrist RGB parented to the gripper body |
-| SimplerEnv WidowX | ManiSkill3/SAPIEN via `simpler_env` | `just sync --group simpler-env` + `uv pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"` | WidowX 250s | carrot-on-plate (`simpler_env/widowx_carrot_on_plate`) | 3rd-view RGB surfaced as `top` |
+| SimplerEnv WidowX | ManiSkill3/SAPIEN via `simpler_env` | `just sync --group simpler-env` + `uv pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@52a5088ca4bfc3a7159828af08874a198d6f95c3"` | WidowX 250s | carrot-on-plate (`simpler_env/widowx_carrot_on_plate`) | 3rd-view RGB surfaced as `top` |
 | NVIDIA Arena | Isaac Sim | Requires NVIDIA Isaac Sim license | GR1 | microwave | TBD |
 | BEHAVIOR-1K 2026 | OmniGibson / Isaac Sim | Official `behavior` environment plus `just sync --group behavior-groot` for the OpenRAL-side wire | Galaxea R1 Pro | 100 household tasks; packaged starter is `turning_on_radio` | head + dual wrist RGB; official full wrapper also exposes depth |
 | ManiSkill3 | SAPIEN via `mani_skill` | `just sync --group maniskill3` | Franka Panda | `PickCube-v1` (+ more) | single RGB `camera1` |
@@ -293,7 +293,7 @@ Note: `libero_10` is the lerobot/upstream name for LIBERO-Long. `LiberoProcessor
 
 Which families run in the workspace interpreter and which run out-of-process in a pinned sidecar. Licenses are in [§7](#7-vla-license-matrix).
 
-- **XR-1** (RoboCasa, RoboCasa365, VLABench checkpoints): `xr1` Py3.12 sidecar pinned to torch 2.9.1 / transformers 4.57.1 / FlashAttention 2.8.3 (upstream validated against torch 2.8, but its `cu128` build has no linux-aarch64 wheel — see [`aarch64-support.md`](aarch64-support.md)). Manifests select bitsandbytes NF4 at load so the 5.44B MiBoT model targets 8 GB-class GPUs.
+- **XR-1** (RoboCasa, RoboCasa365, VLABench checkpoints): `xr1` Py3.12 sidecar pinned to torch 2.9.1 (2.10.0 on aarch64) / transformers 4.57.1 / FlashAttention 2.8.3 (upstream validated against torch 2.8, but its `cu128` build has no linux-aarch64 wheel — see [`aarch64-support.md`](aarch64-support.md)). The manifests run bf16; their `int4` variant (bitsandbytes NF4 at load, the default with OpenRAL Pro) fits the 5.44B MiBoT model on 8 GB-class GPUs.
 - **LingBot-VLA sidecar** (v1 `lingbot-vla-4b-robotwin`; the v2 sidecar rSkill was retired by ADR-0139 in favour of the in-process `lingbot-vla-v2-robotwin-bf16`): auto-provisioned Py3.12 ZMQ sidecar, because `lingbotvla` pins torch==2.8.0 + custom kernels. v2 (6B Qwen3-VL MoE) runs on `transformers==4.57.3` with the torch stack overridden to 2.9.1 / triton 3.5.1 so it provisions on aarch64. v1 (4B Qwen2.5-VL) runs on `transformers==4.51.3` / `lerobot==0.4.2` via `--variant v1`; x86_64 only, because torch 2.7.x needs the x86-only triton 3.3.1. LingBot-VLA 2.0 also runs in-process (below).
 - **GR00T N1.7**: standard checkpoints run in-process under the workspace's Python 3.12 via lerobot's native `GrootPolicy` (backbone-only NF4). The official 2026 BEHAVIOR-1K organizer checkpoint is the exception: by default its pinned `wensi-ai/Isaac-GR00T` runtime stays in an external Python 3.10 sidecar. `runtime: inprocess` loads it on lerobot 0.7's `GrootPolicy` instead, with the organizers' `B1KPolicyWrapper` ported to `openral_sim.policies.behavior_groot_inprocess`. Precision follows the manifest, but in-process NF4 refuses this manifest's `nf4_min_params: 1000000` (Pro's GR00T quantizer packs only Linears of at least 4M params), so run it with `OPENRAL_QUANTIZATION_DTYPE=fp32` (the open path) or use the sidecar for NF4. Either way, its `deploy sim` path preserves the official 61-D state and commits the six individually safety-approved action slots atomically as one 23-D OmniGibson step.
 - **RLDX-1**: out-of-process ZMQ sidecar through the `rldx` adapter.

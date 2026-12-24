@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import RSkillManifest, SegmenterEngine
+from openral_rskill.loader import check_deployment_license
 
 from openral_runner.backends.gstreamer.detector_factory import weights_source_from_manifest
 from openral_runner.backends.gstreamer.sam2_segmenter import Sam2Segmenter
@@ -49,7 +50,8 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
 
     Raises:
         ROSConfigError: If the manifest is not a ``kind: segmenter`` with a
-            ``segmenter`` block, or names an engine with no backend.
+            ``segmenter`` block, names an engine with no backend, or a commercial
+            deployment may not load the weights' license.
 
     Example:
         >>> from openral_core import RSkillManifest
@@ -65,6 +67,7 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
             f"build_manifest_segmenter: manifest {manifest.name!r} is not a "
             f"kind:segmenter with a segmenter block (kind={manifest.kind!r})."
         )
+    check_deployment_license(manifest)
     contract = manifest.segmenter
     backends: dict[SegmenterEngine, type[Sam2Segmenter]] = {
         SegmenterEngine.SAM2_HF: Sam2Segmenter,

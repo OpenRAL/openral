@@ -44,7 +44,7 @@ the `sim:` block; `AlohaMujocoHAL` is the class form).
 - Unit: covered indirectly via `tests/unit/test_eval_adapters_helpers.py`
   and the `RobotDescription` schema fuzz suite.
 - Sim: `tests/sim/test_aloha_bimanual_act_aloha.py` (real `gym-aloha` MuJoCo with
-  contact dynamics, routed through `run_evaluation`);
+  contact dynamics, routed through `openral_sim.SimRunner`);
   `tests/sim/test_aloha_bimanual_hal_mujoco.py` exercises `AlohaMujocoHAL`
   end-to-end against the gym-aloha MJCF (lifecycle, schema-drift guard,
   closed-loop per-arm convergence, independent per-side gripper drive,

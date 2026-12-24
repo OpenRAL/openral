@@ -26,8 +26,11 @@ prefixes.
 
 from __future__ import annotations
 
-from launch import LaunchDescription
+import time
+
+from launch import Condition, LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from openral_foxglove_bringup.topics import BUCKET1_TOPIC_WHITELIST
 
@@ -37,12 +40,11 @@ def generate_launch_description() -> LaunchDescription:
     args = [
         DeclareLaunchArgument(
             "output_dir",
-            default_value="openral_foxglove_mcap",
+            default_value=f"openral_foxglove_mcap_{time.strftime('%Y%m%dT%H%M%S')}",
             description=(
-                "Output directory for the MCAP bag. ros2 bag record appends an "
-                "ISO-8601-like timestamp suffix automatically, so parallel sessions "
-                "do not overwrite each other. Override to a fixed path for "
-                "scripted pipelines."
+                "Output directory for the MCAP bag; the default carries the start time. "
+                "A path given here is used as it is, and ros2 bag record refuses one "
+                "that already exists."
             ),
         ),
         DeclareLaunchArgument(
@@ -51,7 +53,7 @@ def generate_launch_description() -> LaunchDescription:
             description=(
                 "Set true when a /clock is published (deploy-sim) so "
                 "bag timestamps align with sim time and the replay scrubber "
-                "matches the original session."
+                "matches the original session. Nothing is recorded until the first /clock."
             ),
         ),
     ]
@@ -62,20 +64,30 @@ def generate_launch_description() -> LaunchDescription:
     # single source of truth in ``topics.py``, never edited here.
     _regex_alternation = "|".join(BUCKET1_TOPIC_WHITELIST)
 
-    recorder = ExecuteProcess(
-        cmd=[
-            "ros2",
-            "bag",
-            "record",
-            "--storage",
-            "mcap",  # -s mcap: Foxglove's native format for offline replay
-            "--output",
-            output_dir,
-            "--regex",
-            _regex_alternation,
-        ],
-        output="screen",
-        name="openral_mcap_recorder",
-    )
+    def recorder(clock: list[str], condition: Condition) -> ExecuteProcess:
+        return ExecuteProcess(
+            cmd=[
+                "ros2",
+                "bag",
+                "record",
+                "--storage",
+                "mcap",  # -s mcap: Foxglove's native format for offline replay
+                "--output",
+                output_dir,
+                "--regex",
+                _regex_alternation,
+                *clock,
+            ],
+            output="screen",
+            name="openral_mcap_recorder",
+            condition=condition,
+        )
 
-    return LaunchDescription([*args, recorder])
+    use_sim_time = LaunchConfiguration("use_sim_time")
+    return LaunchDescription(
+        [
+            *args,
+            recorder([], UnlessCondition(use_sim_time)),
+            recorder(["--use-sim-time"], IfCondition(use_sim_time)),
+        ]
+    )

@@ -142,10 +142,23 @@ if [[ -n "${OPENRAL_TORCH_BACKEND}" ]]; then
     torch_backend_args=(--torch-backend "${OPENRAL_TORCH_BACKEND}")
 fi
 
+# OpenRAL requirements the published 0.4.0 wheels lack: OpenTelemetry 1.46 removed an API
+# every `openral` command imports, the OTLP/HTTP exporter was not a dependency, and lerobot
+# 0.7.1 does not import on the torch<2.10 that openral-hal needs. Keep in step with
+# python/{observability,hal}/pyproject.toml (tests/unit/test_installer_pins.py checks it):
+# a cap left behind here would make uv pick an old openral-cli once a release needs more.
+dep_args=(
+    --with 'opentelemetry-api<1.46'
+    --with 'opentelemetry-sdk<1.46'
+    --with 'opentelemetry-exporter-otlp-proto-http'
+    --with 'lerobot<0.7.1'
+)
+
 info "installing ${spec} (uv tool install)"
 # --force re-installs even when the tool is already present; matches the
 # `curl … | bash` muscle memory of "running it again gives me the latest".
 uv tool install --force --python 3.12 \
+    "${dep_args[@]}" \
     ${extra_index_args[@]+"${extra_index_args[@]}"} \
     ${torch_backend_args[@]+"${torch_backend_args[@]}"} "${spec}"
 

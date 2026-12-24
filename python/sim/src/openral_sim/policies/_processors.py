@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 __all__ = ["resolve_processor_dir"]
 
 
-def resolve_processor_dir(spec: VLASpec | Any, repo_id: str) -> str:
+def resolve_processor_dir(spec: VLASpec | Any, repo_id: str, *, revision: str | None = None) -> str:
     """Return a local directory containing the processor JSON sidecars.
 
     Resolution order:
@@ -40,6 +40,8 @@ def resolve_processor_dir(spec: VLASpec | Any, repo_id: str) -> str:
             ``weights_uri`` attribute).
         repo_id: The Hugging Face Hub repo id resolved from
             ``spec.weights_uri`` — used by the snapshot fallback.
+        revision: The commit ``repo_id``'s weights load at. The fallback uses it too:
+            normalisation stats from another commit would silently rescale actions.
 
     Returns:
         Absolute path to a directory containing
@@ -58,4 +60,4 @@ def resolve_processor_dir(spec: VLASpec | Any, repo_id: str) -> str:
     from openral_rskill import local_snapshot_dir
 
     # Directory-aware: an installed rSkill snapshot resolves to itself.
-    return local_snapshot_dir(repo_id)
+    return local_snapshot_dir(repo_id, revision=revision)

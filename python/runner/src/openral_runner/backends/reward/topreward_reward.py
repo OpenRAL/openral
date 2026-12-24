@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import require_pro_for_manifest
 
 if TYPE_CHECKING:
@@ -263,11 +264,17 @@ class TOPRewardMonitor:
 
 
 def build_topreward_monitor(manifest: RSkillManifest, *, device: str = "cuda") -> TOPRewardMonitor:
-    """Build a ``TOPRewardMonitor`` from a ``reward.backend == "topreward"`` manifest."""
+    """Build a ``TOPRewardMonitor`` from a ``reward.backend == "topreward"`` manifest.
+
+    Raises:
+        ROSConfigError: If the manifest is not a reward manifest, or a commercial
+            deployment may not load the weights' license.
+    """
     if manifest.kind != "reward" or manifest.reward is None:
         raise ROSConfigError(
             f"build_topreward_monitor requires a reward manifest, got {manifest.name!r}"
         )
+    check_deployment_license(manifest)
     # ADR-0123/0139: bf16 upstream open, the int4 variant's NF4 pack under Pro.
     dtype = require_pro_for_manifest(manifest)
     raw = (

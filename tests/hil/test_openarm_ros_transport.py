@@ -9,7 +9,8 @@ subscriber, real messages over DDS — just no controllers on the other end.
 The graph is confined to its own DDS domain with LOCALHOST discovery — not ceremony for a
 test publishing on ``/*_controller/joint_trajectory``: on 2026-09-05 a sim left on domain 0
 with subnet multicast reached a live bimanual OpenArm on another host (#227). A test whose
-whole subject is arm command topics must not repeat that.
+whole subject is arm command topics must not repeat that. It stays under ``tests/hil``, behind
+``--hil``: a robot stack on this same host that was started on domain 92 would hear it.
 
 Load-bearing case: ``test_a_partial_joint_state_is_reported_missing`` — ``state()`` zero-fills
 a joint it has never heard from, and ``OpenArmRealHAL`` turns that into a full 16-DoF vector,

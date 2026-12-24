@@ -174,7 +174,7 @@ unset means `real`, as in the kernel. A real deploy runs `object_tracking=off`.
 | `zone_reach_center` / `zone_reach_radius_m` | `[0,0,0]` / `0.0` | Reach ball (the launch's world-map coverage) used to pick one of several same-slot zones. |
 | `declared_object_catalog_json`, `object_surface_model_json` | `""` | Declared object geometry; the surface-model pilot (below). |
 | `static_cells_file` | `""` | Static geometry cells. |
-| `locate_service` | `""` | Empty: no open-vocabulary detector, seeds and refreshes only. See the [`LocateInView` contract](../msgs/README.md#services--srv). |
+| `locate_service` | `""` | Empty: no open-vocabulary detector, seeds and refreshes only. See the [`LocateInView` contract](../msgs/README.md#services-srv). |
 | `locate_contrast_labels` | `false` | Append the contrast labels to the locate query; the launch sets it only for a `zeroshot_hf` (OmDet) locator. |
 | `joint_states_topic` | `/joint_states` | |
 | `instance_cells` | `false` | Subscribe `/openral/instance_cells` (experiment, below). |

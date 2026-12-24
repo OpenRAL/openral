@@ -94,7 +94,7 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
             "SAM 3 needs 'torch' + 'transformers>=5.22' (Sam3Model, Sam3TrackerModel). "
             "Install with: just sync --group omdet."
         ) from exc
-    from openral_rskill import split_repo_revision  # noqa: PLC0415
+    from openral_rskill import split_repo_revision_or_main  # noqa: PLC0415
 
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -102,8 +102,7 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         # One cache key per physical GPU: "cuda" and "cuda:0" must share a model.
         device = f"cuda:{torch.cuda.current_device()}"
     key = (weights_source, device)
-    repo, rev = split_repo_revision(weights_source)
-    revision = rev or "main"
+    repo, revision = split_repo_revision_or_main(weights_source, what="SAM 3")
     with _CACHE_LOCK:
         entry = _CACHE.get(key)
         if entry is None:

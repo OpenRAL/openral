@@ -24,7 +24,7 @@ from pathlib import Path
 
 # Make the in-tree workspace packages importable when run as a script.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-for _pkg in ("cli", "core", "skill", "observability"):
+for _pkg in ("cli", "core", "rskill", "observability"):
     sys.path.insert(0, str(_REPO_ROOT / "python" / _pkg / "src"))
 
 from openral_cli._rskill_scaffolder import scaffold_rskill  # noqa: E402
@@ -78,7 +78,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns a process exit code."""
     args = _parse_args(argv)
-    out_dir = args.out_dir or (_REPO_ROOT / "skills" / args.rskill_id)
+    out_dir = args.out_dir or (_REPO_ROOT / "rskills" / args.rskill_id)
     try:
         result = scaffold_rskill(
             args.rskill_id,

@@ -225,7 +225,6 @@ dev = [
     "onnxscript>=0.1.0", # reason: required by torch.onnx new exporter (torch>=2.1), tested in test_runtime.py
     "onnxruntime>=1.17", # reason: ONNXRuntime backend tested in tests/unit/test_runtime.py::TestONNXRuntime
     "types-pyyaml>=6", # reason: type stubs for PyYAML (consumed by openral_core.schemas under mypy --strict)
-    "opentelemetry-exporter-otlp-proto-http>=1.27", # reason: integration test for `openral dashboard` ships a real OTLP/HTTP exporter against the embedded receiver
     "mujoco>=3.8.0",
     "robot-descriptions>=2.0.0",
     "types-protobuf>=7.34.1.20260518",
@@ -274,7 +273,7 @@ metaworld = [
     { include-group = "vla" },
     # The MetaWorld benchmark package itself (metaworld==3.0.0) is NOT listed here
     # because its transitive deps conflict with the workspace lock; install it
-    # manually with `uv run pip install metaworld==3.0.0 --no-deps` (the
+    # manually with `uv pip install metaworld==3.0.0 --no-deps` (the
     # MetaWorld scene adapter raises ROSConfigError with this exact hint).
     "lerobot",  # reason: provides lerobot.envs.metaworld used by the MetaWorld scene adapter
     "gymnasium[mujoco]>=1.3.0",  # reason: gym backend MetaWorldEnv is built on
@@ -297,7 +296,7 @@ simpler-env = [
     # release and the upstream git URL slows every `uv run` invocation. Install
     # it manually once the workspace is synced:
     #
-    #   uv run pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"
+    #   uv pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@52a5088ca4bfc3a7159828af08874a198d6f95c3"
     #
     # The SimplerEnv scene adapter raises ROSConfigError with this exact hint.
     # Rides on top of ManiSkill3 — this group pulls the same SAPIEN backend so
@@ -320,14 +319,15 @@ robocasa = [
     #
     #   # Kitchen tasks (~100 atomic PnP / door / drawer envs,
     #   # panda_mobile robot):
-    #   uv pip install --no-deps "robocasa @ git+https://github.com/robocasa/robocasa.git"
+    #   uv pip install --no-deps "robocasa @ git+https://github.com/robocasa/robocasa.git@8471065f52d088a0070d310c0d6ed599d099089e"
     #
     #   # GR1 tabletop tasks (24 envs from NVIDIA's GR00T-N1 release,
     #   # gr1 robot). Editable install is required -- the
     #   # fork's setup.py uses find_packages() which misses
     #   # robocasa.utils because that directory lacks __init__.py:
-    #   git clone https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git /tmp/rg1
-    #   uv pip install --no-deps -e /tmp/rg1
+    #   git clone https://github.com/robocasa/robocasa-gr1-tabletop-tasks.git ~/.cache/openral/repos/robocasa-gr1-tabletop-tasks
+    #   git -C ~/.cache/openral/repos/robocasa-gr1-tabletop-tasks checkout --detach 4840e671596f93ca03651524b9f72ffb1aadfeff
+    #   uv pip install --no-deps -e ~/.cache/openral/repos/robocasa-gr1-tabletop-tasks
     #
     # The RoboCasa scene adapter registers both task families
     # (`robocasa/<task>` for kitchen, `robocasa/gr1/<task>` for GR1

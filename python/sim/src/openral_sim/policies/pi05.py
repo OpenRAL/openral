@@ -639,7 +639,7 @@ def _has_device_step(pretrained_path: str) -> bool:
     return any(step.get("registry_name") == "device_processor" for step in steps)
 
 
-def _resolve_pretrained_path(spec: Any, repo_id: str) -> str:
+def _resolve_pretrained_path(spec: Any, repo_id: str, revision: str | None = None) -> str:
     """Return a local directory containing the lerobot processor sidecars.
 
     Three URI shapes: an absolute local path is returned verbatim (a
@@ -659,7 +659,7 @@ def _resolve_pretrained_path(spec: Any, repo_id: str) -> str:
     if os.path.isabs(repo_id) or os.path.exists(repo_id):
         return repo_id
 
-    return resolve_processor_dir(spec, repo_id)
+    return resolve_processor_dir(spec, repo_id, revision=revision)
 
 
 @POLICIES.register(
@@ -1056,7 +1056,7 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
     # for the two processor jsons plus any sibling `state_file`
     # safetensors; each HEAD-checks the cache (~100ms warm, seconds cold).
     with _pi05_phase("processor_dir", repo=repo_id):
-        pretrained_path = _resolve_pretrained_path(spec, repo_id)
+        pretrained_path = _resolve_pretrained_path(spec, repo_id, revision)
     with _pi05_phase("make_processors"):
         # Suppresses the 5 HF HEAD/metadata round-trips lerobot's
         # `TokenizerProcessorStep` would otherwise fire at
@@ -1089,7 +1089,12 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
     # openral-pro-trt package, looked up by name; a host without it falls
     # through to the torch path unwired above.
     trt = maybe_attach_pro_hooks(
-        "pi05", policy, repo_id=repo_id, device=device, n_cameras=len(cam_keys)
+        "pi05",
+        policy,
+        repo_id=repo_id,
+        revision=revision,
+        device=device,
+        n_cameras=len(cam_keys),
     )
     if trt:
         _log.info("pi05.runtime_tensorrt", repo_id=repo_id, n_cameras=len(cam_keys))

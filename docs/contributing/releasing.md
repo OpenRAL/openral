@@ -25,7 +25,7 @@ merge PRs to master  →  release-please computes the bump  →  release PR
 
 2. **The release PR** (`chore(release): vX.Y.Z`) is the human gate. It rewrites every version and `openral-*==` pin and regenerates `CHANGELOG.md`; the changelog body is editable, so curate it there. A second commit, `chore(release): refresh uv.lock for the version bump`, runs `uv lock` (no `--upgrade`) so the lock's workspace versions match. The workflow pins uv to the version that wrote master's lock, because a newer uv re-locks in its own format and `tools/check_release_diff.py` refuses that as more than version churn.
 
-3. **Merging it** tags `vX.Y.Z` and publishes the GitHub release. The tag triggers [`release-pypi.yml`](https://github.com/OpenRAL/openral/blob/master/.github/workflows/release-pypi.yml): the same quality gate as PR CI, then one Trusted Publishing upload per package.
+3. **Merging it** tags `vX.Y.Z` and publishes the GitHub release. The tag triggers [`release-pypi.yml`](https://github.com/OpenRAL/openral/blob/master/.github/workflows/release-pypi.yml): the same quality gate as PR CI, an unlocked install of the built wheels (`tools/check_wheel_install.sh`), one build job, then one Trusted Publishing upload per package. Real PyPI takes only the commit tagged `v<version>`, and only if it is on `master` ([`tools/check_release_ref.sh`](https://github.com/OpenRAL/openral/blob/master/tools/check_release_ref.sh)). Only the upload job holds the OIDC token; it checks nothing out and builds nothing.
 
 ## CI on the release PR
 
@@ -56,8 +56,8 @@ release-please parses each `* type(scope): subject` line of a squash body as its
 
 - **If the log shows `release-please failed:` with an HTML "Unicorn!" page (GitHub 5xx):** the workflow already retried once after 60 s. Re-run the job from the Actions tab or push anything to `master`.
 - **If the `summarise` step fails loudly:** a merged PR still labelled `autorelease: pending` means a release stopped between merge and tag, and release-please aborts with `There are untagged, merged release PRs outstanding`. The cause is on a log line above the abort, such as `PR component: undefined does not match configured component`. Fix the config (do not set `package-name`; it breaks the component match) and re-run; the already-merged PR is tagged without being reopened.
-- **If the tag landed but `release-pypi.yml` never fired:** the `RELEASE_PLEASE_TOKEN` secret is missing (events made with the default `GITHUB_TOKEN` trigger no workflows). Dispatch `release-pypi.yml` by hand with `target=pypi`, `confirm=YES`.
-- **If PyPI says `invalid-publisher: valid token, but no corresponding publisher`:** the OIDC claims match no trusted publisher. Register one per project with `owner: OpenRAL`, `repo: openral`, `workflow: release-pypi.yml` and no environment name. Publishers match on the ref too: a tag push presents `refs/tags/vX.Y.Z`, a dispatch off `master` presents `refs/heads/master`, so a green tag release does not imply a green dispatch.
+- **If the tag landed but `release-pypi.yml` never fired:** the `RELEASE_PLEASE_TOKEN` secret is missing (events made with the default `GITHUB_TOKEN` trigger no workflows). Dispatch `release-pypi.yml` by hand on the tag: `gh workflow run release-pypi.yml --ref v<version> -f target=pypi -f confirm=YES`. A dispatch on `master` is refused, because `master` may have moved past the release.
+- **If PyPI says `invalid-publisher: valid token, but no corresponding publisher`:** the OIDC claims match no trusted publisher. Register one per project with `owner: OpenRAL`, `repo: openral`, `workflow: release-pypi.yml` and no environment name. Publishers match on the ref too: a tag push presents `refs/tags/vX.Y.Z`, a TestPyPI dispatch off `master` presents `refs/heads/master`, so a green tag release does not imply a green dispatch.
 
 ## Setup
 
@@ -67,7 +67,7 @@ release-please parses each `* type(scope): subject` line of a squash body as its
 
 1. Its `pyproject.toml` starts at the current version with `# x-release-please-version` on the `version =` line, and its `openral-*` deps sit in an `x-release-please-start-version` / `x-release-please-end` block pinned `==<current version>`.
 2. Add `python/<name>/pyproject.toml` to `extra-files` in [`release-please-config.json`](https://github.com/OpenRAL/openral/blob/master/release-please-config.json).
-3. Add `python/<name>` to the publish matrix in `release-pypi.yml`.
+3. Add `python/<name>` to the `publish` matrix in `release-pypi.yml`.
 
 ## Trial runs
 

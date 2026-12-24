@@ -61,6 +61,7 @@ from openral_core import (
 )
 from openral_core.exceptions import ROSConfigError, ROSError, ROSSafetyViolation
 from openral_core.kinematics import hand_half_width_m
+from openral_core.licensing import commercial_deployment_from_env
 from openral_core.schemas import ControlMode, JointType
 from openral_core.success import SuccessJudge
 from openral_observability.failure_bus import drop_reason_label
@@ -648,22 +649,6 @@ def _shutdown_skill(skill: Any, logger: Any, *, why: str) -> None:
         )
 
 
-def _commercial_deployment() -> bool:
-    """Return whether the running deployment is commercial.
-
-    Convention: ``OPENRAL_COMMERCIAL_DEPLOYMENT=1`` flips the flag on.
-    Anything else (unset / ``0`` / empty) keeps the deployment in
-    non-commercial mode. This is the second of two
-    license gates (the first is ``ral skill install``).
-    """
-    return os.environ.get("OPENRAL_COMMERCIAL_DEPLOYMENT", "").strip() in (
-        "1",
-        "true",
-        "True",
-        "yes",
-    )
-
-
 def ungrounded_target_queries(queries: Any, tracked: Any, key: str) -> list[str]:
     """Labels of ``queries`` the tracker has not grounded for declaration ``key`` (#418).
 
@@ -1166,6 +1151,7 @@ if _ROS2_AVAILABLE:
             from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
             from std_msgs.msg import Empty
 
+            commercial_deployment_from_env()  # neither yes nor no: refused now, not per goal
             if self._description is None:
                 self.get_logger().error(
                     "robot_description was not supplied; rskill_runner_node "
@@ -2580,7 +2566,7 @@ if _ROS2_AVAILABLE:
                     prompt_metadata_json=prompt_metadata_json,
                     goal_params_json=goal_params_json,
                     description=self._description,
-                    commercial_deployment=_commercial_deployment(),
+                    commercial_deployment=commercial_deployment_from_env(),
                     ros_node=self,
                 )
             try:
@@ -2597,7 +2583,7 @@ if _ROS2_AVAILABLE:
             check_manifest_gates(
                 manifest,
                 description=self._description,
-                commercial_deployment=_commercial_deployment(),
+                commercial_deployment=commercial_deployment_from_env(),
                 scene_gripper_convention=scene_convention or None,
             )
 
@@ -4778,7 +4764,7 @@ if _ROS2_AVAILABLE:
                     else None
                 )
                 if resolved is not None:
-                    _check_home_skill(resolved.manifest, _commercial_deployment())
+                    _check_home_skill(resolved.manifest, commercial_deployment_from_env())
                 skill = self._build_and_check(
                     rskill_id=skill_id,
                     revision="",
@@ -8019,7 +8005,6 @@ def _make_policy_adapter_skill(
             # Lets a deploy_sim vs sim_run side-by-side compare the exact
             # bytes the rldx adapter sees on each path without writing a
             # production code path.
-            import os  # reason: defer to keep import light
 
             _dump_env = os.environ.get("OPENRAL_DUMP_OBS_TICK", "").strip()
             self._dump_ticks: set[int] = set()

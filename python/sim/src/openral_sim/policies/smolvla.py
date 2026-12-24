@@ -43,7 +43,7 @@ from openral_rskill._vla_core import (
     run_inference,
     to_numpy_action,
 )
-from openral_rskill.backend_registry import maybe_attach_pro_hooks, resolve_pro_module
+from openral_rskill.backend_registry import maybe_attach_pro_hooks, require_pro_module
 
 from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
 from openral_sim.policies._policy_loading import (
@@ -329,7 +329,8 @@ class _SmolVLAAdapter:
         Raises:
             ROSRuntimeError: When handles are flowing but the TRT runtime is
                 not attached — pixels are unavailable on the NVMM tier, so a
-                silent fallback would starve the policy (§1.4).
+                silent fallback would starve the policy (§1.4). Also when an
+                OpenRAL Pro NVMM module is absent or does not load.
         """
         handles = observation.get("image_handles") or {}
         if not handles:
@@ -350,20 +351,10 @@ class _SmolVLAAdapter:
                 f"camera slot {list(self._camera_keys)} — the vision engine "
                 "needs all cameras (partial NVMM tiers are unsupported)."
             )
-        nvbufsurface = resolve_pro_module("nvbufsurface")
-        if nvbufsurface is None:
-            raise ROSRuntimeError(
-                "smolvla: observation carries NVMM image_handles but the "
-                "openral-pro-trt 'nvbufsurface' module is not installed."
-            )
+        needs = "smolvla: an observation with NVMM image_handles"
+        nvbufsurface = require_pro_module("nvbufsurface", what=needs)
         if self._nvmm_encoder is None:
-            nvmm_vision = resolve_pro_module("nvmm_vision_encoder")
-            if nvmm_vision is None:
-                raise ROSRuntimeError(
-                    "smolvla: observation carries NVMM image_handles but the "
-                    "openral-pro-trt 'nvmm_vision_encoder' module is not installed."
-                )
-
+            nvmm_vision = require_pro_module("nvmm_vision_encoder", what=needs)
             self._nvmm_encoder = nvmm_vision.NvmmVisionEncoder(
                 sampler.vision_onnx,
                 model_id=sampler.vision_rskill_id,
@@ -589,12 +580,17 @@ def _config_with_local_backbone(repo_id: str, revision: str | None) -> tuple[Any
     (``load_vlm_weights=True``), where transformers needs the weight files too.
     Returns ``(config, backbone_id)``: the caller puts the Hub id back after
     construction.
+
+    A checkpoint's config names its backbone without a revision, so the backbone's
+    config and tokenizer follow that repo's ``main`` even when the rSkill is pinned:
+    ``rskill.unpinned_weights`` says so on every load (CLAUDE.md §1.8).
     """
     from lerobot.configs.policies import PreTrainedConfig
-    from openral_rskill import local_snapshot_dir
+    from openral_rskill import local_snapshot_dir, split_repo_revision_or_main
 
     config = PreTrainedConfig.from_pretrained(repo_id, revision=revision)
     backbone = str(config.vlm_model_name)
+    split_repo_revision_or_main(backbone, what="SmolVLA backbone")  # warns: never pinned
     if config.load_vlm_weights or Path(backbone).is_dir():
         return config, backbone
     config.vlm_model_name = local_snapshot_dir(backbone, ignore_patterns=_BACKBONE_WEIGHT_PATTERNS)
@@ -734,7 +730,12 @@ def _build_smolvla(env_cfg: Any) -> _SmolVLAAdapter:
     # without it falls straight through to torch.compile (logged, not
     # silently skipped).
     if maybe_attach_pro_hooks(
-        "smolvla", policy, repo_id=repo_id, device=device, n_cameras=len(cam_keys)
+        "smolvla",
+        policy,
+        repo_id=repo_id,
+        revision=revision,
+        device=device,
+        n_cameras=len(cam_keys),
     ):
         _log.info("smolvla.runtime_tensorrt", repo_id=repo_id, n_cameras=len(cam_keys))
     elif rtc_enabled_in_extra(spec.extra, adapter_name="smolvla"):

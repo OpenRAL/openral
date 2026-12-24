@@ -74,7 +74,7 @@ The hooks never sync `.venv` (`UV_NO_SYNC=1`), so they run against the environme
 | `just test-integration` | ROS-gated integration tests (ROS sourced) |
 | `just test-ros-live` | live-ROS suite ([CI overview](ci.md#docker-build-and-the-live-ros-suite)) |
 | `just test-sim`, `just hal-twin-sweep` | sim tier and the every-HAL digital-twin sweep (real weights / GPU as needed) |
-| `just lint` | `ruff check`, `ruff format --check`, `tools/run_mypy.sh`, the [methods-index check](../METHODS.md) (`refresh_methods_linenos.py --check --coverage`), `gen_nav2_visual.py --check`, `gen_ros_topic_graph.py --check`, `check_no_pro_imports.py` |
+| `just lint` | `ruff check`, `ruff format --check`, `tools/run_mypy.sh`, the [methods-index check](../METHODS.md) (`refresh_methods_linenos.py --check --coverage`), `gen_nav2_visual.py --check`, `gen_ros_topic_graph.py --check`, `check_no_pro_imports.py`, `check_import_contract.py` (no new dependency between packages) |
 | `just fmt` | `ruff format .` |
 | `just schema-export` | regenerate `docs/reference/schemas/*.json`; commit them when you change a Pydantic model (`uv run python tools/schema_export.py --check` is the drift check) |
 | `just ros2-build` / `ros2-test` | `colcon build` / `colcon test` of the ROS workspace; source ROS first, then `install/setup.bash` |
@@ -90,7 +90,7 @@ The `pytest` and `launch_testing` ROS plugins break unit-test collection when RO
 
 ## Hardware-in-the-loop
 
-HIL tests live in `tests/hil/` and run by hand on the cell; no CI lane exists ([why](ci.md#lab-hil-runners-none-registered)). Each file skips cleanly off-rig. `just hil <robot>` runs `tests/hil/test_<robot>.py`.
+HIL tests live in `tests/hil/` and run by hand on the cell; no CI lane exists ([why](ci.md#lab-hil-runners-none-registered)). They connect to a real robot and some move it, so they run only when you ask: `just hil <robot>` runs `tests/hil/test_<robot>.py` with `--hil`. Every other command (`just test-changed-run`, `pytest tests`, an IDE) skips the files without importing them, whatever variables the shell exports. With `--hil`, each file still skips off-rig, and the ones that move or energize an arm need their own variable too.
 
 ### Running the SO-101 HIL gate
 

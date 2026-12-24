@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import TypeVar
 
 from openral_core import gpu
+from openral_core.exceptions import ROSConfigError
+from openral_core.pinned_clone import clone_changes, clone_head, fetch_pinned_clone
 
 _Num = TypeVar("_Num", int, float)
 
@@ -159,45 +161,27 @@ def ensure_uv() -> str:
     return uv
 
 
-_FULL_SHA = re.compile(r"[0-9a-f]{40}")
-
-
-def checkout_head(source: Path) -> str:
-    """Return the full commit SHA ``HEAD`` resolves to in the git checkout ``source``."""
-    out = subprocess.run(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    )
-    return out.stdout.strip()
-
-
 def ensure_source(label: str, work: Path, repo_url: str, sha: str, *, clean: bool = False) -> Path:
     """Fetch ``repo_url`` at exactly commit ``sha`` into ``<work>/source``; return it.
 
     Third-party sidecar sources are executed on the host (their install scripts,
     their server code), so the commit is pinned, never the default branch's
     moving ``HEAD``. Fails closed (``SystemExit``) on a ``sha`` that is not a full
-    40-hex commit id, and when ``require_pinned_head(..., clean=clean)`` refuses the
-    checkout after the fetch or on reuse of anything already at ``<work>/source``
-    (delete it to re-fetch after a pin bump).
+    40-hex commit id, on a failed fetch, and when ``require_pinned_head(..., clean=clean)``
+    refuses the checkout after the fetch or on reuse of anything already at
+    ``<work>/source`` (delete it to re-fetch after a pin bump).
     """
-    if not _FULL_SHA.fullmatch(sha):
-        raise SystemExit(f"[{label}] refusing to clone {repo_url}: pin {sha!r} is not a full SHA")
     source = work / "source"
     # Anything already there is verified, never fetched over: a tree without .git is
-    # refused with the delete hint rather than failing the rename after a full fetch.
-    if source.exists(follow_symlinks=False):
+    # refused with the delete hint.
+    if source.exists(follow_symlinks=False) and not (source.is_dir() and not any(source.iterdir())):
         print(f"[{label}] reusing existing checkout at {source}", flush=True)
     else:
-        # Built beside the destination and renamed into place only once complete, so
-        # an interrupted fetch never leaves a source/.git a later run would reuse.
-        partial = work / "source.partial"
-        shutil.rmtree(partial, ignore_errors=True)
-        work.mkdir(parents=True, exist_ok=True)
-        run_cmd(label, ["git", "init", "-q", str(partial)])
-        run_cmd(label, ["git", "-C", str(partial), "remote", "add", "origin", repo_url])
-        run_cmd(label, ["git", "-C", str(partial), "fetch", "-q", "--depth", "1", "origin", sha])
-        run_cmd(label, ["git", "-C", str(partial), "checkout", "-q", "FETCH_HEAD"])
-        partial.rename(source)
+        print(f"[{label}] fetching {repo_url} at {sha} into {source}", flush=True)
+        try:
+            fetch_pinned_clone(repo_url, sha, source, what=label)
+        except ROSConfigError as exc:
+            raise SystemExit(f"[{label}] {exc}") from exc
     require_pinned_head(label, source, sha, clean=clean)
     return source
 
@@ -219,20 +203,11 @@ def require_pinned_head(label: str, source: Path, sha: str, *, clean: bool = Fal
         head = "no git checkout"
     else:
         try:
-            head = checkout_head(source)
+            head = clone_head(source)
             if clean:
-                changed = subprocess.run(
-                    ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                ).stdout.strip()
-        except (OSError, subprocess.CalledProcessError) as exc:
-            reason = (getattr(exc, "stderr", None) or str(exc)).strip()
-            raise SystemExit(
-                f"[{label}] cannot read the commit of {source} ({reason}): "
-                f"refusing to run it. {hint}"
-            ) from exc
+                changed = clone_changes(source)
+        except (OSError, ROSConfigError) as exc:
+            raise SystemExit(f"[{label}] {exc}. Refusing to run it. {hint}") from exc
     if head != sha:
         raise SystemExit(
             f"[{label}] {source} is at {head}, not the pinned {sha}: refusing to run it. {hint}"

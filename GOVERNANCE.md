@@ -52,7 +52,7 @@ Anyone who opens an issue or PR; see [CONTRIBUTING.md](CONTRIBUTING.md).
 OpenRAL is licensed entirely under Apache-2.0, with no source-available or
 copy-left tier in this repo; [`docs/decisions.md`](docs/decisions.md) covers the
 licensing/commercial-tier boundary. Contributions are accepted under the
-Developer Certificate of Origin (DCO); see [CONTRIBUTING.md](CONTRIBUTING.md#developer-certificate-of-origin-dco).
+Developer Certificate of Origin (DCO); see [CONTRIBUTING.md](CONTRIBUTING.md#license-and-dco).
 
 ## Code of Conduct
 

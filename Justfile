@@ -156,6 +156,7 @@ lint:
     uv run python tools/gen_nav2_visual.py --check
     uv run python tools/gen_ros_topic_graph.py --check
     uv run python tools/check_no_pro_imports.py
+    uv run python tools/check_import_contract.py
 
 # Format
 fmt:
@@ -166,7 +167,7 @@ fmt:
 # ROS 2 Jazzy, GStreamer-FREE. Cameras run through the opencv_thread
 # backend; inference through pytorch/onnxruntime. The proprietary media
 # stack (GStreamer + NVMM + DeepStream + TensorRT) lives in OpenRAL Pro's
-# `docker/Dockerfile.pro`, which FROMs this image. This is the ONLY
+# `docker/Dockerfile.x86-pro`, which FROMs this image. This is the ONLY
 # supported open deployment surface. ENTRYPOINT is `/entrypoint.sh openral`
 # (bare CLI — `docker run img doctor|detect|deploy run …` all work).
 docker-build-x86:
@@ -184,7 +185,7 @@ docker-build-l4t:
         -t openral:l4t .
 
 # The GStreamer/NVMM + DeepStream + TensorRT variant (`openral:x86-deepstream-latest`)
-# is built from openral-pro's `docker/Dockerfile.pro`, which FROMs the
+# is built from openral-pro's `docker/Dockerfile.x86-pro`, which FROMs the
 # gstreamer-free image `docker-build-x86` produces and installs the whole
 # proprietary media stack on top. It is EULA-restricted and never pushed to
 # GHCR — see that repo, not this Justfile. The GStreamer-pipeline smoke targets
@@ -353,7 +354,7 @@ test-changed base="origin/master" head="HEAD":
     uv run python tools/select_tests.py --base "{{base}}" --head "{{head}}"
 
 # Selective testing — actually run only the affected tests for the diff.
-# Falls back to the full unit suite on a blast-radius change (full_run=true).
+# On a blast-radius change (full_run=true) that is every test root in the repo.
 test-changed-run base="origin/master" head="HEAD":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -364,8 +365,12 @@ test-changed-run base="origin/master" head="HEAD":
     for t in $isolated; do ignore="$ignore --ignore=$t"; done
     rc=0
     if echo "$plan" | grep -q '"full_run": "true"'; then
-        echo "Blast-radius change → running full unit suite"
-        uv run pytest tests/unit/ $ignore -q -p no:launch_testing -p no:launch_ros || rc=1
+        echo "Blast-radius change → running every test root, one process each"
+        for t in $(echo "$plan" | python3 -c "import sys,json; print(json.load(sys.stdin)['targets'])"); do
+            r=0
+            uv run pytest "$t" $ignore -q -p no:launch_testing -p no:launch_ros || r=$?
+            [ "$r" -eq 0 ] || [ "$r" -eq 5 ] || rc=1  # 5: every file skipped at import
+        done
     else
         targets=$(echo "$plan" | python3 -c "import sys,json; print(json.load(sys.stdin)['targets'])" 2>/dev/null || true)
         if [ -z "${targets// }" ] && [ -z "${isolated// }" ]; then
@@ -601,7 +606,7 @@ sim-pi05-libero *args: _strip-hf-libero-egg _ensure-libero-config
 # Uses EGL (not osmesa) because osmesa hits "Default framebuffer is not complete, error 0x0"
 # on Sawyer's MetaWorld scenes; EGL renders offscreen against the GPU's framebuffer object.
 # Requires the metaworld benchmark package to be installed once:
-#   uv run pip install metaworld==3.0.0 --no-deps
+#   uv pip install metaworld==3.0.0 --no-deps
 sim-metaworld *args:
     MUJOCO_GL=egl uv run --all-packages --group metaworld openral benchmark scene --config scenes/benchmark/metaworld_push.yaml --rskill rskills/smolvla-metaworld --no-write-eval --n-episodes 1 --save-dir example_videos {{args}}
 
@@ -716,7 +721,9 @@ profile-load rskill *args:
     uv run python tools/profile_policy_load.py --rskill {{rskill}} {{args}}
 
 # Hardware-in-loop (requires connected robot + permissions)
-# HIL test driver. When no hardware is attached, the per-file module-level
+# The one way to run tests/hil: `--hil` is the opt-in, and without it every
+# command skips those files unimported (tests/hil/conftest.py).
+# When no hardware is attached, the per-file module-level
 # `pytestmark = pytest.mark.skipif(...)` fires before any test is collected,
 # which pytest reports as exit 4 ("no collectors") rather than 5 ("no tests
 # collected"). We normalise that into a clean skip-with-message so dev boxes
@@ -724,7 +731,7 @@ profile-load rskill *args:
 hil robot:
     #!/usr/bin/env bash
     set -uo pipefail
-    uv run pytest -q tests/hil/test_{{robot}}.py
+    uv run pytest --hil -q tests/hil/test_{{robot}}.py
     status=$?
     if [[ $status -eq 4 || $status -eq 5 ]]; then
         echo "SKIPPED: no hardware connected for {{robot}} (set the appropriate env var or attach the robot to run)."
@@ -758,7 +765,7 @@ hil-openarm-deploy:
     # skips), so every non-zero status is a real failure: a usage error (4)
     # or an empty collection (5) says nothing about the hardware.
     OPENARM_DEPLOY_HIL=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-        uv run pytest -q -rs tests/hil/test_openarm_deploy.py
+        uv run pytest --hil -q -rs tests/hil/test_openarm_deploy.py
 
 # Docs serve
 docs:

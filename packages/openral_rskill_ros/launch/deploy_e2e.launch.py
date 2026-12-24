@@ -3599,7 +3599,7 @@ def _build_real_bringup_include(real_bringup: str | None) -> IncludeLaunchDescri
 
     No launch arguments are forwarded. The vendor launch's own defaults are
     required to agree with the HAL's constants already — that agreement is what
-    ``tests/hil/test_openarm_bringup_agreement.py`` guards — so passing a second
+    ``tests/integration/test_openarm_bringup_agreement.py`` guards — so passing a second
     copy of the CAN interface names through here would create a way for the two
     to disagree without any test noticing.
 

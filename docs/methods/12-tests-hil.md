@@ -2,6 +2,9 @@
 
 > Part of the OpenRAL [public-symbol inventory](../METHODS.md). Hand-curated; `(LNN)` markers are refreshed by `tools/refresh_methods_linenos.py`.
 
+`tests/hil/` runs only with `pytest --hil` (`just hil <robot>`): its `conftest.py` reports every
+file as skipped, unimported, without it (also under `--doctest-modules`), and `tests/conftest.py` defines the option.
+
 Lab-runner-only `rclpy` bridges that wire the real-HW HAL adapters
 (`UR5eRealHAL` / `UR10eRealHAL` / `FrankaPandaRealHAL` / `SawyerRealHAL` /
 `AlohaHAL`) onto a live controller stack via the HALs' injected
@@ -102,9 +105,9 @@ _4-way fan-out bridge for the bimanual OpenArm v2 HAL — the only thing between
 - `OpenArmHILTransport(node, joint_names, *, command_topics, joint_state_topic, time_from_start_s=0.8)` — Four `JointTrajectory` publishers plus one aggregated `JointState` subscriber. Simpler than the ALOHA bridge since ADR-0102 puts `joint_names` in the message, so the transport forwards them rather than keeping a second, driftable slice table. Build it from `OpenArmRealHAL.ros2_control_joint_names()` — the URDF namespace `/joint_states` is keyed by, not the manifest's. (L55)
 - `time_from_start_s` is a constructor argument, unlike the 100 ms the production transports hardcode. A `JointTrajectoryController` given an absolute target and a 100 ms deadline moves at `(target - current) / 0.1s`, so the rate is set by how wrong the command is. A longer window bounds it by construction; a test that cares about production timing passes 0.1.
 - `publish(topic, msg)` dispatches by topic match and raises on an unknown topic or a name/value width mismatch — silently dropping a command is the ADR-0102 failure mode itself. `state()` zero-fills joints it has never heard from; `missing_joints()` / `wait_for_every_joint()` are what let a caller tell that apart from a real pose.
-- Its own tests (`tests/hil/test_openarm_ros_transport.py`) need only a ROS install, not the cell: real publishers and real messages over DDS on an isolated domain with LOCALHOST discovery, since a stray graph could otherwise reach a live OpenArm on another host.
+- Its own tests (`tests/hil/test_openarm_ros_transport.py`) need only a ROS install, not the cell: real publishers and real messages over DDS on an isolated domain with LOCALHOST discovery, since a stray graph could otherwise reach a live OpenArm on another host. It stays behind `--hil`: a robot started on the same host and domain would hear it.
 
-### `tests/hil/test_openarm_bringup_agreement.py`
+### `tests/integration/test_openarm_bringup_agreement.py`
 _`OpenArmRealHAL`'s controller/joint table vs `openarm_bringup`'s own YAML — no hardware, not even the CAN links._
 
 - The HAL's `_command_groups` is a hand-copied transcription of names that live in a **different repo** on a different cadence, and nothing compared the two. A `JointTrajectoryController` handed joints it does not own **rejects the whole message**: no publisher-side exception, nothing odd on `/joint_states`, the arm just does not move — indistinguishable from a policy holding still. Same failure shape ADR-0102 ended, one layer further out.

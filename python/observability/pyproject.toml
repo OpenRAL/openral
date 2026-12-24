@@ -9,14 +9,16 @@ dependencies = [
     # x-release-please-start-version
     "openral-core==0.4.0",                             # reason: failure_bus / replay / compliance import openral_core schemas
     # x-release-please-end
-    "opentelemetry-api>=1.37,<1.46",                   # reason: stable Tracer/Span API; LogRecord(context=) + Logger.emit of an API LogRecord (compliance records). <1.46: 1.46 deprecated `opentelemetry._logs`, and fastapi 0.165's telemetry calls its old get_logger signature
-    "opentelemetry-sdk>=1.37,<1.46",                   # reason: TracerProvider, LoggerProvider. <1.46: 1.46 removed `opentelemetry.sdk._logs.LoggingHandler` (logging.py)
-    "opentelemetry-exporter-otlp-proto-grpc>=1.27",    # reason: OTLP/gRPC exporter to Jaeger:4317
-    "opentelemetry-proto>=1.27",                       # reason: dashboard decodes OTLP/HTTP protobuf bodies on its embedded receiver
+    "opentelemetry-api>=1.39,<1.46",                   # reason: stable Tracer/Span API; LogRecord(context=) + Logger.emit of an API LogRecord (compliance records). <1.46: 1.46 deprecated `opentelemetry._logs`, and fastapi 0.165's telemetry calls its old get_logger signature
+    "opentelemetry-sdk>=1.39,<1.46",                   # reason: TracerProvider, LoggerProvider. >=1.39: `LogRecordExporter` (compliance_log); each exporter release needs its own sdk minor. <1.46: 1.46 removed `opentelemetry.sdk._logs.LoggingHandler` (logging.py)
+    "opentelemetry-exporter-otlp-proto-grpc>=1.39",    # reason: OTLP/gRPC exporter to Jaeger:4317
+    "opentelemetry-exporter-otlp-proto-http>=1.39",    # reason: OTLP/HTTP exporter, selected by OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf (`openral dashboard`, `--dashboard`, `openral compliance ship`); pins its own opentelemetry-sdk, so the cap above bounds it too
+    "opentelemetry-proto>=1.39",                       # reason: dashboard decodes OTLP/HTTP protobuf bodies on its embedded receiver
     "structlog>=24.1",                                 # reason: structured logging per CLAUDE.md §2
     "mcap>=1.2",                                       # reason: bag<->OTel trace replay reads rosbag2/mcap files (openral_observability.replay.bag_reader)
     "psutil>=5.9",                                     # reason: system_metrics sampler reads CPU + RAM gauges for the dashboard's System health card
     "nvidia-ml-py>=12.560",                            # reason: system_metrics sampler reads GPU util + memory via pynvml; pure-Python wrapper that gracefully no-ops on hosts without an NVIDIA driver
+    "pydantic>=2.7,<3",  # reason: compliance records, dashboard payloads
 ]
 
 [project.optional-dependencies]
@@ -27,7 +29,8 @@ dashboard = [
     "faster-whisper>=1.0",     # reason: local CPU speech-to-text (CTranslate2) behind POST /api/transcribe for the dashboard mic / operator voice prompt. MIT. Shipped with the dashboard so the voice prompt works out of the box; the endpoint still degrades to HTTP 503 if it is ever stripped.
     "PyJWT[crypto]>=2.10",     # reason: the remote listener verifies openral.com's ES256 robot tokens (ADR-0129 Interface B; strict_aud needs 2.10). MIT.
     "jsonschema>=4.23",        # reason: POST /api/actions/{id} validates args against the manifest action's args_schema (an rSkill's goal_params_schema). MIT.
-    "websockets>=14",          # reason: the /ws proxy's client leg to foxglove_bridge on loopback (also what uvicorn[standard] serves WebSockets with). BSD-3-Clause.
+    "websockets>=15",          # reason: the /ws proxy's client leg to foxglove_bridge on loopback (also what uvicorn[standard] serves WebSockets with). BSD-3-Clause.
+    "protobuf>=5",             # reason: the receiver parses OTLP/HTTP bodies. BSD-3-Clause.
 ]
 mdns = [
     "zeroconf>=0.131",  # reason: mDNS advertise/browse for `openral dashboard` discovery (issue #75b). LGPL-2.1, TSC-approved 2026-06-21; used unmodified as a declared optional dep (not vendored). No commercial restriction; no runtime gate.

@@ -45,8 +45,9 @@ services:
       - OPENRAL_ALLOW_NETWORK_ROS
       # otelcol fans out: traces -> jaeger, metrics -> prometheus.
       # Jaeger alone returns StatusCode.UNIMPLEMENTED on /v1/metrics,
-      # so we point the SDK at the collector by default.
-      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otelcol:4317}
+      # so we point the SDK at the collector by default: on localhost, where it
+      # is published, as `network_mode: host` cannot resolve a service name.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://localhost:4317}
     stdin_open: true
     tty: true
     command: bash
@@ -57,19 +58,21 @@ services:
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ./docker/otelcol/config.yaml:/etc/otelcol/config.yaml:ro
+    # The dev stack binds to this machine. To collect from another robot
+    # computer, set OPENRAL_DEV_STACK_BIND=0.0.0.0 (nothing here has a login).
     ports:
-      - "4317:4317"     # OTLP gRPC ingress (host-visible)
-      - "4318:4318"     # OTLP HTTP ingress (host-visible)
-      - "8889:8889"     # Prometheus scrape endpoint
-      - "13133:13133"   # health_check
+      - "${OPENRAL_DEV_STACK_BIND:-127.0.0.1}:4317:4317"     # OTLP gRPC ingress (this host)
+      - "${OPENRAL_DEV_STACK_BIND:-127.0.0.1}:4318:4318"     # OTLP HTTP ingress; also `openral dashboard`'s default port
+      - "${OPENRAL_DEV_STACK_BIND:-127.0.0.1}:8889:8889"     # Prometheus scrape endpoint
+      - "${OPENRAL_DEV_STACK_BIND:-127.0.0.1}:13133:13133"   # health_check
     depends_on:
       - jaeger
 
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one:1.62.0
     container_name: openral-jaeger
     ports:
-      - "16686:16686"   # Jaeger UI (host-visible)
+      - "${OPENRAL_DEV_STACK_BIND:-127.0.0.1}:16686:16686"   # Jaeger UI (this host)
       # OTLP ports stay internal to the compose network: only otelcol
       # talks to jaeger directly, so we don't publish 4317/4318 here.
     expose:
@@ -87,6 +90,6 @@ services:
     volumes:
       - ./docker/otelcol/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"     # Prometheus UI
+      - "${OPENRAL_DEV_STACK_BIND:-127.0.0.1}:9090:9090"     # Prometheus UI
     depends_on:
       - otelcol

@@ -1587,10 +1587,12 @@ def _viz_index(root: Path, manifest: RobotManifest | None) -> Response:
 def _file_in(root: Path, rel: str, policy: str) -> Response:
     """``root/rel`` under CSP ``policy``, refusing anything outside ``root``."""
     base = root.resolve()
-    target = (base / (rel or "index.html")).resolve()
-    if not target.is_relative_to(base) or not target.is_file():
-        return _error(404, "not found")
-    return _with_csp(target, policy)
+    try:
+        target = (base / (rel or "index.html")).resolve()
+        found = target.is_relative_to(base) and target.is_file()
+    except (OSError, ValueError):  # a name the filesystem cannot hold: too long, a null byte
+        found = False
+    return _with_csp(target, policy) if found else _error(404, "not found")
 
 
 async def _gate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -1754,7 +1756,12 @@ async def _proxy_bridge(websocket: WebSocket, url: str, expires_at: float | None
     offered = [Subprotocol(p) for p in websocket.scope.get("subprotocols", [])]
     try:
         upstream = await websockets.connect(
-            url, subprotocols=offered or None, ping_interval=30, max_size=None
+            # proxy=None: the bridge is on this robot, so HTTPS_PROXY must not apply to it.
+            url,
+            subprotocols=offered or None,
+            ping_interval=30,
+            max_size=None,
+            proxy=None,
         )
     except (OSError, websockets.InvalidHandshake, TimeoutError) as exc:
         _logger.warning("dashboard.bridge_unavailable", url=url, error=str(exc))

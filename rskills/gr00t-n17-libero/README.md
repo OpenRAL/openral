@@ -40,19 +40,19 @@ openral:
 
 # rskill-gr00t_n17-franka_panda-libero_spatial
 
-> **Needs OpenRAL Pro as packaged.** The manifest runs this rSkill at `int4` (NF4). Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; int8, fp8, int4/NF4 and nvfp4 need the OpenRAL Pro quantization package. On open OpenRAL, run it unpacked with `OPENRAL_QUANTIZATION_DTYPE=fp32` on a GPU with 16 GB or more (see [Hardware](#hardware)).
+> **Runs open at fp32; the `int4` (NF4) variant needs OpenRAL Pro.** The fp32 default wants a GPU with 16 GB or more (see [Hardware](#hardware)). With Pro installed, `int4` loads by default. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; int8, fp8, int4/NF4 and nvfp4 need the OpenRAL Pro quantization package.
 
 ### Name and quantization
 
-The name's `-bf16` suffix is the precision the weights are **stored** at, not the one they **run** at:
+The id carries no precision (ADR-0139). The checkpoint is stored at bf16 and runs at one of two dtypes:
 
 | | Value | Where it is recorded |
 |---|---|---|
-| Stored weights | bf16 (the upstream checkpoint, repackaged unchanged) | the name suffix, `quantization.extra.stored_dtype` |
-| Runtime, default | int4 (NF4): the adapter packs the Qwen3-VL backbone at load; the diffusion action head stays bf16 | `quantization.dtype`, needs OpenRAL Pro |
-| Runtime, open | fp32 via `OPENRAL_QUANTIZATION_DTYPE=fp32` (the adapter accepts only `nf4`, `fp32` or `none`; there is no bf16 path) | per-run override, logged as a warning |
+| Stored weights | bf16 (the upstream checkpoint, repackaged unchanged) | `quantization.extra.stored_dtype` |
+| Runtime, open (default) | fp32, the only unpacked load path (the adapter accepts `nf4`, `fp32` or `none`; there is no bf16 path) | `quantization.dtype` |
+| Runtime, with OpenRAL Pro | int4 (NF4): the adapter packs the Qwen3-VL backbone at load; the diffusion action head stays bf16 | `quantization.variants.int4`, `quantization.pro_default` |
 
-The recorded benchmark numbers were measured at the NF4 default; an fp32 run is not covered by them. Most other OpenRAL rSkills are named after their runtime dtype (for example `rldx1-ft-libero-nf4`), so this name is the exception.
+The recorded benchmark numbers were measured at the int4 variant; an fp32 run is not covered by them. `OPENRAL_QUANTIZATION_DTYPE` picks a variant for one run.
 
 > **OpenRAL rSkill** — NVIDIA Isaac **GR00T N1.7** (3B) finetuned on the
 > [LIBERO](https://libero-project.github.io/) benchmark, packaged for the
@@ -137,7 +137,7 @@ processor pipeline — hence no `processors` block in the manifest.
 | `model_family` | `gr00t` |
 | `embodiment_tags` | `franka_panda` |
 | `runtime` | `pytorch` (in-process lerobot `GrootPolicy`) |
-| `quantization.dtype` | `int4` (NF4 at load; stored bf16 → `quantization.extra.stored_dtype`) |
+| `quantization.dtype` | `fp32`; `int4` variant (NF4 at load) with OpenRAL Pro; stored bf16 |
 | `weights_uri` | `hf://OpenRAL/rskill-gr00t_n17-franka_panda-libero_spatial` |
 | `chunk_size` | 16 |
 | `state_contract.dim` / `action_contract.dim` | 8 / 7 |
@@ -147,10 +147,10 @@ Full schema: [`openral_core.schemas.RSkillManifest`](../../python/core/src/openr
 
 ## Hardware
 
-GR00T N1.7-3B unpacked (~6 GB) does not co-fit an 8 GB GPU, so the in-process
-adapter NF4-packs the Qwen3-VL backbone at load (~5.2 GiB peak per the
-manifest; the diffusion action head stays bf16). A ≥ 16 GB GPU can skip packing
-with `OPENRAL_QUANTIZATION_DTYPE=fp32` (the unpacked load runs fp32 params;
+GR00T N1.7-3B unpacked (~6 GB) does not co-fit an 8 GB GPU, so under
+the `int4` variant (OpenRAL Pro) the in-process adapter NF4-packs the Qwen3-VL backbone at load (~5.2 GiB peak per the
+manifest; the diffusion action head stays bf16). A ≥ 16 GB GPU can run
+the unpacked fp32 default (`OPENRAL_QUANTIZATION_DTYPE=fp32` when Pro is installed;
 the adapter accepts only `nf4` / `fp32` / `none`, so there is no bf16 path).
 
 ## License

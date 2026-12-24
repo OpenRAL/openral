@@ -27,6 +27,7 @@ from pathlib import Path
 
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import require_pro_for_manifest, sidecar_token_for_dtype
 
 from ._zmq_sidecar import ZmqSidecarMixin
@@ -240,12 +241,14 @@ def build_scene_vlm(
         first ``QwenSceneVlm.query``).
 
     Raises:
-        ROSConfigError: If the manifest is not ``kind == "vlm"``.
+        ROSConfigError: If the manifest is not ``kind == "vlm"``, or a commercial
+            deployment may not load the weights' license.
     """
     if manifest.kind != "vlm":
         raise ROSConfigError(
             f"build_scene_vlm requires kind='vlm', got {manifest.kind!r} for {manifest.name!r}"
         )
+    check_deployment_license(manifest)
     # ADR-0123/0139: bf16 open, the int4 variant (its own NF4 pack) under Pro.
     dtype = require_pro_for_manifest(manifest)
     # The checkpoint for that dtype: the upstream weights at bf16, the variant's

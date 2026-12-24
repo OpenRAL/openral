@@ -17,10 +17,6 @@ from typing import Any
 
 import pytest
 
-from tests.integration.test_moveit_all_robots import ros_domain
-
-__all__ = ["ros_domain"]  # the fixture: a private DDS domain on localhost
-
 _REPO = Path(__file__).resolve().parents[2]
 _ROBOT = _REPO / "robots/openamrobot_v2/robot.yaml"
 

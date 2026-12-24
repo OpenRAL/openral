@@ -35,6 +35,9 @@ name: test-ros2
 on:
   pull_request:
     branches: [master]
+  # So it can be a required check: the queue waits for every required check on its
+  # own entry, and would wait forever for one that never runs there.
+  merge_group:
   # Master runs exist to write the ccache entry every PR can restore (a PR
   # run's cache is scoped to its own refs/pull/N/merge). Only when the built
   # sources change: otel-cpp's pinned source is what the cache mostly holds.

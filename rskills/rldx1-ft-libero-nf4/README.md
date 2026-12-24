@@ -88,7 +88,7 @@ Two RGB streams + an 8-D proprio state. The sidecar's `observation` adapter (`op
 | `license` | `rlwrld_non_commercial` (non-commercial, attribution-required; see [License](#license--read-this-first) above) |
 | `role` | `s1` |
 | `embodiment_tags` | `franka_panda` |
-| `runtime` / `quantization.dtype` | `pytorch` / `int4` (sidecar NF4; see [Quantization](#quantization--8-gib-gpu)) |
+| `runtime` / `quantization.dtype` | `pytorch` / `bf16` (variant `int4` = sidecar NF4, `pro_default`; see [Quantization](#quantization--8-gib-gpu)) |
 | `weights_uri` | `hf://RLWRLD/RLDX-1-FT-LIBERO` |
 | `chunk_size` | 16 (no `n_action_steps` set → half-chunk replay of 8) |
 | `latency_budget.per_chunk_ms` | 1500 ms (sidecar RTT-bound; backbone is 8 B params) |
@@ -133,7 +133,7 @@ So RLDX-1 runs as an **out-of-process sidecar** over its native ZMQ + msgpack wi
 openral sim run --config scenes/sim/libero_spatial.yaml --rskill rskills/rldx1-ft-libero-nf4
 ```
 
-The first run on a fresh host clones https://github.com/RLWRLD/RLDX-1, builds the 3.10 venv with `uv sync`, downloads the ~14 GiB bf16 checkpoint, and NF4-quantizes the backbone. Subsequent runs reuse all of that.
+The first run on a fresh host clones https://github.com/RLWRLD/RLDX-1, builds the 3.10 venv with `uv sync`, and downloads the ~14 GiB bf16 checkpoint, which it runs at bf16 (18 GB of VRAM). With OpenRAL Pro the `int4` variant is the default instead: it NF4-quantizes the weights on load and fits 7 GB. Subsequent runs reuse all of that.
 
 **Manual / debugging boot:** to keep a long-running sidecar (e.g. on a shared GPU host) or debug a server crash, set `OPENRAL_RLDX_AUTO_SPAWN=0` and run the helper yourself:
 
@@ -156,7 +156,7 @@ Stock weights are **bf16, ~14 GiB on disk**. The sidecar `--quantization nf4` fl
 |---|---|---|---|---|
 | `bf16` (stock) | ~14 GiB | ~3–5 GiB | ~18–20 GiB | ❌ |
 | `int4` backbone + bf16 head (not offered by the sidecar) | ~4 GiB | ~3 GiB | ~7 GiB | ⚠ tight |
-| `int4` everywhere (`--quantization nf4`, this manifest) | ~3.5 GiB | ~3 GiB | ~6.5 GiB | ✅ but action quality may degrade |
+| `int4` everywhere (`--quantization nf4`, this manifest's `int4` variant) | ~3.5 GiB | ~3 GiB | ~6.5 GiB | ✅ but action quality may degrade |
 
 **Measured on the bundled RTX 4070-mobile 8 GiB:**
 

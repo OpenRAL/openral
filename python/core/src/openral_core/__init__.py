@@ -27,6 +27,12 @@ from openral_core.exceptions import (
     ROSWorkspaceViolation,
 )
 from openral_core.gpu import TEGRA_RELEASE_PATH, detect_gpu_vram_gb, is_tegra_host
+from openral_core.licensing import (
+    ALLOW_NONCOMMERCIAL_ENV,
+    COMMERCIAL_DEPLOYMENT_ENV,
+    commercial_deployment_from_env,
+    license_blocks_loading,
+)
 from openral_core.loaders import (
     load_benchmark_suite,
     load_scene_strict,
@@ -397,6 +403,7 @@ from openral_core.usd_catalog import (
 
 __all__ = [
     "ACTOR_KEY_ENV",
+    "ALLOW_NONCOMMERCIAL_ENV",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_KEY_SETTING",
     "BODY_TWIST_DIM",
@@ -404,6 +411,7 @@ __all__ = [
     "CANONICAL_MODEL_TOKENS",
     "CANONICAL_QUANT_TOKENS",
     "CANONICAL_ROBOT_NAME_TOKENS",
+    "COMMERCIAL_DEPLOYMENT_ENV",
     "CONTROL_MODE_TO_UINT8",
     "DEEPSEEK_BASE_URL",
     "EMIT_PROMPT_TOPICS",
@@ -725,6 +733,7 @@ __all__ = [
     "check_time_base",
     "check_urdf_curve",
     "collision_boxes_aabb",
+    "commercial_deployment_from_env",
     "contains_rskill_template_sentinel",
     "control_modes_for_representation",
     "curve_slope",
@@ -740,6 +749,7 @@ __all__ = [
     "is_collective_target",
     "is_tegra_host",
     "jaw_position_maps",
+    "license_blocks_loading",
     "link_attachment_carrier_links",
     "link_attachment_contents",
     "load_benchmark_suite",

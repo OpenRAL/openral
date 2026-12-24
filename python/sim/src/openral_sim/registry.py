@@ -24,11 +24,15 @@ Example::
 
 from __future__ import annotations
 
+import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping
-from importlib.metadata import entry_points
-from typing import TYPE_CHECKING, Generic, TypeVar
+from importlib.metadata import EntryPoint, entry_points
+from types import FrameType
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from openral_core.exceptions import ROSConfigError
+import structlog
+from openral_core.exceptions import ROSConfigError, ROSSafetyViolation
 from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
@@ -38,8 +42,22 @@ if TYPE_CHECKING:
     from openral_sim.rollout import SimRollout
 
 
+_log = structlog.get_logger(__name__)
+
 T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., object])
+
+#: How long a lookup waits for another thread's plugin import before it is refused. The
+#: limit is for two threads that wait for each other's import, which would never end.
+_PLUGIN_WAIT_S = 120.0
+
+
+def _importing_module() -> str | None:
+    """The module whose body is running in this thread, or ``None``."""
+    frame: FrameType | None = sys._getframe(1)
+    while frame is not None and frame.f_code.co_name != "<module>":
+        frame = frame.f_back
+    return None if frame is None else frame.f_globals.get("__name__")
 
 
 class _Registry(Generic[T]):
@@ -58,6 +76,21 @@ class _Registry(Generic[T]):
         # Installed packages (OpenRAL Pro) register more ids here; each entry
         # point names a module whose ``@register`` decorators run on import.
         self._entry_point_group = entry_point_group
+        # The group's entry points still to import; ``None`` until the first lookup.
+        self._pending_plugins: list[EntryPoint] | None = None
+        # Entry-point name -> why its module did not load. Kept for the process: a
+        # broken plugin is imported and logged once, and every later lookup reads this.
+        self._failed_plugins: dict[str, str] = {}
+        # Held while plugins are imported: another thread's lookup waits. Re-entrant,
+        # because a plugin may look ids up while it is imported.
+        self._plugin_lock = threading.RLock()
+        # Entry points whose import is running, outermost first.
+        self._importing: list[str] = []
+        # Ids registered during a plugin import that has not succeeded: a lookup of one
+        # goes through ``_load_plugins`` like an unknown id.
+        self._unsettled: set[str] = set()
+        # Id -> the module whose body registered it.
+        self._registered_by: dict[str, str | None] = {}
         self._items: dict[str, Callable[..., T]] = {}
         self._fixed_robots: dict[str, frozenset[str]] = {}
         self._provisioners: dict[str, Callable[[], None]] = {}
@@ -135,7 +168,9 @@ class _Registry(Generic[T]):
                     f"{self._kind} id {name!r} is already registered to "
                     f"{self._items[name].__module__}.{self._items[name].__qualname__}"
                 )
-            self._items[name] = fn
+            if self._importing:
+                self._unsettled.add(name)
+            self._registered_by[name] = _importing_module()
             if fixed_robot is not None:
                 self._fixed_robots[name] = (
                     frozenset({fixed_robot}) if isinstance(fixed_robot, str) else fixed_robot
@@ -145,6 +180,7 @@ class _Registry(Generic[T]):
             if options_model is not None:
                 self._options_models[name] = options_model
             self._meta[name] = dict(meta)
+            self._items[name] = fn  # last: another thread may look it up from here on
             return fn
 
         return _decorator
@@ -154,18 +190,126 @@ class _Registry(Generic[T]):
 
         ``robocasa/gr1/PnPCupToDrawerClose`` -> ``robocasa/gr1`` ->
         ``robocasa``: a backend family registers once and the task stays
-        data in the id. ``None`` when no prefix is registered.
+        data in the id. ``None`` when no prefix is registered. Once an
+        installed plugin failed to load, or while one is being imported, only an
+        exact id resolves: a plugin module may register any id, so falling back
+        to the built-in family could run the wrong model.
         """
-        if name not in self._items and self._entry_point_group is not None:
+        if self._entry_point_group is not None and (
+            name not in self._items or name in self._unsettled
+        ):
             # Discover installed ids first, so an exact id registered there wins over a
             # built-in family prefix (``openvla/wam`` must not resolve to ``openvla``).
-            group, self._entry_point_group = self._entry_point_group, None
-            for ep in entry_points(group=group):
-                ep.load()
+            self._load_plugins(self._entry_point_group)
         key = name
-        while key not in self._items and "/" in key:
+        family_ok = not self._failed_plugins and not self._importing
+        while key not in self._items and family_ok and "/" in key:
             key = key.rsplit("/", 1)[0]
         return key if key in self._items else None
+
+    def _load_plugins(self, group: str) -> None:
+        """Import each installed plugin of ``group`` once and remember those that fail.
+
+        A second thread waits here until the first one is done.
+
+        Raises:
+            ROSSafetyViolation: Raised by a plugin's import. That plugin and the ones
+                after it stay pending, so the next lookup meets the violation again.
+            ROSConfigError: Another thread was still importing after ``_PLUGIN_WAIT_S``.
+        """
+        if not self._plugin_lock.acquire(timeout=_PLUGIN_WAIT_S):
+            raise ROSConfigError(
+                f"the installed {self._kind} plugins {list(self._importing)} were still being "
+                f"imported by another thread after {_PLUGIN_WAIT_S:g} s; look the id up again "
+                "once they are loaded"
+            )
+        try:
+            self._import_pending(group)
+        finally:
+            self._plugin_lock.release()
+
+    def _import_pending(self, group: str) -> None:
+        """The body of ``_load_plugins``, with the lock held."""
+        if self._pending_plugins is None:
+            self._pending_plugins = list(entry_points(group=group))
+        while self._pending_plugins:
+            # Taken off the list first: a plugin that looks an id up while it is
+            # imported must not start its own import again.
+            ep = self._pending_plugins.pop(0)
+            before = set(self._items)
+            self._importing.append(ep.name)
+            try:
+                ep.load()
+            except (ROSSafetyViolation, KeyboardInterrupt):
+                self._forget_failed(set(self._items) - before)
+                self._pending_plugins.insert(0, ep)
+                raise
+            except (Exception, SystemExit) as exc:
+                # reason: one broken plugin must not hide the others
+                self._forget_failed(set(self._items) - before)
+                reason = f"{type(exc).__name__}: {exc}"
+                self._failed_plugins[ep.name] = reason
+                _log.error(
+                    "registry.plugin_unusable",
+                    kind=self._kind,
+                    entry_point=ep.name,
+                    module=ep.value,
+                    error=reason,
+                )
+            finally:
+                self._importing.pop()
+            if not self._importing:
+                self._unsettled.clear()
+
+    def _forget_failed(self, new: set[str]) -> None:
+        """Unregister the ids in ``new``, which appeared during a plugin import that failed.
+
+        Their modules are unloaded as well, so a plugin that needs one runs it again and
+        registers its ids. OpenRAL's own modules and other threads are not the plugin's:
+        their ids stay.
+        """
+        own = __name__.partition(".")[0]
+        names = {
+            name
+            for name in new
+            if (module := self._registered_by[name]) is not None and module.partition(".")[0] != own
+        }
+        for module in {self._registered_by[name] for name in names}:
+            if module is not None and sys.modules.pop(module, None) is not None:
+                package, _, child = module.rpartition(".")
+                if hasattr(parent := sys.modules.get(package), child):
+                    delattr(parent, child)  # ``from package import child`` would find it
+        tables: tuple[dict[str, Any], ...] = (  # reason: the tables differ in value type
+            self._items,
+            self._registered_by,
+            self._fixed_robots,
+            self._provisioners,
+            self._options_models,
+            self._meta,
+        )
+        for table in tables:
+            for name in names:
+                table.pop(name, None)
+
+    def plugin_error(self, name: str) -> str | None:
+        """Why ``name`` may be missing: the installed plugins that are not loaded, or ``None``.
+
+        ``None`` when ``name`` resolves, or when every installed plugin loaded (then the
+        id is simply unknown).
+
+        Example:
+            >>> from openral_sim import POLICIES
+            >>> POLICIES.plugin_error("zero") is None
+            True
+        """
+        if self._key(name) is not None:
+            return None
+        errors = [
+            f"installed plugin {plugin!r} did not load ({reason})"
+            for plugin, reason in sorted(self._failed_plugins.items())
+        ]
+        errors += [f"installed plugin {plugin!r} is being imported" for plugin in self._importing]
+        return "; ".join(errors) or None
 
     def allowed_robots(self, name: str) -> frozenset[str] | None:
         """Return the robot ids the scene can instantiate, or ``None`` if free-axis.
@@ -285,13 +429,16 @@ class _Registry(Generic[T]):
 
         Raises:
             ROSConfigError: If ``name`` is unknown — the message lists the
-                ids that ARE registered to make typos easy to fix.
+                ids that ARE registered to make typos easy to fix, and any
+                installed plugin that failed to load, with its error.
         """
         key = self._key(name)
         if key is None:
             known = sorted(self._items)
+            error = self.plugin_error(name)
             raise ROSConfigError(
-                f"unknown {self._kind} id {name!r}; registered ids: {known if known else '<none>'}"
+                f"unknown {self._kind} id {name!r}; registered ids: "
+                f"{known if known else '<none>'}" + (f"; {error}" if error else "")
             )
         return self._items[key]
 

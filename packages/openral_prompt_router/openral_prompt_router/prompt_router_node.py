@@ -17,7 +17,10 @@ Arbitration (capability review §3.F10):
   ``{"source": "<source>", "priority": <int>, ...}``; human-source
   prompts get priority 100 so they overtake auto-prompts (priority
   10).
-* No silent drops; rate-limited bursts surface as a structlog warning.
+* No silent drops. The inputs are subscribed only while the node is active, so a sender
+  sees no router (``openral prompt`` says so, the dashboard answers 503) instead of a
+  prompt that is accepted and lost. One that arrived but was not read yet when the node
+  leaves the active state is logged as dropped, never forwarded.
 
 Startup prompt (multi-task deploy):
 
@@ -114,7 +117,9 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
         # not raised out of the executor (rclpy kills the node on an unknown id).
         refuse_unavailable_transitions(self)
         self._sources = dict(sources or DEFAULT_SOURCES)
-        self._pub: Any = None
+        self._pub: Any = None  # reason: rclpy is untyped
+        self._subs: list[tuple[str, Any]] = []  # reason: rclpy is untyped
+        self._active = False
         self._forwarded_count: int = 0
         # Declare the startup_prompt parameter so `openral deploy sim`
         # can pass `startup_prompt:=<text>` as a launch argument. The
@@ -126,7 +131,7 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
     # ── lifecycle ──────────────────────────────────────────────────────────
 
     def on_configure(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Build the fan-out publisher + one subscriber per allowed source."""
+        """Build the fan-out publisher; the inputs are subscribed on activate."""
         del state
         if IDLPromptStamped is None:
             self.get_logger().error(
@@ -134,22 +139,24 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
             )
             return TransitionCallbackReturn.FAILURE
         self._pub = self.create_publisher(IDLPromptStamped, "/openral/prompt", _QOS_PROMPT)
+        self.get_logger().info(
+            f"on_configure: will route {sorted(self._sources.keys())} → /openral/prompt",
+        )
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
+        """Subscribe one input per allowed source, and publish the startup prompt if configured."""
+        del state
         for source, priority in self._sources.items():
             topic = f"/openral/prompt_in/{source}"
-            self.create_subscription(
+            sub = self.create_subscription(
                 IDLPromptStamped,
                 topic,
                 lambda msg, _s=source, _p=priority: self._on_inbound(_s, _p, msg),
                 _QOS_PROMPT,
             )
-        self.get_logger().info(
-            f"on_configure: routing {sorted(self._sources.keys())} → /openral/prompt",
-        )
-        return TransitionCallbackReturn.SUCCESS
-
-    def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Publish the startup prompt if configured; then idle (purely reactive)."""
-        del state
+            self._subs.append((source, sub))
+        self._active = True
         startup_prompt = self.get_parameter("startup_prompt").get_parameter_value().string_value
         if startup_prompt:
             self._publish_startup_prompt(startup_prompt)
@@ -157,22 +164,50 @@ class PromptRouterNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy un
         return TransitionCallbackReturn.SUCCESS
 
     def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Stop forwarding (subscriptions remain attached)."""
+        """Stop listening: a sender now sees that nothing will forward its prompt."""
         del state
+        self._unsubscribe()
         self.get_logger().info("on_deactivate")
         return TransitionCallbackReturn.SUCCESS
 
     def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
-        """Drop the publisher; subscriptions auto-cleaned by rclpy."""
+        """Drop the subscriptions and the publisher, so a second configure starts clean."""
         del state
+        self._unsubscribe()
+        if self._pub is not None:
+            self.destroy_publisher(self._pub)
         self._pub = None
         return TransitionCallbackReturn.SUCCESS
 
+    def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
+        """Shutdown can come straight from active: stop forwarding, then clean up."""
+        return self.on_cleanup(state)
+
+    def on_error(self, state: LifecycleState) -> TransitionCallbackReturn:
+        """A transition that raised part way leaves nothing subscribed."""
+        return self.on_cleanup(state)
+
+    def _unsubscribe(self) -> None:
+        """Destroy the inputs, logging each prompt that arrived and was not forwarded."""
+        self._active = False
+        for source, sub in self._subs:
+            with sub.handle:
+                while (taken := sub.handle.take_message(sub.msg_type, sub.raw)) is not None:
+                    self._warn_dropped(source, taken[0])
+            self.destroy_subscription(sub)
+        self._subs = []
+
+    def _warn_dropped(self, source: str, msg: Any) -> None:  # reason: rclpy message
+        self.get_logger().warning(
+            f"dropped prompt source={source} text={msg.text!r}: the router is not active"
+        )
+
     # ── callback ───────────────────────────────────────────────────────────
 
-    def _on_inbound(self, source: str, priority: int, msg: Any) -> None:
+    def _on_inbound(self, source: str, priority: int, msg: Any) -> None:  # reason: rclpy message
         """Forward a prompt onto ``/openral/prompt`` with the source tag."""
-        if self._pub is None:
+        if self._pub is None or not self._active:
+            self._warn_dropped(source, msg)
             return
         # Merge the source tag into the existing metadata_json (preserve
         # any fields the source set, but our {source, priority} pair wins).
