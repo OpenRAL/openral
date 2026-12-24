@@ -2110,6 +2110,9 @@ def test_an_attachment_change_refreshes_the_other_hands_pre_handover_arming() ->
     pytest.importorskip("openral_msgs")
     from openral_msgs.msg import AttachmentState
 
+    # Taken first: it reads the whole robot manifest, which on a loaded host takes longer than
+    # an accepted region is held for (``freeze_ttl``).
+    released = _released_record()
     with _live_leg("test_grasp_target_attachment_change") as live:
         leg, bridge = live.leg, live.bridge
         _attachment_publisher(live)
@@ -2128,7 +2131,7 @@ def test_an_attachment_change_refreshes_the_other_hands_pre_handover_arming() ->
         assert leg.tracker.region == before
         # A real addition — the right hand ATTACHes something it grasped unarmed — while the
         # left hand is armed: not a change, the left arming is NOT refreshed.
-        right.attachment = _released_record().model_copy(
+        right.attachment = released.model_copy(
             update={"object_id": "cell:other", "attach_link": right.producer.attach_link}
         )
         bridge._publish_attachment()
