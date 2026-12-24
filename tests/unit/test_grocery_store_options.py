@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from openral_core import SimScene
+from openral_core import SimEnvironment, SimScene, VLASpec
+from openral_core.exceptions import ROSConfigError
 from openral_sim import SCENES
 from openral_sim.backends.grocery_store import GroceryStoreOptions
 from pydantic import ValidationError
@@ -70,3 +71,17 @@ def test_json_schema_names_every_field_and_forbids_extras() -> None:
 def test_infinity_is_refused_before_any_twin_loads(field: str) -> None:
     with pytest.raises(ValidationError):
         GroceryStoreOptions.model_validate({field: float("inf")})
+
+
+def test_another_robot_is_refused_before_any_twin_loads() -> None:
+    """The store is composed around upstream's robot; the restock robot's rows do not fit it."""
+    sc = SimScene.from_yaml(str(_ROOT / "scenes/sim/openamrobot_v2_upstream_grocery_store.yaml"))
+    env = SimEnvironment(
+        robot_id="openamrobot_v2",
+        scene=sc.scene,
+        task=sc.task,
+        vla=VLASpec(id="zero", weights_uri="zero", device="cpu"),
+        seed=0,
+    )
+    with pytest.raises(ROSConfigError, match=r"needs the openamrobot_v2_upstream manifest.*_v2'"):
+        SCENES.get("grocery_store")(env)
