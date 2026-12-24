@@ -2834,6 +2834,7 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
         if not (asked and operator) and self._has_nothing_to_continue(msg, source):
             return
         # Replaced by what the operator says now.
+        dropped = operator and self._early_start_prompt is not None
         self._early_start_prompt = None if operator else self._early_start_prompt
         record = self._append_prompt(msg)
         if reply == "unclear" and hold.releasable:
@@ -2866,6 +2867,10 @@ class ReasonerNode(LifecycleNode):  # type: ignore[misc]  # reason: rclpy untype
             rebuild = reply == "new_goal"
         elif hold.held and not operator:
             rebuild = False  # the operator is asked about the mission as it stands
+        if dropped and not rebuild:
+            self._tell_operator(
+                "I dropped the task this run started with. Send it again to start it."
+            )
         if rebuild:
             if succeeded_unverified and current_active is not None:
                 self.get_logger().info(

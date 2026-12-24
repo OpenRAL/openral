@@ -578,6 +578,18 @@ def test_a_waiting_start_prompt_can_be_overtaken(start: Any, by: str) -> None:
     assert mission is None if by == "deactivated" else mission.active().text == "wave at me"
 
 
+def test_an_operator_who_overtakes_a_waiting_start_prompt_is_told(start: Any) -> None:
+    node = start("go")
+    said: list[str] = []
+    node._prompt_pub = SimpleNamespace(publish=lambda m: said.append(m.text))
+    node._renderer.awaiting_operator = "Is the table clear?"
+    _start_prompt(node)
+    _prompt(node, "continue")  # answers the question; it starts no mission
+    _status(node, latched=False, drop="DROP_NONE", epoch=_EPOCH)
+    assert node._renderer.mission is None
+    assert said == ["I dropped the task this run started with. Send it again to start it."]
+
+
 @pytest.mark.parametrize(
     "seen", ["latched-from-the-start", "latched", "only-the-count", "only-the-release"]
 )
