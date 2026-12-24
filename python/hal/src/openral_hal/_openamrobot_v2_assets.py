@@ -56,9 +56,9 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from openral_core.assets import AssetFetchError
 from openral_core.exceptions import ROSConfigError
+from openral_core.pinned_clone import fetch_pinned_clone
 
 from openral_hal import _openamrobot_platform_assets, _openarm_description_assets
-from openral_hal._pinned_clone import fetch_pinned_clone
 
 if TYPE_CHECKING:
     import mujoco
@@ -218,23 +218,14 @@ def _enactic_collision_dir() -> Path:
     base = Path(os.environ.get("OPENRAL_CACHE_DIR") or Path.home() / ".cache" / "openral")
     repo = base / "openarm_mujoco" / _ENACTIC_SHA
     out = repo / "v2" / "assets" / "collision"
-    marker = out / "finger_outer_part_03_left.stl"
-    if marker.is_file():
-        return out
-    import fcntl  # noqa: PLC0415  # reason: POSIX-only, needed only on a cache miss
-
-    repo.parent.mkdir(parents=True, exist_ok=True)
-    # Check and fetch under one lock: fetch_pinned_clone clears repo first, so a builder
-    # that checked before another published would delete the winner's finished clone.
-    with (repo.parent / f".{_ENACTIC_SHA}.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not marker.is_file():
-            try:
-                fetch_pinned_clone(
-                    _ENACTIC_URL, _ENACTIC_SHA, repo, what="OpenArm v2 finger collision"
-                )
-            except ROSConfigError as exc:  # resolve_asset reports it as AssetFetchError
-                raise ROSConfigError(str(exc)) from AssetFetchError(str(exc))
+    if not (out / "finger_outer_part_03_left.stl").is_file():
+        try:
+            fetch_pinned_clone(_ENACTIC_URL, _ENACTIC_SHA, repo, what="OpenArm v2 finger collision")
+        except ROSConfigError as exc:  # resolve_asset reports it as AssetFetchError
+            raise ROSConfigError(
+                f"{exc}. The OpenAMRobot 2.0 twin needs these meshes once: build it once with "
+                f"network access, or copy {repo} from a host that has it."
+            ) from AssetFetchError(str(exc))
     return out
 
 
