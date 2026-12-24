@@ -1502,7 +1502,7 @@ def local_snapshot_dir(
             folder = str(snapshot_download(**{**extra, "local_files_only": True}))
         except LocalEntryNotFoundError:
             raise exc from None
-        if not _cached_in_full(folder, repo_id, extra.get("cache_dir")):
+        if not _cached_in_full(folder, extra):
             raise
         structlog.get_logger("openral_rskill._vla_core").warning(
             "rskill.hub_unavailable_using_cache", repo=repo_id, revision=revision, reason=repr(exc)
@@ -1510,15 +1510,18 @@ def local_snapshot_dir(
         return folder
 
 
-def _cached_in_full(folder: str, repo_id: str, cache_dir: str | None) -> bool:
+def _cached_in_full(folder: str, asked: dict[str, Any]) -> bool:
     """Whether a cached snapshot may stand in for the Hub's, not a part some file reads left.
 
     ``snapshot_download`` compares it with the cached file list. Without one it answers with
     whatever is there, and an adapter may start without a small file it lacks (GR00T without
     ``embodiment_id.json``). So then a branch in the cache has to name the commit, for which
-    the client reads its cache too, and every shard of the weights has to be there.
+    the client reads its cache too, and every shard of the weights has to be there, if the
+    patterns in ``asked``, the arguments of ``snapshot_download``, let weights through.
     """
     from pathlib import Path
+
+    from huggingface_hub.utils import filter_repo_objects
 
     from openral_rskill.quantization_gate import _weights_present
 
@@ -1530,13 +1533,20 @@ def _cached_in_full(folder: str, repo_id: str, cache_dir: str | None) -> bool:
         pass
     else:
         try:
-            get_cached_repo_tree(repo_id, revision=root.name, cache_dir=cache_dir)
+            get_cached_repo_tree(
+                asked["repo_id"], revision=root.name, cache_dir=asked.get("cache_dir")
+            )
             return True
         except CachedRepoTreeNotFoundError:
             pass
     refs = (path for path in (root.parents[1] / "refs").rglob("*") if path.is_file())
     named = any(path.read_text().strip() == root.name for path in refs)
-    return named and _weights_present(root, "", loader="transformers")
+    weights = filter_repo_objects(
+        ["model.safetensors"],
+        allow_patterns=asked.get("allow_patterns"),
+        ignore_patterns=asked["ignore_patterns"],
+    )
+    return named and (not any(weights) or _weights_present(root, "", loader="transformers"))
 
 
 def split_repo_revision(ref: str) -> tuple[str, str | None]:

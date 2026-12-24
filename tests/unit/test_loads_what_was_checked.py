@@ -520,6 +520,17 @@ def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub)
     assert local_snapshot_dir(_REPO, revision=_MOVED) == str(folder)
 
 
+def test_a_processor_only_snapshot_needs_no_weights(hub: FakeHub) -> None:
+    """The bf16 Robometer takes a processor from a repo whose weights it does not download."""
+    file = hf_hub_download(_REPO, "config.json")
+    hub.listing_status = 503
+    patterns = ["*.safetensors", "*.md"]
+    folder = local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=patterns)
+    assert folder == str(Path(file).parent)
+    with pytest.raises(httpx.HTTPError):
+        local_snapshot_dir(_REPO, revision=_CHECKED)
+
+
 def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
     hub: FakeHub, tmp_path: Path
 ) -> None:
