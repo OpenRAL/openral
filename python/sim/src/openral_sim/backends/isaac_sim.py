@@ -3034,6 +3034,8 @@ _ARCHIVE_MAX_EXPANSION = 100
 # Absolute ceiling on the expanded bytes: a large pinned zip under the ratio cap
 # (1 GiB declaring 90 GiB) must not fill the simulator host's disk either.
 _ARCHIVE_MAX_EXPANDED_BYTES = 32 << 30
+# For the whole download, retries included; the archives are far larger than a robot's meshes.
+_ARCHIVE_DOWNLOAD_LIMIT_S = 3600.0
 
 
 def _openral_cache_dir() -> Path:
@@ -3063,8 +3065,9 @@ def fetch_environment_archive(archive: IsaacEnvironmentArchive) -> str:
     """
     import fcntl
     import shutil
-    import urllib.request
     import zipfile
+
+    from openral_hal._pinned_files import fetch_pinned_file
 
     root = _environment_cache_root() / archive.sha256[:16]
 
@@ -3081,21 +3084,13 @@ def fetch_environment_archive(archive: IsaacEnvironmentArchive) -> str:
     staging = Path(tempfile.mkdtemp(prefix=f"{root.name}.", suffix=".tmp", dir=root.parent))
     part = staging.with_name(staging.name + ".zip.part")
     try:
-        digest = hashlib.sha256()
-        try:
-            with urllib.request.urlopen(archive.url, timeout=60) as resp, part.open("wb") as fh:
-                while chunk := resp.read(1 << 20):
-                    digest.update(chunk)
-                    fh.write(chunk)
-        except OSError as exc:
-            raise ROSConfigError(
-                f"environment_archive {archive.url}: download failed: {exc}"
-            ) from exc
-        if digest.hexdigest() != archive.sha256:
-            raise ROSConfigError(
-                f"environment_archive {archive.url}: sha256 {digest.hexdigest()} differs from "
-                f"the pinned {archive.sha256}."
-            )
+        fetch_pinned_file(
+            archive.url,
+            archive.sha256,
+            part,
+            what=f"environment_archive {archive.url}",
+            time_limit_s=_ARCHIVE_DOWNLOAD_LIMIT_S,
+        )
         with zipfile.ZipFile(part) as zf:
             # zipfile writes no more than each member's declared size, so the sum
             # bounds the extraction; refuse a zip bomb before writing anything.
