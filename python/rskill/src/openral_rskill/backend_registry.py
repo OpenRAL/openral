@@ -26,7 +26,9 @@ the seam that lets those packages plug into the open ``openral-rskill`` /
   ``tools/check_no_pro_imports.py`` lint refuses any ``openral_pro*`` import.
 
 A plugin that is installed but fails to import is imported and logged once per
-process; every later lookup gives the remembered error (``_load_plugin``).
+process; every later lookup gives the remembered error (``_load_plugin``). An error with a
+true ``temporary`` attribute is the plugin's answer for now (no network yet), not a broken
+install: the next lookup asks the plugin again.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
     from openral_rskill.runtime import Runtime
 
 __all__ = [
+    "is_temporary",
     "load_pro_module",
     "maybe_attach_pro_hooks",
     "require_pro_module",
@@ -72,6 +75,16 @@ _BUILTIN_RUNTIME_BACKENDS: dict[str, str] = {
 _failed_plugins: dict[tuple[str, str, str], Exception] = {}
 
 
+def is_temporary(error: BaseException) -> bool:
+    """Whether a plugin that failed with ``error`` says that asking it again may succeed.
+
+    Example:
+        >>> is_temporary(ImportError("no libfoo"))
+        False
+    """
+    return bool(getattr(error, "temporary", False))
+
+
 def _load_plugin(ep: EntryPoint, *, event: str) -> Any:  # noqa: ANN401  # reason: whatever the entry point names
     """Load ``ep``; on failure log ``event`` once and raise the same error every time.
 
@@ -82,7 +95,7 @@ def _load_plugin(ep: EntryPoint, *, event: str) -> Any:  # noqa: ANN401  # reaso
     """
     key = (ep.group, ep.name, ep.value)
     known = _failed_plugins.get(key)
-    if known is not None:
+    if known is not None and not is_temporary(known):
         raise known.with_traceback(None)
     try:
         loaded = ep.load()
@@ -95,8 +108,11 @@ def _load_plugin(ep: EntryPoint, *, event: str) -> Any:  # noqa: ANN401  # reaso
         raise
     except Exception as exc:  # reason: re-raised; recorded so the next lookup is cheap and quiet
         _failed_plugins[key] = exc
-        log.error(event, name=ep.name, entry_point=ep.value, error=f"{type(exc).__name__}: {exc}")
+        if known is None or str(known) != str(exc):  # a temporary one is met at every lookup
+            error = f"{type(exc).__name__}: {exc}"
+            log.error(event, name=ep.name, entry_point=ep.value, error=error)
         raise
+    _failed_plugins.pop(key, None)
     return loaded
 
 

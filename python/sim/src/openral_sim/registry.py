@@ -210,6 +210,9 @@ class _Registry(Generic[T]):
     def _load_plugins(self, group: str) -> None:
         """Import each installed plugin of ``group`` once and remember those that fail.
 
+        One whose error is ``temporary`` (``openral_rskill.backend_registry``) stays pending:
+        the next lookup of an id nobody else has asks it again.
+
         A second thread waits here until the first one is done.
 
         Raises:
@@ -232,6 +235,7 @@ class _Registry(Generic[T]):
         """The body of ``_load_plugins``, with the lock held."""
         if self._pending_plugins is None:
             self._pending_plugins = list(entry_points(group=group))
+        ask_again: list[EntryPoint] = []
         while self._pending_plugins:
             # Taken off the list first: a plugin that looks an id up while it is
             # imported must not start its own import again.
@@ -242,24 +246,31 @@ class _Registry(Generic[T]):
                 ep.load()
             except (ROSSafetyViolation, KeyboardInterrupt):
                 self._forget_failed(set(self._items) - before)
-                self._pending_plugins.insert(0, ep)
+                self._pending_plugins = [ep, *self._pending_plugins, *ask_again]
                 raise
             except (Exception, SystemExit) as exc:
                 # reason: one broken plugin must not hide the others
                 self._forget_failed(set(self._items) - before)
                 reason = f"{type(exc).__name__}: {exc}"
+                known = self._failed_plugins.get(ep.name)
                 self._failed_plugins[ep.name] = reason
-                _log.error(
-                    "registry.plugin_unusable",
-                    kind=self._kind,
-                    entry_point=ep.name,
-                    module=ep.value,
-                    error=reason,
-                )
+                if getattr(exc, "temporary", False):  # as in openral_rskill.backend_registry
+                    ask_again.append(ep)
+                if reason != known:
+                    _log.error(
+                        "registry.plugin_unusable",
+                        kind=self._kind,
+                        entry_point=ep.name,
+                        module=ep.value,
+                        error=reason,
+                    )
+            else:
+                self._failed_plugins.pop(ep.name, None)
             finally:
                 self._importing.pop()
             if not self._importing:
                 self._unsettled.clear()
+        self._pending_plugins = ask_again
 
     def _forget_failed(self, new: set[str]) -> None:
         """Unregister the ids in ``new``, which appeared during a plugin import that failed.
