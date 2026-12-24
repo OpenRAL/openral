@@ -545,7 +545,7 @@ def _load_scene_robot_id(
             raise ROSConfigError(
                 f"--robot {requested!r}: {config} composes a model with {env.robot_id!r} in it "
                 f"({env.composition.composer}), which another robot's manifest does not "
-                "describe. Drop --robot, or use a scene for that robot."
+                "describe. Drop --robot, or use a scene whose robot_id is that robot."
             )
         return chosen
     if chosen is None and SCENES.allowed_robots(scene_id) is None:

@@ -101,3 +101,25 @@ def test_both_twins_build_from_an_empty_cache_in_time(tmp_path: Path) -> None:
     )
     assert run.returncode == 0, run.stderr[-3000:]
     assert run.stdout.split() == [str(assets._FINGER_PARTS)] * 8  # 4 fingers of 2 robots
+
+
+def test_an_incomplete_copy_of_the_finger_meshes_is_fetched_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that stopped half way must not look complete because its last part is there."""
+    names = [
+        f"v2/assets/collision/{stem}_part_{i:02d}{suffix}.stl"
+        for _, stem in assets._FINGER_LINKS
+        for i in range(assets._FINGER_PARTS)
+        for suffix in ("", "_left")
+    ]
+    url, sha = _repo(tmp_path / "fingers", dict.fromkeys(names, _box_stl()))
+    monkeypatch.setattr(assets, "_ENACTIC_URL", url)
+    monkeypatch.setattr(assets, "_ENACTIC_SHA", sha)
+    monkeypatch.setenv("OPENRAL_CACHE_DIR", str(tmp_path / "cache"))
+    cached = tmp_path / "cache" / "openarm_mujoco" / sha
+    last = cached / "v2/assets/collision/finger_outer_part_03_left.stl"
+    last.parent.mkdir(parents=True)
+    last.write_bytes(_box_stl())
+    assert assets._enactic_collision_dir() == last.parent
+    assert all((cached / name).is_file() for name in names)

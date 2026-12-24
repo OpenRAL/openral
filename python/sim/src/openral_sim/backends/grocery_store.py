@@ -121,6 +121,7 @@ class _GroceryStoreRollout:
         self._start_low = 0.0
         self._held_since: float | None = None  # sim time (s)
         self._held_s = 0.0  # held without a break up to the last tick
+        self._judged_at = 0.0  # sim time (s) of the last judgement
         self._steps = 0
 
     @property
@@ -141,7 +142,7 @@ class _GroceryStoreRollout:
 
         mj.mj_forward(model, data)
         self._twin.advance(self._settle_steps)
-        data.time = 0.0
+        data.time = self._judged_at = 0.0
         self._start_low = self._lowest_z()
         self._held_since, self._held_s = None, 0.0
         self._steps = 0
@@ -180,12 +181,22 @@ class _GroceryStoreRollout:
         """A tick with no command: the twin holds its last targets (``SimAttachedHAL``).
 
         Without it the idle tick steps a zero row, and zero arm targets drive the hands
-        down into the robot's tote floors. The hold goes on, or ends, as in ``step``.
+        down into the robot's tote floors. The hold goes on, or ends, as in ``step``: it is
+        judged every control period, so a break inside a longer tick is not missed.
         """
-        stepped = self._twin.idle_step(wall_dt_s)
-        if stepped:
+        from openral_hal.mujoco_twin import _IDLE_STEP_CAP  # reason: lazy heavy import
+
+        if self._twin.model is None:
+            return False
+        dt = float(self._twin.model.opt.timestep)
+        left = max(1, min(_IDLE_STEP_CAP, round((wall_dt_s or 0.0) / dt)))
+        period = max(1, round(self._tick_s / dt))
+        while left > 0:
+            steps = min(period, left)
+            self._twin.idle_step(steps * dt)
             self._judge_hold()
-        return stepped
+            left -= steps
+        return True
 
     def read_images(self) -> dict[str, NDArray[np.uint8]]:
         """The current state's frames (``SimAttachedHAL``); ``{}`` once the twin is closed.
@@ -201,7 +212,7 @@ class _GroceryStoreRollout:
 
     def task_success(self) -> bool:
         """Live verdict: the product has been held ``hold_s`` up to now."""
-        return self._held_s >= self.options.hold_s - 1e-6
+        return self._held_since is not None and self._held_s >= self.options.hold_s - 1e-6
 
     def render(self) -> NDArray[np.uint8] | None:
         first = self._images.get(self._cameras[0])
@@ -250,16 +261,17 @@ class _GroceryStoreRollout:
     def _judge_hold(self) -> None:
         """Start, continue or end the hold on the state physics has just reached.
 
-        The slice a hold is first seen in counts as one control period, as upstream counts
-        its held steps; a longer idle slice adds no more.
+        The slice a hold is first seen in counts as held, as upstream counts its held steps,
+        but never for more than one control period, nor for more than physics advanced.
         """
+        _, data = self.mujoco_handles()
+        now, last = float(data.time), self._judged_at
+        self._judged_at = now
         if not self._is_held():
             self._held_since, self._held_s = None, 0.0
             return
-        _, data = self.mujoco_handles()
-        now = float(data.time)
         if self._held_since is None:
-            self._held_since = max(0.0, now - self._tick_s)
+            self._held_since = max(last, now - self._tick_s)
         self._held_s = now - self._held_since
 
     def _is_held(self) -> bool:

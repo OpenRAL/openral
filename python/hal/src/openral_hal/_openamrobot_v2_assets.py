@@ -220,7 +220,12 @@ def _enactic_collision_dir() -> Path:
     parts = Path("v2/assets/collision")
 
     def complete(clone: Path) -> bool:
-        return (clone / parts / "finger_outer_part_03_left.stl").is_file()
+        return all(
+            (clone / parts / f"{stem}_part_{i:02d}{side}.stl").is_file()
+            for _, stem in _FINGER_LINKS
+            for i in range(_FINGER_PARTS)
+            for side in ("", "_left")
+        )
 
     if not complete(repo):
         try:

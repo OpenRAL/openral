@@ -169,6 +169,15 @@ def test_scripted_grasp_lifts_and_holds_the_product() -> None:
             assert r.idle_step(0.1)
         assert r._held_s == pytest.approx(held + 0.5, abs=1e-3)
         assert r.task_success()
+        # A hold first seen on a short idle tick is credited what physics advanced, no more.
+        r._held_since, r._held_s = None, 0.0
+        assert r.idle_step()  # one physics step
+        assert r._held_s == pytest.approx(float(model.opt.timestep), abs=1e-9)
+        assert not r.task_success()
+        # A longer idle tick is judged every control period, not once at its end.
+        r._held_since, r._held_s = None, 0.0
+        assert r.idle_step(0.1)
+        assert r._held_s == pytest.approx(0.1, abs=2e-3)
         # The product is lost between commands: the hold is over, and does not come back.
         joint = int(model.jnt_qposadr[model.body("target_product").jntadr[0]])
         data.qpos[joint + 2] += 0.5
@@ -198,6 +207,16 @@ def test_an_idle_deployment_shows_the_moving_scene() -> None:
         hal.disconnect()
         r.close()
     assert r.read_images() == {}
+
+
+def test_a_product_nobody_holds_is_no_success_however_short_the_hold() -> None:
+    r = _rollout(product_pose=_TRAIN_00000, hold_s=1e-6)
+    try:
+        row = r.reset(seed=0)["state"].astype(np.float32)
+        assert not r.task_success()
+        assert not r.step(row).terminated
+    finally:
+        r.close()
 
 
 def test_idle_arms_never_succeed() -> None:
