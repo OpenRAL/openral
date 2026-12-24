@@ -48,6 +48,7 @@ from openral_sim._quantization import (
     require_supported_dtype,
     resolve_quant_plan,
 )
+from openral_sim.policies._policy_loading import require_known_license
 from openral_sim.policies._processors import require_norm_stats
 from openral_sim.registry import POLICIES
 
@@ -288,12 +289,15 @@ def _maybe_build_act_nvmm(
 
     if os.environ.get("OPENRAL_ACT_TRT", "0").lower() not in ("1", "true"):
         return None
-    device_onnx = os.environ.get("OPENRAL_ACT_DEVICE_ONNX")
+    override = os.environ.get("OPENRAL_ACT_DEVICE_ONNX")
+    device_onnx = override
     if not device_onnx and manifest is not None:
         raw = manifest.policy_extras.get("act_device_onnx_uri")
         device_onnx = raw if isinstance(raw, str) else None
     if not device_onnx or not device.startswith("cuda"):
         return None
+    if override:
+        require_known_license(override, manifest, what="ACT (OPENRAL_ACT_DEVICE_ONNX)")
     try:
         import tensorrt  # noqa: F401  # reason: probe for the device path
     except ImportError:

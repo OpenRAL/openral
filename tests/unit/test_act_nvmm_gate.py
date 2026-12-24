@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 
 import pytest
+from openral_core.exceptions import ROSConfigError
 from openral_sim.policies.act import _maybe_build_act_nvmm
 
 _HAS_TENSORRT = importlib.util.find_spec("tensorrt") is not None
@@ -64,3 +65,17 @@ def test_tensorrt_without_pro_modules_is_host_path(monkeypatch: pytest.MonkeyPat
         _maybe_build_act_nvmm(None, "lerobot/act_aloha_sim_transfer_cube_human", "cuda:0", None)
         is None
     )
+
+
+def test_a_commercial_deployment_refuses_an_engine_without_a_known_license(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one refusal that raises: the license that was checked is not this file's."""
+    monkeypatch.setenv("OPENRAL_ACT_TRT", "1")
+    monkeypatch.setenv("OPENRAL_ACT_DEVICE_ONNX", "act_device.onnx")
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+    repo = "lerobot/act_aloha_sim_transfer_cube_human"
+    with pytest.raises(ROSConfigError, match="its license is unknown"):
+        _maybe_build_act_nvmm(None, repo, "cuda:0", None)
+    assert _maybe_build_act_nvmm(None, repo, "cpu", None) is None  # the file is not used

@@ -309,7 +309,7 @@ Which families run in the workspace interpreter and which run out-of-process in 
 
 Normative. Update it in the PR that adds or changes a model family. **Posture** is the `RSkillManifest.license` value (`RSkillLicensePosture`); a finetune inherits its base's posture unless its own license says otherwise.
 
-Postures that do not clear commercial use ("no" and "with acceptance" below) block a commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. **With acceptance** means the license allows commercial use under conditions the deployer has to accept, and that variable accepts them. **Remote code** marks checkpoints that run repo-shipped code and refuse to load without `OPENRAL_ALLOW_REMOTE_CODE=1`.
+Postures that do not clear commercial use ("no" and "with acceptance" below) block a commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. **With acceptance** means the license allows commercial use under conditions the deployer has to accept, and that variable accepts them. **Remote code** marks checkpoints that run repo-shipped code and refuse to load without `OPENRAL_ALLOW_REMOTE_CODE=1`. A checkpoint that an environment variable (`OPENRAL_LINGBOT_VLA_CKPT`, `OPENRAL_RLDX_MODEL_ID`, `OPENRAL_3DDA_CHECKPOINT`, …) or `vla.extra.model_id` names instead of the manifest's counts as unknown.
 
 | Family | License | Posture | Commercial | Remote code |
 | --- | --- | --- | --- | --- |

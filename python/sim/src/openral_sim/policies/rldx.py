@@ -87,7 +87,7 @@ from openral_rskill._vla_core import manifest_camera_slots, resolve_camera_keys
 
 from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
 from openral_sim._sidecar_common import sidecar_port_for_key
-from openral_sim.policies._policy_loading import load_manifest_for_spec
+from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
 from openral_sim.policies.gr00t import _env_bool
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import open_req_socket
@@ -1827,6 +1827,12 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
     # Shared resolver; normalises the schema's `int4` onto the `nf4` token the
     # sidecar CLI expects ("none" keeps the backbone at bf16).
     asked = model_id_override or getattr(load_manifest_for_spec(spec), "weights_uri", None)
+    if asked:
+        require_known_license(
+            asked,
+            load_manifest_for_spec(spec),
+            what="rldx (OPENRAL_RLDX_MODEL_ID / vla.extra.model_id)",
+        )
     plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
     quantization = sidecar_quant_token(plan, frozenset({"none", "nf4", "int8"}), "rldx")
     if asked and plan.weights not in (None, asked):

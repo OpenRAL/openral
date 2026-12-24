@@ -343,7 +343,7 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
     """
     from openral_rskill._vla_core import resolve_n_action_steps
 
-    from openral_sim.policies._policy_loading import load_manifest_for_spec
+    from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
 
     env_prefix = "OPENRAL_LINGBOT_VLA2" if variant == "v2" else "OPENRAL_LINGBOT_VLA"
     default_model_id = _DEFAULT_MODEL_ID if variant == "v2" else _DEFAULT_MODEL_ID_V1
@@ -355,6 +355,11 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
     model_id = _resolve_model_id(spec, extra, default_model_id)
     robo_name = str(extra.get("robo_name") or _DEFAULT_ROBO_NAME)
     asked = _loaded_checkpoint(model_id, env_prefix)
+    require_known_license(
+        asked,
+        load_manifest_for_spec(spec),
+        what=f"lingbot ({env_prefix}_CKPT / vla.extra.model_id)",
+    )
     plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
     quantization = sidecar_quant_token(
         plan,

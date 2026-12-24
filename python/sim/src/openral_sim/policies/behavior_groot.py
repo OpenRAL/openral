@@ -23,6 +23,7 @@ from openral_sim._sidecar_common import (
     default_expandable_segments,
     venv_torch_version,
 )
+from openral_sim.policies._policy_loading import require_known_license
 from openral_sim.sidecar import SidecarClient
 
 if TYPE_CHECKING:
@@ -94,6 +95,7 @@ def _opt_float(value: object, default: float) -> float:
 def _checkpoint_path(manifest: RSkillManifest) -> Path:
     override = os.environ.get(_CHECKPOINT_ENV)
     if override:
+        require_known_license(override, manifest, what=f"gr00t_b1k ({_CHECKPOINT_ENV})")
         return Path(override).expanduser()
     weights_uri = str(manifest.weights_uri or "")
     if weights_uri.startswith("local://"):

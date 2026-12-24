@@ -34,6 +34,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from openral_core import ALLOW_NONCOMMERCIAL_ENV, RSkillLicensePosture, license_blocks_loading
 from openral_core.exceptions import ROSConfigError
 
 if TYPE_CHECKING:
@@ -137,3 +138,33 @@ __all__ = [
     "lazy_import_lerobot",
     "load_manifest_for_spec",
 ]
+
+
+def require_known_license(checkpoint: str, manifest: RSkillManifest | None, *, what: str) -> None:
+    """Refuse, in a commercial deployment, a checkpoint that no manifest states a license for.
+
+    The policy's license check reads the rSkill's manifest. An environment variable or a
+    ``vla.extra`` setting can name another checkpoint than that manifest does; its license is
+    unknown, and an unknown license is refused (CLAUDE.md §1.9).
+
+    Args:
+        checkpoint: The checkpoint the adapter is about to load.
+        manifest: The rSkill's manifest, whose license has been checked.
+        what: Names the adapter, and what set the checkpoint, in the error.
+
+    Raises:
+        ROSConfigError: The manifest names another checkpoint, this is a commercial deployment
+            and ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
+    """
+    licensed = [manifest.weights_uri] if manifest is not None else []
+    if manifest is not None and manifest.quantization is not None:
+        licensed += [variant.weights_uri for variant in manifest.quantization.variants.values()]
+    if checkpoint.removeprefix("hf://") in {str(uri).removeprefix("hf://") for uri in licensed}:
+        return
+    if license_blocks_loading(RSkillLicensePosture.UNKNOWN):
+        raise ROSConfigError(
+            f"{what}: {checkpoint!r} is not a checkpoint the rSkill's manifest names, so its "
+            "license is unknown and a commercial deployment refuses it (CLAUDE.md §1.9). Load "
+            "the manifest's checkpoint, package this one as an rSkill, or, once you have "
+            f"checked its license, set: export {ALLOW_NONCOMMERCIAL_ENV}=1"
+        )

@@ -14,6 +14,8 @@ from openral_core import PhysicsBackend, SceneSpec, SimEnvironment, TaskSpec, VL
 from openral_core.exceptions import ROSConfigError
 from openral_sim import make_policy
 from openral_sim.factory import check_policy_license
+from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
+from openral_sim.registry import POLICIES
 
 _RSKILLS = Path(__file__).resolve().parents[2] / "rskills"
 
@@ -61,3 +63,58 @@ def test_commercial_simulation_runs_permissive_and_weightless_policies(
     check_policy_license(_env("act", str(_RSKILLS / "act-aloha")))
     check_policy_license(_env("pi05", str(_RSKILLS / "pi05-libero-int8")))
     make_policy(_env("zero", "mock://noop"))
+
+
+#: A family, a skill whose license allows commercial use, and the setting that names another
+#: checkpoint: an environment variable, or ``model_id`` in ``vla.extra``.
+_OVERRIDES = [
+    ("lingbot_vla", "lingbot-vla-4b-robotwin", "OPENRAL_LINGBOT_VLA_CKPT"),
+    ("lingbot_vla", "lingbot-vla-4b-robotwin", "model_id"),
+    ("lingbot_vla2", "lingbot-vla-4b-robotwin", "OPENRAL_LINGBOT_VLA2_CKPT"),
+    ("rldx", "act-aloha", "OPENRAL_RLDX_MODEL_ID"),  # RLDX-1 itself is non-commercial
+    ("rldx", "act-aloha", "model_id"),
+    ("diffuser_actor", "3d-diffuser-actor-rlbench", "OPENRAL_3DDA_CHECKPOINT"),
+    ("gr00t_b1k", "gr00t-n17-b1k-turning-on-radio", "OPENRAL_BEHAVIOR_GROOT_CHECKPOINT"),
+]
+
+
+@pytest.mark.parametrize(("vla_id", "skill", "setting"), _OVERRIDES)
+def test_a_commercial_deployment_refuses_a_checkpoint_the_manifest_does_not_name(
+    vla_id: str, skill: str, setting: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The license that was checked is the manifest's, not that of the other checkpoint."""
+    env = _env(vla_id, str(_RSKILLS / skill))
+    env.scene.backend_options["rlbench_task"] = "close_jar"
+    if setting == "model_id":
+        env.vla.extra["model_id"] = str(tmp_path)
+    else:
+        monkeypatch.setenv(setting, str(tmp_path))
+    for name in ("RLDX", "RLBENCH", "LINGBOT_VLA", "LINGBOT_VLA2", "BEHAVIOR_GROOT"):
+        monkeypatch.setenv(f"OPENRAL_{name}_AUTO_SPAWN", "0")
+    monkeypatch.setenv("OPENRAL_3DDA_REPO", str(tmp_path))
+    monkeypatch.setenv(
+        "OPENRAL_QUANTIZATION_DTYPE", "fp32" if vla_id == "diffuser_actor" else "bf16"
+    )
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    check_policy_license(env)  # the skill's own license is fine
+    refusal = f"{str(tmp_path)!r} is not a checkpoint the rSkill's manifest names"
+    with pytest.raises(ROSConfigError) as caught:
+        POLICIES.get(vla_id)(env)
+    assert refusal in str(caught.value)
+    monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")
+    try:
+        POLICIES.get(vla_id)(env)
+    except Exception as exc:  # each adapter's own next error: there is no checkpoint
+        assert "OPENRAL_COMMERCIAL_DEPLOYMENT" not in str(exc)
+        assert refusal not in str(exc)
+
+
+def test_naming_the_manifests_own_checkpoint_is_no_other_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    manifest = load_manifest_for_spec(_env("act", str(_RSKILLS / "act-aloha")).vla)
+    assert manifest is not None and manifest.weights_uri is not None
+    require_known_license(manifest.weights_uri.removeprefix("hf://"), manifest, what="test")
+    with pytest.raises(ROSConfigError, match="its license is unknown"):
+        require_known_license(manifest.weights_uri.partition("@")[0], manifest, what="test")
