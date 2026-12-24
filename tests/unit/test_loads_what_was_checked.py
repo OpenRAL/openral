@@ -544,6 +544,20 @@ def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(
         local_snapshot_dir(_REPO, revision=_CHECKED)
 
 
+@pytest.mark.parametrize("patterns", [["*.safetensors", "*.md"], []], ids=["processor", "all"])
+def test_the_cached_file_list_shows_that_a_processor_file_is_missing(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patterns: list[str]
+) -> None:
+    """The first patterns are those of the bf16 Robometer, which takes only the processor."""
+    hub.commits[_CHECKED] = {**hub.commits[_CHECKED], "tokenizer.json": b"{}"}
+    folder = local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=patterns)
+    use_hub("http://127.0.0.1:9", tmp_path / "hub", monkeypatch)
+    assert local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=patterns) == folder
+    (Path(folder) / "tokenizer.json").unlink()
+    with pytest.raises((httpx.HTTPError, OSError)):
+        local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=patterns)
+
+
 def _gr00t_files() -> dict[str, bytes]:
     """A raw GR00T N1.7 checkpoint, with a model of no size."""
     robot = "libero_sim"
