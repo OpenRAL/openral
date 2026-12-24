@@ -3098,12 +3098,14 @@ def _ros_domain(env: Mapping[str, str]) -> str:
         return text
 
 
-#: Ends a refusal: the way out depends on whether it is the same robot.
-_END_OR_OTHER_DOMAIN: Final[str] = (
-    "Nothing was stopped. If it is this robot's, end that deploy first (Ctrl-C where it runs). "
-    "To run a second robot on this computer, give it a ROS domain of its own: set another "
-    "ROS_DOMAIN_ID in its terminal, at least 2 away."
-)
+def _way_out(pid: int) -> str:
+    """Ends a refusal because of deploy ``pid`` (0: not one that can be signalled from here)."""
+    kill = f", or `kill -INT {pid}`" if pid else ""
+    return (
+        "Nothing was stopped. If it is this robot's, end that deploy first (Ctrl-C where it "
+        f"runs{kill}). To run a second robot on this computer, give it a ROS domain of its own: "
+        "set another ROS_DOMAIN_ID in its terminal, at least 2 away."
+    )
 
 
 def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
@@ -3127,15 +3129,16 @@ def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
         hold.listen(1)  # so that a refused deploy can ask whose it is
     except OSError as exc:
         hold.close()
-        who = "unknown"
+        who, pid = "unknown", 0
         with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as asking:
             asking.setblocking(False)
             asking.connect(address)
             peer = asking.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-            who = str(struct.unpack("3i", peer)[0] or "in another container")
+            pid = struct.unpack("3i", peer)[0]
+            who = str(pid or "in another container")
         raise ROSConfigError(
             f"another `openral deploy` starts or runs on ROS domain {domain} (its pid: {who}). "
-            f"{_END_OR_OTHER_DOMAIN}"
+            f"{_way_out(pid)}"
         ) from exc
     return hold
 
@@ -3397,7 +3400,10 @@ def _is_deploy_command(pid: int) -> bool:
         return False
     # The interpreter, perhaps with -m, stands before it; options may stand between it and "deploy".
     for i, arg in enumerate(argv[:4]):
-        if Path(arg).name == "openral" or arg.startswith("openral_cli"):
+        path = Path(arg)
+        as_module = arg == "openral_cli" or arg.startswith("openral_cli.")
+        as_file = path.parent.name == "openral_cli" and path.name in ("main.py", "__main__.py")
+        if path.name == "openral" or as_module or as_file:
             rest = [a for a in argv[i + 1 :] if a]
             return not rest or "deploy" in rest
     return False
@@ -3407,9 +3413,10 @@ def _deploy_above(pid: int) -> str:
     """The live ``openral deploy`` that ``pid`` descends from, or ``""``.
 
     For a graph that an older CLI started, which did not tag it (``DEPLOY_OWNER_ENV``): the
-    launch is that command's child, and gets another parent when the command is gone.
+    launch is that command's child, and gets another parent when the command is gone. That can
+    be process 1, which in a container may itself be the deploy.
     """
-    while (stat := _stat(pid)) is not None and stat[0] > 1:
+    while (stat := _stat(pid)) is not None and stat[0] > 0:
         pid = stat[0]
         if pid == os.getpid():
             return ""
@@ -3486,9 +3493,10 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
     """
     leftover = _graph_members(env)
     if owned := [m for m in leftover if m.owned]:
+        owner = owned[0].owner
         raise ROSConfigError(
-            f"another `openral deploy` already runs this robot's graph ({owned[0].owner}). "
-            f"{_END_OR_OTHER_DOMAIN}"
+            f"another `openral deploy` already runs this robot's graph ({owner}). "
+            f"{_way_out(int(owner[4:]) if owner.startswith('pid ') else 0)}"
         )
 
     def wait(members: list[_GraphMember], wait_s: float) -> None:

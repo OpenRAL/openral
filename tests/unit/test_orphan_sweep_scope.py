@@ -11,6 +11,7 @@ fake graph members differing only in domain and checkout.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -143,7 +144,7 @@ def test_a_second_deploy_refuses_a_running_one_and_touches_nothing(
     assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
 
 
-@pytest.mark.parametrize("how", ["script", "module", "prompt"])
+@pytest.mark.parametrize("how", ["script", "module", "file", "prompt"])
 def test_a_running_deploy_of_an_older_version_is_refused_too(
     tmp_path: Path, checkout: Path, how: str
 ) -> None:
@@ -156,14 +157,15 @@ def test_a_running_deploy_of_an_older_version_is_refused_too(
     argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
             "deploy_e2e.launch.py"]  # fmt: skip
     old = f"import subprocess; subprocess.run({argv!r}, start_new_session=True)"
-    if how != "module":
+    if how in ("script", "prompt"):
         (tmp_path / "openral").write_text(old)
         command = [str(tmp_path / "openral")]
     else:
         (tmp_path / "openral_cli").mkdir()
         (tmp_path / "openral_cli/__init__.py").touch()
         (tmp_path / "openral_cli/main.py").write_text(old)
-        command = ["-m", "openral_cli.main"]
+        module = ["-m", "openral_cli.main"]
+        command = module if how == "module" else [str(tmp_path / "openral_cli/main.py")]
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | _env(checkout)
     cli = subprocess.Popen(
         [sys.executable, *command, *(["deploy", "run"] if how != "prompt" else [])],
@@ -173,7 +175,7 @@ def test_a_running_deploy_of_an_older_version_is_refused_too(
     )
     try:
         _until(up)
-        with pytest.raises(ROSConfigError, match=rf"robot's graph \(pid {cli.pid}\)"):
+        with pytest.raises(ROSConfigError, match=rf"\(pid {cli.pid}\).*`kill -INT {cli.pid}`"):
             deploy_sim._reap_orphans_with_log()
         assert deploy_sim._kill_orphan_openral_graph_processes(_env(checkout)) == 0
         assert cli.poll() is None and not (tmp_path / "up.got").exists()
@@ -187,6 +189,55 @@ def test_a_running_deploy_of_an_older_version_is_refused_too(
         cli.kill()
         cli.wait()
         deploy_sim._kill_orphan_openral_graph_processes(_env(checkout))
+
+
+#: Process 1 of a container: an older ``openral deploy``. Beside it, a new one starts.
+_FIRST_PROCESS = """
+import os, pathlib, subprocess, sys, time
+assert os.getpid() == 1
+launch = subprocess.Popen({argv!r}, start_new_session=True)
+while not pathlib.Path({up!r}).is_file(): time.sleep(0.05)
+subprocess.run([sys.executable, "-c", {new!r}])
+print("launch", "runs" if launch.poll() is None else "ended")
+"""
+
+
+def test_a_running_older_deploy_that_is_process_1_is_refused_too(
+    tmp_path: Path, checkout: Path
+) -> None:
+    from openral_core.exceptions import ROSConfigError
+
+    container = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc",
+                 "--kill-child"]  # fmt: skip
+    if (
+        shutil.which("unshare") is None
+        or subprocess.run([*container, "true"], check=False).returncode
+    ):
+        pytest.skip("this machine gives an ordinary user no pid namespace")
+    up = tmp_path / "up"
+    argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
+            "deploy_e2e.launch.py"]  # fmt: skip
+    new = "from openral_cli import deploy_sim as d; d._reap_orphans_with_log()"
+    (tmp_path / "openral").write_text(_FIRST_PROCESS.format(argv=argv, up=str(up), new=new))
+    done = subprocess.run(
+        [*container, sys.executable, str(tmp_path / "openral"), "deploy", "run"],
+        env={**os.environ, **_env(checkout)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=100,
+        check=False,
+    )
+    assert "launch runs" in done.stdout, done.stderr[-2000:]
+    assert ROSConfigError.__name__ in done.stderr and "(pid 1)" in done.stderr
+    assert not (tmp_path / "up.got").exists()
+
+
+def test_the_way_out_names_only_a_pid_that_can_be_signalled_from_here() -> None:
+    from openral_cli import deploy_sim
+
+    assert "`kill -INT 7`" in deploy_sim._way_out(7)
+    assert "kill" not in deploy_sim._way_out(0)
 
 
 def test_a_crashed_deploys_leftover_is_asked_to_end_first(tmp_path: Path, checkout: Path) -> None:
@@ -333,7 +384,9 @@ def test_one_ros_domain_is_held_by_one_deploy(checkout: Path, ending: str) -> No
     assert first.stdin is not None and first.stdout is not None
     try:
         assert first.stdout.readline() == "held\n"
-        with pytest.raises(ROSConfigError, match=rf"ROS domain {_DOMAIN} \(its pid: {first.pid}\)"):
+        with pytest.raises(
+            ROSConfigError, match=rf"\(its pid: {first.pid}\).*`kill -INT {first.pid}`"
+        ):
             deploy_sim._reap_orphans_with_log()
         # Another domain is another graph.
         other = deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": "94"})
