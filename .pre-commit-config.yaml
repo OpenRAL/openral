@@ -98,7 +98,9 @@ repos:
           #   cann            — SocketCAN's `canN` interface-name placeholder
           #     (can0, can1, ...) in robots/openarm/robot.yaml; not a typo of
           #     "can".
-          - "--ignore-words-list=som,deques,nd,socio-economic,implementors,te,theses,empy,alph,crashers,ot,mis,ans,childrens,froms,unparseable,overrideable,re-use,re-declaring,sroll,cann,kimera"
+          #   crate           — a beer crate, a product type of the real_grocery_shop
+          #     store (scenes/deploy/assets/real_grocery_shop/); not "create".
+          - "--ignore-words-list=som,deques,nd,socio-economic,implementors,te,theses,empy,alph,crashers,ot,mis,ans,childrens,froms,unparseable,overrideable,re-use,re-declaring,sroll,cann,kimera,crate"
   - repo: https://github.com/compilerla/conventional-pre-commit
     rev: v3.4.0
     hooks:

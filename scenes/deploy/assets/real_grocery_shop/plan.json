@@ -1,0 +1,940 @@
+{
+ "source": "docs.openamrobot.ai/assets/roadmap/robot.html (openamrobot-docs, CC-BY-4.0)",
+ "shelf": {
+  "BAYS": 3,
+  "BAY_W": 1,
+  "DEPTH": 0.5,
+  "HEIGHT": 2,
+  "LEVELS": [
+   0.12,
+   0.52,
+   0.92,
+   1.32,
+   1.72
+  ],
+  "SHELF_T": 0.025,
+  "UPRIGHT": 0.05
+ },
+ "aisle_width_m": 1.1,
+ "aisles": [
+  {
+   "id": 3,
+   "title": [
+    "Drinks · Dairy",
+    "Beer · Water · Soft drinks"
+   ],
+   "plan": {
+    "L": [
+     [
+      [
+       [
+        "pack",
+        0
+       ]
+      ],
+      [
+       [
+        "milk",
+        0
+       ],
+       [
+        "milk",
+        1
+       ]
+      ],
+      [
+       [
+        "juice",
+        0
+       ],
+       [
+        "icedtea",
+        0
+       ]
+      ],
+      [
+       [
+        "pretzel",
+        0
+       ],
+       [
+        "tube",
+        0
+       ]
+      ],
+      [
+       [
+        "chips",
+        0
+       ],
+       [
+        "chips",
+        1
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "pack",
+        1
+       ]
+      ],
+      [
+       [
+        "milk",
+        1
+       ],
+       [
+        "milk",
+        0
+       ]
+      ],
+      [
+       [
+        "juice",
+        1
+       ],
+       [
+        "juice",
+        0
+       ]
+      ],
+      [
+       [
+        "can",
+        0
+       ],
+       [
+        "energy",
+        0
+       ]
+      ],
+      [
+       [
+        "chips",
+        1
+       ],
+       [
+        "gummy",
+        0
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "pack",
+        0
+       ]
+      ],
+      [
+       [
+        "milk",
+        0
+       ],
+       [
+        "ketchup",
+        0
+       ]
+      ],
+      [
+       [
+        "water",
+        0
+       ],
+       [
+        "icedtea",
+        1
+       ]
+      ],
+      [
+       [
+        "can",
+        1
+       ],
+       [
+        "energy",
+        1
+       ]
+      ],
+      [
+       [
+        "chips",
+        2
+       ],
+       [
+        "nuts",
+        0
+       ]
+      ]
+     ]
+    ],
+    "R": [
+     [
+      [
+       [
+        "crate",
+        0
+       ]
+      ],
+      [
+       [
+        "can",
+        0
+       ],
+       [
+        "can",
+        1
+       ]
+      ],
+      [
+       [
+        "beer",
+        0
+       ]
+      ],
+      [
+       [
+        "beer",
+        1
+       ],
+       [
+        "energy",
+        0
+       ]
+      ],
+      [
+       [
+        "chips",
+        0
+       ],
+       [
+        "tube",
+        1
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "crate",
+        1
+       ]
+      ],
+      [
+       [
+        "juice",
+        0
+       ],
+       [
+        "icedtea",
+        0
+       ]
+      ],
+      [
+       [
+        "water",
+        1
+       ]
+      ],
+      [
+       [
+        "beer",
+        0
+       ],
+       [
+        "beer",
+        1
+       ]
+      ],
+      [
+       [
+        "pretzel",
+        0
+       ],
+       [
+        "gummy",
+        1
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "pack",
+        1
+       ]
+      ],
+      [
+       [
+        "milk",
+        1
+       ]
+      ],
+      [
+       [
+        "juice",
+        1
+       ],
+       [
+        "water",
+        0
+       ]
+      ],
+      [
+       [
+        "beer",
+        1
+       ]
+      ],
+      [
+       [
+        "chips",
+        1
+       ],
+       [
+        "nuts",
+        1
+       ]
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": 4,
+   "title": [
+    "Snacks · Sweets",
+    "Breakfast · Pantry · Drinks"
+   ],
+   "plan": {
+    "L": [
+     [
+      [
+       [
+        "cereal",
+        0
+       ],
+       [
+        "cereal",
+        1
+       ]
+      ],
+      [
+       [
+        "cookies",
+        0
+       ],
+       [
+        "cookies",
+        1
+       ]
+      ],
+      [
+       [
+        "choco",
+        0
+       ],
+       [
+        "choco",
+        1
+       ],
+       [
+        "choco",
+        2
+       ]
+      ],
+      [
+       [
+        "gummy",
+        0
+       ],
+       [
+        "gummy",
+        1
+       ]
+      ],
+      [
+       [
+        "chips",
+        0
+       ],
+       [
+        "chips",
+        2
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "cereal",
+        1
+       ],
+       [
+        "cereal",
+        2
+       ]
+      ],
+      [
+       [
+        "pasta",
+        0
+       ],
+       [
+        "pasta",
+        1
+       ]
+      ],
+      [
+       [
+        "tube",
+        0
+       ],
+       [
+        "tube",
+        1
+       ]
+      ],
+      [
+       [
+        "nuts",
+        0
+       ],
+       [
+        "nuts",
+        1
+       ]
+      ],
+      [
+       [
+        "gummy",
+        1
+       ],
+       [
+        "chips",
+        1
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "coffee",
+        0
+       ],
+       [
+        "coffee",
+        1
+       ]
+      ],
+      [
+       [
+        "ketchup",
+        0
+       ],
+       [
+        "ketchup",
+        1
+       ]
+      ],
+      [
+       [
+        "choco",
+        1
+       ],
+       [
+        "choco",
+        0
+       ]
+      ],
+      [
+       [
+        "cookies",
+        0
+       ],
+       [
+        "pretzel",
+        0
+       ]
+      ],
+      [
+       [
+        "chips",
+        2
+       ],
+       [
+        "tube",
+        0
+       ]
+      ]
+     ]
+    ],
+    "R": [
+     [
+      [
+       [
+        "pack",
+        0
+       ]
+      ],
+      [
+       [
+        "energy",
+        0
+       ],
+       [
+        "energy",
+        1
+       ]
+      ],
+      [
+       [
+        "icedtea",
+        0
+       ],
+       [
+        "icedtea",
+        1
+       ]
+      ],
+      [
+       [
+        "choco",
+        2
+       ],
+       [
+        "choco",
+        1
+       ]
+      ],
+      [
+       [
+        "tube",
+        1
+       ],
+       [
+        "tube",
+        0
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "cereal",
+        0
+       ],
+       [
+        "coffee",
+        1
+       ]
+      ],
+      [
+       [
+        "coffee",
+        0
+       ],
+       [
+        "pasta",
+        0
+       ]
+      ],
+      [
+       [
+        "cookies",
+        1
+       ],
+       [
+        "cookies",
+        0
+       ]
+      ],
+      [
+       [
+        "gummy",
+        0
+       ],
+       [
+        "nuts",
+        0
+       ]
+      ],
+      [
+       [
+        "chips",
+        0
+       ],
+       [
+        "chips",
+        1
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        "crate",
+        0
+       ]
+      ],
+      [
+       [
+        "ketchup",
+        1
+       ],
+       [
+        "ketchup",
+        0
+       ]
+      ],
+      [
+       [
+        "pasta",
+        1
+       ],
+       [
+        "pasta",
+        0
+       ]
+      ],
+      [
+       [
+        "tube",
+        0
+       ],
+       [
+        "energy",
+        1
+       ]
+      ],
+      [
+       [
+        "gummy",
+        1
+       ],
+       [
+        "chips",
+        2
+       ]
+      ]
+     ]
+    ]
+   }
+  }
+ ],
+ "catalogue": {
+  "milk": {
+   "name": "Milk 1 L carton",
+   "short": "Milk 1 L",
+   "fx": 0.063,
+   "d": 0.095,
+   "h": 0.207,
+   "mass": 1.04,
+   "grasp": {
+    "w": 0.063,
+    "z": 0.12,
+    "kind": "body"
+   },
+   "gap": 0.006,
+   "price": "1,19"
+  },
+  "juice": {
+   "name": "Juice 1 L PET bottle",
+   "short": "Juice 1 L",
+   "fx": 0.074,
+   "d": 0.074,
+   "h": 0.248,
+   "mass": 1.08,
+   "grasp": {
+    "w": 0.074,
+    "z": 0.12,
+    "kind": "body"
+   },
+   "gap": 0.008,
+   "price": "2,49"
+  },
+  "beer": {
+   "name": "Beer 0.5 L glass bottle",
+   "short": "Beer 0.5 L",
+   "fx": 0.067,
+   "d": 0.067,
+   "h": 0.256,
+   "mass": 0.86,
+   "grasp": {
+    "w": 0.067,
+    "z": 0.1,
+    "kind": "body"
+   },
+   "gap": 0.006,
+   "price": "0,99"
+  },
+  "water": {
+   "name": "Water 1.5 L PET bottle",
+   "short": "Water 1.5 L",
+   "fx": 0.089,
+   "d": 0.089,
+   "h": 0.318,
+   "mass": 1.56,
+   "grasp": {
+    "w": 0.032,
+    "z": 0.275,
+    "kind": "neck",
+    "body": 0.089
+   },
+   "gap": 0.006,
+   "price": "0,49"
+  },
+  "can": {
+   "name": "Soft drink 0.33 L can",
+   "short": "Can 0.33 L",
+   "fx": 0.066,
+   "d": 0.066,
+   "h": 0.115,
+   "mass": 0.35,
+   "grasp": {
+    "w": 0.066,
+    "z": 0.06,
+    "kind": "body"
+   },
+   "gap": 0.004,
+   "price": "0,89"
+  },
+  "chips": {
+   "name": "Crisps 150 g bag",
+   "short": "Crisps 150 g",
+   "fx": 0.19,
+   "d": 0.075,
+   "h": 0.26,
+   "mass": 0.17,
+   "grasp": {
+    "w": 0.006,
+    "z": 0.248,
+    "kind": "seal"
+   },
+   "gap": 0.012,
+   "price": "1,99"
+  },
+  "pretzel": {
+   "name": "Pretzel sticks 250 g box",
+   "short": "Pretzels 250 g",
+   "fx": 0.068,
+   "d": 0.068,
+   "h": 0.24,
+   "mass": 0.27,
+   "grasp": {
+    "w": 0.068,
+    "z": 0.15,
+    "kind": "body"
+   },
+   "gap": 0.008,
+   "price": "1,29"
+  },
+  "pack": {
+   "name": "Water 6 × 1.5 L shrink pack",
+   "short": "Water 6-pack",
+   "fx": 0.276,
+   "d": 0.186,
+   "h": 0.32,
+   "mass": 9.5,
+   "grasp": {
+    "w": 0.276,
+    "z": 0.2,
+    "kind": "body"
+   },
+   "gap": 0.01,
+   "price": "2,99"
+  },
+  "crate": {
+   "name": "Beer crate 20 × 0.5 L",
+   "short": "Beer crate",
+   "fx": 0.3,
+   "d": 0.4,
+   "h": 0.31,
+   "mass": 17.5,
+   "grasp": {
+    "w": 0.3,
+    "z": 0.25,
+    "kind": "body"
+   },
+   "gap": 0.01,
+   "price": "15,99"
+  },
+  "gummy": {
+   "name": "Gummy sweets 200 g bag",
+   "short": "Gummies 200 g",
+   "fx": 0.14,
+   "d": 0.055,
+   "h": 0.2,
+   "mass": 0.21,
+   "grasp": {
+    "w": 0.006,
+    "z": 0.19,
+    "kind": "seal"
+   },
+   "gap": 0.01,
+   "price": "1,49"
+  },
+  "nuts": {
+   "name": "Roasted nuts 200 g bag",
+   "short": "Nuts 200 g",
+   "fx": 0.12,
+   "d": 0.05,
+   "h": 0.17,
+   "mass": 0.21,
+   "grasp": {
+    "w": 0.006,
+    "z": 0.162,
+    "kind": "seal"
+   },
+   "gap": 0.01,
+   "price": "2,29"
+  },
+  "tube": {
+   "name": "Stacked crisps 165 g tube",
+   "short": "Crisps tube",
+   "fx": 0.078,
+   "d": 0.078,
+   "h": 0.24,
+   "mass": 0.21,
+   "grasp": {
+    "w": 0.075,
+    "z": 0.14,
+    "kind": "body"
+   },
+   "gap": 0.008,
+   "price": "2,79"
+  },
+  "energy": {
+   "name": "Energy drink 0.25 L slim can",
+   "short": "Energy 0.25 L",
+   "fx": 0.053,
+   "d": 0.053,
+   "h": 0.135,
+   "mass": 0.27,
+   "grasp": {
+    "w": 0.053,
+    "z": 0.07,
+    "kind": "body"
+   },
+   "gap": 0.005,
+   "price": "1,29"
+  },
+  "icedtea": {
+   "name": "Iced tea 0.5 L PET bottle",
+   "short": "Iced tea 0.5 L",
+   "fx": 0.065,
+   "d": 0.065,
+   "h": 0.208,
+   "mass": 0.53,
+   "grasp": {
+    "w": 0.065,
+    "z": 0.1,
+    "kind": "body"
+   },
+   "gap": 0.006,
+   "price": "1,09"
+  },
+  "choco": {
+   "name": "Chocolate bar 100 g",
+   "short": "Chocolate 100 g",
+   "fx": 0.08,
+   "d": 0.018,
+   "h": 0.16,
+   "mass": 0.1,
+   "grasp": {
+    "w": 0.08,
+    "z": 0.1,
+    "kind": "body"
+   },
+   "gap": 0.004,
+   "price": "1,39"
+  },
+  "cereal": {
+   "name": "Breakfast cereal 375 g box",
+   "short": "Cereal 375 g",
+   "fx": 0.19,
+   "d": 0.065,
+   "h": 0.28,
+   "mass": 0.4,
+   "grasp": {
+    "w": 0.19,
+    "z": 0.16,
+    "kind": "body"
+   },
+   "gap": 0.006,
+   "price": "2,99"
+  },
+  "cookies": {
+   "name": "Biscuits 200 g box",
+   "short": "Biscuits 200 g",
+   "fx": 0.12,
+   "d": 0.05,
+   "h": 0.18,
+   "mass": 0.22,
+   "grasp": {
+    "w": 0.12,
+    "z": 0.1,
+    "kind": "body"
+   },
+   "gap": 0.006,
+   "price": "1,79"
+  },
+  "coffee": {
+   "name": "Coffee 500 g bag",
+   "short": "Coffee 500 g",
+   "fx": 0.1,
+   "d": 0.075,
+   "h": 0.21,
+   "mass": 0.52,
+   "grasp": {
+    "w": 0.1,
+    "z": 0.12,
+    "kind": "body"
+   },
+   "gap": 0.008,
+   "price": "6,99"
+  },
+  "pasta": {
+   "name": "Spaghetti 500 g box",
+   "short": "Pasta 500 g",
+   "fx": 0.075,
+   "d": 0.03,
+   "h": 0.27,
+   "mass": 0.52,
+   "grasp": {
+    "w": 0.075,
+    "z": 0.16,
+    "kind": "body"
+   },
+   "gap": 0.006,
+   "price": "1,19"
+  },
+  "ketchup": {
+   "name": "Ketchup 500 ml squeeze bottle",
+   "short": "Ketchup 500 ml",
+   "fx": 0.076,
+   "d": 0.054,
+   "h": 0.172,
+   "mass": 0.58,
+   "grasp": {
+    "w": 0.054,
+    "z": 0.11,
+    "kind": "body"
+   },
+   "gap": 0.008,
+   "price": "1,89"
+  }
+ },
+ "robot": {
+  "PAYLOAD_NOM": 4.1,
+  "PAYLOAD_PEAK": 6,
+  "GRIPPER_MASS_ASSUMED": 0.5,
+  "ARM_MASS": 5.5,
+  "JAW_MAX": 0.088,
+  "JAW_CLEAR": 0.005,
+  "REACH_SPEC": 0.606,
+  "TCP": 0.15
+ }
+}

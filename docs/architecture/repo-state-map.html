@@ -1859,6 +1859,15 @@ const CROSS = [
     schemas: ["SimScene", "SceneSpec", "TaskSpec"],
   },
   {
+    title: "Real Grocery Shop deploy scene",
+    pkg: "python/hal · openral_hal._real_grocery_shop_assets",
+    status: "green",
+    desc: "The OpenAMRobot roadmap page's 3D dark store around the openamrobot_v2_upstream twin, for openral deploy sim: compose_real_grocery_shop_mjcf(seed, front_fill) builds two aisles of shelves, a packing table and 42 product variants as textured meshes. Products the gripper can take keep a 10 cm gap; their front row is free and present or absent by seed. One map-frame place zone per product group and one on the tote, with SLAM and Nav2 on. tools/export_real_grocery_shop.py writes the assets, the layout and the deploy YAML (--check compares); tools/real_grocery_shop_swaps.py moves unreachable products onto reachable boards. Layout and tools tested in tests/unit/test_real_grocery_shop_layout.py, the composed scene in tests/sim/test_openamrobot_v2_upstream_hal_real_grocery_shop.py.",
+    inputs: ["openamrobot_v2_upstream twin MJCF", "scenes/deploy/assets/real_grocery_shop/"],
+    outputs: ["composed MJCF for openral deploy sim"],
+    schemas: ["DeployScene", "PlaceZone"],
+  },
+  {
     title: "MakerMods Metal pick-and-place scene (photoreal twin)",
     pkg: "python/sim · openral_sim.backends.metal_pick_place",
     status: "green",

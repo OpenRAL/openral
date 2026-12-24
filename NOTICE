@@ -57,6 +57,16 @@ Third-party code included in this product:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+- scenes/deploy/assets/real_grocery_shop/ and the shelf and product data derived from it
+  in scenes/deploy/openamrobot_v2_upstream_real_grocery_shop.yaml — the 3D store of
+  OpenAMRobot's roadmap page
+  (https://docs.openamrobot.ai/assets/roadmap/robot.html, from
+  https://github.com/openAMRobot/openamrobot-docs), Copyright (c) 2021-2026 OpenAMRobot
+  (Botshare LTD), Creative Commons Attribution 4.0 International
+  (https://creativecommons.org/licenses/by/4.0/), not Apache-2.0. Converted and changed
+  by OpenRAL; scenes/deploy/assets/real_grocery_shop/README.md says how. The OpenAMRobot
+  name and logos are not licensed.
+
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
