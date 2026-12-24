@@ -33,6 +33,16 @@ table with a `local` column: `in-tree` (a matching manifest exists under
 same lookup is available programmatically as
 `openral_rskill.search_hub_rskills(...) -> HubRSkillSearchResult`.
 
+**Updating a robot from 0.4.0.** Load every skill once while the robot has internet. The
+Hugging Face client of 0.4.0 (1.13) did not store which files a repo has. Without that list
+OpenRAL cannot tell whether a cached skill is complete, so it refuses the skill while the Hub
+cannot be reached (`rskill.hub_unavailable_cache_not_used` in the log). It does not matter
+whether the manifest names a branch or a commit. SmolVLA skills need this too: they read their
+backbone's tokenizer and settings from a second repo. π0.5 skills with a `processors:` block
+do not. One load online stores the list; files already in the cache are not downloaded again.
+A robot without internet needs `HF_HUB_OFFLINE=1`, which loads the cache as it is, even if a
+file is missing.
+
 **Gated (OpenRAL Pro) rSkills.** `tools/rskill_publisher.py --publish --gated`
 publishes a premium rSkill to a public repo with Hugging Face **manual** access
 approval (any licence); the Hub's gating is the
