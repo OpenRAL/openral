@@ -71,6 +71,7 @@ from openral_core.exceptions import (
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 
 from openral_cli._launch_guard import _same, _stat
 
@@ -2903,21 +2904,45 @@ def run_launch_invocation(invocation: LaunchInvocation, *, run_preflight: bool =
 _LAUNCH_ENV_GROUP: Final[str] = "openral.launch_env"
 
 
+#: What a plugin may set. The ROS scope, the import paths and every other ``OPENRAL_*`` setting
+#: are the launcher's and the operator's, and were judged before a plugin is asked.
+_PLUGIN_ENV_PREFIX: Final[str] = "OPENRAL_PRO_"
+
+
 def _plugin_launch_env() -> dict[str, str]:
     """What the installed ``openral.launch_env`` plugins want every process of the graph to know.
 
     For a check that belongs to a deploy's start: OpenRAL Pro asks for its licence here, so
-    that a robot never has to ask in the middle of a run. A plugin that fails adds nothing and
-    is named; the deploy goes on without it.
+    that a robot never has to ask in the middle of a run. A plugin that fails, or that returns
+    anything but text under ``_PLUGIN_ENV_PREFIX`` names, adds nothing and is named; the deploy
+    goes on without it. Only a ``ROSSafetyViolation`` from one stops the start.
     """
     added: dict[str, str] = {}
     for ep in importlib.metadata.entry_points(group=_LAUNCH_ENV_GROUP):
         try:
-            added.update(ep.load()())
+            given = dict(ep.load()())
+            if wrong := [
+                name
+                for name, value in given.items()
+                if not (isinstance(name, str) and isinstance(value, str))
+                or not name.startswith(_PLUGIN_ENV_PREFIX)
+                or "=" in name
+                or "\0" in name + value
+            ]:
+                raise ROSConfigError(
+                    f"refused, it may only set {_PLUGIN_ENV_PREFIX}* to text, not {wrong}"
+                )
         except ROSSafetyViolation:
             raise
-        except Exception as exc:  # reason: a private package must not stop an open deploy
-            _console.print(f"[yellow]warning:[/yellow] {ep.name}: {exc}", soft_wrap=True)
+        # reason: a private package must not stop an open deploy, nor end it with sys.exit
+        except (Exception, SystemExit) as exc:
+            _console.print(
+                f"[yellow]warning:[/yellow] {escape(f'{ep.name}: {exc}')}", soft_wrap=True
+            )
+            continue
+        added.update(given)
+        if given:
+            _console.print(escape(f"  {ep.name} sets: {', '.join(sorted(given))}"), soft_wrap=True)
     return added
 
 
