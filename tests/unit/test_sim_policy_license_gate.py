@@ -118,3 +118,28 @@ def test_naming_the_manifests_own_checkpoint_is_no_other_checkpoint(
     require_known_license(manifest.weights_uri.removeprefix("hf://"), manifest, what="test")
     with pytest.raises(ROSConfigError, match="its license is unknown"):
         require_known_license(manifest.weights_uri.partition("@")[0], manifest, what="test")
+
+
+def test_the_manifests_own_file_is_recognised_however_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``checkpoints/x`` was refused where the manifest says ``local://checkpoints/x``."""
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    monkeypatch.chdir(tmp_path)
+    for name in ("checkpoints/mine", "checkpoints/other"):
+        (tmp_path / name).mkdir(parents=True)
+    manifest = load_manifest_for_spec(_env("act", str(_RSKILLS / "act-aloha")).vla)
+    assert manifest is not None
+    onnx = {"act_device_onnx_uri": "local://checkpoints/act.onnx"}
+    changes = {"weights_uri": "local://checkpoints/mine", "policy_extras": onnx}
+    manifest = manifest.model_copy(update=changes)
+    mine = "checkpoints/mine"
+    for written in (mine, f"./{mine}", f"local://{mine}", str(tmp_path / mine), f"{mine}/"):
+        require_known_license(written, manifest, what="test")
+    for written in ("checkpoints/other", "local://checkpoints/other", f"hf://{mine}"):
+        with pytest.raises(ROSConfigError, match="its license is unknown"):
+            require_known_license(written, manifest, what="test")
+    (tmp_path / "checkpoints/act.onnx").write_bytes(b"")
+    require_known_license("checkpoints/act.onnx", manifest, what="ACT", extra="act_device_onnx_uri")
+    with pytest.raises(ROSConfigError, match="its license is unknown"):
+        require_known_license("checkpoints/act.onnx", manifest, what="ACT")

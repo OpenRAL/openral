@@ -283,7 +283,8 @@ def _maybe_build_act_nvmm(
     class lives in the private OpenRAL Pro TRT package, NOT in this repo; it is
     resolved by logical name through ``load_pro_module``.
     Missing deps / no device ONNX → ``None`` so the host path runs; a genuine
-    build failure propagates (§1.4, no silent fallback).
+    build failure propagates (§1.4, no silent fallback), and so does the refusal of an
+    ONNX of unknown license in a commercial deployment, asked once the engine could run.
     """
     import os  # reason: local, keeps module import cheap
 
@@ -296,8 +297,6 @@ def _maybe_build_act_nvmm(
         device_onnx = raw if isinstance(raw, str) else None
     if not device_onnx or not device.startswith("cuda"):
         return None
-    if override:
-        require_known_license(override, manifest, what="ACT (OPENRAL_ACT_DEVICE_ONNX)")
     try:
         import tensorrt  # noqa: F401  # reason: probe for the device path
     except ImportError:
@@ -311,6 +310,13 @@ def _maybe_build_act_nvmm(
         _log.info("act_nvmm.unavailable", reason="openral-pro-trt absent or unusable — host path")
         return None
 
+    if override:
+        require_known_license(
+            override,
+            manifest,
+            what="ACT (OPENRAL_ACT_DEVICE_ONNX)",
+            extra="act_device_onnx_uri",
+        )
     onnx_path = act_trt.ensure_act_onnx(repo_id, onnx_uri=device_onnx)
     engine_bytes = trt_runtime.TensorRTRuntime(
         device=device, rskill_id=f"{repo_id}#act-device"
