@@ -109,3 +109,87 @@ def test_a_context_bound_once_still_renders_its_own_picture(
         check=False,
     )
     assert run.returncode == 0, run.stderr[-3000:]
+
+
+# The bridge renders on the camera thread and leaves its context current there. Another thread
+# then closes it, or binds it, so the twin's next read on the camera thread cannot put it back.
+_LOST_MEANWHILE = """
+import logging, math, sys
+from concurrent.futures import ThreadPoolExecutor
+import mujoco
+from mujoco import egl
+from openral_core import RobotDescription
+from openral_hal import build_hal
+from openral_hal.sim_sensor_bridge import SimSensorBridge
+
+class Node:
+    '''The bridge's ROS node: a process boundary, so a log and no timer.'''
+    def get_logger(self): return logging.getLogger("bridge")
+    def create_timer(self, *_): return None
+
+camera_thread, other_thread = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+def there(call, *args): return camera_thread.submit(call, *args).result(120)
+def has_context(): return bool(egl.EGL.eglGetCurrentContext())
+
+hal = build_hal(RobotDescription.from_yaml("robots/so100_follower/robot.yaml"), mode="sim")
+hal.connect()
+model, data = hal.mujoco_handles()
+name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_CAMERA, 0)
+f = 120 / math.tan(math.radians(float(model.cam_fovy[0])) / 2)
+def bridge_that_rendered_there():
+    bridge = SimSensorBridge(Node(), hal, hal.description, viewer_enabled=False)
+    raster = ("d", model, data, name, 320, 240, [f, f, 160, 120])
+    assert there(bridge._render_registered_colour, *raster) is not None
+    return bridge
+
+twin_reads = hal._twin._read_images_locked
+for _ in range(3):
+    bridge = bridge_that_rendered_there()
+    if sys.argv[1] == "closed":
+        bridge.teardown()
+    else:
+        bind = bridge._depth_colour_renderers["d"][1]._gl_context.make_current
+        def read_while_another_thread_binds(rgb):
+            frames = twin_reads(rgb)
+            other_thread.submit(bind).result(60)
+            return frames
+        hal._twin._read_images_locked = read_while_another_thread_binds
+    assert there(hal.read_images), "no frames"
+    hal._twin._read_images_locked = twin_reads
+    assert not there(has_context), "a context is still current"
+    assert there(hal.read_images), "no frames at the next read"
+
+bridge_that_rendered_there().teardown()
+def fail_after_the_render(rgb):
+    twin_reads(rgb)
+    raise ZeroDivisionError
+hal._twin._read_images_locked = fail_after_the_render
+try:
+    there(hal.read_images)
+except ZeroDivisionError:
+    print("the render's own error arrived")
+"""
+
+
+@pytest.mark.parametrize(
+    ("lost", "reason"), [("closed", "EGL_BAD_CONTEXT"), ("bound", "EGL_BAD_ACCESS")]
+)
+def test_a_context_lost_to_another_thread_does_not_break_a_read(lost: str, reason: str) -> None:
+    """EGL refuses the earlier context: ``read_images`` still answers, and a warning says why."""
+    if (missing := mujoco_renderer_probe_error("egl")) is not None:
+        pytest.skip(f"no offscreen egl renderer: {missing}")
+    env = {**os.environ, "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl"}
+    run = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", _LOST_MEANWHILE, lost],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
+    assert "the render's own error arrived" in run.stdout
+    # Once for each of the three lost contexts, and once for the read that failed.
+    warnings = [line for line in run.stdout.splitlines() if "hal.gl_context_not_restored" in line]
+    assert len(warnings) == 4, run.stdout
+    assert all(reason in line for line in warnings[:3]), warnings
