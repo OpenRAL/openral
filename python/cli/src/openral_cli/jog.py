@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import math
 import os
-import signal
 import time
 
 import typer
@@ -101,26 +100,38 @@ def _relatch_keeping_error(node: object, wait_s: float, cmd: str) -> None:
 
     Nor does a signal end it (``stop_through_signals``), a second Ctrl+C included.
     """
-    from openral_core.ros_signals import (  # noqa: PLC0415  # reason: lazy CLI import
-        stop_through_signals,
-    )
+    begun = False
 
-    try:
-        stop_through_signals(lambda: _relatch(node, wait_s, cmd))
-    except BaseException as exc:  # the caller re-raises its own error
-        typer.echo(
-            f"{cmd}: stopping the robot again FAILED ({exc!r}): press the independent E-STOP.",
-            err=True,
-        )
+    def stop() -> None:
+        nonlocal begun
+        begun = True  # signals are held from here on
+        _relatch(node, wait_s, cmd)
+
+    while not begun:
+        try:
+            from openral_core.ros_signals import (  # noqa: PLC0415  # reason: lazy CLI import
+                stop_through_signals,
+            )
+
+            stop_through_signals(stop)
+        except KeyboardInterrupt:  # before the stop began: start over. After it: done
+            continue
+        except BaseException as exc:  # the caller re-raises its own error
+            typer.echo(
+                f"{cmd}: stopping the robot again FAILED ({exc!r}): press the independent E-STOP.",
+                err=True,
+            )
+            return
 
 
 def _start_may_have_opened(progress: set[str]) -> bool:
-    """Whether a start sent and not refused may have opened a session.
+    """Whether a start sent and not refused may have opened a session that nobody holds.
 
     Before the request went out, or after the kernel refused it, none is open (#877 review):
-    stopping then would end another operator's session or restart the cooldown.
+    stopping then would end another operator's session or restart the cooldown. Nor is there one
+    once its id is ``"printed"`` or the robot ``"stopped"`` again.
     """
-    return "dispatched" in progress and "refused" not in progress
+    return "dispatched" in progress and not progress & {"refused", "printed", "stopped"}
 
 
 def _session_call(
@@ -150,8 +161,8 @@ def _session_call(
     progress.add("dispatched")
     future = client.call_async(JogSession.Request(session_id=session))
     deadline = time.monotonic() + wait_s
-    while not future.done() and time.monotonic() < deadline:  # short: only rclpy's own signals
-        rclpy.spin_until_future_complete(node, future, timeout_sec=0.1)  # wake it (not SIGHUP)
+    while not future.done() and time.monotonic() < deadline:  # short: SIGHUP does not
+        rclpy.spin_until_future_complete(node, future, timeout_sec=0.1)  # wake the ROS wait
     response = future.result() if future.done() else None
     if response is None:
         typer.echo(f"{cmd}: {service} did not answer within {wait_s:.1f} s.", err=True)
@@ -177,31 +188,44 @@ def jog_start_command(
 
         openral jog start --robot openarm
     """
-    cmd = "openral jog start"
-    node = _node(cmd, robot, wait_s)  # exits 2 with a diagnostic when ROS is not sourced
-    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+    from openral_core.ros_signals import (  # noqa: PLC0415  # reason: lazy CLI import
+        one_interrupt_per_burst,
+    )
 
-    try:
-        # Opening a session clears the latch: the recorder files it as a reset.
-        announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
-        progress: set[str] = set()
-        if signal.getsignal(signal.SIGHUP) is signal.SIG_DFL:  # a dropped SSH session: as Ctrl+C
-            signal.signal(signal.SIGHUP, signal.default_int_handler)
-        try:
-            message, session = _session_call(
-                cmd, node, JOG_START_SERVICE, wait_s, progress=progress
-            )
-            typer.echo(f"{cmd}: {message}; the kernel published its release to the HAL and runner.")
-            typer.echo(f"export {JOG_SESSION_ENV}={session}")
-        except BaseException:
-            # From the request on, any exit before the id is printed (unanswered, Ctrl+C)
-            # may leave a session nobody holds: stop again, keeping the
-            # original error (#877 review).
+    cmd = "openral jog start"
+    progress: set[str] = set()
+    with one_interrupt_per_burst() as signals_as_before:  # before rclpy.init()
+        node = _node(cmd, robot, wait_s)  # exits 2 with a diagnostic when ROS is not sourced
+        import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+        def stop_a_session_nobody_holds() -> None:
             if _start_may_have_opened(progress):
                 _relatch_keeping_error(node, wait_s, cmd)
-            raise
-    finally:
-        rclpy.try_shutdown()
+                progress.add("stopped")
+
+        try:
+            # Opening a session clears the latch: the recorder files it as a reset.
+            announce_operator_action(node, "estop_reset", operator, wait_s, detail="jog_start")
+            # From the request on, any exit before the id is printed (unanswered, Ctrl+C) may
+            # leave a session nobody holds: stop again, keeping the original error (#877
+            # review). Twice: a signal may come just before the inner one begins.
+            try:
+                try:
+                    message, session = _session_call(
+                        cmd, node, JOG_START_SERVICE, wait_s, progress=progress
+                    )
+                    typer.echo(
+                        f"{cmd}: {message}; the kernel published its release to the HAL and runner."
+                    )
+                    typer.echo(f"export {JOG_SESSION_ENV}={session}")
+                    progress.add("printed")
+                finally:
+                    stop_a_session_nobody_holds()
+            finally:
+                stop_a_session_nobody_holds()
+        finally:
+            signals_as_before()  # the stop is out: the next Ctrl+C ends what is left
+            rclpy.try_shutdown()
 
 
 @jog_app.command("step")

@@ -275,6 +275,48 @@ assert len(stops) == 20
     assert done.returncode == 0, done.stderr
 
 
+def test_signals_of_one_burst_interrupt_once_and_the_next_burst_again() -> None:
+    """A second Ctrl+C right behind the first must not land on the way to the stop, one a second
+    later must still end the command, and rclpy must give the handlers back, not the default
+    SIGTERM that kills. Real signals, in a process of its own."""
+    pytest.importorskip("rclpy")
+    code = """
+import os, signal, time, rclpy
+from openral_core.ros_signals import SIGNAL_BURST_S, one_interrupt_per_burst
+from rclpy.signals import uninstall_signal_handlers
+ALL = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+def interrupted(*signals):
+    count = 0
+    for signum in signals:
+        try:
+            os.kill(os.getpid(), signum); time.sleep(0.01)
+        except KeyboardInterrupt:
+            count += 1
+    return count
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+with one_interrupt_per_burst():
+    assert interrupted(signal.SIGHUP) == 0, "nohup"
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+before = [signal.getsignal(s) for s in ALL]
+with one_interrupt_per_burst() as as_before:
+    rclpy.init()
+    assert interrupted(*ALL, *ALL) == 1
+    uninstall_signal_handlers()
+    assert interrupted(*ALL) == 0
+    time.sleep(SIGNAL_BURST_S)
+    assert interrupted(signal.SIGTERM, signal.SIGINT) == 1
+    as_before()
+    assert [signal.getsignal(s) for s in ALL] == before
+    assert interrupted(signal.SIGINT) == 1
+    rclpy.try_shutdown()
+assert [signal.getsignal(s) for s in ALL] == before
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
 def test_a_failed_relatch_never_replaces_the_original_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -295,6 +337,8 @@ def test_a_start_stops_again_only_if_it_may_have_opened_a_session() -> None:
 
     assert not _start_may_have_opened(set())
     assert not _start_may_have_opened({"dispatched", "refused"})
+    assert not _start_may_have_opened({"dispatched", "printed"})
+    assert not _start_may_have_opened({"dispatched", "stopped"})
     assert _start_may_have_opened({"dispatched"})
 
 

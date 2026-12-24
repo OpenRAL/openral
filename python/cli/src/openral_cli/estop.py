@@ -15,6 +15,7 @@ sub-second when ROS is not sourced.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 
@@ -146,6 +147,8 @@ _ESTOP_TOPIC = "/openral/estop"
 _STATUS_TOPIC = "/openral/safety_status"
 #: The kernel is discovered, then a kernel latched already answers with a 1 Hz status.
 _RELATCH_MIN_WAIT_S = 3.0
+#: Signals are ignored meanwhile, so ``--wait-s`` does not lengthen it further.
+_RELATCH_MAX_WAIT_S = 5.0
 
 
 def _relatch(node: object, wait_s: float, cmd: str) -> None:
@@ -154,9 +157,10 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
     No answer in time, or an interrupted start: ``/openral/estop`` latches the kernel again
     so every layer agrees the robot is stopped, rather than leave a session open until the
     idle timeout. Published at once and then until the kernel acknowledges it on
-    ``/openral/safety_status`` (``StopAcknowledgement``, the dashboard's rule), at most
-    ``wait_s``: a HAL or a bag recorder that heard it does not latch the kernel, and neither
-    does a hung kernel that is subscribed. Without that it never claims the robot stays stopped.
+    ``/openral/safety_status`` (``StopAcknowledgement``, the dashboard's rule), for ``wait_s``
+    but at least 3 s and at most 5 s. A HAL or a bag recorder that heard it does not latch the
+    kernel, and neither does a hung kernel that is subscribed. Without that it never claims the
+    robot stays stopped.
     Run it with ``stop_through_signals``: a signal may still be closing ``node``'s context.
     """
     import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
@@ -191,6 +195,13 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
         Empty, _ESTOP_TOPIC, qos
     )
     pub.publish(Empty())  # before anything that listens for the answer
+    bounded_s = min(_RELATCH_MAX_WAIT_S, max(_RELATCH_MIN_WAIT_S, wait_s))  # nan: the minimum
+    with contextlib.suppress(OSError):  # a closed terminal must not end the stop
+        typer.echo(
+            f"{cmd}: stopping the robot again, for up to {bounded_s:.0f} s; Ctrl+C is ignored "
+            "until then.",
+            err=True,
+        )
     from openral_msgs.msg import SafetyStatus  # noqa: PLC0415  # reason: after the stop
 
     status = KernelStatus(0, False, 0)
@@ -210,7 +221,7 @@ def _relatch(node: object, wait_s: float, cmd: str) -> None:
             depth=10,
         ),
     )
-    deadline = time.monotonic() + max(wait_s, _RELATCH_MIN_WAIT_S)
+    deadline = time.monotonic() + bounded_s
     while time.monotonic() < deadline:
         pub.publish(Empty())  # idempotent: a latch
         executor.spin_once(timeout_sec=0.05)

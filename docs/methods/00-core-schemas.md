@@ -785,7 +785,9 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
 
 ### `python/core/src/openral_core/ros_signals.py`
 
-- `stop_through_signals(stop: Callable[[], None]) -> None` (L13) — Runs `stop`, which must be bounded in time, to its end whatever SIGINT, SIGTERM or SIGHUP arrives: rclpy's handlers are removed first (its signal thread is joined, so no ROS context can close in the middle of the stop), then the signals are ignored until it returns. Used by `openral jog start` stopping again and by `finish_stop`.
+- `SIGNAL_BURST_S: Final[float]` (L20) — 1 s: signals this soon after the one that interrupted are ignored.
+- `one_interrupt_per_burst() -> ContextManager[Callable[[], None]]` (L25) — Entered before `rclpy.init()`: SIGINT, SIGTERM and SIGHUP raise one `KeyboardInterrupt` per burst, so a second signal cannot lose the stop on its way to `stop_through_signals`, and rclpy gives these handlers back instead of the SIGTERM default that kills. Yields what puts the earlier handlers back. Used by `openral jog start`.
+- `stop_through_signals(stop: Callable[[], None]) -> None` (L69) — Runs `stop`, which must be bounded in time, to its end whatever SIGINT, SIGTERM or SIGHUP arrives: rclpy's handlers are removed first (its signal thread is joined, so no ROS context can close in the middle of the stop), then the signals are ignored until it returns. Main thread only: elsewhere no signal is held. Used by `openral jog start` stopping again and by `finish_stop`.
 
 ### `python/core/src/openral_core/stop_epoch.py`
 
