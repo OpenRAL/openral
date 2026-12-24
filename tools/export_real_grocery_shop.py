@@ -26,6 +26,12 @@ the running page, so the export has two steps.
    * ``plan.json``: the shelf constants, the two aisles' planograms and the product
      catalogue (size, mass, grasp), parsed from the page source.
 
+   Files that would be byte-identical are written once (``dedupe``).
+
+A run without arguments rebuilds ``layout.json`` and the deploy scene from the committed
+``store.json``, ``plan.json`` and ``swaps.json``; ``--check`` compares them instead and
+writes nothing.
+
 The page's store frame: z up, aisle 3 centred on y = 0, aisle 4 on y = -2.1, shelf runs
 from x = 0 to 3 m, the dock at (-1.25, -2.15). ``openral_hal._real_grocery_shop_assets`` places it.
 """
@@ -34,8 +40,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -337,11 +345,41 @@ def convert(dump: Path, page: Path, out: Path = OUT) -> dict[str, Any]:
         "static_repeated": repeated,
         "products": products,
     }
+    dedupe(store, out)
     (out / "store.json").write_text(json.dumps(store, indent=1) + "\n")
     (out / "plan.json").write_text(
         json.dumps(parse_plan(page), indent=1, ensure_ascii=False) + "\n"
     )
     return store
+
+
+def dedupe(store: dict[str, Any], out: Path) -> int:
+    """Point ``store`` at one file per content under ``out`` and delete the others.
+
+    The page repeats shapes: colour variants of a product share their geometry. A hull and
+    a visual part are never merged, because the composer gives the two different inertia
+    settings. Returns the number of files deleted.
+    """
+    first: dict[tuple[str, bool, str], str] = {}
+    keep: dict[str, str] = {}
+    for path in sorted([*(out / "meshes").glob("*.obj"), *(out / "textures").glob("*.png")]):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        key = (path.suffix, path.stem.endswith("_hull"), digest)
+        keep[path.name] = first.setdefault(key, path.name)
+    parts = [*store["static_visuals"]]
+    for holder in [*store["static_repeated"], *store["products"].values()]:
+        parts += holder["parts"]
+    for part in parts:
+        part["mesh"] = keep[part["mesh"]]
+    for product in store["products"].values():
+        product["hull"] = keep[product["hull"]]
+    for material in store["materials"].values():
+        if material["texture"]:
+            material["texture"] = keep[material["texture"]]
+    spare = [name for name, kept in keep.items() if name != kept]
+    for name in spare:
+        (out / ("meshes" if name.endswith(".obj") else "textures") / name).unlink()
+    return len(spare)
 
 
 # ---------------------------------------------------------------------------------------
@@ -353,11 +391,14 @@ GRASP_GAP_M = 0.10
 #: aisle 4 (the page's ``Dock``), facing down the aisle (+x).
 SPAWN_XY = (-1.25, -2.15)
 #: The packing station: the page's packing table, its clear stretch between the printer
-#: and the parcel box, and a tote on it (PR 879's grocery tote, ``GROCERY_STORE_LAYOUT``).
+#: and the parcel box, and a tote on it (the grocery store scene's, ``GROCERY_STORE_LAYOUT``).
 TABLE_TOP_Z = 0.9
 TOTE_XY = (-2.92, -1.06)
 #: Where the robot stands to work a shelf bay or the table: this far off its front face.
 STANDOFF_M = 0.45
+
+
+ROBOT_YAML = ROOT / "robots/openamrobot_v2_upstream/robot.yaml"
 
 
 def _manifest_payload(robot_yaml: Path) -> float:
@@ -388,8 +429,10 @@ def _group(it: dict[str, Any]) -> str:
     return f"a{it['aisle']}_{it['side']}_b{it['bay'] + 1}_s{it['level'] + 1}_{it['variant']}"
 
 
-def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
-    """``layout.json``: every kept product with its slot, row, group and role.
+def build_layout(
+    assets: Path, robot_yaml: Path = ROBOT_YAML, swaps: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """``layout.json``'s document: every kept product with its slot, row, group and role.
 
     Each page placement is assigned its aisle, side, bay, level and depth row (the page's
     ``fill()`` geometry inverted). Products the robot cannot lift (``_graspable``) stay as
@@ -398,14 +441,14 @@ def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
     row is free (the composer drops each in or leaves its slot empty from the seed), the
     rows behind it are fixed.
 
-    ``swaps.json`` (``tools/real_grocery_shop_swaps.py``), when present, maps a product
+    ``swaps`` (default: ``swaps.json``, by ``tools/real_grocery_shop_swaps.py``) maps a product
     group to another variant: every item of that group takes the new product, keeping its
     slot, and records the page's variant in ``swapped_from``; its rows behind that lose the
     ``GRASP_GAP_M`` to a neighbour are dropped. It moves products the robot cannot reach
     (top boards) onto reachable boards.
     """
-    store = json.loads((out / "store.json").read_text())
-    plan = json.loads((out / "plan.json").read_text())
+    store = json.loads((assets / "store.json").read_text())
+    plan = json.loads((assets / "plan.json").read_text())
     shelf, cat, robot = plan["shelf"], plan["catalogue"], plan["robot"]
     payload = _manifest_payload(robot_yaml)
     aisle_cy = [
@@ -443,8 +486,8 @@ def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
         board = kept.setdefault((it["aisle"], it["side"], it["level"]), [])
         if not it["graspable"] or all(_gap(it, k) >= GRASP_GAP_M for k in board):
             board.append(it)
-    swaps_path = out / "swaps.json"
-    swaps = json.loads(swaps_path.read_text()) if swaps_path.exists() else {}
+    if swaps is None:
+        swaps = json.loads((assets / "swaps.json").read_text())
     layout: list[dict[str, Any]] = []
     for board in kept.values():
         for it in board:
@@ -464,7 +507,7 @@ def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
             if any(_gap(it, o) < GRASP_GAP_M - 1e-6 for o in board):
                 layout.remove(it)
     layout.sort(key=lambda i: (i["group"], i["row"], i["xy"][0]))
-    doc = {
+    return {
         "source": plan["source"],
         "grasp_gap_m": GRASP_GAP_M,
         "payload_kg": payload,
@@ -474,8 +517,11 @@ def build_layout(out: Path, robot_yaml: Path) -> dict[str, Any]:
         "table_top_z": TABLE_TOP_Z,
         "items": layout,
     }
-    (out / "layout.json").write_text(json.dumps(doc, indent=0) + "\n")
-    return doc
+
+
+def layout_json(layout: dict[str, Any]) -> str:
+    """``layout`` as ``layout.json``'s text."""
+    return json.dumps(layout, indent=0) + "\n"
 
 
 def _map(x: float, y: float) -> list[float]:
@@ -592,11 +638,10 @@ _DEPLOY_HEADER = """\
 """
 
 
-def write_deploy(out: Path, path: Path = DEPLOY_YAML) -> None:
+def deploy_yaml(layout: dict[str, Any], plan: dict[str, Any]) -> str:
+    """The deploy scene's text: the composer, the walled room's runtime, goals and zones."""
     import yaml  # reason: tool-only dependency
 
-    layout = json.loads((out / "layout.json").read_text())
-    plan = json.loads((out / "plan.json").read_text())
     tote = json.loads((ROOT / "scenes/deploy/assets/grocery_store/layout.json").read_text())["tote"]
     zones, goals = zones_and_goals(layout, plan, tote)
     walls = yaml.safe_load((ROOT / "scenes/deploy/openamrobot_v2_walls.yaml").read_text())
@@ -612,11 +657,12 @@ def write_deploy(out: Path, path: Path = DEPLOY_YAML) -> None:
         "place_zones": zones,
     }
     doc = json.loads(json.dumps(doc, default=float))  # numpy scalars to plain floats
-    body = yaml.safe_dump(doc, sort_keys=False, width=120, default_flow_style=None)
-    path.write_text(_DEPLOY_HEADER + body)
+    body: str = yaml.safe_dump(doc, sort_keys=False, width=120, default_flow_style=None)
+    return _DEPLOY_HEADER + body
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry: rebuild the layout and the deploy scene, ``--check`` or ``--dump`` first."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -624,21 +670,50 @@ def main() -> None:
         "--dump", type=Path, help="directory with store.json and textures.json (re-export)"
     )
     ap.add_argument("--page", type=Path, help="the page's robot.html (re-export)")
-    ap.add_argument("--out", type=Path, default=OUT)
-    a = ap.parse_args()
+    ap.add_argument("--out", type=Path, default=OUT, help="the asset directory")
+    ap.add_argument(
+        "--deploy",
+        type=Path,
+        help="the deploy scene to write (default: the committed one, or with another --out "
+        "a file of its name in there)",
+    )
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; exit 1 if layout.json or the deploy scene is stale",
+    )
+    a = ap.parse_args(argv)
+    if bool(a.dump) != bool(a.page):
+        ap.error("a re-export needs both --dump and --page")
+    if a.dump and a.check:
+        ap.error("--check compares the committed files; it does not go with --dump")
+    own = a.out.resolve() == OUT.resolve()
+    deploy = a.deploy or (DEPLOY_YAML if own else a.out / DEPLOY_YAML.name)
     if a.dump:
         s = convert(a.dump, a.page, a.out)
         print(
             f"{len(s['static_visuals'])} static visuals, {len(s['static_colliders'])} colliders, "
             f"{len(s['products'])} product variants -> {a.out}"
         )
-    lay = build_layout(a.out, ROOT / "robots/openamrobot_v2_upstream/robot.yaml")
-    items = lay["items"]
+        if not (a.out / "swaps.json").is_file():
+            (a.out / "swaps.json").write_text("{}\n")  # until the swaps tool has run on it
+    layout = build_layout(a.out)
+    plan = json.loads((a.out / "plan.json").read_text())
+    texts = {a.out / "layout.json": layout_json(layout), deploy: deploy_yaml(layout, plan)}
+    if a.check:
+        stale = [p for p, text in texts.items() if not p.is_file() or p.read_text() != text]
+        for path in stale:
+            print(f"{path} is stale: run python tools/{Path(__file__).name}", file=sys.stderr)
+        return 1 if stale else 0
+    for path, text in texts.items():
+        path.write_text(text)
+    items = layout["items"]
     print(
-        f"{len(items)} of {lay['page_items']} products kept, {sum(i['free'] for i in items)} free"
+        f"{len(items)} of {layout['page_items']} products kept, "
+        f"{sum(i['free'] for i in items)} free"
     )
-    write_deploy(a.out)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -61,17 +61,38 @@ _Writes `scenes/deploy/assets/grocery_store/layout.json`, the grocery store the 
 - `main() -> int` (L92) — CLI entry: write (default) or `--check`.
 
 ### `tools/export_real_grocery_shop.py`
-_Exports the OpenAMRobot roadmap's three.js dark store (docs.openamrobot.ai/assets/roadmap/robot.html, CC-BY-4.0) into `scenes/deploy/assets/real_grocery_shop/` and writes `scenes/deploy/openamrobot_v2_upstream_real_grocery_shop.yaml`. The live scene is dumped in a browser with `DUMP_JS`; `--dump`/`--page` convert it, a bare run rebuilds the layout and the deploy scene from the committed assets._
+_Exports the OpenAMRobot roadmap's three.js dark store (docs.openamrobot.ai/assets/roadmap/robot.html) into `scenes/deploy/assets/real_grocery_shop/` and writes `scenes/deploy/openamrobot_v2_upstream_real_grocery_shop.yaml`. The live scene is dumped in a browser with `DUMP_JS`; `--dump`/`--page` convert it, a bare run rebuilds the layout and the deploy scene from the committed assets, `--check` compares them and writes nothing (run by `tests/unit/test_real_grocery_shop_layout.py`)._
 
-- `convert(dump, page, out=OUT) -> dict` (L201) — textured OBJ meshes per material (static store, each product variant, a hull per variant), PNG textures, `store.json` and `plan.json`.
-- `build_layout(out, robot_yaml) -> dict` (L391) — `layout.json`: each page placement's aisle, side, bay, board and depth row; products the gripper cannot take (grip width vs the page's jaw, mass vs the manifest's payload) fixed; graspable ones thinned to `GRASP_GAP_M`, front row free; `swaps.json` applied.
-- `zones_and_goals(layout, plan, tote) -> tuple[list[dict], list[dict]]` (L489) — a map-frame `PlaceZone` around each graspable product group and on the tote; nav goals at the dock, each bay face and the packing table.
+- const `ROOT: Path` (L55) — the repo.
+- const `OUT: Path` (L56) — the committed asset directory.
+- const `ROBOT_YAML: Path` (L401) — the robot whose payload decides what is graspable.
+- const `DEPLOY_YAML: Path` (L624) — the generated deploy scene.
+- const `DUMP_JS: str` (L58) — run in the page: posts every mesh, material and texture of the `store` group.
+- `parse_plan(page) -> dict` (L120) — `plan.json`: shelf constants, planograms, product catalogue and gripper figures from the page source.
+- `convert(dump, page, out=OUT) -> dict` (L209) — textured OBJ meshes per material (static store, each product variant, a hull per variant), PNG textures, `store.json` and `plan.json`.
+- `dedupe(store, out) -> int` (L356) — one file per content: points `store` at it and deletes the copies; hulls and visual parts stay apart.
+- const `GRASP_GAP_M` (L389) — the free gap kept around a graspable product, m.
+- const `SPAWN_XY` (L392) — the robot's start and the map frame's origin, in the page's store frame.
+- const `TABLE_TOP_Z` (L395) — the packing table's top, m.
+- const `TOTE_XY` (L396) — the tote on it, store frame.
+- const `STANDOFF_M` (L398) — how far off a front face the robot stands to work it, m.
+- `build_layout(assets, robot_yaml=ROBOT_YAML, swaps=None) -> dict` (L432) — the `layout.json` document: each page placement's aisle, side, bay, board and depth row; products the gripper cannot take (grip width vs the page's jaw, mass vs the manifest's payload) fixed; graspable ones thinned to `GRASP_GAP_M`, front row free; `swaps` (default `swaps.json`) applied.
+- `layout_json(layout) -> str` (L522) — that document as the file's text.
+- `zones_and_goals(layout, plan, tote) -> tuple[list[dict], list[dict]]` (L535) — a map-frame `PlaceZone` around each graspable product group and on the tote; nav goals at the dock, each bay face and the packing table.
+- `deploy_yaml(layout, plan) -> str` (L641) — the deploy scene's text.
+- `main(argv=None) -> int` (L664) — CLI entry.
 
 ### `tools/real_grocery_shop_swaps.py`
-_Moves the Real Grocery Shop's unreachable product types (the page's top-board snacks) onto reachable boards: writes `swaps.json`, which `build_layout` applies. Reach is inverse kinematics in the composed MuJoCo scene (lift plus one arm, collision-free approach from the aisle, base at the bay's nav goal or up to 8 cm closer and 20 cm along). Swaps take groups from types reachable in more than one group, keeping the 10 cm gap, balancing products per type._
+_Moves the Real Grocery Shop's unreachable product types (the page's top-board snacks) onto reachable boards: writes `swaps.json`, which `build_layout` applies. Reach is inverse kinematics in the composed MuJoCo scene (lift plus one arm, collision-free approach from the aisle, base at the bay's nav goal or up to 8 cm closer and 20 cm along). Swaps take groups from types reachable in more than one group, keeping the 10 cm gap, balancing products per type. It works on a copy of the store, so a stopped run changes nothing._
 
-- `reach(it) -> dict | None` (L169) — how one arm picks a front-row product (arm, tilt, lift, base offset), or None.
-- `choose(layout, reachable, ok, products) -> dict[str, str]` (L253) — the greedy, balanced choice of group to new variant.
+- const `ROOT: Path` (L49) — the repo.
+- const `PITCHES_DEG` (L65) — the gripper tilts tried.
+- const `SHIFTS_M` (L67) — base offsets tried toward the shelf.
+- const `LATERALS_M` (L68) — base offsets tried along the shelf.
+- const `APPROACH_M` (L70) — how far short of the product the arm must also be free.
+- `reach(it) -> dict | None` (L179) — how one arm picks a front-row product (arm, tilt, lift, base offset), or None.
+- `choose(layout, reachable, ok, products) -> dict[str, str]` (L263) — the greedy, balanced choice of group to new variant.
+- `main() -> None` (L310) — CLI entry: `--workers`, `--out`.
 
 ### `tools/derive_scene_inputs.py`
 

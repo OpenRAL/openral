@@ -34,8 +34,8 @@ import argparse
 import collections
 import json
 import math
-import subprocess
 import sys
+import tempfile
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Any
@@ -52,10 +52,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.export_real_grocery_shop import GRASP_GAP_M, _gap  # noqa: E402
+from tools.export_real_grocery_shop import (  # noqa: E402
+    DEPLOY_YAML,
+    GRASP_GAP_M,
+    OUT,
+    _gap,
+    build_layout,
+    layout_json,
+)
 
-ASSETS = ROOT / "scenes/deploy/assets/real_grocery_shop"
-DEPLOY = ROOT / "scenes/deploy/openamrobot_v2_upstream_real_grocery_shop.yaml"
 #: Approach tilts tried, degrees: 0 level, negative points down (low boards), positive up.
 PITCHES_DEG = (0.0, -25.0, -50.0, 20.0)
 #: Base offsets tried from a bay's nav goal: toward the shelf, and along it (m).
@@ -67,27 +72,38 @@ APPROACH_M = (0.06, 0.12)
 _STATE: dict[str, Any] = {}
 
 
+def _use(assets: Path) -> None:
+    """Work on the store in ``assets`` (each pool worker calls it once)."""
+    from openral_hal import _real_grocery_shop_assets as shop
+
+    shop.REAL_GROCERY_SHOP = assets
+    _STATE.clear()
+
+
 def _load() -> dict[str, Any]:
     """Per-process scene, layout and catalogue (composed once per worker)."""
     if not _STATE:
-        from openral_hal._real_grocery_shop_assets import compose_real_grocery_shop_mjcf
+        from openral_hal import _real_grocery_shop_assets as shop
 
-        layout = json.loads((ASSETS / "layout.json").read_text())
-        m = mujoco.MjModel.from_xml_string(compose_real_grocery_shop_mjcf(front_fill=1.0)[0])
+        assets = shop.REAL_GROCERY_SHOP
+        layout = json.loads((assets / "layout.json").read_text())
+        for i, it in enumerate(layout["items"]):
+            it["index"] = i  # the composer names its body after it
+        m = mujoco.MjModel.from_xml_string(shop.compose_real_grocery_shop_mjcf(front_fill=1.0)[0])
         robot = np.zeros(m.nbody, bool)
         for b in range(1, m.nbody):
             p = b
             while p and m.body(p).name != "base_link":
                 p = m.body_parentid[p]
             robot[b] = bool(p)
-        goals = yaml.safe_load(DEPLOY.read_text())["nav_goals"]
+        goals = yaml.safe_load(DEPLOY_YAML.read_text())["nav_goals"]
         _STATE.update(
             m=m,
             d=mujoco.MjData(m),
             robot=robot,
             layout=layout,
-            plan=json.loads((ASSETS / "plan.json").read_text()),
-            products=json.loads((ASSETS / "store.json").read_text())["products"],
+            plan=json.loads((assets / "plan.json").read_text()),
+            products=json.loads((assets / "store.json").read_text())["products"],
             off=-np.array(layout["spawn_xy"]),
             goals={g["name"]: g["pose"] for g in goals},
         )
@@ -156,14 +172,8 @@ def _collides(ignore: int = -1) -> bool:
 
 
 def _body(it: dict[str, Any]) -> int:
-    """The composed scene's body for a free front-row slot (by group and position)."""
-    s = _load()
-    m, xy = s["m"], np.array(it["xy"]) + s["off"]
-    for b in range(m.nbody):
-        n = m.body(b).name
-        if n.startswith("item_") and np.linalg.norm(m.body_pos[b][:2] - xy) < 0.02:
-            return b
-    return -1
+    """The composed scene's body in ``it``'s front-row slot."""
+    return int(_load()["m"].body(f"item_{it['index']}_{it['group']}").id)
 
 
 def reach(it: dict[str, Any]) -> dict[str, Any] | None:
@@ -298,18 +308,30 @@ def choose(
 
 
 def main() -> None:
+    """CLI entry: judge reach on the page's own layout and write ``swaps.json``."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--out", type=Path, default=OUT / "swaps.json", help="the file to write")
     a = ap.parse_args()
-    out = ASSETS / "swaps.json"
-    out.unlink(missing_ok=True)  # reach is judged on the page's own layout
-    subprocess.run([sys.executable, str(ROOT / "tools/export_real_grocery_shop.py")], check=True)
-    layout = json.loads((ASSETS / "layout.json").read_text())
-    products = json.loads((ASSETS / "store.json").read_text())["products"]
+    # Reach is judged on the page's own layout, in a copy of the store: the committed
+    # files change only once there is a result.
+    with tempfile.TemporaryDirectory(prefix="real_grocery_shop_") as tmp:
+        store = Path(tmp)
+        for path in OUT.iterdir():
+            if path.name not in ("layout.json", "swaps.json"):
+                (store / path.name).symlink_to(path)
+        layout = build_layout(OUT, swaps={})
+        (store / "layout.json").write_text(layout_json(layout))
+        swaps = _choose_swaps(layout, store, a.workers)
+    a.out.write_text(json.dumps(swaps, indent=1, sort_keys=True) + "\n")
+
+
+def _choose_swaps(layout: dict[str, Any], store: Path, workers: int) -> dict[str, str]:
+    products = json.loads((store / "store.json").read_text())["products"]
     free = [i for i, it in enumerate(layout["items"]) if it["free"]]
-    with Pool(a.workers) as pool:
+    with Pool(workers, initializer=_use, initargs=(store,)) as pool:
         hit = dict(pool.map(_reach_job, free))
         by_group: dict[str, list[bool]] = collections.defaultdict(list)
         for i in free:
@@ -325,11 +347,11 @@ def main() -> None:
             ok[g].append(v)
     print(collections.Counter((products[v]["type"], r) for _, v, r in checks))
     swaps = choose(layout, reachable, ok, products)
-    out.write_text(json.dumps(swaps, indent=1, sort_keys=True) + "\n")
     print(
         f"{len(hit)} free products, {sum(r is not None for r in hit.values())} reachable; "
         f"unreachable types {sorted(lost)}; {len(swaps)} swaps"
     )
+    return swaps
 
 
 if __name__ == "__main__":
