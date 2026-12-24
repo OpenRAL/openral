@@ -25,12 +25,13 @@ pytestmark = pytest.mark.skipif(
     reason="live rclpy graph — set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash first.",
 )
 
+#: Both sources stop when the driver closes their stdin, not after a time: on a busy machine
+#: Fast DDS took longer than the 2 s that this once allowed for being found.
 _REPEATER = """
-import rclpy, time
+import rclpy, select, sys, time
 from openral_safety_watchdog.stop_repeater import StopRepeater
 rclpy.init(); node = rclpy.create_node("stop_source"); source = StopRepeater(node)
-end = time.monotonic() + 2.0
-while time.monotonic() < end: rclpy.spin_once(node, timeout_sec=0.05)
+while not select.select([sys.stdin], [], [], 0)[0]: rclpy.spin_once(node, timeout_sec=0.05)
 source.stop()
 end = time.monotonic() + 20.0
 while source.pending and time.monotonic() < end: rclpy.spin_once(node, timeout_sec=0.05)
@@ -46,8 +47,9 @@ from rclpy.duration import Duration
 from std_msgs.msg import Empty
 rclpy.init(); node = rclpy.create_node("stop_source")
 pub = node.create_publisher(Empty, "/openral/estop", 10)
-end = time.monotonic() + 5.0
-while pub.get_subscription_count() < 2 and time.monotonic() < end:
+end = time.monotonic() + 30.0
+while pub.get_subscription_count() < 2:
+    assert time.monotonic() < end, "the HAL and the runner were not found"
     rclpy.spin_once(node, timeout_sec=0.05)
 sys.stdin.read()  # until the HAL and the runner have found this node too: before, a stop is lost
 pub.publish(Empty()); assert pub.wait_for_all_acked(Duration(seconds=10))
@@ -105,21 +107,25 @@ try:
         assert until(lambda: "epoch" in state, 15.0)
         pause(1.0)
     listeners = (hal._estop_sub, runner._estop_sub)
-    before = [sub.get_publisher_count() for sub in listeners]
+    # The HAL publishes stops too, and so does the kernel. Until both are matched, one of them
+    # could pass for the source below.
+    own = 1 if case == "no_kernel" else 2
+    def heard(count): return all(sub.get_publisher_count() == count for sub in listeners)
+    assert until(lambda: heard(own), 20.0)
     stop = subprocess.Popen(
         [sys.executable, "-c", source], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if case == "stalled":  # the source is found, and stops 2 s later: with the kernel held up
-        assert until(lambda: hal._estop_sub.get_publisher_count() > before[0], 20.0)
+    if case == "stalled":  # the source is found, and stops with the kernel held up
+        assert until(lambda: heard(own + 1), 20.0)
         pause(0.5)
         os.killpg(kernel.pid, signal.SIGSTOP)
+        stop.stdin.close()
         assert until(lambda: hal._estopped and runner._estop_latched, 20.0)
         pause(4.0)
         os.killpg(kernel.pid, signal.SIGCONT)
     if case == "no_kernel":
-        assert until(lambda: all(
-            sub.get_publisher_count() > n for sub, n in zip(listeners, before)), 20.0)
+        assert until(lambda: heard(own + 1), 20.0)
         stop.stdin.close()
-        seen["hal_stopped_alone"] = until(lambda: hal._estopped and runner._estop_latched, 15.0)
+        seen["hal_stopped_alone"] = until(lambda: hal._estopped and runner._estop_latched, 40.0)
     until(lambda: stop.poll() is not None, 30.0)
     if case == "no_kernel":
         kernel = kernel_up()

@@ -147,6 +147,16 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
                 time.sleep(seconds)
                 return sim_ns() == t0
 
+            def counted_alike() -> bool:
+                """The HAL has counted the stop itself, and it and the kernel hold one number.
+
+                A busy HAL can latch for the kernel's status and count its own copy of the stop
+                seconds later, after its stop report. A release from before that is refused, as
+                it must be, and takes a second reset.
+                """
+                gate = node._stop_gate
+                return bool(gate._holds_stop and gate.floor == statuses[-1].stop_epoch)
+
             assert reset.wait_for_service(timeout_sec=10.0)
             assert _until(lambda: estop_pub.get_subscription_count() >= 2), "kernel + HAL"
             assert _until(lambda: bool(statuses) and statuses[-1].stop_epoch > 0)
@@ -162,9 +172,9 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
             assert statuses[-1].latched
             assert estop_pub.wait_for_all_acked(Duration(seconds=10)), "a stop is still on its way"
             assert _until(lambda: bool(node._estopped))
-            assert _until(lambda: node._stop_gate.floor == statuses[-1].stop_epoch)
-            first_stop = statuses[-1].stop_epoch
             assert frozen_for(0.5), "physics kept stepping through the stop"
+            assert _until(counted_alike)
+            first_stop = statuses[-1].stop_epoch
 
             # 2. The kernel's own release frees the HAL; nobody else published one.
             assert call_reset()
@@ -187,6 +197,7 @@ def test_the_kernel_releases_a_sim_hal_by_stop_number() -> None:
             assert _until(lambda: len(releases) == 2)  # the late copy was delivered
             assert frozen_for(0.5), "a late release of an older stop moved the twin"
             assert node._estopped, "a late release of an older stop cleared a newer one"
+            assert _until(counted_alike)
 
             assert call_reset()
             assert _until(lambda: len(releases) == 3)
