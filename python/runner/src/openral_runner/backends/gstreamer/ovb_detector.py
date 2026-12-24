@@ -327,7 +327,13 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
                 raise ROSConfigError(
                     f"no OVB sidecar at tcp://{self._host}:{self._port} and auto_spawn=False"
                 )
-            self._spawn_and_wait()
+            try:
+                self._spawn_and_wait()
+            except BaseException:
+                # Neither its socket nor the child outlives a failed boot: the next call
+                # would use whatever answers on the port by then without a check.
+                self.close()
+                raise
         self._require_sidecar_identity(
             "Open Vision Banana",
             model=self._weights_source,

@@ -256,7 +256,13 @@ class LocateAnythingDetector(ZmqSidecarMixin):
                     f"no LocateAnything sidecar at tcp://{self._host}:{self._port} "
                     "and auto_spawn=False"
                 )
-            self._spawn_and_wait(self._boot_timeout_s)
+            try:
+                self._spawn_and_wait(self._boot_timeout_s)
+            except BaseException:
+                # Neither its socket nor the child outlives a failed boot: the next call
+                # would use whatever answers on the port by then without a check.
+                self.close()
+                raise
         self._require_sidecar_identity(
             "LocateAnything", model=self._weights_source, quantization=self._quantization
         )

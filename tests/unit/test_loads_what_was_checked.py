@@ -12,6 +12,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Iterator
 from pathlib import Path
@@ -637,3 +638,57 @@ def test_no_sidecar_is_asked_before_its_weights_are_checked(
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
     with pytest.raises(ROSConfigError, match=r"no .* sidecar at"):
         backend._ensure_ready()
+
+
+_SIDECARS = {
+    "locateanything-3b-nf4": "OPENRAL_LOCATEANYTHING_SIDECAR",
+    "open-vision-banana-4b": "OPENRAL_OVB_SIDECAR",
+    "qwen35-4b-nf4": "OPENRAL_QWEN_VLM_SIDECAR",
+}
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["exits", "never answers"])
+@pytest.mark.parametrize("skill", _SIDECARS)
+def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skill: str, ends: bool
+) -> None:
+    """The socket stayed, so the next call used whatever answered on the port by then."""
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+    from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
+
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
+    manifest = load_rskill_manifest(f"rskills/{skill}")
+    manifest = manifest.model_copy(update={"weights_uri": f"hf://{_REPO}@{_CHECKED}"})
+    vlm = skill == "qwen35-4b-nf4"
+    backend: Any = build_scene_vlm(manifest) if vlm else build_manifest_detector(manifest)[0]
+    backend._weights_checked = True  # the check itself has its own tests
+    pid = tmp_path / "pid"
+    script = tmp_path / "sidecar.py"
+    note = f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid()))"
+    script.write_text(note if ends else f"{note}; time.sleep(60)")
+    monkeypatch.setenv(_SIDECARS[skill], str(script))
+    reply = zmq.Context.instance().socket(zmq.REP)
+    port = backend._port = reply.bind_to_random_port("tcp://127.0.0.1")
+    reply.unbind(f"tcp://127.0.0.1:{port}")
+    backend._boot_timeout_s = 20.0 if ends else 2.0
+    with pytest.raises(ROSConfigError, match="exited early" if ends else "not ready"):
+        backend._ensure_ready()
+    assert not Path(f"/proc/{pid.read_text()}").exists()
+
+    def serve() -> None:
+        if reply.poll(20_000):
+            reply.recv()
+            reply.send(msgpack.packb({"ok": True, "model": "another"}, use_bin_type=True))
+
+    reply.bind(f"tcp://127.0.0.1:{port}")
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    try:
+        with pytest.raises(ROSConfigError, match=r"serves .*another"):
+            backend._ensure_ready()
+    finally:
+        backend.close()
+        worker.join(timeout=5)
+        reply.close(linger=0)
