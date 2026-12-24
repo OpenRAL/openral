@@ -171,6 +171,15 @@ def test_a_quantized_gemma_model_carries_the_terms_and_notice(
     assert (out_dir / "LICENSE_GEMMA.txt").exists() is added
 
 
+def test_a_new_pack_keeps_the_notice_its_target_repo_already_has(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("---\nlicense: gemma\n---\n")
+    on_the_hub = {"Notice.txt": b"The author's own notice."}
+    quantize_rskill._add_license_files(tmp_path, on_the_hub.get)
+    notice = (tmp_path / "Notice.txt").read_bytes()
+    assert notice.startswith(on_the_hub["Notice.txt"])
+    assert b"Gemma Terms of Use" in notice
+
+
 @pytest.mark.parametrize("family", ["pi0", "pi0_fast", "pi05"])
 @pytest.mark.parametrize(
     "card",

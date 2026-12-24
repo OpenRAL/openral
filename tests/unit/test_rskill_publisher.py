@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from huggingface_hub import close_session
 
+from tests.unit.fakes.fake_hub import use_hub
 from tests.unit.fakes.fake_publish_hub import PublishHub, fake_publish_hub
 
 # ── Import the script as a module from its file path ────────────────────────
@@ -252,19 +253,15 @@ OnHub = Callable[[str, PublishHub], PublishHub]
 
 
 @pytest.fixture
-def on_hub(monkeypatch: pytest.MonkeyPatch) -> Iterator[OnHub]:
+def on_hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[OnHub]:
     """Point the client at a loopback Hub with this repo in this state."""
-    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
-    for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(name, "127.0.0.1")
     opened = []
 
     def start(repo: str, hub: PublishHub) -> PublishHub:
         context = fake_publish_hub(repo, hub)
         context.__enter__()
         opened.append(context)
-        monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", hub.url)
-        close_session()
+        use_hub(hub.url, tmp_path / "hub", monkeypatch)
         return hub
 
     yield start
@@ -603,6 +600,9 @@ _GEMMA_SENTENCE = (
 )
 
 
+_NOTICE_WITH = b"Ours. " + _GEMMA_SENTENCE + b".\n"
+
+
 def _published_files(
     publisher: types.ModuleType, skill_dir: Path, on_hub: OnHub
 ) -> dict[str, bytes]:
@@ -657,6 +657,30 @@ def test_publish_completes_an_authors_notice_that_lacks_the_gemma_sentence(
     assert published.startswith(notice.strip())  # the author's text stays, first
     assert (published != notice) is completed
     assert (_GEMMA_SENTENCE in published) or not completed
+
+
+@pytest.mark.parametrize(
+    ("notice", "after"),
+    [
+        (_NOTICE_WITH, _NOTICE_WITH),
+        (b"Our own notice.\n", b"Our own notice."),
+    ],
+    ids=["with-the-sentence", "without-it"],
+)
+def test_a_republish_keeps_the_notice_the_hub_repo_already_has(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub, notice: bytes, after: bytes
+) -> None:
+    """The folder has no notice; the bundled one replaced what the author had published."""
+    text = _VALID_MANIFEST_YAML.replace("license: apache-2.0", "license: gemma")
+    skill_dir = _write_skill_dir(tmp_path, manifest_text=text)
+    manifest = publisher._validate_manifest(skill_dir)
+    before = {"Notice.txt": notice, "LICENSE_GEMMA.txt": b"their copy of the terms"}
+    hub = on_hub(manifest.name, PublishHub(files=dict(before)))
+    publisher._publish(skill_dir, manifest, "hf_test")
+    assert hub.files["Notice.txt"].startswith(after)
+    assert _GEMMA_SENTENCE in hub.files["Notice.txt"]
+    assert (hub.files["Notice.txt"] == notice) is (after == notice)
+    assert hub.files["LICENSE_GEMMA.txt"] == before["LICENSE_GEMMA.txt"]
 
 
 def test_publish_adds_no_license_files_for_other_licenses(

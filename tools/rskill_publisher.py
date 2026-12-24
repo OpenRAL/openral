@@ -78,7 +78,11 @@ import structlog  # noqa: E402 — after sys.path fixup
 # tool share one canonical token/scope/ignore-patterns surface.
 from openral_cli._hf_publish import IGNORE_PATTERNS as _IGNORE_PATTERNS  # noqa: E402
 from openral_cli._hf_publish import ensure_private as _ensure_private_shared  # noqa: E402
-from openral_cli._hf_publish import license_files, refuse_device_bound_artifacts  # noqa: E402
+from openral_cli._hf_publish import (  # noqa: E402
+    license_files,
+    published_file,
+    refuse_device_bound_artifacts,
+)
 from openral_cli._hf_publish import resolve_token as _resolve_token_shared  # noqa: E402
 from openral_cli._rskill_doc_validator import (  # noqa: E402
     DocValidationReport,
@@ -487,7 +491,7 @@ def _publish(
        for ``gated``, set and verify manual gating here, before any upload.
     3. Upload all files from ``skill_dir`` (excluding ``_IGNORE_PATTERNS``), the model card
        and the terms and notice the weights' license requires (``license_files``), in one
-       commit.
+       commit. A notice only the Hub repo has stays as it is.
 
     Args:
         skill_dir: Local rSkill directory containing ``rskill.yaml``.
@@ -558,7 +562,11 @@ def _publish(
         readme_path = skill_dir / "README.md"
         body = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
         generated = {
-            **license_files(manifest.license.value, skill_dir),
+            **license_files(
+                manifest.license.value,
+                skill_dir,
+                lambda name: published_file(api, repo_id, name),
+            ),
             "README.md": build_rskill_readme(manifest, body).encode("utf-8"),
         }
         paths = [p.relative_to(skill_dir).as_posix() for p in skill_dir.rglob("*") if p.is_file()]

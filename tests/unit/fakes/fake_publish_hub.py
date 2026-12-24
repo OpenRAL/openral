@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
 from collections.abc import Iterator
@@ -43,6 +44,18 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+
+        def _send_file(self, content: bytes | None) -> None:
+            self.send_response(200 if content is not None else 404)
+            self.send_header("X-Repo-Commit", sha)
+            if content is None:
+                self.send_header("X-Error-Code", "EntryNotFound")
+            else:
+                self.send_header("ETag", f'"{hashlib.sha1(content).hexdigest()}"')
+            self.send_header("Content-Length", str(len(content or b"")))
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(content or b"")
 
         def _body(self) -> bytes:
             if self.headers.get("Transfer-Encoding") != "chunked":
@@ -99,10 +112,12 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
                 hub.files.update(commit)
                 url = f"{hub.url}/{repo}/commit/{sha}"
                 self._send({"commitOid": sha, "commitUrl": url})
+            elif path.startswith(f"/{repo}/resolve/"):
+                self._send_file(hub.files.get(path.partition("/resolve/")[2].partition("/")[2]))
             else:
                 self._send({"error": "not found"}, 404)
 
-        do_GET = do_POST = do_PUT = _serve  # noqa: N815  # reason: http.server's method names
+        do_GET = do_HEAD = do_POST = do_PUT = _serve  # noqa: N815  # reason: http.server's method names
 
         def log_message(self, format: str, *args: object) -> None:
             """Keep the test output clean."""

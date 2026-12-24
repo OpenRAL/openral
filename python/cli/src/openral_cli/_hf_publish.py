@@ -13,6 +13,7 @@ ignore-pattern filtering (CLAUDE.md §1.13).
 * ``IGNORE_PATTERNS`` — same secrets / build-artifact glob as
   ``rskill_publisher``.
 * ``license_files`` — the terms and notice a repo must carry for its weights' license.
+* ``published_file`` — what a repo already has under a name, so a republish keeps it.
 * ``refuse_device_bound_artifacts`` — refuses a folder holding a TensorRT engine
   (ADR-0139: an engine is compiled for one GPU and TensorRT version, so it is
   built on the target from ONNX, never published).
@@ -21,6 +22,7 @@ ignore-pattern filtering (CLAUDE.md §1.13).
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -36,6 +38,7 @@ __all__ = [
     "IGNORE_PATTERNS",
     "ensure_private",
     "license_files",
+    "published_file",
     "refuse_device_bound_artifacts",
     "resolve_token",
 ]
@@ -67,7 +70,30 @@ _GEMMA_NOTICES: Final[tuple[str, ...]] = tuple(
 )
 
 
-def license_files(license_id: str, folder: Path | None = None) -> dict[str, bytes]:
+def published_file(api: HfApi, repo_id: str, name: str) -> bytes | None:
+    """The content of ``name`` in a model repo on the Hub, or ``None`` when it has no such file.
+
+    A Hub that cannot be asked raises: a file that may exist must not be replaced.
+    """
+    from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
+        EntryNotFoundError,
+        LocalEntryNotFoundError,
+        RepositoryNotFoundError,
+    )
+
+    try:
+        return Path(api.hf_hub_download(repo_id, name)).read_bytes()
+    except LocalEntryNotFoundError:  # an ``EntryNotFoundError`` too, but it means unreachable
+        raise
+    except (EntryNotFoundError, RepositoryNotFoundError):
+        return None
+
+
+def license_files(
+    license_id: str,
+    folder: Path | None = None,
+    published: Callable[[str], bytes | None] = lambda name: None,
+) -> dict[str, bytes]:
     """Files a Hub repo must carry because of its weights' license: ``{file name: content}``.
 
     The Gemma Terms of Use (section 3.1) require a copy of the terms, a "Notice" text file
@@ -79,6 +105,8 @@ def license_files(license_id: str, folder: Path | None = None) -> dict[str, byte
         folder: The folder about to be uploaded. A file it already has is the author's and is
             left out, except a ``Notice.txt`` without the sentence the terms require: that
             one is returned with our notice added below the author's text.
+        published: What the Hub repo already has under a name (``published_file``), or ``None``.
+            It counts as the author's where ``folder`` has no such file, so a republish keeps it.
 
     Example:
         >>> sorted(license_files("gemma"))
@@ -97,18 +125,16 @@ def license_files(license_id: str, folder: Path | None = None) -> dict[str, byte
         return {}
     ours = Path(__file__).parent / "licenses"
     files = {name: (ours / name).read_bytes() for name in ("LICENSE_GEMMA.txt", "Notice.txt")}
-    if folder is None:
-        return files
     for name in list(files):
-        own = folder / name
-        if not own.exists():
+        own = folder / name if folder is not None else None
+        text = own.read_bytes() if own is not None and own.exists() else published(name)
+        if text is None:
             continue
-        text = own.read_bytes()
         words = " ".join(text.decode("utf-8", "replace").split())
         if name != "Notice.txt" or any(notice in words for notice in _GEMMA_NOTICES):
             del files[name]
         else:
-            log.warning("hf_publish.notice_completed", file=str(own), license=license_id)
+            log.warning("hf_publish.notice_completed", file=name, license=license_id)
             files[name] = text.rstrip() + b"\n\n" + files[name]
     return files
 

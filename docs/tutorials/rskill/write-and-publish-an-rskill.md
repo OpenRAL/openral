@@ -222,7 +222,8 @@ stamped into the model card.
   `--fix-name`, `--token`.
 - **`license: gemma` packages carry the Gemma terms.** The publisher adds
   `LICENSE_GEMMA.txt` and `Notice.txt`, which the Gemma Terms of Use require with every
-  distribution. Your own files of the same name win. If your `Notice.txt` lacks the
+  distribution. Your own files of the same name win, and so do the ones the Hub repo already
+  has when the folder has none. If your `Notice.txt` lacks the
   sentence the terms ask for, the publisher adds it below your text.
 - **`license: llama2` packages need two files from you.** The Llama 2 Community License
   asks for a copy of the agreement and a `Notice` text file with Meta's attribution
