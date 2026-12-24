@@ -493,7 +493,10 @@ class _IsaacSimSidecar(SidecarSimRollout):
             self._client.close()
             return
         if not self.keep_alive:
-            super().close()
+            # Also one that an earlier run kept alive, as its ``detach`` promised.
+            with contextlib.suppress(Exception):
+                self._client.call("close")
+            self._client.close()
             return
         pid = self._client.detach()
         _log.info(

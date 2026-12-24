@@ -43,8 +43,8 @@ def require_sidecar_identity(
     if not isinstance(identity, dict):
         raise ROSConfigError(
             f"the {what} sidecar at {endpoint} does not say what it loaded: it is older than this "
-            "client, or another program. Stop it, so that this run can start its own, or pick "
-            "another port."
+            "client, or another program. Stop it (`ss -ltnp` names its process), so that this run "
+            "can start its own, or pick another port."
         )
     wrong = {
         key: identity.get(key) for key, value in expected.items() if identity.get(key) != value
@@ -53,5 +53,5 @@ def require_sidecar_identity(
         raise ROSConfigError(
             f"the {what} sidecar at {endpoint} serves {wrong}, not "
             f"{ {key: expected[key] for key in wrong} }. Another run has put its sidecar on this "
-            "port: stop that one, or pick another port."
+            "port: stop that one (`ss -ltnp` names its process), or pick another port."
         )

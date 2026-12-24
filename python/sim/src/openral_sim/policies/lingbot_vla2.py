@@ -275,9 +275,7 @@ class _LingBotVla2Adapter:
         return None if self._last_input is None else self._last_input.copy()
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
     def _refill(self, observation: Observation, instruction: str) -> None:
         images = observation.get("images", {})

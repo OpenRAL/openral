@@ -1,141 +1,165 @@
-"""``SidecarClient`` scene-aware restart on identity mismatch.
+"""Another run's sidecar on the port is refused, and only its own run may end it.
 
-A sidecar is spawned detached (own session) and reused across runs by pinging
-``host:port`` first. When a *different* scene reuses the port, the ping
-identity is not the requested one: ``connect`` used to raise ``ROSConfigError``
-("already serving a different scene") and the run died — the Isaac ``:5757``
-collision seen in the scene×rSkill sweep, where the first scene's sidecar
-lingered and every later scene failed. Now, with ``auto_spawn`` set, the stale
-sidecar is reaped (via its recorded PID) and a fresh one spawned;
-``auto_spawn=False`` keeps the explicit error (never restart a hand-launched
-sidecar).
+``connect`` ended the process group recorded for the port, and started its own sidecar, when
+the one that answered did not name what was asked for. With a fixed port and a branch in the
+config that was a sidecar another run was working with: it named the branch, this run the
+commit. A policy also ended an adopted sidecar when it closed.
 
-CLAUDE.md §1.11 — the only doubles are at the process/network boundary
-(the sidecar's end of the socket, ``os.killpg``, the port probe), exactly the
-seam this module is meant to isolate.
+The first run and its sidecar are processes of their own.
 """
 
 from __future__ import annotations
 
-import threading
+import os
+import socket
+import subprocess
+import sys
+import time
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from openral_core.exceptions import ROSConfigError
 from openral_sim.sidecar import SidecarClient
 
+pytest.importorskip("zmq", reason="sidecar tests require the `sidecar-wire` group")
+pytest.importorskip("msgpack", reason="sidecar tests require the `sidecar-wire` group")
+
+_SERVER = Path(__file__).parents[2] / "tools" / "_lingbot_vla2_server.py"
+_BRANCH = {"model": "org/lingbot", "variant": "v1"}
+#: LingBot's own serve loop and the record its launcher leaves; only the model is missing.
+_SIDECAR = f"""
+import importlib.util, sys, time
+sys.path[:0] = {sys.path!r}  # a sidecar gets no PYTHONPATH; this one has no venv of its own
+import numpy as np
+from openral_sim._sidecar_common import write_sidecar_identity
+spec = importlib.util.spec_from_file_location("server", {str(_SERVER)!r})
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+class Policy:
+    def reset(self, robo_name=None): ...
+    def get_action(self, observation):
+        time.sleep(observation["takes_s"])
+        return np.zeros((1, 14), np.float32), ["arm"]
+port = int(sys.argv[1])
+write_sidecar_identity(
+    port=port, family="lingbot_vla_v1", model="org/lingbot", embodiment_tag="", quantization="none"
+)
+server._serve(Policy(), host="127.0.0.1", port=port, identity={_BRANCH!r})
+"""
+#: Starts that sidecar and says so, then asks for an action that takes a while.
+_FIRST_RUN = f"""
+import sys
+sys.path[:0] = {sys.path!r}
+from openral_sim.sidecar import SidecarClient
+port = int(sys.argv[1])
+client = SidecarClient(
+    name="lingbot-v1", host="127.0.0.1", port=port, timeout_ms=60000, boot_timeout_s=60.0,
+    launch_argv=[sys.executable, "-c", {_SIDECAR!r}, str(port)], auto_spawn=True,
+    expected_identity={_BRANCH!r},
+)
+client.connect()
+print("started", client._child.pid, flush=True)
+for takes_s in map(float, sys.stdin):
+    reply = client.call("get_action", {{"observation": {{"takes_s": takes_s}}}})
+    print("action", reply["action"].shape, flush=True)
+client.shutdown()
+"""
+
 
 @pytest.fixture
-def another_scene() -> Iterator[int]:
-    """The port of a sidecar that serves another scene."""
-    msgpack = pytest.importorskip("msgpack")
-    zmq = pytest.importorskip("zmq")
-    sock = zmq.Context.instance().socket(zmq.REP)
-    port = sock.bind_to_random_port("tcp://127.0.0.1")
-    stop = threading.Event()
+def first_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """A run with a sidecar: its process, the port and the sidecar's pid."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+    monkeypatch.setenv("HOME", str(tmp_path))  # where the launchers' records are
+    records = tmp_path / ".cache" / "openral" / "sidecars"
+    monkeypatch.setattr("openral_sim._sidecar_common._SIDECAR_REGISTRY_DIR", records)
+    run = subprocess.Popen(
+        [sys.executable, "-c", _FIRST_RUN, str(port)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert run.stdout is not None and run.stdin is not None
+    try:
+        while not (line := run.stdout.readline()).startswith("started"):
+            assert line, "the first run ended"
+        yield SimpleNamespace(process=run, port=port, sidecar=int(line.split()[1]))
+    finally:
+        run.stdin.close()
+        run.wait(timeout=30)
+        run.stdout.close()
 
-    def serve() -> None:
-        while not stop.is_set():
-            if sock.poll(50):
-                sock.recv()
-                identity = {"task": "isaac_sim/lift_cube", "layout": "lift_cube"}
-                sock.send(msgpack.packb({"ok": True, "identity": identity}))
 
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    yield port
-    stop.set()
-    thread.join(timeout=5)
-    sock.close(linger=0)
-
-
-def _client(auto_spawn: bool, port: int = 59999) -> SidecarClient:
+def _second_run(port: int, *, auto_spawn: bool = True, **identity: str) -> SidecarClient:
     return SidecarClient(
-        name="isaac",
+        name="lingbot-v1",
         host="127.0.0.1",
         port=port,
-        timeout_ms=1000,
-        boot_timeout_s=1.0,
-        launch_argv=["python", "sidecar.py"],
+        timeout_ms=30_000,
+        boot_timeout_s=5.0,
+        launch_argv=[sys.executable, "-c", "raise SystemExit(1)"],
         auto_spawn=auto_spawn,
-        expected_identity={"task": "isaac_sim/bowl_plate", "layout": "bowl_plate"},
+        expected_identity={**_BRANCH, **identity},
     )
 
 
-def test_connect_restarts_stale_sidecar_on_mismatch(
-    another_scene: int, monkeypatch: pytest.MonkeyPatch
+def _still_works(first_run: SimpleNamespace, takes_s: float | None = None) -> None:
+    if takes_s is not None:
+        first_run.process.stdin.write(f"{takes_s}\n")
+        first_run.process.stdin.flush()
+    assert "action" in first_run.process.stdout.readline()
+    os.kill(first_run.sidecar, 0)
+
+
+@pytest.mark.parametrize("auto_spawn", [True, False])
+def test_another_runs_sidecar_is_refused_and_goes_on(
+    first_run: SimpleNamespace, auto_spawn: bool
 ) -> None:
-    """auto_spawn + a wrong-scene sidecar → reap + respawn, not raise."""
-    c = _client(auto_spawn=True, port=another_scene)
-    reaped: list[str] = []
-    spawned: list[bool] = []
-    monkeypatch.setattr(c, "_reap_stale_sidecar", reaped.append)
-    monkeypatch.setattr(c, "_spawn", lambda: spawned.append(True))
-    monkeypatch.setattr(c, "_wait_for_boot", lambda: True)
-
-    c.connect()
-
-    assert reaped == [f"tcp://127.0.0.1:{another_scene}"], "stale sidecar not reaped"
-    assert spawned == [True], "fresh sidecar not spawned after reap"
-
-
-def test_connect_raises_on_mismatch_when_not_auto_spawn(another_scene: int) -> None:
-    """auto_spawn=False keeps the explicit 'stop it / another port' error."""
-    c = _client(auto_spawn=False, port=another_scene)
-    with pytest.raises(ROSConfigError, match=r"serves .*lift_cube.*pick another port"):
-        c.connect()
+    first_run.process.stdin.write("3\n")  # in the middle of its work
+    first_run.process.stdin.flush()
+    time.sleep(1.0)
+    commit = "org/lingbot@" + "a" * 40
+    client = _second_run(first_run.port, auto_spawn=auto_spawn, model=commit)
+    with pytest.raises(ROSConfigError) as refused:
+        client.connect()
+    client.close()
+    _still_works(first_run)  # the action it was at
+    _still_works(first_run, 0.0)  # and the next one
+    for part in ("org/lingbot'", commit, "stop that one", "pick another port"):
+        assert part in str(refused.value)
 
 
-def test_connect_never_reaps_locally_for_a_remote_sidecar(
-    another_scene: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A remote peer's mismatched identity must not make us signal a local pid."""
-    c = _client(auto_spawn=True, port=another_scene)
-    monkeypatch.setattr("openral_sim.sidecar._is_loopback", lambda host: False)
-    reaped: list[str] = []
-    monkeypatch.setattr(c, "_reap_stale_sidecar", reaped.append)
-    with pytest.raises(ROSConfigError, match="lift_cube"):
-        c.connect()
-    assert reaped == []
+def test_a_run_that_adopted_a_sidecar_leaves_it_when_it_ends(first_run: SimpleNamespace) -> None:
+    from openral_sim.backends.behavior import _BehaviorSidecar
+    from openral_sim.backends.rlbench import _RLBenchSidecar
+    from openral_sim.policies.behavior_groot import _BehaviorGrootAdapter
+    from openral_sim.policies.lingbot_vla2 import _LingBotVla2Adapter
+    from openral_sim.policies.rlbench_3dda import _Diffuser3DActorAdapter
+    from openral_sim.policies.xr1 import _XR1Adapter
+    from openral_sim.sidecar import SidecarSimRollout
+
+    for adapter in (
+        _LingBotVla2Adapter,
+        _XR1Adapter,
+        _BehaviorGrootAdapter,
+        _Diffuser3DActorAdapter,
+        _RLBenchSidecar,
+        _BehaviorSidecar,
+        SidecarSimRollout,
+    ):
+        client = _second_run(first_run.port)
+        client.connect()
+        adapter.close(SimpleNamespace(_client=client))  # type: ignore[arg-type]  # reason: all that close uses
+        assert client._socket is None
+        _still_works(first_run, 0.0)
 
 
-def test_reap_stale_kills_recorded_pid_and_returns_when_port_frees(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import openral_sim.sidecar as sc
-
-    monkeypatch.setattr(sc, "read_sidecar_identity", lambda port: {"pid": 4242})
-    monkeypatch.setattr("openral_sim.sidecar.os.getpgid", lambda pid: pid)
-    killed: list[tuple[int, int]] = []
-    monkeypatch.setattr(
-        "openral_sim.sidecar.os.killpg", lambda pgid, signum: killed.append((pgid, signum))
-    )
-    c = _client(auto_spawn=True)
-    monkeypatch.setattr(c, "_is_port_busy", lambda: False)  # frees immediately
-
-    c._reap_stale_sidecar("tcp://127.0.0.1:59999")
-
-    assert killed and killed[0][0] == 4242
-
-
-def test_reap_stale_raises_when_port_stays_busy(monkeypatch: pytest.MonkeyPatch) -> None:
-    import openral_sim.sidecar as sc
-
-    class _Clock:
-        def __init__(self) -> None:
-            self.t = 0.0
-
-        def __call__(self) -> float:
-            self.t += 100.0
-            return self.t
-
-    monkeypatch.setattr(sc, "read_sidecar_identity", lambda port: {"pid": 4242})
-    monkeypatch.setattr("openral_sim.sidecar.os.getpgid", lambda pid: pid)
-    monkeypatch.setattr("openral_sim.sidecar.os.killpg", lambda *a: None)
-    monkeypatch.setattr("openral_sim.sidecar.time.sleep", lambda *_a: None)
-    monkeypatch.setattr("openral_sim.sidecar.time.monotonic", _Clock())
-    c = _client(auto_spawn=True)
-    monkeypatch.setattr(c, "_is_port_busy", lambda: True)  # never frees
-
-    with pytest.raises(ROSConfigError, match="could not be reaped"):
-        c._reap_stale_sidecar("tcp://127.0.0.1:59999")
+def test_a_run_ends_the_sidecar_it_started(first_run: SimpleNamespace) -> None:
+    first_run.process.stdin.close()
+    first_run.process.wait(timeout=30)
+    with pytest.raises(ProcessLookupError):
+        os.kill(first_run.sidecar, 0)

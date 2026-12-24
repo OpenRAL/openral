@@ -19,7 +19,6 @@ keeps a 3-step observation history server-side, so this adapter is thin.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 from dataclasses import dataclass, field
@@ -159,9 +158,7 @@ class _Diffuser3DActorAdapter:
         return None if self._last_input is None else self._last_input.copy()
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
 
 def _sidecar_python() -> Path:

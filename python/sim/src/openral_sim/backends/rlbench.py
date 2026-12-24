@@ -33,7 +33,6 @@ when it is absent.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 from dataclasses import dataclass
@@ -149,9 +148,7 @@ class _RLBenchSidecar:
         return self._sim_time_ns
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
     def _wrap_obs(self, raw: dict[str, Any]) -> Observation:
         images = {k: np.asarray(v, dtype=np.uint8) for k, v in raw.get("images", {}).items()}

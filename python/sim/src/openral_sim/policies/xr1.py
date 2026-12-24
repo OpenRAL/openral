@@ -301,9 +301,7 @@ class _XR1Adapter:
         return np.asarray(self._queue.popleft(), dtype=np.float32)
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
     def _read_observation(
         self,

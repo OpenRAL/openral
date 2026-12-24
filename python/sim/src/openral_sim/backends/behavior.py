@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 from dataclasses import dataclass
@@ -334,9 +333,7 @@ class _BehaviorSidecar:
         return self._sim_time_ns
 
     def close(self) -> None:
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        self._client.shutdown()
 
     def _wrap_obs(self, raw: dict[str, Any]) -> Observation:
         # ``base_pose`` is an OpenRAL-side addition the sidecar injects next to

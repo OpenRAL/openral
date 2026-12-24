@@ -29,7 +29,6 @@ from __future__ import annotations
 import atexit
 import contextlib
 import io
-import ipaddress
 import os
 import signal
 import socket
@@ -46,7 +45,7 @@ from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_core.sidecar_identity import require_sidecar_identity
 
-from openral_sim._sidecar_common import read_sidecar_identity, sidecar_env
+from openral_sim._sidecar_common import sidecar_env
 from openral_sim.rollout import StepResult
 
 if TYPE_CHECKING:
@@ -75,16 +74,6 @@ _spawned_children: list[subprocess.Popen[bytes]] = []
 # Non-empty once the process-exit reaper has been installed (a set, not a bool,
 # so the install guard needs no `global` statement).
 _exit_reaper_installed: set[str] = set()
-
-
-def _is_loopback(host: str) -> bool:
-    """True when ``host`` names this machine's loopback interface."""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def _reap_spawned_children() -> None:
@@ -261,28 +250,11 @@ class SidecarClient:
         self._ctx = zmq.Context.instance()
         self._init_socket()
         endpoint = f"tcp://{self.host}:{self.port}"
-        try:
-            if self._try_ping():
-                _log.info(
-                    "sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="existing"
-                )
-                return
-        except ROSConfigError as exc:
-            # Another sidecar holds the port. We can't restart one we were told not to
-            # spawn, nor one on another host: the reap below signals a LOCAL pid recorded
-            # for this port, which says nothing about a remote endpoint.
-            if not self.auto_spawn or not _is_loopback(self.host):
-                raise
-            # auto_spawn: a stale one left bound to this port by a prior run. Reuse only
-            # ever helps within one scene, so reap it and spawn a fresh one rather than
-            # failing.
-            _log.info(
-                "sidecar_restart_scene_mismatch",
-                sidecar=self.name,
-                endpoint=endpoint,
-                reason=str(exc),
-            )
-            self._reap_stale_sidecar(endpoint)
+        # Another run's sidecar on this port raises here. It may be in the middle of that
+        # run's work, so it is never ended: only a child of this client is.
+        if self._try_ping():
+            _log.info("sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="existing")
+            return
         if not self.auto_spawn:
             raise ROSConfigError(
                 f"{self.name} sidecar at {endpoint} did not answer ping and auto_spawn "
@@ -412,6 +384,16 @@ class SidecarClient:
             self._socket = None
         self._terminate_child()
 
+    def shutdown(self) -> None:
+        """End the sidecar if this client started it, then ``close``.
+
+        An adopted one belongs to another run, or to the operator who started it.
+        """
+        if self._child is not None:
+            with contextlib.suppress(Exception):
+                self.call("close")
+        self.close()
+
     def detach(self) -> int | None:
         """Close the socket but leave the sidecar running for a later client to adopt.
 
@@ -459,35 +441,6 @@ class SidecarClient:
             self._init_socket()
             return False
         return True
-
-    def _reap_stale_sidecar(self, endpoint: str) -> None:
-        """SIGTERM→SIGKILL a stale sidecar bound to our port, then wait it out.
-
-        The sidecar runs in its own session (PID == PGID), so we signal the
-        whole process group — that takes down any grandchildren (e.g. the Isaac
-        Kit subprocess) too. The PID is read from the on-disk identity record
-        ``write_sidecar_identity`` left for this port. Raises
-        ``ROSConfigError`` if the port can't be freed (so the caller never
-        silently adopts the wrong-scene sidecar via the post-reap ping).
-        """
-        identity = read_sidecar_identity(self.port)
-        pid_raw = identity.get("pid") if identity else None
-        pid = int(pid_raw) if pid_raw is not None else None
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if pid is not None:
-                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                    os.killpg(os.getpgid(pid), sig)
-            deadline = time.monotonic() + (10.0 if sig == signal.SIGTERM else 5.0)
-            while time.monotonic() < deadline:
-                if not self._is_port_busy():
-                    _log.info("sidecar_reaped_stale", sidecar=self.name, pid=pid, port=self.port)
-                    return
-                time.sleep(0.5)
-        raise ROSConfigError(
-            f"{self.name} sidecar on {endpoint} serves a different scene and could not "
-            f"be reaped automatically (pid={pid}). Stop it manually or run this scene "
-            f"on a distinct port via backend_options['port']."
-        )
 
     def _spawn(self) -> None:
         """Fork the launcher in its own session so Ctrl-C to openral spares boot."""
@@ -636,10 +589,8 @@ class SidecarSimRollout:
         return None if self._last_image is None else self._last_image.copy()
 
     def close(self) -> None:
-        """Idempotent teardown: best-effort sidecar-side close, then the client."""
-        with contextlib.suppress(Exception):
-            self._client.call("close")
-        self._client.close()
+        """Idempotent teardown: end the sidecar if this run started it, then the client."""
+        self._client.shutdown()
 
     def _step_options(self) -> dict[str, Any]:
         """Extra ``step`` request fields beside the action. Default: none."""
