@@ -235,6 +235,9 @@ stamped into the model card.
 - **`license: llama2` packages need two files from you.** The Llama 2 Community License
   asks for a copy of the agreement and a `Notice` text file with Meta's attribution
   notice. The publisher only warns; add both to the package.
+- **`gemma` and `llama2` need OpenRAL 0.5.0 on the reading side.** An older client does not
+  know these license values and cannot read the manifest, so upgrade every robot and tool
+  that uses the skill to 0.5.0 before you publish it with one of them.
 - **Provenance is not signed yet.** Sigstore signing is planned but not
   implemented, so `rSkill.from_pretrained` / `from_yaml` emit an
   `rskill.unverified_provenance` warning. Consumers can fail closed with
