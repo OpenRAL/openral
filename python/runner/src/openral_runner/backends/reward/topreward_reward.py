@@ -44,8 +44,8 @@ log = structlog.get_logger(__name__)
 _SNAPSHOT_IGNORE = ["*.md", "media/*", "eval/*"]
 
 
-def _pinned_snapshot_dir(repo: str, revision: str) -> str:
-    """The repo's snapshot at ``revision`` as a local dir (model files only).
+def _snapshot_dir(repo: str, revision: str | None) -> str:
+    """The repo's snapshot at ``revision`` as a local dir (model files only), or the folder.
 
     lerobot loads ``vlm_name`` with no ``revision=``, so a pin is honoured by
     handing it this directory instead of the repo id. No ``local_files_only``
@@ -136,13 +136,15 @@ class TOPRewardMonitor:
 
         # success_threshold stays -inf (TOPRewardConfig default) so compute_reward
         # returns the raw log-prob; score() normalizes the prefix sweep.
-        # lerobot loads ``vlm_name`` with no revision, so a pinned ``repo@sha`` is
-        # resolved to its local snapshot first and handed over as a path.
-        from openral_rskill import split_repo_revision  # noqa: PLC0415
+        # lerobot loads ``vlm_name`` with no revision, so ``repo@sha`` is resolved to
+        # its local snapshot first and handed over as a path.
+        from openral_rskill import (  # noqa: PLC0415
+            require_vlm_processor_files,
+            split_repo_revision,
+        )
 
-        vlm_name, rev = split_repo_revision(self._weights_source)
-        if rev is not None:
-            vlm_name = _pinned_snapshot_dir(vlm_name, rev)
+        vlm_name = _snapshot_dir(*split_repo_revision(self._weights_source))
+        require_vlm_processor_files(vlm_name, what=f"rSkill {self._model_id!r}")
         cfg = TOPRewardConfig(vlm_name=vlm_name, device=self._device, fps=self._fps)
         model = TOPRewardModel(cfg).eval()
         # Constructed directly (not ``from_pretrained``), lerobot leaves the VLM where

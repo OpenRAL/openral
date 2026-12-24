@@ -346,6 +346,9 @@ def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skil
     from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
     from openral_runner.backends.reward.robometer_reward import build_reward_monitor
 
+    if skill == "topreward-qwen3vl-4b-nf4":
+        processor = {"tokenizer.json": b"{}", "video_preprocessor_config.json": b"{}"}
+        hub.commits[_CHECKED] = {**hub.commits[_CHECKED], **processor}
     manifest = load_rskill_manifest(f"rskills/{skill}")
     manifest = manifest.model_copy(update={"weights_uri": f"hf://{_REPO}"})
     build: Any = {
@@ -365,7 +368,8 @@ def test_a_perception_model_loads_the_commit_that_was_checked(hub: FakeHub, skil
         assert backend._weights_source == f"{_REPO}@{_CHECKED}"
         return
     # The check alone asks for that commit too, so the error has to come out of the loader.
-    loader = "_load_full_precision" if skill == "robometer-4b" else "from_pretrained"
+    # Robometer has its weights by the time it asks for the processor of another repo.
+    loader = "local_snapshot_dir" if skill == "robometer-4b" else "from_pretrained"
     assert loader in {frame.name for frame in traceback.extract_tb(caught.value.__traceback__)}
 
 
@@ -867,3 +871,33 @@ def test_a_policy_does_not_start_without_its_config_or_statistics(
     else:
         env = _env("act", reference)
         assert POLICIES.get("act")(env) is not None
+
+
+@pytest.mark.parametrize(
+    ("present", "missing"),
+    [
+        (("video_preprocessor_config.json",), "lacks tokenizer.json"),
+        (("video_preprocessor_config.json", "vocab.json"), "lacks tokenizer.json"),
+        (("tokenizer.json", "preprocessor_config.json"), "lacks video_preprocessor_config.json"),
+        (("tokenizer.json", "processor_config.json"), "lacks video_preprocessor_config.json"),
+        (("vocab.json", "merges.txt", "video_preprocessor_config.json"), ""),
+    ],
+)
+def test_topreward_needs_its_vocabulary_and_its_video_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, present: tuple[str, ...], missing: str
+) -> None:
+    """transformers loads both without an error and drops the text, or rescales the frames."""
+    from openral_runner.backends.reward.topreward_reward import TOPRewardMonitor
+
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    (tmp_path / "model.safetensors").write_bytes(_FP16)
+    (tmp_path / "config.json").write_bytes(_CONFIG)
+    for name in present:
+        (tmp_path / name).write_text("{}")
+    monitor = TOPRewardMonitor(model_id="topreward", weights_source=str(tmp_path), device="cpu")
+    with pytest.raises(Exception) as caught:  # lerobot's own error when nothing is missing
+        monitor.warm_up()
+    if "needs lerobot" in str(caught.value):
+        pytest.skip(str(caught.value))
+    assert ("lacks" in str(caught.value)) == bool(missing)
+    assert missing in str(caught.value)
