@@ -217,16 +217,26 @@ def _enactic_collision_dir() -> Path:
     """Enactic's OpenArm v2 collision meshes (``v2/assets/collision``), cloned on first use."""
     base = Path(os.environ.get("OPENRAL_CACHE_DIR") or Path.home() / ".cache" / "openral")
     repo = base / "openarm_mujoco" / _ENACTIC_SHA
-    out = repo / "v2" / "assets" / "collision"
-    if not (out / "finger_outer_part_03_left.stl").is_file():
+    parts = Path("v2/assets/collision")
+
+    def complete(clone: Path) -> bool:
+        return (clone / parts / "finger_outer_part_03_left.stl").is_file()
+
+    if not complete(repo):
         try:
-            fetch_pinned_clone(_ENACTIC_URL, _ENACTIC_SHA, repo, what="OpenArm v2 finger collision")
+            fetch_pinned_clone(
+                _ENACTIC_URL,
+                _ENACTIC_SHA,
+                repo,
+                what="OpenArm v2 finger collision",
+                keep_if=complete,
+            )
         except ROSConfigError as exc:  # resolve_asset reports it as AssetFetchError
             raise ROSConfigError(
                 f"{exc}. The OpenAMRobot 2.0 twin needs these meshes once: build it once with "
                 f"network access, or copy {repo} from a host that has it."
             ) from AssetFetchError(str(exc))
-    return out
+    return repo / parts
 
 
 def _split_finger_collision(spec: Any, alias_dir: Path) -> None:  # noqa: ANN401  # reason: mujoco.MjSpec

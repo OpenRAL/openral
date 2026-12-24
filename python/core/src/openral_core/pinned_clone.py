@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -132,6 +132,7 @@ def fetch_pinned_clone(
     *,
     submodule: str | None = None,
     what: str = "pinned asset repo",
+    keep_if: Callable[[Path], bool] | None = None,
 ) -> None:
     """Put ``repo_url`` at commit ``sha`` into ``repo_dir``, replacing what is there.
 
@@ -146,23 +147,34 @@ def fetch_pinned_clone(
         submodule: Optional submodule path to ``update --init`` (relative
             gitdir links survive the rename).
         what: Human label for error messages (e.g. ``"OpenArm v2"``).
+        keep_if: The caller's completeness check, asked again under the lock: when it holds
+            for ``repo_dir``, another process finished it since the caller looked, and it is
+            kept.
 
     Raises:
         ROSConfigError: ``sha`` is not a full SHA, ``git`` is missing, the
             fetch / checkout / submodule init fails, or ``repo_dir`` cannot be used.
     """
     with _path_errors(what, repo_dir):
-        _fetch(repo_url, sha, repo_dir, submodule=submodule, what=what)
+        _fetch(repo_url, sha, repo_dir, submodule=submodule, what=what, keep_if=keep_if)
 
 
-def _fetch(repo_url: str, sha: str, repo_dir: Path, *, submodule: str | None, what: str) -> None:
+def _fetch(
+    repo_url: str,
+    sha: str,
+    repo_dir: Path,
+    *,
+    submodule: str | None,
+    what: str,
+    keep_if: Callable[[Path], bool] | None,
+) -> None:
     why = f"Failed to fetch {what} (pin {sha[:10]}) from {repo_url}"
     if not _FULL_SHA.fullmatch(sha):
         raise ROSConfigError(f"{why}: the pin {sha!r} is not a full SHA")
     dest = repo_dir.resolve()
     before = _identity(dest)
     with _locked(dest):
-        if _identity(dest) != before:
+        if _identity(dest) != before or (keep_if is not None and keep_if(dest)):
             return
         prefix = f"{_STAGING}{dest.name}-"
         for stale in list(dest.parent.iterdir()):  # a fetch that was killed
