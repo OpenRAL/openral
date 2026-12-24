@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import fields
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -50,6 +51,7 @@ import torch  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 from openral_core.exceptions import ROSConfigError  # noqa: E402
 from openral_rskill.quantization_gate import pro_quantization  # noqa: E402
+from openral_rskill.weight_files import checkpoint_weight_files  # noqa: E402
 
 q.apply_determinism()
 
@@ -122,6 +124,32 @@ def _remap_backbone_key(key: str) -> str:
     if key.startswith(("model.language_model", "model.visual")):
         return "model." + key
     return key
+
+
+def _full_precision_state(local: str, device: str) -> dict[str, Any]:
+    """The upstream checkpoint in folder ``local`` as native bf16 tensors on ``device``.
+
+    Opens only the files the quantization check read
+    (``openral_rskill.weight_files.checkpoint_weight_files``): a stale shard beside the
+    ones the index names is not part of the checkpoint.
+
+    Raises:
+        ROSConfigError: The folder has no weights, or lacks a file its index names.
+    """
+    from safetensors.torch import load_file
+
+    root = Path(local)
+    present = {entry.name for entry in root.iterdir() if entry.is_file()}
+    shards = checkpoint_weight_files(present, lambda name: (root / name).read_bytes())
+    if not shards:
+        raise ROSConfigError(f"{local} holds no *.safetensors")
+    state: dict[str, Any] = {}
+    for shard in shards:
+        if not (root / shard).is_file():
+            raise ROSConfigError(f"{local} lacks {shard}, which its shard index names")
+        raw = load_file(root / shard, device=device)
+        state.update({_remap_backbone_key(k): v.to(torch.bfloat16) for k, v in raw.items()})
+    return state
 
 
 class Scorer:
@@ -199,11 +227,8 @@ class Scorer:
         Buffers (rotary ``inv_freq``) are built for real by the modules' own
         ``__init__``, as the pack path's ``meta_buffers=False`` reference does.
         """
-        import glob
-
         from accelerate import init_empty_weights
         from lerobot.rewards.robometer.modeling_robometer import RobometerRewardModel
-        from safetensors.torch import load_file
 
         cfg = _native_config()
         cfg.device = self.device
@@ -218,13 +243,7 @@ class Scorer:
             if c is not None:
                 c._attn_implementation = "sdpa"
         model.model.lm_head = torch.nn.Identity()  # hidden states only (see the pack path)
-        shards = sorted(glob.glob(os.path.join(local, "*.safetensors")))
-        if not shards:
-            raise ROSConfigError(f"{local} holds no *.safetensors")
-        state: dict[str, Any] = {}
-        for shard in shards:
-            raw = load_file(shard, device=self.device)
-            state.update({_remap_backbone_key(k): v.to(torch.bfloat16) for k, v in raw.items()})
+        state = _full_precision_state(local, self.device)
         result = model.load_state_dict(state, strict=False, assign=True)
         if result.missing_keys:
             raise ROSConfigError(

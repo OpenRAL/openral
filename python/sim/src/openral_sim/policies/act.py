@@ -37,14 +37,18 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     resolve_state_dim,
     run_inference,
     to_numpy_action,
 )
 from openral_rskill.backend_registry import load_pro_module, maybe_attach_pro_hooks
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
+from openral_sim.policies._policy_loading import require_known_license
 from openral_sim.policies._processors import require_norm_stats
 from openral_sim.registry import POLICIES
 
@@ -279,13 +283,15 @@ def _maybe_build_act_nvmm(
     class lives in the private OpenRAL Pro TRT package, NOT in this repo; it is
     resolved by logical name through ``load_pro_module``.
     Missing deps / no device ONNX → ``None`` so the host path runs; a genuine
-    build failure propagates (§1.4, no silent fallback).
+    build failure propagates (§1.4, no silent fallback), and so does the refusal of an
+    ONNX of unknown license in a commercial deployment, asked once the engine could run.
     """
     import os  # reason: local, keeps module import cheap
 
     if os.environ.get("OPENRAL_ACT_TRT", "0").lower() not in ("1", "true"):
         return None
-    device_onnx = os.environ.get("OPENRAL_ACT_DEVICE_ONNX")
+    override = os.environ.get("OPENRAL_ACT_DEVICE_ONNX")
+    device_onnx = override
     if not device_onnx and manifest is not None:
         raw = manifest.policy_extras.get("act_device_onnx_uri")
         device_onnx = raw if isinstance(raw, str) else None
@@ -304,6 +310,13 @@ def _maybe_build_act_nvmm(
         _log.info("act_nvmm.unavailable", reason="openral-pro-trt absent or unusable — host path")
         return None
 
+    if override:
+        require_known_license(
+            override,
+            manifest,
+            what="ACT (OPENRAL_ACT_DEVICE_ONNX)",
+            extra="act_device_onnx_uri",
+        )
     onnx_path = act_trt.ensure_act_onnx(repo_id, onnx_uri=device_onnx)
     engine_bytes = trt_runtime.TensorRTRuntime(
         device=device, rskill_id=f"{repo_id}#act-device"
@@ -349,11 +362,12 @@ def _build_act(env_cfg: Any) -> _ACTAdapter:
                 "just sync --all-packages --group sim"
             ) from exc
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="ACT")
     manifest = _load_manifest_for_spec(spec)
     # Loads at the checkpoint's stored precision; there is no cast or packing
     # path, so any other requested dtype fails here instead of being ignored.
-    require_supported_dtype(resolve_quant_plan(spec, manifest), frozenset({"fp32"}), "act")
+    plan = resolve_quant_plan(spec, manifest)
+    require_supported_dtype(plan, frozenset({"fp32"}), "act")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="ACT")
     # Snapshot first so we can (a) probe for modern processor sidecars
     # below and (b) sanitize a ``config.json`` that may carry training-only
     # fields the installed lerobot ACTConfig doesn't recognize (e.g.

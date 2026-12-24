@@ -42,7 +42,6 @@ local pack.
 from __future__ import annotations
 
 import argparse
-import glob
 import importlib.metadata
 import json
 import os
@@ -79,7 +78,7 @@ def _frugal_load_model_weights(self: Any, path: str, strict: bool = True) -> Non
     import torch  # noqa: F401  # reason: keep the sidecar-venv import local
     from safetensors import safe_open
 
-    files = sorted(glob.glob(os.path.join(path, "*.safetensors")))
+    files = srv_mod._weight_files(path)
     if not files:
         raise RuntimeError(f"no *.safetensors under {path}")
     seen: set[str] = set()
@@ -178,6 +177,7 @@ def _build_bf16_model_v1(ckpt_dir: str, qwen: str, attn: str) -> Any:
     _orig_cuda = torch.nn.Module.cuda
     torch.nn.Module.cuda = lambda self, *a, **k: self  # type: ignore[method-assign]  # reason: build-time guard
     try:
+        srv_mod._weight_files(ckpt_dir)  # refuses what load_vla would merge
         srv.vla = srv.load_vla(ckpt_dir)
     finally:
         torch.nn.Module.cuda = _orig_cuda  # type: ignore[method-assign]  # reason: restore guard

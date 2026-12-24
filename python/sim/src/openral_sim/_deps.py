@@ -195,7 +195,7 @@ def _has_module(module: str) -> bool:
 #                            `uv sync` evicts master and reinstalls
 #                            the PyPI wheel.
 #   robosuite_models      -- robosuite logs WARN at import without it
-#   mink, qpsolvers       -- robosuite's WholeBodyMinkIK runtime deps
+#   mink, qpsolvers       -- imported by robosuite's WholeBodyMinkIK
 # mimicgen is intentionally NOT in this list. robocasa.__init__
 # prints "WARNING: mimicgen environments not imported …" when it is
 # missing, but installing mimicgen brings two NEW print statements
@@ -619,8 +619,11 @@ def _remove_editable_shadow_step(pkg_name: str) -> InstallStep:
     The step removes the shadow iff it exists and has no ``__init__.py``
     (i.e. it is the namespace-package stub, not a legitimate install).
     Idempotent: a missing shadow exits silently.
+
+    Runs on this interpreter, the one that has to import the package. ``uv run python``
+    would first sync the checkout: install the default groups and put packages the plan
+    just installed back to their locked versions.
     """
-    uv = _uv()
     script = (
         "import sys, sysconfig, shutil\n"
         "from pathlib import Path\n"
@@ -643,7 +646,7 @@ def _remove_editable_shadow_step(pkg_name: str) -> InstallStep:
             "a sibling macros_private.py without __init__.py hides the editable "
             "finder and breaks importlib.find_spec)"
         ),
-        argv=[uv, "run", "python", "-c", script],
+        argv=[sys.executable, "-c", script],
     )
 
 
@@ -859,9 +862,10 @@ def _robocasa_kitchen_plan() -> BackendInstallPlan:
                     "llvmlite",
                     "numba",
                     # robosuite's WholeBodyMinkIK loader needs both
-                    # mink (Python QP wrapper) and qpsolvers (the QP
-                    # solver). Without them robosuite logs
-                    # "Could not load the mink-based whole-body IK".
+                    # mink and qpsolvers to import. Without them robosuite
+                    # logs "Could not load the mink-based whole-body IK".
+                    # qpsolvers is only the front end; the solver that
+                    # controller asks for (quadprog) is GPL and stays out.
                     "qpsolvers",
                     # Optional perf module for PyOpenGL; silences the
                     # "No OpenGL_accelerate module loaded" INFO log on
@@ -1080,9 +1084,10 @@ def _robocasa_gr1_plan() -> BackendInstallPlan:
                     "llvmlite",
                     "numba",
                     # robosuite's WholeBodyMinkIK loader needs both
-                    # mink (Python QP wrapper) and qpsolvers (the QP
-                    # solver). Without them robosuite logs
-                    # "Could not load the mink-based whole-body IK".
+                    # mink and qpsolvers to import. Without them robosuite
+                    # logs "Could not load the mink-based whole-body IK".
+                    # qpsolvers is only the front end; the solver that
+                    # controller asks for (quadprog) is GPL and stays out.
                     "qpsolvers",
                     # Optional perf module for PyOpenGL; silences the
                     # "No OpenGL_accelerate module loaded" INFO log on

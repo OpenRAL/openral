@@ -213,7 +213,10 @@ This rSkill package (`rskill.yaml`, `README.md`, `eval/libero.json`) is
 **Apache-2.0**. The wrapped weights at
 `hf://OpenRAL/rskill-molmoact2-franka_panda-libero_spatial` (NF4 mirror of
 `allenai/MolmoAct2-LIBERO`) are also **Apache-2.0** (Ai2); commercial use
-is permitted. Review the upstream LICENSE before deployment.
+is permitted. The Hugging Face repo states no license; the source is section 7 of
+the [upstream README](https://github.com/allenai/molmoact2) (read at commit
+`6070080`): "licensed under Apache 2.0", "intended for research and educational
+use in accordance with Ai2's Responsible Use Guidelines".
 
 ## See also
 

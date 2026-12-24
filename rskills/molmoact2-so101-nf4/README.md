@@ -246,7 +246,10 @@ This rSkill package (`rskill.yaml`, `README.md`, `eval/so101.json`) is
 **Apache-2.0**. The wrapped weights at
 `hf://OpenRAL/rskill-molmoact2-multi-so101` (NF4 mirror of
 `allenai/MolmoAct2-SO100_101`) are also **Apache-2.0** (Ai2); commercial use
-is permitted. Review the upstream LICENSE before deployment.
+is permitted. The Hugging Face repo states no license; the source is section 7 of
+the [upstream README](https://github.com/allenai/molmoact2) (read at commit
+`6070080`): "licensed under Apache 2.0", "intended for research and educational
+use in accordance with Ai2's Responsible Use Guidelines".
 
 ## See also
 

@@ -25,15 +25,19 @@
 # `wrist`, the same slot names robots/makermods_metal declares, so no alias. The
 # robot's sim placements are fits of the dataset video, not measured mounts.
 #
-# LICENSE — the LoRA and the dataset are Apache-2.0; the π0.5 base weights are
-# Physical Intelligence "permissive research" (CLAUDE.md §3 VLA license matrix),
-# and the merged policy inherits that posture.
+# LICENSE — the LoRA and the dataset are Apache-2.0; the merged policy
+# takes the posture of the π0.5 base (CLAUDE.md §3 VLA license matrix). openpi's
+# repo ships an Apache-2.0 LICENSE plus the Gemma Terms of Use, and the lerobot cards say `gemma`.
+# Those terms permit commercial use, except what Google's Prohibited Use Policy bans, and
+# want the terms and a notice passed on with the weights. The `gemma` label rests on these
+# sources and the OpenRAL maintainer's decision (2026-12-23), NOT on a confirmation by
+# Physical Intelligence.
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
 name: "OpenRAL/rskill-pi05-makermods_metal-pick_place"
 version: "0.1.0"
-license: "permissive_research"
+license: "gemma"
 role: "s1"
 kind: "vla"
 
@@ -111,8 +115,8 @@ description: >
   π0.5 with MakerMods' LoRA for the MakerMods Metal arm: picks a cube and places it
   on a marked spot from a fixed table-facing and a wrist RGB view and the 7-D joint +
   gripper state, at 30 Hz in 50-step chunks of absolute joint positions (degrees in
-  the checkpoint). The LoRA is merged into lerobot/pi05_base at load. PI
-  permissive-research base weights: commercial use needs a vendor agreement.
+  the checkpoint). The LoRA is merged into lerobot/pi05_base at load. The base
+  weights are under the Gemma Terms of Use.
 
 actions:
   - "pick"

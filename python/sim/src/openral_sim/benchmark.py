@@ -127,7 +127,8 @@ def _manifest_for_filter(vla: VLASpec) -> RSkillManifest | None:
     policies and raw ``hf://`` URIs have no local manifest, so they are
     unfilterable and the suite runner keeps every scene (permissive).
     """
-    from openral_sim.sim_runner import _MOCK_PLACEHOLDER_URI, _MOCK_POLICY_IDS
+    from openral_sim.factory import _MOCK_POLICY_IDS
+    from openral_sim.sim_runner import _MOCK_PLACEHOLDER_URI
 
     is_mock = vla.id in _MOCK_POLICY_IDS and vla.weights_uri == _MOCK_PLACEHOLDER_URI
     if is_mock or vla.weights_uri.startswith("hf://"):
@@ -565,7 +566,8 @@ def run_benchmark_scene(
     # (no manifest) and hf:// URIs (rejected by the sim runner anyway).
     # Permissive when the manifest declares no evaluated_tasks (legacy rSkills
     # warn, don't break).
-    from openral_sim.sim_runner import _MOCK_PLACEHOLDER_URI, _MOCK_POLICY_IDS
+    from openral_sim.factory import _MOCK_POLICY_IDS
+    from openral_sim.sim_runner import _MOCK_PLACEHOLDER_URI
 
     is_mock = vla.id in _MOCK_POLICY_IDS and vla.weights_uri == _MOCK_PLACEHOLDER_URI
     if not is_mock and not vla.weights_uri.startswith("hf://"):

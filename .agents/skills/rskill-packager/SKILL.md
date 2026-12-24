@@ -54,7 +54,8 @@ Read only the context needed for the task:
 4. Set license and provenance gates honestly.
    - GR00T N1 / N1.5 / N1.6 weights are non-commercial (`nvidia_non_commercial`); GR00T N1.7+ ships under the NVIDIA Open Model License, commercial OK (`nvidia_open_model`). Take the posture from the exact checkpoint, not the family.
    - RLDX-1 weights are non-commercial (`rlwrld_non_commercial`) and sidecar-based.
-   - pi0/pi0.5 weights are permissive research, not full Apache-2.0.
+   - pi0, pi0-FAST and pi0.5 weights are `gemma` (Gemma Terms of Use, commercial OK) when the exact checkpoint's card says `gemma`, or its author licenses their finetune permissively. If the author states no license or a stricter one, use `permissive_research`. pi0.6 and pi0.7 weights stay `permissive_research`. The publisher adds the Gemma terms and notice.
+   - OpenVLA derivatives are `llama2` (Llama 2 Community License), even when the card says MIT.
    - `*.pt`/pickle weights require `OPENRAL_ALLOW_UNSAFE_PICKLE=1`; prefer `model.safetensors`.
    - `trust_remote_code` requires `OPENRAL_ALLOW_REMOTE_CODE=1` or a trusted org path.
    - Sigstore signing and provenance verification are planned, not implemented. Never call an rSkill signed or verified.

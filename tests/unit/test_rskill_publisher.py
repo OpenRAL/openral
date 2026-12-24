@@ -4,11 +4,8 @@ The publisher is a CLI script with no Python package wrapper; imported via
 ``importlib`` from its file path so the test exercises exactly the script
 users invoke with ``uv run python tools/rskill_publisher.py``.
 
-All HF Hub I/O (``HfApi.create_repo``, ``upload_folder``, ``model_info``) is
-mocked — a network boundary double per CLAUDE.md §1.11. Only local
-validation, dry-run, and token-resolution paths are exercised here; the
-actual upload is covered by the manual smoke run the publisher's own
-docstring documents.
+The real ``huggingface_hub`` client talks to a loopback Hub
+(``fakes/fake_publish_hub.py``), the network-boundary double of CLAUDE.md §1.11.
 """
 
 from __future__ import annotations
@@ -16,10 +13,15 @@ from __future__ import annotations
 import importlib.util
 import sys
 import types
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from typing import Any
 
 import pytest
+from huggingface_hub import close_session
+
+from tests.unit.fakes.fake_hub import use_hub
+from tests.unit.fakes.fake_publish_hub import PublishHub, fake_publish_hub
 
 # ── Import the script as a module from its file path ────────────────────────
 
@@ -247,34 +249,41 @@ def test_main_exits_1_when_manifest_missing_in_real_directory(
 # ── _publish: privacy gate (security regression guard)
 
 
-def test_publish_passes_private_true_to_create_repo(
-    publisher: types.ModuleType,
-    tmp_path: Path,
+OnHub = Callable[[str, PublishHub], PublishHub]
+
+
+@pytest.fixture
+def on_hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[OnHub]:
+    """Point the client at a loopback Hub with this repo in this state."""
+    opened = []
+
+    def start(repo: str, hub: PublishHub) -> PublishHub:
+        context = fake_publish_hub(repo, hub)
+        context.__enter__()
+        opened.append(context)
+        use_hub(hub.url, tmp_path / "hub", monkeypatch)
+        return hub
+
+    yield start
+    close_session()
+    for context in opened:
+        context.__exit__(None, None, None)
+
+
+def test_publish_creates_a_private_repo_by_default(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
 ) -> None:
     skill_dir = _write_skill_dir(tmp_path)
-    manifest = publisher._validate_manifest(skill_dir)
-
-    fake_api = MagicMock()
-    fake_api.create_repo.return_value = "https://huggingface.co/test/rskill-publisher-fixture"
-    fake_api.model_info.return_value = MagicMock(private=True)
-
-    with patch.dict(
-        "sys.modules",
-        {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-    ):
-        url = publisher._publish(skill_dir, manifest, token="fake-token")
-
-    assert url == "https://huggingface.co/test/rskill-publisher-fixture"
-    # Critical: ``private=True`` is passed to create_repo every time.
-    create_kwargs = fake_api.create_repo.call_args.kwargs
-    assert create_kwargs["private"] is True
-    # Privacy gate fires: model_info must be called at least once for the verification.
-    fake_api.model_info.assert_called()
+    hub = on_hub(_FIXTURE_NAME, PublishHub())
+    url = publisher._publish(skill_dir, publisher._validate_manifest(skill_dir), token="fake-token")
+    assert url == f"{hub.url}/{_FIXTURE_NAME}"
+    assert hub.created["visibility"] == "private"
+    # The visibility is read back before anything is uploaded.
+    assert hub.asked.index("GET info") < hub.asked.index("POST commit")
 
 
 def test_publish_aborts_when_repo_reports_not_private(
-    publisher: types.ModuleType,
-    tmp_path: Path,
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
 ) -> None:
     """If the API claims the repo is public, ``_publish`` MUST abort.
 
@@ -283,24 +292,26 @@ def test_publish_aborts_when_repo_reports_not_private(
     §1.9 ban on bundling closed-source weights without the license guard).
     """
     skill_dir = _write_skill_dir(tmp_path)
-    manifest = publisher._validate_manifest(skill_dir)
-
-    fake_api = MagicMock()
-    fake_api.create_repo.return_value = "https://huggingface.co/test/rskill-publisher-fixture"
-    fake_api.model_info.return_value = MagicMock(private=False)  # public!
-
-    with (
-        patch.dict(
-            "sys.modules",
-            {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-        ),
-        pytest.raises(SystemExit) as excinfo,
-    ):
-        publisher._publish(skill_dir, manifest, token="fake-token")
-
+    hub = on_hub(_FIXTURE_NAME, PublishHub(private=False))
+    with pytest.raises(SystemExit) as excinfo:
+        publisher._publish(skill_dir, publisher._validate_manifest(skill_dir), token="fake-token")
     assert excinfo.value.code == 1
-    # Upload must NEVER happen when the privacy gate fails.
-    fake_api.upload_folder.assert_not_called()
+    assert "GET info" in hub.asked
+    assert hub.commits == []
+
+
+def test_publish_keeps_secret_files_off_the_hub(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
+) -> None:
+    skill_dir = _write_skill_dir(tmp_path)
+    (skill_dir / "eval").mkdir()
+    for name in ("eval/libero.json", ".env", ".env.local", "id.key", "cert.pem", "eval/x.pyc"):
+        (skill_dir / name).write_text("{}")
+    hub = on_hub(_FIXTURE_NAME, PublishHub())
+    publisher._publish(skill_dir, publisher._validate_manifest(skill_dir), token="fake-token")
+    assert [sorted(commit) for commit in hub.commits] == [
+        ["README.md", "eval/libero.json", "rskill.yaml"]
+    ]
 
 
 def test_publish_uses_ignore_patterns_for_secret_files(
@@ -328,49 +339,30 @@ def test_main_public_dry_run_accepts_non_commercial_skill(
     publisher.main()  # no SystemExit
 
 
-def test_publish_public_passes_private_false_and_runs_public_gate(
-    publisher: types.ModuleType, tmp_path: Path
+def test_publish_public_creates_a_public_repo(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
 ) -> None:
     skill_dir = _write_skill_dir(tmp_path)  # apache-2.0 fixture
     manifest = publisher._validate_manifest(skill_dir)
-
-    fake_api = MagicMock()
-    fake_api.create_repo.return_value = "https://huggingface.co/test/rskill-publisher-fixture"
-    fake_api.model_info.return_value = MagicMock(private=False)  # repo is public
-
-    with patch.dict(
-        "sys.modules",
-        {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-    ):
-        url = publisher._publish(skill_dir, manifest, token="fake-token", public=True)
-
-    assert url == "https://huggingface.co/test/rskill-publisher-fixture"
-    assert fake_api.create_repo.call_args.kwargs["private"] is False
-    fake_api.upload_folder.assert_called_once()
+    hub = on_hub(_FIXTURE_NAME, PublishHub(private=False))
+    url = publisher._publish(skill_dir, manifest, token="fake-token", public=True)
+    assert url == f"{hub.url}/{_FIXTURE_NAME}"
+    assert hub.created["visibility"] == "public"
+    assert len(hub.commits) == 1
 
 
 def test_publish_public_aborts_when_repo_reports_private(
-    publisher: types.ModuleType, tmp_path: Path
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
 ) -> None:
     # --public but the (reused) repo is private → abort, never upload.
     skill_dir = _write_skill_dir(tmp_path)
     manifest = publisher._validate_manifest(skill_dir)
-
-    fake_api = MagicMock()
-    fake_api.create_repo.return_value = "https://huggingface.co/test/rskill-publisher-fixture"
-    fake_api.model_info.return_value = MagicMock(private=True)  # mismatch!
-
-    with (
-        patch.dict(
-            "sys.modules",
-            {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-        ),
-        pytest.raises(SystemExit) as excinfo,
-    ):
+    hub = on_hub(_FIXTURE_NAME, PublishHub(private=True))
+    with pytest.raises(SystemExit) as excinfo:
         publisher._publish(skill_dir, manifest, token="fake-token", public=True)
-
     assert excinfo.value.code == 1
-    fake_api.upload_folder.assert_not_called()
+    assert "GET info" in hub.asked
+    assert hub.commits == []
 
 
 # ── Doc-validation gate (CLAUDE.md §3 rSkill packaging) ─────────────────────
@@ -402,6 +394,7 @@ def test_main_publish_aborts_when_readme_missing(
     publisher: types.ModuleType,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    on_hub: OnHub,
 ) -> None:
     """``--publish`` must refuse upload when the README is missing — an upload
     that races past the doc validator would put an undocumented package on the Hub."""
@@ -409,26 +402,18 @@ def test_main_publish_aborts_when_readme_missing(
     monkeypatch.setenv("HF_TOKEN", "fake-token-for-test")
     monkeypatch.setattr(sys, "argv", ["rskill_publisher", str(skill_dir), "--publish"])
 
-    # Gate must exit before touching huggingface_hub; fake_api has no upload_folder
-    # configured so reaching it would fail loudly rather than silently pass.
-    fake_api = MagicMock()
-    with (
-        patch.dict(
-            "sys.modules",
-            {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-        ),
-        pytest.raises(SystemExit) as excinfo,
-    ):
+    hub = on_hub(_FIXTURE_NAME, PublishHub())
+    with pytest.raises(SystemExit) as excinfo:
         publisher.main()
     assert excinfo.value.code == 1
-    fake_api.create_repo.assert_not_called()
-    fake_api.upload_folder.assert_not_called()
+    assert hub.asked == []
 
 
 def test_main_publish_aborts_when_description_is_template_default(
     publisher: types.ModuleType,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    on_hub: OnHub,
 ) -> None:
     """A manifest description left at the scaffold default blocks publish."""
     bad_yaml = _VALID_MANIFEST_YAML.replace(
@@ -442,18 +427,11 @@ def test_main_publish_aborts_when_description_is_template_default(
     monkeypatch.setenv("HF_TOKEN", "fake-token-for-test")
     monkeypatch.setattr(sys, "argv", ["rskill_publisher", str(skill_dir), "--publish"])
 
-    fake_api = MagicMock()
-    with (
-        patch.dict(
-            "sys.modules",
-            {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-        ),
-        pytest.raises(SystemExit) as excinfo,
-    ):
+    hub = on_hub(_FIXTURE_NAME, PublishHub())
+    with pytest.raises(SystemExit) as excinfo:
         publisher.main()
     assert excinfo.value.code == 1
-    fake_api.create_repo.assert_not_called()
-    fake_api.upload_folder.assert_not_called()
+    assert hub.asked == []
 
 
 # ── Naming convention enforcement (rskill-<model>-<robot>-<task>-<quant>) ────
@@ -561,94 +539,178 @@ def test_gated_and_public_are_mutually_exclusive(
     assert excinfo.value.code == 2  # argparse usage error
 
 
-def _sibling(name: str) -> types.SimpleNamespace:
-    return types.SimpleNamespace(rfilename=name)
-
-
-def _fake_api(infos: list[types.SimpleNamespace]) -> MagicMock:
-    """A recording fake HfApi whose successive ``model_info`` calls return ``infos``."""
-    fake_api = MagicMock()
-    fake_api.create_repo.return_value = "https://huggingface.co/test/rskill-gated"
-    fake_api.model_info.side_effect = infos
-    return fake_api
-
-
-def _gated_publish(publisher: types.ModuleType, tmp_path: Path, fake_api: MagicMock) -> None:
-    """Run ``_publish(gated=True)`` against ``fake_api`` (the HF network boundary)."""
+def _gated_publish(publisher: types.ModuleType, tmp_path: Path) -> None:
     skill_dir = _write_skill_dir(tmp_path)
     manifest = publisher._validate_manifest(skill_dir)
-    with patch.dict(
-        "sys.modules",
-        {"huggingface_hub": types.SimpleNamespace(HfApi=lambda token=None: fake_api)},
-    ):
-        publisher._publish(skill_dir, manifest, token="fake-token", gated=True)
+    publisher._publish(skill_dir, manifest, token="fake-token", gated=True)
 
 
 def test_publish_gated_sets_manual_gate_before_any_upload(
-    publisher: types.ModuleType, tmp_path: Path
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
 ) -> None:
-    fresh = types.SimpleNamespace(private=False, gated=False, siblings=[_sibling(".gitattributes")])
-    gated = types.SimpleNamespace(private=False, gated="manual", siblings=[])
-    api = _fake_api([fresh, gated])
-    _gated_publish(publisher, tmp_path, api)
-
-    assert api.create_repo.call_args.kwargs["private"] is False
-    api.update_repo_settings.assert_called_once_with(
-        _FIXTURE_NAME, gated="manual", repo_type="model"
-    )
-    order = [c[0] for c in api.method_calls]
-    assert order[:4] == ["create_repo", "model_info", "update_repo_settings", "model_info"]
-    assert order.index("update_repo_settings") < order.index("upload_folder")
-    assert order.index("model_info", 2) < order.index("upload_folder")  # verified before upload
+    hub = on_hub(_FIXTURE_NAME, PublishHub(private=False, files={".gitattributes": b""}))
+    _gated_publish(publisher, tmp_path)
+    assert hub.created["visibility"] == "public"
+    assert hub.gated == "manual"
+    assert hub.asked[:4] == ["POST /api/repos/create", "GET info", "PUT settings", "GET info"]
+    assert "POST commit" in hub.asked[4:]
 
 
 def test_publish_gated_republish_to_manual_repo_skips_settings_call(
-    publisher: types.ModuleType, tmp_path: Path
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
 ) -> None:
-    info = types.SimpleNamespace(
-        private=False, gated="manual", siblings=[_sibling("rskill.yaml"), _sibling("README.md")]
-    )
-    api = _fake_api([info])
-    _gated_publish(publisher, tmp_path, api)
-    api.update_repo_settings.assert_not_called()
-    api.upload_folder.assert_called_once()
+    published = {"rskill.yaml": b"", "README.md": b""}
+    hub = on_hub(_FIXTURE_NAME, PublishHub(private=False, gated="manual", files=published))
+    _gated_publish(publisher, tmp_path)
+    assert "PUT settings" not in hub.asked
+    assert len(hub.commits) == 1
 
 
 @pytest.mark.parametrize(
-    ("infos", "settings_called"),
+    ("state", "settings_called"),
     [
         # verification: the Hub did not apply manual gating
-        (
-            [
-                types.SimpleNamespace(private=False, gated=False, siblings=[]),
-                types.SimpleNamespace(private=False, gated="auto", siblings=[]),
-            ],
-            True,
-        ),
+        (PublishHub(private=False, gating_ignored=True), True),
         # an existing PRIVATE repo is refused, never changed
-        ([types.SimpleNamespace(private=True, gated=False, siblings=[])], False),
+        (PublishHub(private=True), False),
         # an existing ungated repo that already holds files is refused, never changed
-        (
-            [
-                types.SimpleNamespace(
-                    private=False, gated=False, siblings=[_sibling("model.safetensors")]
-                )
-            ],
-            False,
-        ),
+        (PublishHub(private=False, files={"model.safetensors": b""}), False),
     ],
     ids=["gate-not-applied", "existing-private", "existing-ungated-with-files"],
 )
 def test_publish_gated_aborts_without_uploading(
     publisher: types.ModuleType,
     tmp_path: Path,
-    infos: list[types.SimpleNamespace],
+    on_hub: OnHub,
+    state: PublishHub,
     settings_called: bool,
 ) -> None:
-    api = _fake_api(infos)
+    hub = on_hub(_FIXTURE_NAME, state)
     with pytest.raises(SystemExit) as excinfo:
-        _gated_publish(publisher, tmp_path, api)
+        _gated_publish(publisher, tmp_path)
     assert excinfo.value.code == 1
-    assert api.update_repo_settings.called is settings_called
-    api.upload_folder.assert_not_called()
-    api.upload_file.assert_not_called()
+    assert ("PUT settings" in hub.asked) is settings_called
+    assert hub.commits == []
+
+
+#: The sentence section 3.1 of the Gemma terms requires, word for word.
+_GEMMA_SENTENCE = (
+    b"Gemma is provided under and subject to the Gemma Terms of Use found at "
+    b"ai.google.dev/gemma/terms"
+)
+
+
+_NOTICE_WITH = b"Ours. " + _GEMMA_SENTENCE + b".\n"
+
+
+def _published_files(
+    publisher: types.ModuleType, skill_dir: Path, on_hub: OnHub
+) -> dict[str, bytes]:
+    """Publish ``skill_dir``; the files of the one commit it makes."""
+    manifest = publisher._validate_manifest(skill_dir)
+    hub = on_hub(manifest.name, PublishHub())
+    publisher._publish(skill_dir, manifest, "hf_test")
+    (commit,) = hub.commits
+    return commit
+
+
+def test_publish_sends_the_gemma_terms_and_notice_in_the_package_commit(
+    publisher: types.ModuleType, on_hub: OnHub
+) -> None:
+    files = _published_files(publisher, _REPO_ROOT / "rskills" / "pi05-libero-int8", on_hub)
+    assert set(files) >= {"LICENSE_GEMMA.txt", "Notice.txt", "README.md", "rskill.yaml"}
+    assert _GEMMA_SENTENCE in files["Notice.txt"]
+    assert b"Section 3: DISTRIBUTION AND RESTRICTIONS" in files["LICENSE_GEMMA.txt"]
+    card = files["README.md"].decode()
+    assert "\nlicense: gemma\n" in card and "license_name" not in card
+
+
+def test_a_failed_publish_leaves_the_published_package_as_it_was(
+    publisher: types.ModuleType, on_hub: OnHub
+) -> None:
+    skill_dir = _REPO_ROOT / "rskills" / "pi05-libero-int8"
+    manifest = publisher._validate_manifest(skill_dir)
+    published = {"Notice.txt": b"notice of the last version", "rskill.yaml": b"last version"}
+    hub = on_hub(manifest.name, PublishHub(files=dict(published), refused_file="rskill.yaml"))
+    with pytest.raises(SystemExit):
+        publisher._publish(skill_dir, manifest, "hf_test")
+    assert "POST commit" in hub.asked
+    assert hub.files == published
+
+
+@pytest.mark.parametrize(
+    ("notice", "completed"),
+    [
+        (b"Our own notice.\n", True),
+        (b"Ours. " + _GEMMA_SENTENCE.replace(b" subject", b"\nsubject") + b".", False),
+        (b"Ours. " + _GEMMA_SENTENCE.replace(b"ai.google.dev/gemma", b"gemma.ai/resources"), False),
+    ],
+    ids=["without-the-sentence", "with-it", "with-the-2026-wording"],
+)
+def test_publish_completes_an_authors_notice_that_lacks_the_gemma_sentence(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub, notice: bytes, completed: bool
+) -> None:
+    text = _VALID_MANIFEST_YAML.replace("license: apache-2.0", "license: gemma")
+    skill_dir = _write_skill_dir(tmp_path, manifest_text=text)
+    (skill_dir / "Notice.txt").write_bytes(notice)
+    published = _published_files(publisher, skill_dir, on_hub)["Notice.txt"]
+    assert published.startswith(notice.strip())  # the author's text stays, first
+    assert (published != notice) is completed
+    assert (_GEMMA_SENTENCE in published) or not completed
+
+
+@pytest.mark.parametrize(
+    ("notice", "after"),
+    [
+        (_NOTICE_WITH, _NOTICE_WITH),
+        (b"Our own notice.\n", b"Our own notice."),
+    ],
+    ids=["with-the-sentence", "without-it"],
+)
+def test_a_republish_keeps_the_notice_the_hub_repo_already_has(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub, notice: bytes, after: bytes
+) -> None:
+    """The folder has no notice; the bundled one replaced what the author had published."""
+    text = _VALID_MANIFEST_YAML.replace("license: apache-2.0", "license: gemma")
+    skill_dir = _write_skill_dir(tmp_path, manifest_text=text)
+    manifest = publisher._validate_manifest(skill_dir)
+    before = {"Notice.txt": notice, "LICENSE_GEMMA.txt": b"their copy of the terms"}
+    hub = on_hub(manifest.name, PublishHub(files=dict(before)))
+    publisher._publish(skill_dir, manifest, "hf_test")
+    assert hub.files["Notice.txt"].startswith(after)
+    assert _GEMMA_SENTENCE in hub.files["Notice.txt"]
+    assert (hub.files["Notice.txt"] == notice) is (after == notice)
+    assert hub.files["LICENSE_GEMMA.txt"] == before["LICENSE_GEMMA.txt"]
+
+
+def test_a_notice_from_the_cache_does_not_stand_in_for_the_one_on_the_hub(on_hub: OnHub) -> None:
+    """``hf_hub_download`` answers with the cached copy when the Hub fails: an older notice."""
+    from huggingface_hub import HfApi, hf_hub_download
+    from openral_cli._hf_publish import published_file
+
+    hub = on_hub(_FIXTURE_NAME, PublishHub(files={"Notice.txt": b"an old notice"}))
+    hf_hub_download(_FIXTURE_NAME, "Notice.txt")
+    hub.files["Notice.txt"] = b"a newer notice"
+    assert published_file(HfApi(), _FIXTURE_NAME, "Notice.txt") == b"a newer notice"
+    assert published_file(HfApi(), _FIXTURE_NAME, "LICENSE_GEMMA.txt") is None
+    hub.failing = True
+    with pytest.raises(OSError):
+        published_file(HfApi(), _FIXTURE_NAME, "Notice.txt")
+
+
+def test_publish_adds_no_license_files_for_other_licenses(
+    publisher: types.ModuleType, on_hub: OnHub
+) -> None:
+    files = _published_files(publisher, _REPO_ROOT / "rskills" / "act-aloha", on_hub)
+    assert not {"LICENSE_GEMMA.txt", "Notice.txt"} & set(files)
+
+
+def test_publishing_llama2_weights_says_which_license_files_are_missing(
+    publisher: types.ModuleType, events_of: Any, on_hub: OnHub
+) -> None:
+    """Meta's agreement and notice are not in this repo, so the author has to add them."""
+    events = events_of("openral_cli._hf_publish.log")
+    _published_files(publisher, _REPO_ROOT / "rskills" / "openvla-oft-simpler-widowx-nf4", on_hub)
+    assert [(e["event"], e["license"]) for e in events] == [
+        ("hf_publish.license_files_needed", "llama2")
+    ]

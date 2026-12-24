@@ -849,7 +849,10 @@ def _build_openvla(env_cfg: Any) -> _OpenVLAAdapter:
     # The load is bf16 (optionally NF4-packed via bitsandbytes on CUDA); there
     # is no int8 / fp16 / fp32 path, and NF4 needs CUDA.
     plan = resolve_quant_plan(
-        spec, manifest, default="nf4" if device.startswith("cuda") else "bf16"
+        spec,
+        manifest,
+        default="nf4" if device.startswith("cuda") else "bf16",
+        checkpoint=manifest.weights_uri,
     )
     require_supported_dtype(plan, frozenset({"nf4", "bf16", "none"}), "openvla")
     dtype_str = plan.dtype

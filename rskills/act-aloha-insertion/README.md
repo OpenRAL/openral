@@ -1,7 +1,7 @@
 ---
 language:
 - en
-license: mit
+license: apache-2.0
 library_name: lerobot
 pipeline_tag: robotics
 tags:
@@ -14,7 +14,7 @@ tags:
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:aloha
-- rskill-license:mit
+- rskill-license:apache-2.0
 - bimanual
 - manipulation
 - insertion
@@ -65,7 +65,7 @@ Full clip: [aloha-insertion_fail.mp4](https://huggingface.co/datasets/OpenRAL/we
 | Source repo | [`lerobot/act_aloha_sim_insertion_human`](https://huggingface.co/lerobot/act_aloha_sim_insertion_human) |
 | Architecture | Action Chunking Transformer (~52M params, chunk=100) |
 | Task | gym-aloha `AlohaInsertion-v0` (bimanual peg-in-socket) |
-| License | MIT |
+| License | Apache-2.0 |
 | Paper | Zhao et al., 2023 — *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware* ([arXiv 2304.13705](https://arxiv.org/abs/2304.13705)) |
 
 ## Evaluation
@@ -109,7 +109,7 @@ third-person views.
 | --- | --- |
 | `name` | `OpenRAL/rskill-act-aloha-aloha_insertion` |
 | `version` | `0.1.0` |
-| `license` | `mit` |
+| `license` | `apache-2.0` |
 | `role` | `s1` |
 | `embodiment_tags` | `aloha` |
 | `runtime` / `quantization.dtype` | `pytorch` / `fp32` |
@@ -137,5 +137,5 @@ MUJOCO_GL=egl uv run --all-packages --group sim openral benchmark scene \
 ## License
 
 OpenRAL wrapper files follow the project Apache-2.0 license. The upstream
-weights are **MIT**, so the manifest declares `license: mit` and commercial use
+weights are **Apache-2.0** (model card), so the manifest declares `license: apache-2.0` and commercial use
 is allowed (`is_commercial_use_allowed` is `true`).

@@ -506,6 +506,9 @@ class TestIsCommercialUseAllowed:
             # GR00T N1.7+ Open Model License permits commercial use.
             (RSkillLicensePosture.NVIDIA_OPEN_MODEL, True),
             (RSkillLicensePosture.PROPRIETARY, False),
+            (RSkillLicensePosture.LLAMA_2, False),
+            # Gemma Terms of Use (pi0, pi0-FAST, pi0.5) permit commercial use.
+            (RSkillLicensePosture.GEMMA, True),
             (RSkillLicensePosture.UNKNOWN, False),
         ],
     )
