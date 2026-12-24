@@ -177,3 +177,19 @@ def test_the_estop_publisher_starts_without_a_folder_for_ros_logs(
         assert publisher.available
     finally:
         publisher.close()
+
+
+def test_an_estop_that_can_start_no_process_leaves_no_file_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openral_observability.dashboard.app import _estop_trigger_response
+
+    ros2 = tmp_path / "ros2"
+    ros2.write_text("no program")  # found on PATH, but the system can't start it
+    ros2.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    asyncio.run(_estop_trigger_response())  # opens what stays open for good
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(5):
+        assert asyncio.run(_estop_trigger_response()).status_code == 503
+    assert len(os.listdir("/proc/self/fd")) == before

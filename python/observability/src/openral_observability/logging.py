@@ -140,9 +140,11 @@ def apply_structlog_level_floor() -> None:
     # and picks the floor up; a cached one would keep the stock wrapper.
     structlog.configure(
         wrapper_class=structlog.make_filtering_bound_logger(resolve_log_level()),
-        logger_factory=lambda *_args: _LossyPrintLogger(),
         cache_logger_on_first_use=False,
     )
+    # A bridge installed earlier stays: its processors speak only to its own loggers.
+    if structlog.get_config()["logger_factory"] is not _bridge_child:
+        structlog.configure(logger_factory=lambda *_args: _LossyPrintLogger())
 
 
 def _bridge_child(*args: Any) -> logging.Logger:

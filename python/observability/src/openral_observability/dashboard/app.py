@@ -1159,10 +1159,13 @@ async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per ou
             "Use the robot's hardware E-stop.",
         )
     deadline = time.monotonic() + _ESTOP_SHELL_CONFIRM_S
+    output = -1
     try:
         output = _estop_pub_log()
         pub = _spawn_estop_pub(ros2, output)
     except OSError as exc:  # no process or file handle left on this computer
+        if output >= 0:
+            os.close(output)
         return _error(503, f"E-STOP NOT SENT: use the robot's hardware E-stop. {exc}")
     receivers: list[str] = []
     going_away = False
