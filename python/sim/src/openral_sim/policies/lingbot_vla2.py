@@ -204,7 +204,7 @@ def _loaded_checkpoint(model_id: str, env_prefix: str) -> str:
 
     The same rule as ``_opened_checkpoint`` in ``tools/_lingbot_vla2_server.py``, so the
     quantization check reads the weights that are loaded, and a running sidecar that opened
-    another checkpoint is not used: its ping names what it opened.
+    another checkpoint is not used: every reply names what it opened.
     """
     for folder in (os.environ.get(f"{env_prefix}_CKPT"), model_id):
         if folder and Path(folder).expanduser().is_dir():
@@ -430,7 +430,12 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
-        expected_identity={"model": opened, "robo_name": robo_name},
+        expected_identity={
+            "model": opened.removeprefix("hf://"),
+            "robo_name": robo_name,
+            "variant": variant,
+            "quantization": quantization,
+        },
     )
     _log.info("lingbot_connecting", variant=variant, model=model_id, robo_name=robo_name, port=port)
     client.connect()

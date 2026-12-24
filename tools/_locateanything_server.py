@@ -21,6 +21,7 @@ Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
                                                     "norm": 1000}
     {"op": "shutdown"}                          -> {"ok": True}
 
+Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
 On any exception the reply is ``{"ok": False, "error": <str>}``.
 
 This is real upstream model code (no mocks, CLAUDE.md §1.11). ``trust_remote_code``
@@ -196,6 +197,15 @@ def main() -> int:
     ctx = zmq.Context.instance()
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {
+        "model": args.model,
+        "quantization": "nf4" if args.quantization_config else "none",
+    }
+
+    def send(reply: dict[str, object]) -> None:
+        sock.send(msgpack.packb({**reply, "identity": identity}, use_bin_type=True))
+
     print(f"[la-server] listening on tcp://{args.host}:{args.port}", flush=True)
 
     while True:
@@ -203,15 +213,9 @@ def main() -> int:
         op = req.get("op")
         try:
             if op == "ping":
-                quant = "nf4" if args.quantization_config else "none"
-                sock.send(
-                    msgpack.packb(
-                        {"ok": True, "model": args.model, "quantization": quant},
-                        use_bin_type=True,
-                    )
-                )
+                send({"ok": True, **identity})
             elif op == "shutdown":
-                sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
+                send({"ok": True})
                 break
             elif op == "detect":
                 image = Image.open(io.BytesIO(req["image"])).convert("RGB")
@@ -225,19 +229,11 @@ def main() -> int:
                     mode=req.get("mode", args.mode),
                     max_new_tokens=int(req.get("max_new_tokens", args.max_new_tokens)),
                 )
-                sock.send(
-                    msgpack.packb({"ok": True, "answer": answer, "norm": 1000}, use_bin_type=True)
-                )
+                send({"ok": True, "answer": answer, "norm": 1000})
             else:
-                sock.send(
-                    msgpack.packb({"ok": False, "error": f"unknown op {op!r}"}, use_bin_type=True)
-                )
+                send({"ok": False, "error": f"unknown op {op!r}"})
         except Exception as exc:
-            sock.send(
-                msgpack.packb(
-                    {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, use_bin_type=True
-                )
-            )
+            send({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
     print("[la-server] shutting down", flush=True)
     return 0

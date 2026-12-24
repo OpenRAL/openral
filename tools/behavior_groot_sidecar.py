@@ -359,6 +359,13 @@ def _serve(
     socket = ctx.socket(zmq.REP)
     socket.bind(f"tcp://{host}:{port}")
     print(f"[behavior_groot_sidecar] serving on tcp://{host}:{port}", flush=True)
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {
+        "model": "behavior_groot",
+        "task": task,
+        "quantization": quantization,
+        "control_mode": control_mode,
+    }
     running = True
     while running:
         request = msgpack.unpackb(socket.recv(), object_hook=_decode_ndarray, raw=False)
@@ -366,14 +373,7 @@ def _serve(
         data = request.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, object] = {
-                    "ok": True,
-                    "model": "behavior_groot",
-                    "task": task,
-                    "quantization": quantization,
-                    "control_mode": control_mode,
-                    "action_dim": 23,
-                }
+                reply: dict[str, object] = {"ok": True, **identity, "action_dim": 23}
             elif endpoint == "reset":
                 policy.reset()
                 reply = {"ok": True}
@@ -386,6 +386,7 @@ def _serve(
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         socket.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     socket.close(linger=0)
     ctx.term()

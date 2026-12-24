@@ -10,6 +10,7 @@ Constructs LeRobot's native ``robotwin`` gym env (``lerobot-eval
     ping  -> {"ok", "action_dim", "task", "env": "robotwin"}
     reset/step -> {"observation", ["reward","terminated","truncated","info",]"sim_time_ns"}
     render -> {"frame": uint8 HWC|None}   close -> {"ok"}
+    (every reply also carries "identity": {"env", "task"})
     observation = {"images": {"head_camera",...}, "state": 14-D float32, "task": str,
                    "joint_positions"/"joint_velocities": measured 14-D (see _measured_joint_state)}
 
@@ -473,6 +474,8 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
     sock.bind(f"tcp://{host}:{port}")
     print(f"[robotwin_sidecar] serving task={task!r} on tcp://{host}:{port}", flush=True)
 
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {"env": "robotwin", "task": task}
     running = True
     while running:
         raw = sock.recv()
@@ -481,14 +484,7 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
         data = req.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                # Identity lets the client reject a stale sidecar serving a different
-                # task on this port (SidecarClient.expected_identity).
-                reply: dict[str, Any] = {
-                    "ok": True,
-                    "action_dim": env.action_dim,
-                    "task": task,
-                    "env": "robotwin",
-                }
+                reply: dict[str, Any] = {"ok": True, "action_dim": env.action_dim, **identity}
             elif endpoint == "reset":
                 reply = {
                     "observation": env.reset(seed=data.get("seed")),
@@ -505,6 +501,7 @@ def _serve(env: _RoboTwinEnv, *, host: str, port: int, task: str) -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
 
     sock.close(linger=0)

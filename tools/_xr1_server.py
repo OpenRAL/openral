@@ -393,6 +393,8 @@ def _serve(
     context = zmq.Context()
     socket = context.socket(zmq.REP)
     socket.bind(f"tcp://{host}:{port}")
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {"model": model, "profile": profile, "quantization": quantization}
     running = True
     while running:
         request = msgpack.unpackb(
@@ -404,12 +406,7 @@ def _serve(
         data = request.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, Any] = {
-                    "ok": True,
-                    "model": model,
-                    "profile": profile,
-                    "quantization": quantization,
-                }
+                reply: dict[str, Any] = {"ok": True, **identity}
             elif endpoint == "reset":
                 policy.reset()
                 reply = {"ok": True}
@@ -422,6 +419,7 @@ def _serve(
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         socket.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     socket.close(linger=0)
     context.term()

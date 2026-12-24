@@ -22,6 +22,7 @@ and write a real on-disk identity record via the shared sidecar helpers.
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -294,28 +295,31 @@ def test_factory_trusts_unidentified_sidecar(rc365_env_cfg: SimEnvironment) -> N
 
 
 @contextmanager
-def _slow_sidecar(identities: list[str]) -> Iterator[tuple[int, list[object]]]:
-    """A REP socket that answers ``slow`` too late, and each ping with the next identity."""
+def _slow_sidecar(identities: list[str | None]) -> Iterator[tuple[int, list[object]]]:
+    """A REP socket that answers ``slow`` too late, and each request as the next identity.
+
+    ``None``: a sidecar older than its client, which names the model in its ping only.
+    """
     import msgpack
     import zmq
 
     sock = zmq.Context.instance().socket(zmq.REP)
     port = sock.bind_to_random_port("tcp://127.0.0.1")
     asked: list[object] = []
-    stop = threading.Event()
 
     def _serve() -> None:
-        pings = iter(identities)
-        while not stop.is_set():
-            if not sock.poll(100):
-                continue
+        for model in identities:
+            if not sock.poll(5_000):
+                return
             request = msgpack.unpackb(sock.recv(), raw=False)
             asked.append(request["endpoint"])
             if request["endpoint"] == "slow":
                 time.sleep(0.6)
-            reply = {"answer_to": request["endpoint"]}
-            if request["endpoint"] == "ping":
-                reply = {"model": next(pings)}
+            reply: dict[str, object] = {"answer_to": request["endpoint"]}
+            if model is None:
+                reply["model"] = "asked"
+            else:
+                reply["identity"] = {"model": model}
             sock.send(msgpack.packb(reply, use_bin_type=True))
 
     thread = threading.Thread(target=_serve, daemon=True)
@@ -323,8 +327,7 @@ def _slow_sidecar(identities: list[str]) -> Iterator[tuple[int, list[object]]]:
     try:
         yield port, asked
     finally:
-        stop.set()
-        thread.join(timeout=5)
+        thread.join(timeout=10)
         sock.close(linger=0)
 
 
@@ -334,7 +337,7 @@ def _sidecar_client(port: int) -> SidecarClient:
         host="127.0.0.1",
         port=port,
         timeout_ms=400,
-        boot_timeout_s=1.0,
+        boot_timeout_s=20.0,
         launch_argv=[],
         auto_spawn=False,
         expected_identity={"model": "asked"},
@@ -347,7 +350,7 @@ def test_a_late_reply_is_never_the_answer_to_the_next_request() -> None:
     """An action chunk for an old observation would move the robot."""
     import zmq
 
-    with _slow_sidecar(["asked", "asked"]) as (port, asked):
+    with _slow_sidecar(["asked"] * 5) as (port, asked):
         client = _sidecar_client(port)
         try:
             with pytest.raises(zmq.Again):
@@ -365,18 +368,73 @@ def test_a_sidecar_that_took_the_port_after_a_timeout_gets_no_request() -> None:
     """It answered the next request: another checkpoint's actions, or another scene."""
     import zmq
 
-    with _slow_sidecar(["asked", "another", "another"]) as (port, asked):
+    with _slow_sidecar(["asked", "asked", "another", "another", "another"]) as (port, asked):
         client = _sidecar_client(port)
         try:
             with pytest.raises(zmq.Again):
                 client.call("slow")
-            for _ in range(2):  # a refusal does not count as a check
+            # A refusal does not count as a check, and another run's sidecar is not ended.
+            for endpoint in ("get_action", "get_action", "close"):
                 with pytest.raises(ROSConfigError, match="another"):
-                    client.call("get_action")
-            assert client.call("close") == {"answer_to": "close"}  # the way out still works
+                    client.call(endpoint)
         finally:
             client.close()
-    assert asked == ["ping", "slow", "ping", "ping", "close"]
+    assert asked == ["ping", "slow", "ping", "ping", "ping"]
+
+
+@pytest.mark.parametrize("later", ["another", None], ids=["another", "older"])
+def test_no_action_is_taken_from_a_sidecar_that_came_between_two_requests(
+    later: str | None,
+) -> None:
+    """The socket connects to the new one by itself, and no request had failed."""
+    with _slow_sidecar(["asked", "asked", later, later]) as (port, asked):
+        client = _sidecar_client(port)
+        try:
+            assert client.call("get_action") == {"answer_to": "get_action"}
+            for _ in range(2):  # the second time it is not even asked for one
+                with pytest.raises(ROSConfigError, match=r"another'|does not say what it loaded"):
+                    client.call("get_action")
+        finally:
+            client.close()
+    assert asked == ["ping", "get_action", "get_action", "ping"]
+
+
+def test_a_sidecar_older_than_its_client_is_not_adopted() -> None:
+    """Its ping lacked the key, and a missing key was not compared."""
+    with (
+        _slow_sidecar([None]) as (port, _),
+        pytest.raises(ROSConfigError, match=r"policy sidecar at .* does not say what it loaded"),
+    ):
+        _sidecar_client(port)
+
+
+def test_a_child_that_loaded_something_else_is_refused_and_ended() -> None:
+    """The first ping after a boot was not compared: whoever answered it was used."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+    serve = (
+        "import msgpack, zmq\n"
+        "s = zmq.Context().socket(zmq.REP)\n"
+        f"s.bind('tcp://127.0.0.1:{port}')\n"
+        "while True:\n"
+        "    s.recv(); s.send(msgpack.packb({'identity': {'model': 'another'}}))\n"
+    )
+    client = SidecarClient(
+        name="policy",
+        host="127.0.0.1",
+        port=port,
+        timeout_ms=2000,
+        boot_timeout_s=30.0,
+        launch_argv=[sys.executable, "-c", serve],
+        auto_spawn=True,
+        expected_identity={"model": "asked"},
+    )
+    with pytest.raises(ROSConfigError, match="another"):
+        client.connect()
+    assert client._child is None
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
 
 
 def test_the_gr00t_family_client_refuses_to_go_on_after_a_timeout() -> None:
@@ -384,7 +442,7 @@ def test_the_gr00t_family_client_refuses_to_go_on_after_a_timeout() -> None:
     import zmq
     from openral_sim.policies.rldx import _Gr00tFamilySidecarAdapter
 
-    with _slow_sidecar([]) as (port, asked):
+    with _slow_sidecar(["asked"]) as (port, asked):
         adapter = _Gr00tFamilySidecarAdapter.__new__(_Gr00tFamilySidecarAdapter)
         adapter._ctx, adapter._socket = zmq.Context.instance(), None
         adapter.host, adapter.port, adapter.timeout_ms = "127.0.0.1", port, 400

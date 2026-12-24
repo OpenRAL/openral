@@ -334,7 +334,7 @@ _In-process Transformers SAM 2.1 promptable segmenter — `facebook/sam2.1-hiera
 ### `python/runner/src/openral_runner/backends/gstreamer/_zmq_sidecar.py`
 _Private. Shared ZMQ REQ/REP transport mixin for the two sidecar-client backends below — `_connect`/`_rpc`/`_try_ping` were byte-identical between `LocateAnythingDetector` and `QwenSceneVlm`; consolidated here (see `docs/methods/14-duplication-watch.md`). `_spawn_and_wait`, `_ensure_ready` and `close` stay per-class — they genuinely differ (CLI args, error messages, ports)._
 
-- `class ZmqSidecarMixin` (L17) — Shared transport mixin: `_connect()` opens a fresh `zmq.REQ` socket to `tcp://{host}:{port}`. `_rpc()` does a msgpack round-trip and recreates the socket on a timeout (REQ/REP can't recover from a missed reply); `_try_ping()` is a best-effort liveness check. After a timeout `_recheck_after_timeout()` compares the sidecar's identity again before the next request.
+- `class ZmqSidecarMixin` (L18) — Shared transport mixin: `_connect()` opens a fresh `zmq.REQ` socket to `tcp://{host}:{port}`. `_rpc()` does a msgpack round-trip and compares the `identity` in every reply with `_identity` (`openral_core.sidecar_identity`); while the last reply did not pass, a ping goes before the request. A timeout recreates the socket (REQ/REP can't recover from a missed reply), any other failure drops it (`_disconnect()`); `_try_ping()` is `False` when nobody answers and raises for another sidecar.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/locateanything_detector.py`
 _Open-vocabulary detector backend for the LocateAnything-3B sidecar. Same interface as `ObjectsDetector`, so it reuses the CPU BGR appsink branch. Connects lazily on first `detect()` and auto-spawns the sidecar (ping → `Popen` → poll → `close`); the model runs in an isolated `transformers==4.57.1` venv, this module is the ZMQ/msgpack client._
@@ -361,10 +361,10 @@ _On-demand referring-segmentation locator backed by the Open Vision Banana sidec
 - `build_objects_metadata_from_paint(rgb, *, label, model_id, sensor_id) -> ObjectsMetadata | None` (L167) — painted answer at frame size → one `ObjectDetection2D` per region; `None` when nothing is painted.
 - `class OpenVisionBananaDetector(ZmqSidecarMixin)` (L221) — `__init__(*, labels, model_id, weights_source, base_pipeline, transformer_subfolder, num_inference_steps=28, guidance_scale=3.5, seed=0, max_side=1024, host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1800.0, request_timeout_s=300.0)` — stores config, no connection (lazy).
   - `check_weights() -> None` (L271) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too; covers the transformer folder and the base pipeline's `text_encoder` and `vae`. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L383) — overrides the persistent referring expression.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L389) — delegates to `detect_with_query` with the persistent query.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L395) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
-  - `close() -> None` (L438) — closes the socket and terminates the sidecar if spawned; idempotent.
+  - `set_query(text) -> None` (L384) — overrides the persistent referring expression.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L390) — delegates to `detect_with_query` with the persistent query.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L396) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
+  - `close() -> None` (L439) — closes the socket and terminates the sidecar if spawned; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/qwen_scene_vlm.py`
 

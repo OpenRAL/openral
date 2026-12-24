@@ -304,7 +304,12 @@ def _build_diffuser_actor(env_cfg: SimEnvironment) -> _Diffuser3DActorAdapter:
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
-        expected_identity={"model": "3d_diffuser_actor"},
+        expected_identity={
+            "model": "3d_diffuser_actor",
+            "checkpoint": str(checkpoint),
+            "task": rlbench_task,
+            "variation": variation,
+        },
     )
     client.connect()
     device = "cuda"

@@ -183,11 +183,11 @@ def test_build_manifest_detector_dispatches_to_ovb_sidecar() -> None:
         det.close()
 
 
-def _ping_reply(argv: list[str]) -> dict[str, object]:
-    """What the real server answers to a ping when it was started with ``argv``.
+def _identity(argv: list[str]) -> dict[str, object]:
+    """What the real server puts into every reply when it was started with ``argv``.
 
     It imports torch and a diffusers of its own venv, so only its argument parser and its
-    reply are compiled from the file.
+    identity are compiled from the file.
     """
     path = _REPO / "tools" / "_ovb_server.py"
     (main,) = [
@@ -196,17 +196,19 @@ def _ping_reply(argv: list[str]) -> dict[str, object]:
         if isinstance(n, ast.FunctionDef) and n.name == "main"
     ]
     parser = [n for n in main.body if "ap" in {getattr(x, "id", "") for x in ast.walk(n)}]
-    (ping,) = [
-        n for n in ast.walk(main) if isinstance(n, ast.If) and ast.unparse(n.test) == "op == 'ping'"
+    identity = [
+        n
+        for n in main.body
+        if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "identity"
     ]
     names: dict[str, object] = {"argparse": argparse, "__doc__": ""}
-    body: list[ast.stmt] = [*parser, *ping.body]
+    body: list[ast.stmt] = [*parser, *identity]
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "argv", ["_ovb_server.py", *argv])
         exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), names)
-    reply = names["reply"]
-    assert isinstance(reply, dict)
-    return reply
+    loaded = names["identity"]
+    assert isinstance(loaded, dict)
+    return loaded
 
 
 @pytest.mark.parametrize("other", [None, "--model", "--subfolder", "--base"])
@@ -227,7 +229,8 @@ def test_a_running_sidecar_is_used_only_with_the_weights_that_were_checked(
     loaded = dict(asked)
     if other is not None:  # another commit, or another folder
         loaded[other] = loaded[other][:-1] + "x"
-    reply = _ping_reply([word for pair in loaded.items() for word in pair])
+    identity = _identity([word for pair in loaded.items() for word in pair])
+    reply = {"ok": True, "identity": identity}
     rep = zmq.Context.instance().socket(zmq.REP)
     det._port = rep.bind_to_random_port("tcp://127.0.0.1")
     det._auto_spawn = False

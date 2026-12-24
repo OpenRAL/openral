@@ -11,7 +11,8 @@ This file is the sidecar side (no openral import; owns the ``DiffuserActor``
 model, CLIP instruction embeddings, per-episode obs history at
 ``num_history=3``). The openral side is ``openral_sim.policies.rlbench_3dda``.
 
-Wire: ``ping -> {"ok", "model": "3d_diffuser_actor"}``, ``reset -> {"ok"}``
+Wire: ``ping -> {"ok", "model": "3d_diffuser_actor", "checkpoint", "task", "variation"}``
+(every reply carries these four under ``identity``), ``reset -> {"ok"}``
 (clears history), ``get_action -> {"action": (8,) float32 [xyz, quat,
 gripper_open]}``. ``get_action`` data carries the scene's ``images``/
 ``point_clouds``/``gripper_pose``/``gripper_open``; instruction is the
@@ -202,7 +203,7 @@ class _Diffuser3DActor:
         pass
 
 
-def _serve(policy: _Diffuser3DActor, *, host: str, port: int) -> int:
+def _serve(policy: _Diffuser3DActor, *, host: str, port: int, identity: dict[str, Any]) -> int:
     import msgpack
     import zmq
 
@@ -210,6 +211,7 @@ def _serve(policy: _Diffuser3DActor, *, host: str, port: int) -> int:
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{host}:{port}")
     print(f"[rlbench_3dda_sidecar] serving on tcp://{host}:{port}", flush=True)
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
     running = True
     while running:
         raw = sock.recv()
@@ -218,7 +220,7 @@ def _serve(policy: _Diffuser3DActor, *, host: str, port: int) -> int:
         data = req.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, Any] = {"ok": True, "model": "3d_diffuser_actor"}
+                reply: dict[str, Any] = {"ok": True, **identity}
             elif endpoint == "reset":
                 policy.reset()
                 reply = {"ok": True}
@@ -231,6 +233,7 @@ def _serve(policy: _Diffuser3DActor, *, host: str, port: int) -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     sock.close(linger=0)
     ctx.term()
@@ -252,7 +255,13 @@ def main(argv: list[str]) -> int:
         os.environ.setdefault(_alloc_var, "expandable_segments:True")
     args = _parse_args(argv)
     policy = _Diffuser3DActor(args)
-    return _serve(policy, host=args.host, port=args.port)
+    identity = {
+        "model": "3d_diffuser_actor",
+        "checkpoint": args.checkpoint,
+        "task": args.rlbench_task,
+        "variation": args.variation,
+    }
+    return _serve(policy, host=args.host, port=args.port, identity=identity)
 
 
 if __name__ == "__main__":

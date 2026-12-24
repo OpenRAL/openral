@@ -18,7 +18,8 @@ shares this module's ``open_req_socket`` for REQ-socket setup, the one piece
 of its own ``_init_socket`` that was byte-identical to ``SidecarClient``'s.
 
 Exception contract (CLAUDE.md §5):
-    * connect-time failures (no sidecar, spawn never binds) → ``ROSConfigError``;
+    * connect-time failures (no sidecar, spawn never binds) and, at any time, a reply from
+      another sidecar than the expected one → ``ROSConfigError``;
     * a sidecar-side endpoint fault or a malformed reply at call time →
       ``ROSRuntimeError`` (a runtime fault, not a misconfiguration).
 """
@@ -43,6 +44,7 @@ import numpy as np
 import structlog
 from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.sidecar_identity import require_sidecar_identity
 
 from openral_sim._sidecar_common import read_sidecar_identity, sidecar_env
 from openral_sim.rollout import StepResult
@@ -230,11 +232,10 @@ class SidecarClient:
     boot_timeout_s: float
     launch_argv: list[str]
     auto_spawn: bool
-    # When set, an EXISTING sidecar found on host:port must report a matching
-    # identity in its ``ping`` reply (every key here equals the ping value) — else
-    # it serves a different scene and adopting it would yield silently-wrong data
-    # (e.g. two Isaac scenes that collided on one port). Keys absent from the ping
-    # reply are skipped (back-compat with sidecars that don't report identity).
+    # What the sidecar has to have loaded. Every reply names it under ``identity``
+    # (``require_sidecar_identity``): another run's sidecar on this port would yield
+    # silently-wrong data, or another checkpoint's actions. One that does not say, because it
+    # is older than this client, is refused like one that loaded something else.
     expected_identity: dict[str, Any] | None = None
     # When set, a spawned child writes its stdout/stderr to this file (appended)
     # instead of inheriting ours: a sidecar meant to outlive this process (`detach`)
@@ -250,7 +251,8 @@ class SidecarClient:
     _ctx: Any = None
     _socket: Any = None
     _child: subprocess.Popen[bytes] | None = field(default=None)
-    _timed_out: bool = False
+    #: The last reply on this connection came from the expected sidecar.
+    _checked: bool = False
 
     def connect(self) -> None:
         """Ping an existing sidecar, else spawn one and wait for it to bind."""
@@ -258,31 +260,27 @@ class SidecarClient:
 
         self._ctx = zmq.Context.instance()
         self._init_socket()
-        self._timed_out = False
         endpoint = f"tcp://{self.host}:{self.port}"
-        existing = self._ping_reply()
-        if existing is not None:
-            mismatched = self._identity_mismatch(existing)
-            if not mismatched:
+        try:
+            if self._try_ping():
                 _log.info(
                     "sidecar_connected", sidecar=self.name, endpoint=endpoint, mode="existing"
                 )
                 return
+        except ROSConfigError as exc:
+            # Another sidecar holds the port. We can't restart one we were told not to
+            # spawn, nor one on another host: the reap below signals a LOCAL pid recorded
+            # for this port, which says nothing about a remote endpoint.
             if not self.auto_spawn or not _is_loopback(self.host):
-                # Can't restart a sidecar we were told not to spawn — surface
-                # the explicit "stop it / use a distinct port" error. Nor one on
-                # another host: the reap below signals a LOCAL pid recorded for
-                # this port, which says nothing about a remote endpoint.
-                self._assert_identity(existing, endpoint)
-            # auto_spawn: a reused sidecar is serving a DIFFERENT scene (a stale
-            # one left bound to this port by a prior run). Reuse only ever helps
-            # within one scene, so reap the stale sidecar and spawn a fresh one
-            # rather than failing. Falls through to the _spawn() below.
+                raise
+            # auto_spawn: a stale one left bound to this port by a prior run. Reuse only
+            # ever helps within one scene, so reap it and spawn a fresh one rather than
+            # failing.
             _log.info(
                 "sidecar_restart_scene_mismatch",
                 sidecar=self.name,
                 endpoint=endpoint,
-                mismatch={k: got for k, (got, _want) in mismatched.items()},
+                reason=str(exc),
             )
             self._reap_stale_sidecar(endpoint)
         if not self.auto_spawn:
@@ -291,7 +289,12 @@ class SidecarClient:
                 f"is disabled. Boot it manually:\n  {' '.join(self.launch_argv)}"
             )
         self._spawn()
-        if not self._wait_for_boot():
+        try:
+            booted = self._wait_for_boot()
+        except ROSConfigError:  # another sidecar took the port first
+            self._terminate_child()
+            raise
+        if not booted:
             # Distinguish a crash-at-boot (child exited non-zero) from a genuine
             # timeout (child still running but never answered ping). Capture the
             # exit code BEFORE _terminate_child() clears self._child.
@@ -354,16 +357,18 @@ class SidecarClient:
     def call(self, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """One REQ/REP round trip; raise on a sidecar-side or transport fault.
 
-        After a timeout another sidecar may hold the port, so the next call first pings and
-        compares the identity again. That ping waits as long as any request: the sidecar may
-        still be busy with the one that timed out, which it carries out all the same.
+        Every reply says what its sidecar loaded, and one from another sidecar raises
+        ``ROSConfigError``: its actions or observations are never returned. While the last
+        reply did not pass that check (a timeout, an unreadable reply), a ping goes first, so
+        that a stranger gets no request. That ping waits as long as any request: the sidecar
+        may still be busy with one that timed out, which it carries out all the same.
         """
         import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
-        if self._timed_out and endpoint not in {"ping", "close"}:
-            self._assert_identity(self.call("ping"), f"tcp://{self.host}:{self.port}")
-            self._timed_out = False
+        if self.expected_identity and not self._checked and endpoint != "ping":
+            self.call("ping")
+        self._checked = False
         payload = {**(data or {}), "robot": self.robot} if self.robot else (data or {})
         msg = {"endpoint": endpoint, "data": payload}
         self._socket.send(msgpack.packb(msg, default=encode_ndarray, use_bin_type=True))
@@ -374,9 +379,15 @@ class SidecarClient:
             # reopen it so one slow call does not wedge the rest of the session. The late
             # reply goes to the closed socket and is dropped, never read as the next answer.
             self._init_socket()
-            self._timed_out = self._timed_out or endpoint != "ping"
             raise
         reply = msgpack.unpackb(raw, object_hook=decode_ndarray, raw=False)
+        require_sidecar_identity(
+            reply,
+            self.expected_identity or {},
+            what=self.name,
+            endpoint=f"tcp://{self.host}:{self.port}",
+        )
+        self._checked = True
         # A sidecar-side endpoint exception (GPU fault, IK error, …) is a RUNTIME
         # fault, not a config error — type it so callers can tell it apart from
         # the connect-time ROSConfigError paths (CLAUDE.md §5).
@@ -406,7 +417,7 @@ class SidecarClient:
 
         The child we spawned (if any) leaves the process-exit reaper, so it outlives
         this process. Returns its pid (``None`` when we adopted it or spawned none).
-        A later ``connect`` to the same port adopts it when its ping identity matches;
+        A later ``connect`` to the same port adopts it when its identity matches;
         a ``close`` (or the sidecar ``close`` endpoint) ends it.
         """
         if self._socket is not None:
@@ -433,56 +444,21 @@ class SidecarClient:
         )
 
     def _try_ping(self) -> bool:
-        """One ping gated behind a cheap TCP probe (REQ is lazy on tcp://)."""
-        return self._ping_reply() is not None
+        """One ping gated behind a cheap TCP probe (REQ is lazy on tcp://).
 
-    def _ping_reply(self) -> dict[str, Any] | None:
-        """Ping behind a cheap TCP probe; return the reply, or None if none answered.
-
-        The reply carries the sidecar's identity, which ``_assert_identity``
-        checks before an existing sidecar is adopted.
+        Raises:
+            ROSConfigError: Another sidecar answered.
         """
         if not self._is_port_busy():
-            return None
+            return False
         try:
-            return self.call("ping")
+            self.call("ping")
+        except ROSConfigError:
+            raise
         except Exception:
             self._init_socket()
-            return None
-
-    def _identity_mismatch(self, reply: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
-        """Return ``{key: (got, expected)}`` for each contradicted identity key.
-
-        Empty dict means the existing sidecar matches (safe to adopt). Keys the
-        sidecar does not report are skipped (back-compat with sidecars that
-        predate identity reporting).
-        """
-        if not self.expected_identity:
-            return {}
-        return {
-            k: (reply[k], v)
-            for k, v in self.expected_identity.items()
-            if k in reply and reply[k] != v
-        }
-
-    def _assert_identity(self, reply: dict[str, Any], endpoint: str) -> None:
-        """Reject an existing sidecar whose ping identity contradicts the request.
-
-        Adopting a sidecar serving a different scene would yield silently-wrong
-        data on the same port. Used on the ``auto_spawn=False`` path (where we
-        must not restart it); the ``auto_spawn`` path reaps + respawns instead.
-        """
-        mismatched = self._identity_mismatch(reply)
-        if mismatched:
-            detail = ", ".join(
-                f"{k}: got {got!r}, expected {want!r}" for k, (got, want) in mismatched.items()
-            )
-            raise ROSConfigError(
-                f"{self.name} sidecar at {endpoint} is already serving a different "
-                f"scene ({detail}). A stale sidecar is bound to this port — stop it "
-                f"(it runs in its own session) or run this scene on a distinct port "
-                f"via backend_options['port']."
-            )
+            return False
+        return True
 
     def _reap_stale_sidecar(self, endpoint: str) -> None:
         """SIGTERM→SIGKILL a stale sidecar bound to our port, then wait it out.

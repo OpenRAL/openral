@@ -226,7 +226,6 @@ class LocateAnythingDetector(ZmqSidecarMixin):
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
-            self._recheck_after_timeout()
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
         if not self._weights_checked:
@@ -249,6 +248,10 @@ class LocateAnythingDetector(ZmqSidecarMixin):
 
         self._zmq = zmq
         self._ctx = zmq.Context.instance()
+        self._identity = (
+            "LocateAnything",
+            {"model": self._weights_source, "quantization": self._quantization},
+        )
         self._connect()
         if not self._try_ping():
             if not self._auto_spawn:
@@ -264,9 +267,6 @@ class LocateAnythingDetector(ZmqSidecarMixin):
                 # would use whatever answers on the port by then without a check.
                 self.close()
                 raise
-        self._require_sidecar_identity(
-            "LocateAnything", model=self._weights_source, quantization=self._quantization
-        )
 
     def _spawn_and_wait(self, boot_timeout_s: float) -> None:
         import sys  # noqa: PLC0415 — lazy: only needed on the auto-spawn path

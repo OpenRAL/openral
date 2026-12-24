@@ -169,7 +169,7 @@ def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
     _checkpoint(other, "single")
     # The model runs in the sidecar's own venv; a ping does not reach it.
     for name in ("_LingBotPolicy", "_LingBotV1Policy"):
-        monkeypatch.setattr(_MODULE, name, lambda args: None)
+        monkeypatch.setattr(_MODULE, name, lambda args, ckpt_dir: None)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -190,10 +190,46 @@ def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
 
     monkeypatch.delenv(f"{prefix}_CKPT")
     try:
-        with pytest.raises(ROSConfigError, match=f"got '{other}', expected '{wanted}'"):
+        with pytest.raises(ROSConfigError, match=rf"serves .*{other}.*, not .*{wanted}"):
             POLICIES.get(policy)(_env(policy, str(wanted)))
     finally:
         monkeypatch.setenv(f"{prefix}_CKPT", str(other))
         adapter: Any = POLICIES.get(policy)(_env(policy, str(wanted)))
         adapter._client.call("close")
         sidecar.join(timeout=10)
+
+
+def test_the_server_names_the_commit_it_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started by hand with a branch it named the branch, whatever that meant by then."""
+    zmq = pytest.importorskip("zmq")
+    msgpack = pytest.importorskip("msgpack")
+    snapshot = tmp_path / "models--org--lingbot" / "snapshots" / _SHA
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}")
+    refs = tmp_path / "models--org--lingbot" / "refs"
+    refs.mkdir()
+    (refs / "main").write_text(_SHA)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.delenv("OPENRAL_LINGBOT_VLA2_CKPT", raising=False)
+    opened: list[str] = []
+    monkeypatch.setattr(_MODULE, "_LingBotPolicy", lambda args, ckpt_dir: opened.append(ckpt_dir))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    argv = ["--model", "hf://org/lingbot@main", "--quantization", "none", "--port", str(port)]
+    sidecar = threading.Thread(target=_MODULE.main, args=(argv,), daemon=True)
+    sidecar.start()
+    client = zmq.Context.instance().socket(zmq.REQ)
+    client.setsockopt(zmq.RCVTIMEO, 10_000)
+    client.connect(f"tcp://127.0.0.1:{port}")
+    try:
+        client.send(msgpack.packb({"endpoint": "close"}))
+        identity = msgpack.unpackb(client.recv())["identity"]
+    finally:
+        client.close(linger=0)
+    sidecar.join(timeout=10)
+    assert opened == [str(snapshot)]
+    assert identity["model"] == f"org/lingbot@{_SHA}"

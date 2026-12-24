@@ -801,6 +801,11 @@ _SROS2 (DDS-Security) enclaves for an OpenRAL graph (ADR-0130): the enclave name
   - `by(self, status) -> bool` (L190) — Asked with the newest status; the first status ever only sets the base (it may be an old durable sample), and so does a status with a lower count (the kernel restarted with an earlier clock).
   - `by_release(self, stop_epoch, reason) -> bool` (L202) — Whether an `EstopCleared` shows a stop counted since, then released; a `not_latched` grant proves none.
 
+### `python/core/src/openral_core/sidecar_identity.py`
+_Whether a sidecar's reply comes from the sidecar that was asked for. Shared by `openral_sim.sidecar.SidecarClient` and `ZmqSidecarMixin`; the servers in `tools/` put `identity` into every reply._
+
+- `require_sidecar_identity(reply, expected, *, what, endpoint) -> None` (L19) — Takes `identity` out of the reply and raises `ROSConfigError` when it is missing or differs from `expected`; an empty `expected` compares nothing.
+
 ### `python/core/src/openral_core/start_record.py`
 _Whether a real deploy may act on its start prompt or must wait for a person: a one-word file written by `openral deploy run` around the launch and by the reasoner in between. The safety kernel keeps no such record of its own yet._
 

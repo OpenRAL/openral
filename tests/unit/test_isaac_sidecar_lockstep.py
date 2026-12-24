@@ -116,6 +116,7 @@ def _recv(sock: Any) -> dict[str, Any]:
     reply: dict[str, Any] = msgpack.unpackb(
         sock.recv(), object_hook=sidecar._decode_ndarray, raw=False
     )
+    assert reply.pop("identity")["task"] == "t"  # in every reply, an error too
     return reply
 
 

@@ -9,7 +9,7 @@ environment USD and objects), and serves msgpack/ndarray framing on a ZMQ ROUTER
 (clients are REQ sockets; ``step`` replies wait on the lockstep, ``_Lockstep``):
 
     ping->{"ok","action_dim","task","layout","environment","spawn","robot","objects","robot_spec_hash","launch_id"}
-        (+ "robots" when serving several)
+        (+ "robots" when serving several); every reply carries "task" to "launch_id" as "identity"
     reset->{"observation"}
     step{action, frames?, robot?, idle?}->{"observation","reward","terminated","truncated","info","renders"}
         frames: "render" (default) | "fresh" | "none" (no frame keys in the observation)
@@ -585,7 +585,20 @@ def _serve(
     overlaps: list[list[str]] = []  # robot pairs whose base footprints overlap now
     overlap_events: list[dict[str, Any]] = []  # each overlap's start since the last world reset
 
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {
+        "task": task,
+        "layout": layout,
+        "environment": environment,
+        "spawn": spawn,
+        "robot": robot,
+        "objects": objects,
+        "robot_spec_hash": robot_spec_hash,
+        "launch_id": launch_id,
+    }
+
     def send(route: bytes, reply: dict[str, Any]) -> float:
+        reply = {**reply, "identity": identity}
         payload = msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True)
         sock.send_multipart([route, b"", payload])
         return len(payload) / 1e6
@@ -674,8 +687,6 @@ def _serve(
             continue
         try:
             if endpoint == "ping":
-                # Identity lets the client reject a stale sidecar serving a
-                # different scene on this port (SidecarClient.expected_identity).
                 try:
                     action_dim = scene.robot(name).action_dim
                 except KeyError:  # a client of another robot set: the identity tells it so
@@ -686,14 +697,7 @@ def _serve(
                     # Configured nominal seconds per step; reset later replaces
                     # this with the observed callback cadence before HAL checks it.
                     "sim_dt_per_tick_s": scene.sim_dt_per_tick_s,
-                    "task": task,
-                    "layout": layout,
-                    "environment": environment,
-                    "spawn": spawn,
-                    "robot": robot,
-                    "objects": objects,
-                    "robot_spec_hash": robot_spec_hash,
-                    "launch_id": launch_id,
+                    **identity,
                 }
                 if robots is not None:
                     reply["robots"] = robots

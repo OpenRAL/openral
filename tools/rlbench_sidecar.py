@@ -11,7 +11,8 @@ CoppeliaSim/task/keyframe executor); the openral side is
 
 Wire (mirrors ``tools/isaac_sidecar.py``): ``ping -> {"ok", "action_dim": 8,
 "task", "layout": "rlbench"}``, ``reset``/``step -> {"observation", "reward",
-"terminated", "truncated", "info"}``. Observation: ``images``/``point_clouds``
+"terminated", "truncated", "info"}``; every reply also carries ``identity`` (``task``,
+``layout``). Observation: ``images``/``point_clouds``
 per camera (left_shoulder/right_shoulder/wrist/front, HWC uint8 / world-frame
 float32), ``gripper_pose`` (7,) ``[xyz, quat wxyz]``, ``gripper_open`` (1.0/0.0),
 ``state`` = pose(7)+gripper(1). Action: 8-D keyframe ``[xyz, quat, gripper_open]``;
@@ -353,6 +354,8 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
     sock.bind(f"tcp://{host}:{port}")
     print(f"[rlbench_sidecar] serving on tcp://{host}:{port}", flush=True)
 
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {"task": task, "layout": "rlbench"}
     running = True
     while running:
         raw = sock.recv()
@@ -361,12 +364,7 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
         data = req.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, Any] = {
-                    "ok": True,
-                    "action_dim": scene.action_dim,
-                    "task": task,
-                    "layout": "rlbench",
-                }
+                reply: dict[str, Any] = {"ok": True, "action_dim": scene.action_dim, **identity}
             elif endpoint == "reset":
                 reply = {
                     "observation": scene.reset(seed=data.get("seed")),
@@ -386,6 +384,7 @@ def _serve(scene: _RLBenchScene, *, host: str, port: int, task: str) -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
 
     sock.close(linger=0)

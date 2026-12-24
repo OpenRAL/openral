@@ -2,7 +2,7 @@
 
 A sidecar is spawned detached (own session) and reused across runs by pinging
 ``host:port`` first. When a *different* scene reuses the port, the ping
-identity contradicts the request: ``connect`` used to raise ``ROSConfigError``
+identity is not the requested one: ``connect`` used to raise ``ROSConfigError``
 ("already serving a different scene") and the run died — the Isaac ``:5757``
 collision seen in the scene×rSkill sweep, where the first scene's sidecar
 lingered and every later scene failed. Now, with ``auto_spawn`` set, the stale
@@ -11,14 +11,13 @@ sidecar is reaped (via its recorded PID) and a fresh one spawned;
 sidecar).
 
 CLAUDE.md §1.11 — the only doubles are at the process/network boundary
-(``zmq`` import, ``os.killpg``, the port probe), exactly the seam this module
-is meant to isolate.
+(the sidecar's end of the socket, ``os.killpg``, the port probe), exactly the
+seam this module is meant to isolate.
 """
 
 from __future__ import annotations
 
-import sys
-import types
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -27,26 +26,34 @@ from openral_sim.sidecar import SidecarClient
 
 
 @pytest.fixture
-def _fake_zmq() -> Iterator[None]:
-    """Stub ``zmq`` so ``connect`` runs without the opt-in sidecar group."""
-    fake = types.ModuleType("zmq")
-    fake.Context = types.SimpleNamespace(instance=object)  # type: ignore[attr-defined]
-    saved = sys.modules.get("zmq")
-    sys.modules["zmq"] = fake
-    try:
-        yield
-    finally:
-        if saved is not None:
-            sys.modules["zmq"] = saved
-        else:
-            sys.modules.pop("zmq", None)
+def another_scene() -> Iterator[int]:
+    """The port of a sidecar that serves another scene."""
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    sock = zmq.Context.instance().socket(zmq.REP)
+    port = sock.bind_to_random_port("tcp://127.0.0.1")
+    stop = threading.Event()
+
+    def serve() -> None:
+        while not stop.is_set():
+            if sock.poll(50):
+                sock.recv()
+                identity = {"task": "isaac_sim/lift_cube", "layout": "lift_cube"}
+                sock.send(msgpack.packb({"ok": True, "identity": identity}))
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield port
+    stop.set()
+    thread.join(timeout=5)
+    sock.close(linger=0)
 
 
-def _client(auto_spawn: bool) -> SidecarClient:
+def _client(auto_spawn: bool, port: int = 59999) -> SidecarClient:
     return SidecarClient(
         name="isaac",
         host="127.0.0.1",
-        port=59999,
+        port=port,
         timeout_ms=1000,
         boot_timeout_s=1.0,
         launch_argv=["python", "sidecar.py"],
@@ -55,23 +62,11 @@ def _client(auto_spawn: bool) -> SidecarClient:
     )
 
 
-def test_identity_mismatch_pure() -> None:
-    c = _client(auto_spawn=True)
-    assert c._identity_mismatch({"task": "isaac_sim/bowl_plate", "layout": "bowl_plate"}) == {}
-    mis = c._identity_mismatch({"task": "isaac_sim/lift_cube", "layout": "lift_cube"})
-    assert set(mis) == {"task", "layout"}
-
-
 def test_connect_restarts_stale_sidecar_on_mismatch(
-    _fake_zmq: None, monkeypatch: pytest.MonkeyPatch
+    another_scene: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """auto_spawn + a wrong-scene sidecar → reap + respawn, not raise."""
-    c = _client(auto_spawn=True)
-    monkeypatch.setattr(c, "_init_socket", lambda: None)
-    # An existing sidecar is up, serving a DIFFERENT scene.
-    monkeypatch.setattr(
-        c, "_ping_reply", lambda: {"task": "isaac_sim/lift_cube", "layout": "lift_cube"}
-    )
+    c = _client(auto_spawn=True, port=another_scene)
     reaped: list[str] = []
     spawned: list[bool] = []
     monkeypatch.setattr(c, "_reap_stale_sidecar", reaped.append)
@@ -80,32 +75,26 @@ def test_connect_restarts_stale_sidecar_on_mismatch(
 
     c.connect()
 
-    assert reaped == ["tcp://127.0.0.1:59999"], "stale sidecar not reaped on scene mismatch"
+    assert reaped == [f"tcp://127.0.0.1:{another_scene}"], "stale sidecar not reaped"
     assert spawned == [True], "fresh sidecar not spawned after reap"
 
 
-def test_connect_raises_on_mismatch_when_not_auto_spawn(
-    _fake_zmq: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """auto_spawn=False keeps the explicit 'stop it / distinct port' error."""
-    c = _client(auto_spawn=False)
-    monkeypatch.setattr(c, "_init_socket", lambda: None)
-    monkeypatch.setattr(c, "_ping_reply", lambda: {"task": "isaac_sim/lift_cube"})
-    with pytest.raises(ROSConfigError, match="already serving a different"):
+def test_connect_raises_on_mismatch_when_not_auto_spawn(another_scene: int) -> None:
+    """auto_spawn=False keeps the explicit 'stop it / another port' error."""
+    c = _client(auto_spawn=False, port=another_scene)
+    with pytest.raises(ROSConfigError, match=r"serves .*lift_cube.*pick another port"):
         c.connect()
 
 
 def test_connect_never_reaps_locally_for_a_remote_sidecar(
-    _fake_zmq: None, monkeypatch: pytest.MonkeyPatch
+    another_scene: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A remote peer's mismatched identity must not make us signal a local pid."""
-    c = _client(auto_spawn=True)
-    c.host = "192.0.2.10"
-    monkeypatch.setattr(c, "_init_socket", lambda: None)
-    monkeypatch.setattr(c, "_ping_reply", lambda: {"task": "isaac_sim/lift_cube"})
+    c = _client(auto_spawn=True, port=another_scene)
+    monkeypatch.setattr("openral_sim.sidecar._is_loopback", lambda host: False)
     reaped: list[str] = []
     monkeypatch.setattr(c, "_reap_stale_sidecar", reaped.append)
-    with pytest.raises(ROSConfigError, match="already serving a different"):
+    with pytest.raises(ROSConfigError, match="lift_cube"):
         c.connect()
     assert reaped == []
 

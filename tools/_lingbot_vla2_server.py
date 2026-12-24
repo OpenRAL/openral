@@ -12,12 +12,16 @@ incompatible with the upstream transformers==4.57.3 pin — CLAUDE.md §3).
 Wire (msgpack ``{"endpoint","data"}`` in, dict out; ndarrays via the
 ``__ndarray__``/``np.save`` sentinel mirroring ``openral_sim.sidecar.encode_ndarray``)::
 
-    ping        -> {"ok": True, "model": <id, or folder opened>, "robo_name": <robo>}
+    ping        -> {"ok": True, **identity}           identity: {"model": <repo@commit, or
+                                                        folder>, "robo_name", "variant",
+                                                        "quantization"}
     reset       -> {"ok": True}                       data: {"robo_name": <robo>}
     get_action  -> {"action": (chunk, 14) float32,    data: {"observation": {
                     "action_keys": [...]}                "images": {cam_high,cam_left_wrist,cam_right_wrist},
                                                           "state": (14,), "task": <str>}}
     close       -> {"ok": True}  (stops the server)
+
+Every reply also carries ``"identity": identity``.
 
 6.38B model doesn't fit an 8 GB card at bf16 (12.8 GB): backbone is NF4-quantized
 in place (``--quantization nf4``, MoE expert stays bf16); ``none`` loads bf16 for
@@ -534,14 +538,12 @@ def _install_cpu_moe_fallback() -> None:
 class _LingBotPolicy:
     """Loads ``LingbotVLAv2Server`` (NF4 backbone / bf16 expert) and serves actions."""
 
-    def __init__(self, args: argparse.Namespace) -> None:
+    def __init__(self, args: argparse.Namespace, ckpt_dir: str) -> None:
         import torch
 
         repo = _resolve_repo()
         if str(repo) not in sys.path:
             sys.path.insert(0, str(repo))
-        # Before the chdir: a relative path means the folder the adapter checked.
-        ckpt_dir = _resolve_checkpoint(args.model)
         # The loader resolves configs/ + assets/ relative to CWD.
         os.chdir(repo)
         qwen = _resolve_qwen()
@@ -785,14 +787,12 @@ def _patch_eager_vision_rotary_v1() -> None:
 class _LingBotV1Policy:
     """Loads the V1 ``LingbotVLAServer`` (NF4 backbone / bf16 expert) and serves actions."""
 
-    def __init__(self, args: argparse.Namespace) -> None:
+    def __init__(self, args: argparse.Namespace, ckpt_dir: str) -> None:
         import torch
 
         repo = _resolve_repo_v1()
         if str(repo) not in sys.path:
             sys.path.insert(0, str(repo))
-        # Before the chdir: a relative path means the folder the adapter checked.
-        ckpt_dir = _resolve_checkpoint(args.model, "OPENRAL_LINGBOT_VLA_CKPT")
         os.chdir(repo)  # configs/ + assets/ resolved relative to CWD
         os.environ["QWEN25_PATH"] = _resolve_qwen25()
 
@@ -946,8 +946,7 @@ def _serve(
     *,
     host: str,
     port: int,
-    model: str,
-    robo_name: str,
+    identity: dict[str, str],
 ) -> int:
     import msgpack
     import zmq
@@ -956,6 +955,7 @@ def _serve(
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{host}:{port}")
     print(f"[lingbot_vla2_server] serving on tcp://{host}:{port}", flush=True)
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
     running = True
     while running:
         raw = sock.recv()
@@ -964,7 +964,7 @@ def _serve(
         data = req.get("data", {}) or {}
         try:
             if endpoint == "ping":
-                reply: dict[str, Any] = {"ok": True, "model": model, "robo_name": robo_name}
+                reply: dict[str, Any] = {"ok": True, **identity}
             elif endpoint == "reset":
                 policy.reset(data.get("robo_name"))
                 reply = {"ok": True}
@@ -978,6 +978,7 @@ def _serve(
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:  # surface any sidecar-side fault to the client
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode_ndarray, use_bin_type=True))
     sock.close(linger=0)
     ctx.term()
@@ -1074,15 +1075,25 @@ def main(argv: list[str]) -> int:
             args.quantization, args.quantization_config, launcher="tools/lingbot_vla2_sidecar.py"
         )
         _load_pro_quant(args.pro_quant_module, launcher="tools/lingbot_vla2_sidecar.py")
-    # What the ping names; before the policy changes directory.
-    opened = _opened_checkpoint(
-        args.model,
-        "OPENRAL_LINGBOT_VLA_CKPT" if args.variant == "v1" else "OPENRAL_LINGBOT_VLA2_CKPT",
+    override_env = (
+        "OPENRAL_LINGBOT_VLA_CKPT" if args.variant == "v1" else "OPENRAL_LINGBOT_VLA2_CKPT"
     )
+    # Before the policy changes directory: a relative path means the folder the adapter checked.
+    opened = _opened_checkpoint(args.model, override_env)
+    ckpt_dir = _resolve_checkpoint(args.model, override_env)
+    if ckpt_dir != opened:  # a Hub repo: the snapshot folder is named after the commit
+        repo_id = opened.removeprefix("hf://").partition("@")[0]
+        opened = f"{repo_id}@{Path(ckpt_dir).name}"
     policy: _LingBotPolicy | _LingBotV1Policy = (
-        _LingBotV1Policy(args) if args.variant == "v1" else _LingBotPolicy(args)
+        _LingBotV1Policy(args, ckpt_dir) if args.variant == "v1" else _LingBotPolicy(args, ckpt_dir)
     )
-    return _serve(policy, host=args.host, port=args.port, model=opened, robo_name=args.robo_name)
+    identity = {
+        "model": opened,
+        "robo_name": args.robo_name,
+        "variant": args.variant,
+        "quantization": args.quantization,
+    }
+    return _serve(policy, host=args.host, port=args.port, identity=identity)
 
 
 if __name__ == "__main__":

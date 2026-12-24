@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -847,52 +848,119 @@ def _sidecar_client(skill: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     return backend
 
 
-@pytest.mark.parametrize("skill", _SIDECARS)
-def test_after_a_timeout_the_sidecar_is_checked_again(
-    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
-) -> None:
-    """Another sidecar took the port while a request waited, and got the next request."""
+@contextmanager
+def _sidecar(answers: list[tuple[float, bytes]]) -> Iterator[tuple[int, list[str]]]:
+    """A server that answers the next request with the next (delay, reply); the asked ops."""
     msgpack = pytest.importorskip("msgpack")
     zmq = pytest.importorskip("zmq")
-    backend = _sidecar_client(skill, monkeypatch)
-    backend._auto_spawn, backend._request_timeout_ms = False, 500
-    reply = zmq.Context.instance().socket(zmq.REP)
-    backend._port = reply.bind_to_random_port("tcp://127.0.0.1")
+    socket = zmq.Context.instance().socket(zmq.REP)
+    port = socket.bind_to_random_port("tcp://127.0.0.1")
+    asked: list[str] = []
+
+    def serve() -> None:
+        for delay, reply in answers:
+            if not socket.poll(5_000):
+                return
+            asked.append(msgpack.unpackb(socket.recv(), raw=False)["op"])
+            time.sleep(delay)
+            socket.send(reply)
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    try:
+        yield port, asked
+    finally:
+        worker.join(timeout=10)
+        socket.close(linger=0)
+
+
+def _identities(backend: Any) -> tuple[bytes, bytes, bytes]:
+    """A reply of the sidecar ``backend`` asks for, of another, and of one that is older."""
+    msgpack = pytest.importorskip("msgpack")
     names = {
         "model": f"{_REPO}@{_CHECKED}",
         "quantization": getattr(backend, "_quantization", ""),
         "subfolder": getattr(backend, "_transformer_subfolder", ""),
         "base": getattr(backend, "_base_pipeline", ""),
     }
-    asked: list[str] = []
+    replies = (
+        {"ok": True, "identity": names},
+        {"ok": True, "identity": {**names, "model": "another"}},
+        {"ok": True, **names},
+    )
+    ours, another, older = (msgpack.packb(reply, use_bin_type=True) for reply in replies)
+    return ours, another, older
 
-    def serve() -> None:
-        while reply.poll(5_000):
-            op = msgpack.unpackb(reply.recv(), raw=False)["op"]
-            asked.append(op)
-            if op == "slow":  # no answer in time
-                time.sleep(1.0)
-            answer = {**names, "model": "another"} if len(asked) == 5 else names
-            reply.send(msgpack.packb({"ok": True, **answer}, use_bin_type=True))
 
-    worker = threading.Thread(target=serve, daemon=True)
-    worker.start()
-    try:
-        backend._ensure_ready()
-        for _ in range(2):
+@pytest.mark.parametrize("skill", _SIDECARS)
+def test_after_a_timeout_the_sidecar_is_checked_again(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """Another sidecar took the port while a request waited, and got the next request."""
+    zmq = pytest.importorskip("zmq")
+    backend = _sidecar_client(skill, monkeypatch)
+    backend._auto_spawn, backend._request_timeout_ms = False, 500
+    ours, another, _ = _identities(backend)
+    answers = [(0.0, ours), (1.0, ours), *[(0.0, ours)] * 3, (1.0, ours), (0.0, another)]
+    with _sidecar(answers) as (backend._port, asked):
+        try:
+            backend._ensure_ready()
             with pytest.raises(zmq.error.Again):
                 backend._rpc({"op": "slow"})
             time.sleep(0.8)
-            if len(asked) < 4:
-                backend._ensure_ready()  # the same sidecar: it goes on
-                backend._ensure_ready()  # and is not asked again
-        with pytest.raises(ROSConfigError, match=r"serves .*another"):
+            for _ in range(2):  # the same sidecar: it goes on, after one ping
+                assert backend._rpc({"op": "frame"}) == {"ok": True}
+            with pytest.raises(zmq.error.Again):
+                backend._rpc({"op": "slow"})
+            time.sleep(0.8)
+            with pytest.raises(ROSConfigError, match=r"serves .*another"):
+                backend._rpc({"op": "frame"})
+        finally:
+            backend.close()
+    assert asked == ["ping", "slow", "ping", "frame", "frame", "slow", "ping"]
+
+
+@pytest.mark.parametrize("later", ["another", "older"])
+@pytest.mark.parametrize("skill", _SIDECARS)
+def test_an_answer_of_a_sidecar_that_came_between_two_frames_is_not_used(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str, later: str
+) -> None:
+    """The socket connects to the new one by itself, and no request had failed."""
+    backend = _sidecar_client(skill, monkeypatch)
+    backend._auto_spawn = False
+    ours, another, older = _identities(backend)
+    stranger = another if later == "another" else older
+    with _sidecar([(0.0, ours), (0.0, ours), (0.0, stranger), (0.0, stranger)]) as (port, asked):
+        backend._port = port
+        try:
             backend._ensure_ready()
-    finally:
-        backend.close()
-        worker.join(timeout=10)
-        reply.close(linger=0)
-    assert asked == ["ping", "slow", "ping", "slow", "ping"]
+            assert backend._rpc({"op": "frame"}) == {"ok": True}
+            with pytest.raises(ROSConfigError, match=r"another'|does not say what it loaded"):
+                backend._rpc({"op": "frame"})
+            with pytest.raises(ROSConfigError, match=r"another'|does not say what it loaded"):
+                backend._ensure_ready()  # what the next frame does: no frame for the stranger
+        finally:
+            backend.close()
+    assert asked == ["ping", "frame", "frame", "ping"]
+
+
+@pytest.mark.parametrize("skill", _SIDECARS)
+def test_a_first_ping_that_cannot_be_read_does_not_open_the_way(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """The socket was kept, and the next frame went out on it without a check."""
+    backend = _sidecar_client(skill, monkeypatch)
+    backend._auto_spawn = False
+    _, another, _ = _identities(backend)
+    with _sidecar([(0.0, b"\xc1"), (0.0, another)]) as (backend._port, asked):
+        try:
+            with pytest.raises(Exception):  # noqa: B017  # reason: msgpack's own error types
+                backend._ensure_ready()
+            with pytest.raises(ROSConfigError, match=r"serves .*another"):
+                backend._ensure_ready()
+        finally:
+            backend.close()
+    assert asked == ["ping", "ping"]
 
 
 @pytest.mark.parametrize("ends", [True, False], ids=["exits", "never answers"])
@@ -920,7 +988,8 @@ def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
     def serve() -> None:
         if reply.poll(20_000):
             reply.recv()
-            reply.send(msgpack.packb({"ok": True, "model": "another"}, use_bin_type=True))
+            answer = {"ok": True, "identity": {"model": "another"}}
+            reply.send(msgpack.packb(answer, use_bin_type=True))
 
     reply.bind(f"tcp://127.0.0.1:{port}")
     worker = threading.Thread(target=serve, daemon=True)

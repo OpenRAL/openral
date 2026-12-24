@@ -43,6 +43,10 @@ do not. One load online stores the list; files already in the cache are not down
 A robot without internet needs `HF_HUB_OFFLINE=1`, which loads the cache as it is, even if a
 file is missing.
 
+Stop the sidecars of the old version too, if any still run (a kept-alive Isaac scene, or one
+started by hand). Every reply of a sidecar now names what it loaded, and a sidecar that does
+not is refused.
+
 **Gated (OpenRAL Pro) rSkills.** `tools/rskill_publisher.py --publish --gated`
 publishes a premium rSkill to a public repo with Hugging Face **manual** access
 approval (any licence); the Hub's gating is the

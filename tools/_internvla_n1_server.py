@@ -12,7 +12,7 @@ velocity commands over ZMQ REP. Client: the ``internvla_n1`` policy adapter
 Wire protocol (msgpack, ZMQ REQ/REP):
   in : {"endpoint": "ping"}
        -> {"ok": True, "model": str, "family": "internvla_n1",
-           "quantization": str}
+           "revision": str | None, "quantization": str}
   in : {"endpoint": "reset"}                    -> {"ok": True}
   in : {"endpoint": "step", "data": {
             "rgb": <ndarray HxWx3 uint8>,
@@ -25,6 +25,7 @@ Wire protocol (msgpack, ZMQ REQ/REP):
            "pixel": [row, col] | None, "latency_ms": float}
   in : {"endpoint": "close"} / {"endpoint": "shutdown"} -> {"ok": True} (exits)
   on error -> {"error": str}
+Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
 
 Look-down is handled server-side: System-2 emitting ``[5]`` immediately
 re-steps the agent with ``look_down=True`` on the same frame (mirrors
@@ -382,6 +383,13 @@ def main() -> int:
     sock.bind(f"tcp://{args.host}:{args.port}")
     print(f"[internvla-n1-server] listening on tcp://{args.host}:{args.port}", flush=True)
 
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {
+        "family": "internvla_n1",
+        "model": args.model,
+        "revision": args.revision,
+        "quantization": args.quantization,
+    }
     running = True
     while running:
         req = msgpack.unpackb(sock.recv(), object_hook=_decode, raw=False)
@@ -391,10 +399,7 @@ def main() -> int:
             if endpoint == "ping":
                 reply: dict[str, Any] = {
                     "ok": True,
-                    "model": args.model,
-                    "revision": args.revision,
-                    "family": "internvla_n1",
-                    "quantization": args.quantization,
+                    **identity,
                 }
             elif endpoint == "reset":
                 agent.reset()
@@ -429,6 +434,7 @@ def main() -> int:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}
         except Exception as exc:  # server must reply, not die, on a bad frame
             reply = {"error": f"{type(exc).__name__}: {exc}"}
+        reply = {**reply, "identity": identity}
         sock.send(msgpack.packb(reply, default=_encode, use_bin_type=True))
 
     print("[internvla-n1-server] shutting down", flush=True)

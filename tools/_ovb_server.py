@@ -18,6 +18,7 @@ Wire protocol (msgpack dict in, msgpack dict out, ZMQ REQ/REP):
                                                          "elapsed_s": <float>}
     {"op": "shutdown"}                               -> {"ok": True}
 
+Every reply also carries ``"identity"``: what the sidecar loaded, as in the ping.
 On any exception the reply is ``{"ok": False, "error": <str>}``. The output is
 generated at the input's own size (``width``/``height`` set from the image).
 """
@@ -132,16 +133,17 @@ def main() -> int:
 
     sock = zmq.Context.instance().socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")
+    # In every reply: whoever asks may have meant the sidecar that was on this port before.
+    identity = {"model": args.model, "subfolder": args.subfolder, "base": args.base}
     print(f"[ovb-server] listening on tcp://{args.host}:{args.port}", flush=True)
     while True:
         req = msgpack.unpackb(sock.recv(), raw=False)
         op = req.get("op")
         try:
             if op == "ping":
-                loaded = {"model": args.model, "subfolder": args.subfolder, "base": args.base}
-                reply: dict[str, object] = {"ok": True, **loaded}
+                reply: dict[str, object] = {"ok": True, **identity}
             elif op == "shutdown":
-                sock.send(msgpack.packb({"ok": True}, use_bin_type=True))
+                sock.send(msgpack.packb({"ok": True, "identity": identity}, use_bin_type=True))
                 break
             elif op == "generate":
                 t = time.perf_counter()
@@ -151,7 +153,7 @@ def main() -> int:
                 reply = {"ok": False, "error": f"unknown op {op!r}"}
         except Exception as exc:
             reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        sock.send(msgpack.packb(reply, use_bin_type=True))
+        sock.send(msgpack.packb({**reply, "identity": identity}, use_bin_type=True))
     print("[ovb-server] shutting down", flush=True)
     return 0
 
