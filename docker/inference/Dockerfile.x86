@@ -76,7 +76,7 @@
 #
 # The base is the same CUDA image the builder uses, purely so this stage costs
 # no extra registry pull — nothing from the base is used beyond GNU find.
-FROM nvidia/cuda:13.0.0-cudnn-runtime-ubuntu24.04 AS manifests
+FROM nvidia/cuda:13.5.1-cudnn-runtime-ubuntu24.04 AS manifests
 
 COPY python/ /manifests/python/
 RUN find /manifests/python -type f ! -name pyproject.toml -delete \
@@ -84,7 +84,7 @@ RUN find /manifests/python -type f ! -name pyproject.toml -delete \
 
 # ── Stage 1: builder ─────────────────────────────────────────────────
 
-FROM nvidia/cuda:13.0.0-cudnn-runtime-ubuntu24.04 AS builder
+FROM nvidia/cuda:13.5.1-cudnn-runtime-ubuntu24.04 AS builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG ROS_DISTRO=jazzy
@@ -385,7 +385,7 @@ RUN ln -sfn /workspace/tools   /workspace/install/tools \
 
 # ── Stage 2: runtime-base ────────────────────────────────────────────
 
-FROM nvidia/cuda:13.0.0-runtime-ubuntu24.04 AS runtime-base
+FROM nvidia/cuda:13.5.1-runtime-ubuntu24.04 AS runtime-base
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG ROS_DISTRO=jazzy
