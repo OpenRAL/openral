@@ -127,7 +127,7 @@ class TestDerivedRuntimes:
         r = _empty(
             gpu=GpuProbeResult(
                 jetson=JetsonInfo(board="Jetson Orin Nano", tops=40.0, ram_gb=8.0),
-                backend="jtop",
+                backend="tegra-release",
             )
         )
         rt = r.derived_runtimes()

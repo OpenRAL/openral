@@ -174,11 +174,13 @@ hulls are at least 12 mm apart, so the pair is checked again.
 The cell runs a π0.5 OpenArm rSkill whose Hub id the operator supplies (for
 example a lerobot-format π0.5, ~8 GB BF16, three RGB views in, 35-step chunks
 of 16-D actions out). It is installed per host rather than shipped in
-`rskills/`. π0.5 derivatives carry PI's permissive-research terms, hence
-`--non-commercial` here and `OPENRAL_ALLOW_NONCOMMERCIAL=1` at load:
+`rskills/`. If its manifest says
+`license: gemma` (π0.5, commercial OK) nothing else is needed. If it says
+`permissive_research`, as π0.5 rSkills did before that label existed, add `--non-commercial`
+here; a commercial deployment also needs `OPENRAL_ALLOW_NONCOMMERCIAL=1` at load:
 
 ```bash
-openral rskill install <rskill_id> --non-commercial --yes
+openral rskill install <rskill_id> --yes
 openral rskill check <rskill_id> --robot robots/openarm/robot.yaml
 ```
 

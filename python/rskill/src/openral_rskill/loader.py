@@ -113,11 +113,18 @@ _NON_COMMERCIAL_TEXT = (
     "non-commercial weights",
     "Non-commercial weights loaded; ensure research-only deployment.",
 )
+#: Postures that allow, or may allow, commercial use on terms the operator has to accept.
 _RESTRICTED_LICENSE_TEXT = {
+    RSkillLicensePosture.LLAMA_2: (
+        "rskill.llama2_license",
+        "weights under the Llama 2 Community License (Acceptable Use Policy; a Meta license "
+        "above 700 million monthly users)",
+        "Llama 2 Community License. Comply with its Acceptable Use Policy and notice rules.",
+    ),
     RSkillLicensePosture.PROPRIETARY: (
         "rskill.proprietary_license",
         "weights under a vendor's own terms",
-        "Proprietary weights (e.g. SAM 3, Helix). Review and comply with the vendor's terms.",
+        "Vendor terms (e.g. SAM 3, Helix), often with banned uses. Review and comply with them.",
     ),
     RSkillLicensePosture.UNKNOWN: (
         "rskill.unknown_license",
@@ -147,7 +154,7 @@ def check_deployment_license(manifest: RSkillManifest) -> None:
 
     Raises:
         ROSConfigError: ``OPENRAL_COMMERCIAL_DEPLOYMENT`` is set, the license is
-            non-commercial, proprietary or unknown, and
+            non-commercial, Llama 2, proprietary or unknown, and
             ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
     """
     rSkill._check_license(manifest, commercial_use=commercial_deployment_from_env())
@@ -1092,11 +1099,11 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
 
         In a commercial deployment, refuses every posture that does not clear
         commercial use unless ``OPENRAL_ALLOW_NONCOMMERCIAL`` is ``"1"``: the
-        non-commercial ones (GR00T N1-N1.6, RLDX-1, π0.5), ``proprietary`` (vendor
-        terms, e.g. SAM 3) and ``unknown``. The block is driven by
+        non-commercial ones (GR00T N1-N1.6, RLDX-1), ``proprietary`` (vendor
+        terms, e.g. SAM 3), ``llama2`` and ``unknown``. The block is driven by
         ``license_blocks_loading``, so a new restricted posture is gated without a
-        branch here. Outside a commercial deployment ``proprietary`` and
-        ``unknown`` weights load with a warning.
+        branch here. Outside a commercial deployment ``proprietary``,
+        ``llama2`` and ``unknown`` weights load with a warning.
 
         Args:
             manifest: The rSkill manifest whose license to check.

@@ -1,0 +1,17 @@
+Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms
+Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms
+
+(The second line is the notice wording of the terms as modified on April 1, 2026. It names the
+same document.)
+
+The model weights this package contains or loads are a Model Derivative of Google's
+PaliGemma. A copy of the Gemma Terms of Use is in LICENSE_GEMMA.txt.
+
+Use restrictions. As a condition of using or distributing these weights, you must follow
+Section 3.2 of the Gemma Terms of Use: do not use them for the restricted uses in the Gemma
+Prohibited Use Policy (ai.google.dev/gemma/prohibited_use_policy), or in violation of
+applicable laws and regulations. If you pass these weights on, pass on this file,
+LICENSE_GEMMA.txt and these restrictions, and mark the files you modified.
+
+Weight files in this package that differ from the upstream checkpoint (fine-tuned, merged,
+converted or quantized) are modified files. The model card says what was changed.

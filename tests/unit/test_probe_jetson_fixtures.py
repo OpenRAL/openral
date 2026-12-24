@@ -1,4 +1,4 @@
-"""_probe_jetson fallback path — exercised against recorded real-device strings.
+"""_probe_jetson — exercised against recorded real-device strings.
 
 Replaces the legacy ``(8, 7) if "Orin" in board else (7, 2)``
 heuristic with an explicit per-SoC table and pins the mapping with
@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from openral_detect.probes.gpu import _probe_jetson
+from openral_detect.report import GpuProbeResult, JetsonInfo
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "jetson"
 
@@ -41,7 +42,13 @@ def test_probe_jetson_classifies_board(
     assert info is not None
     assert expected_board_keyword in info.board
     assert info.cuda_compute_capability == expected_cc
+    assert info.ram_gb > 0.0  # this host's memory, read from the kernel
     assert warnings == []
+
+
+def test_a_report_saved_with_the_former_jtop_backend_still_loads() -> None:
+    saved = GpuProbeResult(jetson=JetsonInfo(board="Jetson AGX Orin"), backend="jtop")
+    assert GpuProbeResult.model_validate_json(saved.model_dump_json()) == saved
 
 
 def test_thor_gets_blackwell_dtypes_including_nvfp4() -> None:

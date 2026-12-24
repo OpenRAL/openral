@@ -43,12 +43,13 @@ overrides = [
     { name = "egl-probe", marker = "python_full_version == '3.99.*'" },
     { name = "nvidia-cuda-nvrtc-cu12", marker = "platform_machine != 'aarch64' and sys_platform == 'linux'", specifier = "==12.8.93" },
     { name = "nvidia-cuda-nvrtc-cu12", marker = "platform_machine == 'aarch64' and sys_platform == 'linux'", specifier = "==12.9.86" },
-    { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.10,<2.11" },
+    { name = "quadprog", marker = "python_full_version == '3.99.*'" },
     { name = "torch", marker = "platform_machine != 'aarch64' and sys_platform == 'linux'", specifier = "<2.10" },
     { name = "torch", marker = "platform_machine == 'aarch64' and sys_platform == 'linux'", specifier = ">=2.13,<2.14", index = "https://download.pytorch.org/whl/cu130" },
-    { name = "torchvision", marker = "sys_platform != 'linux'", specifier = ">=0.25,<0.26" },
+    { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.10,<2.11" },
     { name = "torchvision", marker = "platform_machine != 'aarch64' and sys_platform == 'linux'", specifier = "<0.25" },
     { name = "torchvision", marker = "platform_machine == 'aarch64' and sys_platform == 'linux'", specifier = ">=0.28,<0.29", index = "https://download.pytorch.org/whl/cu130" },
+    { name = "torchvision", marker = "sys_platform != 'linux'", specifier = ">=0.25,<0.26" },
 ]
 
 [[package]]
@@ -1488,16 +1489,6 @@ wheels = [
 ]
 
 [[package]]
-name = "jetson-stats"
-version = "4.3.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "distro" },
-    { name = "smbus2" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a8/c1/0b24527991f60379a6ae270b772d0fb05f680e4607e3246862b27b2e8e2c/jetson-stats-4.3.2.tar.gz", hash = "sha256:2b033cb02b9d4cf70d13cdb915b5cf58b864a742d612704513e196943dc0a397", size = 118734, upload-time = "2025-03-19T14:48:41.577Z" }
-
-[[package]]
 name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
@@ -2926,7 +2917,7 @@ dependencies = [
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
     { name = "fastapi", specifier = ">=0.110" },
-    { name = "huggingface-hub", specifier = ">=0.20" },
+    { name = "huggingface-hub", specifier = ">=1.0" },
     { name = "msgpack", specifier = ">=1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = ">=4.9,<5" },
@@ -3020,9 +3011,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-jetson = [
-    { name = "jetson-stats" },
-]
 nvidia = [
     { name = "nvidia-ml-py" },
 ]
@@ -3032,7 +3020,6 @@ realsense = [
 
 [package.metadata]
 requires-dist = [
-    { name = "jetson-stats", marker = "extra == 'jetson'", specifier = ">=4.2" },
     { name = "nvidia-ml-py", marker = "extra == 'nvidia'", specifier = ">=12.560" },
     { name = "openral-cli", editable = "python/cli" },
     { name = "openral-core", editable = "python/core" },
@@ -3043,7 +3030,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyrealsense2", marker = "extra == 'realsense'", specifier = ">=2.55" },
 ]
-provides-extras = ["nvidia", "jetson", "realsense"]
+provides-extras = ["nvidia", "realsense"]
 
 [[package]]
 name = "openral-hal"
@@ -3196,7 +3183,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", specifier = ">=0.20" },
+    { name = "huggingface-hub", specifier = ">=1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "openral-core", editable = "python/core" },
     { name = "openral-observability", editable = "python/observability" },
@@ -3297,7 +3284,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", specifier = ">=0.20" },
+    { name = "huggingface-hub", specifier = ">=1.0" },
     { name = "imageio", extras = ["ffmpeg"], specifier = ">=2.34" },
     { name = "lerobot", specifier = ">=0.7.0" },
     { name = "numpy", specifier = ">=1.26" },
@@ -4504,26 +4491,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/da/68/c6e6f378f79dff83584ed18acae88c1de1ea56afc5ba9a2831ad3716083d/qpsolvers-4.12.0-py3-none-any.whl", hash = "sha256:30545f3eba98655a3c9410a071c70bb016e320a8d80a0c1a854aba00963b9b7f", size = 106752, upload-time = "2026-05-08T09:18:02.366Z" },
 ]
 
-[package.optional-dependencies]
-quadprog = [
-    { name = "quadprog" },
-]
-
-[[package]]
-name = "quadprog"
-version = "0.1.13"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9e/60/fb9b56d425c5b3495bb92683c28f954aedb609ae62f14c81a1b5621ad759/quadprog-0.1.13.tar.gz", hash = "sha256:9d6dd32f2762f29b840fb83741d11e527ddf48745f63b79caad0e530b4a6a0ff", size = 16883, upload-time = "2024-10-24T16:58:58.004Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/9a/70/d91d208ad6971c8831ec23b86dfc5c3ddd50a0d79c8da3156c5feaad4665/quadprog-0.1.13-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:cdae336347fc7488743739ad39943f60976ada74cacd0892f5d1503152359ced", size = 103941, upload-time = "2024-10-24T16:58:42.151Z" },
-    { url = "https://files.pythonhosted.org/packages/10/5e/de8d3911e44699abc4e3ce835e69c3db76525af8018026f9bce61be69a43/quadprog-0.1.13-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:8628ea1b1910c0fbfc828fca36ebc76a8c7352fdef782b5971aee1f4db08ba38", size = 95809, upload-time = "2024-10-24T16:58:43.729Z" },
-    { url = "https://files.pythonhosted.org/packages/20/64/72ae344963db87a15e8566b8c4f1408080ad5746c8e1c32f8d04911074bb/quadprog-0.1.13-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7e2cb007ecf649fb2a614a1954359d534682d7339c3834df30aee7321ae1f7bb", size = 534623, upload-time = "2024-10-24T16:58:44.787Z" },
-    { url = "https://files.pythonhosted.org/packages/47/11/4f8b99099215f6e7f2c8ca9756c590e561d1d3093fedb51a960dc609e347/quadprog-0.1.13-cp312-cp312-win_amd64.whl", hash = "sha256:d3d8d774d6436829ea4a11eeffe4a1a72375df17c9e9a7a48973372e64c826ad", size = 92523, upload-time = "2024-10-24T16:58:46.031Z" },
-]
-
 [[package]]
 name = "qwen-vl-utils"
 version = "0.0.14"
@@ -4677,7 +4644,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pynput" },
     { name = "pytest" },
-    { name = "qpsolvers", extra = ["quadprog"], marker = "extra == 'group-17-openral-workspace-robocasa'" },
+    { name = "qpsolvers", marker = "extra == 'group-17-openral-workspace-robocasa'" },
     { name = "scipy" },
     { name = "termcolor" },
     { name = "tqdm" },
@@ -4963,15 +4930,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81", size = 34031, upload-time = "2024-12-04T17:35:28.174Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274", size = 11050, upload-time = "2024-12-04T17:35:26.475Z" },
-]
-
-[[package]]
-name = "smbus2"
-version = "0.6.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/87/37/b3f7b501502c4915ba3819d1dc277bf3f5fae4a9d067caa4f502aaddd889/smbus2-0.6.1.tar.gz", hash = "sha256:2b043372abf8f6029a632c3aab36b641c5d5872b1cbad599fc68e17ac4fd90a5", size = 17274, upload-time = "2026-04-09T20:37:54.821Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/f2/c78a68bd739ac8fc608747cff73a4db3b19f3135658ed4e64374f6425cbf/smbus2-0.6.1-py2.py3-none-any.whl", hash = "sha256:650feeb27ca0ed58b07db4c10201c2a662c41305b7bf6e5fab9d888056f48180", size = 11767, upload-time = "2026-04-09T20:37:53.728Z" },
 ]
 
 [[package]]

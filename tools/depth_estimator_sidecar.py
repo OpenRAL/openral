@@ -74,10 +74,12 @@ def main() -> int:
     args = p.parse_args()
 
     from openral_rskill.loader import rSkill
+    from openral_rskill.quantization_gate import require_pro_for_manifest
 
     manifest = rSkill.from_yaml(args.manifest).manifest  # kind + license gate
     if manifest.kind != "depth_estimator":
         raise SystemExit(f"{args.manifest}: kind {manifest.kind!r}, not depth_estimator")
+    require_pro_for_manifest(manifest)
     runtime = str(getattr(manifest.runtime, "value", manifest.runtime))
     print(f"[depth-sidecar] {manifest.name} runtime={runtime} port={args.port}", flush=True)
     if runtime == "pytorch":

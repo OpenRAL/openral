@@ -211,7 +211,15 @@ def render_skill_md(manifest_path: Path) -> str:
         cap_lines.append(f"- **Embodiments:** {' · '.join(embod)}")
     cap_block = "\n".join(cap_lines) if cap_lines else "_See the manifest for capabilities._"
 
-    if weights_permissive or not m.get("weights_uri"):
+    if license_str == "gemma" and m.get("weights_uri"):
+        lic_block = (
+            "- **Code:** Apache-2.0.\n"
+            "- **Weights:** `gemma` — commercial use is allowed under the "
+            "[Gemma Terms of Use](https://ai.google.dev/gemma/terms), except for the uses its "
+            "[Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy) bans. "
+            "Passing the weights on requires passing on the terms and a notice."
+        )
+    elif weights_permissive or not m.get("weights_uri"):
         lic_block = (
             f"- **Code:** Apache-2.0.\n"
             f"- **Weights:** `{license_str or 'n/a'}` — permissive / commercial-use OK"

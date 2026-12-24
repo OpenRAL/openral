@@ -78,7 +78,7 @@ import structlog  # noqa: E402 — after sys.path fixup
 # tool share one canonical token/scope/ignore-patterns surface.
 from openral_cli._hf_publish import IGNORE_PATTERNS as _IGNORE_PATTERNS  # noqa: E402
 from openral_cli._hf_publish import ensure_private as _ensure_private_shared  # noqa: E402
-from openral_cli._hf_publish import refuse_device_bound_artifacts  # noqa: E402
+from openral_cli._hf_publish import license_files, refuse_device_bound_artifacts  # noqa: E402
 from openral_cli._hf_publish import resolve_token as _resolve_token_shared  # noqa: E402
 from openral_cli._rskill_doc_validator import (  # noqa: E402
     DocValidationReport,
@@ -485,7 +485,8 @@ def _publish(
     2. Re-fetch repo metadata and abort if the visibility does not match the
        requested mode (safety gate — catches a reused repo of the wrong kind);
        for ``gated``, set and verify manual gating here, before any upload.
-    3. Upload all files from ``skill_dir`` (excluding ``_IGNORE_PATTERNS``).
+    3. Upload the terms and notice the weights' license requires (``license_files``).
+    4. Upload all files from ``skill_dir`` (excluding ``_IGNORE_PATTERNS``).
 
     Args:
         skill_dir: Local rSkill directory containing ``rskill.yaml``.
@@ -550,6 +551,16 @@ def _publish(
     # whatever front-matter the in-tree README happens to have.
     log.info("rskill_publisher.uploading", skill_dir=str(skill_dir), repo_id=repo_id)
     try:
+        # Before the package itself, so it is never on the Hub without them.
+        for name, content in license_files(manifest.license.value).items():
+            if not (skill_dir / name).exists():  # the author's own copy wins
+                api.upload_file(
+                    path_or_fileobj=content,
+                    path_in_repo=name,
+                    repo_id=repo_id,
+                    repo_type="model",
+                    commit_message=f"docs: {name} for {manifest.name}",
+                )
         api.upload_folder(
             folder_path=str(skill_dir),
             repo_id=repo_id,

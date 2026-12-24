@@ -1,8 +1,7 @@
 ---
 language:
 - en
-license: other
-license_name: permissive-research
+license: gemma
 library_name: lerobot
 pipeline_tag: robotics
 tags:
@@ -15,7 +14,7 @@ tags:
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:makermods_metal
-- rskill-license:permissive_research
+- rskill-license:gemma
 - lora
 base_model:
 - lerobot/pi05_base
@@ -28,7 +27,7 @@ openral:
     and places it on a marked spot from a fixed table-facing and a wrist RGB view
     and the 7-D joint + gripper state, at 30 Hz in 50-step chunks of absolute joint
     positions (degrees in the checkpoint). The LoRA is merged into lerobot/pi05_base
-    at load. PI permissive-research base weights: commercial use needs a vendor agreement.'
+    at load. The base weights are under the Gemma Terms of Use.'
   model_family: pi05
   min_vram_gb: 9.5
   latency_ms: 500.0
@@ -149,7 +148,7 @@ above 100 clamps to fully open. Normalisation is QUANTILES (state and action).
 | --- | --- |
 | `name` | `OpenRAL/rskill-pi05-makermods_metal-pick_place` |
 | `version` | `0.1.0` |
-| `license` | `permissive_research` |
+| `license` | `gemma` |
 | `model_family` | `pi05` |
 | `weights_uri` / `base_weights_uri` | the LoRA / `lerobot/pi05_base`, both pinned |
 | `quantization` | `bf16` / `pytorch` (8.8 GiB peak measured; `min_vram_gb` 9.5) |
@@ -212,10 +211,23 @@ there (on real top-camera frames too), so the suite keeps layout A only.
 ## License
 
 - **Code:** this package Apache-2.0; openpi / lerobot Apache-2.0.
-- **Weights:** `permissive_research`. The LoRA and the dataset are Apache-2.0, but the
-  merged policy is built on Physical Intelligence's π0.5 base, which OpenRAL treats as
-  permissive research (CLAUDE.md §3). Commercial use needs an agreement with
-  Physical Intelligence.
+- **Weights:** `gemma`. The LoRA and the dataset are Apache-2.0; the merged
+  policy takes the terms of its π0.5 base (CLAUDE.md §3).
+  [openpi](https://github.com/Physical-Intelligence/openpi) ships an
+  Apache-2.0 LICENSE plus the [Gemma Terms of Use](https://ai.google.dev/gemma/terms)
+  (the backbone is Google's PaliGemma), and the lerobot π0.5 model cards say
+  `license: gemma`. Those terms permit commercial use. The label rests on these
+  sources and the OpenRAL maintainer's decision. Physical Intelligence has not
+  confirmed it.
+
+  What the Gemma terms ask of you:
+
+  - Do not use the weights for anything the
+    [Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy) bans, or
+    against the law.
+  - If you pass the weights on, or a model made from them, include a copy of the terms, a
+    `Notice` text file and these use restrictions, and mark the files you changed. The
+    published package carries `LICENSE_GEMMA.txt` and `Notice.txt` for this.
 
 ## See also
 

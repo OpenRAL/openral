@@ -44,7 +44,7 @@ uv run openral rskill new pi05-pick-cube
 - `--license` is any `RSkillLicensePosture` value: `apache-2.0 | mit | bsd |
   permissive_research | nvidia_non_commercial | nvidia_open_model |
   rlwrld_non_commercial | cc-by-nc-sa-4.0 | flux_non_commercial | apple-amlr |
-  lfm1.0 | openmdw-1.1 | proprietary | unknown`. Scaffolding with a
+  lfm1.0 | openmdw-1.1 | llama2 | gemma | proprietary | unknown`. Scaffolding with a
   non-commercial one needs nothing else; loading the skill afterwards needs
   `OPENRAL_ALLOW_NONCOMMERCIAL=1`.
 - The id is `<model>-<task>` (`<model>-<robot>-<task>` works too) and must name a
@@ -215,11 +215,17 @@ stamped into the model card.
   to `rskill search` and to everyone else, so step 7 fails for them. Visibility
   has no license gate; the manifest's license still binds: a commercial
   deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses a skill
-  whose license is non-commercial, proprietary or unknown
+  whose license is non-commercial, Llama 2, proprietary or unknown
   unless `OPENRAL_ALLOW_NONCOMMERCIAL=1`. `--gated` (exclusive with `--public`)
   publishes a premium rSkill: a public repo whose files sit behind Hugging Face
   manual access approval, set and verified before any upload. Other flags:
   `--fix-name`, `--token`.
+- **`license: gemma` packages carry the Gemma terms.** The publisher adds
+  `LICENSE_GEMMA.txt` and `Notice.txt`, which the Gemma Terms of Use require with every
+  distribution. Your own files of the same name win.
+- **`license: llama2` packages need two files from you.** The Llama 2 Community License
+  asks for a copy of the agreement and a `Notice` text file with Meta's attribution
+  notice. The publisher only warns; add both to the package.
 - **Provenance is not signed yet.** Sigstore signing is planned but not
   implemented, so `rSkill.from_pretrained` / `from_yaml` emit an
   `rskill.unverified_provenance` warning. Consumers can fail closed with

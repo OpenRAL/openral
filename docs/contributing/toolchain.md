@@ -53,6 +53,8 @@ OPENRAL_AUTO_INSTALL_DEPS=1 uv run --no-sync python -c \
   "from openral_sim._deps import ensure_backend_deps; ensure_backend_deps('robocasa_kitchen')"
 ```
 
+RoboCasa runs may print `no QP solver found on your system` from `qpsolvers`. That is expected: no scene here needs a solver, and the extra it suggests (`open_source_solvers`) brings back `quadprog`, which is GPL.
+
 Never hand-install `robocasa` or `robosuite`, and never run bare `uv sync --all-packages` on a RoboCasa env: it uninstalls the runtime-editable install and the matching robosuite. Repair with `just sync --group robocasa`, then the `ensure_backend_deps` line above.
 
 ## ROS 2

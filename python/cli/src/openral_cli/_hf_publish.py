@@ -12,6 +12,7 @@ ignore-pattern filtering (CLAUDE.md §1.13).
   an existing public repo).
 * ``IGNORE_PATTERNS`` — same secrets / build-artifact glob as
   ``rskill_publisher``.
+* ``license_files`` — the terms and notice a repo must carry for its weights' license.
 * ``refuse_device_bound_artifacts`` — refuses a folder holding a TensorRT engine
   (ADR-0139: an engine is compiled for one GPU and TensorRT version, so it is
   built on the target from ONNX, never published).
@@ -23,7 +24,9 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+import structlog
 from openral_core.exceptions import ROSConfigError
+from openral_core.schemas import RSkillLicensePosture
 
 if TYPE_CHECKING:
     from huggingface_hub import HfApi
@@ -32,9 +35,12 @@ __all__ = [
     "DEVICE_BOUND_SUFFIXES",
     "IGNORE_PATTERNS",
     "ensure_private",
+    "license_files",
     "refuse_device_bound_artifacts",
     "resolve_token",
 ]
+
+log = structlog.get_logger(__name__)
 
 # Artifacts compiled for one device: never uploaded to the Hub (ADR-0139).
 DEVICE_BOUND_SUFFIXES: Final[frozenset[str]] = frozenset({".engine", ".plan", ".trt"})
@@ -51,6 +57,35 @@ IGNORE_PATTERNS: Final[list[str]] = [
     ".DS_Store",
     "Thumbs.db",
 ]
+
+
+def license_files(license_id: str) -> dict[str, bytes]:
+    """Files a Hub repo must carry because of its weights' license: ``{file name: content}``.
+
+    The Gemma Terms of Use (section 3.1) require a copy of the terms, a "Notice" text file
+    and the use restrictions with every distribution. Every other license returns ``{}``;
+    for ``llama2`` a warning says which files the publisher must add by hand.
+
+    Args:
+        license_id: An ``RSkillLicensePosture`` value or a Hub card's ``license``.
+
+    Example:
+        >>> sorted(license_files("gemma"))
+        ['LICENSE_GEMMA.txt', 'Notice.txt']
+        >>> license_files("apache-2.0")
+        {}
+    """
+    if license_id == RSkillLicensePosture.LLAMA_2.value:
+        log.warning(
+            "hf_publish.license_files_needed",
+            license=license_id,
+            hint="The Llama 2 Community License must go out with the weights: add a copy of it "
+            "and a Notice text file with Meta's attribution notice (section 1.b).",
+        )
+    if license_id != RSkillLicensePosture.GEMMA.value:
+        return {}
+    folder = Path(__file__).parent / "licenses"
+    return {name: (folder / name).read_bytes() for name in ("LICENSE_GEMMA.txt", "Notice.txt")}
 
 
 def refuse_device_bound_artifacts(folder: Path) -> None:

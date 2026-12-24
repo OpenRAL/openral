@@ -22,6 +22,7 @@ from __future__ import annotations
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import RSkillManifest, SegmenterEngine
 from openral_rskill.loader import check_deployment_license
+from openral_rskill.quantization_gate import require_pro_for_manifest
 
 from openral_runner.backends.gstreamer.detector_factory import weights_source_from_manifest
 from openral_runner.backends.gstreamer.sam2_segmenter import Sam2Segmenter
@@ -68,6 +69,7 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
             f"kind:segmenter with a segmenter block (kind={manifest.kind!r})."
         )
     check_deployment_license(manifest)
+    dtype = require_pro_for_manifest(manifest)
     contract = manifest.segmenter
     backends: dict[SegmenterEngine, type[Sam2Segmenter]] = {
         SegmenterEngine.SAM2_HF: Sam2Segmenter,
@@ -86,7 +88,7 @@ def build_manifest_segmenter(manifest: RSkillManifest, *, device: str = "auto") 
     # makes `weights_uri` REQUIRED for `kind: segmenter`.
     return backend(
         model_id=manifest.name,
-        weights_source=weights_source_from_manifest(manifest),
+        weights_source=weights_source_from_manifest(manifest, dtype),
         max_prompt_points=contract.max_prompt_points,
         multimask=contract.multimask,
         min_mask_area_px=contract.min_mask_area_px,

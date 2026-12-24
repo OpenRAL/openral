@@ -32,7 +32,7 @@ from openral_observability import semconv
 from openral_runner.base import InferenceRunnerBase
 from opentelemetry import trace
 
-from openral_sim.factory import make_env, make_policy, make_robot
+from openral_sim.factory import _MOCK_POLICY_IDS, make_env, make_policy, make_robot
 from openral_sim.policy import policy_needs_observation_next
 from openral_sim.rollout import (
     DEFAULT_SUCCESS_KEY,
@@ -1040,7 +1040,6 @@ class SimRunner(InferenceRunnerBase):
 # ── rSkill / RNG / viewer helpers ────────────────────────────────────────────
 
 
-_MOCK_POLICY_IDS = frozenset({"zero", "random"})
 _MOCK_PLACEHOLDER_URI = "placeholder"
 
 

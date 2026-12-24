@@ -17,6 +17,7 @@ import importlib.util
 import sys
 import types
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -652,3 +653,58 @@ def test_publish_gated_aborts_without_uploading(
     assert api.update_repo_settings.called is settings_called
     api.upload_folder.assert_not_called()
     api.upload_file.assert_not_called()
+
+
+def _published_files(
+    publisher: types.ModuleType, skill_dir: Path
+) -> tuple[dict[str, Any], list[str]]:
+    """Publish ``skill_dir`` against a recording HfApi; the uploaded files and the call order."""
+    manifest = publisher._validate_manifest(skill_dir)
+    api = _fake_api([types.SimpleNamespace(private=True)])
+    with patch.dict(
+        sys.modules, {"huggingface_hub": types.SimpleNamespace(HfApi=MagicMock(return_value=api))}
+    ):
+        publisher._publish(skill_dir, manifest, "hf_test")
+    uploads = {
+        c.kwargs["path_in_repo"]: c.kwargs["path_or_fileobj"] for c in api.upload_file.mock_calls
+    }
+    return uploads, [c[0] for c in api.mock_calls]
+
+
+def test_publish_adds_the_gemma_terms_and_notice_before_the_package(
+    publisher: types.ModuleType,
+) -> None:
+    uploads, order = _published_files(publisher, _REPO_ROOT / "rskills" / "pi05-libero-int8")
+    assert set(uploads) == {"LICENSE_GEMMA.txt", "Notice.txt", "README.md"}
+    # The sentence section 3.1 of the terms requires, word for word.
+    assert (
+        b"Gemma is provided under and subject to the Gemma Terms of Use found at "
+        b"ai.google.dev/gemma/terms" in uploads["Notice.txt"]
+    )
+    assert b"Section 3: DISTRIBUTION AND RESTRICTIONS" in uploads["LICENSE_GEMMA.txt"]
+    card = uploads["README.md"].decode()
+    assert "\nlicense: gemma\n" in card and "license_name" not in card
+    assert order.index("upload_file") < order.index("upload_folder")
+
+
+def test_publish_keeps_the_authors_own_notice_and_adds_none_for_other_licenses(
+    publisher: types.ModuleType, tmp_path: Path
+) -> None:
+    text = _VALID_MANIFEST_YAML.replace("license: apache-2.0", "license: gemma")
+    skill_dir = _write_skill_dir(tmp_path, manifest_text=text)
+    (skill_dir / "Notice.txt").write_text("our own notice")
+    uploads, _ = _published_files(publisher, skill_dir)
+    assert set(uploads) == {"LICENSE_GEMMA.txt", "README.md"}
+    uploads, _ = _published_files(publisher, _REPO_ROOT / "rskills" / "act-aloha")
+    assert set(uploads) == {"README.md"}
+
+
+def test_publishing_llama2_weights_says_which_license_files_are_missing(
+    publisher: types.ModuleType, events_of: Any
+) -> None:
+    """Meta's agreement and notice are not in this repo, so the author has to add them."""
+    events = events_of("openral_cli._hf_publish.log")
+    _published_files(publisher, _REPO_ROOT / "rskills" / "openvla-oft-simpler-widowx-nf4")
+    assert [(e["event"], e["license"]) for e in events] == [
+        ("hf_publish.license_files_needed", "llama2")
+    ]
