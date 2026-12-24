@@ -261,10 +261,13 @@ def _rgb_image(value: Any, *, name: str) -> NDArray[np.uint8]:
 def _build_lingbot_va_a1(env_cfg: Any) -> _LingBotVaA1Adapter:
     from openral_sim.policies._policy_loading import load_manifest_for_spec
 
+    manifest = load_manifest_for_spec(env_cfg.vla)
     # The model runs in the operator-started LingBot server at bf16; OpenRAL
     # cannot change its precision, so any other request fails here.
     require_supported_dtype(
-        resolve_quant_plan(env_cfg.vla, load_manifest_for_spec(env_cfg.vla)),
+        resolve_quant_plan(
+            env_cfg.vla, manifest, checkpoint=getattr(manifest, "weights_uri", None)
+        ),
         frozenset({"bf16"}),
         "lingbot_va_a1",
     )

@@ -1,7 +1,7 @@
 ---
 name: openvla-oft-simpler-widowx-nf4
 description: >-
-  S1 Vision-Language-Action policy. Capabilities: pick, place on object. OpenVLA-OFT (RLinf, PPO on ManiSkill3 PutOnPlateInScene25) WidowX bridge policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded in-process via transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. MIT license. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
+  S1 Vision-Language-Action policy. Capabilities: pick, place on object. OpenVLA-OFT (RLinf, PPO on ManiSkill3 PutOnPlateInScene25) WidowX bridge policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded in-process via transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. Llama 2 Community License. Discovery view of an OpenRAL rSkill — NOT directly runnable by an agent harness; it runs via rSkill.from_pretrained + the robot HAL.
 metadata:
   openral_rskill: true            # generated discovery view of an rSkill
   schema_version: 0.1
@@ -25,7 +25,7 @@ metadata:
   n_action_steps: 8
   latency_budget: {per_chunk_ms: 2000.0}
   license_code: Apache-2.0
-  license_weights: mit
+  license_weights: llama2   # NOT permissive — see License section
   weights_uri: hf://RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood@3697bf84eaa7a7c6072e07b9451ca4c780cf7bed
   source_repo: hf://RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood
   paper_url: https://huggingface.co/RLinf/RLinf-OpenVLAOFT-PPO-ManiSkill3-25ood
@@ -41,7 +41,7 @@ metadata:
 
 ## What it is
 
-An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). OpenVLA-OFT (RLinf, PPO on ManiSkill3 PutOnPlateInScene25) WidowX bridge policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded in-process via transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. MIT license.
+An OpenRAL **Vision-Language-Action policy** (`role: s1`, `kind: vla`). OpenVLA-OFT (RLinf, PPO on ManiSkill3 PutOnPlateInScene25) WidowX bridge policy, evaluated on SimplerEnv WidowX carrot-on-plate. Loaded in-process via transformers custom-code (trust_remote_code), NF4 for 8 GB hosts. Llama 2 Community License.
 
 ## Capabilities
 
@@ -61,7 +61,7 @@ this file. Execution always goes through the OpenRAL loader and the robot HAL.
 ## License
 
 - **Code:** Apache-2.0.
-- **Weights:** `mit` — permissive / commercial-use OK
+- **Weights:** `llama2` — **NOT** fully permissive. The loader surfaces this posture and enforces the non-commercial guard (`OPENRAL_ALLOW_NONCOMMERCIAL=1`) where applicable. Commercial use may require a separate upstream agreement. This is third-party weight lineage; OpenRAL's own code is Apache-2.0.
 
 ## How to actually run it (not via an agent harness)
 

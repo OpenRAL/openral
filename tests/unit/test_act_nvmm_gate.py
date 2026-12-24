@@ -13,9 +13,14 @@ from __future__ import annotations
 import importlib.util
 
 import pytest
+from openral_rskill.backend_registry import load_pro_module
 from openral_sim.policies.act import _maybe_build_act_nvmm
 
 _HAS_TENSORRT = importlib.util.find_spec("tensorrt") is not None
+_needs_no_pro = pytest.mark.skipif(
+    load_pro_module("act_nvmm")[0] is not None,
+    reason="OpenRAL Pro's ACT engine is installed; this asserts its absence",
+)
 
 
 def test_flag_off_is_host_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,12 +60,25 @@ def test_no_tensorrt_is_host_path(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@_needs_no_pro
 @pytest.mark.skipif(not _HAS_TENSORRT, reason="needs tensorrt to reach the Pro-module lookup")
 def test_tensorrt_without_pro_modules_is_host_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENRAL_ACT_TRT", "1")
     monkeypatch.setenv("OPENRAL_ACT_DEVICE_ONNX", "act_device.onnx")
-    monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: ())
     assert (
         _maybe_build_act_nvmm(None, "lerobot/act_aloha_sim_transfer_cube_human", "cuda:0", None)
         is None
     )
+
+
+@_needs_no_pro
+def test_an_onnx_that_cannot_run_does_not_stop_the_host_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its license matters once it would load: with TensorRT and the Pro modules."""
+    monkeypatch.setenv("OPENRAL_ACT_TRT", "1")
+    monkeypatch.setenv("OPENRAL_ACT_DEVICE_ONNX", "act_device.onnx")
+    monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
+    monkeypatch.delenv("OPENRAL_ALLOW_NONCOMMERCIAL", raising=False)
+    repo = "lerobot/act_aloha_sim_transfer_cube_human"
+    assert _maybe_build_act_nvmm(None, repo, "cuda:0", None) is None

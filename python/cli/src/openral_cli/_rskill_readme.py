@@ -54,6 +54,8 @@ _LICENSE_MAP: dict[RSkillLicensePosture, tuple[str, str | None]] = {
     RSkillLicensePosture.APPLE_AMLR: ("other", "apple-amlr"),
     RSkillLicensePosture.LFM_OPEN_1_0: ("other", "lfm1.0"),
     RSkillLicensePosture.OPENMDW_1_1: ("other", "openmdw-1.1"),
+    RSkillLicensePosture.LLAMA_2: ("llama2", None),
+    RSkillLicensePosture.GEMMA: ("gemma", None),
     RSkillLicensePosture.PROPRIETARY: ("other", "proprietary"),
     RSkillLicensePosture.UNKNOWN: ("other", None),
 }

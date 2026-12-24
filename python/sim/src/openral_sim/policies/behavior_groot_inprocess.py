@@ -248,7 +248,7 @@ def build_behavior_groot_inprocess_policy(
 
     spec = env_cfg.vla
     device = resolve_device(spec)
-    plan = resolve_quant_plan(spec, manifest, default="nf4")
+    plan = resolve_quant_plan(spec, manifest, default="nf4", checkpoint=f"local://{checkpoint}")
     require_supported_dtype(plan, frozenset({"nf4", "fp32", "none"}), "gr00t_b1k (inprocess)")
     quantize_scope = str(plan.extra.get("quantize_scope", "model")).lower()
     requested_min = plan.extra.get("nf4_min_params")

@@ -37,12 +37,14 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import torch
 from huggingface_hub import HfApi, get_token, snapshot_download
-from openral_cli._hf_publish import refuse_device_bound_artifacts
+from openral_cli._hf_publish import license_files, published_file, refuse_device_bound_artifacts
+from openral_cli._rskill_readme import _parse_frontmatter
 from safetensors.torch import save_file
 
 
@@ -490,6 +492,39 @@ def _copy_source_config(source_repo: str, out_dir: Path, *, loader: str) -> None
             shutil.copy(src, out_dir / src.name)
 
 
+def _add_license_files(
+    out_dir: Path, published: Callable[[str], bytes | None] = lambda name: None
+) -> None:
+    """Add the terms and notice the source's license requires, read from its model card.
+
+    ``_copy_source_config`` put the card (``README.md``) in ``out_dir``. The upload is a
+    modified copy of the weights, so the Gemma terms apply to it as well. Every pi0,
+    pi0-FAST and pi0.5 checkpoint is built on Gemma and every OpenVLA one on Llama 2,
+    whatever its card says. This adds terms; it does not lift a stricter license of the author.
+    ``published`` reads what the target repo already has, which the upload would replace.
+    """
+    card = out_dir / "README.md"
+    declared = _parse_frontmatter(card.read_text(encoding="utf-8")) if card.exists() else {}
+    license_id = str(declared.get("license") or "")
+    config = out_dir / "config.json"
+    policy = json.loads(config.read_text()) if config.exists() else {}
+    family = str(policy.get("type") or policy.get("model_type") or "")  # lerobot, transformers
+    real = {"pi0": "gemma", "pi0_fast": "gemma", "pi05": "gemma", "openvla": "llama2"}.get(
+        family, license_id
+    )
+    if real != license_id:
+        print(
+            f"[quantize] WARNING: the source declares license {license_id or '(none)'!r}, but "
+            f"{family} weights are {real!r}. Correct the target's card, unless the author "
+            "states no license or a stricter one: then the target stays non-commercial.",
+            flush=True,
+        )
+        license_id = real
+    for name, content in license_files(license_id, out_dir, published).items():
+        (out_dir / name).write_bytes(content)
+        print(f"[quantize] added {name} (license: {license_id})", flush=True)
+
+
 def _auto_map_modules(out_dir: Path) -> set[str]:
     """Collect every ``trust_remote_code`` module file referenced by an ``auto_map``.
 
@@ -735,6 +770,11 @@ def main() -> int:
             metadata_source_revision=args.metadata_source_revision,
         )
         _copy_source_config(args.source, out_dir, loader=args.loader)
+        if args.skip_upload:
+            _add_license_files(out_dir)
+        else:
+            api = HfApi(token=token)
+            _add_license_files(out_dir, lambda name: published_file(api, args.target, name))
         # Stamp the bnb quantization_config so the Hub auto-tags the mirror
         # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
         # which brings the source's bf16 config.json into the staging dir.

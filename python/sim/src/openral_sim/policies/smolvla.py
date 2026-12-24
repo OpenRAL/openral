@@ -37,7 +37,6 @@ from openral_rskill._vla_core import (
     resolve_camera_keys,
     resolve_device,
     resolve_image_preprocessing,
-    resolve_rskill_repo_revision,
     resolve_state_dim,
     rtc_enabled_in_extra,
     run_inference,
@@ -45,7 +44,11 @@ from openral_rskill._vla_core import (
 )
 from openral_rskill.backend_registry import maybe_attach_pro_hooks, require_pro_module
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import (
     lazy_import_lerobot,
     load_manifest_for_spec,
@@ -619,7 +622,6 @@ def _build_smolvla(env_cfg: Any) -> _SmolVLAAdapter:
         torch, make_pre_post_processors = lazy_import_lerobot("SmolVLA")
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="SmolVLA")
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
         raise ROSConfigError(
@@ -631,7 +633,9 @@ def _build_smolvla(env_cfg: Any) -> _SmolVLAAdapter:
 
     # SmolVLA runs its checkpoint-native split (bf16 VLM backbone, fp32 action
     # path, pinned below); there is no cast or packing path for any other dtype.
-    require_supported_dtype(resolve_quant_plan(spec, manifest), frozenset({"bf16"}), "smolvla")
+    plan = resolve_quant_plan(spec, manifest)
+    require_supported_dtype(plan, frozenset({"bf16"}), "smolvla")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="SmolVLA")
 
     # ``SmolVLAPolicy.from_pretrained`` allocates the full graph on CPU,
     # downloads + mmaps the safetensors, and (cold HF connection) HEAD-

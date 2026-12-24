@@ -26,6 +26,8 @@ def keep_gl_context() -> Iterator[None]:
     again: robosuite 1.4's camera pictures come out wrong, with no error, without it. When EGL
     refuses it, because another thread closed or bound it in the meantime, a warning gives the
     reason and the thread is left with none. An error of the block itself always arrives.
+    When mujoco refuses the OpenGL backend (``MUJOCO_GL`` and ``PYOPENGL_PLATFORM`` disagree)
+    there is nothing to keep, and the block's own render reports the fault.
 
     Limit: OSMesa cannot tell whether a context still exists. One that another thread closed
     while it was current here is read after it was freed, and that can segfault. So close a
@@ -36,18 +38,24 @@ def keep_gl_context() -> Iterator[None]:
         >>> with keep_gl_context():  # doctest: +SKIP
         ...     frame = renderer.render()
     """
-    from mujoco.rendering.classic import gl_context  # noqa: PLC0415  # reason: optional sim dep
-
-    backend = {
-        "mujoco.osmesa": _osmesa_restore,
-        "mujoco.egl": _egl_restore,
-        "mujoco.glfw": _glfw_restore,
-    }.get(getattr(gl_context, "GLContext", keep_gl_context).__module__)
-    restore = backend() if backend is not None else lambda: None
+    restore: Callable[[], None] | None = None
+    try:
+        from mujoco.rendering.classic import gl_context  # noqa: PLC0415  # reason: optional sim dep
+    except ImportError as exc:
+        log.debug("hal.no_gl_backend", reason=str(exc))  # the block's own render reports it
+    else:
+        backend = {
+            "mujoco.osmesa": _osmesa_restore,
+            "mujoco.egl": _egl_restore,
+            "mujoco.glfw": _glfw_restore,
+        }.get(getattr(gl_context, "GLContext", keep_gl_context).__module__)
+        if backend is not None:
+            restore = backend()
     try:
         yield
     finally:
-        restore()
+        if restore is not None:
+            restore()
 
 
 def _osmesa_restore() -> Callable[[], None]:

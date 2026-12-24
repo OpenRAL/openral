@@ -22,6 +22,8 @@ import structlog
 from openral_core.exceptions import ROSRuntimeError
 from openral_core.schemas import QuantizationConfig
 
+from openral_rskill.quantization_gate import require_pro_for_onnx
+
 if TYPE_CHECKING:
     import onnxruntime as ort  # type: ignore[import-untyped]  # reason: onnxruntime ships no py.typed marker
 
@@ -115,10 +117,13 @@ class ONNXRuntime:
         Raises:
             ROSRuntimeError: If the file does not exist or the session cannot
                 be created.
+            ROSConfigError: The model stores weights of 8 bits or fewer and OpenRAL Pro
+                is not installed (ADR-0123).
         """
         p = Path(path)
         if not p.exists():
             raise ROSRuntimeError(f"ONNXRuntime: model file not found at '{p}'.")
+        require_pro_for_onnx(p, what="ONNXRuntime")
         ort = _import_ort()
         providers = _CUDA_PROVIDERS if self._device.startswith("cuda") else _CPU_PROVIDERS
         try:

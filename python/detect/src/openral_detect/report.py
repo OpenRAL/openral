@@ -153,7 +153,7 @@ class JetsonInfo(BaseModel):
     """An NVIDIA Jetson SoC (Orin Nano / NX / AGX, Xavier NX / AGX)."""
 
     board: str
-    soc: str = ""
+    soc: str = ""  # not probed
     jetpack_version: str = ""
     tops: float = 0.0
     ram_gb: float = 0.0
@@ -161,7 +161,7 @@ class JetsonInfo(BaseModel):
     cuda_toolkit_version: str | None = None
     tensorrt_version: str | None = None
     supported_dtypes: list[QuantizationDtype] = Field(default_factory=list)
-    power_mode: str = ""
+    power_mode: str = ""  # not probed
 
 
 class AppleSiliconInfo(BaseModel):
@@ -177,7 +177,7 @@ GpuBackend = Literal[
     "nvml",
     "nvidia-smi",
     "lspci",
-    "jtop",
+    "jtop",  # no longer produced; reports saved by 0.4 and older still load
     "tegra-release",
     "system_profiler",
     "none",

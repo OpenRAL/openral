@@ -25,29 +25,24 @@ from typing import Any, NamedTuple
 import structlog
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import QuantizationDtype
+from openral_rskill._vla_core import (
+    local_snapshot_dir,
+    resolve_rskill_repo_revision,
+    split_repo_revision,
+)
+from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
+    _cached_snapshot,
+    _opened_weights_present,
+    manifest_checkpoints,
     pro_quantization_installed,
+    require_own_files,
     require_pro_for_checkpoint,
     require_pro_for_dtype,
 )
+from openral_rskill.weight_files import WEIGHTS_FILE, Loader, standard_weight_files
 
 log = structlog.get_logger(__name__)
-
-
-WEIGHTS_FILE = "model.safetensors"
-"""The single-file transformers / lerobot checkpoint layout."""
-
-WEIGHTS_INDEX_FILE = "model.safetensors.index.json"
-"""The sharded layout's index (``save_pretrained`` above its shard size): ``weight_map`` names
-each tensor's shard file."""
-
-
-def _shards_from_index(index_path: str) -> list[str]:
-    """Shard file names listed in a ``model.safetensors.index.json``, in first-seen order."""
-    weight_map = json.loads(Path(index_path).read_text()).get("weight_map")
-    if not isinstance(weight_map, dict) or not weight_map:
-        raise ROSConfigError(f"{index_path}: no 'weight_map' to name the checkpoint shards")
-    return list(dict.fromkeys(str(v) for v in weight_map.values()))
 
 
 def resolve_weights_files(repo_id: str, *, revision: str | None = None) -> list[str]:
@@ -71,13 +66,11 @@ def resolve_weights_files(repo_id: str, *, revision: str | None = None) -> list[
     """
     candidate = Path(repo_id)
     if candidate.is_dir():
-        if (candidate / WEIGHTS_FILE).is_file():
-            return [str(candidate / WEIGHTS_FILE)]
-        if (candidate / WEIGHTS_INDEX_FILE).is_file():
-            return [
-                str(candidate / shard)
-                for shard in _shards_from_index(str(candidate / WEIGHTS_INDEX_FILE))
-            ]
+        names = standard_weight_files(
+            lambda name: (candidate / name).is_file(), lambda name: (candidate / name).read_bytes()
+        )
+        if names:
+            return [str(candidate / name) for name in names]
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
     from openral_rskill._vla_core import hf_download_cached_first
@@ -93,14 +86,15 @@ def resolve_weights_files(repo_id: str, *, revision: str | None = None) -> list[
             )
         )
 
-    try:
-        return [_fetch(WEIGHTS_FILE)]
-    except EntryNotFoundError as single_file_missing:
+    def _exists(filename: str) -> bool:
         try:
-            index_path = _fetch(WEIGHTS_INDEX_FILE)
+            _fetch(filename)
         except EntryNotFoundError:
-            raise single_file_missing from None
-    return [_fetch(shard) for shard in _shards_from_index(index_path)]
+            return False
+        return True
+
+    names = standard_weight_files(_exists, lambda name: Path(_fetch(name)).read_bytes())
+    return [_fetch(name) for name in names or [WEIGHTS_FILE]]  # neither: the Hub's own error
 
 
 def peek_safetensors_keys(repo_id: str, *, revision: str | None = None) -> set[str] | None:
@@ -127,14 +121,15 @@ def peek_safetensors_keys(repo_id: str, *, revision: str | None = None) -> set[s
         downloaded / parsed (caller falls back to a full ``reset_parameters`` walk).
     """
     try:
-        from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+        import httpx
+        from huggingface_hub.errors import EntryNotFoundError
         from safetensors import safe_open
     except ImportError:  # pragma: no cover
         return None
 
     try:
         paths = resolve_weights_files(repo_id, revision=revision)
-    except (EntryNotFoundError, RepositoryNotFoundError, OSError, ROSConfigError):
+    except (EntryNotFoundError, httpx.HTTPError, OSError, ROSConfigError):
         return None
 
     keys: set[str] = set()
@@ -579,6 +574,14 @@ class QuantPlan(NamedTuple):
             what ``RSkillManifest.weights_uri_for`` returns for it; ``None`` =
             load the manifest's ``weights_uri`` (quantizing it at load when
             ``quantize``).
+        weights: The checkpoint :func:`resolve_quant_plan` checked, at the commit it checked
+            (``CheckedCheckpoint.source``). An adapter loads this one, through
+            :func:`checkpoint_to_load`; ``None`` from ``plan_quantization``.
+        base_weights: The same for the base model under an adapter
+            (``manifest.base_weights_uri``).
+        finished: ``False`` when that check could not read every weight file; then
+            :func:`finish_check` has to, on what the adapter opens.
+        loader: Whose rule names those files, as in ``require_pro_for_checkpoint``.
     """
 
     dtype: str | None
@@ -586,6 +589,10 @@ class QuantPlan(NamedTuple):
     source: str
     extra: Mapping[str, Any]
     variant_weights_uri: str | None = None
+    weights: str | None = None
+    base_weights: str | None = None
+    finished: bool = True
+    loader: Loader = "transformers"
 
 
 def quantization_extra(manifest: Any | None) -> Mapping[str, Any]:
@@ -766,26 +773,34 @@ def resolve_quant_plan(
     manifest: Any | None = None,
     *,
     default: str | None = None,
+    checkpoint: str | None = None,
+    loader: Loader = "transformers",
 ) -> QuantPlan:
     """Resolve one load's quantization, refusing sub-16-bit weights without OpenRAL Pro.
 
     :func:`plan_quantization` (precedence: ``$OPENRAL_QUANTIZATION_DTYPE``,
     ``spec.quantization``, ``spec.extra["dtype"]``, the manifest, ``default``),
-    then the ADR-0123 checks: a resolved dtype of 8 bits or fewer, or a
-    ``spec.weights_uri`` or manifest checkpoint carrying a ``quantization_config``,
-    needs the OpenRAL Pro quantization package.
+    then the ADR-0123 checks: a resolved dtype of 8 bits or fewer, or a checkpoint the
+    adapter loads whose config or stored tensors are quantized, needs the OpenRAL Pro
+    quantization package.
 
     Args:
         spec: The ``VLASpec`` for this run.
         manifest: The resolved ``RSkillManifest``, when the caller has one.
         default: Fallback token when no source declares a dtype.
+        checkpoint: The checkpoint the adapter opens, when that is not the selected
+            variant's pack or what ``resolve_rskill_to_hf_with_revision`` returns
+            (a ``model_id`` override, a machine-local directory, ``source_repo``).
+        loader: Whose rule names the weight files the adapter opens.
 
     Returns:
-        A :class:`QuantPlan`.
+        A :class:`QuantPlan`. Its ``weights`` / ``base_weights`` are what to load: the commit
+        that was checked, where the manifest names a branch or no revision.
 
     Raises:
         ROSConfigError: Sub-16-bit weights requested, or a quantized checkpoint,
-            and OpenRAL Pro's quantization module is not installed.
+            and OpenRAL Pro's quantization module is not installed; or the selected variant
+            has its own weights and the manifest describes others (``require_own_files``).
     """
     plan = plan_quantization(spec, manifest, default=default)
     what = (
@@ -794,18 +809,120 @@ def resolve_quant_plan(
         else f"policy {getattr(spec, 'id', '?')!r}"
     )
     require_pro_for_dtype(plan.dtype, what=what)
-    # ``spec.weights_uri`` is often only the rSkill package; the checkpoint the
-    # adapter actually loads is the selected variant's pack, else the manifest's
-    # ``weights_uri`` / ``source_repo``.
-    for source in (
-        getattr(spec, "weights_uri", None),
-        plan.variant_weights_uri
-        or getattr(manifest, "weights_uri", None)
-        or getattr(manifest, "source_repo", None),
-    ):
-        if isinstance(source, str) and source:
-            require_pro_for_checkpoint(source, what=what)
-    return plan
+    # Only what is loaded: with a manifest, ``spec.weights_uri`` is a reference to the rSkill
+    # and its checkpoint is the selected variant's pack, the weights an installed skill
+    # carries, or the manifest's, plus the base model under an adapter.
+    reference = str(getattr(spec, "weights_uri", None) or "")
+    if manifest is None:
+        sources = [checkpoint or reference]
+    else:
+        bundled = bundled_weights_dir(reference) if reference else None
+        default_weights = str(bundled) if bundled is not None else manifest.weights_uri
+        variant = plan.variant_weights_uri
+        sources = manifest_checkpoints(manifest, checkpoint or variant or default_weights)
+        if variant is not None and checkpoint in (None, variant) and not plan.quantize:
+            require_own_files(
+                manifest, variant, default_weights, getattr(spec, "extra", None) or {}
+            )
+        if checkpoint and plan.variant_weights_uri not in (None, checkpoint) and not plan.quantize:
+            log.warning(
+                "quantization.variant_weights_not_loaded",
+                skill=getattr(manifest, "name", None),
+                dtype=plan.dtype,
+                variant=plan.variant_weights_uri,
+                loaded=checkpoint,
+            )
+    # Under an adapter the first source is the adapter, whatever else its folder holds.
+    rules: list[Loader] = [loader] if len(sources) == 1 else ["transformers", loader]
+    checked = [
+        require_pro_for_checkpoint(source, what=what, loader=rule)
+        for source, rule in zip(sources, rules, strict=False)
+        if source
+    ]
+    return plan._replace(
+        weights=checked[0].source if checked else None,
+        base_weights=checked[1].source if len(checked) > 1 else None,
+        finished=all(check.finished for check in checked),
+        loader=loader,
+    )
+
+
+def finish_check(
+    plan: QuantPlan, repo: str, revision: str | None, *, what: str, lora: bool = False
+) -> tuple[str, str | None]:
+    """``(repo or folder, revision)`` to load, once every weight file it opens is checked.
+
+    A finished ``plan`` changes nothing. After an unfinished one the checkpoint is fetched, or
+    found in the cache, and checked there: the Hub may answer the download after it did not
+    answer the check. A Hub repo stays one, at that commit: a folder would mean a checkpoint
+    converted by hand to an adapter, with its own processors and no base model to compare.
+    So nothing is loaded from the folder read here: an adapter that opens a snapshot asks
+    ``local_snapshot_dir`` for it, and one that opens single files gets an error for a
+    missing one.
+
+    Args:
+        plan: What :func:`resolve_quant_plan` returned.
+        repo: The Hub repo, or a checkpoint folder.
+        revision: The commit, branch or tag to load; ``None`` for a folder.
+        what: Names the load in the errors.
+        lora: ``repo`` is the adapter of a LoRA skill, not a model.
+
+    Raises:
+        ROSConfigError: The checkpoint cannot be fetched and is not cached, lacks a weight
+            file, or holds weights of 8 bits or fewer without OpenRAL Pro.
+    """
+    if plan.finished:
+        return repo, revision
+    import httpx
+
+    try:
+        folder = local_snapshot_dir(repo, revision=revision)
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        cached, _ = _cached_snapshot(repo, revision, "", loader=plan.loader)
+        if cached is None or not _opened_weights_present(cached, "", loader=plan.loader, lora=lora):
+            raise ROSConfigError(
+                f"{what}: {repo} could not be checked for weights of 8 bits or fewer (ADR-0123), "
+                f"and cannot be loaded now: {exc}"
+            ) from exc
+        folder = str(cached)
+    if not require_pro_for_checkpoint(folder, what=what, loader=plan.loader).finished:
+        raise ROSConfigError(f"{what}: {folder} lacks a weight file that its index names")
+    # A snapshot folder is named after its commit; ``revision`` may be a branch that moves.
+    return (repo, None) if Path(repo).is_dir() else (repo, Path(folder).name)
+
+
+def checkpoint_to_load(
+    plan: QuantPlan, weights_uri: str, *, adapter_name: str
+) -> tuple[str, str | None]:
+    """``(repo or folder, revision)`` of the checkpoint an in-process adapter loads for ``plan``.
+
+    The one :func:`resolve_quant_plan` checked, so the check and the load cannot differ: the
+    selected variant's own checkpoint (ADR-0139), else the skill's, at the commit that was
+    checked. A plan that quantizes keeps the skill's checkpoint: OpenRAL Pro quantizes that
+    one at load, or finds the variant's pre-quantized pack itself.
+
+    Args:
+        plan: What :func:`resolve_quant_plan` returned, without a ``checkpoint`` of its own.
+        weights_uri: The bare rSkill reference (``spec.weights_uri``).
+        adapter_name: Names the adapter in the errors.
+
+    Raises:
+        ROSConfigError: As ``resolve_rskill_repo_revision`` and :func:`finish_check`, or the
+            variant's ``local://`` folder does not exist.
+    """
+    # Also the provenance check and the warning for an unpinned skill.
+    repo, revision = resolve_rskill_repo_revision(weights_uri, adapter_name=adapter_name)
+    if plan.quantize or plan.weights is None:
+        return repo, revision
+    lora = plan.base_weights is not None
+    rule = plan._replace(loader="transformers") if lora else plan
+    if not plan.weights.startswith("local://"):
+        repo, revision = split_repo_revision(plan.weights.removeprefix("hf://"))
+        return finish_check(rule, repo, revision, what=adapter_name, lora=lora)
+    folder = Path(plan.weights.removeprefix("local://")).resolve()
+    if not folder.exists():
+        raise ROSConfigError(f"{adapter_name}: {plan.weights} is not on disk (looked at {folder})")
+    return finish_check(rule, str(folder), None, what=adapter_name, lora=lora)
 
 
 def require_supported_dtype(plan: QuantPlan, supported: frozenset[str], family: str) -> None:
@@ -1006,9 +1123,9 @@ def tie_transformers_weights(policy: Any) -> None:
 
 __all__ = [
     "WEIGHTS_FILE",
-    "WEIGHTS_INDEX_FILE",
     "BufferRebuilder",
     "KeyMap",
+    "checkpoint_to_load",
     "default_dtype_for_device",
     "expand_covered_keys_via_tied_storage",
     "normalise_manifest_dtype",

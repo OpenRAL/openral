@@ -528,18 +528,18 @@ _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `
 _Package and publish a local rSkill directory to the HF Hub._
 
 - `_REPO_ROOT: Path` (L70) — Repo root, derived from `__file__`.
-- `_REQUIRED_FILES: list[str]` (L94) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
-- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L117)
-- `_validate_manifest(skill_dir) -> RSkillManifest` (L136)
+- `_REQUIRED_FILES: list[str]` (L98) — `["rskill.yaml"]`, the minimum a directory must contain to be a candidate rSkill.
+- `_resolve_token(token_arg) -> str` — Prefer CLI arg, fall back to env. (L121)
+- `_validate_manifest(skill_dir) -> RSkillManifest` (L140)
 - `_validate_docs(skill_dir, manifest) -> DocValidationReport` — Print + return the README / manifest documentation report via `_rskill_doc_validator.validate_rskill_docs`. Runs in both dry-run and `--publish` paths; the caller decides whether to exit on errors.
 - `_rewrite_manifest_name(manifest_path, old_name, new_name) -> None` — Rewrite the top-level `name:` value of `rskill.yaml` in place (column-0 line only, so nested `name:` keys are untouched; preserves quotes + trailing comment). Exits 1 if the line isn't found exactly once. Backs `--fix-name`.
 - `_enforce_repo_name(skill_dir, manifest, *, fix_name) -> RSkillManifest` — Enforces the ratified rSkill naming grammar; no kind is exempt. `fix_name=True` rewrites to the expected name and reloads, `fix_name=False` hard-fails printing the suggested name. A canonical id that still ends in a dtype segment passes with a `rskill_publisher.name_has_dtype` warning (ADR-0139). `main` then refuses a skill folder holding a TensorRT engine (`refuse_device_bound_artifacts`).
-- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L338)
-- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L389)
+- `_bump_revision(manifest_path, weights_uri_base, token) -> str` — Resolve latest weights commit, patch `rskill.yaml`. (L342)
+- `_ensure_private(api, repo_id) -> None` — Abort if the repo is public. (L393)
 - `_ensure_public(api, repo_id) -> None` — The `--public` counterpart: abort if the (reused) repo is private, so a `--public` publish never lands in a private repo.
 - `_ensure_gated(api, repo_id) -> None` — The `--gated` gate: sets `gated="manual"` via `update_repo_settings` before any upload and re-verifies via `model_info` (manual + not private); refuses a reused repo that is private or ungated with files in it.
-- `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`.
-- `main() -> None` (L579) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
+- `_publish(skill_dir, manifest, token, *, public=False, gated=False) -> str` — Create the HF repo (private unless `public`/`gated`) and upload; runs the matching visibility gate (`_ensure_gated` / `_ensure_public` / `_ensure_private`) after `create_repo`. The files, the card and the license files go up in one commit, so a failed publish leaves the published package as it was.
+- `main() -> None` (L598) — Entry point: validate manifest → enforce repo name → validate task space → validate docs → license-visibility gates → optional `--bump-revision` → `--publish` (private unless `--public` or `--gated`, mutually exclusive).
 
 ### `tools/cloud_transport_probe.py`
 
@@ -650,7 +650,7 @@ _Generate the standard agent-skill `SKILL.md` discovery view for every in-tree r
 The single canonical producer of the `SKILL.md` mirror: `rskill.yaml` is authoritative and the generated file is discovery-only, never hand-edited. `--check` fails on any stale or missing `SKILL.md`, across every skill kind including `playbook`.
 
 - `render_skill_md(manifest_path: Path) -> str` (L174) — Render the `SKILL.md` text (YAML frontmatter + capability/verb summary + license/provenance) from one manifest; `_KIND_NOUN` maps each `kind` to its discovery noun. The weights' permissive / NOT-permissive wording comes from `RSkillLicensePosture.allows_commercial_use` (`_weights_permissive`), the loader's own gate, so it cannot drift from it.
-- `main(argv=None) -> int` (L278) — Entry point. No args = regenerate every `rskills/<id>/SKILL.md`; positional ids regenerate a subset; `--check` reports stale/missing without writing (exit 1 on drift).
+- `main(argv=None) -> int` (L286) — Entry point. No args = regenerate every `rskills/<id>/SKILL.md`; positional ids regenerate a subset; `--check` reports stale/missing without writing (exit 1 on drift).
 
 ### `tools/rldx_sidecar.py`
 _Boot helper for the RLDX-1 inference sidecar, companion to `openral_sim.policies.rldx`._
@@ -701,10 +701,10 @@ _Boot helper + server for the Open Vision Banana sidecar, companion to `OpenVisi
 - `_LOCK: Path` (L35) — hash-locked deps (`ovb.lock`, or `ovb-aarch64.lock` on cu130); regenerated from `tools/sidecar_requirements/ovb.in`.
 - `ensure_venv(home, *, override=None) -> Path` (L39) — provisions or reuses the sidecar venv from `_LOCK`; honours `$OPENRAL_OVB_SIDECAR_VENV`.
 - `main() -> int` (L71) — argparse (`--model`, `--subfolder`, `--base` required; `--host`, `--port`, `--offload none|model|sequential`, `--home`, `--venv`); scrubs the environment, strips `PYTHONPATH`/`PYTHONHOME` and execs `_ovb_server.py`.
-- `_split_ref(ref) -> tuple[str, str]` (_ovb_server.py L43) — splits `repo@<sha>`; refuses anything but a full 40-hex commit sha.
-- `_load(model, subfolder, base, offload) -> Flux2KleinPipeline` (_ovb_server.py L57) — resolves both pinned snapshots with `snapshot_download` (only the OVB transformer subfolder and the base `_BASE_PATTERNS` components; served from cache under `HF_HUB_OFFLINE=1`), then loads the OVB `Flux2Transformer2DModel` into the base `Flux2KleinPipeline` from disk in bf16 and applies the chosen CPU offload.
-- `_generate(pipe, req) -> bytes` (_ovb_server.py L96) — one image-to-image run at the input's own size; returns the painted PNG.
-- `main() -> int` (_ovb_server.py L112) — ZMQ REP loop (`ping`/`generate`/`shutdown`); `{"ok": False, "error": ...}` on exception rather than dying.
+- `_split_ref(ref) -> tuple[str, str]` (_ovb_server.py L45) — splits `repo@<sha>`; refuses anything but a full 40-hex commit sha.
+- `_load(model, subfolder, base, offload) -> Flux2KleinPipeline` (_ovb_server.py L59) — resolves both pinned snapshots with `snapshot_download` (only the OVB transformer subfolder and the base `_BASE_PATTERNS` components; served from cache under `HF_HUB_OFFLINE=1`), then loads the OVB `Flux2Transformer2DModel` into the base `Flux2KleinPipeline` from disk in bf16 and applies the chosen CPU offload.
+- `_generate(pipe, req) -> bytes` (_ovb_server.py L98) — one image-to-image run at the input's own size; returns the painted PNG.
+- `main() -> int` (_ovb_server.py L114) — ZMQ REP loop (`ping`/`generate`/`shutdown`); the ping names model, subfolder and base, which the detector compares before it uses a running sidecar; `{"ok": False, "error": ...}` on exception rather than dying.
 
 ### `tools/locateanything_sidecar.py` + `tools/_locateanything_server.py`
 _Boot helper + server for the `nvidia/LocateAnything-3B` open-vocabulary detector sidecar, companion to `LocateAnythingDetector`. Runs out-of-process over the same ZMQ pattern as `rldx_sidecar` because its pinned transformers version conflicts with the workspace's. No upstream repo to clone — the model is custom-code on the Hub._
@@ -744,8 +744,8 @@ _Boot helper + server for the Depth Anything 3 monocular metric-depth sidecar, c
 _Manifest-driven entry point for `kind: depth_estimator` rSkills; the deploy launch starts every depth sidecar through it._
 
 - `BACKEND_GROUP = "openral.depth_estimator_backends"` (L29) — entry-point group out-of-tree depth backends register under, keyed by `runtime` value (OpenRAL Pro ships `tensorrt`). The entry point is `(manifest_path, host, port) -> int` and serves the same wire protocol.
-- `family_command(manifest_path, host, port) -> list[str]` (L35) — argv for the in-tree `runtime: pytorch` sidecar of the contract's `family` (`da3_depth_sidecar.py` / `depth_pro2_sidecar.py`), with repo + revision from `weights_uri` and, for `da3` only, `process_res` (the Depth Pro 2 launcher takes none).
-- `main() -> int` (L67) — `--manifest`, `--host`, `--port`; loads the skill through `rSkill.from_yaml` (license gate: a non-commercial skill needs `OPENRAL_ALLOW_NONCOMMERCIAL=1`), then execs the family sidecar or calls the entry-point backend.
+- `family_command(manifest_path, host, port, *, weights=None) -> list[str]` (L35) — argv for the in-tree `runtime: pytorch` sidecar of the contract's `family` (`da3_depth_sidecar.py` / `depth_pro2_sidecar.py`), with repo + revision from `weights` (the commit `main` checked), else `weights_uri`, and, for `da3` only, `process_res` (the Depth Pro 2 launcher takes none).
+- `main() -> int` (L70) — `--manifest`, `--host`, `--port`; loads the skill through `rSkill.from_yaml` (license gate: a non-commercial skill needs `OPENRAL_ALLOW_NONCOMMERCIAL=1`), then execs the family sidecar or calls the entry-point backend.
 
 ### `tools/depth_pro2_sidecar.py` + `tools/_depth_pro2_server.py`
 _Boot helper + server for Apple Depth Pro 2 (`apple/DepthPro2-*`), the same ZMQ REQ/REP + msgpack wire as the DA3 sidecar. Installs `depth_pro_2` from GitHub at a pinned commit into an isolated py3.12 venv; research-only weights, so start it through `depth_estimator_sidecar.py`._
@@ -809,7 +809,7 @@ _Boot helper + server for LingBot-VLA (v1 and v2), companion to `openral_sim.pol
 - `_claim_home(home: Path, variant: str, *, mark: bool) -> None` (L384) — refuses (`SystemExit`) a home another variant holds, `--home` included; `main()` checks with `mark=False` before the fetch and claims with `mark=True` once the checkout is verified, so a refused run never claims a home. A no-op when both the repo and venv overrides are set (the home is unused).
 - `main() -> int` (L416) — `scrub_environ()` first (no operator API key reaches the fetch, install or server), then argparse (`--model`, `--host`, `--port`, `--home`, `--variant {v1,v2}`, quantization); provisions the matching variant's venv and `os.execvpe`s into the server.
 - `_NDARRAY_SENTINEL = "__ndarray__"` (_lingbot_vla2_server.py L49) — Marker key for the msgpack ndarray codec.
-- `main(argv: list[str]) -> int` (_lingbot_vla2_server.py L1012) — Resolves the torch-version-dependent CUDA allocator env var from installed-package metadata before CUDA initializes, then serves either the v2 or v1 (`--variant v1`) policy. `--quantization nf4` on CUDA needs a valid `--quantization-config` (Pro's kwargs with `load_in_4bit`), which `lingbot_vla2_sidecar.py` takes from OpenRAL Pro (`sidecar_quantization_args`); a missing, malformed or mismatched config, or no `--pro-quant-module` (the path of Pro's sidecar rewrites file, `sidecar_quantization_args(..., rewrites=True)`), makes the server exit (ADR-0123). `--device cpu` falls back to bf16 and needs neither Pro nor a config.
+- `main(argv: list[str]) -> int` (_lingbot_vla2_server.py L1051) — Resolves the torch-version-dependent CUDA allocator env var from installed-package metadata before CUDA initializes, then serves either the v2 or v1 (`--variant v1`) policy. `--quantization nf4` on CUDA needs a valid `--quantization-config` (Pro's kwargs with `load_in_4bit`), which `lingbot_vla2_sidecar.py` takes from OpenRAL Pro (`sidecar_quantization_args`); a missing, malformed or mismatched config, or no `--pro-quant-module` (the path of Pro's sidecar rewrites file, `sidecar_quantization_args(..., rewrites=True)`), makes the server exit (ADR-0123). `--device cpu` falls back to bf16 and needs neither Pro nor a config.
 
 ### `tools/cosmos3_reasoner_sidecar.py`
 _Boot helper for the curated NVIDIA Cosmos 3 Edge reasoner model (`OPENRAL_REASONER_MODEL=cosmos3-edge`), companion to `Cosmos3ToolUseClient`. Provisions an isolated venv plus a SHA-pinned transformers overlay, builds a flattened reasoner view for vLLM's loader, and execs into `vllm serve` — its OpenAI-compatible HTTP API is the wire contract the reasoner already speaks. Cosmos 3 weights are commercial-OK, so there is no license guard; forward-pass inference is currently blocked by an upstream bug (see [`docs/reference/cosmos3-edge-reasoner.md`](../reference/cosmos3-edge-reasoner.md))._
@@ -848,10 +848,10 @@ _Determinism and meta-load helpers for the Robometer reward scorer. The NF4 shel
 ### `tools/_robometer_scorer.py`
 _In-process stateless scorer for the Robometer-4B reward monitor, companion to `RobometerInProcessReward`. Loaded directly by `reward_monitor_node` — no separate process or dedicated venv. Meta-builds lerobot's native reward-model skeleton and drops in either the upstream bf16 shards (open default; processor from the pinned Qwen3-VL-4B-Instruct base) or OpenRAL's NF4 pre-quantized pack (the int4 variant, OpenRAL Pro) with no bf16 spike._
 
-- `_NATIVE_CONFIG_REPO: str` (L59) — `"lerobot/Robometer-4B"`, the HF repo `_native_config` downloads `config.json` from to meta-build the native module skeleton.
-- `class Scorer` (L127) — `Scorer(weights, device="cuda", *, quantization="nf4", meta_buffers=True)`: meta-builds the native `RobometerRewardModel` and remaps + loads the NF4 prequant pack (`nf4`) or the upstream bf16 checkpoint (`none`, `_load_full_precision`); a checkpoint of the other kind raises `ROSConfigError`.
-  - `__init__(weights, device="cuda", *, quantization="nf4", meta_buffers=True)` (L130) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). A meta `original_inv_freq` is seeded with a clone of the pack's `inv_freq`; the reference build raises `ROSConfigError` if a module's own `original_inv_freq` differs from its `inv_freq`.
-  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L322) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
+- `_NATIVE_CONFIG_REPO: str` (L61) — `"lerobot/Robometer-4B"`, the HF repo `_native_config` downloads `config.json` from to meta-build the native module skeleton.
+- `class Scorer` (L155) — `Scorer(weights, device="cuda", *, quantization="nf4", meta_buffers=True)`: meta-builds the native `RobometerRewardModel` and remaps + loads the NF4 prequant pack (`nf4`) or the upstream bf16 checkpoint (`none`, `_load_full_precision`); a checkpoint of the other kind raises `ROSConfigError`.
+  - `__init__(weights, device="cuda", *, quantization="nf4", meta_buffers=True)` (L158) — `meta_buffers=False` builds buffers for real from the modules' own `__init__`: the reference `tests/sim/test_reward_nf4_buffer_equivalence.py` compares the meta load against (issue #304). A meta `original_inv_freq` is seeded with a clone of the pack's `inv_freq`; the reference build raises `ROSConfigError` if a module's own `original_inv_freq` differs from its `inv_freq`.
+  - `score(frames_rgb, task, num_bins) -> tuple[list[float], list[float]]` (L341) — Computes per-frame progress/success via the module's logit-decoding path (not the scalar-only `compute_reward`). `num_bins` is accepted for interface parity but unused.
 
 ### `tools/build_qwen_vlm_nf4_checkpoint.py`
 _Reproducible recipe for the published `OpenRAL/rskill-qwen35_4b-any-general` pre-quantized NF4 checkpoint. Runs in the sidecar venv. Distinct from `quantize_rskill.py`, which writes an `install_prequantized_linears`-loaded pack for the in-process lerobot runtime; this writes a transformers-native `save_pretrained` checkpoint for the isolated VLM sidecar._
@@ -950,7 +950,7 @@ _Pre-quantizes LingBot-VLA 2.0's Qwen3-VL backbone to an NF4 pack ahead of time 
 ### `tools/quantize_rskill.py`
 _Quantize a lerobot policy and upload the result to the HuggingFace Hub. Policy-agnostic counterpart to the in-process fast-path in `openral_sim._quantization`. Loads any lerobot policy via `from_pretrained`, quantizes in place, saves `model.safetensors` + `quantization_metadata.json`, and uploads to a target rSkill repo — the adapter's `load_prequantized_state_for_rskill` detects the metadata sentinel and skips the on-line nf4 conversion on every subsequent launch. Not part of CI — a one-shot Hub-mutating tool gated on `HF_TOKEN`._
 
-- `main() -> int` (L559) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
+- `main() -> int` (L594) — CLI entry; `--repo-id`/`--out-repo-id`/`--quantization`/`--trust-remote-code`; loads, quantizes in place, uploads. The source-config copy refuses a file it would copy that symlinks outside the checkpoint snapshot (or its HF-cache `blobs` dir), so a planted link cannot ride into the upload; skipped weight shards may link to other storage.
 
 ### `tools/verify_test_envs.py`
 _Verifies selected optional test environments locally: syncs the matching dependency group declared in `tools/test_selection.toml`, runs its selected targets, and fails if any test skips. Hardware and externally-provisioned sidecars are opt-in since this script cannot create physical devices or proprietary simulator installs._

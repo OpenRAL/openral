@@ -1,7 +1,7 @@
 ---
 language:
 - en
-license: mit
+license: apache-2.0
 library_name: lerobot
 pipeline_tag: robotics
 tags:
@@ -14,7 +14,7 @@ tags:
 - rskill-kind:vla
 - rskill-role:s1
 - embodiment:aloha
-- rskill-license:mit
+- rskill-license:apache-2.0
 - bimanual
 - manipulation
 inference: false
@@ -65,7 +65,7 @@ Full clip: [aloha-cube_fail.mp4](https://huggingface.co/datasets/OpenRAL/website
 | --- | --- |
 | Source repo | [`lerobot/act_aloha_sim_transfer_cube_human`](https://huggingface.co/lerobot/act_aloha_sim_transfer_cube_human) |
 | Paper | [arxiv:2304.13705](https://arxiv.org/abs/2304.13705) — *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware* (Zhao et al., 2023) |
-| License | MIT |
+| License | Apache-2.0 |
 | Parameters | ~52 M (transformer encoder-decoder) |
 | Action chunk | 100 |
 | Benchmark | ALOHA bimanual cube-transfer (`gym-aloha`) |
@@ -96,7 +96,7 @@ wrist or third-person view.
 | --- | --- |
 | `name` | `OpenRAL/rskill-act-aloha-aloha_transfer_cube` |
 | `version` | `0.1.0` |
-| `license` | `mit` |
+| `license` | `apache-2.0` |
 | `role` | `s1` |
 | `embodiment_tags` | `aloha` |
 | `runtime` / `quantization.dtype` | `pytorch` / `fp32` |
@@ -129,7 +129,7 @@ uv run pytest tests/sim/test_aloha_bimanual_act_aloha.py -v -m sim
 ## License
 
 OpenRAL wrapper files follow the project Apache-2.0 license. The upstream
-weights are **MIT**, so the manifest declares `license: mit` and commercial use
+weights are **Apache-2.0** (model card), so the manifest declares `license: apache-2.0` and commercial use
 is allowed (`is_commercial_use_allowed` is `true`).
 
 ## See also

@@ -569,12 +569,22 @@ def _detector_node_class() -> type:
 
         @log_lifecycle_errors
         def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
-            """Build (load) the detector backend — acquires GPU VRAM."""
+            """Build the detector backend and check its weights.
+
+            The ONNX backend acquires its VRAM here, the others at the first detection.
+            Weights this robot may not load fail the transition with the reason: left to
+            the first detection, the node would be active and fail on every tick.
+            """
             gp = self.get_parameter
             if self._detector is None:
                 onnx_path = gp("onnx_path").get_parameter_value().string_value
                 manifest_path = gp("manifest_path").get_parameter_value().string_value
-                self._detector = self._build_detector(onnx_path, manifest_path)
+                detector = self._build_detector(onnx_path, manifest_path)
+                # The ONNX backend has no such method: it checks its file as it is built.
+                check_weights = getattr(detector, "check_weights", None)
+                if check_weights is not None:
+                    check_weights()
+                self._detector = detector  # only now: a retried activation checks again
                 # The continuous leg stamps stable det_ids; the on-demand
                 # locator (visibility queries) does not need identity.
                 if self._wiring.run_continuous_leg and self._tracker is None:
@@ -598,7 +608,7 @@ def _detector_node_class() -> type:
                         self._on_query,
                         1,
                     )
-            self.get_logger().info("ros_image_detector activated (detector loaded).")
+            self.get_logger().info("ros_image_detector activated.")
             return super().on_activate(state)
 
         def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:

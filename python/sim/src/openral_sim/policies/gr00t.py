@@ -68,11 +68,14 @@ from openral_rskill._vla_core import (
     resolve_device,
     resolve_image_preprocessing,
     resolve_n_action_steps,
-    resolve_rskill_repo_revision,
 )
 from openral_rskill.quantization_gate import pro_quantization
 
-from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    require_supported_dtype,
+    resolve_quant_plan,
+)
 from openral_sim.policies._policy_loading import lazy_import_lerobot, load_manifest_for_spec
 from openral_sim.registry import POLICIES
 
@@ -427,7 +430,6 @@ def _build_gr00t(env_cfg: Any) -> PolicyAdapter:  # reason: staged loader
     policy_extras = dict(getattr(manifest, "policy_extras", {}) or {})
     extra = {**policy_extras, **extra}
 
-    repo_id, revision = resolve_rskill_repo_revision(spec.weights_uri, adapter_name="GR00T")
     embodiment_tag = str(
         os.environ.get("OPENRAL_GR00T_EMBODIMENT_TAG")
         or extra.get("embodiment_tag", _GR00T_DEFAULT_EMBODIMENT_TAG)
@@ -448,6 +450,7 @@ def _build_gr00t(env_cfg: Any) -> PolicyAdapter:  # reason: staged loader
     # params in fp32 (`dtype=float32` in `_groot_config` when unquantized), so bf16 / fp16
     # have no load path here and int8 would silently NF4-pack.
     require_supported_dtype(plan, frozenset({"nf4", "fp32", "none"}), "gr00t")
+    repo_id, revision = checkpoint_to_load(plan, spec.weights_uri, adapter_name="GR00T")
     quantization = plan.dtype or "nf4"
     quantize = plan.quantize
     # How much of the model to pack to NF4 — "backbone" (default; LIBERO fits

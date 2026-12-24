@@ -113,11 +113,18 @@ _NON_COMMERCIAL_TEXT = (
     "non-commercial weights",
     "Non-commercial weights loaded; ensure research-only deployment.",
 )
+#: Postures that allow, or may allow, commercial use on terms the operator has to accept.
 _RESTRICTED_LICENSE_TEXT = {
+    RSkillLicensePosture.LLAMA_2: (
+        "rskill.llama2_license",
+        "weights under the Llama 2 Community License (Acceptable Use Policy; a Meta license "
+        "above 700 million monthly users)",
+        "Llama 2 Community License. Comply with its Acceptable Use Policy and notice rules.",
+    ),
     RSkillLicensePosture.PROPRIETARY: (
         "rskill.proprietary_license",
         "weights under a vendor's own terms",
-        "Proprietary weights (e.g. SAM 3, Helix). Review and comply with the vendor's terms.",
+        "Vendor terms (e.g. SAM 3, Helix), often with banned uses. Review and comply with them.",
     ),
     RSkillLicensePosture.UNKNOWN: (
         "rskill.unknown_license",
@@ -147,7 +154,7 @@ def check_deployment_license(manifest: RSkillManifest) -> None:
 
     Raises:
         ROSConfigError: ``OPENRAL_COMMERCIAL_DEPLOYMENT`` is set, the license is
-            non-commercial, proprietary or unknown, and
+            non-commercial, Llama 2, proprietary or unknown, and
             ``OPENRAL_ALLOW_NONCOMMERCIAL=1`` is not set.
     """
     rSkill._check_license(manifest, commercial_use=commercial_deployment_from_env())
@@ -1098,11 +1105,11 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
 
         In a commercial deployment, refuses every posture that does not clear
         commercial use unless ``OPENRAL_ALLOW_NONCOMMERCIAL`` is ``"1"``: the
-        non-commercial ones (GR00T N1-N1.6, RLDX-1, π0.5), ``proprietary`` (vendor
-        terms, e.g. SAM 3) and ``unknown``. The block is driven by
+        non-commercial ones (GR00T N1-N1.6, RLDX-1), ``proprietary`` (vendor
+        terms, e.g. SAM 3), ``llama2`` and ``unknown``. The block is driven by
         ``license_blocks_loading``, so a new restricted posture is gated without a
-        branch here. Outside a commercial deployment ``proprietary`` and
-        ``unknown`` weights load with a warning.
+        branch here. Outside a commercial deployment ``proprietary``,
+        ``llama2`` and ``unknown`` weights load with a warning.
 
         Args:
             manifest: The rSkill manifest whose license to check.
@@ -1813,6 +1820,37 @@ def resolve_rskill_to_hf(uri: str) -> str:
     return target
 
 
+def bundled_weights_dir(uri: str) -> Path | None:
+    """The directory ``uri`` names when it holds the skill's weights itself, else ``None``.
+
+    This is the shape ``rSkill.from_pretrained`` leaves behind: a snapshot carrying
+    ``rskill.yaml`` next to ``model.safetensors`` (or, for a sharded checkpoint,
+    ``model.safetensors.index.json`` + its shards). Following its manifest's ``hf://``
+    pointer from there sends every adapter back to the Hub for a repo that was just
+    downloaded: online that is a second 8 GB fetch into the default HF cache, offline it is
+    a hard failure, because ``openral rskill install`` never writes to that cache. In-tree
+    ``rskills/<name>/`` directories ship no weights, so they follow their ``weights_uri``.
+
+    A bundled torch checkpoint (``*.pt`` / ``*.pth`` / ``*.ckpt``, e.g. Cosmos Policy)
+    counts too. Bare ``*.safetensors`` does not: in-tree rSkills ship processor
+    ``*.safetensors`` files and must keep following their ``weights_uri``.
+
+    Example:
+        >>> bundled_weights_dir("OpenRAL/rskill-smolvla-franka_panda-libero_spatial") is None
+        True
+    """
+    snapshot = Path(uri)
+    if snapshot.is_dir() and (
+        any(
+            (snapshot / name).is_file()
+            for name in ("model.safetensors", "model.safetensors.index.json")
+        )
+        or any(p.suffix in {".pt", ".pth", ".ckpt"} for p in snapshot.iterdir() if p.is_file())
+    ):
+        return snapshot
+    return None
+
+
 def resolve_rskill_to_hf_with_revision(uri: str) -> tuple[str, str | None]:
     """Resolve a bare rSkill reference to ``(repo_id_or_path, revision)``.
 
@@ -1842,27 +1880,8 @@ def resolve_rskill_to_hf_with_revision(uri: str) -> tuple[str, str | None]:
     # without going through ``rSkill.from_pretrained``, so the provenance guard
     # runs here too — on every call, cached manifest or not.
     rSkill._check_provenance(manifest, source=uri)
-    # A directory that already holds the weights resolves to itself. This is
-    # exactly the shape ``rSkill.from_pretrained`` leaves behind — a snapshot
-    # carrying ``rskill.yaml`` next to ``model.safetensors`` (or, for a sharded
-    # checkpoint, ``model.safetensors.index.json`` + its shards) — and following
-    # its manifest's ``hf://`` pointer from there sends every adapter back to
-    # the Hub for a repo that was just downloaded: online that is a second
-    # 8 GB fetch into the default HF cache, offline it is a hard failure,
-    # because ``openral rskill install`` never writes to that cache. In-tree
-    # ``rskills/<name>/`` directories ship no weights, so they keep following
-    # their ``weights_uri`` as before.
-    # A bundled torch checkpoint (``*.pt`` / ``*.pth`` / ``*.ckpt``, e.g. Cosmos Policy)
-    # counts too. Bare ``*.safetensors`` does not: in-tree rSkills ship processor
-    # ``*.safetensors`` files and must keep following their ``weights_uri``.
-    snapshot = Path(uri)
-    if snapshot.is_dir() and (
-        any(
-            (snapshot / name).is_file()
-            for name in ("model.safetensors", "model.safetensors.index.json")
-        )
-        or any(p.suffix in {".pt", ".pth", ".ckpt"} for p in snapshot.iterdir() if p.is_file())
-    ):
+    snapshot = bundled_weights_dir(uri)
+    if snapshot is not None:
         return str(snapshot.resolve()), None
     weights = manifest.weights_uri
     if weights is None:

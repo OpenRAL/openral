@@ -49,6 +49,7 @@ from typing import Any, cast
 import structlog
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_rskill.quantization_gate import require_pro_for_onnx
 
 from openral_runner.backends.gstreamer.pipeline import (
     Platform,
@@ -426,6 +427,7 @@ class ObjectsDetector:
             )
         if not labels:
             raise ROSConfigError("ObjectsDetector: labels list must be non-empty.")
+        require_pro_for_onnx(p, what=f"detector {model_id!r}")
 
         ort = _import_ort()
         providers = (

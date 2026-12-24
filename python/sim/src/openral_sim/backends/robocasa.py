@@ -440,6 +440,25 @@ def _canonicalize_quat_xyzw_np(q: NDArray[np.float32]) -> NDArray[np.float32]:
     return np.asarray((-x, -y, -z, -w), dtype=np.float32)
 
 
+def _require_controller_solver(controller_config: dict[str, Any] | None) -> None:
+    """Refuse robosuite's mink whole-body IK when its QP solver is not installed.
+
+    The controller is hard-wired to ``quadprog``, which is GPL and not installed by
+    OpenRAL. Without this check the scene builds and fails at the first step.
+
+    Raises:
+        ROSConfigError: The config selects ``WHOLE_BODY_MINK_IK`` without ``quadprog``.
+    """
+    if (controller_config or {}).get("type") != "WHOLE_BODY_MINK_IK":
+        return
+    if importlib.util.find_spec("quadprog") is None:
+        raise ROSConfigError(
+            "robocasa: the WHOLE_BODY_MINK_IK controller needs the `quadprog` solver, which "
+            "OpenRAL does not install because it is GPL-2.0-or-later. Pick another "
+            "backend_options.controller (e.g. OSC_POSE), or install quadprog yourself."
+        )
+
+
 def _arm_part_config(controller_name: str) -> dict[str, Any]:
     """Load the default robosuite per-part config for a single arm controller.
 
@@ -2389,6 +2408,7 @@ def _build_robocasa_sim(  # noqa: PLR0915  # reason: the controller-config / cam
                 controller_config["body_parts"]["right"]["gripper"] = gripper
     else:
         controller_config = load_composite_controller_config(controller=opts.controller)
+    _require_controller_solver(controller_config)
 
     if is_gr1:
         # GR1 humanoid uses a single head-mounted "egoview" camera.

@@ -28,7 +28,7 @@ dependencies = [
     "pydantic>=2.7,<3",  # reason: manifest validation errors, deploy models
     "PyYAML>=6.0",  # reason: `openral check`, the rSkill scaffolder
     "numpy>=1.26",  # reason: BEHAVIOR observation arrays
-    "huggingface_hub>=0.20",  # reason: `openral rskill install`
+    "huggingface_hub>=1.0",  # reason: `openral rskill install`
     "click>=8.1",  # reason: usage errors of the root command; Typer 0.29+ no longer brings it
 ]
 

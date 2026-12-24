@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import os
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -1457,7 +1458,9 @@ def local_snapshot_dir(
     Diffusion, GR00T and the processor-sidecar fallback (found on the ACT
     LIBERO checkpoint, 2026-09-23). A directory is returned as is — it is
     already the pinned snapshot, so ``revision`` has nothing to add — and a
-    repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded.
+    repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded. When the
+    Hub does not answer, a cached snapshot is used and logged if the cached file list
+    shows that it is whole.
 
     Args:
         repo_id: Hub repo id, or a local checkpoint directory.
@@ -1479,18 +1482,71 @@ def local_snapshot_dir(
     candidate = Path(repo_id)
     if candidate.is_dir():
         return str(candidate.resolve())
+    import httpx
     from huggingface_hub import is_offline_mode, snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
 
     # huggingface_hub 1.33+ (not 1.13) skips its offline cache lookup for a sha-pinned
     # snapshot_download unless local_files_only=True (it lists the repo tree instead and
     # raises OfflineModeIsEnabled on caches written before tree listings were cached).
     # The one place workspace code applies this (#720); a forced re-download stays online.
     extra.setdefault("local_files_only", is_offline_mode() and not extra.get("force_download"))
-    return str(
-        snapshot_download(
-            repo_id=repo_id, revision=revision, ignore_patterns=list(ignore_patterns), **extra
+    extra.update(repo_id=repo_id, revision=revision, ignore_patterns=list(ignore_patterns))
+    try:
+        folder = str(snapshot_download(**extra))
+        # When it cannot resolve a branch it returns the cached folder without a word. A
+        # download leaves a file list there; without one, ask the Hub for that commit.
+        commit = Path(folder).name
+        if (
+            not (extra["local_files_only"] or extra.get("local_dir") or commit == revision)
+            and re.fullmatch("[0-9a-f]{40}", commit)
+            and _has_cached_file_list(repo_id, commit, extra.get("cache_dir")) is False
+        ):
+            folder = str(snapshot_download(**{**extra, "revision": commit}))
+        return folder
+    except (httpx.HTTPError, OSError) as exc:
+        # Nor does it read the cache for a sha whose file list it cannot get.
+        if extra["local_files_only"] or extra.get("force_download"):
+            raise
+        try:
+            folder = str(snapshot_download(**{**extra, "local_files_only": True}))
+        except LocalEntryNotFoundError:
+            raise exc from None
+        log = structlog.get_logger("openral_rskill._vla_core")
+        if not _has_cached_file_list(repo_id, Path(folder).name, extra.get("cache_dir")):
+            log.warning(
+                "rskill.hub_unavailable_cache_not_used",
+                repo=repo_id,
+                revision=revision,
+                folder=folder,
+                note="The cache holds this commit but not its file list, so a file may be "
+                "missing. HF_HUB_OFFLINE=1 loads it as it is.",
+            )
+            raise
+        log.warning(
+            "rskill.hub_unavailable_using_cache", repo=repo_id, revision=revision, reason=repr(exc)
         )
-    )
+        return folder
+
+
+def _has_cached_file_list(repo_id: str, commit: str, cache_dir: str | None) -> bool | None:
+    """Whether the cache knows which files a commit has, so a missing one was noticed.
+
+    ``snapshot_download`` compares a cached snapshot with that list. Without one it answers
+    with whatever single-file reads left, and an adapter may start without a small file that
+    is missing: GR00T without ``embodiment_id.json`` may run another robot's action head.
+    ``None`` for an older client, which keeps no such lists.
+    """
+    try:
+        from huggingface_hub import get_cached_repo_tree  # absent from older clients
+        from huggingface_hub.errors import CachedRepoTreeNotFoundError
+    except ImportError:
+        return None
+    try:
+        get_cached_repo_tree(repo_id, revision=commit, cache_dir=cache_dir)
+    except CachedRepoTreeNotFoundError:
+        return False
+    return True
 
 
 def split_repo_revision(ref: str) -> tuple[str, str | None]:

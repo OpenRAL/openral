@@ -8247,7 +8247,8 @@ class RSkillLicensePosture(str, Enum):
     APACHE_2_0 = "apache-2.0"
     MIT = "mit"
     BSD = "bsd"
-    PERMISSIVE_RESEARCH = "permissive_research"  # e.g. pi0 weights
+    # Research use only, or commercial terms not confirmed (pi0.6, pi0.7).
+    PERMISSIVE_RESEARCH = "permissive_research"
     NVIDIA_NON_COMMERCIAL = "nvidia_non_commercial"  # GR00T N1 / N1.5 / N1.6 weights
     NVIDIA_OPEN_MODEL = "nvidia_open_model"  # GR00T N1.7+ — Open Model License, commercial OK
     RLWRLD_NON_COMMERCIAL = "rlwrld_non_commercial"  # RLDX-1 weights
@@ -8263,7 +8264,16 @@ class RSkillLicensePosture(str, Enum):
     # Apple Machine Learning Research Model License (Depth Pro 2 weights): research use
     # only, no commercial product, revocable; redistribution keeps the license + notice.
     APPLE_AMLR = "apple-amlr"
-    PROPRIETARY = "proprietary"  # Helix, Skild, Gemini Robotics
+    # Llama 2 Community License (OpenVLA derivatives): commercial use under 700M monthly
+    # active users and Meta's Acceptable Use Policy. Treated as not commercial-allowed: whoever
+    # deploys has to accept those terms (OPENRAL_ALLOW_NONCOMMERCIAL=1).
+    LLAMA_2 = "llama2"
+    # Gemma Terms of Use (PaliGemma derivatives: pi0, pi0-FAST, pi0.5): commercial use permitted
+    # under Google's Prohibited Use Policy; redistribution carries the terms and a notice, which
+    # tools/rskill_publisher.py adds. For these models it rests on openpi's licence files and
+    # the maintainer's decision, not on a confirmation by Physical Intelligence.
+    GEMMA = "gemma"
+    PROPRIETARY = "proprietary"  # vendor terms: SAM 3, Helix, Skild, Gemini Robotics
     UNKNOWN = "unknown"
 
     @property
@@ -8272,7 +8282,8 @@ class RSkillLicensePosture(str, Enum):
 
         The one source every consumer reads (the loader's license guard, the model
         card, the SKILL.md discovery view): ``apache-2.0`` / ``mit`` / ``bsd``,
-        ``nvidia_open_model`` (GR00T N1.7+) and ``openmdw-1.1`` (NVIDIA Cosmos 3).
+        ``nvidia_open_model`` (GR00T N1.7+), ``openmdw-1.1`` (NVIDIA Cosmos 3) and
+        ``gemma`` (π0, π0-FAST and π0.5, under the Gemma Prohibited Use Policy).
         Every other posture, ``unknown`` included, is conservatively False.
 
         Example:
@@ -10178,6 +10189,8 @@ _LICENSES_ALLOWING_COMMERCIAL: frozenset[RSkillLicensePosture] = frozenset(
         RSkillLicensePosture.NVIDIA_OPEN_MODEL,
         # OpenMDW 1.1 (NVIDIA Cosmos 3) permits commercial use.
         RSkillLicensePosture.OPENMDW_1_1,
+        # Gemma Terms of Use (pi0, pi0-FAST, pi0.5): commercial outside the Prohibited Use Policy.
+        RSkillLicensePosture.GEMMA,
     }
 )
 

@@ -25,17 +25,19 @@
 # Older "0.5-0.7 at n=10" figure (still in eval/scene_libero_spatial.json) is
 # unusable, not wrong: binomial SD ~0.16 at that n covers most of the spread above.
 #
-# LICENSE (CLAUDE.md §3 VLA license matrix): code Apache-2.0; weights Physical Intelligence
-# "permissive research" — commercial deployment needs a separate PI agreement.
-# Loader derives is_commercial_use_allowed=False from license=permissive_research;
-# activating commercially needs OPENRAL_ALLOW_NONCOMMERCIAL=1 + vendor agreement.
+# LICENSE (CLAUDE.md §3 VLA license matrix): openpi's repo ships an
+# Apache-2.0 LICENSE plus the Gemma Terms of Use, and the lerobot cards say `gemma`.
+# Those terms permit commercial use, except what Google's Prohibited Use Policy bans, and
+# want the terms and a notice passed on with the weights. The `gemma` label rests on these
+# sources and the OpenRAL maintainer's decision (2026-12-23), NOT on a confirmation by
+# Physical Intelligence.
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
 name: "OpenRAL/rskill-pi05-franka_panda-libero_spatial"
 evaluated_tasks: ["libero_spatial", "libero_object", "libero_goal", "libero_10"]  # trained on the full LIBERO set (all 4 suites, 40 tasks)
 version: "0.1.0"
-license: "permissive_research"   # non-standard; weights are NOT apache-2.0
+license: "gemma"   # Gemma Terms of Use, see above
 role: "s1"
 kind: "vla"  # rSkill kind discriminator. "vla" = learnable Vision-Language-Action policy.
 
@@ -153,8 +155,8 @@ description: >
   8.1 GB and will not load there. int8 is a memory fit, not a free one: over
   300 LIBERO-Spatial episodes it scores 62% vs bf16's 95%, task-dependent
   (22-82%), and is ~2.6x slower per step. With >9 GB prefer bf16 via
-  `policy_extras.dtype`, or openral-pro's TensorRT FP8; see the README. PI
-  permissive-research weights: commercial use needs a vendor agreement.
+  `policy_extras.dtype`, or openral-pro's TensorRT FP8; see the README. Weights
+  are under the Gemma Terms of Use.
 
 # Action vocabulary surfaced to the reasoner LLM tool
 # palette so it can pick this skill by what it does (action verb +

@@ -199,6 +199,18 @@ def _resolve_model_id(
     return default_model_id
 
 
+def _loaded_checkpoint(model_id: str, env_prefix: str) -> str:
+    """The checkpoint the sidecar opens: a ``<env_prefix>_CKPT`` folder wins over ``model_id``.
+
+    The same rule as ``_resolve_checkpoint`` in ``tools/_lingbot_vla2_server.py``, so the
+    quantization check reads the weights that are loaded.
+    """
+    override = os.environ.get(f"{env_prefix}_CKPT")
+    if override and Path(override).expanduser().is_dir():
+        return str(Path(override).expanduser())
+    return model_id
+
+
 def _locate_sidecar_script() -> Path:
     """Find ``tools/lingbot_vla2_sidecar.py`` (the boot helper) relative to the repo.
 
@@ -324,14 +336,14 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
     > ``vla.extra.dtype`` > manifest ``quantization.dtype`` > ``nf4``); ``bf16``
     maps to the sidecar's unquantized ``none`` mode. Environment overrides use the
     variant prefix (``OPENRAL_LINGBOT_VLA2_*`` for v2, ``OPENRAL_LINGBOT_VLA_*``
-    for v1): ``{DEVICE,ATTN,PORT,TIMEOUT_MS,AUTO_SPAWN}``. ``device=cpu`` runs
+    for v1): ``{CKPT,DEVICE,ATTN,PORT,TIMEOUT_MS,AUTO_SPAWN}``. ``device=cpu`` runs
     the model in bf16 on the CPU (NF4 needs CUDA, so pair it with
     ``OPENRAL_QUANTIZATION_DTYPE=bf16``), freeing the GPU for a co-resident
     SAPIEN sim on an 8 GB card; pair it with a raised ``TIMEOUT_MS``.
     """
     from openral_rskill._vla_core import resolve_n_action_steps
 
-    from openral_sim.policies._policy_loading import load_manifest_for_spec
+    from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
 
     env_prefix = "OPENRAL_LINGBOT_VLA2" if variant == "v2" else "OPENRAL_LINGBOT_VLA"
     default_model_id = _DEFAULT_MODEL_ID if variant == "v2" else _DEFAULT_MODEL_ID_V1
@@ -342,11 +354,21 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
 
     model_id = _resolve_model_id(spec, extra, default_model_id)
     robo_name = str(extra.get("robo_name") or _DEFAULT_ROBO_NAME)
+    asked = _loaded_checkpoint(model_id, env_prefix)
+    require_known_license(
+        asked,
+        load_manifest_for_spec(spec),
+        what=f"lingbot ({env_prefix}_CKPT / vla.extra.model_id)",
+    )
+    plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
     quantization = sidecar_quant_token(
-        resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4"),
+        plan,
         frozenset({"none", "nf4"}),
         "lingbot_vla2" if variant == "v2" else "lingbot_vla",
     )
+    if plan.weights not in (None, asked):
+        # A branch or no revision: the sidecar loads the commit that was checked.
+        model_id = str(plan.weights)
     attn = str(os.environ.get(f"{env_prefix}_ATTN") or extra.get("attn", default_attn)).lower()
     # Inference device. ``cpu`` runs the model in bf16 on the CPU (NF4 needs
     # CUDA), freeing the GPU for a co-resident SAPIEN sim on an 8 GB card — at a

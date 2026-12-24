@@ -531,10 +531,10 @@ class TestSkillSearch:
         assert "rskill-act-aloha-aloha_transfer_cube" not in result.output
 
     def test_license_filter_narrows_results(self, tmp_path: Path) -> None:
-        result = self._run_search("--license", "mit", tmp_path=tmp_path)
-        assert result.exit_code == 0
-        assert "rskill-act-aloha-aloha_transfer_cube" in result.output
-        assert "rskill-omdet_turbo-any-locator" not in result.output
+        for license_id, listed in (("apache-2.0", True), ("mit", False)):
+            result = self._run_search("--license", license_id, tmp_path=tmp_path)
+            assert result.exit_code == 0
+            assert ("rskill-act-aloha-aloha_transfer_cube" in result.output) is listed
 
     def test_family_filter_narrows_results(self, tmp_path: Path) -> None:
         """``--family act`` must keep the ACT policy and drop the (family-less) detector."""

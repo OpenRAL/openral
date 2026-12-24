@@ -313,7 +313,7 @@ that is not a `TwoPhaseSkillResolver` is gated only after it has built the skill
 
 ## License gating
 
-1. Install time: `uv run openral rskill install` refuses non-commercial, proprietary and unknown-license weights in a
+1. Install time: `uv run openral rskill install` refuses non-commercial, Llama 2, proprietary and unknown-license weights in a
    commercial deployment.
 2. Goal acceptance: the runner re-checks the manifest's `RSkillLicensePosture` against
    `OPENRAL_COMMERCIAL_DEPLOYMENT=1`, so a CLI bypass cannot reach a commercial deployment.

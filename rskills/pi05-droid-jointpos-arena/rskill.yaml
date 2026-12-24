@@ -36,9 +36,12 @@
 # Arena dt 1/120 s x decimation 8). Open-loop horizon 15 (Arena droid_adapter
 # open_loop_horizon_by_variant {"pi05": 15}; openpi Pi0Config(action_horizon=15)).
 #
-# LICENSE (CLAUDE.md §3 VLA license matrix): openpi code Apache-2.0; π0.5 weights
-# are treated as Physical Intelligence "permissive research". The DAVIAN port's
-# card declares no license of its own. Commercial use needs a PI agreement.
+# LICENSE (CLAUDE.md §3 VLA license matrix): the DAVIAN port's card
+# declares no license of its own and points to openpi. openpi's repo ships an
+# Apache-2.0 LICENSE plus the Gemma Terms of Use, and the lerobot cards say `gemma`.
+# OpenRAL allows commercial use of π0.5 itself under those terms (`gemma`), but not of this
+# port: DAVIAN-Robotics grants no licence for its conversion, so it stays
+# `permissive_research` until its card states one.
 
 # ── Identity ───────────────────────────────────────────────────────────────
 schema_version: "0.1"
@@ -126,8 +129,8 @@ description: >
   Isaac Lab-Arena evaluates) for a Franka Panda + Robotiq 2F-85: picks a tabletop
   object and places it in a container from one exterior and one wrist RGB view
   and the 8-D joint + gripper state, at 15 Hz in 15-step chunks of 7 joint deltas
-  plus an absolute gripper. PI permissive-research weights: commercial use needs a
-  vendor agreement.
+  plus an absolute gripper. Weights are treated as non-commercial
+  because the port states no license.
 
 actions:
   - "pick"

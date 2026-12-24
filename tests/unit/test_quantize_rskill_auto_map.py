@@ -13,6 +13,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -154,3 +155,60 @@ def test_copy_source_config_follows_hf_cache_blob_links(tmp_path: Path) -> None:
     out.mkdir()
     quantize_rskill._copy_source_config(str(snapshot), out, loader="lerobot")
     assert json.loads((out / "config.json").read_text()) == {"model_type": "x"}
+
+
+@pytest.mark.parametrize(("license_id", "added"), [("gemma", True), ("apache-2.0", False)])
+def test_a_quantized_gemma_model_carries_the_terms_and_notice(
+    tmp_path: Path, license_id: str, added: bool
+) -> None:
+    source, out_dir = tmp_path / "source", tmp_path / "pack"
+    source.mkdir()
+    out_dir.mkdir()
+    (source / "README.md").write_text(f"---\nlicense: {license_id}\n---\n\n# pi0.5\n")
+    quantize_rskill._copy_source_config(str(source), out_dir, loader="lerobot")
+    quantize_rskill._add_license_files(out_dir)
+    assert (out_dir / "Notice.txt").exists() is added
+    assert (out_dir / "LICENSE_GEMMA.txt").exists() is added
+
+
+def test_a_new_pack_keeps_the_notice_its_target_repo_already_has(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("---\nlicense: gemma\n---\n")
+    on_the_hub = {"Notice.txt": b"The author's own notice."}
+    quantize_rskill._add_license_files(tmp_path, on_the_hub.get)
+    notice = (tmp_path / "Notice.txt").read_bytes()
+    assert notice.startswith(on_the_hub["Notice.txt"])
+    assert b"Gemma Terms of Use" in notice
+
+
+@pytest.mark.parametrize("family", ["pi0", "pi0_fast", "pi05"])
+@pytest.mark.parametrize(
+    "card",
+    ["# pi\n", "---\nlicense: apache-2.0\n---\n", "---\nlicense: cc-by-nc-4.0\n---\n", None],
+)
+def test_a_quantized_pi_model_carries_the_gemma_terms_whatever_its_card_says(
+    tmp_path: Path, card: str | None, family: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, out_dir = tmp_path / "source", tmp_path / "pack"
+    source.mkdir()
+    out_dir.mkdir()
+    _write(source, "config.json", {"type": family})
+    if card is not None:
+        (source / "README.md").write_text(card)
+    quantize_rskill._copy_source_config(str(source), out_dir, loader="lerobot")
+    quantize_rskill._add_license_files(out_dir)
+    assert (out_dir / "Notice.txt").exists()
+    assert (out_dir / "LICENSE_GEMMA.txt").exists()
+    warning = capsys.readouterr().out
+    assert "WARNING" in warning and "stays non-commercial" in warning
+
+
+@pytest.mark.parametrize("license_id", ["mit", "llama2"])
+def test_a_quantized_openvla_model_is_llama2_whatever_its_card_says(
+    tmp_path: Path, license_id: str, capsys: pytest.CaptureFixture[str], events_of: Any
+) -> None:
+    events = events_of("openral_cli._hf_publish.log")
+    _write(tmp_path, "config.json", {"model_type": "openvla"})
+    (tmp_path / "README.md").write_text(f"---\nlicense: {license_id}\n---\n")
+    quantize_rskill._add_license_files(tmp_path)
+    assert [e["license"] for e in events] == ["llama2"]
+    assert ("WARNING" in capsys.readouterr().out) is (license_id == "mit")

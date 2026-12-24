@@ -193,3 +193,31 @@ def test_a_context_lost_to_another_thread_does_not_break_a_read(lost: str, reaso
     warnings = [line for line in run.stdout.splitlines() if "hal.gl_context_not_restored" in line]
     assert len(warnings) == 4, run.stdout
     assert all(reason in line for line in warnings[:3]), warnings
+
+
+_NO_BACKEND = """
+from openral_core import RobotDescription
+from openral_hal import build_hal
+
+hal = build_hal(RobotDescription.from_yaml("robots/so100_follower/robot.yaml"), mode="sim")
+hal.connect()
+for _ in range(2):
+    assert hal.read_images() == {}, "frames without a backend"
+hal.disconnect()
+"""
+
+
+@pytest.mark.parametrize(("mujoco_gl", "pyopengl"), [("egl", "osmesa"), ("osmesa", "egl")])
+def test_a_read_without_a_usable_backend_returns_no_frames(mujoco_gl: str, pyopengl: str) -> None:
+    """mujoco refuses the two variables when they disagree: one warning, no frames, no error."""
+    env = {**os.environ, "MUJOCO_GL": mujoco_gl, "PYOPENGL_PLATFORM": pyopengl}
+    run = subprocess.run(
+        [sys.executable, "-c", _NO_BACKEND],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
+    assert run.stdout.count("hal.read_images.renderer_failed") == 1, run.stdout
