@@ -65,6 +65,16 @@ _LABELS = ["person", "bicycle", "car", "dog"]
 # path every COCO/80-class model hits.
 _LABELS_5 = ["person", "bicycle", "car", "dog", "cat"]
 
+
+def _nvbuf(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, *, library: bool = True) -> str:
+    """The name of a zero-copy frame reader module: it only opens its library on ``load()``."""
+    name = f"nvbuf_{'loads' if library else 'no_library'}"
+    body = "pass" if library else "raise RuntimeError('no libnvbufsurface.so')"
+    (tmp_path / f"{name}.py").write_text(f"def load(): {body}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return name
+
+
 # ── ONNX fixture helper ───────────────────────────────────────────────────────
 # The 4-class fixture (``_write_rtdetr_like_onnx``) lives in
 # ``tests/unit/conftest.py`` — also used by ``test_detector_runner_e2e.py``.
@@ -317,31 +327,37 @@ class TestTierSelection:
         assert isinstance(det, ObjectsDetector)
 
     def test_a_jetson_with_the_zero_copy_tier_selects_it(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ep = EntryPoint(
             name=DetectorTier.NVMM_AGGREGATOR.value,
             value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
             group="openral.detector_tiers",
         )
-        nvbuf = EntryPoint("nvbufsurface", "json", "openral.pro_modules")
+        nvbuf = EntryPoint("nvbufsurface", _nvbuf(tmp_path, monkeypatch), "openral.pro_modules")
         monkeypatch.setattr(objects_detector, "entry_points", lambda group: (ep,))
         monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
         assert select_detector_tier(platform=Platform.TEGRA) is DetectorTier.NVMM_AGGREGATOR
         assert select_detector_tier(platform=Platform.CPU_ONLY) is DetectorTier.CPU_ONNX
 
-    @pytest.mark.parametrize("broken", ["tier", "nvbufsurface"])
+    @pytest.mark.parametrize("broken", ["tier", "nvbufsurface", "library"])
     def test_a_jetson_whose_zero_copy_tier_does_not_load_still_detects(
-        self, broken: str, onnx_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        broken: str,
+        onnx_path: pathlib.Path,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Installed is not enough: a lapsed licence or a missing library refuses the import."""
         value = {"tier": "openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
-                 "nvbufsurface": "json", broken: "openral_no_such_module_xyz"}  # fmt: skip
+                 "nvbufsurface": _nvbuf(tmp_path, monkeypatch, library=broken != "library"),
+                 broken: "openral_no_such_module_xyz"}  # fmt: skip
         tier_ep = EntryPoint("nvmm_aggregator", value["tier"], "openral.detector_tiers")
         nvbuf = EntryPoint("nvbufsurface", value["nvbufsurface"], "openral.pro_modules")
         monkeypatch.setattr(objects_detector, "entry_points", lambda group: (tier_ep,))
         monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
         monkeypatch.setattr(objects_detector, "detect_platform", lambda: Platform.TEGRA)
+        assert select_detector_tier() is DetectorTier.CPU_ONNX
         det = make_objects_detector(onnx_path, labels=_LABELS, model_id="m")
         assert isinstance(det, ObjectsDetector)
 

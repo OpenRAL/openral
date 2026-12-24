@@ -24,6 +24,7 @@ import subprocess
 from enum import Enum
 from typing import Final
 
+from openral_core.exceptions import ROSSafetyViolation
 from openral_core.gpu import is_tegra_host
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -40,6 +41,7 @@ __all__ = [
     "inspect_element_present",
     "leaky_branch",
     "nvmm_convert_element",
+    "nvmm_reader_missing",
 ]
 
 
@@ -658,6 +660,26 @@ def uses_nvmm(spec: PipelineSpec, platform: Platform) -> bool:
     return spec.enable_nvmm and platform in (Platform.TEGRA, Platform.NVIDIA_DEEPSTREAM)
 
 
+def nvmm_reader_missing() -> str:
+    """Why nothing here can read ``memory:NVMM`` frames, or ``""``.
+
+    OpenRAL Pro's ``nvbufsurface`` module reads them. It imports without the vendor library it
+    needs and opens that on ``load()``, so ``load()`` is part of the question.
+    """
+    from openral_rskill.backend_registry import load_pro_module  # noqa: PLC0415
+
+    module, reason = load_pro_module("nvbufsurface")
+    if module is None:
+        return reason
+    try:
+        module.load()
+    except ROSSafetyViolation:
+        raise
+    except Exception as exc:  # reason: whatever a private module raises, the open path stays
+        return f"installed but unusable ({type(exc).__name__}: {exc})"
+    return ""
+
+
 def _build_convert(spec: PipelineSpec, platform: Platform) -> str:
     """Return the colour-conversion stage for the policy leg.
 
@@ -727,7 +749,7 @@ def _build_ros_tee_branch(spec: PipelineSpec, platform: Platform) -> str:
     appsink so that the publisher and the ral appsink don't share
     NVMM buffer ownership.
     """
-    convert = _lift_convert(platform)
+    convert = _lift_convert(spec, platform)
     # Force system memory caps on the ROS side regardless of upstream.
     return (
         f"{convert} ! video/x-raw,format=BGR ! "
@@ -749,7 +771,7 @@ def _build_event_tee_branch(spec: PipelineSpec, platform: Platform) -> str:
     ``PipelineSpec.event_rate_hz`` so a 30 Hz policy leg coexists
     with a 5 Hz detector loop.
     """
-    convert = _lift_convert(platform)
+    convert = _lift_convert(spec, platform)
     # event_rate_hz is float; render as Gst fraction (rate/1) by rounding to int.
     # ``videorate`` then drops or duplicates frames as needed to honour the cap.
     rate = max(1, round(spec.event_rate_hz))
@@ -761,13 +783,15 @@ def _build_event_tee_branch(spec: PipelineSpec, platform: Platform) -> str:
     )
 
 
-def _lift_convert(platform: Platform) -> str:
+def _lift_convert(spec: PipelineSpec, platform: Platform) -> str:
     """Return the chain that lifts a tee-leg frame to system-memory ``BGR``.
 
     Tee legs (ROS / event) always terminate in system-memory ``BGR`` for
     CPU consumers. When the policy leg runs NVMM (Tegra / DeepStream),
     stock ``videoconvert`` cannot accept ``memory:NVMM`` caps — the lift
-    needs the platform's NVMM-aware converter.
+    needs the platform's NVMM-aware converter. When it does not, the tee
+    already carries system-memory ``BGR``, which ``nvvidconv`` does not list
+    as an input: stock ``videoconvert`` then, which passes it through.
 
     The two NVMM converters diverge on how they reach ``BGR``:
     ``nvvideoconvert`` emits it directly (verified against DS 9
@@ -775,6 +799,8 @@ def _lift_convert(platform: Platform) -> str:
     ``BGRx`` on its system-memory src pad. ``bgr_convert_chain`` owns that
     distinction so every leg negotiates it the same way.
     """
+    if not uses_nvmm(spec, platform):
+        return _VIDEOCONVERT
     return bgr_convert_chain(_platform_convert_element(platform))
 
 

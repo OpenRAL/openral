@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 from importlib.metadata import EntryPoint
+from pathlib import Path
 
 import pytest
 
@@ -376,9 +377,15 @@ def test_factory_spec_passes_jpeg_through() -> None:
 
 @pytest.mark.parametrize("platform", [Platform.TEGRA, Platform.NVIDIA_DEEPSTREAM])
 def test_a_camera_falls_back_to_system_memory_when_nothing_reads_nvmm(
-    platform: Platform, monkeypatch: pytest.MonkeyPatch
+    platform: Platform, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Zero-copy is the default there; without its Pro reader every frame was a bus error."""
+    """Zero-copy is the default there; without its Pro reader every frame was a bus error.
+
+    That reader imports without its vendor library, and only says so on ``load()``.
+    """
+    (tmp_path / "nvbuf_loads.py").write_text("def load(): pass\n")
+    (tmp_path / "nvbuf_no_library.py").write_text("def load(): raise RuntimeError('no .so')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
 
     def pipeline(*installed: EntryPoint) -> str:
         monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: installed)
@@ -389,6 +396,7 @@ def test_a_camera_falls_back_to_system_memory_when_nothing_reads_nvmm(
     def reads(module: str) -> EntryPoint:
         return EntryPoint("nvbufsurface", module, "openral.pro_modules")
 
-    assert "memory:NVMM" in pipeline(reads("json"))
-    for without in (pipeline(), pipeline(reads("openral_no_such_module_xyz"))):
+    assert "memory:NVMM" in pipeline(reads("nvbuf_loads"))
+    broken = ("openral_no_such_module_xyz", "nvbuf_no_library")
+    for without in (pipeline(), *(pipeline(reads(module)) for module in broken)):
         assert "memory:NVMM" not in without and "format=BGR" in without

@@ -46,11 +46,11 @@ from typing import Any, cast
 import structlog
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError, ROSSafetyViolation
-from openral_rskill.backend_registry import load_pro_module
 
 from openral_runner.backends.gstreamer.pipeline import (
     Platform,
     detect_platform,
+    nvmm_reader_missing,
 )
 
 __all__ = [
@@ -146,7 +146,7 @@ def _nvmm_tier_missing() -> str:
             raise
         except Exception as exc:  # reason: whatever a private import raises, open detection stays
             return f"installed but unusable ({type(exc).__name__}: {exc})"
-        return load_pro_module("nvbufsurface")[1]
+        return nvmm_reader_missing()
     return "not installed"
 
 

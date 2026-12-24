@@ -56,6 +56,7 @@ from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402
     build_pipeline_string,
     detect_platform,
     ensure_appsink_name,
+    nvmm_reader_missing,
     uses_nvmm,
 )
 
@@ -697,10 +698,8 @@ def _readable_spec(spec: PipelineSpec, platform: Platform, sensor_id: str) -> Pi
     """
     if not uses_nvmm(spec, platform):
         return spec
-    from openral_rskill.backend_registry import load_pro_module  # noqa: PLC0415
-
-    module, reason = load_pro_module("nvbufsurface")
-    if module is not None:
+    reason = nvmm_reader_missing()
+    if not reason:
         return spec
     log.warning(
         "gstreamer_reader.nvmm_fallback",
