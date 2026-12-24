@@ -361,10 +361,10 @@ _On-demand referring-segmentation locator backed by the Open Vision Banana sidec
 - `build_objects_metadata_from_paint(rgb, *, label, model_id, sensor_id) -> ObjectsMetadata | None` (L167) — painted answer at frame size → one `ObjectDetection2D` per region; `None` when nothing is painted.
 - `class OpenVisionBananaDetector(ZmqSidecarMixin)` (L221) — `__init__(*, labels, model_id, weights_source, base_pipeline, transformer_subfolder, num_inference_steps=28, guidance_scale=3.5, seed=0, max_side=1024, host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1800.0, request_timeout_s=300.0)` — stores config, no connection (lazy).
   - `check_weights() -> None` (L271) — the ADR-0123 check of the weights it loads (`require_pro_for_checkpoint`). The detector node calls it on activation and `DetectorRunner` at construction; the load calls it too; covers the transformer folder and the base pipeline's `text_encoder` and `vae`. A finished check is not repeated; one the Hub could not answer is.
-  - `set_query(text) -> None` (L374) — overrides the persistent referring expression.
-  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L380) — delegates to `detect_with_query` with the persistent query.
-  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L386) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
-  - `close() -> None` (L429) — closes the socket and terminates the sidecar if spawned; idempotent.
+  - `set_query(text) -> None` (L383) — overrides the persistent referring expression.
+  - `detect(frame_bgr, width, height, sensor_id) -> ObjectsMetadata | None` (L389) — delegates to `detect_with_query` with the persistent query.
+  - `detect_with_query(frame_bgr, width, height, sensor_id, query) -> ObjectsMetadata | None` (L395) — caps the frame at `max_side`, runs one `generate` RPC, resizes the answer back with nearest-neighbour and decodes it.
+  - `close() -> None` (L438) — closes the socket and terminates the sidecar if spawned; idempotent.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/qwen_scene_vlm.py`
 

@@ -801,6 +801,31 @@ def test_no_sidecar_is_asked_before_its_weights_are_checked(
         backend._ensure_ready()
 
 
+@pytest.mark.parametrize("load", ["check_weights", "_ensure_ready"])
+def test_the_ovb_sidecar_gets_the_commits_that_were_checked(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: str
+) -> None:
+    """It was told the branch, and the base's two folders could come from two commits."""
+    pytest.importorskip("zmq")
+    files = {f"{part}/model.safetensors": _FP16 for part in ("ovb", "text_encoder", "vae")}
+    for commit in (_CHECKED, _MOVED):
+        hub.commits[commit] = files
+    backend = _sidecar_client("open-vision-banana-4b", monkeypatch)
+    backend._weights_checked, backend._transformer_subfolder = False, "ovb"
+    backend._weights_source = backend._base_pipeline = f"{_REPO}@main"
+    backend._auto_spawn, backend._port = False, 9
+    backend._request_timeout_ms = 500
+    if load == "check_weights":
+        backend.check_weights()
+        assert backend._weights_checked
+    else:
+        with pytest.raises(ROSConfigError, match=r"no .* sidecar at"):
+            backend._ensure_ready()
+    assert backend._weights_source == f"{_REPO}@{_CHECKED}"
+    assert backend._base_pipeline == f"{_REPO}@{_MOVED}"  # it moved after the first check
+    assert (_REPO, _DEFAULT) not in hub.served
+
+
 _SIDECARS = {
     "locateanything-3b-nf4": "OPENRAL_LOCATEANYTHING_SIDECAR",
     "open-vision-banana-4b": "OPENRAL_OVB_SIDECAR",
