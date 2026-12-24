@@ -3616,7 +3616,9 @@ def _refuse_second_graph_of_robot(robot_id: str, serial: str | None) -> None:
             target = f"-{graph.pgid}" if graph.deployed else " ".join(map(str, graph.pids))
             steps.append(
                 f"{graph.text}: no `openral deploy` stops it any more. Support the arm and its "
-                f"load first (they may drop), then: kill -INT {target}"
+                f"load first (they may drop), then: kill -INT {target}. Type it now: later, or "
+                "after a restart, the numbers may be another program's. If a part is still there "
+                "after 15 s, use the robot's hardware stop first, then the same with -KILL."
             )
     raise ROSConfigError(
         f"a graph of this robot ({robot}, serial {serial}) may still be driving it, and two must "

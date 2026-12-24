@@ -516,7 +516,8 @@ def test_a_real_robot_does_not_start_beside_a_graph_of_it_on_another_domain(
     assert f"process group {left.pid} (" in said and "ROS_DOMAIN_ID=34" in said
     by_hand = env.get("OPENRAL_DEPLOY_GRAPH_ROOT") == ""
     command = f"kill -INT {left.pid if by_hand else -left.pid}"
-    assert "Support the arm and its load first" in said and command in said
+    assert "Support the arm and its load first" in said and f"{command}. Type it now" in said
+    assert said.index("hardware stop first") < said.index("with -KILL")
     assert left.poll() is None
     subprocess.run(["sh", "-c", command], check=True)  # what it advises works
     left.wait(timeout=10)
