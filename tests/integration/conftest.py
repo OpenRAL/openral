@@ -36,13 +36,34 @@ def moveit_panda_demo_available() -> bool:
     return ros_pkg_available("moveit_resources_panda_moveit_config")
 
 
+def _localhost_domain(domain: int) -> bool:
+    """Whether this process can open a node in ``domain`` with the discovery range now set.
+
+    Cyclone keeps one range per domain and process: it refuses a domain in which a participant
+    of an earlier test is still alive with another range.
+    """
+    rclpy = pytest.importorskip("rclpy")
+    from rclpy._rclpy_pybind11 import RCLError
+
+    context = rclpy.Context()
+    rclpy.init(context=context, domain_id=domain)
+    try:
+        rclpy.create_node("openral_test_domain", context=context).destroy_node()
+    except RCLError:
+        return False
+    finally:
+        context.try_shutdown()
+    return True
+
+
 @pytest.fixture
 def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """A private DDS domain on localhost for this test's ``move_group`` and node."""
-    domain = 100 + (os.getpid() + int(time.time())) % 100
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
+    start = os.getpid() + int(time.time())
+    domain = next(d for i in range(100) if _localhost_domain(d := 100 + (start + i) % 100))
+    monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
     yield domain
 
 
