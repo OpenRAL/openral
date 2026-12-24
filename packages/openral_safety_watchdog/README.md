@@ -48,6 +48,9 @@ sent once.
   `safety.stop_abandoned` is logged at ERROR. The node, and a graph that ends with it, therefore
   exits up to about 4.5 s later than without a stop pending. A kernel that comes up later still
   is not latched.
+- **A source that ends with no stop pending** ends at once and sends none. Closing the terminal of a
+  deadman started by hand therefore ends its watch, also while a goal runs: the arm goes on and
+  nobody watches it. `nohup` keeps it running. In a deploy the whole graph goes down with it.
 
 This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
 nodes do not start, and the deploy refuses to run without its deadman.
