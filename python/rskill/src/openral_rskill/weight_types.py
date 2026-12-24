@@ -15,7 +15,9 @@ What counts as a weight of 8 bits or fewer:
 - **ONNX**: a stored tensor of 8 bits or fewer that is the weight input of a quantized
   operator (``MatMulNBits``, ``MatMulInteger``, ``ConvInteger``, ``QLinear*``, ...),
   the data input of ``DequantizeLinear``, or that a chain of casts, reshapes and
-  constant scaling turns into the weight of a ``MatMul``, ``Gemm`` or ``Conv``.
+  constant scaling turns into the weight of a ``MatMul``, ``Gemm`` or ``Conv``. The chain
+  is followed into model functions and the bodies of ``If``, ``Loop`` and ``Scan``, and out
+  of them again.
 
 Everything else of 8 bits or fewer is data, not a quantized weight: boolean and
 uint8 masks (GPT-2 stores its causal mask as ``attn.bias``), lookup tables, token
@@ -191,6 +193,10 @@ _CARRY = frozenset(
         "Flatten", "Slice", "Split", "Concat", "Mul", "Div", "Add", "Sub",
     }
 )  # fmt: skip
+#: Operators with a body graph: the first input the body's own inputs take, matched from the
+#: same position on (``None``: the body has none), and how many body outputs come before
+#: those that become the node's (``Loop``: the condition).
+_BODIES: dict[str, tuple[int | None, int]] = {"If": (None, 0), "Loop": (2, 1), "Scan": (0, 0)}
 _ORT_FORMAT_MAGIC = b"ORTM"
 _MAX_DEPTH = 32
 #: Fields read in one model. A function is read again at every call, so a small file can
@@ -339,6 +345,29 @@ def _node(scan: _Scan, buf: _Buffer) -> _Node:
     return node
 
 
+def _scan_bodies(
+    scan: _Scan, node: _Node, stored: MutableMapping[str, _Stored], depth: int
+) -> None:
+    """Follow stored tensors into a node's body graphs, and those the bodies hand back out."""
+    first, skipped = _BODIES.get(node.op, (None, 0))
+    returned: list[list[_Stored | None]] = []
+    for graph in node.graphs:
+        given = [] if first is None else [stored.get(name) for name in node.inputs[first:]]
+        outputs = _scan_graph(
+            scan, graph, ChainMap({}, stored), depth + 1, [None] * (first or 0) + given
+        )
+        returned.append(outputs[skipped:])
+    if node.op not in _BODIES:
+        return
+    for output, sources in zip(node.outputs, zip(*returned, strict=False), strict=False):
+        # One branch that returns a low-bit weight is enough: it runs in that branch.
+        low = [s for s in sources if s is not None and s.low_bit is not None]
+        low.sort(key=lambda s: (s.single, s.looked_up))
+        whole = [s for s in sources if s is not None]
+        if low or len(whole) == len(sources):
+            stored[output] = (low or whole)[0]
+
+
 def _scan_nodes(  # noqa: PLR0912  # reason: one linear walk, a branch per operator class
     scan: _Scan, nodes: Sequence[_Buffer], stored: MutableMapping[str, _Stored], depth: int
 ) -> None:
@@ -347,8 +376,8 @@ def _scan_nodes(  # noqa: PLR0912  # reason: one linear walk, a branch per opera
         raise ValueError("graphs nested too deeply")
     for raw in nodes:
         node = _node(scan, raw)
-        for graph in node.graphs:
-            _scan_graph(scan, graph, ChainMap({}, stored), depth + 1)
+        if node.graphs:
+            _scan_bodies(scan, node, stored, depth)
         if node.op == "Constant" and node.tensor is not None and node.outputs:
             scan.store(stored, _tensor(scan, node.tensor, node.outputs[0]))
             continue
@@ -388,19 +417,33 @@ def _scan_nodes(  # noqa: PLR0912  # reason: one linear walk, a branch per opera
 
 
 def _scan_graph(
-    scan: _Scan, buf: _Buffer, stored: MutableMapping[str, _Stored], depth: int
-) -> None:
+    scan: _Scan,
+    buf: _Buffer,
+    stored: MutableMapping[str, _Stored],
+    depth: int,
+    given: Sequence[_Stored | None] = (),
+) -> list[_Stored | None]:
+    """Scan one graph whose inputs are ``given``; the stored tensors behind its outputs."""
     nodes: list[_Buffer] = []
+    inputs: list[str] = []
+    outputs: list[str] = []
     for number, value in scan.fields(buf):
         if number == 1:
             nodes.append(value)
         elif number == 5:  # noqa: PLR2004  # reason: GraphProto.initializer
             scan.store(stored, _tensor(scan, value))
+        elif number in (11, 12):  # GraphProto.input, .output: ValueInfoProto
+            names = [scan.text(name) for key, name in scan.fields(value) if key == 1]
+            (inputs if number == 11 else outputs).append(names[-1] if names else "")  # noqa: PLR2004  # reason: GraphProto.input
         elif number == 15:  # noqa: PLR2004  # reason: GraphProto.sparse_initializer
             for sparse_number, sparse_value in scan.fields(value):
                 if sparse_number == 1:
                     scan.store(stored, _tensor(scan, sparse_value))
+    for name, source in zip(inputs, given, strict=False):
+        if source is not None:
+            stored[name] = source
     _scan_nodes(scan, nodes, stored, depth)
+    return [stored.get(name) for name in outputs]
 
 
 def _function(scan: _Scan, buf: _Buffer) -> tuple[tuple[str, str], _Function]:

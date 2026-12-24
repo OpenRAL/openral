@@ -258,6 +258,89 @@ def test_weights_inside_a_subgraph_are_found(tmp_path: Path) -> None:
     assert low_bit_onnx_weights(model) == {"wq": "int8"}
 
 
+def _in_and_out() -> tuple[list[Any], list[Any]]:
+    inputs = [
+        helper.make_tensor_value_info("flag", TensorProto.BOOL, []),
+        helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 8]),
+    ]
+    return inputs, [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 8])]
+
+
+def _branch(stored: TensorProto) -> Any:
+    out = helper.make_tensor_value_info(f"{stored.name}_out", stored.data_type, list(stored.dims))
+    copy = helper.make_node("Identity", [stored.name], [out.name])
+    return helper.make_graph([copy], stored.name, [], [out], [stored])
+
+
+@pytest.mark.parametrize("low_bit", [("then", "else"), ("then",), ("else",), ()])
+def test_a_weight_that_a_branch_returns_is_found(tmp_path: Path, low_bit: tuple[str, ...]) -> None:
+    """The branches store the weight; the outer graph multiplies with what they return."""
+    branches = {
+        name: _branch(
+            numpy_helper.from_array(np.ones((8, 8), np.int8 if name in low_bit else np.int32), name)
+        )
+        for name in ("then", "else")
+    }
+    chosen = helper.make_node(
+        "If", ["flag"], ["wq"], then_branch=branches["then"], else_branch=branches["else"]
+    )
+    inputs, outputs = _in_and_out()
+    model = _save(
+        tmp_path / "if_out.onnx",
+        [
+            chosen,
+            helper.make_node("Cast", ["wq"], ["w"], to=TensorProto.FLOAT),
+            helper.make_node("MatMul", ["x", "w"], ["y"]),
+        ],
+        inputs,
+        outputs,
+        [],
+    )
+    found = low_bit_onnx_weights(model)
+    assert list(found.values()) == ["int8"] * min(1, len(low_bit))
+    assert set(found) <= set(low_bit)
+
+
+@pytest.mark.parametrize("read_inside", [True, False], ids=["read-inside", "handed-out"])
+def test_a_weight_that_goes_through_a_loop_is_found(tmp_path: Path, read_inside: bool) -> None:
+    """The body has its own names for what the node hands in, and for what it hands out."""
+    integer = helper.make_tensor_value_info
+    read = [
+        helper.make_node("Cast", ["w_in"], ["w"], to=TensorProto.FLOAT),
+        helper.make_node("MatMul", ["x", "w"], ["product"]),
+    ]
+    body = helper.make_graph(
+        [
+            helper.make_node("Identity", ["go_in"], ["go_out"]),
+            helper.make_node("Identity", ["w_in"], ["w_out"]),
+            *(read if read_inside else []),
+        ],
+        "body",
+        [
+            integer("i", TensorProto.INT64, []),
+            integer("go_in", TensorProto.BOOL, []),
+            integer("w_in", TensorProto.INT8, [8, 8]),
+        ],
+        [integer("go_out", TensorProto.BOOL, []), integer("w_out", TensorProto.INT8, [8, 8])],
+    )
+    after = [
+        helper.make_node("Cast", ["w_last"], ["w_float"], to=TensorProto.FLOAT),
+        helper.make_node("MatMul", ["x", "w_float"], ["y"]),
+    ]
+    inputs, outputs = _in_and_out()
+    model = _save(
+        tmp_path / "loop.onnx",
+        [
+            helper.make_node("Loop", ["", "flag", "wq"], ["w_last"], body=body),
+            *([helper.make_node("Identity", ["x"], ["y"])] if read_inside else after),
+        ],
+        inputs,
+        outputs,
+        [numpy_helper.from_array(np.ones((8, 8), np.int8), "wq")],
+    )
+    assert low_bit_onnx_weights(model) == {"wq": "int8"}
+
+
 @pytest.mark.parametrize(
     "content", [b"", b"not a model at all", b"\x18\x00\x00\x00ORTM" + b"\0" * 64]
 )
