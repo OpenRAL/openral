@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import os
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -1498,6 +1499,7 @@ def local_snapshot_dir(
         commit = Path(folder).name
         if (
             not (extra["local_files_only"] or extra.get("local_dir") or commit == revision)
+            and re.fullmatch("[0-9a-f]{40}", commit)
             and _has_cached_file_list(repo_id, commit, extra.get("cache_dir")) is False
         ):
             folder = str(snapshot_download(**{**extra, "revision": commit}))
