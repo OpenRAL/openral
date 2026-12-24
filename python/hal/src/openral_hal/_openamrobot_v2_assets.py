@@ -627,22 +627,24 @@ _OBJECT_CONTACT: dict[str, float | list[float]] = {
     "priority": 1,
 }
 _POSE_LEN = 7  # [x, y, z, qw, qx, qy, qz]
-_MIN_QUAT_NORM = 1e-9
+# Outside this range MuJoCo's own normalisation under- or overflows to a zero quaternion.
+_QUAT_NORM_RANGE = (1e-9, 1e9)
 
 
 def _check_pose(pose: list[float] | None) -> None:
-    """Refuse a ``product_pose`` that is not 7 finite numbers with a nonzero quaternion."""
+    """Refuse a ``product_pose`` that is not 7 finite numbers with a usable quaternion."""
     if pose is None:
         return
     ok = isinstance(pose, list | tuple) and len(pose) == _POSE_LEN
     try:  # an int too large for a float overflows rather than failing isfinite
         ok = ok and all(isinstance(v, int | float) and math.isfinite(v) for v in pose)
-        ok = ok and math.hypot(*pose[3:]) >= _MIN_QUAT_NORM
+        ok = ok and _QUAT_NORM_RANGE[0] <= math.hypot(*pose[3:]) <= _QUAT_NORM_RANGE[1]
     except OverflowError:
         ok = False
     if not ok:
         raise ROSConfigError(
-            f"product_pose needs [x, y, z, qw, qx, qy, qz] with a nonzero quaternion, got {pose}"
+            "product_pose needs [x, y, z, qw, qx, qy, qz], finite, with a quaternion of norm "
+            f"1e-9 to 1e9, got {pose}"
         )
 
 
@@ -716,7 +718,8 @@ def compose_openamrobot_v2_grocery_store_mjcf(
     free tote holding the free ``target_product`` (0.035 x 0.035 x 0.14 m, 0.15 kg).
     The robot's ``base_footprint`` starts at the origin facing +x, upstream's pick
     station. The geometry is ``GROCERY_STORE_LAYOUT``, upstream ``openamr-upperbody-sw`` #169's
-    ``store.py`` output; regenerate it as ``robots/openamrobot_v2/README.md`` says.
+    ``store.py`` output; regenerate it as ``robots/openamrobot_v2_upstream/README.md``
+    says.
 
     Args:
         product_pose: ``[x, y, z, qw, qx, qy, qz]`` world pose of ``target_product``,
@@ -726,15 +729,15 @@ def compose_openamrobot_v2_grocery_store_mjcf(
         ``(xml, meshdir)``: the scene MJCF and the twin's mesh-alias dir.
 
     Raises:
-        ROSConfigError: ``product_pose`` is not 7 finite numbers with a nonzero
-            quaternion, or ``GROCERY_STORE_LAYOUT`` is missing (no repo checkout).
+        ROSConfigError: ``product_pose`` is not 7 finite numbers with a quaternion of
+            norm 1e-9 to 1e9, or ``GROCERY_STORE_LAYOUT`` is missing (no repo checkout).
 
     Example:
         >>> compose_openamrobot_v2_grocery_store_mjcf(product_pose=[0.77, 0.08, 0.895, 0, 0, 0, 0])
         Traceback (most recent call last):
         ...
-        openral_core.exceptions.ROSConfigError: product_pose needs [x, y, z, qw, qx, qy, qz] \
-with a nonzero quaternion, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
+        openral_core.exceptions.ROSConfigError: product_pose needs [x, y, z, qw, qx, qy, qz], \
+finite, with a quaternion of norm 1e-9 to 1e9, got [0.77, 0.08, 0.895, 0, 0, 0, 0]
     """
     _check_pose(product_pose)
     if not GROCERY_STORE_LAYOUT.is_file():

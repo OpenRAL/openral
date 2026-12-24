@@ -8,6 +8,7 @@ The scripted grasp is upstream's expert path (embodied-ai ``gym/expert.py`` and
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from openral_sim.backends.grocery_store import _GroceryStoreRollout
 
+os.environ.setdefault("MUJOCO_GL", "egl")
 pytest.importorskip("mujoco")
 from tests.sim.conftest import mujoco_renderer_probe_error
 
@@ -242,12 +244,19 @@ def test_base_targets_are_ignored() -> None:
         r.close()
 
 
-def test_an_oversized_pose_integer_is_a_config_error() -> None:
+@pytest.mark.parametrize(
+    "pose",
+    [
+        [10**400, 0, 0.9, 1, 0, 0, 0],  # too large for a float
+        [0.77, 0.08, 0.9, 1e155, 0, 0, 0],  # MuJoCo squares it: inf, then a zero quaternion
+    ],
+)
+def test_a_pose_mujoco_cannot_hold_is_a_config_error(pose: list[float]) -> None:
     from openral_core.exceptions import ROSConfigError
     from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_store_mjcf
 
     with pytest.raises(ROSConfigError, match="product_pose"):
-        compose_openamrobot_v2_grocery_store_mjcf(product_pose=[10**400, 0, 0.9, 1, 0, 0, 0])
+        compose_openamrobot_v2_grocery_store_mjcf(product_pose=pose)
 
 
 def test_start_pose_is_seeded_and_inside_upstreams_region() -> None:
