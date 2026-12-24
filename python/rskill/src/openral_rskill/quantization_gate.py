@@ -38,7 +38,12 @@ from openral_core import QuantizationDtype
 from openral_core.exceptions import ROSConfigError
 
 from openral_rskill.backend_registry import load_pro_module
-from openral_rskill.weight_files import Loader, checkpoint_weight_files, local_weight_files
+from openral_rskill.weight_files import (
+    _ADAPTER_FILE,
+    Loader,
+    checkpoint_weight_files,
+    local_weight_files,
+)
 from openral_rskill.weight_types import (
     low_bit_onnx_weights,
     low_bit_safetensors_weights,
@@ -401,6 +406,35 @@ def _weights_present(root: Path, subfolder: str, *, loader: Loader) -> bool:
     return all((root / name).is_file() for name in named)
 
 
+def _opened_weights_present(
+    root: Path, subfolder: str, *, loader: Loader, lora: bool = False
+) -> bool:
+    """Whether a cached folder holds the file a load of ``subfolder`` opens, or all its shards.
+
+    Stricter than ``_weights_present``: a LoRA beside a missing model, a model in a folder
+    further down or a stray ``.bin`` is not what the load opens, so it would fetch the model
+    unchecked. ``lora``: the folder is the adapter of a LoRA skill, which opens only that file.
+    """
+    folder = root / subfolder
+    if not folder.is_dir():
+        return False
+    files = [p.relative_to(root).as_posix() for p in folder.iterdir() if p.is_file()]
+    adapter = (folder / _ADAPTER_FILE).relative_to(root).as_posix()
+    if lora:
+        return adapter in files
+
+    def read(name: str) -> bytes | None:
+        return (root / name).read_bytes() if (root / name).is_file() else None
+
+    model = [name for name in files if name != adapter]
+    named = checkpoint_weight_files(model, read, subfolder, guess=False, loader=loader)
+    if named or loader == "lerobot":
+        return bool(named) and all((root / name).is_file() for name in named)
+    return not any(name.endswith(".safetensors") for name in files) and any(
+        Path(name).name.startswith("pytorch_model") and name.endswith(".bin") for name in files
+    )
+
+
 def _log_opaque_weights(source: str, files: Iterable[str]) -> None:
     opaque = sorted(f for f in files if f.endswith(_OPAQUE_WEIGHT_SUFFIXES))
     if opaque:
@@ -734,7 +768,7 @@ def require_finished_check(
     if (
         cached is None
         or not (cached / subfolder / "config.json").is_file()
-        or not _weights_present(cached, subfolder, loader=loader)
+        or not _opened_weights_present(cached, subfolder, loader=loader)
         # What is there by now: a download may have ended since the check above.
         or not require_pro_for_checkpoint(
             str(cached), what=what, subfolder=subfolder, loader=loader
@@ -750,8 +784,9 @@ def require_finished_check(
                 else f"Try again when the Hub can be reached, or download it first: {download}"
             )
         )
-    # That folder has been checked, and a sidecar opens the same files.
-    return commit if revision else f"{commit}@{cached.name}"
+    # That folder has been checked, and a sidecar opens the same files. It is named after its
+    # commit; ``revision`` may be a branch that moves.
+    return f"{commit.partition('@')[0]}@{cached.name}"
 
 
 #: What a checkpoint says about its inputs and outputs: the features and their sizes, the

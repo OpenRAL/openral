@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Iterator
 from pathlib import Path
@@ -417,6 +418,41 @@ def test_an_unpinned_skill_without_a_file_list_needs_the_hub_or_offline_mode(
     assert "503" not in _load("act", skill)  # lerobot's own error: this config names no policy
 
 
+@pytest.mark.parametrize("branch", [None, "main"])
+def test_a_branch_from_the_cache_needs_the_file_list_too(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, branch: str | None
+) -> None:
+    """The client returns the cached folder of a branch without an error when the Hub is down."""
+    hub.moves_to = ""
+    hf_hub_download(_REPO, "config.json", revision=branch)
+    hub.listing_status = 503
+    with pytest.raises(httpx.HTTPError, match="503"):
+        local_snapshot_dir(_REPO, revision=branch)
+    with monkeypatch.context() as offline:
+        offline.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+        part = local_snapshot_dir(_REPO, revision=branch)
+    hub.listing_status = 200
+    assert local_snapshot_dir(_REPO, revision=branch) == part
+    assert (Path(part) / "model.safetensors").exists()
+    hub.listing_status = 503
+    assert local_snapshot_dir(_REPO, revision=branch) == part
+
+
+@pytest.mark.parametrize("branch", [None, "main"])
+def test_a_branch_loads_from_a_cache_that_takes_no_file_list(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, branch: str | None
+) -> None:
+    """The client only warns when it cannot write the list, as in a read-only image."""
+    hub.moves_to = ""
+    folder = _cache_without_a_file_list()
+    trees = Path(folder).parents[1] / "trees"
+    trees.write_text("a file where the client wants its folder")
+    assert local_snapshot_dir(_REPO, revision=branch) == folder
+    hub.listing_status = 503
+    with pytest.raises(httpx.HTTPError, match="503"):
+        local_snapshot_dir(_REPO, revision=branch)
+
+
 def _plan(source: str, **settings: Any) -> QuantPlan:
     manifest = load_rskill_manifest("rskills/act-libero").model_copy(update={"weights_uri": source})
     return resolve_quant_plan(VLASpec(id="act", weights_uri=""), manifest, **settings)
@@ -589,6 +625,75 @@ def test_a_policy_that_opens_single_files_still_starts_from_them(hub: FakeHub) -
         local_snapshot_dir(_REPO, revision=_CHECKED)
 
 
+_INDEX = json.dumps({"weight_map": {"q": "part-1.safetensors", "r": "part-2.safetensors"}})
+
+
+@pytest.mark.parametrize("loader", ["lerobot", "transformers"])
+@pytest.mark.parametrize(
+    ("cached", "enough"),
+    [
+        (["adapter_model.safetensors"], False),
+        (["old/model.safetensors"], False),
+        (["model.safetensors.index.json", "part-1.safetensors"], False),
+        (["model.safetensors.index.json", "part-1.safetensors", "part-2.safetensors"], True),
+        (["model.safetensors", "adapter_model.safetensors"], True),
+    ],
+    ids=["only-a-lora", "a-folder-below", "one-shard", "every-shard", "the-model"],
+)
+def test_the_cache_has_to_hold_the_weights_the_load_opens(
+    hub: FakeHub, cached: list[str], enough: bool, loader: Any
+) -> None:
+    """Any weight file passed, and π0.5 then fetched ``model.safetensors`` without a check."""
+    files = {name: _INDEX.encode() if name.endswith(".json") else _FP16 for name in cached}
+    hub.commits[_CHECKED] = {"config.json": _CONFIG, **files}
+    source = f"hf://{_REPO}@{_CHECKED}"
+    for name in hub.commits[_CHECKED]:
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    hub.listing_status = 503
+    plan = QuantPlan("bf16", False, "manifest", {}, weights=source, finished=False, loader=loader)
+    if enough:
+        assert finish_check(plan, _REPO, _CHECKED, what="π0.5") == (_REPO, _CHECKED)
+        assert quantization_gate.require_finished_check(source, what="a sidecar") == source
+    else:
+        with pytest.raises(ROSConfigError, match="could not be checked"):
+            finish_check(plan, _REPO, _CHECKED, what="π0.5")
+        with pytest.raises(ROSConfigError, match="be checked"):
+            quantization_gate.require_finished_check(source, what="a sidecar")
+
+
+def test_a_lora_skill_still_starts_from_its_cached_adapter(hub: FakeHub) -> None:
+    hub.commits[_CHECKED] = {"adapter_config.json": b"{}", "adapter_model.safetensors": _FP16}
+    for name in hub.commits[_CHECKED]:
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    hub.listing_status = 503
+    source = f"hf://{_REPO}@{_CHECKED}"
+    plan = QuantPlan("bf16", False, "manifest", {}, None, source, source, False, "lerobot")
+    loaded = checkpoint_to_load(plan, "rskills/act-libero", adapter_name="π0.5")
+    assert loaded == (_REPO, _CHECKED)
+
+
+@pytest.mark.parametrize("revision", ["", "@main", f"@{_CHECKED}"])
+def test_a_sidecar_gets_the_commit_whose_files_were_checked(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, revision: str
+) -> None:
+    """The branch came back, so the sidecar and its ping named whatever it means by then."""
+    offline = "huggingface_hub.constants.HF_HUB_OFFLINE"
+    monkeypatch.setattr(offline, True)
+    check = quantization_gate.require_pro_for_checkpoint
+
+    def then_a_download_ends(source: str, **kwargs: Any) -> Any:
+        checked = check(source, **kwargs)
+        monkeypatch.setattr(offline, False)
+        for name in ("config.json", "model.safetensors"):
+            hf_hub_download(_REPO, name, revision=revision[1:] or None)
+        monkeypatch.setattr(offline, True)
+        return checked
+
+    monkeypatch.setattr(quantization_gate, "require_pro_for_checkpoint", then_a_download_ends)
+    loaded = quantization_gate.require_finished_check(f"hf://{_REPO}{revision}", what="a sidecar")
+    assert loaded == f"hf://{_REPO}@{_CHECKED}"
+
+
 def test_weights_that_arrive_during_the_check_are_checked_too(
     hub: FakeHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -654,14 +759,8 @@ _SIDECARS = {
 }
 
 
-@pytest.mark.parametrize("ends", [True, False], ids=["exits", "never answers"])
-@pytest.mark.parametrize("skill", _SIDECARS)
-def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
-    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skill: str, ends: bool
-) -> None:
-    """The socket stayed, so the next call used whatever answered on the port by then."""
-    msgpack = pytest.importorskip("msgpack")
-    zmq = pytest.importorskip("zmq")
+def _sidecar_client(skill: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The client of an in-tree sidecar skill, for the test Hub's checkpoint."""
     from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
     from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
 
@@ -671,6 +770,66 @@ def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
     vlm = skill == "qwen35-4b-nf4"
     backend: Any = build_scene_vlm(manifest) if vlm else build_manifest_detector(manifest)[0]
     backend._weights_checked = True  # the check itself has its own tests
+    return backend
+
+
+@pytest.mark.parametrize("skill", _SIDECARS)
+def test_after_a_timeout_the_sidecar_is_checked_again(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """Another sidecar took the port while a request waited, and got the next request."""
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    backend = _sidecar_client(skill, monkeypatch)
+    backend._auto_spawn, backend._request_timeout_ms = False, 500
+    reply = zmq.Context.instance().socket(zmq.REP)
+    backend._port = reply.bind_to_random_port("tcp://127.0.0.1")
+    names = {
+        "model": f"{_REPO}@{_CHECKED}",
+        "quantization": getattr(backend, "_quantization", ""),
+        "subfolder": getattr(backend, "_transformer_subfolder", ""),
+        "base": getattr(backend, "_base_pipeline", ""),
+    }
+    asked: list[str] = []
+
+    def serve() -> None:
+        while reply.poll(5_000):
+            op = msgpack.unpackb(reply.recv(), raw=False)["op"]
+            asked.append(op)
+            if op == "slow":  # no answer in time
+                time.sleep(1.0)
+            answer = {**names, "model": "another"} if len(asked) == 5 else names
+            reply.send(msgpack.packb({"ok": True, **answer}, use_bin_type=True))
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    try:
+        backend._ensure_ready()
+        for _ in range(2):
+            with pytest.raises(zmq.error.Again):
+                backend._rpc({"op": "slow"})
+            time.sleep(0.8)
+            if len(asked) < 4:
+                backend._ensure_ready()  # the same sidecar: it goes on
+                backend._ensure_ready()  # and is not asked again
+        with pytest.raises(ROSConfigError, match=r"serves .*another"):
+            backend._ensure_ready()
+    finally:
+        backend.close()
+        worker.join(timeout=10)
+        reply.close(linger=0)
+    assert asked == ["ping", "slow", "ping", "slow", "ping"]
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["exits", "never answers"])
+@pytest.mark.parametrize("skill", _SIDECARS)
+def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skill: str, ends: bool
+) -> None:
+    """The socket stayed, so the next call used whatever answered on the port by then."""
+    msgpack = pytest.importorskip("msgpack")
+    zmq = pytest.importorskip("zmq")
+    backend = _sidecar_client(skill, monkeypatch)
     pid = tmp_path / "pid"
     script = tmp_path / "sidecar.py"
     note = f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid()))"
