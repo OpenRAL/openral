@@ -9,6 +9,9 @@ on:
   # GitHub's squashes of those already-verified commits.
   merge_group:
 
+permissions:
+  contents: read
+
 jobs:
   dco-check:
     name: Verify Signed-off-by
@@ -20,7 +23,7 @@ jobs:
 
       - name: Check out PR commits
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}

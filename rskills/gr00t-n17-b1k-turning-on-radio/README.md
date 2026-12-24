@@ -156,8 +156,8 @@ OmniGibson step.
 | `license` | `nvidia_open_model` |
 | `role` | `s1` |
 | `model_family` | `gr00t_b1k` |
-| `quantization.dtype` | `int4` (NF4 at load; stored `bf16` → `quantization.extra.stored_dtype`) |
-| `runtime` | `pytorch` (the adapter drives an external Python 3.10 Isaac-GR00T sidecar), whole-model NF4 |
+| `quantization.dtype` | `bf16`; `int4` variant (NF4 at load) with OpenRAL Pro |
+| `runtime` | `pytorch` (the adapter drives an external Python 3.10 Isaac-GR00T sidecar), whole-model NF4 under the `int4` variant |
 | `weights_uri` | `local://checkpoints/behavior-groot-turning-on-radio` |
 | `chunk_size` | 16 |
 | `state_contract.dim` / `action_contract.dim` | 61 / 23 |

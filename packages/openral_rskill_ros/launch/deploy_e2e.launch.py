@@ -491,7 +491,7 @@ def _robot_unit(scene_unit: str | None) -> str | None:
     return os.environ.get(ROBOT_UNIT_ENV) or scene_unit
 
 
-def _octomap_frames(description: RobotDescription) -> tuple[str, str]:
+def _octomap_frames(description: RobotDescription, *, hal_mode: str) -> tuple[str, str]:
     """The ``(fixed_frame, base_frame)`` the octomap leg should map in.
 
     ``octomap_server`` accumulates its octree in a frame that must not move under the robot, and
@@ -502,12 +502,23 @@ def _octomap_frames(description: RobotDescription) -> tuple[str, str]:
     silent: every node comes up healthy and each cloud is dropped on a TF lookup, leaving an
     empty map and an empty dashboard card.
 
+    Who publishes ``odom``: in sim, exactly the HAL's ``MobileBaseBridge``, on a manifest with
+    ``base_joints`` (``describes_mobile_base``); any other sim robot is rooted by a static
+    ``world -> base_frame`` (its base is fixed in the scene), so a robot that moves only on
+    real (r1pro, the humanoids: ``capabilities.locomotion`` but no ``base_joints``) has no
+    ``odom`` in sim and maps in its base frame. On real, such a robot's platform owns it.
+
     Returns the manifest's own frames, so a robot that names them differently (``pelvis``,
     ``panda_link0``, ``openarm_base``) is honoured rather than assumed.
     """
+    from openral_hal.mobile_base_bridge import describes_mobile_base
+
     base_frame = description.base_frame
-    locomotion = getattr(description.capabilities, "locomotion", None) or ["none"]
-    mobile = any(kind != "none" for kind in locomotion)
+    if hal_mode == "sim":
+        mobile = describes_mobile_base(description)
+    else:
+        locomotion = getattr(description.capabilities, "locomotion", None) or ["none"]
+        mobile = any(kind != "none" for kind in locomotion)
     return (description.odom_frame if mobile else base_frame), base_frame
 
 
@@ -526,7 +537,7 @@ def _scene_carrier_params(
 
     contents = link_attachment_contents(backend_options)
     if contents:
-        contents["carrier_contents_motion_frame"] = _octomap_frames(description)[0]
+        contents["carrier_contents_motion_frame"] = _octomap_frames(description, hal_mode="sim")[0]
     return link_attachment_carrier_links(backend_options), contents
 
 
@@ -1900,7 +1911,9 @@ def _coverage_ball(
     return ball
 
 
-def _octomap_input_bounds(ball: _CoverageBall, description: RobotDescription) -> dict[str, float]:
+def _octomap_input_bounds(
+    ball: _CoverageBall, description: RobotDescription, *, hal_mode: str
+) -> dict[str, float]:
     """``octomap_server``'s input-cloud clip: the robot's reach box plus the margin.
 
     Returns the ``point_cloud_{min,max}_{x,y,z}`` parameters, in the map frame
@@ -1913,7 +1926,7 @@ def _octomap_input_bounds(ball: _CoverageBall, description: RobotDescription) ->
     start pose and drop every return once the robot drove off it (an empty map, so
     no world voxels near the robot). ``sensor_model.max_range`` still bounds the rays.
     """
-    fixed_frame, base_frame = _octomap_frames(description)
+    fixed_frame, base_frame = _octomap_frames(description, hal_mode=hal_mode)
     if fixed_frame != base_frame:
         return {}
     return {
@@ -2919,6 +2932,7 @@ def _exemption_provider_kernel_params(
     provider: str,
     hal_mode: str,
     wrist_links: int = 1,
+    operator_jog: bool = False,
 ) -> dict[str, object]:
     """The safety kernel's exemption-provider params (ADR-0121).
 
@@ -2927,8 +2941,14 @@ def _exemption_provider_kernel_params(
     links (``RobotDescription.hand_links()``), never configured by name. The kernel refuses
     a provider off sim and any link it does not know; this refuses earlier, at launch.
 
+    A robot with no hand links (no ``role: gripper`` joint: Galaxea A1, UR5e) has no hand
+    to relax: with ``operator_jog`` on it gets the provider with no mask, so the provider is
+    asked only about an operator jog's self and peer pairs (API v7), never a voxel cell;
+    off, it is refused.
+
     Raises:
-        ROSConfigError: A provider on a non-sim HAL, or for a robot with no hand links.
+        ROSConfigError: A provider on a non-sim HAL, or for a robot with no hand links and
+            no operator jog.
     """
     if not provider:
         return {}
@@ -2940,6 +2960,8 @@ def _exemption_provider_kernel_params(
             f"{hal_mode!r}."
         )
     links = list(description.hand_links(wrist_links=wrist_links))
+    if not links and operator_jog:
+        return {"exemption_provider": provider}
     if not links:
         raise ROSConfigError(
             f"exemption_provider {provider!r} but robot {description.name!r} declares no "
@@ -3577,7 +3599,7 @@ def _build_real_bringup_include(real_bringup: str | None) -> IncludeLaunchDescri
 
     No launch arguments are forwarded. The vendor launch's own defaults are
     required to agree with the HAL's constants already — that agreement is what
-    ``tests/hil/test_openarm_bringup_agreement.py`` guards — so passing a second
+    ``tests/integration/test_openarm_bringup_agreement.py`` guards — so passing a second
     copy of the CAN interface names through here would create a way for the two
     to disagree without any test noticing.
 
@@ -4820,6 +4842,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             provider=exemption_provider,
             hal_mode=hal_mode,
             wrist_links=workspace_contact_wrist_links,
+            operator_jog=operator_jog_enabled,
         )
     )
     kernel_params = _hand_links_in_kernel_naming(kernel_params, kernel_link_name)
@@ -6328,7 +6351,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     # Manifest-derived, never the mobile-base literals: see _octomap_frames.
     # Resolved unconditionally so the runtime node's world-cloud bridge gets the
     # same base frame whether or not the octomap leg itself is spawned.
-    octomap_fixed_frame, octomap_base_frame = _octomap_frames(description)
+    octomap_fixed_frame, octomap_base_frame = _octomap_frames(description, hal_mode=hal_mode)
 
     if estimated_depth_camera:
         # DA3 depth from an RGB camera (DeployRuntime.estimated_depth_camera): a cloud for
@@ -6477,7 +6500,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                     # octomap_server at ~2 Hz with multi-second gaps, i.e. a stale map
                     # (2026-10-02).
                     "sensor_model.max_range": 2.0 * coverage.radius,
-                    **_octomap_input_bounds(coverage, description),
+                    **_octomap_input_bounds(coverage, description, hal_mode=hal_mode),
                     # Keep the map fresh for manipulation: octomap ray-clears
                     # free space, so a grasped/moved object's old cells decay
                     # back to free once re-observed. A slightly higher

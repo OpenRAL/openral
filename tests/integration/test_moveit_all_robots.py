@@ -39,7 +39,7 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -192,16 +192,6 @@ def _root(urdf: str) -> str:
     return next(
         el.attrib["name"] for el in tree.findall("link") if el.attrib["name"] not in children
     )
-
-
-@pytest.fixture
-def ros_domain(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
-    """A private DDS domain on localhost for this test's ``move_group`` and node."""
-    domain = 100 + (os.getpid() + int(time.time())) % 100
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(domain))
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
-    monkeypatch.delenv("ROS_LOCALHOST_ONLY", raising=False)
-    yield domain
 
 
 class _Client:
@@ -386,6 +376,11 @@ KNOWN_LOOK_AT_GAPS: dict[tuple[str, str], str] = {
         "its manifest declares no wrist-camera mount transform: the skill reads it from TF at "
         "run time, this test assumes the camera on the gripper link, whose +z a 5-joint "
         "wrist cannot tilt in place. Declare the mount (static_transform_xyz_rpy) to close."
+    ),
+    ("g1", "head"): (
+        "its manifest declares no head-camera mount transform either: this test then aims "
+        "torso_link's own +z, which points up, not along the camera, and no waist pose "
+        "tilts it in place. Declare the mount (static_transform_xyz_rpy) to close."
     ),
 }
 #: How far a look-at goal tilts the camera's current view (rad): "look a little down".

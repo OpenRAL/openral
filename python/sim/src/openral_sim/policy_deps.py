@@ -94,8 +94,11 @@ def model_family_install_hint(family: str) -> str:
     Derived from the family's registered ``install_groups`` (plus its
     ``install_note``). Falls back to a generic hint when the family is
     unknown — better than silence, but the operator still has to map to a
-    uv extras group.
+    uv extras group. When an installed plugin failed to load, names it and its
+    error instead: no extras group can repair that.
     """
+    if (error := POLICIES.plugin_error(family)) is not None:
+        return f"Repair or remove the broken plugin, then restart: {error}."
     if family not in POLICIES:
         return (
             f"Unknown model_family {family!r}; check the rSkill manifest's "
@@ -144,7 +147,12 @@ def can_import_policy_family(family: str) -> tuple[bool, str | None]:
     ``reason`` carries the leaf import error. The strict tier also
     purges the partially-loaded module tree from ``sys.modules`` so a
     subsequent call sees the same primary error, not a cascade.
+
+    An unregistered family is assumed importable, except when an installed plugin
+    failed to load: the family may be that plugin's, and ``POLICIES.get`` would raise.
     """
+    if family and (error := POLICIES.plugin_error(family)) is not None:
+        return False, error
     return _can_import_modules(model_family_required_imports(family))
 
 
@@ -227,7 +235,7 @@ def filter_importable_manifests(
     ``openral_sim.POLICIES`` are kept unchanged (unknown
     families are assumed importable — better to surface a clearer
     runtime error from the factory than to drop a manifest the
-    operator may want).
+    operator may want), unless an installed plugin failed to load.
     """
     kept: list[Any] = []
     for manifest in manifests:

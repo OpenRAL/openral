@@ -15,7 +15,7 @@ Usage::
         --base black-forest-labs/FLUX.2-klein-base-4B@<sha>
 
 Weights load in bf16 (open path, ADR-0123). OVB weights are FLUX Non-Commercial;
-the license guard is enforced upstream in the ``RSkillManifest`` loader, not here.
+the license guard is enforced where the detector is built (``check_deployment_license``).
 No checkpoint code executes: diffusers builds the model from its own classes.
 """
 

@@ -16,18 +16,20 @@ Used by:
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 
 import structlog
 import yaml
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import (
+    CANONICAL_MODEL_TOKENS,
     EmbodimentTag,
     RSkillLicensePosture,
     RSkillManifest,
+    expected_repo_name,
 )
 from openral_rskill.loader import rSkill
-from pydantic import ValidationError
 
 from openral_cli._rskill_intel import RSkillFamily, RSkillPatch, family_defaults
 
@@ -73,8 +75,11 @@ def scaffold_rskill(
 
     Args:
         rskill_id: Local skill id, convention ``<policy>-<task>`` (e.g.
-            ``pi05-pick-cube``). Becomes the ``<repo>`` segment of the
-            generated manifest ``name`` field.
+            ``pi05-pick-cube``). Names the directory; the manifest ``name``
+            is the canonical ``<owner>/rskill-<model>-<robot>-<task>`` built
+            from it, the model family and ``embodiment_tag``
+            (``rskill-pi05-franka_panda-pick_cube``). It must name a task: the
+            part left after the model and the robot.
         out_dir: Destination directory. The scaffold lands here directly
             (no extra ``rskill_id`` segment is appended).
         owner: HF Hub owner segment for the manifest ``name`` field
@@ -96,8 +101,8 @@ def scaffold_rskill(
             license rewrite.
         template_dir: Override the in-tree template location. Defaults
             to ``rskills/template/`` relative to this file.
-        overwrite: If ``True``, an existing ``out_dir`` is removed
-            before scaffolding. If ``False`` (default), a pre-existing
+        overwrite: If ``True``, an existing ``out_dir`` is replaced
+            once the new scaffold is valid. If ``False`` (default), a pre-existing
             ``out_dir`` raises `ROSConfigError`.
 
     Returns:
@@ -106,8 +111,9 @@ def scaffold_rskill(
     Raises:
         ROSConfigError: ``out_dir`` already exists and ``overwrite`` is
             ``False``; or the template directory cannot be located; or
+            ``rskill_id`` names no task or one a Hub name cannot carry; or
             the generated manifest fails Pydantic / loader validation
-            (a partial scaffold is removed before re-raising).
+            (an existing ``out_dir`` is then left as it was).
 
     Example:
         >>> # from openral_cli._rskill_scaffolder import scaffold_rskill
@@ -131,13 +137,17 @@ def scaffold_rskill(
                 f"refusing to overwrite existing path {resolved_out}; "
                 "pass overwrite=True (or --overwrite on the CLI) to replace it."
             )
-        shutil.rmtree(resolved_out)
+        if not resolved_out.is_dir():
+            raise ROSConfigError(f"refusing to overwrite {resolved_out}: it is not a directory")
 
-    shutil.copytree(src, resolved_out)
-
-    try:
-        _rewrite_manifest(
-            resolved_out / _MANIFEST_FILENAME,
+    # Built and validated beside ``out_dir``, which is touched only once nothing can be
+    # refused any more.
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".scaffold-", dir=resolved_out.parent) as staging:
+        built = Path(staging) / "new" / resolved_out.name
+        shutil.copytree(src, built)
+        name = _rewrite_manifest(
+            built / _MANIFEST_FILENAME,
             rskill_id=rskill_id,
             owner=owner,
             license_=license_,
@@ -146,16 +156,27 @@ def scaffold_rskill(
             patch=patch,
         )
         _rewrite_readme(
-            resolved_out / _README_FILENAME,
+            built / _README_FILENAME,
             rskill_id=rskill_id,
             owner=owner,
+            name=name,
         )
-        _validate_scaffold(resolved_out)
-    except (ROSConfigError, ValidationError):
-        # Clean up the partial scaffold so a re-run doesn't trip the
-        # "out_dir already exists" guard above.
-        shutil.rmtree(resolved_out, ignore_errors=True)
-        raise
+        _validate_scaffold(built, resolved_out)
+        # Outside ``staging``, which is deleted on every way out.
+        replaced = resolved_out.with_name(f"{Path(staging).name}-replaced")
+        try:
+            if resolved_out.exists():
+                resolved_out.rename(replaced)
+            built.rename(resolved_out)
+        except BaseException:  # reason: also Ctrl-C, which would lose the old package
+            if replaced.exists():
+                if resolved_out.exists():
+                    log.error("rskill_scaffolder.previous_kept", path=str(replaced))
+                else:
+                    replaced.rename(resolved_out)
+            raise
+        if replaced.exists():
+            shutil.rmtree(replaced)
 
     log.info(
         "rskill_scaffolder.created",
@@ -179,8 +200,8 @@ def _rewrite_manifest(
     embodiment_tag: EmbodimentTag,
     family: RSkillFamily | None,
     patch: RSkillPatch | None,
-) -> None:
-    """Rewrite the scaffolded fields in ``rskill.yaml`` in place.
+) -> str:
+    """Rewrite the scaffolded fields in ``rskill.yaml`` in place; return the ``name``.
 
     Application order (lowest → highest precedence):
 
@@ -222,11 +243,64 @@ def _rewrite_manifest(
         not str(raw["source_repo"]).startswith("hf://") or "TEMPLATE" in str(raw["source_repo"])
     ):
         raw["source_repo"] = f"hf://{owner}/{rskill_id}"
+    processors = raw.get("processors")
+    if isinstance(processors, dict):
+        for field in ("preprocessor_uri", "postprocessor_uri"):
+            if "TEMPLATE" in str(processors.get(field)):
+                filename = str(processors[field]).rsplit("/", 1)[1]
+                processors[field] = f"{raw['weights_uri']}/{filename}"
+    name = _canonical_name(raw, rskill_id=rskill_id, owner=owner, embodiment_tag=embodiment_tag)
+    raw["name"] = name
 
     manifest_path.write_text(
         yaml.safe_dump(raw, sort_keys=False, default_flow_style=False),
         encoding="utf-8",
     )
+    return name
+
+
+def _canonical_name(
+    raw: dict[str, object], *, rskill_id: str, owner: str, embodiment_tag: str
+) -> str:
+    """The Hub name for ``rskill_id``, whose ``<task>`` is always the id's own.
+
+    ``expected_repo_name`` falls back to the manifest's first scene when a name has no
+    usable task, so ``pi05`` and ``pi05-pick.cube`` would share one Hub repo.
+
+    Raises:
+        ROSConfigError: ``rskill_id`` names no task, or one a Hub name cannot carry.
+    """
+    suggested = expected_repo_name(RSkillManifest.model_validate(raw))
+    _, model, robot, _ = suggested.split("/", 1)[1].split("-")
+    slug = rskill_id.lower().replace("-", "_")
+    named = [t for t in CANONICAL_MODEL_TOKENS if slug == t or slug.startswith(f"{t}_")]
+    if named and model not in named:
+        log.warning(
+            "rskill_scaffolder.id_names_another_model",
+            rskill_id=rskill_id,
+            id_model=max(named, key=len),
+            manifest_model=model,
+            hint="pass --family (or --from-hf) if the id is right",
+        )
+    # The full tag before its short robot token: so101_follower is not robot so101 + a task.
+    for prefixes in ((model,), (embodiment_tag.lower().replace("-", "_"), robot)):
+        for prefix in prefixes:
+            if slug == prefix or slug.startswith(f"{prefix}_"):
+                slug = slug[len(prefix) :].strip("_")
+                break
+    name = f"{owner}/rskill-{model}-{robot}-{slug}"
+    if slug:
+        raw["name"] = name
+        name = expected_repo_name(RSkillManifest.model_validate(raw))
+    task = name.rsplit("-", 1)[1]
+    # A trailing dtype is dropped on purpose: an rSkill id carries none.
+    if not slug or not (slug == task or slug.startswith(f"{task}_")):
+        raise ROSConfigError(
+            f"rSkill id {rskill_id!r} names no task to build its Hub name from. Use "
+            f"<model>-<task> with letters, digits, '-' and '_', e.g. {model}-pick-cube "
+            f"(→ {owner}/rskill-{model}-{robot}-pick_cube)."
+        )
+    return name
 
 
 def _apply_patch(raw: dict[str, object], patch: dict[str, object]) -> None:
@@ -244,24 +318,29 @@ def _apply_patch(raw: dict[str, object], patch: dict[str, object]) -> None:
             raw[key] = value
 
 
-def _rewrite_readme(readme_path: Path, *, rskill_id: str, owner: str) -> None:
+def _rewrite_readme(readme_path: Path, *, rskill_id: str, owner: str, name: str) -> None:
     """Replace ``TEMPLATE_ORG`` / ``TEMPLATE_ID`` sentinels in the README."""
     if not readme_path.is_file():
         return
     text = readme_path.read_text(encoding="utf-8")
-    text = text.replace("TEMPLATE_ORG/rskill-TEMPLATE_ID", f"{owner}/rskill-{rskill_id}")
+    text = text.replace("TEMPLATE_ORG/rskill-TEMPLATE_ID", name)
+    text = text.replace("rskill-TEMPLATE_ID", name.split("/", 1)[1])
     text = text.replace("TEMPLATE_ORG", owner)
     text = text.replace("TEMPLATE_ID", rskill_id)
     readme_path.write_text(text, encoding="utf-8")
 
 
-def _validate_scaffold(scaffold_dir: Path) -> None:
-    """Re-validate the generated manifest through the full loader path."""
+def _validate_scaffold(scaffold_dir: Path, out_dir: Path) -> None:
+    """Re-validate the generated manifest through the full loader path.
+
+    Errors and warnings name ``out_dir``, where the package will be.
+    """
     manifest_path = scaffold_dir / _MANIFEST_FILENAME
     # Pydantic-level validation first — gives the cleanest error message
     # when the rewrite produced an invalid YAML shape.
     RSkillManifest.from_yaml(str(manifest_path))
-    # Full rSkill loader path — runs the license guard + walks eval/*.json.
+    # Full rSkill loader path — walks eval/*.json. No weights are loaded, so a
+    # non-commercial license needs no acknowledgement to be written down.
     # An empty eval/ directory is OK (loader's _validate_eval_jsons
     # early-returns on an empty glob).
-    rSkill.from_yaml(manifest_path)
+    rSkill.from_yaml(manifest_path, commercial_use=False, source=str(out_dir / _MANIFEST_FILENAME))

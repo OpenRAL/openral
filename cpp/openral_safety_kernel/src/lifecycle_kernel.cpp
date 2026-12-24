@@ -1577,6 +1577,9 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   diagnostics_timer_.reset();
   voxel_grid_.provider_gate = ProviderGate{};
   provider_replaces_region_ = false;
+  if (jog_active_) {
+    jog_provider_session(false);  // shutdown skips deactivate: the provider hears the end first
+  }
   provider_.reset();
   provider_links_.clear();
   provider_status_ = "none";
@@ -1588,6 +1591,7 @@ SafetyKernelLifecycleNode::on_cleanup(const rclcpp_lifecycle::State& /*state*/) 
   jog_play_timer_.reset();
   jog_active_ = false;
   jog_in_flight_ = false;
+  jog_provider_session(false);
   candidate_sub_.reset();
   estop_sub_.reset();
   voxel_sub_.reset();
@@ -2091,6 +2095,9 @@ void SafetyKernelLifecycleNode::on_candidate_action(
       // the *measured* joints, where the two named links sit 53 mm apart.
       const auto report = [&](const char* kind, WsName na, WsName nb, int step,
                               const CollisionHit& hit) {
+        if (voxel_grid_.provider_gate.jog_phase == 1) {
+          return;  // a jog session's latch pass collects pairs; it reports nothing
+        }
         if (ws_dry_run_) {
           // #349 brake dry run: nothing is reported. The first trip of each pass is
           // recorded without allocating (#349 review F): the as-is pass's is the
@@ -2123,8 +2130,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
           span->SetAttribute("safety.drop_reason", "jog_refused");
           set_distance_attribute(span, "safety.violation_value", hit.min_distance);
           span->End();
+          // A refused peer pair names the depth the provider judged, not only its cell's.
           refuse_jog_step(std::string(kind) + " " + a + " " + b + " step=" + std::to_string(step) +
-                          " min_distance_m=" + std::to_string(hit.min_distance));
+                          " min_distance_m=" + std::to_string(hit.min_distance) +
+                          (std::isfinite(hit.jog_refused_distance)
+                               ? " judged_distance_m=" + std::to_string(hit.jog_refused_distance)
+                               : std::string()));
           return;
         }
         ++chunks_dropped_;
@@ -2529,6 +2540,12 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         if (hit.provider_pairs <= 0 || provider_ == nullptr || ws_quiet_) {
           return;
         }
+        if (jog_in_flight_) {
+          // 0 latch, 1 measured, 2 row 0, 3 a later row.
+          const std::uint8_t phase = voxel_grid_.provider_gate.jog_phase;
+          const std::size_t pass = phase == 1 ? 0 : phase == 3 ? 1 : step == 0 ? 2 : 3;
+          jog_depth_m_[pass] = std::max(jog_depth_m_[pass], -hit.provider_min_distance);
+        }
         provider_pairs_total_ += static_cast<std::uint64_t>(hit.provider_pairs);
         provider_chunk_pairs += static_cast<std::int64_t>(hit.provider_pairs);
         span->SetAttribute("safety.exemption_provider_pairs", provider_chunk_pairs);
@@ -2743,11 +2760,13 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         // Known limit: a peer the cameras see can trip the world-octomap phase above first and
         // is then still reported "world"; checking world hits against the peer grid is a follow-up.
         if (peer_voxel_enabled_) {
+          peer_grid_.provider_gate.row = step;
           const auto hit = check_voxel_collision(
               collision_model_, collision_scratch_, peer_grid_,
               world_voxel_margin_m_ + extra_margin, collision_scale_proximity_m_,
               peer_unchecked_links_.empty() ? nullptr : peer_unchecked_links_.data());
           note_slack(hit, world_voxel_margin_m_ + extra_margin);
+          disclose_provider(hit, step, "peer@");
           if (hit.hit) {
             report("peer", WsName{'l', hit.link_a}, WsName{'r', hit.link_b}, step, hit);
             return true;
@@ -2870,8 +2889,28 @@ void SafetyKernelLifecycleNode::on_candidate_action(
         const auto check_rows = [&]() -> bool {
           // #847: a jog row may hold a joint a hair past its limit at the limit; the
           // measured pose itself is checked too, so that correction never hides a contact.
-          if (jog_in_flight_ && check_config(q_meas_.data(), 0, 0.0, ws_plain)) {
-            return true;
+          // API v7: a session's first pass runs at the pose the session OPENED at with the provider
+          // recording every self and peer pair that trips (it tolerates them all, so the pass sees
+          // them all). It only collects: its trips are never reported and its verdict is
+          // ignored, so a world contact at the opening pose cannot refuse every later step; the
+          // measured and row passes below judge. It carries no workspace history, so it never
+          // advances the hand-speed reference.
+          if (jog_in_flight_ && provider_ != nullptr && !jog_latched_) {
+            if (jog_q_start_valid_) {
+              jog_provider_phase(1);
+              (void)check_config(jog_q_start_.data(), 0, 0.0, nullptr);
+              jog_provider_phase(2);
+            }
+            jog_latched_ = true;
+          }
+          if (jog_in_flight_) {
+            // The step's own reference: the provider reads each pair's depth here.
+            jog_provider_phase(3);
+            const bool measured_trips = check_config(q_meas_.data(), 0, 0.0, ws_plain);
+            jog_provider_phase(2);
+            if (measured_trips) {
+              return true;
+            }
           }
           for (std::uint16_t s = 0; s < view.horizon; ++s) {
             const double* row = view.flat_data + static_cast<std::size_t>(s) * robot_ndof;
@@ -3690,8 +3729,17 @@ void SafetyKernelLifecycleNode::on_joint_state(const sensor_msgs::msg::JointStat
   }
 }
 
+bool SafetyKernelLifecycleNode::grasp_allowance_live() const noexcept {
+  // An armed identity the kernel already retired keeps matching `grasp_identity_armed` so it
+  // never re-arms (HZ-0115-3); that is history, not an allowance a station exit can retire again.
+  return grasp_region_.valid ||
+         (grasp_identity_armed() &&
+          !grasp_retired_.contains(std::hash<std::string>{}(grasp_declaration_target_),
+                                   grasp_declaration_stamp_ns_));
+}
+
 bool SafetyKernelLifecycleNode::station_allowance_live() const noexcept {
-  if (place_region_.valid || workspace_region_.valid || grasp_identity_armed() ||
+  if (place_region_.valid || workspace_region_.valid || grasp_allowance_live() ||
       tracked_declaration_live()) {
     return true;
   }
@@ -3808,7 +3856,7 @@ void SafetyKernelLifecycleNode::leave_station(std::int64_t now_ns, const char* r
   station_allowance_live_ = false;
   const bool had_place = place_region_.valid;
   const bool had_workspace = workspace_region_.valid;
-  const bool had_grasp = grasp_identity_armed();
+  const bool had_grasp = grasp_allowance_live();
   const bool had_tracked = tracked_decl_active_;
   // K5 release windows (declared `apply_declared_release`, tracked `apply_tracked_release`):
   // the released payload is frozen in the BASE frame, so a moving base carries the box with it
@@ -3846,11 +3894,18 @@ void SafetyKernelLifecycleNode::leave_station(std::int64_t now_ns, const char* r
     }
   }
   if (had_place || had_workspace || had_grasp || had_tracked || had_release) {
-    RCLCPP_WARN(this->get_logger(),
-                "safety.station_left reason=%s dof=%d delta=%g limit=%g grasp=%d "
-                "place=%d workspace=%d tracked=%d release=%d",
-                reason, dof, delta, limit, had_grasp ? 1 : 0, had_place ? 1 : 0,
-                had_workspace ? 1 : 0, had_tracked ? 1 : 0, had_release ? 1 : 0);
+    // One line, logged and published (issue #790): the runner ends the goal whose allowances
+    // this retired, instead of running on until a finger step latches.
+    std::array<char, 192> line{};
+    std::snprintf(line.data(), line.size(),
+                  "reason=%s dof=%d delta=%g limit=%g grasp=%d place=%d workspace=%d tracked=%d "
+                  "release=%d",
+                  reason, dof, delta, limit, had_grasp ? 1 : 0, had_place ? 1 : 0,
+                  had_workspace ? 1 : 0, had_tracked ? 1 : 0, had_release ? 1 : 0);
+    RCLCPP_WARN(this->get_logger(), "safety.station_left %s", line.data());
+    ++status_msg_.station_epoch;
+    status_msg_.station_detail = line.data();
+    publish_safety_status_now();
   }
   if (had_place) {
     RCLCPP_WARN(this->get_logger(), "safety.place_region_dropped reason=%s target=%s", reason,
@@ -4299,6 +4354,13 @@ void SafetyKernelLifecycleNode::on_jog_start(
   jog_session_id_ = std::move(session_id);
   jog_active_ = true;
   jog_last_at_ = std::chrono::steady_clock::now();
+  jog_provider_session(true);
+  // Only a fresh pose: a stale one would latch contacts the arm met after it was measured.
+  jog_q_start_valid_ =
+      q_meas_received_ && !q_meas_.empty() && measured_state_fresh() && every_dof_fresh();
+  if (jog_q_start_valid_) {
+    jog_q_start_ = q_meas_;
+  }
   set_safety_status(false, openral_msgs::msg::SafetyStatus::DROP_JOG_ACTIVE,
                     "operator jog active: only /openral/jog_step moves the robot", kNoCorrelationId,
                     kNoCorrelationId);
@@ -4467,6 +4529,44 @@ void SafetyKernelLifecycleNode::record_jog_hold(const openral_msgs::msg::ActionC
   }
 }
 
+void SafetyKernelLifecycleNode::jog_provider_phase(std::uint8_t phase) noexcept {
+  // The peer grid carries no provider and no mask in a policy chunk: its gate opens only for a jog
+  // step's checks, and only for self-and-peer pairs (never the world grid's cells).
+  voxel_grid_.provider_gate.jog_phase = phase;
+  voxel_grid_.provider_gate.jog_step = jog_step_id_;
+  peer_grid_.provider_gate = ProviderGate{};
+  if (phase != 0 && provider_ != nullptr) {
+    peer_grid_.provider_gate.provider = provider_.get();
+    peer_grid_.provider_gate.jog_phase = phase;
+    peer_grid_.provider_gate.jog_step = jog_step_id_;
+    peer_grid_.provider_gate.jog_peer = true;
+  }
+}
+
+bool SafetyKernelLifecycleNode::every_dof_fresh() {
+  const std::int64_t now_ns = this->now().nanoseconds();
+  for (std::size_t i = 0; i < envelope_.n_dof; ++i) {
+    if (i >= q_meas_seen_.size() || !q_meas_seen_[i] || i >= dq_meas_stamp_ns_.size()) {
+      return false;
+    }
+    const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[i];
+    if (age_ns < 0 || static_cast<double>(age_ns) > collision_state_deadline_s_ * 1e9) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void SafetyKernelLifecycleNode::jog_provider_session(bool open) noexcept {
+  jog_latched_ = false;
+  jog_q_start_valid_ = false;
+  jog_step_id_ = 0;
+  jog_provider_phase(0);
+  if (provider_ != nullptr) {
+    provider_->jog_session(open);
+  }
+}
+
 void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
   stop_jog_playback();
   jog_session_id_.clear();
@@ -4474,6 +4574,7 @@ void SafetyKernelLifecycleNode::end_jog_on_stop(const char* reason) {
     return;
   }
   jog_active_ = false;
+  jog_provider_session(false);
   RCLCPP_WARN(this->get_logger(),
               "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=0 (the stop latched)",
               reason, static_cast<unsigned long long>(jog_steps_admitted_),
@@ -4513,6 +4614,7 @@ void SafetyKernelLifecycleNode::end_jog(const char* reason, bool relatch) {
     return;
   }
   jog_active_ = false;
+  jog_provider_session(false);
   RCLCPP_WARN(this->get_logger(),
               "safety.jog_ended reason=%s admitted=%llu refused=%llu relatch=%d", reason,
               static_cast<unsigned long long>(jog_steps_admitted_),
@@ -4624,20 +4726,7 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   }
   // Every other joint is held at its measured value, so every one must be measured now:
   // each dof's own receipt within the state deadline, not only the FK dofs'.
-  const std::int64_t now_ns = this->now().nanoseconds();
-  const bool every_dof_fresh = [&] {
-    for (std::size_t i = 0; i < ndof; ++i) {
-      if (i >= q_meas_seen_.size() || !q_meas_seen_[i] || i >= dq_meas_stamp_ns_.size()) {
-        return false;
-      }
-      const std::int64_t age_ns = now_ns - dq_meas_stamp_ns_[i];
-      if (age_ns < 0 || static_cast<double>(age_ns) > collision_state_deadline_s_ * 1e9) {
-        return false;
-      }
-    }
-    return true;
-  }();
-  if (!measured_state_fresh() || !every_dof_fresh) {
+  if (!measured_state_fresh() || !every_dof_fresh()) {
     refuse_jog_step("measured joint state is stale or incomplete");
     return;
   }
@@ -4749,8 +4838,20 @@ void SafetyKernelLifecycleNode::on_jog_step(const openral_msgs::msg::JogStep::Sh
   }
   const std::uint64_t passed_before = chunks_passed_;
   jog_in_flight_ = true;
+  ++jog_step_id_;
+  jog_depth_m_.fill(-std::numeric_limits<double>::infinity());
+  jog_provider_phase(2);
   on_candidate_action(std::make_shared<openral_msgs::msg::ActionChunk>(chunk));
+  jog_provider_phase(0);
   jog_in_flight_ = false;
+  // Never silent about what the provider tolerated: each pass's deepest pair, NaN = none.
+  const auto mm = [](double d) {
+    return std::isfinite(d) ? d * 1e3 : std::numeric_limits<double>::quiet_NaN();
+  };
+  RCLCPP_INFO(this->get_logger(),
+              "safety.jog_depths step=%u latch_mm=%.2f measured_mm=%.2f row0_mm=%.2f rows_mm=%.2f",
+              jog_step_id_, mm(jog_depth_m_[0]), mm(jog_depth_m_[1]), mm(jog_depth_m_[2]),
+              mm(jog_depth_m_[3]));
   if (chunks_passed_ == passed_before) {
     // Refused (logged by the refusing path) or dropped as unavailable: nothing moved.
     if (last_drop_reason_ != "jog_refused") {
@@ -5115,8 +5216,10 @@ void SafetyKernelLifecycleNode::load_exemption_provider() {
     return;
   }
   const auto links = this->get_parameter("exemption_provider_links").as_string_array();
-  if (links.empty()) {
-    refuse("exemption_provider_links is empty");
+  // No hand links (a robot with no gripper joint): the provider is asked only about an operator
+  // jog's pairs, whose gate never reads the mask; without the jog it would be asked nothing.
+  if (links.empty() && !this->get_parameter("jog_enabled").as_bool()) {
+    refuse("exemption_provider_links is empty and jog_enabled is off: nothing to ask");
     return;
   }
   std::vector<std::uint8_t> mask(collision_link_names_.size(), 0);
@@ -5133,7 +5236,7 @@ void SafetyKernelLifecycleNode::load_exemption_provider() {
     // measurement stays open). Configured on the provider's mask when a control period is given;
     // without one the queries quote the hand as unknown (+inf).
     const double period = this->get_parameter("workspace_contact_control_period_s").as_double();
-    if (period != 0.0) {
+    if (period != 0.0 && !links.empty()) {
       if (!std::isfinite(period) || period < 0.0) {
         refuse("workspace_contact_control_period_s must be finite and > 0 (or 0 = no hand "
                "measurement), got " +

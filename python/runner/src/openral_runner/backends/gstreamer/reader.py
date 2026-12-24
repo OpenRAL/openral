@@ -523,18 +523,14 @@ class GStreamerSensorReader:
         both are "NVMM caps negotiated but the runtime backend is unavailable"
         (§1.4, no silent fallback: this is a bus error, not a quiet skip).
         """
-        from openral_rskill.backend_registry import resolve_pro_module  # noqa: PLC0415
+        from openral_rskill.backend_registry import load_pro_module  # noqa: PLC0415
 
-        try:
-            module = resolve_pro_module("nvbufsurface")
-            reason = "no 'nvbufsurface' entry point"
-        except ImportError as exc:
-            module, reason = None, str(exc)
+        module, reason = load_pro_module("nvbufsurface")
         if module is None:
             with self._frame_lock:
                 self._bus_error = (
                     f"NVMM caps negotiated but the NVMM runtime backend is unavailable "
-                    f"(openral-pro-trt not installed): {reason}"
+                    f"(openral-pro-trt 'nvbufsurface' module): {reason}"
                 )
         return module
 

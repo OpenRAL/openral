@@ -1,7 +1,7 @@
 """The RoboCasa asset sentinel vouches only for the install it was written for.
 
 Regression: the sentinel lived in a host-global cache dir, so after one
-install (venv / worktree / ``/tmp/rg1`` clone) fetched the GR1 assets, a
+install (venv / worktree / editable clone) fetched the GR1 assets, a
 fresh clone with NO assets short-circuited and the env build died with
 ``FileNotFoundError: Object registry objaverse directory not found``.
 

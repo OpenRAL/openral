@@ -10,11 +10,14 @@ Always sync with `just sync --group <name>`, never a bare `uv sync`. Rules: [Man
 | --- | --- | --- | --- |
 | PushT, ALOHA, custom MuJoCo scenes | `sim` | nothing extra | CPU is enough for PushT |
 | LIBERO | `libero` | nothing extra | Conflicts with `robocasa`; swap per task |
-| MetaWorld | `metaworld` | nothing extra | Needs `uv run pip install metaworld==3.0.0 --no-deps` once (see the `sim-metaworld` recipe) |
-| ManiSkill3, SimplerEnv | `maniskill3`, `simpler-env` | nothing extra | SAPIEN; scenes build sequentially (see below) |
+| MetaWorld | `metaworld` | nothing extra | Needs `uv pip install metaworld==3.0.0 --no-deps` once (see the `sim-metaworld` recipe) |
+| ManiSkill3 | `maniskill3` | nothing extra | SAPIEN; scenes build sequentially (see below) |
+| SimplerEnv | `simpler-env` | `simpler-env` from a pinned commit (no PyPI release) | SAPIEN; scenes build sequentially (see below) |
 | RoboCasa kitchen, GR1 tabletop | `robocasa` | fork clone, editable install, asset download | Details below |
 | Isaac Sim | `isaacsim` | the sidecar interpreter (opt-in) | Details below |
 | RoboTwin, RLBench, BEHAVIOR-1K | `robotwin`, `rlbench`, `behavior-groot` | a pinned sidecar interpreter you provision out of band | The group only adds the client wire (`pyzmq`, `msgpack`) |
+
+The git sources (robosuite, both RoboCasa forks, SimplerEnv, VLABench) are pinned to a commit. A backend that is already installed is not reinstalled, so when its commit is another one (installed before the pin, or before a bump) the run logs `pinned_clone.other_commit` or `sim_deps.other_commit` with the command that moves it. An interrupted clone stops the install and names the folder to delete.
 
 Auto-install is on by default. Set `OPENRAL_AUTO_INSTALL_DEPS=0` to get a banner listing every install step and a confirmation prompt instead.
 
@@ -24,7 +27,7 @@ A failed install step streams its output to your terminal and quotes its tail in
 
 `just sync --group robocasa` provides robosuite and its dependencies only. The first `openral sim run` on a `robocasa/<Task>` scene runs the rest (`_robocasa_kitchen_plan`):
 
-- clones robosuite at a pinned commit and the kitchen fork (`git clone --depth=1`) into `~/.cache/openral/repos/`;
+- clones robosuite and the kitchen fork, each at a pinned commit, into `~/.cache/openral/repos/`;
 - adds the missing `__init__.py` files and empty `macros_private.py` stubs, and relaxes the fork's exact-version asserts on mujoco, numpy and robosuite at install time (there is no runtime version spoof);
 - installs both editable with `uv pip install --no-deps -e`.
 
@@ -49,13 +52,13 @@ The [RoboCasa GR1 tabletop fork](https://github.com/robocasa/robocasa-gr1-tablet
 The kitchen and GR1 forks share the Python package name `robocasa`, so a host holds one of them. The plan matching the requested scene id installs its fork (`robocasa_gr1`); the CC-BY-4.0 tabletop assets (about 1 GB) download on first use behind the same license prompt.
 
 ```bash
-OPENRAL_ALLOW_ROBOCASA_ASSETS=1 OPENRAL_ALLOW_NONCOMMERCIAL=1 \
+OPENRAL_ALLOW_ROBOCASA_ASSETS=1 \
   uv run openral sim run \
     --config scenes/sim/robocasa_gr1_pnp_cup_to_drawer.yaml \
     --rskill rskills/rldx1-ft-gr1-nf4 --max-steps 30
 ```
 
-`OPENRAL_ALLOW_NONCOMMERCIAL=1` is there because that rSkill's license is non-commercial.
+That rSkill's license is non-commercial. `openral sim run` does not check it; see [License notes](rskills.md#license-notes) for what does.
 
 To sweep the other tasks, change `scene.id`, `scene.backend_options.prebuilt_task` and `task.scene_id` together. The full list is `_GR1_TABLETOP_TASKS` in `openral_sim/backends/robocasa.py`. The suite `gr1_tabletop` (10 episodes) runs through `uv run openral benchmark run --suite gr1_tabletop --rskill rskills/<gr1-skill>`.
 
@@ -76,6 +79,24 @@ Other switches: `OPENRAL_ISAAC_AUTO_SPAWN=0` stops the client from launching the
 `SimRunner.activate()` builds the env and the policy concurrently, so startup takes the slower of the two instead of their sum. Scenes registered with `sequential_init=True` build one after the other, because their env thread races the policy thread's `transformers` import or its bf16 default-dtype window. That covers `robocasa` and `robocasa/gr1`, `maniskill3`, `simpler_env`, `openarm_tabletop_pnp`, `tabletop_push` and the MakerMods Metal scenes. LIBERO and MetaWorld run in parallel. `OPENRAL_SIM_SEQUENTIAL_INIT=1` forces sequential for any scene.
 
 Each run logs a `sim_init_parallel` record with `env_ms`, `policy_ms`, `total_ms` and `saved_ms`.
+
+## Environment variables
+
+Settings for the sidecars and for debugging. All are optional.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OPENRAL_{BEHAVIOR,BEHAVIOR_GROOT,INTERNVLA_N1,ISAAC,RLBENCH,RLDX,ROBOTWIN}_AUTO_SPAWN` | on | `0` stops the client from launching that sidecar; start it yourself |
+| `OPENRAL_{BEHAVIOR,BEHAVIOR_GROOT,RLDX}_PORT`, `OPENRAL_INTERNVLA_N1_SIDECAR_PORT` | per sidecar | The port the client and its sidecar use |
+| `OPENRAL_{BEHAVIOR,BEHAVIOR_GROOT,ISAAC,LINGBOT_VLA,LINGBOT_VLA2,RLBENCH,ROBOTWIN,XR1}_SIDECAR_PYTHON` | the managed venv | Run that sidecar on a python you built |
+| `OPENRAL_{COSMOS3,DA3_DEPTH,DEPTH_PRO2,LINGBOT_VLA,LINGBOT_VLA2,LOCATEANYTHING,OVB,QWEN_VLM,XR1}_SIDECAR_HOME` | under `~/.cache/openral/` | Where that sidecar keeps its venv and source |
+| `OPENRAL_RLDX_BOOT_TIMEOUT_S` | `900` | How long to wait for the RLDX-1 sidecar to load |
+| `OPENRAL_MOLMOACT2_MAX_CROPS` | the manifest's `image_max_crops` | Image crops per frame for MolmoAct2; fewer crops use less VRAM |
+| `OPENRAL_VLABENCH_ROOT` | the installed package | The `VLABench/` directory that holds `assets/`; `VLABENCH_ROOT` wins over it |
+| `OPENRAL_CINECAM_DIR` | unset (off) | In `deploy sim` on MuJoCo, write JPGs from a pulled-back camera to this directory. `OPENRAL_CINECAM_SIZE` (`1280x960`) and `OPENRAL_CINECAM_FPS` (`12`) tune it |
+| `OPENRAL_DUMP_OBS_TICK` | unset (off) | Comma-separated tick numbers to dump. Writes the camera frames, robot state, task text and policy action of those ticks to `OPENRAL_DUMP_OBS_PATH` (`/tmp/openral_obs_dump`). It also works on a real robot, and nothing deletes the files |
+
+`openral install` installs into the python that runs the CLI; `OPENRAL_INSTALL_PYTHON` names another one.
 
 ## Troubleshooting
 

@@ -10,7 +10,7 @@ TensorRT) is an OpenRAL Pro plugin that layers on top of this image.
 |---|---|---|---|---|
 | `openral:x86` | `just docker-build-x86` | Yes, on merge to `master` (`docker-build.yml`) | Apache-2.0 + NVIDIA CUDA runtime EULA | The default open deploy target: x86 with an NVIDIA dGPU, host driver 580.65 or newer. |
 | `openral:l4t` | `just docker-build-l4t` | No | Same | Jetson (aarch64). The same Dockerfile under an aarch64 tag; the CUDA base is multi-arch. Verified on a Jetson Thor. |
-| `openral:x86-deepstream-latest` | openral-pro's `Dockerfile.pro` | No | Apache-2.0 + NVIDIA DeepStream EULA | OpenRAL Pro only. `FROM`s `openral:x86` and adds the media stack. Local or private registry. |
+| `openral:x86-deepstream-latest` | openral-pro's `Dockerfile.x86-pro` | No | Apache-2.0 + NVIDIA DeepStream EULA | OpenRAL Pro only. `FROM`s `openral:x86` and adds the media stack. Local or private registry. |
 
 Scenes that target the open image must bind cameras with `backend: opencv_thread`
 (not `gstreamer`); see
@@ -115,7 +115,7 @@ them between two images when a ROS-level regression appears without a code chang
 ## OpenRAL Pro variant
 
 GStreamer's NVMM fast path, DeepStream and TensorRT are EULA-restricted and live
-in the private `openral-pro` repo, whose `docker/Dockerfile.pro` layers them on
+in the private `openral-pro` repo, whose `docker/Dockerfile.x86-pro` layers them on
 `openral:x86` (and `Dockerfile.l4t-pro` on `openral:l4t`). The image built here
 never bundles them. The GStreamer `SensorReader` code
 (`python/runner/src/openral_runner/backends/gstreamer/`) still ships in this repo

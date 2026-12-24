@@ -1143,13 +1143,7 @@ def recolor_robot_materials(
         if mat and match(mat.GetPrim().GetName()) is not None:
             paths.add(mat.GetPath())
     for path in paths:
-        prim = stage.GetPrimAtPath(path)
-        while prim.IsInstanceProxy():
-            anc = prim.GetParent()
-            while not anc.IsInstance():
-                anc = anc.GetParent()
-            anc.SetInstanceable(False)
-            prim = stage.GetPrimAtPath(path)
+        _deinstance_to(stage, path)
     changed: dict[str, list[float]] = {}
     for path in sorted(paths, key=str):
         mat = UsdShade.Material(stage.GetPrimAtPath(path))
@@ -1688,6 +1682,25 @@ def bind_frictionless(stage: Any, robot_prim: str, link_names: Iterable[str]) ->
             )
             bound.append(str(prim.GetPath()))
     return bound
+
+
+def _deinstance_to(stage: Any, path: Any) -> None:
+    """Make the prim at ``path`` and new children of it editable: de-instance it and each
+    instance above it, outermost first.
+
+    An instance proxy (a prim inside an instanced subtree) cannot be edited, and an instance's
+    children are proxies; nested instances surface once their parent is de-instanced, hence
+    the loop.
+    """
+    prim = stage.GetPrimAtPath(path)
+    while prim.IsInstanceProxy():
+        anc = prim.GetParent()
+        while not anc.IsInstance():
+            anc = anc.GetParent()
+        anc.SetInstanceable(False)
+        prim = stage.GetPrimAtPath(path)
+    if prim.IsInstance():
+        prim.SetInstanceable(False)
 
 
 def _deinstance(root: Any) -> None:
@@ -2895,6 +2908,7 @@ class IsaacManifestScene(IsaacSceneBase):
 
     def _add_robot_rig(self) -> None:
         """This robot's link attachments, cameras and contact reports (before the world resets)."""
+        from isaacsim.core.utils.stage import get_current_stage
         from isaacsim.sensors.camera import Camera
 
         self._add_link_attachments()
@@ -2915,6 +2929,9 @@ class IsaacManifestScene(IsaacSceneBase):
         for meta in self._cam_meta:
             # A camera on no link sits under /World, named for its robot in a scene of several.
             parent = self._mount_parent(meta["mount"])[0] if meta.get("mount") else "/World"
+            # A link inside an instanced subtree (r1pro's converted USD: zed_link) is an
+            # instance proxy, which cannot parent the camera prim.
+            _deinstance_to(get_current_stage(), parent)
             stem = f"cam_{self.name}_" if self.name and not meta.get("mount") else "cam_"
             cam = Camera(
                 prim_path=f"{parent}/{stem}{meta['name']}",
@@ -4233,17 +4250,6 @@ class IsaacManifestScene(IsaacSceneBase):
             return float(pos[0]), float(pos[1]), float(pos[2]) - self._mount_z, yaw
         return compose_planar(self._spawn, self._base_pose)
 
-    def _base_truth(self) -> list[float]:
-        """The base's ``(x, y, yaw)`` relative to the spawn, as the simulation holds it."""
-        if self._diff_drive is None:
-            return list(self._base_pose)
-        wx, wy, _wz, wyaw = self._planar_world()
-        sx, sy, _sz, syaw = self._spawn
-        c, s = math.cos(syaw), math.sin(syaw)
-        dx, dy = wx - sx, wy - sy
-        yaw = (wyaw - syaw + math.pi) % (2.0 * math.pi) - math.pi
-        return [c * dx + s * dy, -s * dx + c * dy, yaw]
-
     def _integrate_base(self, vx: float, vy: float, wyaw: float) -> None:
         """Advance the kinematic base by a base-frame twist and teleport the root.
 
@@ -4431,9 +4437,11 @@ class IsaacManifestScene(IsaacSceneBase):
         return np.asarray([vx, 0.0, 0.0, 0.0, 0.0, wz], dtype=np.float32)
 
     def _observe(self, *, with_frames: bool = True) -> dict[str, Any]:
+        if self._has_base:
+            # A wheel-driven base: odometry up to this step, before the joint state reads it.
+            self._update_wheel_odometry()
         obs = super()._observe(with_frames=with_frames)
         if self._has_base:
-            self._update_wheel_odometry()  # a wheel-driven base: odometry up to this step
             obs["base_pose"] = np.asarray(self._base_pose, dtype=np.float32)  # [x, y, yaw]
             if self._wheel_idx and self._diff_drive is not None:
                 obs["base_twist"] = self._measured_base_twist()
@@ -5314,7 +5322,10 @@ class IsaacManifestScene(IsaacSceneBase):
             dof_index=self._dof_index,
             manifest_joints=self._manifest_joints,
             grippers=self._grippers,
-            base_values=self._base_truth(),  # base joints = where the base is (x, y, yaw)
+            # The base joints are the odometry /odom carries (x, y, yaw), as the real robot's
+            # PlatformBaseHAL reports its EKF /odom: a parked base pushed against its brake
+            # moves the root but not the wheels, unseen by both, as on hardware (issue #790).
+            base_values=list(self._base_pose),
             base_joints=self._base_joints,
         )
 

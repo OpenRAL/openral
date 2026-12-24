@@ -1,0 +1,30 @@
+name: dependency-audit
+# Known vulnerabilities in the locked Python dependencies, once a week.
+#
+# Not a PR check and never required: an advisory can appear on a day nothing here
+# changed, and must not block an unrelated merge. A red run means a locked version
+# has a published advisory; bump it with `uv lock --upgrade-package <name>`.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      # What a plain install and CI use. The opt-in groups conflict with each other
+      # (LIBERO / RoboCasa), so they have no single export.
+      - name: Export the locked requirements
+        run: uv export --frozen --all-packages --no-emit-workspace -o "$RUNNER_TEMP/requirements.txt" -q
+      # --disable-pip --require-hashes: look the locked versions up, install nothing.
+      - name: Look the versions up in the advisory databases
+        run: uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/requirements.txt" --disable-pip --require-hashes

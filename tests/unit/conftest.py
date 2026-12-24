@@ -26,6 +26,34 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+# ── structlog events ──
+
+
+@pytest.fixture
+def events_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], list[Any]]:
+    """Record the events of one module's logger: ``events_of("openral_sim.registry._log")``.
+
+    An earlier test in the process may have pointed structlog at the OTel bridge, which
+    also caches loggers. The events then reach neither stdout nor ``capture_logs()``
+    (CI shard order, openral#709), so the module's logger itself is replaced.
+    """
+
+    def record(logger: str) -> list[Any]:
+        capture = structlog.testing.LogCapture()
+        monkeypatch.setattr(
+            logger,
+            structlog.wrap_logger(
+                structlog.PrintLogger(),
+                processors=[capture],
+                wrapper_class=structlog.BoundLogger,
+                cache_logger_on_first_use=False,
+            ),
+        )
+        return capture.entries
+
+    return record
+
+
 # ── OTel in-memory telemetry (mirrors python/observability/tests/conftest.py) ──
 
 

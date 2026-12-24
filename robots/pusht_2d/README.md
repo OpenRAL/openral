@@ -42,7 +42,7 @@ the multi-cam convention), is the rSkill's `image_preprocessing` rename
 - Unit: covered via `tests/unit/test_eval_adapters_helpers.py` and the
   `RobotDescription` schema fuzz suite.
 - Sim: `tests/sim/test_pusht_2d_diffusion_pusht.py` (`gym_pusht` + `pymunk`,
-  routed through `run_evaluation`).
+  routed through `openral_sim.SimRunner`).
 
 ## Reproduction
 

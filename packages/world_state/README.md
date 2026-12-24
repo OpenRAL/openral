@@ -174,7 +174,7 @@ unset means `real`, as in the kernel. A real deploy runs `object_tracking=off`.
 | `zone_reach_center` / `zone_reach_radius_m` | `[0,0,0]` / `0.0` | Reach ball (the launch's world-map coverage) used to pick one of several same-slot zones. |
 | `declared_object_catalog_json`, `object_surface_model_json` | `""` | Declared object geometry; the surface-model pilot (below). |
 | `static_cells_file` | `""` | Static geometry cells. |
-| `locate_service` | `""` | Empty: no open-vocabulary detector, seeds and refreshes only. See the [`LocateInView` contract](../msgs/README.md#services--srv). |
+| `locate_service` | `""` | Empty: no open-vocabulary detector, seeds and refreshes only. See the [`LocateInView` contract](../msgs/README.md#services-srv). |
 | `locate_contrast_labels` | `false` | Append the contrast labels to the locate query; the launch sets it only for a `zeroshot_hf` (OmDet) locator. |
 | `joint_states_topic` | `/joint_states` | |
 | `instance_cells` | `false` | Subscribe `/openral/instance_cells` (experiment, below). |
@@ -232,8 +232,8 @@ stays fresh (a stale one refuses every candidate, a base twist included). Either
 the previous station (`leave_station`).
 
 A base that moves keeps its tracks. Once the measured `base_joints` pose leaves the pose the
-tracks were measured at by more than 2 cm or 0.02 rad (`STATION_MOTION_M` /
-`STATION_ROTATION_RAD` in `tracking_thresholds.yaml`), the session re-expresses every unheld
+tracks were measured at by more than 1 cm or 0.01 rad (`STATION_MOTION_M` /
+`STATION_ROTATION_RAD`, from `tracking_thresholds.yaml` `station`, the bound the kernel and HAL share), the session re-expresses every unheld
 base-frame record by the measured motion, once at the source. Held payloads ride the hand, and
 so does a track centred in the grasp declaration's base-frame `search_box`. The carry is
 odometry (base joints in `/joint_states`; a platform with only tf2 odom gets no carry). A

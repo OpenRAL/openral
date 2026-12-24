@@ -101,7 +101,7 @@ configure response cannot leave grounding unavailable; a later reasoner deactiva
 still releases VRAM.
 
 The `LocateInView` service follows the source-frame and failure contracts in
-[`openral_msgs`](../msgs/README.md#services--srv): an empty `failure_reason` means the
+[`openral_msgs`](../msgs/README.md#services-srv): an empty `failure_reason` means the
 detector completed the query, even when it found no detections. `detector_inactive`,
 `no_frame`, `requested_frame_unavailable`, and bounded
 `detector_exception:<type>:<detail>` values mean the query did not establish visibility;

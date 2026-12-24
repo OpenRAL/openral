@@ -212,16 +212,16 @@ class Sam2Segmenter:
         else:
             self._device = self._device_pref
         # A pinned ``repo@sha`` source: HF wants the SHA as ``revision=``, not in the id.
-        from openral_rskill import split_repo_revision  # noqa: PLC0415
+        from openral_rskill import split_repo_revision_or_main  # noqa: PLC0415
 
-        repo, rev = split_repo_revision(self._weights_source)
-        self._processor = Sam2Processor.from_pretrained(repo, revision=rev or "main")
+        repo, rev = split_repo_revision_or_main(self._weights_source, what="SAM 2")
+        self._processor = Sam2Processor.from_pretrained(repo, revision=rev)
         # bf16 on CUDA (the measured 74 MiB / 297 MiB peak configuration); fp32
         # on CPU, where bf16 matmuls are slower rather than faster.
         dtype = torch.bfloat16 if self._device.startswith("cuda") else torch.float32
         # ``Any``: transformers' ``.to()`` overloads are typed for
         # ``PreTrainedModel`` and do not accept the concrete subclass here.
-        model: Any = Sam2Model.from_pretrained(repo, revision=rev or "main", dtype=dtype)
+        model: Any = Sam2Model.from_pretrained(repo, revision=rev, dtype=dtype)
         self._model = model.to(self._device).eval()
 
     def warm_up(self, *, width: int = 320, height: int = 240) -> None:

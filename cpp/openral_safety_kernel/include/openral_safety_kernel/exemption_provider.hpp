@@ -19,6 +19,9 @@
 //  * the #349 workspace-contact rule's verdict is the kernel's own (API v5): with the in-tree
 //    rule off, a provider that enables it (`workspace_contact_config`) gets the kernel's verdict
 //    for each pair in the query (`workspace_exempt`) and may only narrow it, never re-derive it;
+//  * API v7 (#847, operator jog): while a jog session is open the kernel also asks `jog_pair`
+//    about self pairs and peer-grid cell pairs, whatever the mask. The kernel never asks about a
+//    world cell or a payload, never during a policy chunk, and a refusal keeps the open verdict;
 //  * sim only: the kernel refuses to load any provider off `hal_mode: sim`;
 //  * fail closed: no provider, a failed load, an API-version mismatch or a
 //    `false` from `initialize` all leave the kernel exactly as with no provider.
@@ -45,7 +48,7 @@ namespace openral_safety_kernel {
 
 /// Bumped on any change to this header's layout or hook semantics. A provider
 /// built against another version is refused at load (fail closed).
-inline constexpr std::uint32_t kExemptionProviderApiVersion = 6;
+inline constexpr std::uint32_t kExemptionProviderApiVersion = 7;
 
 /// A provider's answer for one pair. Anything but `kTolerate` keeps the open
 /// kernel's verdict.
@@ -222,6 +225,44 @@ struct SelfPairQuery {
   bool workspace_exempt{false};
 };
 
+/// Which kind of pair a jog query is about (API v7).
+enum class JogPairKind : std::uint8_t {
+  kSelf = 0,  ///< two robot links: `link_a`, `other` = the other link
+  kPeer = 1,  ///< a robot primitive against the peer grid: `other` = a cell it trips on
+};
+
+/// One pair about to trip while an operator jog session is open (API v7). Three passes per step,
+/// told apart by `latching` and `measured`:
+///  * latching: the session's pass at the pose the session opened at. The provider records the
+///    pair and its `distance` and returns `kTolerate` (the kernel ignores that pass's verdict);
+///  * measured: each step's pass at the measured pose, before its rows. The provider may tolerate
+///    only a recorded pair, and takes this pass's `distance` as the step's own reference;
+///  * rows (neither flag): the step's rows. The provider may tolerate only a recorded pair that
+///    tripped in this step's measured pass (`step_id`), and only without going deeper than it.
+/// A self pair is named by its collision primitives (`prim_a`, `prim_b`: capsule index, boxes
+/// after the capsules). A peer pair is the primitive `prim_a` against the whole peer grid
+/// (`prim_b` -1), asked once per check: its `distance` is the primitive's own depth into the
+/// grid's occupied cells (the deepest of points sampled through it, plus a capsule's radius; a
+/// box with tight geometry is sampled through its hull, the shape it trips on, never its box), not
+/// a cell's, because inside a solid body every cell reads about the same and a primitive leaving
+/// it must cross cells it never touched. The depth is searched up to 0.10 m: a primitive deeper
+/// than that reads `-infinity`, too deep to measure, and a provider must refuse it (past the
+/// search, a step deeper would read the same as the latch). `other` and `other_center` name the
+/// first cell it trips on, for disclosure only.
+struct JogPairQuery {
+  JogPairKind kind{JogPairKind::kSelf};
+  int link_a{-1};
+  int other{-1};  ///< kSelf: the other link. kPeer: a tripping cell's index (disclosure only)
+  int prim_a{-1};
+  int prim_b{-1};
+  double other_center[3]{0.0, 0.0, 0.0};  ///< kPeer: that cell's centre (disclosure only)
+  double distance{0.0};  ///< surface distance (negative = penetration); kPeer: the primitive's
+  int row{0};            ///< checked row of the step (0 = the measured pose)
+  bool latching{false};
+  bool measured{false};
+  std::uint32_t step_id{0};  ///< the session's step counter: the measured pass and rows share it
+};
+
 /// A carried payload about to trip against an occupied cell (`payload_voxel_pair`) or against a
 /// robot link (`payload_self_pair`). Its attach link (and, for a self pair, `other_link`) are in
 /// the mask. A frozen payload is offered only to `payload_self_pair`, only in its release window,
@@ -362,6 +403,15 @@ public:
 
   /// May these two robot links touch? (API v2)
   virtual ProviderVerdict self_pair(const SelfPairQuery& q) noexcept {
+    (void)q;
+    return ProviderVerdict::kRefuse;
+  }
+
+  /// A jog session opened (`true`: forget every recorded pair) or ended (`false`). API v7.
+  virtual void jog_session(bool open) noexcept { (void)open; }
+
+  /// May this pair touch while the operator jogs out of it? (API v7; self and peer pairs only)
+  virtual ProviderVerdict jog_pair(const JogPairQuery& q) noexcept {
     (void)q;
     return ProviderVerdict::kRefuse;
   }

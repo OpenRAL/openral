@@ -74,12 +74,13 @@ MS3 Panda policies land.
 The ManiSkill/SimplerEnv SAPIEN rows (`maniskill3_*` and `simpler_env_*`) need
 opt-in extras. Without `just sync --group maniskill3` (or `simpler-env`),
 `openral benchmark run` raises a typed `ROSConfigError` at lazy import time with
-the install hint. simpler-env has no PyPI release; after
+the install hint. simpler-env has no PyPI release: `openral` installs
+a pinned commit of its `maniskill3` branch on first use. To do it by hand, after
 `just sync --group simpler-env` also run (`uv pip`, not `uv run pip`, which exits
 0 without building it):
 
 ```
-uv pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@maniskill3"
+uv pip install "simpler-env @ git+https://github.com/simpler-env/SimplerEnv.git@52a5088ca4bfc3a7159828af08874a198d6f95c3"
 ```
 
 `robotwin.yaml` is the first **dual-arm** suite (RoboTwin 2.0, SAPIEN). It runs

@@ -21,7 +21,7 @@ Read before touching the venv. In priority order:
 | `sim` | gym-aloha, gym-pusht, gymnasium[mujoco], Diffusion Policy deps (`vla` included). |
 | `libero` | `lerobot[libero]`: LIBERO suites (robosuite 1.4). |
 | `robocasa` | robosuite 1.5+ and support deps for RoboCasa. |
-| `metaworld` | MetaWorld scene adapter deps. The `metaworld==3.0.0` package itself: `uv run pip install metaworld==3.0.0 --no-deps`. |
+| `metaworld` | MetaWorld scene adapter deps. The `metaworld==3.0.0` package itself: `uv pip install metaworld==3.0.0 --no-deps`. |
 | `maniskill3` | ManiSkill3 / SAPIEN backend. |
 | `simpler-env` | SimplerEnv real-to-sim backend (the package is installed manually from git). |
 | `gr00t` | In-process GR00T-N1.7 on lerobot (`lerobot[groot]`). The NF4 load is OpenRAL Pro. |
@@ -112,7 +112,7 @@ In a worktree, `export OPENRAL_REPO_ROOT=$(git rev-parse --show-toplevel)`, or r
 | Safety kernel | `safety-kernel-build`, `safety-kernel-test`, `safety-kernel-lint` (clang-format, clang-tidy), `sim-safety <config>` |
 | Sim evals | `sim-eval <config>` (canonical), `sim-libero`, `sim-xvla-libero`, `sim-pi05-libero`, `sim-act-libero`, `sim-metaworld`, `sim-act-aloha`, `sim-diffusion-pusht`, `sim-maniskill3`, `sim-simpler-widowx`, `sim-custom`, `sim-audit` (one episode per YAML under `scenes/`) |
 | Validation | `validation-matrix`, `validation-matrix-verdicts`, `validation-matrix-diff`, `validation-matrix-import` ([guide](validation-matrix.md)), `profile-load <rskill>` (phase-by-phase load timing) |
-| Hardware in the loop | `hil <robot>` (runs `tests/hil/test_<robot>.py`; skips cleanly without hardware), `hil-so101`, `hil-openarm-deploy` |
+| Hardware in the loop | `hil <robot>` (runs `tests/hil/test_<robot>.py` with `--hil`, which nothing else passes; skips cleanly without hardware), `hil-so101`, `hil-openarm-deploy` |
 | Docker | `docker-build-x86`, `docker-build-l4t`, `docker-smoke-x86-deploy`, `docker-smoke-x86-reasoner`, `docker-smoke-x86-safety-kernel` |
 | Docs and skills | `docs` (serve), `docs-build` (strict, CI parity), `skill-new <id>` (scaffold an rSkill from `rskills/template/`) |
 

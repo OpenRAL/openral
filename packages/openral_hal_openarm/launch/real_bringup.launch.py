@@ -20,9 +20,9 @@ OpenRAL only ships the glue" posture as the Franka/UR real adapters.
 Defaults match ``OpenArmRealHAL``'s constants exactly (``_LEFT_CAN_INTERFACE`` /
 ``_RIGHT_CAN_INTERFACE`` = ``openarm_left`` / ``openarm_right``, the udev names the OpenArm CAN
 setup assigns) so the launch with no arguments and the HAL agree without any argument overrides;
-``tests/hil/test_openarm_bringup_agreement.py`` guards the controller/joint side of that agreement,
-and ``tests/unit/test_openarm_real_bringup_launch.py`` guards this file's defaults against drifting
-from those constants.
+``tests/integration/test_openarm_bringup_agreement.py`` guards the controller/joint side
+of that agreement, and ``tests/unit/test_openarm_real_bringup_launch.py`` guards
+this file's defaults against drifting from those constants.
 
 **Host-confined graph first.** Before anything is included, the launch applies
 ``openral_core.ros_graph_scope.require_host_confined_real_bringup`` to its own environment: an

@@ -54,6 +54,26 @@
   <exec_depend>octomap_server</exec_depend>
   <!-- The compliance recorder (issue #467), spawned by `deploy_e2e.launch.py`. -->
   <exec_depend>openral_compliance</exec_depend>
+  <!-- Everything else `deploy_e2e.launch.py` starts, and what it imports to do so. Optional,
+       so not declared: moveit_ros_move_group (started only when installed) and
+       openral_slam_bringup (only with SLAM on) and openral_hal_{openarm,rizon,unitree} (the
+       vendor bringup of one real robot: build that robot's package too). -->
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>openral_hal_node</exec_depend>
+  <exec_depend>openral_human_estop</exec_depend>
+  <exec_depend>openral_nav2_bringup</exec_depend>
+  <exec_depend>openral_octomap_bridge</exec_depend>
+  <exec_depend>openral_perception_ros</exec_depend>
+  <exec_depend>openral_prompt_router</exec_depend>
+  <exec_depend>openral_reasoner_ros</exec_depend>
+  <exec_depend>openral_safety</exec_depend>
+  <exec_depend>openral_safety_kernel</exec_depend>
+  <exec_depend>openral_safety_watchdog</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>slam_toolbox</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

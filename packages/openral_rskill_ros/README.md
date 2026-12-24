@@ -170,8 +170,16 @@ station perception on, declarations armed, grounding wait, skill load, starting 
   gripper starts only once the base has held still for `base_settle_window_s` within
   `base_settle_tolerance_m` / `_rad` (`base_settled`). A base still moving after
   `base_settle_timeout_s` refuses the goal with `ROSRuntimeError`: the kernel retires a
-  station's allowances when the base moves 0.02 m / 0.02 rad, and an arm mid-reach then
-  latches. The check does not hold the base afterwards.
+  station's allowances when the base moves past the station bound (`tracking_thresholds.yaml`
+  `station`, 1 cm / 0.01 rad), and an arm mid-reach then latches. The check does not hold the
+  base afterwards.
+- **A base move ends an arm goal (issue #790).** A goal whose manifest actuates a manipulator
+  and not the base watches `SafetyStatus.station_epoch` from just before it declares until its
+  result is decided. A change (the kernel retired the station's allowances) ends the goal once:
+  aborted, `FAILURE_RUNTIME_ERROR`, `ControllerEvidence(state="base_moved")` (`station_reset`
+  for a kernel cleanup or a sim clock reset), so the reasoner re-checks the object and retries
+  once. A safety stop latched by then is the result instead. Base-driving and whole-body skills
+  (a base actuator, or an action slot on the robot's `base_joints`) are not watched.
 - **Arms home after manipulation.** A robot may declare a `arms_down_pose` in its manifest (joint
   name -> target): arms clear of its cameras and inside its footprint. With `home_arms`, the
   runner moves the named joints there as each manipulation goal ends (success, failure or
@@ -294,10 +302,12 @@ that is not a `TwoPhaseSkillResolver` is gated only after it has built the skill
 
 ## License gating
 
-1. Install time: `uv run openral rskill install` refuses non-commercial weights in a
+1. Install time: `uv run openral rskill install` refuses non-commercial, proprietary and unknown-license weights in a
    commercial deployment.
 2. Goal acceptance: the runner re-checks the manifest's `RSkillLicensePosture` against
    `OPENRAL_COMMERCIAL_DEPLOYMENT=1`, so a CLI bypass cannot reach a commercial deployment.
+3. Detector, segmenter, scene-VLM and reward builds run the same check
+   (`openral_rskill.check_deployment_license`).
 
 ## Tests
 

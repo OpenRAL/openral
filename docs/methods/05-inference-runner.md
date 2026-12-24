@@ -27,23 +27,23 @@ _Inference runner Protocol. The structural contract every runner shape satisfies
 ### `python/runner/src/openral_runner/world_cloud_bridge.py`
 _rclpy → OTLP bridge rendering the octomap occupied-voxel cloud (`/octomap_point_cloud_centers`) as a robot-frame oblique "chase-view" PNG for the dashboard `world.pointcloud` card. Pure render core is rclpy-free (tested without ROS)._
 
-- module constant `WORLD_CLOUD_TOPIC_DEFAULT = "/octomap_point_cloud_centers"` — default occupied-voxel-centers PointCloud2 topic (octomap_server). (L48)
-- module constant `_DEFAULT_PUBLISH_INTERVAL_S = 1.0` (L53) — throttle so a busy octomap run doesn't flood the OTLP pipeline.
-- module constant `_DROP_WARN_BURST = 3` (L57) — oversize-cloud warnings emitted verbosely before dropping to a rate-limited cadence.
-- module constant `_DROP_WARN_RATE = 100` (L58) — the 1-in-N rate after `_DROP_WARN_BURST` is exceeded.
-- module constant `_CAM_BACK_M = 2.2` (L63) — oblique chase-camera offset behind the robot in `base_link`.
-- module constant `_CAM_UP_M = 1.6` (L64) — oblique chase-camera offset above the robot in `base_link`.
-- module constant `_CAM_PITCH_DOWN_RAD = 0.45` (L65) — oblique chase-camera downward tilt.
-- module constant `_FOCAL_PX = 320.0` (L66) — chase-camera focal length in pixels, tuned so a ~2 m local box fills a 480x360 frame.
-- module constant `_MIN_CAM_DEPTH_M = 1e-3` (L68) — camera-forward depth below which a point is treated as behind the lens.
-- module constant `_BG_RGB = (16, 20, 28)` (L70) — chase-view canvas background colour.
-- module constant `_ORIGIN_RGB = (240, 240, 255)` (L71) — chase-view origin-marker colour.
-- `crop_points_to_box(points, *, xy_m, z_min, z_max) -> NDArray[float32]` — keep `(N,3)` points inside the local box around base_link. (L74)
-- `distance_to_rgb(dist_m, *, range_max_m) -> tuple[int,int,int]` — near=warm→far=cool color ramp. (L90)
-- `encode_world_cloud_png(points_base, *, range_max_m=4.0, image_w=480, image_h=360, xy_m=2.0, z_min=-0.2, z_max=2.0) -> str` — crop→oblique-pinhole project→rasterize→base64 PNG. Pure; PIL-only. (L137)
-- `world_cloud_span_attributes(*, points_base, frame_id, source_node, range_max_m, xy_m, z_min, z_max) -> dict[str,Any]` — assemble the `openral.world_cloud.*` span attributes. (L210)
-- `class WorldCloudBridge` — Subscribes the voxel cloud, TF2-transforms into `base_frame` (default `base_link`; pass the manifest's own `base_frame` for a fixed-base arm, or lookups silently drop every cloud), throttles to 1 Hz, emits a `world.pointcloud` span. `latched=True` matches octomap's TRANSIENT_LOCAL topic, `False` matches nvblox's VOLATILE ESDF cloud — mismatched durability receives nothing; an unreadable frame is warned and skipped rather than crashing the executor. (L256)
-  - `destroy() -> None` (L333) — Releases the ROS subscription; safe to call multiple times.
+- module constant `WORLD_CLOUD_TOPIC_DEFAULT = "/octomap_point_cloud_centers"` — default occupied-voxel-centers PointCloud2 topic (octomap_server). (L49)
+- module constant `_DEFAULT_PUBLISH_INTERVAL_S = 1.0` (L54) — throttle so a busy octomap run doesn't flood the OTLP pipeline.
+- module constant `_DROP_WARN_BURST = 3` (L58) — oversize-cloud warnings emitted verbosely before dropping to a rate-limited cadence.
+- module constant `_DROP_WARN_RATE = 100` (L59) — the 1-in-N rate after `_DROP_WARN_BURST` is exceeded.
+- module constant `_CAM_BACK_M = 2.2` (L64) — oblique chase-camera offset behind the robot in `base_link`.
+- module constant `_CAM_UP_M = 1.6` (L65) — oblique chase-camera offset above the robot in `base_link`.
+- module constant `_CAM_PITCH_DOWN_RAD = 0.45` (L66) — oblique chase-camera downward tilt.
+- module constant `_FOCAL_PX = 320.0` (L67) — chase-camera focal length in pixels, tuned so a ~2 m local box fills a 480x360 frame.
+- module constant `_MIN_CAM_DEPTH_M = 1e-3` (L69) — camera-forward depth below which a point is treated as behind the lens.
+- module constant `_BG_RGB = (16, 20, 28)` (L71) — chase-view canvas background colour.
+- module constant `_ORIGIN_RGB = (240, 240, 255)` (L72) — chase-view origin-marker colour.
+- `crop_points_to_box(points, *, xy_m, z_min, z_max) -> NDArray[float32]` — keep `(N,3)` points inside the local box around base_link. (L75)
+- `distance_to_rgb(dist_m, *, range_max_m) -> tuple[int,int,int]` — near=warm→far=cool color ramp. (L91)
+- `encode_world_cloud_png(points_base, *, range_max_m=4.0, image_w=480, image_h=360, xy_m=2.0, z_min=-0.2, z_max=2.0) -> str` — crop→oblique-pinhole project→rasterize→base64 PNG. Pure; PIL-only. (L138)
+- `world_cloud_span_attributes(*, points_base, frame_id, source_node, range_max_m, xy_m, z_min, z_max) -> dict[str,Any]` — assemble the `openral.world_cloud.*` span attributes. (L211)
+- `class WorldCloudBridge` — Subscribes the voxel cloud, TF2-transforms into `base_frame` (default `base_link`; pass the manifest's own `base_frame` for a fixed-base arm, or lookups silently drop every cloud), throttles to 1 Hz, emits a `world.pointcloud` span. `latched=True` matches octomap's TRANSIENT_LOCAL topic, `False` matches nvblox's VOLATILE ESDF cloud — mismatched durability receives nothing; an unreadable frame is warned and skipped rather than crashing the executor. (L245)
+  - `destroy() -> None` (L322) — Releases the ROS subscription; safe to call multiple times.
 
 ### `python/runner/src/openral_runner/dataset_recorder_bridge.py`
 _Bus-attached LeRobot/rosbag recorder for the deploy graph (mirrors `WorldCloudBridge`)._
@@ -185,13 +185,13 @@ _GStreamer-backed `SensorReader` (CPU appsink path + NVMM zero-copy path). Mirro
   - `_start_ros_publisher()` (L276) — Look up the `ros_sink` appsink and start a `RosImagePublisher`; tears the pipeline back down with an actionable `ROSConfigError` if `rclpy` is unavailable.
   - `_on_new_sample(appsink) -> int` (L445) — Streaming-thread callback; branches on `memory:NVMM` caps features to the zero-copy or CPU handler.
   - `_handle_cpu_buffer(buffer, structure) -> int` (L474) — Map → copy → latch `data`; unsupported format latches a bus error.
-  - `_handle_nvmm_buffer(buffer, structure) -> int` (L541) — Map → wrap as an `NvBufSurfaceHandle` (lazy `openral_pro_trt.nvbufsurface` import) → DtoD-mirror into a reader-owned `StableSurfaceMirror` → latch `handle`; an absent/unloadable NVMM backend latches a bus error rather than silently falling back.
-  - `_bus_loop()` (L631) — Background thread draining the GStreamer bus for ERROR / EOS.
-  - `_teardown_pipeline()` (L663) — Drop the pipeline and join the bus thread; shared by `close()` and `open()`'s rollback path.
-  - `_wrap_in_pipeline(element) -> Gst.Pipeline` (L675) [@staticmethod] — Wraps a bare `Gst.Element` from `Gst.parse_launch` in a `Pipeline` bin (single-element strings only).
-- module constant `_GST_INIT_LOCK` (L688) — one-shot-init guard lock.
-- module constant `_GST_INITIALISED` (L689) — one-shot-init guard flag.
-- `_ensure_gst_initialised() -> None` (L692) — Calls `Gst.init` exactly once per process, thread-safely.
+  - `_handle_nvmm_buffer(buffer, structure) -> int` (L537) — Map → wrap as an `NvBufSurfaceHandle` (lazy `openral_pro_trt.nvbufsurface` import) → DtoD-mirror into a reader-owned `StableSurfaceMirror` → latch `handle`; an absent/unloadable NVMM backend latches a bus error rather than silently falling back.
+  - `_bus_loop()` (L627) — Background thread draining the GStreamer bus for ERROR / EOS.
+  - `_teardown_pipeline()` (L659) — Drop the pipeline and join the bus thread; shared by `close()` and `open()`'s rollback path.
+  - `_wrap_in_pipeline(element) -> Gst.Pipeline` (L671) [@staticmethod] — Wraps a bare `Gst.Element` from `Gst.parse_launch` in a `Pipeline` bin (single-element strings only).
+- module constant `_GST_INIT_LOCK` (L684) — one-shot-init guard lock.
+- module constant `_GST_INITIALISED` (L685) — one-shot-init guard flag.
+- `_ensure_gst_initialised() -> None` (L688) — Calls `Gst.init` exactly once per process, thread-safely.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/ros_tee.py`
 _ROS 2 image-publisher tee for `GStreamerSensorReader`. Republishes the `ros_sink` appsink branch as `sensor_msgs/Image` on a configurable topic, independently rate-limited from the inference loop, plus — when manifest intrinsics are supplied — a companion `sensor_msgs/CameraInfo` on the sibling topic built by `openral_sensors.ros_publisher.build_camera_info_msg`. `rclpy` is lazy-imported inside `start()` so the module is import-safe without a sourced ROS env._
@@ -257,10 +257,10 @@ _CPU-tier object detector for the perception event tee. Implements `EventDetecto
 ### `python/runner/src/openral_runner/backends/gstreamer/detector_factory.py`
 _gi-free dispatch seam so the manifest→detector-backend selection is unit-testable without a live pipeline. `DetectorRunner` delegates construction here. No `gi`/`onnxruntime`/`zmq`/`torch` at import; the `pytorch`, `zeroshot_hf` and `sam3_hf` branches lazy-import their detector classes._
 
-- `weights_source_from_manifest(manifest, dtype: QuantizationDtype | None = None) -> str` (L126) — Resolves the HF repo the backend loads: prefers an `hf://` `manifest.weights_uri_for(dtype)` (`dtype=None` = the runtime dtype, `pro_default` under Pro; `build_manifest_detector` passes the one `require_pro_for_manifest` returned), falls back to `source_repo`, else `nvidia/LocateAnything-3B`; strips only the `hf://` scheme and keeps any `@revision`. Raises `ROSConfigError` when a `trust_remote_code` manifest does not pin an `@<sha>` revision.
-- `build_manifest_detector(manifest, *, onnx_path=None, tier=None) -> tuple[Any, DetectorTier]` (L161) — Dispatches on `manifest.detector.engine` (then `manifest.runtime`) to the matching backend — the `zeroshot_hf`/`sam3_hf`/`ovb_sidecar`/`pytorch` tiers need no `onnx_path`, `onnx`/`tensorrt` do. Raises `ROSConfigError` for a non-detector manifest or a missing `onnx_path` when required.
-- `class DetectorNodeWiring` (frozen dataclass) (L66) — `run_continuous_leg: bool`, `serve_on_demand: bool`; the perception node's wiring decision, pure and rclpy-free.
-- `detector_node_wiring(mode: DetectorMode, *, continuous_leg="auto") -> DetectorNodeWiring` (L85) — pure (rclpy-free, unit-testable) policy the perception node consumes: `continuous` → `run_continuous_leg=True, serve_on_demand=False` (publish leg, no query service); `on_demand` → `run_continuous_leg=False, serve_on_demand=True` (locate_in_view service + `detector_query` topic, no continuous publishing). `continuous_leg="on"` (the node's `continuous_leg` parameter) also runs the publish leg on an `on_demand` locator, over its persistent vocabulary (`detect`), while `locate_in_view` stays one-shot (`detect_with_query`); that vocabulary is the one the `detector_query` topic retargets, so the topic also retargets the publish leg; anything but `"auto"`/`"on"` raises `ROSConfigError`.
+- `weights_source_from_manifest(manifest, dtype: QuantizationDtype | None = None) -> str` (L127) — Resolves the HF repo the backend loads: prefers an `hf://` `manifest.weights_uri_for(dtype)` (`dtype=None` = the runtime dtype, `pro_default` under Pro; `build_manifest_detector` passes the one `require_pro_for_manifest` returned), falls back to `source_repo`, else `nvidia/LocateAnything-3B`; strips only the `hf://` scheme and keeps any `@revision`. Raises `ROSConfigError` when a `trust_remote_code` manifest does not pin an `@<sha>` revision.
+- `build_manifest_detector(manifest, *, onnx_path=None, tier=None) -> tuple[Any, DetectorTier]` (L162) — Dispatches on `manifest.detector.engine` (then `manifest.runtime`) to the matching backend — the `zeroshot_hf`/`sam3_hf`/`ovb_sidecar`/`pytorch` tiers need no `onnx_path`, `onnx`/`tensorrt` do. Raises `ROSConfigError` for a non-detector manifest or a missing `onnx_path` when required.
+- `class DetectorNodeWiring` (frozen dataclass) (L67) — `run_continuous_leg: bool`, `serve_on_demand: bool`; the perception node's wiring decision, pure and rclpy-free.
+- `detector_node_wiring(mode: DetectorMode, *, continuous_leg="auto") -> DetectorNodeWiring` (L86) — pure (rclpy-free, unit-testable) policy the perception node consumes: `continuous` → `run_continuous_leg=True, serve_on_demand=False` (publish leg, no query service); `on_demand` → `run_continuous_leg=False, serve_on_demand=True` (locate_in_view service + `detector_query` topic, no continuous publishing). `continuous_leg="on"` (the node's `continuous_leg` parameter) also runs the publish leg on an `on_demand` locator, over its persistent vocabulary (`detect`), while `locate_in_view` stays one-shot (`detect_with_query`); that vocabulary is the one the `detector_query` topic retargets, so the topic also retargets the publish leg; anything but `"auto"`/`"on"` raises `ROSConfigError`.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/omdet_turbo_detector.py`
 _In-process Transformers open-vocabulary detector — `omlab/omdet-turbo-swin-tiny-hf` (Apache-2.0). One backend serves both detector modes (declared by the manifest's `detector.mode`): `continuous` (fixed `labels`, unprompted) or `on_demand` (prompted via `set_query`/`detect_with_query`). Same interface as `ObjectsDetector`, so it reuses the CPU BGR appsink branch; loads under the runtime's own `transformers>=5`, no sidecar._
@@ -291,7 +291,7 @@ _One SAM 3 per process: a refcounted cache keyed by `(weights_source, device)` a
 - `SAM3_FORWARD_LOCK` (L33) — process-wide `threading.Lock` held around every SAM 3 forward pass (detector and tracker).
 - `class SharedSam3` (L40) — Dataclass: one loaded SAM 3 — `key`, `torch`, `device`, `dtype`, `model` (`Sam3Model`), `processor`, `tracker_model` / `tracker_processor` (`None` until asked for), `users`.
 - `acquire_sam3(weights_source, device="auto", *, tracker=False) -> SharedSam3` (L67) — Loads `Sam3Model` + `Sam3Processor` on first use (bf16 on CUDA), and with `tracker=True` a `Sam3TrackerModel` + `Sam3TrackerProcessor` whose backbone is replaced by the detector's; counts the user. Raises `ROSRuntimeError` without torch / transformers.
-- `release_sam3(entry) -> None` (L175) — Drops one user; the last frees the model (and the CUDA cache).
+- `release_sam3(entry) -> None` (L174) — Drops one user; the last frees the model (and the CUDA cache).
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam3_segmenter.py`
 _SAM 3 point / box segmenter — `engine: sam3_hf` (`rskills/sam3-grasped-object-mask`). `Sam2Segmenter`'s public surface and prompt validation on `Sam3TrackerModel`, from the shared SAM 3._
@@ -302,7 +302,7 @@ _SAM 3 point / box segmenter — `engine: sam3_hf` (`rskills/sam3-grasped-object
 ### `python/runner/src/openral_runner/backends/gstreamer/segmenter_factory.py`
 _gi-free dispatch seam for `kind: segmenter` rSkills — the sibling of `detector_factory.py`. Dispatch keys on the required `manifest.segmenter.engine` (no legacy `runtime`-keyed fallback for this kind). Reuses `weights_source_from_manifest` from the detector factory rather than reimplementing `hf://` stripping._
 
-- `build_manifest_segmenter(manifest, *, device="auto") -> Sam2Segmenter` (L32) — `engine: sam2_hf` → `Sam2Segmenter`, `engine: sam3_hf` → `Sam3PointSegmenter`, configured from the contract's `max_prompt_points` / `multimask` / `min_mask_area_px`. Raises `ROSConfigError` if the manifest is not a `kind:segmenter` with a segmenter block, or names an engine with no backend. `device` is host posture, **not** manifest contract (the same weights run on either): `"auto"` picks CUDA when available, and an explicit `"cpu"` is the honest setting on a pre-sm_70 dev GPU where the CUDA wheels ship no kernels for the card and `torch.cuda.is_available()` alone would mislead the auto path. `segmenter_node` forwards its `device` parameter here.
+- `build_manifest_segmenter(manifest, *, device="auto") -> Sam2Segmenter` (L33) — `engine: sam2_hf` → `Sam2Segmenter`, `engine: sam3_hf` → `Sam3PointSegmenter`, configured from the contract's `max_prompt_points` / `multimask` / `min_mask_area_px`. Raises `ROSConfigError` if the manifest is not a `kind:segmenter` with a segmenter block, or names an engine with no backend. `device` is host posture, **not** manifest contract (the same weights run on either): `"auto"` picks CUDA when available, and an explicit `"cpu"` is the honest setting on a pre-sm_70 dev GPU where the CUDA wheels ship no kernels for the card and `torch.cuda.is_available()` alone would mislead the auto path. `segmenter_node` forwards its `device` parameter here.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/sam2_segmenter.py`
 _In-process Transformers SAM 2.1 promptable segmenter — `facebook/sam2.1-hiera-small` (Apache-2.0), the backend for `engine: sam2_hf`. Answers a geometric prompt (a point) with binary masks, where a detector answers a semantic one (a label) with scored boxes — no label vocabulary, no thresholdable confidence. Held resident and warmed at node activate, since a cold call would not fit inside the HAL's deferred-ack barrier._
@@ -356,11 +356,11 @@ _On-demand referring-segmentation locator backed by the Open Vision Banana sidec
 
 _Scene-VLM backend backed by the Qwen3.5-4B sidecar — the scene-reasoning counterpart of `LocateAnythingDetector`. Returns **text**, not `ObjectsMetadata` (a reasoning aid for task-progress / success verification, not a localizer). Same ZMQ lifecycle (lazy connect, auto-spawn, teardown only the child), transport shared via `ZmqSidecarMixin`. No `zmq`/`numpy`/`PIL` at import (all lazy)._
 
-- `class QwenSceneVlm(ZmqSidecarMixin)` (L49) — `__init__(*, model_id, weights_source="Qwen/Qwen3.5-4B", host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=None, quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); no connection (lazy).
-  - `warm_up() -> None` (L94) — Connects to (or spawns) the sidecar now (a spawned sidecar that never answers within `boot_timeout_s` is closed before the `ROSConfigError`); `scene_vlm_node` calls it at configure (Spark R225: the first query's spawn + load outlasted the completion check's hold). `max_new_tokens=None` leaves the sidecar's own 1024 budget (thinking on; a fixed 256 truncated every answer, R230).
-  - `query(frame_bgr, width, height, question) -> str` (L165) — Encode BGR→PNG, RPC `{"op":"query",...}`, return the whitespace-stripped answer; raises `ROSConfigError` on empty question or sidecar error.
-  - `close() -> None` (L209) — Closes the socket + terminates the spawned sidecar; idempotent.
-- `build_scene_vlm(manifest, *, host="127.0.0.1", port=5759) -> QwenSceneVlm` (L225) — build from a `kind:"vlm"` manifest; `model_id=manifest.name`, `weights_source` from `weights_uri` (the deployable pre-quant checkpoint) stripped of `hf://` but keeping any `@rev` pin, which `_qwen_vlm_server._load` passes as `revision=` to every loader. Raises `ROSConfigError` if `manifest.kind != "vlm"`. Lazy.
+- `class QwenSceneVlm(ZmqSidecarMixin)` (L50) — `__init__(*, model_id, weights_source="Qwen/Qwen3.5-4B", host="127.0.0.1", port=5759, auto_spawn=True, boot_timeout_s=1200.0, request_timeout_s=180.0, max_side=1024, max_new_tokens=None, quantization="none")` — stores config (`quantization` is the sidecar's `--quantization`: `none` = bf16, `nf4` = 4-bit under OpenRAL Pro); no connection (lazy).
+  - `warm_up() -> None` (L95) — Connects to (or spawns) the sidecar now (a spawned sidecar that never answers within `boot_timeout_s` is closed before the `ROSConfigError`); `scene_vlm_node` calls it at configure (Spark R225: the first query's spawn + load outlasted the completion check's hold). `max_new_tokens=None` leaves the sidecar's own 1024 budget (thinking on; a fixed 256 truncated every answer, R230).
+  - `query(frame_bgr, width, height, question) -> str` (L166) — Encode BGR→PNG, RPC `{"op":"query",...}`, return the whitespace-stripped answer; raises `ROSConfigError` on empty question or sidecar error.
+  - `close() -> None` (L210) — Closes the socket + terminates the spawned sidecar; idempotent.
+- `build_scene_vlm(manifest, *, host="127.0.0.1", port=5759) -> QwenSceneVlm` (L226) — build from a `kind:"vlm"` manifest; `model_id=manifest.name`, `weights_source` from `weights_uri` (the deployable pre-quant checkpoint) stripped of `hf://` but keeping any `@rev` pin, which `_qwen_vlm_server._load` passes as `revision=` to every loader. Raises `ROSConfigError` if `manifest.kind != "vlm"`. Lazy.
 
 ### `python/runner/src/openral_runner/backends/reward/frame_source.py`
 _Transport-agnostic rolling frame buffer for the reward monitor. Pure Python + stdlib only (no numpy/torch), so it unit-tests without ROS, torch, or a GPU._
@@ -380,33 +380,33 @@ _Transport-agnostic rolling frame buffer for the reward monitor. Pure Python + s
 ### `python/runner/src/openral_runner/backends/reward/robometer_reward.py`
 _Robometer reward-monitor backend — loads lerobot 0.6.0's native Robometer model inside `reward_monitor_node` and scores clips on demand. Nothing here imports torch / transformers / numpy at module load._
 
-- `critic_score_from_assessment(assessment, *, threshold) -> tuple[float, float]` (L40) — Pure mapping from a reward assessment result to a generic `openral_msgs/CriticScore` `(score, threshold)`: uses `progress_now` (higher-is-better) as the score, clamped to `[0, 1]`, defaulting a missing/non-numeric/bool value to `0.0`. Lets `reward_monitor_node` feed the Tier-C critic producer. Pure, ROS-free, unit-tested.
-- `class RobometerInProcessReward` (L150) — `__init__(*, model_id, weights_source="OpenRAL/rskill-robometer_4b-any-general", num_bins=100, success_threshold=0.5, max_frames=8, device="cuda", quantization="nf4")` — default Robometer backend for `reward_monitor_node`: lazily imports `tools/_robometer_scorer.py::Scorer`, meta-loads the checkpoint in the reward-monitor process (`quantization="none"`: the bf16 upstream; `"nf4"`: the int4 variant's NF4 pack), and scores BGR frames via the same native lerobot 0.6.0 `_compute_rbm_logits` + `decode_progress_outputs` path.
-  - `warm_up() -> None` (L198) — Loads the VLM now; `reward_monitor_node` calls it at configure (Spark R219: the lazy load ate ~40 s of the goal). Typed load errors surface here.
-  - `score(frames, task) -> (progress, success)` (L206) — Validates empty task/clip + frame sizes, evenly subsamples to `max_frames`, converts BGR→RGB, returns per-frame normalized arrays.
-  - `assess(frames, task) -> dict` (L218) — Scores `frames` and summarizes the window for the Reasoner; mirrors the reasoner contract.
-  - `close() -> None` (L227) — Releases the model + `cuda.empty_cache()` if loaded on GPU.
-- `build_reward_monitor(manifest) -> RobometerInProcessReward | TOPRewardMonitor` (L236) — build from a `kind:"reward"` manifest; dispatches `reward.backend=="topreward"` to `TOPRewardMonitor` and defaults Robometer to `RobometerInProcessReward`, loading `manifest.weights_uri_for(require_pro_for_manifest(manifest))` (bf16 upstream open, the int4 variant's pack under Pro); an `hf://org/repo@rev` URI keeps its pin (the scorer splits it off for `snapshot_download`). Raises `ROSConfigError` if `manifest.kind != "reward"`. Lazy.
+- `critic_score_from_assessment(assessment, *, threshold) -> tuple[float, float]` (L41) — Pure mapping from a reward assessment result to a generic `openral_msgs/CriticScore` `(score, threshold)`: uses `progress_now` (higher-is-better) as the score, clamped to `[0, 1]`, defaulting a missing/non-numeric/bool value to `0.0`. Lets `reward_monitor_node` feed the Tier-C critic producer. Pure, ROS-free, unit-tested.
+- `class RobometerInProcessReward` (L151) — `__init__(*, model_id, weights_source="OpenRAL/rskill-robometer_4b-any-general", num_bins=100, success_threshold=0.5, max_frames=8, device="cuda", quantization="nf4")` — default Robometer backend for `reward_monitor_node`: lazily imports `tools/_robometer_scorer.py::Scorer`, meta-loads the checkpoint in the reward-monitor process (`quantization="none"`: the bf16 upstream; `"nf4"`: the int4 variant's NF4 pack), and scores BGR frames via the same native lerobot 0.6.0 `_compute_rbm_logits` + `decode_progress_outputs` path.
+  - `warm_up() -> None` (L199) — Loads the VLM now; `reward_monitor_node` calls it at configure (Spark R219: the lazy load ate ~40 s of the goal). Typed load errors surface here.
+  - `score(frames, task) -> (progress, success)` (L207) — Validates empty task/clip + frame sizes, evenly subsamples to `max_frames`, converts BGR→RGB, returns per-frame normalized arrays.
+  - `assess(frames, task) -> dict` (L219) — Scores `frames` and summarizes the window for the Reasoner; mirrors the reasoner contract.
+  - `close() -> None` (L228) — Releases the model + `cuda.empty_cache()` if loaded on GPU.
+- `build_reward_monitor(manifest) -> RobometerInProcessReward | TOPRewardMonitor` (L237) — build from a `kind:"reward"` manifest; dispatches `reward.backend=="topreward"` to `TOPRewardMonitor` and defaults Robometer to `RobometerInProcessReward`, loading `manifest.weights_uri_for(require_pro_for_manifest(manifest))` (bf16 upstream open, the int4 variant's pack under Pro); an `hf://org/repo@rev` URI keeps its pin (the scorer splits it off for `snapshot_download`). Raises `ROSConfigError` if `manifest.kind != "reward"`. Lazy.
 
 ### `python/runner/src/openral_runner/backends/reward/topreward_reward.py`
 _In-process TOPReward (arXiv 2602.19313) reward monitor — a zero-shot reward reading `P("True" | video, instruction)` from an off-the-shelf Qwen3-VL VLM, no fine-tuned checkpoint and no ZMQ sidecar. Nothing here imports torch / transformers at module load._
 
-- `_pinned_snapshot_dir(repo, revision) -> str` (L42) — The rSkill repo's snapshot at `revision` as a local dir, skipping card/media/eval files; lerobot takes no `revision=`, so a pinned `weights_uri` is honoured by passing this dir as `vlm_name`. No `local_files_only` shortcut: it returns a partly cached snapshot dir.
-- `class TOPRewardMonitor` (L58) — `__init__(*, model_id, weights_source, success_threshold=0.8, max_frames=8, num_samples=6, fps=2.0, device="cuda")` — stores config; the VLM is loaded lazily on first `score`.
-  - `warm_up() -> None` (L99) — Loads the VLM now (`reward_monitor_node` calls it at configure).
-  - `score(frames, task) -> (progress, success)` (L187) — Prefix-sweep: scores `frames[:L]` at `num_samples` anchor lengths, min-max normalizes raw log-probs within the queried window, then interpolates to one value per frame. `success` mirrors `progress` (TOPReward has a single head).
-  - `assess(frames, task) -> dict` (L237) — Scores `frames` and summarizes the window for the Reasoner; same keys as `RobometerInProcessReward.assess`.
-  - `close() -> None` (L250) — Releases the in-process model + frees CUDA memory.
-- `build_topreward_monitor(manifest, *, device="cuda") -> TOPRewardMonitor` (L265) — Build a `TOPRewardMonitor` from a `reward.backend == "topreward"` manifest (weights source, success threshold, target fps). Raises `ROSConfigError` on a non-reward manifest.
+- `_pinned_snapshot_dir(repo, revision) -> str` (L43) — The rSkill repo's snapshot at `revision` as a local dir, skipping card/media/eval files; lerobot takes no `revision=`, so a pinned `weights_uri` is honoured by passing this dir as `vlm_name`. No `local_files_only` shortcut: it returns a partly cached snapshot dir.
+- `class TOPRewardMonitor` (L59) — `__init__(*, model_id, weights_source, success_threshold=0.8, max_frames=8, num_samples=6, fps=2.0, device="cuda")` — stores config; the VLM is loaded lazily on first `score`.
+  - `warm_up() -> None` (L100) — Loads the VLM now (`reward_monitor_node` calls it at configure).
+  - `score(frames, task) -> (progress, success)` (L188) — Prefix-sweep: scores `frames[:L]` at `num_samples` anchor lengths, min-max normalizes raw log-probs within the queried window, then interpolates to one value per frame. `success` mirrors `progress` (TOPReward has a single head).
+  - `assess(frames, task) -> dict` (L238) — Scores `frames` and summarizes the window for the Reasoner; same keys as `RobometerInProcessReward.assess`.
+  - `close() -> None` (L251) — Releases the in-process model + frees CUDA memory.
+- `build_topreward_monitor(manifest, *, device="cuda") -> TOPRewardMonitor` (L266) — Build a `TOPRewardMonitor` from a `reward.backend == "topreward"` manifest (weights source, success threshold, target fps). Raises `ROSConfigError` on a non-reward manifest.
 
 ### `python/runner/src/openral_runner/backends/gstreamer/detector_runner.py`
 _Runtime glue that wires a ``kind: detector`` rSkill to a live camera pipeline — loads the `DetectorContract`, delegates backend construction to `build_manifest_detector` (ONNX CPU/NVMM tiers or the `VLM_SIDECAR` open-vocab tier), attaches the appropriate branch to the bus tee via `TeeManager`, and fires the `on_detection` callback for each non-`None` `ObjectsMetadata`. Imports `gi` + `DetectorTier`/`build_manifest_detector` + `nvmm_convert_element` eagerly at load._
 
-- `class DetectorRunner` (L59) — `__init__(pipeline, manifest, *, onnx_path=None, sensor_id, on_detection, tee_name=TEE_NAME, tier=None)` — validates `manifest.kind == "detector"`, caches NVMM caps dims from `DetectorContract.input_size`, delegates backend construction to `build_manifest_detector`, and creates a `TeeManager`.
-  - `start() -> None` (L156) — Attaches the tee branch matching the tier: `NVMM_AGGREGATOR` gets the NVMM RGBA appsink, every other tier a BGR appsink; raises `ROSRuntimeError` if the appsink isn't found after attach.
-  - `_on_sample_bgr(appsink) -> int` (L220) — pulls BGR sample, format assert, buffer.map/unmap, calls `detector.detect`, fires `on_detection` on non-`None`; errors guarded.
-  - `_on_sample_nvmm(appsink) -> int` (L279) — pulls NVMM sample, `wrap_buffer` (lazy import from the private `openral_pro_trt.nvbufsurface`), calls the entry-point-resolved NVMM detector's `detect_nvmm`, fires `on_detection`; always unmaps; errors guarded.
-  - `stop() -> None` (L344) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
+- `class DetectorRunner` (L60) — `__init__(pipeline, manifest, *, onnx_path=None, sensor_id, on_detection, tee_name=TEE_NAME, tier=None)` — validates `manifest.kind == "detector"`, caches NVMM caps dims from `DetectorContract.input_size`, delegates backend construction to `build_manifest_detector`, and creates a `TeeManager`.
+  - `start() -> None` (L158) — Attaches the tee branch matching the tier: `NVMM_AGGREGATOR` gets the NVMM RGBA appsink, every other tier a BGR appsink; raises `ROSRuntimeError` if the appsink isn't found after attach, or if the NVMM tier's Pro `nvbufsurface` module is absent or broken (resolved once here, not per frame).
+  - `_on_sample_bgr(appsink) -> int` (L227) — pulls BGR sample, format assert, buffer.map/unmap, calls `detector.detect`, fires `on_detection` on non-`None`; errors guarded.
+  - `_on_sample_nvmm(appsink) -> int` (L286) — pulls NVMM sample, `wrap_buffer` (from the Pro `nvbufsurface` module `start` resolved), calls the entry-point-resolved NVMM detector's `detect_nvmm`, fires `on_detection`; always unmaps; errors guarded.
+  - `stop() -> None` (L339) — disconnects signal + detaches branch + calls `detector.close()` if present; idempotent.
 
 ### `python/runner/src/openral_runner/__init__.py`
 _Public surface of the inference runner. Imports are PEP 562 lazy: heavy symbols (`InferenceRunnerBase`, `factory.*`, `DeployRunner`, `safety.*`) are resolved on first attribute access so importing any subpackage does not eagerly drag in torch or trigger downstream glib conflicts._

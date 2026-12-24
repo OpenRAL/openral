@@ -196,7 +196,7 @@ def _build_diffusion(env_cfg: Any) -> _DiffusionAdapter:
     if bool(spec.extra.get("use_lerobot_processors", False)):
         from lerobot.policies.factory import make_pre_post_processors
 
-        pretrained_path = resolve_processor_dir(spec, repo_id)
+        pretrained_path = resolve_processor_dir(spec, repo_id, revision=revision)
         preprocessor, postprocessor = call_make_processors_cached_first(
             make_pre_post_processors,
             policy.config,

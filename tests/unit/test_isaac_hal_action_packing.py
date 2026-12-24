@@ -123,6 +123,26 @@ def test_openarm_slot_rows_are_placed_by_joint_names() -> None:
     assert np.isnan(grip[layout.slots.index("left_gripper")])
 
 
+def test_a_multi_hand_gripper_command_drives_its_own_hands_fingers() -> None:
+    """R1 Pro's ``left_gripper`` is no joint: it drives the two finger joints on its mount,
+    each in its own units (half open: the normalised channel 0.5, the 0.05 m finger 0.025)."""
+    desc = _desc("r1pro")
+    layout = IsaacActionLayout.from_description(desc)
+    left = ("left_gripper_finger_joint1", "left_gripper_finger_joint2")
+    assert layout.grippers_for("left_gripper") == left
+    out = pack_isaac_action(
+        Action(control_mode=ControlMode.GRIPPER_POSITION, gripper=[0.5], ee_name="left_gripper"),
+        layout,
+        None,
+    )
+    half = {"left_gripper_finger_joint1": 0.5, "left_gripper_finger_joint2": 0.025}
+    for name in layout.slots:
+        if name in left:
+            assert out[layout.slots.index(name)] == pytest.approx(half[name])
+        else:
+            assert np.isnan(out[layout.slots.index(name)]), name  # the right hand holds
+
+
 def test_ambiguous_gripper_and_unsupported_modes_are_refused() -> None:
     layout = IsaacActionLayout.from_description(_desc("openarm"))
     with pytest.raises(ROSConfigError, match="grippers are"):

@@ -1,0 +1,396 @@
+"""How OpenRAL talks OTLP: which transport, past which proxy, and what counts as accepted.
+
+One place for the three questions ``configure_observability`` and ``openral compliance ship``
+must answer the same way:
+
+* ``otlp_protocol``: gRPC or HTTP, from ``OTEL_EXPORTER_OTLP_PROTOCOL``.
+* ``exporter_kwargs``: the endpoint URL of one signal, and no proxy for a loopback collector
+  (a robot behind a company proxy still reaches its own dashboard). ``open_url`` is the same
+  rule for a plain HTTP GET.
+* ``watch_answers``: what the collector answered to each export. The OpenTelemetry exporters
+  look at the status alone, so a rejected record, a login page or a redirect would pass as
+  delivered.
+
+Example:
+    >>> is_loopback_url("http://127.0.0.1:4318/healthz"), is_loopback_url("https://otlp.example")
+    (True, False)
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import ipaddress
+import json
+import os
+import re
+import urllib.request
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from http.client import HTTPResponse
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from urllib.parse import urlsplit
+
+from openral_core.exceptions import ROSConfigError
+from opentelemetry.sdk._logs.export import LogRecordExporter
+
+if TYPE_CHECKING:
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
+__all__ = [
+    "Answer",
+    "exporter_kwargs",
+    "is_loopback_url",
+    "log_exporter",
+    "open_url",
+    "otlp_protocol",
+    "watch_answers",
+]
+
+_PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL"
+
+_HTTP_ALIASES = frozenset({"http/protobuf", "http-protobuf", "http"})
+_HTTP_OK = range(200, 300)
+_HTTP_REDIRECT = range(300, 400)
+_HTTP_TRY_LATER = frozenset({408, 429, 502, 503, 504})
+"""Not a verdict on the record: OTLP/HTTP's retryable statuses, and a request timeout."""
+_GRPC_TRY_LATER = frozenset({"UNAVAILABLE", "DEADLINE_EXCEEDED", "CANCELLED", "ABORTED"})
+
+
+def otlp_protocol() -> Literal["grpc", "http/protobuf"]:
+    """The transport ``$OTEL_EXPORTER_OTLP_PROTOCOL`` asks for; unset means gRPC.
+
+    Case and surrounding blanks do not matter; ``http`` and ``http-protobuf`` mean
+    ``http/protobuf``.
+
+    Raises:
+        ROSConfigError: A protocol OpenRAL cannot speak, such as ``http/json``.
+    """
+    raw = os.environ.get(_PROTOCOL_ENV, "")
+    value = raw.lower().strip()
+    if value in ("", "grpc"):
+        return "grpc"
+    if value in _HTTP_ALIASES:
+        return "http/protobuf"
+    raise ROSConfigError(f"{_PROTOCOL_ENV}={raw!r} is not supported: use grpc or http/protobuf")
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether ``url`` (or a bare ``host:port``) names this machine."""
+    host = urlsplit(url if "//" in url else f"//{url}").hostname or ""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def open_url(request: str | urllib.request.Request, *, timeout: float) -> HTTPResponse:
+    """``urllib.request.urlopen``, except that a loopback URL never goes through a proxy.
+
+    Raises:
+        urllib.error.URLError: The server cannot be reached (``HTTPError``: it said no).
+    """
+    url = request if isinstance(request, str) else request.full_url
+    direct = [urllib.request.ProxyHandler({})] if is_loopback_url(url) else []
+    return cast(HTTPResponse, urllib.request.build_opener(*direct).open(request, timeout=timeout))
+
+
+def exporter_kwargs(
+    endpoint: str,
+    signal: Literal["traces", "metrics", "logs"],
+    protocol: Literal["grpc", "http/protobuf"],
+) -> dict[str, Any]:  # reason: keyword arguments of the OTel exporter classes
+    """The constructor arguments that point an OTLP exporter of ``signal`` at ``endpoint``.
+
+    Example:
+        >>> exporter_kwargs("https://otlp.example/", "logs", "http/protobuf")
+        {'endpoint': 'https://otlp.example/v1/logs'}
+    """
+    local = is_loopback_url(endpoint)
+    if protocol == "grpc":
+        no_proxy = {"channel_options": (("grpc.enable_http_proxy", 0),)}
+        return {"endpoint": endpoint, **(no_proxy if local else {})}
+    kwargs: dict[str, Any] = {"endpoint": f"{endpoint.rstrip('/')}/v1/{signal}"}
+    if local:
+        kwargs["session"] = _direct_session()
+    return kwargs
+
+
+def _direct_session() -> object:
+    """A ``requests`` session that ignores the proxy variables, and only those.
+
+    ``trust_env = False`` would also drop ``REQUESTS_CA_BUNDLE`` and ``.netrc``.
+    """
+    import requests  # type: ignore[import-untyped,unused-ignore]  # reason: typed since 2.34 only
+
+    class _Direct(requests.Session):  # type: ignore[misc,unused-ignore]  # reason: as above
+        def merge_environment_settings(
+            self,
+            url: str,
+            proxies: Mapping[str, str] | None,
+            *rest: Any,  # reason: stream, verify and cert pass through untouched
+        ) -> Any:  # reason: requests' own settings dict
+            return super().merge_environment_settings(
+                url, {**(proxies or {}), "no_proxy": "*"}, *rest
+            )
+
+    return _Direct()
+
+
+def log_exporter(endpoint: str) -> LogRecordExporter:
+    """An OTLP log exporter for ``endpoint``, over the transport ``otlp_protocol`` names.
+
+    Raises:
+        ROSConfigError: ``$OTEL_EXPORTER_OTLP_PROTOCOL`` names an unsupported protocol, or
+            ``endpoint`` is no URL HTTP can use.
+    """
+    protocol = otlp_protocol()
+    if protocol != "grpc" and urlsplit(endpoint).scheme not in ("http", "https"):
+        raise ROSConfigError(f"{endpoint!r} is not an http:// or https:// URL")
+    exporter: type[LogRecordExporter]
+    if protocol == "grpc":
+        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
+            OTLPLogExporter as _GrpcLog,
+        )
+
+        exporter = _GrpcLog
+    else:
+        from opentelemetry.exporter.otlp.proto.http._log_exporter import (
+            OTLPLogExporter as _HttpLog,
+        )
+
+        exporter = _HttpLog
+    return exporter(**exporter_kwargs(endpoint, "logs", protocol))
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What a collector answered to one log export.
+
+    Attributes:
+        accepted: It took every record.
+        why: What it said otherwise.
+        try_later: It took nothing but did not judge the records (busy, or a gateway with no
+            collector behind it): the same as an unreachable collector.
+    """
+
+    accepted: bool
+    why: str = ""
+    try_later: bool = False
+
+
+def watch_answers(exporter: LogRecordExporter, note: Callable[[Answer], None]) -> bool:
+    """Call ``note`` with every answer ``exporter`` gets; ``False`` if it is no OTLP exporter.
+
+    ``note`` runs once per attempt, so the last answer of an export counts. An export with no
+    answer at all never reached a collector. Accepted is only: over HTTP, a 2xx to the POST
+    itself whose body is empty or an OTLP response without rejected records; over gRPC, OK
+    without rejected records. Everything else is not.
+    """
+    modules = [cls.__module__ for cls in type(exporter).__mro__]
+    if not any(name.startswith("opentelemetry.exporter.otlp.") for name in modules):
+        return False
+    # OTel 1.41 keeps the requests session on the exporter, 1.45 inside its transport.
+    transport = getattr(getattr(exporter, "_client", None), "_transport", exporter)
+    session = getattr(transport, "_session", None)
+    if session is not None:
+        session.hooks["response"].append(lambda resp, *_, **__: note(_http_answer(resp)))
+        return True
+    stub = getattr(exporter, "_stub", None)
+    client = getattr(exporter, "_client", None)
+    if stub is not None and client is not None:
+        # The exporter builds a new client from ``_stub`` when it reconnects.
+        exporter._stub = lambda channel: _WatchedStub(stub(channel), note)  # type: ignore[attr-defined]  # reason: OTel keeps no public hook
+        exporter._client = _WatchedStub(client, note)  # type: ignore[attr-defined]  # reason: as above
+    return True
+
+
+class _Response(Protocol):
+    """The part of ``requests.Response`` read here (requests ships no types before 2.34)."""
+
+    status_code: int
+    reason: str
+    headers: Mapping[str, str]
+
+    @property
+    def content(self) -> bytes: ...
+
+
+_SAID_MAX = 200
+"""How much of a collector's own words is shown."""
+
+_TOKEN = re.compile(
+    r"(?i)\b(?:bearer|basic)\s+(?=\S*\d)\S{6,}|(?<=://)[^/\s@]+(?=@)|\beyj[\w.=-]{8,}"
+)
+"""A credential this exporter did not send: after its scheme, before the host of a URL, a JWT."""
+
+_WORD = re.compile(r"[\w+=-]{24,}")
+_KEY = re.compile(r"[a-zA-Z0-9]{24,}")
+"""A word is a key if it has so long a run with a digit in it. Host and service names do not."""
+
+_SECRET_MIN = 6
+"""A shorter header value is no secret, and could be part of any word."""
+
+_PLAIN_HEADERS = frozenset(
+    {
+        *("accept", "accept-encoding", "connection", "content-encoding", "content-length"),
+        *("content-type", "host", "user-agent"),
+    }
+)
+"""Request headers that hold no secret; any other may."""
+
+
+def _said(text: object, sent: Iterable[tuple[str, str | bytes]] = ()) -> str:
+    """A collector's own words for one line of output: short, printable, without credentials.
+
+    ``sent`` are the headers of the request: a collector may quote the token it refuses.
+    """
+    if not isinstance(text, str):
+        return ""
+    text = text[: 10 * _SAID_MAX]
+    secrets: set[str] = set()
+    for name, raw in sent:
+        if name.lower() not in _PLAIN_HEADERS:
+            value = raw.decode("latin-1") if isinstance(raw, bytes) else raw
+            secrets |= {*_secrets(name, value)}
+    for secret in sorted((s for s in secrets if len(s) >= _SECRET_MIN), key=len, reverse=True):
+        text = text.replace(secret, "***")
+    text = _TOKEN.sub("***", text)
+    text = _WORD.sub(lambda word: "***" if _is_key(word[0]) else word[0], text)
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text if len(text) <= _SAID_MAX else f"{text[: _SAID_MAX - 3]}..."
+
+
+def _is_key(word: str) -> bool:
+    return any(re.search(r"\d", run) for run in _KEY.findall(word))
+
+
+def _secrets(name: str, value: str) -> Iterator[str]:
+    """A header's value, and the parts of it that may be secret on their own."""
+    yield value
+    scheme, _, rest = value.partition(" ")
+    if scheme.lower() == "basic":
+        with contextlib.suppress(ValueError):  # not base64: nothing to decode
+            user = base64.b64decode(rest).decode("utf-8", errors="replace")
+            name_only, _, password = user.partition(":")
+            yield from (user, password or name_only)  # a token may go as the user, alone
+    if name.lower().endswith("authorization"):
+        value = rest or value  # the scheme is no secret
+        yield value
+    for part in re.split(r'[\s,;:&"]+', value):
+        key, _, secret = part.rstrip("=").partition("=")
+        yield secret or key
+
+
+def _error_text(resp: _Response) -> object:
+    """The message in a refusal: OTLP's ``google.rpc.Status``, or what other servers write."""
+    from google.protobuf.message import DecodeError
+    from google.rpc import status_pb2  # type: ignore[import-untyped,unused-ignore]  # reason: stubs
+
+    kind = resp.headers.get("content-type", "").lower()
+    if "protobuf" in kind:
+        try:
+            return status_pb2.Status.FromString(resp.content).message
+        except DecodeError:
+            return ""
+    text = resp.content.decode("utf-8", errors="replace")
+    if "json" in kind:
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):  # not JSON, or nested without end
+            return text
+        # With other keys all of it is shown.
+        while isinstance(data, dict) and (
+            told := next((data[k] for k in ("message", "detail", "error") if data.get(k)), None)
+        ):
+            data = told
+        if not isinstance(data, str):
+            return json.dumps(data, ensure_ascii=False) if data else ""
+        return data
+    return text if kind.startswith("text/plain") else ""  # not a login page's HTML
+
+
+def _http_answer(resp: _Response) -> Answer:
+    sent = list(cast(Any, resp).request.headers.items())  # reason: untyped, see _Response
+    status = f"HTTP {resp.status_code} {_said(resp.reason, sent)}".strip()
+    body = _otlp_body(resp)
+    said = _said(body.partial_success.error_message, sent) if body is not None else ""
+    if body is not None and body.partial_success.rejected_log_records:
+        why = said or "no reason given"
+        return Answer(False, f"the collector rejected it ({status}): {why}")
+    if resp.status_code in _HTTP_REDIRECT:
+        # Followed or not, this answer took nothing; if followed, the next one is noted too.
+        to = _said(resp.headers.get("location", "nowhere").partition("?")[0], sent)
+        return Answer(False, f"redirected to {to} ({status})")
+    if resp.status_code not in _HTTP_OK:
+        said = said or _said(_error_text(resp), sent)
+        why = f"{status}: {said}" if said else status
+        return Answer(False, why, try_later=resp.status_code in _HTTP_TRY_LATER)
+    if cast(Any, resp).request.method != "POST":  # reason: a redirect turned it into a GET
+        return Answer(False, f"redirected to a page, not a collector ({status})")
+    if body is None:
+        return Answer(False, f"the answer is not from an OTLP collector ({status})")
+    return Answer(True)
+
+
+def _otlp_body(resp: _Response) -> ExportLogsServiceResponse | None:
+    """The OTLP answer in ``resp``; ``None`` when its body is something else."""
+    from google.protobuf import json_format
+    from google.protobuf.message import DecodeError
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
+    answer = ExportLogsServiceResponse()
+    if not resp.content:
+        return answer
+    try:
+        if "json" in resp.headers.get("content-type", ""):
+            data = json.loads(resp.content)
+            json_format.ParseDict(data, answer, ignore_unknown_fields=True)
+            known = not data or "partialSuccess" in data or "partial_success" in data
+        else:
+            answer.ParseFromString(resp.content)
+            known = answer.HasField("partial_success")
+    except (
+        DecodeError,
+        json_format.ParseError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
+        return None
+    return answer if known else None
+
+
+class _WatchedStub:
+    """A ``LogsServiceStub`` that notes each answer before the exporter drops it."""
+
+    def __init__(self, stub: Any, note: Callable[[Answer], None]) -> None:  # reason: untyped stub
+        self._stub = stub
+        self._note = note
+
+    def Export(self, **call: Any) -> Any:  # noqa: N802  # reason: the gRPC method's name and args
+        import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
+
+        sent = list(call.get("metadata") or ())
+        try:
+            answer: ExportLogsServiceResponse = self._stub.Export(**call)
+        except grpc.RpcError as error:
+            code = error.code()
+            try_later = code.name in _GRPC_TRY_LATER or (
+                # OTLP: a full collector says when to come back; one that does not means it.
+                code is grpc.StatusCode.RESOURCE_EXHAUSTED
+                and "google.rpc.retryinfo-bin" in dict(error.trailing_metadata() or ())
+            )
+            why = f"gRPC {code.name}: {_said(error.details(), sent)}"
+            self._note(Answer(False, why, try_later=try_later))
+            raise
+        partial = answer.partial_success
+        if partial.rejected_log_records:
+            why = _said(partial.error_message, sent) or "no reason given"
+            self._note(Answer(False, f"the collector rejected it: {why}"))
+        else:
+            self._note(Answer(True))
+        return answer

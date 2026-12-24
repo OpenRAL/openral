@@ -2415,9 +2415,8 @@ if _ROS2_AVAILABLE:
             then resume, while ``RESTART_REQUIRED`` HALs (e.g. Galaxea A1,
             whose estop stops the entire ROS 1 sidecar) deliberately keep the
             latch — a full lifecycle restart with fresh alignment is the only
-            way back. The kernel's cooldown gate has already passed by the
-            time this fires (the dashboard publishes it only after estop_reset
-            returns success).
+            way back. The safety kernel publishes this itself when it accepts a
+            reset, so its cooldown gate has already passed.
 
             A half-staged slot group is dropped first, latched or not: a stop
             whose ``/openral/estop`` this node missed must not leave one behind
@@ -2584,7 +2583,8 @@ if _ROS2_AVAILABLE:
             # Gated by bridge on live MuJoCo handles + manifest depth sensor.
             self.declare_parameter("depth_publish_rate_hz", 10.0)
             self.declare_parameter("depth_max_range_m", 5.0)
-            self.declare_parameter("depth_pixel_stride", 4)
+            # 0 = sized from each depth sensor's declared resolution (depth_cast_stride).
+            self.declare_parameter("depth_pixel_stride", 0)
             # Mobile-base params (issue #191 Phase 3): consumed by MobileBaseBridge
             # only when the manifest declares `base_joints` (panda_mobile today).
             # Harmless for fixed-base arms — declared so deploy_sim's

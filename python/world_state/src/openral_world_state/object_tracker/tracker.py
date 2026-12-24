@@ -76,6 +76,7 @@ from openral_world_state.object_tracker.fit import (
 from openral_world_state.object_tracker.grounding import QueryBook, QueryEscalation, StandingQuery
 from openral_world_state.object_tracker.hidden_side import grow_hidden_side
 from openral_world_state.object_tracker.multi_view import intersect_views
+from openral_world_state.object_tracker.refused_prompts import IMAGE_REFUSALS, RefusedPrompts
 from openral_world_state.object_tracker.scheduler import (
     PRIORITY_BOUND,
     PRIORITY_DISAGREE,
@@ -532,6 +533,14 @@ VIEW_WINDOW_S = _T.view_window_s
 LOCATE_ROI_PAD = _T.locate_roi_pad
 #: A detector box more than this fraction ROBOT pixels is re-prompted on what it hides.
 ROBOT_BOX_FRACTION = _T.robot_box_fraction
+#: An image-refused detector prompt (``refused_prompts``) is not re-sent unchanged for this
+#: long (source s), at this box IoU, with depth within this tolerance over all but this
+#: fraction of its pixels; at most this many are remembered. *Calibration points.*
+REFUSED_PROMPT_TTL_S = _T.refused_prompt_ttl_s
+REFUSED_PROMPT_IOU = _T.refused_prompt_iou
+REFUSED_PROMPT_DEPTH_TOL_M = _T.refused_prompt_depth_tol_m
+REFUSED_PROMPT_CHANGED_FRACTION = _T.refused_prompt_changed_fraction
+REFUSED_PROMPT_CAPACITY = _T.refused_prompt_capacity
 #: Negative point prompts placed on the robot in such a box.
 ROBOT_BOX_NEGATIVES = _T.robot_box_negatives
 #: A prompt box scored under this grounds a track that is logged when it confirms.
@@ -628,6 +637,16 @@ class ObjectTracker:
         #: Every refusal so far by ``(key, reason)``: ``<label>@<camera>`` for a fit,
         #: ``camera:<name>`` for a frame (the node publishes it; see ``_refuse``).
         self.refusal_counts: Counter[tuple[str, str]] = Counter()
+        #: Detector prompts the image itself refused, not re-sent while unchanged.
+        self.refused_prompts = RefusedPrompts(
+            ttl_s=REFUSED_PROMPT_TTL_S,
+            iou=REFUSED_PROMPT_IOU,
+            depth_tol_m=REFUSED_PROMPT_DEPTH_TOL_M,
+            max_changed_fraction=REFUSED_PROMPT_CHANGED_FRACTION,
+            capacity=REFUSED_PROMPT_CAPACITY,
+        )
+        #: The reasons ``_refuse`` gave while one segment result's candidates were fitted.
+        self._result_refusals: list[str] | None = None
         self._refusal_logged_ns: dict[tuple[str, str], int] = {}
         # Per track, per camera: the newest clear fit and its camera pose (multi-view).
         self._views: dict[str, dict[str, tuple[ContainingFit, NDArray[np.float64], int]]] = {}
@@ -851,28 +870,33 @@ class ObjectTracker:
                         frame=frame,
                     )
                 scores = res.box_scores or (None,) * len(res.boxes_xyxy)
-                self._pending += [
-                    self._robot_box_reprompt(
+                for b, sc in zip(res.boxes_xyxy, scores, strict=True):
+                    seg = self._robot_box_reprompt(
                         replace(
                             req, service="segment_in_view", box_xyxy=b, served_ns=-1,
                             request_id=0, prompt_score=sc,
                         ),
                         frame,
                         grid,
-                    )
-                    for b, sc in zip(res.boxes_xyxy, scores, strict=True)
-                ]  # fmt: skip
+                    )  # fmt: skip
+                    if not self._refused_unchanged(seg, frame):
+                        self._pending.append(seg)
             elif usable and (res.mask is None or grid is None):
                 why = "no_mask" if res.mask is None else "no_grid"
                 self._refuse(f"{req.label}@{req.camera}", why, req=req, frame=frame)
             elif usable and res.mask is not None and grid is not None:
                 masks = (res.mask, *res.alternatives)
+                self._result_refusals = []
+                tried = 0
                 for n, mask in enumerate(masks, start=1):
+                    tried = n
                     bound = self._apply_mask(
                         req, mask, frame, grid, grid_stamp_ns, hand_spaces, last=n == len(masks)
                     )
                     if bound is not _Next.NEXT:
                         break
+                self._remember_refused(req, frame, tried, self._result_refusals)
+                self._result_refusals = None
                 if isinstance(bound, tuple):
                     bound_fits.append(bound)
         if grid is not None and grid_stamp_ns > self._grid_ns:
@@ -1068,6 +1092,48 @@ class ObjectTracker:
         )
         return out.fit, out.fit_kind
 
+    def _remember_refused(
+        self, req: TrackerRequest, frame: CameraFrame, tried: int, reasons: Sequence[str]
+    ) -> None:
+        """Remember a detector prompt whose every tried candidate the image refused.
+
+        A detector prompt is a locate box (no track, no seed, no point). Remembered only when
+        each candidate was refused once, every time for an ``IMAGE_REFUSALS`` reason, so
+        nothing was minted or refit (``refused_prompts``).
+        """
+        if (
+            req.box_xyxy is None
+            or req.object_id is not None
+            or req.seed_cell is not None
+            or req.point_uv is not None
+            or len(reasons) != tried
+            or not reasons
+            or not set(reasons) <= IMAGE_REFUSALS
+        ):
+            return
+        if self.refused_prompts.add(
+            req.camera, req.box_xyxy, frame.depth_m, frame.robot_mask, reasons[-1], frame.stamp_ns
+        ):
+            log.debug("object_tracker.refused_prompt_kept", label=req.label, camera=req.camera,
+                      box=[round(v, 1) for v in req.box_xyxy], why=reasons[-1])  # fmt: skip
+
+    def _refused_unchanged(self, seg: TrackerRequest, frame: CameraFrame) -> bool:
+        """Whether ``seg``'s box prompt repeats a remembered image refusal (then it is refused).
+
+        The query records the remembered reason, as it would after the request; the
+        refusal is counted as ``refused_prompt_unchanged``.
+        """
+        if seg.box_xyxy is None:  # a robot re-prompt: a point, not the remembered box
+            return False
+        hit = self.refused_prompts.match(
+            seg.camera, seg.box_xyxy, frame.depth_m, frame.robot_mask, frame.stamp_ns
+        )
+        if hit is None:
+            return False
+        self.record_query_refusal(seg, hit.reason, frame)
+        self._refuse(f"{seg.label}@{seg.camera}", "refused_prompt_unchanged", reason=hit.reason)
+        return True
+
     def record_query_refusal(self, req: TrackerRequest, reason: str, frame: CameraFrame) -> None:
         """Record one refused observation against the request's standing query, if any.
 
@@ -1100,6 +1166,8 @@ class ObjectTracker:
         """
         if req is not None and frame is not None:
             self.record_query_refusal(req, why, frame)
+        if req is not None and self._result_refusals is not None:
+            self._result_refusals.append(why)
         k = (key, why)
         self.refusal_counts[k] += 1
         last = self._refusal_logged_ns.get(k)

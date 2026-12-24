@@ -21,6 +21,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_prompt_router_node test/test_prompt_router_node.py
     TIMEOUT 60
   )
+  ament_add_pytest_test(test_prompt_router_lifecycle test/test_prompt_router_lifecycle.py
+    TIMEOUT 60
+  )
 endif()
 
 ament_package()

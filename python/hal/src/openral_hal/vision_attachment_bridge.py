@@ -774,10 +774,10 @@ def primitive_poses(
 
 #: How far a mobile base's planar dofs (``base_joints``) may move (m / rad) from a
 #: reference before what was measured or frozen in ``base_frame`` is wrong
-#: (``base_displaced``). Calibration points: above sim joint jitter at standstill;
-#: 0.01 rad is 1 cm at a 1 m reach.
-BASE_STILL_M = 0.01
-BASE_STILL_RAD = 0.01
+#: (``base_displaced``): the one station bound (``tracking_thresholds.yaml`` ``station``,
+#: issue #790), shared with the safety kernel's station exit and the tracker's carry step.
+BASE_STILL_M = load_tracking_thresholds().station.motion_m
+BASE_STILL_RAD = load_tracking_thresholds().station.rotation_rad
 
 
 def base_displaced(

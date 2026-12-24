@@ -47,6 +47,7 @@ from pydantic import (
 )
 
 from openral_core.exceptions import ROSConfigError
+from openral_core.licensing import license_blocks_loading
 from openral_core.schemas import (
     EXECUTE_RSKILL_KINDS,
     DeployRuntime,
@@ -299,14 +300,15 @@ def rskill_matches_robot(
     skill: RSkillManifest,
     capabilities: RobotCapabilities,
     *,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> bool:
     """Whether a robot offers ``skill`` as a dispatchable tool.
 
     The one predicate the reasoner palette (``build_tool_palette``) and the robot
     manifest share: not the scaffold template; ``kind`` in ``EXECUTE_RSKILL_KINDS``;
     an ``embodiment_tags`` overlap; every ``capabilities_required`` key a ``True``
-    capability flag; and, on a commercial deployment, a commercial-use licence.
+    capability flag; and a licence this deployment may load (``license_blocks_loading``,
+    the rule the runner applies; ``commercial_deployment=None`` reads the environment).
 
     Example:
         >>> from openral_core import RobotDescription, RSkillManifest
@@ -322,7 +324,7 @@ def rskill_matches_robot(
     flags = {field for field, value in capabilities.model_dump().items() if value is True}
     if not set(skill.capabilities_required or []) <= flags:
         return False
-    return not (commercial_deployment and not skill.is_commercial_use_allowed)
+    return not license_blocks_loading(skill.license, commercial_deployment=commercial_deployment)
 
 
 def _skill_label(rskill_id: str) -> str:
@@ -382,7 +384,7 @@ def build_robot_manifest(
     bridge_on: bool,
     write_controls: bool,
     remote_control: bool,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
     unit_serial: str | None = None,
     instance_id: str | None = None,
     allowed_rskill_ids: frozenset[str] | None = None,
@@ -400,7 +402,8 @@ def build_robot_manifest(
         write_controls: ``$OPENRAL_DASHBOARD_WRITE_CONTROLS=1``; skills are left out otherwise.
         remote_control: ``$OPENRAL_DASHBOARD_REMOTE_CONTROL=1``; sets ``remote`` on every
             action but ``estop`` (which is always remote).
-        commercial_deployment: Drop skills whose licence forbids commercial use.
+        commercial_deployment: Drop skills the runner would refuse for their licence;
+            ``None`` reads ``OPENRAL_COMMERCIAL_DEPLOYMENT``.
         unit_serial: This unit's serial (``resolve_unit_identity``).
         instance_id: Which robot this is (``robot_instance_id``).
         allowed_rskill_ids: The robot's rSkill list (``allowed_rskills_from_env``): only these

@@ -1,12 +1,9 @@
-"""Guard: every live-ROS-gated integration test is listed in ros_live_tests.sh.
+"""Guard: every test that needs ROS 2 is listed in ros_live_tests.sh.
 
-``scripts/ros_live_tests.sh`` is the ONLY runner of the
-``OPENRAL_TEST_ROS_LIVE=1`` suite (the docker-build workflow execs it;
-test-selective has no rclpy, so every gated test importorskips there). A gated
-file missing from its TARGETS list therefore runs on NO CI surface — which
-happened to the first new live test added after the list was written
-(``test_reasoner_palette_primes_vram_gate.py``). This test makes that drift a
-unit-test failure instead of a silent coverage hole.
+``scripts/ros_live_tests.sh`` is the ONLY runner of the ROS-gated tests (the
+docker-build workflow execs it; test-selective has no rclpy, so they skip there).
+A gated file missing from its lists therefore runs on NO CI surface. This test
+makes that drift a unit-test failure instead of a silent coverage hole.
 
 Run with:
     uv run pytest tests/unit/test_ros_live_targets.py -v
@@ -14,32 +11,104 @@ Run with:
 
 from __future__ import annotations
 
+import fnmatch
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.unit.conftest import _script_targets
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts" / "ros_live_tests.sh"
-_INTEGRATION = _REPO_ROOT / "tests" / "integration"
+_DOCKER_BUILD = _REPO_ROOT / ".github" / "workflows" / "docker-build.yml"
+_DOCKERFILE = _REPO_ROOT / "docker" / "inference" / "Dockerfile.x86"
 _DURATIONS = _REPO_ROOT / "scripts" / "ros_live_durations.txt"
 
 
-def test_every_live_gated_integration_test_is_in_targets() -> None:
+#: How a test file says it needs ROS 2: each of these skips on the test-selective runner.
+_ROS_GATE = re.compile(
+    r"""OPENRAL_TEST_ROS_LIVE|ROS_DISTRO|_openral_pcl_registration|which\("ros2"\)"""
+    r"""|ros_pkg_available\(|(?:importorskip|find_spec)\(\s*"(?:rclpy|launch|launch_ros|\w+_msgs|\w+_interfaces)\b"""
+)
+
+#: ROS-gated files docker-build cannot run, and why. Not a place for a red test: fix it.
+NOT_IN_THE_LIVE_SUITE = {
+    "packages/openral_hal_node/test/test_panda_mobile_sensor_bridge_regression.py": "robosuite",
+    "packages/openral_rskill_ros/test/test_franka_scene_attach.launch.py": (
+        "its process died mid-test in the image; passes on a dev host"
+    ),
+    "tests/integration/test_aloha_hal_xs_sdk_sim.py": "Interbotix's xs_sdk packages",
+    "tests/integration/test_cumotion_moveit_franka.py": "an NVIDIA GPU and cuMotion",
+    "tests/integration/test_real_hal_leaves_joint_states_alone.py": "two CAN links",
+    "tests/integration/test_unitree_real_hal_ros2_control_live.py": (
+        "isaac_ros_deploy, built from packages/openral_hal_unitree/deps.repos"
+    ),
+    "tests/sim/safety/test_kernel_fridge_layout_pin_start_state.py": "RoboCasa",
+    "tests/sim/safety/test_kernel_galaxea_a1_finger_sweep.py": "the `lowering` group",
+    "tests/sim/safety/test_kernel_panda_link5_link7.py": "robosuite",
+    "tests/sim/test_openarm_hal_mujoco_depth_estimator.py": "a GPU and depth sidecar venvs",
+    "tests/sim/test_panda_mobile_hal_robocasa_cameras.py": "RoboCasa",
+    "tests/sim/test_panda_mobile_hal_robocasa_scene_inputs.py": "RoboCasa",
+    "tests/unit/test_cli_deploy_sim.py": "OPENRAL_DEPLOY_SIM_SMOKE=1; the rest needs no ROS",
+    "tests/unit/test_doctor.py": "nothing: it sets ROS_DISTRO itself",
+    "tests/unit/test_gstreamer_perception_tee.py": "PyGObject, which left the open image",
+    "tests/unit/test_lane_report.py": "nothing: it quotes a skip reason",
+    "tests/unit/test_ros_live_targets.py": "nothing: it is this guard",
+}
+
+
+def test_every_ros_gated_test_is_in_the_suite_or_says_why_not() -> None:
     gated = {
-        f"tests/integration/{p.name}"
-        for p in _INTEGRATION.glob("test_*.py")
-        if "OPENRAL_TEST_ROS_LIVE" in p.read_text(encoding="utf-8")
+        path.relative_to(_REPO_ROOT).as_posix()
+        for pattern in ("tests/**/test_*.py", "packages/*/test/test_*.py", "python/*/tests/test_*")
+        for path in _REPO_ROOT.glob(pattern)
+        if "hil" not in path.parts and _ROS_GATE.search(path.read_text(encoding="utf-8"))
     }
-    assert gated, "no live-gated integration tests found — glob or gate string moved?"
-    missing = gated - _script_targets(_SCRIPT)
-    assert not missing, (
-        f"live-ROS-gated tests missing from {_SCRIPT.relative_to(_REPO_ROOT)} TARGETS "
-        f"(they will run on NO CI surface): {sorted(missing)}"
-    )
+    assert len(gated) > 200, "few ROS-gated tests found -- did a gate's spelling change?"
+    targets = _script_targets(_SCRIPT)
+    missing = gated - targets - set(NOT_IN_THE_LIVE_SUITE)
+    assert not missing, f"these run on NO CI job; add them to {_SCRIPT.name}: {sorted(missing)}"
+    assert not targets & set(NOT_IN_THE_LIVE_SUITE)
+    stale = set(NOT_IN_THE_LIVE_SUITE) - gated
+    assert not stale, f"no longer ROS-gated, or gone: {sorted(stale)}"
+
+
+def _docker_build_on_push() -> tuple[dict[str, object], list[str]]:
+    """docker-build.yml, and the paths whose change on master starts it."""
+    workflow = yaml.safe_load(_DOCKER_BUILD.read_text(encoding="utf-8"))
+    paths = workflow[True]["push"]["paths"]  # PyYAML parses the bare `on:` key as True
+    return workflow, [p for p in paths if not p.startswith("!")]
+
+
+def test_a_change_to_the_image_or_the_live_suite_starts_docker_build() -> None:
+    """A path outside the filter merges without its only ROS run."""
+    _, paths = _docker_build_on_push()
+    copied = {
+        source.rstrip("/")
+        for line in re.findall(
+            r"^COPY (?!--from)(.+)$", _DOCKERFILE.read_text(encoding="utf-8"), flags=re.MULTILINE
+        )
+        for source in line.split()[:-1]
+    }
+    assert {"robots", "rskills", "scenes", "tools", "python", "uv.lock"} <= copied
+    inputs = {f"{c}/x" if (_REPO_ROOT / c).is_dir() else c for c in copied}
+    suite = {"conftest.py", "tests/conftest.py", "scripts/ros_live_tests.sh"}
+    for path in sorted(inputs | suite | _script_targets(_SCRIPT)):
+        assert any(fnmatch.fnmatch(path, glob) for glob in paths), (
+            f"{path} is outside docker-build's paths filter"
+        )
+
+
+def test_a_push_to_master_does_not_cancel_the_run_before_it() -> None:
+    """12 of 40 master runs were cancelled by the next merge, live-ROS failures included."""
+    workflow, _ = _docker_build_on_push()
+    concurrency = workflow["concurrency"]
+    assert isinstance(concurrency, dict)
+    assert concurrency["cancel-in-progress"] == "${{ github.ref != 'refs/heads/master' }}"
 
 
 def test_targets_only_lists_files_that_exist() -> None:

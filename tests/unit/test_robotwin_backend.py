@@ -362,6 +362,21 @@ def test_fetch_assets_downloads_unzips_and_configures(tmp_path: Path) -> None:
         assert not (root / "assets" / name).exists()
         assert (root / "assets" / name.removesuffix(".zip") / "marker.txt").is_file()
 
+    # Later launches compare the assets with the pin, also those from before it was recorded.
+    from openral_hal._robotwin_aloha_agilex_assets import ROBOTWIN_ASSETS_REVISION
+    from structlog.testing import capture_logs
+
+    assert repr(ROBOTWIN_ASSETS_REVISION) in download[-1]
+    with capture_logs() as logs:
+        robotwin._warn_other_assets(root)
+    assert logs == []
+    for recorded in ("0" * 40, None):
+        marker = root / "assets" / robotwin._ASSETS_REVISION_FILE
+        marker.write_text(recorded) if recorded else marker.unlink()
+        with capture_logs() as logs:
+            robotwin._warn_other_assets(root)
+        assert [e["revision"] for e in logs] == [recorded or "unknown"]
+
 
 def _lock_pins() -> dict[str, str]:
     lock = (_REPO_ROOT / "tools" / "sidecar_requirements" / "robotwin.lock").read_text()

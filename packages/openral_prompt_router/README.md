@@ -18,6 +18,12 @@ republishes on `/openral/prompt`. The F4 reasoner consumes only
 `/openral/prompt`. Operator sources publish on their `prompt_in` topic; the
 reasoner's own cascade re-prompts go straight to `/openral/prompt`.
 
+The router subscribes the inputs only while it is active. Before activate and after
+deactivate or shutdown a sender finds no router: `openral prompt` prints that nothing
+is listening and the dashboard answers 503. A prompt that had arrived but was not read
+when the router stopped is logged as dropped; it is never forwarded later. E-STOP does
+not pass through this node.
+
 ## v1 adapters
 
 | Source | Priority | Adapter |

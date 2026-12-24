@@ -40,7 +40,7 @@ differs; the sim twin itself is derived from this manifest (`hal.sim: null`).
 | ROS 2 lifecycle node | [`packages/openral_hal_node/`](../../packages/openral_hal_node/README.md) (generic; node name `openral_hal_<robot_id>`) |
 | Conformance test | `tests/unit/test_hal_protocol_conformance.py::HAL_BUILDERS["UR10eRealHAL+SimTransport"]` |
 | Unit test | `tests/unit/test_ur_real_hal.py` |
-| HIL test | `tests/hil/test_ur10e.py` (gated by `UR10E_HOST` env var + `[self-hosted, lab-ur10e]` runner label) |
+| HIL test | `UR10E_HOST=<ip> just hil ur10e` (`tests/hil/test_ur10e.py`, skipped without `--hil`; no CI runner) |
 | Sim test | `tests/sim/test_ur10e_hal_mujoco.py` |
 
 ## Real-hardware deployment

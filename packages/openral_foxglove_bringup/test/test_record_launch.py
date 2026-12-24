@@ -149,6 +149,20 @@ def test_record_launch_has_execute_process() -> None:
     assert execute_actions, "No ExecuteProcess found in the launch description"
 
 
+def test_each_recording_gets_its_own_directory_by_default() -> None:
+    """``ros2 bag record --output`` refuses an existing directory: a fixed name records once."""
+    ld = _load_record_launch().generate_launch_description()  # skips without ROS 2
+
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument
+
+    arg = next(
+        a for a in ld.entities if isinstance(a, DeclareLaunchArgument) and a.name == "output_dir"
+    )
+    default = "".join(s.perform(LaunchContext()) for s in arg.default_value)
+    assert re.fullmatch(r"openral_foxglove_mcap_\d{8}T\d{6}", default), default
+
+
 def _flatten_cmd(ep: object) -> list[str]:
     """Flatten ``ExecuteProcess.cmd`` to literal string tokens.
 
@@ -185,6 +199,24 @@ def test_record_command_is_ros2_bag_record_mcap() -> None:
     assert any(t in cmd_tokens for t in ("-s", "--storage")), (
         f"Neither '-s' nor '--storage' found in cmd: {cmd_tokens}"
     )
+
+
+@pytest.mark.parametrize("use_sim_time", ["true", "false"])
+def test_use_sim_time_reaches_the_recorder(use_sim_time: str) -> None:
+    """The one recorder that starts stamps the bag with /clock exactly when asked to."""
+    ld = _load_record_launch().generate_launch_description()
+    from launch import LaunchContext
+    from launch.actions import ExecuteProcess
+
+    context = LaunchContext()
+    context.launch_configurations["use_sim_time"] = use_sim_time
+    started = [
+        _flatten_cmd(a)
+        for a in ld.entities
+        if isinstance(a, ExecuteProcess) and (a.condition is None or a.condition.evaluate(context))
+    ]
+    assert len(started) == 1
+    assert ("--use-sim-time" in started[0]) is (use_sim_time == "true")
 
 
 def test_record_scope_references_bucket1_patterns() -> None:

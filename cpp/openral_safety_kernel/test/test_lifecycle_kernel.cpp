@@ -824,6 +824,13 @@ struct OfferRig {
     return safe_count.load() != before;
   }
 
+  /// What on_shutdown does from active: on_cleanup with no on_deactivate first.
+  void cleanup_without_deactivate() {
+    node->on_cleanup(
+        rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "active"));
+    active_ = configured_ = false;
+  }
+
 private:
   bool configured_{false};
   bool active_{false};
@@ -10517,7 +10524,7 @@ TEST_F(LifecycleKernelTest, AStillMobileBaseKeepsTheGraspExemptionThroughOdometr
   rig.start();
   GraspBeat b;
   b.declaration_stamp_ns = rig.now_ns();
-  // Standstill jitter of +/-5 mm on the base: under the 20 mm default.
+  // Standstill jitter of +/-5 mm on the base: under the 10 mm default.
   for (int i = 0; i < 40; ++i) {
     rig.js_tail = {(i % 2 == 0) ? 0.005 : -0.005};
     rig.beat(&b, 0.0);
@@ -10566,7 +10573,7 @@ TEST_F(LifecycleKernelTest, AFreshDeclarationAfterTheBaseStopsArmsAgain) {
 }
 
 TEST_F(LifecycleKernelTest, ATurningBaseRetiresTheGraspExemption) {
-  // The same rig with the base dof revolute (base_yaw): 0.05 rad > 0.02 rad.
+  // The same rig with the base dof revolute (base_yaw): 0.05 rad > 0.01 rad.
   LogCapture logs;
   auto params = on_mobile_base(grasp_params());
   params = with_param(params, "collision_joint_kind",
@@ -10624,6 +10631,72 @@ TEST_F(LifecycleKernelTest, ADrivingBaseRetiresThePlaceRegion) {
   EXPECT_FALSE(rig.offer_chunk(nullptr, 0.0, with_base(declared_carry_chunk(), 0.05)));
   EXPECT_TRUE(rig.node->fault_latched())
       << "a place region declared at the previous station allows nothing here";
+}
+
+// Issue #790: the station exit used to be a log line only, so the runner kept a skill going
+// with its allowances gone until a finger step latched. It is published on the status topic:
+// `station_epoch` counts the exits that retired something, `station_detail` says what.
+TEST_F(LifecycleKernelTest, ABaseMoveThatRetiresAnAllowancePublishesTheStationEpoch) {
+  LogCapture logs;
+  GraspRig rig("kernel_station_epoch", on_mobile_base(grasp_params()));
+  StatusSpy status(rig.helper());
+  mount(rig, 0.0);
+  rig.start();
+  GraspBeat b;
+  b.declaration_stamp_ns = rig.now_ns();
+  rig.warm(&b, kGraspClearQ, 300);
+  ASSERT_FALSE(status.empty()) << "activation publishes a status";
+  EXPECT_EQ(status.latest().station_epoch, 0U) << "no exit yet";
+  rig.js_tail = {0.05};
+  rig.warm(&b, kGraspClearQ, 300);
+  ASSERT_EQ(logs.count("safety.station_left reason=base_moving"), 1U) << logs.joined();
+  ASSERT_EQ(status.latest().station_epoch, 1U) << "the exit is published, once";
+  EXPECT_NE(status.latest().station_detail.find("reason=base_moving"), std::string::npos)
+      << status.latest().station_detail;
+  EXPECT_NE(status.latest().station_detail.find("grasp=1"), std::string::npos)
+      << status.latest().station_detail;
+  EXPECT_FALSE(status.latest().latched) << "an exit is not a stop";
+  EXPECT_FALSE(rig.node->fault_latched());
+}
+
+TEST_F(LifecycleKernelTest, ARetiredGraspIsNotAnotherStationExitOnTheNextStep) {
+  // The retired declaration keeps its armed identity so it never re-arms (HZ-0115-3), but that
+  // history is not a live allowance: the next station step retires nothing and publishes no
+  // second exit, though the producer keeps re-sending the same declaration.
+  LogCapture logs;
+  GraspRig rig("kernel_station_epoch_retired", on_mobile_base(grasp_params()));
+  StatusSpy status(rig.helper());
+  mount(rig, 0.0);
+  rig.start();
+  GraspBeat b;
+  b.declaration_stamp_ns = rig.now_ns();
+  rig.warm(&b, kGraspClearQ, 300);
+  rig.js_tail = {0.05};
+  rig.warm(&b, kGraspClearQ, 300);
+  ASSERT_EQ(status.latest().station_epoch, 1U) << logs.joined();
+  rig.js_tail = {0.10};
+  rig.warm(&b, kGraspClearQ, 300);
+  EXPECT_EQ(status.latest().station_epoch, 1U) << logs.joined();
+  EXPECT_EQ(logs.count("safety.station_left reason=base_moving"), 1U) << logs.joined();
+  EXPECT_FALSE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.10)))
+      << "the retired declaration still allows nothing";
+}
+
+TEST_F(LifecycleKernelTest, ABaseDriveWithNothingLiveLeavesTheStationEpochAlone) {
+  // A Nav2 drive between goals trips the station check every 10 mm but retires nothing: not
+  // an event any goal must end on.
+  LogCapture logs;
+  GraspRig rig("kernel_station_epoch_idle", on_mobile_base(grasp_params()));
+  StatusSpy status(rig.helper());
+  mount(rig, 0.0);
+  rig.start();
+  for (double x = 0.0; x <= 0.2; x += 0.01) {
+    rig.js_tail = {x};
+    rig.warm(nullptr, kGraspClearQ, 20);
+  }
+  rig.warm(nullptr, kGraspClearQ, 100);
+  ASSERT_FALSE(status.empty());
+  EXPECT_EQ(status.latest().station_epoch, 0U) << logs.joined();
 }
 
 TEST_F(LifecycleKernelTest, AFixedBaseArmNeverLeavesItsStation) {
@@ -10698,8 +10771,9 @@ TEST_F(LifecycleKernelTest, AStillBaseLeavesTheReleaseWindowToItsOwnClose) {
 }
 
 TEST_F(LifecycleKernelTest, ABaseYawCrossingPiIsNoMotion) {
-  // The revolute base dof's delta wraps: 3.13 rad -> -3.14 rad is 0.013 rad of turn (< 0.02),
-  // not 6.27 rad. Unwrapped, a base parked near +-pi left its station on odometry noise.
+  // The revolute base dof's delta wraps: 3.137 rad -> -3.14 rad is 0.0062 rad of turn (< the
+  // 0.01 station bound), not 6.28 rad. Unwrapped, a base parked near +-pi left its station on
+  // odometry noise.
   LogCapture logs;
   auto params = on_mobile_base(grasp_params());
   params = with_param(params, "collision_joint_kind",
@@ -10707,46 +10781,47 @@ TEST_F(LifecycleKernelTest, ABaseYawCrossingPiIsNoMotion) {
   params = with_param(params, "collision_axis",
                       rclcpp::ParameterValue(std::vector<double>{0, 0, 1, 0, 0, 1}));
   GraspRig rig("kernel_station_yaw_wrap", params);
-  mount(rig, 3.13);
+  mount(rig, 3.137);
   rig.start();
   GraspBeat b;
   b.declaration_stamp_ns = rig.now_ns();
   rig.warm(&b, 0.0, 300);
-  ASSERT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 3.13))) << logs.joined();
+  ASSERT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 3.137))) << logs.joined();
   rig.js_tail = {-3.14};
   rig.warm(&b, 0.0, 200);
   EXPECT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), -3.14))) << logs.joined();
   EXPECT_EQ(logs.count("base_moving"), 0U) << logs.joined();
-  // A real turn across +-pi still trips: 3.13 -> -3.10 is 0.053 rad.
+  // A real turn across +-pi still trips: 3.137 -> -3.10 is 0.046 rad.
   rig.js_tail = {-3.10};
   rig.warm(&b, kGraspClearQ, 200);
   EXPECT_EQ(logs.count("safety.station_left reason=base_moving"), 1U) << logs.joined();
 }
 
 TEST_F(LifecycleKernelTest, TheFirstAllowanceReAnchorsTheStationWhereTheBaseStopped) {
-  // The base drives 15 mm with nothing live (under the 20 mm step: the anchor stays at 0) and
-  // stops; the grasp then arms. The anchor moves to the 15 mm pose, so settling 10 mm further (25
-  // mm from the old anchor) keeps the exemption, while 25 mm from the declared pose still trips.
+  // The base drives 7.5 mm with nothing live (under the 10 mm bound: the anchor stays at 0) and
+  // stops; the grasp then arms. The anchor moves to the 7.5 mm pose, so settling 5 mm further
+  // (12.5 mm from the old anchor) keeps the exemption, while 12.5 mm from the declared pose still
+  // trips.
   LogCapture logs;
   GraspRig rig("kernel_station_reanchor", on_mobile_base(grasp_params()));
   mount(rig, 0.0);
   rig.start();
   rig.warm(nullptr, kGraspClearQ, 100);
-  rig.js_tail = {0.015};
+  rig.js_tail = {0.0075};
   rig.warm(nullptr, kGraspClearQ, 100);
   GraspBeat b;
   b.declaration_stamp_ns = rig.now_ns();
   rig.warm(&b, 0.0, 300);
-  ASSERT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.015))) << logs.joined();
-  rig.js_tail = {0.025};
+  ASSERT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.0075))) << logs.joined();
+  rig.js_tail = {0.0125};
   rig.warm(&b, 0.0, 200);
-  EXPECT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.025)))
-      << "10 mm from the declared pose is the same station; " << logs.joined();
+  EXPECT_TRUE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.0125)))
+      << "5 mm from the declared pose is the same station; " << logs.joined();
   EXPECT_EQ(logs.count("base_moving"), 0U) << logs.joined();
-  rig.js_tail = {0.04};
+  rig.js_tail = {0.02};
   rig.warm(&b, kGraspClearQ, 200);
   EXPECT_EQ(logs.count("safety.station_left reason=base_moving"), 1U) << logs.joined();
-  EXPECT_FALSE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.04)));
+  EXPECT_FALSE(rig.offer_chunk(&b, 0.0, with_base(grasp_chunk(0.0), 0.02)));
   EXPECT_TRUE(rig.node->fault_latched());
 }
 
@@ -10788,7 +10863,7 @@ openral_msgs::msg::ActionChunk with_planar_base(openral_msgs::msg::ActionChunk c
 }  // namespace
 
 TEST_F(LifecycleKernelTest, ADiagonalDriftLeavesTheStationOnItsPlanarDistance) {
-  // 15 mm in x and 15 mm in y: each dof under the 20 mm threshold, the base 21.2 mm away.
+  // 7.5 mm in x and 7.5 mm in y: each dof under the 10 mm bound, the base 10.6 mm away.
   LogCapture logs;
   GraspRig rig("kernel_station_planar", on_planar_base(grasp_params()));
   rig.js_names = {"j0", "base_x", "base_y"};
@@ -10799,13 +10874,13 @@ TEST_F(LifecycleKernelTest, ADiagonalDriftLeavesTheStationOnItsPlanarDistance) {
   rig.warm(&b, 0.0, 300);
   ASSERT_TRUE(rig.offer_chunk(&b, 0.0, with_planar_base(grasp_chunk(0.0), 0.0, 0.0)))
       << logs.joined();
-  rig.js_tail = {0.012, 0.012};  // 17 mm: still the station
+  rig.js_tail = {0.006, 0.006};  // 8.5 mm: still the station
   rig.warm(&b, 0.0, 150);
   EXPECT_EQ(logs.count("base_moving"), 0U) << logs.joined();
-  rig.js_tail = {0.015, 0.015};
+  rig.js_tail = {0.0075, 0.0075};
   rig.warm(&b, kGraspClearQ, 200);
   EXPECT_EQ(logs.count("safety.station_left reason=base_moving dof=1"), 1U) << logs.joined();
-  EXPECT_FALSE(rig.offer_chunk(&b, 0.0, with_planar_base(grasp_chunk(0.0), 0.015, 0.015)));
+  EXPECT_FALSE(rig.offer_chunk(&b, 0.0, with_planar_base(grasp_chunk(0.0), 0.0075, 0.0075)));
   EXPECT_TRUE(rig.node->fault_latched());
 }
 
@@ -11358,6 +11433,106 @@ TEST_F(LifecycleKernelTest, AJogStepLeavesAStopAndAStepDeeperIsRefusedWithoutALa
   EXPECT_FALSE(rig.node->jog_active());
   EXPECT_FALSE(rig.node->fault_latched());
   EXPECT_TRUE(rig.offer(pair_position_chunk(0.0, 0.5), feed)) << "normal checks resume";
+}
+
+// Provider wiring (API v7): a jog session tells the provider it opened and closed, and offers it
+// the touching self pair in the latching pass (the pose the session opened at), a measured-pose
+// pass and the step's rows, with the step's id on the rows.
+TEST_F(LifecycleKernelTest, AJogSessionOffersTheProviderItsThreePassesAndTellsItWhenItEnds) {
+  osk_test::serve_test_providers();
+  auto params = jog_params();
+  params.emplace_back("hal_mode", std::string("sim"));
+  params.emplace_back("exemption_provider", osk_test::test_provider("JogRecorder"));
+  params.emplace_back("exemption_provider_links", std::vector<std::string>{"l0"});
+  *osk_test_recorder() = openral_safety_kernel_test::RecorderLog{};
+  JogRig rig("kernel_jog_provider_wiring", params);
+  ASSERT_TRUE(rig.activate());
+  ASSERT_TRUE(rig.node->exemption_provider_loaded()) << rig.node->exemption_provider_status();
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };  // 0.05 m deep
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed)) << "a chunk in contact latches";
+  ASSERT_TRUE(rig.node->fault_latched());
+  const auto& log = *osk_test_recorder();
+  EXPECT_EQ(log.jog_opens, 0);
+
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_EQ(log.jog_opens, 1);
+  EXPECT_EQ(log.jog_latching, 0) << "the latching pass waits for the first step";
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed)) << "the provider tolerates the touching pair";
+  EXPECT_GT(log.jog_latching, 0);
+  EXPECT_GT(log.jog_measured, 0);
+  EXPECT_GT(log.jog_rows, 0);
+  EXPECT_EQ(log.jog_self, log.jog_latching + log.jog_measured + log.jog_rows);
+  EXPECT_EQ(log.jog_peer, 0) << "no world grid, no peer cells";
+  EXPECT_EQ(log.jog_last_step, 1U);
+  const int latching_after_first = log.jog_latching;
+  rig.wait_played(feed);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  EXPECT_EQ(log.jog_latching, latching_after_first) << "the session latches once";
+  EXPECT_EQ(log.jog_last_step, 2U);
+
+  ASSERT_TRUE(rig.call(rig.stop).value().success);
+  EXPECT_EQ(log.jog_closes, 1);
+  EXPECT_EQ(log.jog_opens, 1);
+}
+
+// The latching pass only collects pairs: a trip it cannot tolerate (here the provider refuses it,
+// as a world cell at the opening pose would be) is never a step's verdict. The measured and row
+// passes judge, so the step is admitted and the session latches once (CodeRabbit on openral#888).
+TEST_F(LifecycleKernelTest, ATripInTheLatchingPassNeverRefusesAJogStep) {
+  osk_test::serve_test_providers();
+  auto params = jog_params();
+  params.emplace_back("hal_mode", std::string("sim"));
+  params.emplace_back("exemption_provider", osk_test::test_provider("JogRecorder"));
+  params.emplace_back("exemption_provider_links", std::vector<std::string>{"l0"});
+  *osk_test_recorder() = openral_safety_kernel_test::RecorderLog{};
+  osk_test_recorder()->jog_refuse_latching = true;
+  JogRig rig("kernel_jog_latch_collects", params);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };  // 0.05 m deep
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  EXPECT_GT(osk_test_recorder()->jog_latching, 0);
+  EXPECT_EQ(rig.node->jog_steps_refused(), 0U);
+  const int latching = osk_test_recorder()->jog_latching;
+  rig.wait_played(feed);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed));
+  EXPECT_EQ(osk_test_recorder()->jog_latching, latching) << "the session latches once";
+}
+
+// The opening pose is latched only if every joint was measured within the state deadline: a stale
+// one would record contacts the arm met after it. Shutdown (which skips deactivate) still tells
+// the provider the session ended, before it is released.
+TEST_F(LifecycleKernelTest, AStaleOpeningPoseIsNotLatchedAndShutdownClosesTheSession) {
+  osk_test::serve_test_providers();
+  auto params = jog_params();
+  for (auto& p : params) {
+    if (p.get_name() == "collision_state_deadline_ms") {
+      p = rclcpp::Parameter("collision_state_deadline_ms", 300.0);
+    }
+  }
+  params.emplace_back("hal_mode", std::string("sim"));
+  params.emplace_back("exemption_provider", osk_test::test_provider("JogRecorder"));
+  params.emplace_back("exemption_provider_links", std::vector<std::string>{"l0"});
+  *osk_test_recorder() = openral_safety_kernel_test::RecorderLog{};
+  JogRig rig("kernel_jog_stale_open", params);
+  ASSERT_TRUE(rig.activate());
+  const auto feed = [&] { rig.js_pub->publish(two_joint_state(0.0, 0.15)); };
+  rig.feed_for(feed, 100);
+  EXPECT_FALSE(rig.offer(pair_position_chunk(0.0, 0.1), feed));
+  ASSERT_TRUE(rig.node->fault_latched());
+  rig.feed_for([] {}, 600);  // the joint state stops: older than the deadline
+  ASSERT_TRUE(rig.call(rig.start).value().success);
+  EXPECT_TRUE(rig.jog("j1", 0.02, feed)) << "the step itself is measured fresh";
+  EXPECT_EQ(osk_test_recorder()->jog_latching, 0) << "no latching pass at a stale pose";
+
+  ASSERT_TRUE(rig.node->jog_active());
+  EXPECT_EQ(osk_test_recorder()->jog_closes, 0);
+  rig.cleanup_without_deactivate();
+  EXPECT_EQ(osk_test_recorder()->jog_closes, 1);
 }
 
 // An admitted step's chunk is the ramp from the measured pose: 0.05 rad in 0.025 rad rows.

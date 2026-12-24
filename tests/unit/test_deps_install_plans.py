@@ -410,22 +410,11 @@ class TestRobocasaPlansPinRobosuite:
     )
     # reason: plan_fn is untyped; pytest.mark.parametrize doesn't type it
     def test_robosuite_clone_step_pins_the_commit(self, plan_fn) -> None:  # type: ignore[no-untyped-def]
-        """Exactly one step clones robosuite, and it checks out the pinned SHA.
-
-        Guards against a regression to the old floating-master clone
-        (``[ -d … ] || git clone --depth=1 …robosuite.git`` with no
-        subsequent checkout): the clone step must both clone *and* pin.
-        """
-        plan = plan_fn()
-        clone_cmds = [
-            s.argv[-1]
-            for s in plan.steps
-            if s.argv and "robosuite.git" in s.argv[-1] and "robosuite_models" not in s.argv[-1]
-        ]
-        assert len(clone_cmds) == 1, [s.description for s in plan.steps]
-        cmd = clone_cmds[0]
-        assert _ROBOSUITE_PIN in cmd, cmd
-        assert f"checkout --quiet --detach {_ROBOSUITE_PIN}" in cmd, cmd
+        """Exactly one step fetches robosuite, at the pinned SHA, moving an older clone."""
+        clones = [s.argv for s in plan_fn().steps if any("robosuite.git" in a for a in s.argv)]
+        assert len(clones) == 1
+        assert _ROBOSUITE_PIN in clones[0]
+        assert clones[0][clones[0].index("--on-mismatch") + 1] == "checkout"
 
     @pytest.mark.parametrize(
         "plan_fn", [_robocasa_kitchen_plan, _robocasa_gr1_plan], ids=["kitchen", "gr1"]
@@ -435,7 +424,7 @@ class TestRobocasaPlansPinRobosuite:
         """The user-facing manual hint must check out the same pinned commit."""
         plan = plan_fn()
         assert _ROBOSUITE_PIN in plan.manual_hint
-        assert f"checkout --detach {_ROBOSUITE_PIN}" in plan.manual_hint
+        assert f"robosuite.git {_ROBOSUITE_PIN}" in plan.manual_hint
 
 
 # ─── Phase 10: relax robocasa version asserts at provision (no runtime spoof) ──

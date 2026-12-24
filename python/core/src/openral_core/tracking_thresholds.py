@@ -44,6 +44,11 @@ class _FitThresholds(_Section):
     yaw_step_deg: float = Field(gt=0.0)
 
 
+class _StationThresholds(_Section):
+    motion_m: float = Field(gt=0.0, le=0.05)
+    rotation_rad: float = Field(gt=0.0, le=0.05)
+
+
 class _TrackerThresholds(_Section):
     """Tracker lifecycle, refit gates and prompts."""
 
@@ -79,6 +84,11 @@ class _TrackerThresholds(_Section):
     view_window_s: float = Field(gt=0.0)
     locate_roi_pad: float = Field(ge=0.0)
     robot_box_fraction: float = Field(gt=0.0, le=1.0)
+    refused_prompt_ttl_s: float = Field(gt=0.0)
+    refused_prompt_iou: float = Field(gt=0.0, le=1.0)
+    refused_prompt_depth_tol_m: float = Field(gt=0.0)
+    refused_prompt_changed_fraction: float = Field(ge=0.0, le=1.0)
+    refused_prompt_capacity: int = Field(ge=1)
     low_prompt_score: float = Field(ge=0.0, le=1.0)
     reanchor_max_ratio: float = Field(ge=1.0)
     refusal_log_period_s: float = Field(gt=0.0)
@@ -89,8 +99,6 @@ class _TrackerThresholds(_Section):
     support_flatness_res_fraction: float = Field(gt=0.0)
     plausible_extent_factor: float = Field(ge=1.0)
     recent_s: float = Field(gt=0.0)
-    station_motion_m: float = Field(gt=0.0)
-    station_rotation_rad: float = Field(gt=0.0)
     carry_max_m: float = Field(gt=0.0)
     carry_max_rad: float = Field(gt=0.0)
     locate_contrast_labels: tuple[str, ...]
@@ -315,6 +323,7 @@ class TrackingThresholds(_Section):
 
     schema_version: Literal[1]
     fit: _FitThresholds
+    station: _StationThresholds
     tracker: _TrackerThresholds
     vision: _VisionThresholds
     cover: _CoverThresholds

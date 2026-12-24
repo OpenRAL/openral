@@ -139,9 +139,13 @@ def test_head_camera_colour_is_registered_to_its_depth(tmp_path: Path) -> None:
         )
         for msg in (rgb, depth, rgb_info, depth_info):
             assert msg.header.frame_id == _OPTICAL
-        assert (rgb.width, rgb.height) == (depth.width, depth.height)
-        assert (rgb_info.width, rgb_info.height) == (depth.width, depth.height)
-        assert list(rgb_info.k) == list(depth_info.k)
+        assert (rgb_info.width, rgb_info.height) == (rgb.width, rgb.height)
+        # The colour keeps its own (finer) raster of the same optical frame: one camera
+        # model, scaled by each raster's stride (#883).
+        scales = np.asarray(rgb_info.k)[[0, 4, 2, 5]] / np.asarray(depth_info.k)[[0, 4, 2, 5]]
+        assert scales[0] >= 1.0
+        assert np.allclose(scales, scales[0])
+        assert rgb_info.k[8] == depth_info.k[8] == 1.0
         mount = [
             t
             for t in got["tf_static"].transforms
@@ -157,7 +161,11 @@ def test_head_camera_colour_is_registered_to_its_depth(tmp_path: Path) -> None:
         assert cam >= 0, "the camera rig did not splice head_zed"
         cam_pos = np.asarray(data.cam_xpos[cam])
         opt = np.asarray(data.cam_xmat[cam]).reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
-        fx, fy, cx, cy = depth_info.k[0], depth_info.k[4], depth_info.k[2], depth_info.k[5]
+
+        def pixel(info: Any, p: Any) -> tuple[int, int]:
+            fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
+            return round(fx * p[0] / p[2] + cx), round(fy * p[1] / p[2] + cy)
+
         colour = np.frombuffer(bytes(rgb.data), np.uint8).reshape(rgb.height, rgb.width, 3)
         metric = np.frombuffer(bytes(depth.data), "<f4").reshape(depth.height, depth.width)
         checked = 0
@@ -168,12 +176,17 @@ def test_head_camera_colour_is_registered_to_its_depth(tmp_path: Path) -> None:
             p = opt.T @ (top - cam_pos)
             if p[2] <= 0.0:
                 continue
-            u, v = round(fx * p[0] / p[2] + cx), round(fy * p[1] / p[2] + cy)
+            u, v = pixel(rgb_info, p)
+            du, dv = pixel(depth_info, p)
             if not (0 <= u < rgb.width and 0 <= v < rgb.height):
                 continue
-            pixel = colour[v, u].astype(int)
-            assert int(np.argmax(pixel)) == channel, f"{body}: pixel {pixel} at ({u},{v})"
-            assert abs(float(metric[v, u]) - p[2]) < 0.01, f"{body}: depth {metric[v, u]} vs {p[2]}"
+            if not (0 <= du < depth.width and 0 <= dv < depth.height):
+                continue
+            rgb_px = colour[v, u].astype(int)
+            assert int(np.argmax(rgb_px)) == channel, f"{body}: pixel {rgb_px} at ({u},{v})"
+            assert abs(float(metric[dv, du]) - p[2]) < 0.01, (
+                f"{body}: depth {metric[dv, du]} vs {p[2]}"
+            )
             checked += 1
         assert checked >= 2, "fewer than two cubes in view of the head camera"
         bridge.teardown()

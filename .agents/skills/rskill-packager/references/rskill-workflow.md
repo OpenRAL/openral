@@ -98,7 +98,7 @@ If a command needs an HF token, the user must type the secret into the terminal 
 - `weights_uri` points to the intended artifact and is pinned for stable publication.
 - `runtime` and `quantization` match the load path.
 - `latency_budget` and `min_vram_gb` are evidence-backed.
-- `schema_version` is `"0.1"` (the current published version). Do not change it unless making a backward-incompatible manifest change, which requires bumping the version AND shipping a migrator (CLAUDE.md §1.6).
+- `schema_version` is `"0.2"` (the current version; 0.1 files still load and migrate). Do not change it unless making a backward-incompatible manifest change, which requires bumping the version AND shipping a migrator (CLAUDE.md §1.6).
 
 ## Quantization Checklist
 

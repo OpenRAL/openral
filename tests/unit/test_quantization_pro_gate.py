@@ -9,6 +9,7 @@ quantized skills' own sim tests cover).
 from __future__ import annotations
 
 import json
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,10 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import discover_intree_rskills, load_rskill_manifest
 from openral_rskill.quantization_gate import (
     is_sub_16_bit,
+    pro_quantization,
     pro_quantization_installed,
     require_pro_for_checkpoint,
+    require_pro_for_dtype,
     require_pro_for_manifest,
     sidecar_quantization_args,
 )
@@ -193,3 +196,26 @@ def test_the_sim_plan_checks_the_manifest_checkpoint_not_just_the_package(
     )
     with pytest.raises(ROSConfigError, match="bitsandbytes"):
         resolve_quant_plan(_spec("smolvla-libero"), manifest)
+
+
+def test_a_broken_pro_package_keeps_open_models_running_and_quantized_ones_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pro installed but not importable: bf16 loads; every sub-16-bit path says why not."""
+    ep = EntryPoint(
+        name="quantization", value="openral_no_such_module_xyz", group="openral.pro_modules"
+    )
+    monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (ep,))
+    assert not pro_quantization_installed()
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "smolvla"}), encoding="utf-8")
+    manifest = load_rskill_manifest("rskills/smolvla-libero").model_copy(
+        update={"weights_uri": f"local://{tmp_path}"}
+    )
+    assert not resolve_quant_plan(_spec("smolvla-libero"), manifest).quantize
+    for refused in (
+        lambda: require_pro_for_dtype("nf4", what="a test"),
+        lambda: pro_quantization(what="a test"),
+        lambda: sidecar_quantization_args("nf4", what="a test"),
+    ):
+        with pytest.raises(ROSConfigError, match=r"installed but unusable.*no_such_module"):
+            refused()

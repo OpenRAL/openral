@@ -60,28 +60,22 @@ on:
       - cpp/**
       - python/**
       - .github/workflows/docker-build.yml
-      # The live-ROS suite runs in this job and nowhere else (issue #46), so a
-      # diff that only touches those tests must still rebuild + run them.
+      # Copied into the image too; the launch resolves manifests, scenes and tools there.
+      - robots/**
+      - rskills/**
+      - benchmarks/**
+      - scenes/**
+      - tools/**
+      # The live-ROS suite runs in this job and nowhere else (issue #46), so a diff
+      # that only touches those tests must still rebuild + run them. Globs, not a file
+      # list: a per-file list had missed over half of the suite's targets.
+      # tests/unit/test_ros_live_targets.py checks this filter against the
+      # Dockerfile's COPY lines and the suite's targets.
+      - tests/**
+      - '!tests/hil/**'
+      - conftest.py
       - scripts/ros_live_tests.sh
-      - tests/integration/test_reasoner_*.py
-      - tests/integration/test_critic_producer_node.py
-      - tests/integration/test_sim_sensor_bridge_tf_guard.py
-      - tests/integration/test_real_bringup_graph_gate_live.py
-      - tests/integration/test_safety_status_latched_topic.py
-      - tests/integration/test_safety_kernel_place_allowance_band.py
-      - tests/integration/test_safety_kernel_grasp_target_band.py
-      - tests/integration/test_segment_in_view_service.py
-      - tests/integration/test_nav2_scan_filter_live.py
-      - tests/integration/test_sim_sensor_bridge_attachment_heartbeat.py
-      - tests/integration/test_object_tracker_node_live.py
-      - tests/integration/_tracker_rig.py
-      # An IDL-constant contract: it reads the colcon-generated openral_msgs,
-      # so this image is its only CI surface even though it lives in tests/unit.
-      - tests/unit/test_safety_status_msg.py
-      - tests/unit/test_failure_bus_idl_mirror.py
-      # It spawns the real kernel through the tests/sim/safety helpers, so a
-      # change to those must rebuild + re-run it too.
-      - tests/sim/safety/_kernel_subprocess.py
+      - scripts/ros_live_durations.txt
 
 permissions:
   contents: read
@@ -89,7 +83,10 @@ permissions:
 
 concurrency:
   group: docker-build-${{ github.ref }}
-  cancel-in-progress: true
+  # Never on master: a run takes 35-45 min, so merges in quick succession used to
+  # cancel each other and a regression kept no run of its own. A push that lands
+  # meanwhile waits; GitHub keeps only the newest waiting run, which contains the rest.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   build:
@@ -257,18 +254,25 @@ jobs:
           # %P, the host PID: the shards' containers each count PIDs from 1.
           sudo sysctl -w kernel.core_pattern=/cores/core.%E.%P
           # The ros-* listing first: the apt layer is unpinned, so diff it between a
-          # crashing run and a clean one. Fast DDS is added for this run only (5
-          # packages, no upgrades), never baked: the image ships Cyclone, and the
-          # ADR-0130 enclave test's Fast DDS lane is where a reply-side keystore gap
-          # shows regardless of Cyclone. Installed once, committed as openral:x86-live.
+          # crashing run and a clean one. Three sets are added for this run only, never
+          # baked, and committed as openral:x86-live:
+          #   Fast DDS (5 packages, no upgrades): the image ships Cyclone, and the
+          #     ADR-0130 enclave test's Fast DDS lane is where a reply-side keystore gap
+          #     shows regardless of Cyclone.
+          #   ros2_control + ros2_controllers: the vendor's bringup brings them to a real
+          #     robot. test_real_hal_estop_ros2_control_live.py stops a real
+          #     controller_manager over mock hardware, and skipped without them.
+          #   example_interfaces: the action tests in tests/unit/test_ros_action_rskill.py.
           docker run --name openral-live-base --entrypoint bash openral:x86 -ec '
             echo "--- runtime ros-*:"; cat /opt/openral/ros-jazzy-versions.txt
             echo "--- builder ros-* (colcon overlay ABI):"
             cat /opt/openral/ros-jazzy-versions.builder.txt
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends ros-jazzy-rmw-fastrtps-cpp
+            apt-get install -y -qq --no-install-recommends ros-jazzy-rmw-fastrtps-cpp \
+              ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-example-interfaces
             echo "--- test-time ros-* (unpinned, like the apt layer):"
-            dpkg-query -W ros-jazzy-rmw-fastrtps-cpp ros-jazzy-fastrtps
+            dpkg-query -W ros-jazzy-rmw-fastrtps-cpp ros-jazzy-fastrtps \
+              ros-jazzy-controller-manager ros-jazzy-joint-trajectory-controller
           '
           # Keep the base image's ENTRYPOINT/CMD: commit would record the bash override.
           docker commit \
@@ -289,11 +293,15 @@ jobs:
           # OPENRAL_TEST_REQUIRE_POLICY_RUNTIMES=1: a palette test whose VLA runtime
           # is missing fails here instead of skipping (tests/integration/conftest.py),
           # so a dependency group dropped from the image cannot pass as a skip.
+          # OPENRAL_LIVE_REPORT=1 fails the shard on any other undeclared skip.
+          # --shm-size: Docker's 64 MB is too small for the large-cloud test's three
+          # Fast DDS participants, which skipped on it.
           live() { # live NAME SHARD
             docker network create "openral-live-$1" > /dev/null
             docker run --rm --network "openral-live-$1" --entrypoint /entrypoint.sh \
               -e MUJOCO_GL=osmesa -e PYOPENGL_PLATFORM=osmesa \
               -e OPENRAL_TEST_REQUIRE_POLICY_RUNTIMES=1 -e OPENRAL_LIVE_SHARD="$2" \
+              -e OPENRAL_LIVE_REPORT=1 --shm-size=1g \
               --ulimit core=-1 \
               -v "$RUNNER_TEMP/cores:/cores" \
               -v "$PWD/tests:/workspace/tests:ro" \

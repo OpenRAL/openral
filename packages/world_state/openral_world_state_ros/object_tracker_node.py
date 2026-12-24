@@ -954,8 +954,9 @@ def make_object_tracker_node() -> Any:  # reason: rclpy node, untyped
                 from openral_world_state.object_tracker import read_static_cells
 
                 self.session.tracker.set_static_geometry(read_static_cells(static_file))
-            # tf2 ``grid <- frame``: re-expresses a fixed-frame place zone and a goal's scope (a
-            # recalled memory node's box in ``map``, issue #631) in the grid frame.
+            # tf2 ``grid <- frame``: re-expresses a fixed-frame place zone, workspace box and a
+            # goal's scope (a recalled memory node's box in ``map``, issue #631) in the grid
+            # frame.
             self.session.zone_transform = self._zone_lookup
             zones_json = str(self._p("place_zones_json"))
             if zones_json:
