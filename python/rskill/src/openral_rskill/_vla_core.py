@@ -1492,10 +1492,18 @@ def local_snapshot_dir(
     extra.setdefault("local_files_only", is_offline_mode() and not extra.get("force_download"))
     extra.update(repo_id=repo_id, revision=revision, ignore_patterns=list(ignore_patterns))
     try:
-        return str(snapshot_download(**extra))
+        folder = str(snapshot_download(**extra))
+        # When it cannot resolve a branch it returns the cached folder without a word. A
+        # download leaves a file list there; without one, ask the Hub for that commit.
+        commit = Path(folder).name
+        if (
+            not (extra["local_files_only"] or extra.get("local_dir") or commit == revision)
+            and _has_cached_file_list(repo_id, commit, extra.get("cache_dir")) is False
+        ):
+            folder = str(snapshot_download(**{**extra, "revision": commit}))
+        return folder
     except (httpx.HTTPError, OSError) as exc:
-        # It reads the cache itself when it cannot resolve a branch, but not for a sha whose
-        # file list it cannot get.
+        # Nor does it read the cache for a sha whose file list it cannot get.
         if extra["local_files_only"] or extra.get("force_download"):
             raise
         try:
@@ -1519,18 +1527,19 @@ def local_snapshot_dir(
         return folder
 
 
-def _has_cached_file_list(repo_id: str, commit: str, cache_dir: str | None) -> bool:
+def _has_cached_file_list(repo_id: str, commit: str, cache_dir: str | None) -> bool | None:
     """Whether the cache knows which files a commit has, so a missing one was noticed.
 
     ``snapshot_download`` compares a cached snapshot with that list. Without one it answers
     with whatever single-file reads left, and an adapter may start without a small file that
     is missing: GR00T without ``embodiment_id.json`` may run another robot's action head.
+    ``None`` for an older client, which keeps no such lists.
     """
     try:
         from huggingface_hub import get_cached_repo_tree  # absent from older clients
         from huggingface_hub.errors import CachedRepoTreeNotFoundError
     except ImportError:
-        return False
+        return None
     try:
         get_cached_repo_tree(repo_id, revision=commit, cache_dir=cache_dir)
     except CachedRepoTreeNotFoundError:

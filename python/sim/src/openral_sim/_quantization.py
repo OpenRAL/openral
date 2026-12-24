@@ -33,7 +33,7 @@ from openral_rskill._vla_core import (
 from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
     _cached_snapshot,
-    _weights_present,
+    _opened_weights_present,
     manifest_checkpoints,
     pro_quantization_installed,
     require_own_files,
@@ -848,7 +848,7 @@ def resolve_quant_plan(
 
 
 def finish_check(
-    plan: QuantPlan, repo: str, revision: str | None, *, what: str
+    plan: QuantPlan, repo: str, revision: str | None, *, what: str, lora: bool = False
 ) -> tuple[str, str | None]:
     """``(repo or folder, revision)`` to load, once every weight file it opens is checked.
 
@@ -865,6 +865,7 @@ def finish_check(
         repo: The Hub repo, or a checkpoint folder.
         revision: The commit, branch or tag to load; ``None`` for a folder.
         what: Names the load in the errors.
+        lora: ``repo`` is the adapter of a LoRA skill, not a model.
 
     Raises:
         ROSConfigError: The checkpoint cannot be fetched and is not cached, lacks a weight
@@ -878,7 +879,7 @@ def finish_check(
         folder = local_snapshot_dir(repo, revision=revision)
     except (httpx.HTTPError, OSError, ValueError) as exc:
         cached, _ = _cached_snapshot(repo, revision, "", loader=plan.loader)
-        if cached is None or not _weights_present(cached, "", loader=plan.loader):
+        if cached is None or not _opened_weights_present(cached, "", loader=plan.loader, lora=lora):
             raise ROSConfigError(
                 f"{what}: {repo} could not be checked for weights of 8 bits or fewer (ADR-0123), "
                 f"and cannot be loaded now: {exc}"
@@ -913,14 +914,15 @@ def checkpoint_to_load(
     repo, revision = resolve_rskill_repo_revision(weights_uri, adapter_name=adapter_name)
     if plan.quantize or plan.weights is None:
         return repo, revision
-    rule = plan if plan.base_weights is None else plan._replace(loader="transformers")
+    lora = plan.base_weights is not None
+    rule = plan._replace(loader="transformers") if lora else plan
     if not plan.weights.startswith("local://"):
         repo, revision = split_repo_revision(plan.weights.removeprefix("hf://"))
-        return finish_check(rule, repo, revision, what=adapter_name)
+        return finish_check(rule, repo, revision, what=adapter_name, lora=lora)
     folder = Path(plan.weights.removeprefix("local://")).resolve()
     if not folder.exists():
         raise ROSConfigError(f"{adapter_name}: {plan.weights} is not on disk (looked at {folder})")
-    return finish_check(rule, str(folder), None, what=adapter_name)
+    return finish_check(rule, str(folder), None, what=adapter_name, lora=lora)
 
 
 def require_supported_dtype(plan: QuantPlan, supported: frozenset[str], family: str) -> None:

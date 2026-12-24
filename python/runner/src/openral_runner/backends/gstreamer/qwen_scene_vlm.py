@@ -110,6 +110,7 @@ class QwenSceneVlm(ZmqSidecarMixin):
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
+            self._recheck_after_timeout()
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
         self._weights_source = require_finished_check(
