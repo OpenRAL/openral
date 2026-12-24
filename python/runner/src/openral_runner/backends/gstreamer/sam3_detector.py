@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from openral_core import ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.quantization_gate import require_pro_for_checkpoint
 
 from openral_runner.backends.gstreamer.omdet_turbo_detector import (
     build_objects_metadata_from_results,
@@ -137,6 +138,21 @@ class Sam3Detector:
         self._dtype: Any = None
         self._device: str = "cpu"
         self._shared: SharedSam3 | None = None
+        self._weights_checked = False
+
+    def check_weights(self) -> None:
+        """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
+
+        The owner calls it once at start-up; ``acquire_sam3`` checks again when it loads the
+        model, for every backend that shares it.
+
+        Raises:
+            ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
+        """
+        if self._weights_checked:
+            return
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self._weights_checked = True
 
     def _ensure_ready(self) -> None:
         """Take a reference on the process's shared SAM 3 (``acquire_sam3``) on first use."""

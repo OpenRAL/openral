@@ -28,7 +28,9 @@ the frame source differs. The deploy default backend is the open-vocabulary
 `ros_image_detector_node` (`RosImageObjectDetectorNode`). Best-effort producer: an Image it can't
 convert (unsupported encoding, a `step` shorter than a row) is logged at
 WARNING (throttled, naming camera and encoding) and skipped, as is a
-detector error — it never crashes the graph.
+detector error — it never crashes the graph. Weights this robot may not load
+(8 bits or fewer without OpenRAL Pro, or a Hub repo that answers with an error)
+fail `on_activate` with the reason, so the node does not become active.
 
 The detection image comes from a high-resolution RGB camera (e.g.
 `agentview_left`), but detections are attributed to `sensor_id` (default

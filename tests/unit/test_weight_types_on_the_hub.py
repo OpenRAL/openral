@@ -309,6 +309,40 @@ def test_a_backend_is_built_without_the_hub_and_refuses_where_it_opens_its_weigh
         backend._ensure_ready()
 
 
+_DETECTORS = ("sam3-locator", "omdet-turbo-locator", "locateanything-3b-nf4")
+
+
+@pytest.mark.parametrize("skill", _DETECTORS)
+def test_a_detector_repeats_a_refused_weight_check_but_not_a_passed_one(
+    serve: Serve, skill: str
+) -> None:
+    """The owner asks at start-up; each frame asked the Hub again while the load failed."""
+    manifest = load_rskill_manifest(f"rskills/{skill}").model_copy(update={"weights_uri": _SOURCE})
+    refused = _build(manifest)
+    serve({"model.safetensors": _INT8, "config.json": b"{}"})
+    for _ in range(2):
+        with pytest.raises(ROSConfigError, match=r"q\.weight"):
+            refused.check_weights()
+    hub = serve({"model.safetensors": _FP16, "config.json": b"{}"})
+    allowed = _build(manifest)
+    allowed.check_weights()
+    asked = list(hub.asked)
+    assert asked
+    allowed.check_weights()
+    assert hub.asked == asked
+
+
+@pytest.mark.parametrize("weights", ["local://{folder}", "hf://lerobot/smolvla_libero@main"])
+def test_the_image_model_detector_refuses_weights_its_server_cannot_open(
+    tmp_path: Path, weights: str
+) -> None:
+    """The server takes a pinned Hub repo only; it died with "exited early (code 1)"."""
+    manifest = load_rskill_manifest("rskills/open-vision-banana-4b")
+    uri = weights.format(folder=tmp_path)
+    with pytest.raises(ROSConfigError, match="only a pinned Hub repo"):
+        _build(manifest.model_copy(update={"weights_uri": uri}))
+
+
 @pytest.mark.parametrize("skill", [name for name in _BACKENDS if name != "locateanything-3b-nf4"])
 def test_a_local_checkpoint_is_checked_and_loaded_not_the_source_repo(
     tmp_path: Path, skill: str

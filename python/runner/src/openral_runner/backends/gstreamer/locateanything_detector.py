@@ -203,15 +203,30 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         self._ctx = None
         self._sock = None
         self._child: subprocess.Popen[bytes] | None = None
+        self._weights_checked = False
 
     # -- wire ---------------------------------------------------------------
+
+    def check_weights(self) -> None:
+        """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
+
+        The owner calls it once at start-up; the load calls it too. A passed check is not
+        repeated, so a load that fails later asks the Hub nothing more.
+
+        Raises:
+            ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
+        """
+        if self._weights_checked:
+            return
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self._weights_checked = True
 
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
-        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self.check_weights()
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard

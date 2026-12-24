@@ -238,12 +238,27 @@ class OmDetTurboDetector:
         self._processor: Any = None
         self._torch: Any = None
         self._device: str = "cpu"
+        self._weights_checked = False
+
+    def check_weights(self) -> None:
+        """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
+
+        The owner calls it once at start-up; the load calls it too. A passed check is not
+        repeated, so a load that fails later asks the Hub nothing more.
+
+        Raises:
+            ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
+        """
+        if self._weights_checked:
+            return
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self._weights_checked = True
 
     def _ensure_ready(self) -> None:
         """Load torch + transformers and the model/processor on first use."""
         if self._model is not None:
             return
-        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
+        self.check_weights()
         try:
             import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
             from transformers import (  # noqa: PLC0415

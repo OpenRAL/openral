@@ -30,6 +30,7 @@ falls back to the legacy ``runtime``-based selection:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,10 @@ __all__ = [
     "detector_node_wiring",
     "weights_source_from_manifest",
 ]
+
+
+#: What ``tools/_ovb_server.py`` accepts: it downloads a snapshot of an immutable commit.
+_PINNED_REPO = re.compile(r"[^/@]+/[^/@]+@[0-9a-f]{40}")
 
 
 @dataclass(frozen=True)
@@ -178,7 +183,8 @@ def build_manifest_detector(
 
     Raises:
         ROSConfigError: If the manifest is not a detector, an ONNX runtime is
-            requested without an ``onnx_path``, or a commercial deployment may not
+            requested without an ``onnx_path``, the Open Vision Banana weights are
+            not a Hub repo pinned to a commit, or a commercial deployment may not
             load the weights' license.
     """
     if manifest.kind != "detector" or manifest.detector is None:
@@ -228,6 +234,13 @@ def build_manifest_detector(
             OpenVisionBananaDetector,
         )
 
+        ovb_source = weights_source_from_manifest(manifest, dtype)
+        if _PINNED_REPO.fullmatch(ovb_source) is None:
+            raise ROSConfigError(
+                f"rSkill {manifest.name!r}: the Open Vision Banana sidecar loads only a pinned "
+                f"Hub repo ('hf://org/repo@<40-hex sha>'), not {ovb_source!r}. A local:// "
+                "folder is not supported."
+            )
         ovb = contract.ovb
         assert ovb is not None  # DetectorContract._check_ovb_block guarantees it
         ovb_kwargs: dict[str, Any] = {}
@@ -236,7 +249,7 @@ def build_manifest_detector(
         ovb_detector = OpenVisionBananaDetector(
             labels=contract.labels,
             model_id=manifest.name,
-            weights_source=weights_source_from_manifest(manifest, dtype),
+            weights_source=ovb_source,
             base_pipeline=ovb.base_pipeline_uri.removeprefix("hf://"),
             transformer_subfolder=ovb.transformer_subfolder,
             num_inference_steps=ovb.num_inference_steps,
