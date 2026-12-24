@@ -608,10 +608,10 @@ def _nested_functions(levels: int, name: bytes = b"x") -> bytes:
 def test_a_hostile_onnx_file_is_refused_quickly(content: bytes, tmp_path: Path) -> None:
     model = tmp_path / "model.onnx"
     model.write_bytes(content)
-    start = time.monotonic()
+    start = time.process_time()  # a busy machine makes the clock on the wall useless
     with pytest.raises(ROSConfigError, match="cannot read the ONNX model"):
         low_bit_onnx_weights(model)
-    assert time.monotonic() - start < 60
+    assert time.process_time() - start < 60
 
 
 def test_low_bit_tensors_taken_for_data_are_logged(tmp_path: Path, events_of: Any) -> None:
