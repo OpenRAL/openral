@@ -13,7 +13,7 @@ import pytest
 from openral_core import PhysicsBackend, SceneSpec, SimEnvironment, TaskSpec, VLASpec
 from openral_core.exceptions import ROSConfigError
 from openral_sim import make_policy
-from openral_sim.factory import _check_policy_license
+from openral_sim.factory import check_policy_license
 
 _RSKILLS = Path(__file__).resolve().parents[2] / "rskills"
 
@@ -46,18 +46,18 @@ def test_commercial_simulation_refuses_uncleared_weights(
     vla_id: str, weights_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = _env(vla_id, weights_uri)
-    _check_policy_license(env)  # not a commercial deployment: nothing changes
+    check_policy_license(env)  # not a commercial deployment: nothing changes
     monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
     with pytest.raises(ROSConfigError, match="OPENRAL_ALLOW_NONCOMMERCIAL=1"):
         make_policy(env)
     monkeypatch.setenv("OPENRAL_ALLOW_NONCOMMERCIAL", "1")
-    _check_policy_license(env)
+    check_policy_license(env)
 
 
 def test_commercial_simulation_runs_permissive_and_weightless_policies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("OPENRAL_COMMERCIAL_DEPLOYMENT", "1")
-    _check_policy_license(_env("act", str(_RSKILLS / "act-aloha")))
-    _check_policy_license(_env("pi05", str(_RSKILLS / "pi05-libero-int8")))
+    check_policy_license(_env("act", str(_RSKILLS / "act-aloha")))
+    check_policy_license(_env("pi05", str(_RSKILLS / "pi05-libero-int8")))
     make_policy(_env("zero", "mock://noop"))

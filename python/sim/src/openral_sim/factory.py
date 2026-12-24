@@ -55,7 +55,7 @@ def make_env(env_cfg: SimEnvironment) -> SimRollout:
     return factory(env_cfg)
 
 
-def _check_policy_license(env_cfg: SimEnvironment) -> None:
+def check_policy_license(env_cfg: SimEnvironment) -> None:
     """Refuse weights a commercial deployment may not load, as the skill runner does.
 
     ``weights_uri`` names an rSkill, whose manifest carries the license, or a raw
@@ -92,7 +92,7 @@ def make_policy(env_cfg: SimEnvironment) -> PolicyAdapter:
             deployment and the weights are not cleared for commercial use.
     """
     factory = POLICIES.get(env_cfg.vla.id)
-    _check_policy_license(env_cfg)
+    check_policy_license(env_cfg)
     return factory(env_cfg)
 
 
