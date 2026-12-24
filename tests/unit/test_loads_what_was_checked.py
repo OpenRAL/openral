@@ -1045,9 +1045,9 @@ def _act(folder: Path) -> dict[str, bytes]:
     ],
 )
 def test_a_policy_does_not_start_without_its_config_or_statistics(
-    hub: FakeHub, tmp_path: Path, skill: str, missing: str
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skill: str, missing: str
 ) -> None:
-    """In an outage, from a cache without a file list: ``act-aloha`` has no ``processors``."""
+    """Offline mode loads a cache without a file list as it is. ``act-aloha``: no ``processors``."""
     files = _act(tmp_path / "act")
     if missing == "statistics":
         tensors = load(files["model.safetensors"])
@@ -1060,11 +1060,17 @@ def test_a_policy_does_not_start_without_its_config_or_statistics(
     reference = _skill(tmp_path / "skill", skill, **changes)
     for name in files:
         if name != missing:
-            hf_hub_download(_REPO, name)  # ``main``, which names the commit
+            hf_hub_download(_REPO, name, revision=_CHECKED)
     hub.listing_status = 503
     hub.commits[_CHECKED] = {k: v for k, v in files.items() if k != missing}
+    if not missing:  # an outage refuses even a whole one, since nothing says that it is
+        assert "503" in _load("act", reference)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
     if missing:
-        assert (missing if missing != "statistics" else "no statistics") in _load("act", reference)
+        # An offline read of one processor file does not name it; the whole cache loads, though.
+        by_file = "processors" in changes and missing != "config.json"
+        told = "cannot find the requested files" if by_file else missing
+        assert (told if told != "statistics" else "no statistics") in _load("act", reference)
     else:
         env = _env("act", reference)
         assert POLICIES.get("act")(env) is not None
