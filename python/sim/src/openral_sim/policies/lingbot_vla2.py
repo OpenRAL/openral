@@ -202,12 +202,13 @@ def _resolve_model_id(
 def _loaded_checkpoint(model_id: str, env_prefix: str) -> str:
     """The checkpoint the sidecar opens: a ``<env_prefix>_CKPT`` folder wins over ``model_id``.
 
-    The same rule as ``_resolve_checkpoint`` in ``tools/_lingbot_vla2_server.py``, so the
-    quantization check reads the weights that are loaded.
+    The same rule as ``_opened_checkpoint`` in ``tools/_lingbot_vla2_server.py``, so the
+    quantization check reads the weights that are loaded, and a running sidecar that opened
+    another checkpoint is not used: its ping names what it opened.
     """
-    override = os.environ.get(f"{env_prefix}_CKPT")
-    if override and Path(override).expanduser().is_dir():
-        return str(Path(override).expanduser())
+    for folder in (os.environ.get(f"{env_prefix}_CKPT"), model_id):
+        if folder and Path(folder).expanduser().is_dir():
+            return str(Path(folder).expanduser().absolute())
     return model_id
 
 
@@ -366,9 +367,10 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         frozenset({"none", "nf4"}),
         "lingbot_vla2" if variant == "v2" else "lingbot_vla",
     )
+    opened = asked
     if plan.weights not in (None, asked):
         # A branch or no revision: the sidecar loads the commit that was checked.
-        model_id = str(plan.weights)
+        opened = model_id = str(plan.weights)
     attn = str(os.environ.get(f"{env_prefix}_ATTN") or extra.get("attn", default_attn)).lower()
     # Inference device. ``cpu`` runs the model in bf16 on the CPU (NF4 needs
     # CUDA), freeing the GPU for a co-resident SAPIEN sim on an 8 GB card — at a
@@ -428,7 +430,7 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         boot_timeout_s=_DEFAULT_BOOT_TIMEOUT_S,
         launch_argv=launch_argv,
         auto_spawn=auto_spawn,
-        expected_identity={"model": model_id, "robo_name": robo_name},
+        expected_identity={"model": opened, "robo_name": robo_name},
     )
     _log.info("lingbot_connecting", variant=variant, model=model_id, robo_name=robo_name, port=port)
     client.connect()

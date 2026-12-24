@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import socket
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from huggingface_hub import constants
+from openral_core import SceneSpec, SimEnvironment, TaskSpec, VLASpec
 
 _PATH = Path(__file__).parents[2] / "tools" / "_lingbot_vla2_server.py"
 _SPEC = importlib.util.spec_from_file_location("_lingbot_vla2_server_test", _PATH)
@@ -102,7 +106,6 @@ def test_the_checkpoint_override_is_the_one_checked(
 ) -> None:
     """The server opens a ``*_CKPT`` folder in place of the model id; so does the check."""
     import torch
-    from openral_core import SceneSpec, SimEnvironment, TaskSpec, VLASpec
     from openral_core.exceptions import ROSConfigError
     from openral_rskill.quantization_gate import pro_quantization_installed
     from openral_sim.registry import POLICIES
@@ -125,7 +128,12 @@ def test_the_checkpoint_override_is_the_one_checked(
     monkeypatch.setenv(variable.replace("_CKPT", "_AUTO_SPAWN"), "0")
     monkeypatch.setenv(variable.replace("_CKPT", "_TIMEOUT_MS"), "200")
     monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
-    env_cfg = SimEnvironment(
+    with pytest.raises(ROSConfigError, match="OpenRAL Pro quantization package"):
+        POLICIES.get(policy)(_env(policy, str(good)))
+
+
+def _env(policy: str, model_id: str) -> SimEnvironment:
+    return SimEnvironment(
         robot_id="aloha_agilex",
         scene=SceneSpec(id="robotwin", cameras=["camera1", "camera2", "camera3"]),
         task=TaskSpec(
@@ -135,7 +143,56 @@ def test_the_checkpoint_override_is_the_one_checked(
             success_key="is_success",
             max_steps=10,
         ),
-        vla=VLASpec(id=policy, weights_uri=str(_SKILL), extra={"model_id": str(good)}),
+        vla=VLASpec(id=policy, weights_uri=str(_SKILL), extra={"model_id": model_id}),
     )
-    with pytest.raises(ROSConfigError, match="OpenRAL Pro quantization package"):
-        POLICIES.get(policy)(env_cfg)
+
+
+@pytest.mark.parametrize(
+    ("policy", "variant", "prefix"),
+    [
+        ("lingbot_vla2", "v2", "OPENRAL_LINGBOT_VLA2"),
+        ("lingbot_vla", "v1", "OPENRAL_LINGBOT_VLA"),
+    ],
+)
+def test_a_running_sidecar_is_used_only_with_the_checkpoint_it_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, variant: str, prefix: str
+) -> None:
+    """One started by hand with its own ``*_CKPT`` named the model id it had not opened."""
+    pytest.importorskip("zmq")
+    pytest.importorskip("msgpack")
+    from openral_core.exceptions import ROSConfigError
+    from openral_sim.registry import POLICIES
+
+    wanted, other = tmp_path / "wanted", tmp_path / "other"
+    _checkpoint(wanted, "single")
+    _checkpoint(other, "single")
+    # The model runs in the sidecar's own venv; a ping does not reach it.
+    for name in ("_LingBotPolicy", "_LingBotV1Policy"):
+        monkeypatch.setattr(_MODULE, name, lambda args: None)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    settings = {"_PORT": str(port), "_AUTO_SPAWN": "0", "_TIMEOUT_MS": "5000"}
+    for name, value in {**settings, "_CKPT": str(other)}.items():
+        monkeypatch.setenv(prefix + name, value)
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
+    argv = ["--model", str(wanted), "--robo-name", "robotwin", "--port", str(port)]
+    argv += ["--variant", variant, "--quantization", "none"]
+    sidecar = threading.Thread(target=_MODULE.main, args=(argv,), daemon=True)
+    sidecar.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.05)
+
+    monkeypatch.delenv(f"{prefix}_CKPT")
+    try:
+        with pytest.raises(ROSConfigError, match=f"got '{other}', expected '{wanted}'"):
+            POLICIES.get(policy)(_env(policy, str(wanted)))
+    finally:
+        monkeypatch.setenv(f"{prefix}_CKPT", str(other))
+        adapter = POLICIES.get(policy)(_env(policy, str(wanted)))
+        adapter._client.call("close")
+        sidecar.join(timeout=10)

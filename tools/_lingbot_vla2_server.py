@@ -12,7 +12,7 @@ incompatible with the upstream transformers==4.57.3 pin — CLAUDE.md §3).
 Wire (msgpack ``{"endpoint","data"}`` in, dict out; ndarrays via the
 ``__ndarray__``/``np.save`` sentinel mirroring ``openral_sim.sidecar.encode_ndarray``)::
 
-    ping        -> {"ok": True, "model": <id>, "robo_name": <robo>}
+    ping        -> {"ok": True, "model": <id, or folder opened>, "robo_name": <robo>}
     reset       -> {"ok": True}                       data: {"robo_name": <robo>}
     get_action  -> {"action": (chunk, 14) float32,    data: {"observation": {
                     "action_keys": [...]}                "images": {cam_high,cam_left_wrist,cam_right_wrist},
@@ -103,6 +103,21 @@ def _resolve_qwen() -> str:
     return _offline_snapshot("Qwen/Qwen3-VL-4B-Instruct")
 
 
+def _opened_checkpoint(model: str, override_env: str) -> str:
+    """The folder that is opened, or ``model`` when that names a Hub repo.
+
+    A local checkpoint override wins over the passed id: it lets an operator serve a local
+    fp32 checkout (skipping the HF download) regardless of the rskill's weights_uri, mirroring
+    the per-variant ``*_REPO`` override for the code checkout. Each variant has its own
+    variable so a V2 checkpoint never feeds the V1 loader.
+    """
+    for folder in (os.environ.get(override_env), model):
+        if folder and Path(folder).expanduser().is_dir():
+            # Absolute: the caller changes directory before the load.
+            return str(Path(folder).expanduser().absolute())
+    return model
+
+
 def _resolve_checkpoint(model: str, override_env: str = "OPENRAL_LINGBOT_VLA2_CKPT") -> str:
     """Return a local checkpoint dir (dir of ``*.safetensors``) for ``model``.
 
@@ -113,17 +128,9 @@ def _resolve_checkpoint(model: str, override_env: str = "OPENRAL_LINGBOT_VLA2_CK
     ``resolve_rskill_repo_revision`` convention the lerobot adapters use). Only the
     quantized pack / configs / tokenizer are fetched, never a stray fp32 shard set.
     """
-    # A local checkpoint override wins over the passed id — lets an operator serve
-    # a local fp32 checkout (skipping the HF download) regardless of the rskill's
-    # weights_uri, mirroring the per-variant *_REPO override for the code checkout.
-    # Each variant has its own variable so a V2 checkpoint never feeds the V1 loader.
-    override = os.environ.get(override_env)
-    # Absolute: the caller changes directory before the load.
-    if override and Path(override).expanduser().is_dir():
-        return str(Path(override).expanduser().absolute())
-    p = Path(model).expanduser()
-    if p.is_dir():
-        return str(p.absolute())
+    model = _opened_checkpoint(model, override_env)
+    if Path(model).is_dir():
+        return model
     from huggingface_hub import constants, snapshot_download
 
     ref = model[len("hf://") :] if model.startswith("hf://") else model
@@ -1067,12 +1074,15 @@ def main(argv: list[str]) -> int:
             args.quantization, args.quantization_config, launcher="tools/lingbot_vla2_sidecar.py"
         )
         _load_pro_quant(args.pro_quant_module, launcher="tools/lingbot_vla2_sidecar.py")
+    # What the ping names; before the policy changes directory.
+    opened = _opened_checkpoint(
+        args.model,
+        "OPENRAL_LINGBOT_VLA_CKPT" if args.variant == "v1" else "OPENRAL_LINGBOT_VLA2_CKPT",
+    )
     policy: _LingBotPolicy | _LingBotV1Policy = (
         _LingBotV1Policy(args) if args.variant == "v1" else _LingBotPolicy(args)
     )
-    return _serve(
-        policy, host=args.host, port=args.port, model=args.model, robo_name=args.robo_name
-    )
+    return _serve(policy, host=args.host, port=args.port, model=opened, robo_name=args.robo_name)
 
 
 if __name__ == "__main__":
