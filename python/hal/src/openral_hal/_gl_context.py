@@ -5,7 +5,11 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable, Iterator
 
+import structlog
+
 __all__ = ["keep_gl_context"]
+
+log = structlog.get_logger(__name__)
 
 
 @contextlib.contextmanager
@@ -19,7 +23,13 @@ def keep_gl_context() -> Iterator[None]:
     EGL defers the close, and refuses the context to other threads until this one lets it go.
 
     The context from before goes back because its owner may have bound it once and never
-    again: robosuite 1.4's camera pictures come out wrong, with no error, without it.
+    again: robosuite 1.4's camera pictures come out wrong, with no error, without it. When EGL
+    refuses it, because another thread closed or bound it in the meantime, a warning gives the
+    reason and the thread is left with none. An error of the block itself always arrives.
+
+    Limit: OSMesa cannot tell whether a context still exists. One that another thread closed
+    while it was current here is read after it was freed, and that can segfault. So close a
+    renderer on the thread that rendered with it, or render with it inside this block too.
 
     Example:
         >>> from openral_hal._gl_context import keep_gl_context
@@ -56,6 +66,9 @@ def _osmesa_restore() -> Callable[[], None]:
 
 def _egl_restore() -> Callable[[], None]:
     from mujoco.egl import egl_ext as egl  # noqa: PLC0415  # reason: only the backend in use loads
+    from OpenGL.error import (  # type: ignore[import-untyped]  # noqa: PLC0415  # reason: no stubs
+        GLError,
+    )
 
     egl.eglBindAPI(egl.EGL_OPENGL_API)  # which current context is asked for; mujoco binds it too
     before = egl.eglGetCurrentContext()
@@ -64,8 +77,12 @@ def _egl_restore() -> Callable[[], None]:
 
     def restore() -> None:
         if before:
-            egl.eglMakeCurrent(display, *surfaces, before)
-        elif here := egl.eglGetCurrentDisplay():
+            try:
+                egl.eglMakeCurrent(display, *surfaces, before)
+                return
+            except GLError as exc:
+                log.warning("hal.gl_context_not_restored", reason=str(exc.err))
+        if here := egl.eglGetCurrentDisplay():
             egl.eglMakeCurrent(here, egl.EGL_NO_SURFACE, egl.EGL_NO_SURFACE, egl.EGL_NO_CONTEXT)
 
     return restore
