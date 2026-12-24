@@ -227,13 +227,6 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
             "action contract."
         )
     plan = resolve_quant_plan(env_cfg.vla, manifest, default="bf16")
-    plan = finish_sidecar_check(plan, what="InternVLA-N1")
-    # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
-    # ignores one glued onto the repo id.
-    repo, revision = checkpoint_to_load(
-        plan, str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
-    )
-    model_ref = f"{repo}@{revision}" if revision else repo
 
     quantization = sidecar_quant_token(
         plan,
@@ -257,6 +250,14 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
         camera_key = "head"
 
     _check_depth_input(env_cfg, manifest.name, manifest.policy_extras, camera_key)
+
+    plan = finish_sidecar_check(plan, what="InternVLA-N1")
+    # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
+    # ignores one glued onto the repo id.
+    repo, revision = checkpoint_to_load(
+        plan, str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
+    )
+    model_ref = f"{repo}@{revision}" if revision else repo
 
     port_env = os.environ.get(_PORT_ENV)
     port = int(port_env) if port_env else _derive_port(model_ref, quantization)

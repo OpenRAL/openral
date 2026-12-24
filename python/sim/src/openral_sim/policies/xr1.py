@@ -420,7 +420,7 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
         raise ROSConfigError("XR-1 requires a locally resolvable rSkill manifest.")
-    plan = finish_sidecar_check(resolve_quant_plan(spec, manifest), what="XR-1")
+    plan = resolve_quant_plan(spec, manifest)
     model_id = _resolve_model_id(spec, plan)
     quantization = _quantization_mode(plan)
     scene_cameras = getattr(env_cfg.scene, "cameras", None)
@@ -439,6 +439,7 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
     if crop_ratio > 1.0:
         raise ROSConfigError("XR-1 policy_extras.crop_ratio must be <= 1.0.")
     auto_spawn = _extra_bool(extra, "auto_spawn", True)
+    finish_sidecar_check(plan, what="XR-1")  # ``model_id`` is pinned: the same commit
     launch_argv = [
         sys.executable,
         str(_locate_sidecar_script()),
