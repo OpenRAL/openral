@@ -7,6 +7,7 @@ stops at the config; which commit it asked for is what counts.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -29,7 +30,13 @@ from openral_rskill.quantization_gate import (
     pro_quantization_installed,
     require_pro_for_checkpoint,
 )
-from openral_sim._quantization import checkpoint_to_load, resolve_quant_plan, resolve_weights_files
+from openral_sim._quantization import (
+    QuantPlan,
+    checkpoint_to_load,
+    finish_check,
+    resolve_quant_plan,
+    resolve_weights_files,
+)
 from openral_sim.registry import POLICIES
 from safetensors.numpy import save
 
@@ -117,8 +124,8 @@ _POLICIES = {
 }
 
 
-def _load(family: str, skill: str) -> None:
-    """Build the policy up to the config that names no policy."""
+def _load(family: str, skill: str) -> str:
+    """Build the policy up to the config that names no policy; the error it stops with."""
     scene = SimpleNamespace(cameras=None, observation_height=64, observation_width=64)
     env = SimpleNamespace(
         vla=VLASpec(id=family, weights_uri=skill, device="cpu"),
@@ -130,6 +137,7 @@ def _load(family: str, skill: str) -> None:
         POLICIES.get(family)(env)
     if isinstance(caught.value, ImportError) or "install with" in str(caught.value):
         pytest.skip(f"{family}: {caught.value}")
+    return str(caught.value)
 
 
 @pytest.mark.parametrize("family", _POLICIES)
@@ -308,3 +316,59 @@ def test_a_cached_skill_loads_when_the_hub_does_not_answer(
     with pytest.raises((httpx.HTTPError, OSError)) as caught:
         local_snapshot_dir(_REPO, revision=_MOVED)
     assert not isinstance(caught.value, LocalEntryNotFoundError)  # the Hub's own error
+
+
+def _plan(source: str, **settings: Any) -> QuantPlan:
+    manifest = load_rskill_manifest("rskills/act-libero").model_copy(update={"weights_uri": source})
+    return resolve_quant_plan(VLASpec(id="act", weights_uri=""), manifest, **settings)
+
+
+def test_what_the_check_could_not_read_is_checked_before_the_load(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Hub answered the download after it had not answered the check: int8 weights ran."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    plan = _plan(f"hf://{_REPO}@{_MOVED}")
+    with pytest.raises(ROSConfigError, match="could not be checked"):
+        checkpoint_to_load(plan, "rskills/act-libero", adapter_name="ACT")
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        checkpoint_to_load(plan, "rskills/act-libero", adapter_name="ACT")
+
+
+def test_an_offline_start_from_an_old_cache_loads_what_it_checked(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _cache_without_a_file_list()
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    plan = _plan(f"hf://{_REPO}@{_CHECKED}")
+    assert not plan.finished
+    assert checkpoint_to_load(plan, "rskills/act-libero", adapter_name="ACT") == (folder, None)
+
+
+def test_pi05_starts_beside_an_unreadable_file_it_does_not_open(
+    hub: FakeHub, tmp_path: Path
+) -> None:
+    """Its streamer opens ``model.safetensors`` only, not an adapter left next to it."""
+    hub.moves_to = ""
+    pointer = b"version https://git-lfs.github.com/spec/v1"
+    hub.commits[_CHECKED] = {**hub.commits[_CHECKED], "adapter_model.safetensors": pointer}
+    with pytest.raises(ROSConfigError, match="safetensors header"):
+        _plan(f"hf://{_REPO}@{_CHECKED}")
+    changes = {"weights_uri": f"hf://{_REPO}@{_CHECKED}", "processors": _PROCESSORS}
+    skill = _skill(tmp_path / "skill", "pi05-libero-int8", **changes)
+    assert "safetensors header" not in _load("pi05", skill)
+
+
+def test_a_folder_without_one_of_its_shards_is_not_a_finished_check(tmp_path: Path) -> None:
+    """A shard that arrives later was loaded without a check."""
+    index = {"weight_map": {"q.weight": "part-1.safetensors", "r.weight": "part-2.safetensors"}}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+    (tmp_path / "part-1.safetensors").write_bytes(_FP16)
+    assert not require_pro_for_checkpoint(str(tmp_path), what="half a download").finished
+    with pytest.raises(ROSConfigError, match="lacks a weight file"):
+        finish_check(_plan(f"local://{tmp_path}"), str(tmp_path), None, what="ACT")
+    (tmp_path / "part-2.safetensors").write_bytes(_FP16)
+    assert require_pro_for_checkpoint(str(tmp_path), what="all of it").finished
+    missing = f"local://{tmp_path / 'later'}"
+    assert not require_pro_for_checkpoint(missing, what="not there yet").finished

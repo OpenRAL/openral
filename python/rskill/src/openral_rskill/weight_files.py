@@ -13,7 +13,7 @@ import json
 from collections import deque
 from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 from openral_core.exceptions import ROSConfigError
 
@@ -23,6 +23,9 @@ WEIGHTS_FILE = "model.safetensors"
 _INDEX_SUFFIX = ".index.json"
 _DIFFUSERS_FILE = "diffusion_pytorch_model.safetensors"
 _ADAPTER_FILE = "adapter_model.safetensors"
+
+Loader = Literal["transformers", "diffusers", "lerobot"]
+"""Whose rule picks the files: lerobot opens the standard file or its shards and nothing else."""
 
 
 def _join(folder: str, name: str) -> str:
@@ -124,10 +127,12 @@ def _weight_files(
     folder: str,
     *,
     guess: bool,
-    diffusers: bool,
+    loader: Loader,
 ) -> list[str]:
     """Walk down from ``folder``, no further than the folders that say what a load opens."""
-    layouts = (_DIFFUSERS_FILE, WEIGHTS_FILE) if diffusers else (WEIGHTS_FILE, _DIFFUSERS_FILE)
+    layouts = (WEIGHTS_FILE, _DIFFUSERS_FILE)
+    if loader == "diffusers":
+        layouts = (_DIFFUSERS_FILE, WEIGHTS_FILE)
     picked: set[str] = set()
     queue = deque([folder])
     while queue:
@@ -135,10 +140,11 @@ def _weight_files(
         named: list[str] = []
         for file in layouts:
             named = named or standard_weight_files(exists, read, current, file=file)
-        named = named + _config_weight_files(exists, read, current)
-        adapter = _join(current, _ADAPTER_FILE)
-        if exists(adapter):
-            named.append(adapter)
+        if loader != "lerobot" or not named:
+            named = named + _config_weight_files(exists, read, current)
+            adapter = _join(current, _ADAPTER_FILE)
+            if exists(adapter):
+                named.append(adapter)
         picked.update(named)
         if named:
             continue
@@ -155,7 +161,7 @@ def checkpoint_weight_files(
     folder: str = "",
     *,
     guess: bool = True,
-    diffusers: bool = False,
+    loader: Loader = "transformers",
 ) -> list[str]:
     """Every ``.safetensors`` file a load of ``folder`` can open.
 
@@ -169,8 +175,9 @@ def checkpoint_weight_files(
         read: As in :func:`standard_weight_files`.
         folder: The folder that is loaded; ``""`` is the whole checkpoint.
         guess: ``False`` leaves out the files no known layout names.
-        diffusers: diffusers loads the folder. Where a folder has both a transformers and a
-            diffusers weight file, a loader opens its own and never the other.
+        loader: What loads the folder. Where it has both a transformers and a diffusers
+            weight file, a loader opens its own and never the other; ``lerobot`` also leaves
+            out an adapter and a config-named file beside the standard one.
 
     Returns:
         Sorted paths in the checkpoint. A shard the index names is in it, present or not.
@@ -196,12 +203,12 @@ def checkpoint_weight_files(
             is_new = parent not in tree
             tree.setdefault(parent, ([], []))[1].append(child)
     return _weight_files(
-        tree.__getitem__, present.__contains__, read, folder, guess=guess, diffusers=diffusers
+        tree.__getitem__, present.__contains__, read, folder, guess=guess, loader=loader
     )
 
 
 def local_weight_files(
-    root: Path, folder: str = "", *, guess: bool = True, diffusers: bool = False
+    root: Path, folder: str = "", *, guess: bool = True, loader: Loader = "transformers"
 ) -> list[str]:
     """:func:`checkpoint_weight_files` of a checkpoint folder on disk, linked folders included.
 
@@ -236,4 +243,4 @@ def local_weight_files(
     def read(name: str) -> bytes | None:
         return (root / name).read_bytes() if exists(name) else None
 
-    return _weight_files(listing, exists, read, folder, guess=guess, diffusers=diffusers)
+    return _weight_files(listing, exists, read, folder, guess=guess, loader=loader)

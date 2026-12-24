@@ -436,7 +436,7 @@ def test_a_diffusers_folder_is_read_as_diffusers_reads_it(serve: Serve) -> None:
     serve({"vae/model.safetensors": _FP16, "vae/diffusion_pytorch_model.safetensors": _INT8})
     require_pro_for_checkpoint(_SOURCE, what="transformers", subfolder="vae")
     with pytest.raises(ROSConfigError, match=r"q\.weight"):
-        require_pro_for_checkpoint(_SOURCE, what="diffusers", subfolder="vae", diffusers=True)
+        require_pro_for_checkpoint(_SOURCE, what="diffusers", subfolder="vae", loader="diffusers")
 
 
 def test_an_unreadable_file_of_another_loader_does_not_refuse_the_load(

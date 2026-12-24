@@ -223,9 +223,10 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
         )
     plan = resolve_quant_plan(env_cfg.vla, manifest, default="bf16")
     # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
-    # ignores one glued onto the repo id.
+    # ignores one glued onto the repo id. The sidecar fetches the weights itself, so an
+    # unfinished check stays the warning it logged, as for the other sidecars.
     repo, revision = checkpoint_to_load(
-        plan, str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
+        plan._replace(finished=True), str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
     )
     model_ref = f"{repo}@{revision}" if revision else repo
 

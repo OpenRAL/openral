@@ -105,4 +105,6 @@ def test_folders_that_share_linked_folders_are_walked_once(tmp_path: Path) -> No
 def test_each_loader_reads_its_own_layout() -> None:
     files = {_SINGLE: b"", _DIFFUSERS: b""}
     assert checkpoint_weight_files(list(files), files.__getitem__) == [_SINGLE]
-    assert checkpoint_weight_files(list(files), files.__getitem__, diffusers=True) == [_DIFFUSERS]
+    assert checkpoint_weight_files(list(files), files.__getitem__, loader="diffusers") == [
+        _DIFFUSERS
+    ]

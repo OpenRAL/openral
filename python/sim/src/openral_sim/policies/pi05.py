@@ -59,6 +59,7 @@ from openral_sim._quantization import (
     checkpoint_to_load,
     default_dtype_for_device,
     expand_covered_keys_via_tied_storage,
+    finish_check,
     peek_safetensors_keys,
     rebuild_non_persistent_buffers,
     require_supported_dtype,
@@ -693,7 +694,9 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
     # ~13.6 GiB; default -> nf4 on CUDA, fp32 on CPU.
     # `PI05Policy.from_pretrained` has no dtype kwarg, so torch's default
     # dtype is set while loading; nf4/int8 quantize Linear weights post-load.
-    plan = resolve_quant_plan(spec, manifest, default=default_dtype_for_device(device))
+    plan = resolve_quant_plan(
+        spec, manifest, default=default_dtype_for_device(device), loader="lerobot"
+    )
     require_supported_dtype(
         plan, frozenset({"nf4", "int8", "bf16", "fp16", "fp32", "none"}), "pi05"
     )
@@ -710,7 +713,7 @@ def _build_pi05(env_cfg: Any) -> _PI05Adapter:  # noqa: PLR0915  # reason: load-
     # are merged right after the load, before any quantization (`_merge_lora`).
     base_uri = getattr(manifest, "base_weights_uri", None)
     weights_repo, weights_rev = (
-        resolve_base_weights(plan.base_weights or base_uri)
+        finish_check(plan, *resolve_base_weights(plan.base_weights or base_uri), what="π0.5")
         if base_uri is not None
         else (repo_id, revision)
     )

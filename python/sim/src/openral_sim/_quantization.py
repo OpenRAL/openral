@@ -25,7 +25,11 @@ from typing import Any, NamedTuple
 import structlog
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import QuantizationDtype
-from openral_rskill._vla_core import resolve_rskill_repo_revision, split_repo_revision
+from openral_rskill._vla_core import (
+    local_snapshot_dir,
+    resolve_rskill_repo_revision,
+    split_repo_revision,
+)
 from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
     manifest_checkpoints,
@@ -33,7 +37,7 @@ from openral_rskill.quantization_gate import (
     require_pro_for_checkpoint,
     require_pro_for_dtype,
 )
-from openral_rskill.weight_files import WEIGHTS_FILE, standard_weight_files
+from openral_rskill.weight_files import WEIGHTS_FILE, Loader, standard_weight_files
 
 log = structlog.get_logger(__name__)
 
@@ -572,6 +576,9 @@ class QuantPlan(NamedTuple):
             :func:`checkpoint_to_load`; ``None`` from ``plan_quantization``.
         base_weights: The same for the base model under an adapter
             (``manifest.base_weights_uri``).
+        finished: ``False`` when that check could not read every weight file; then
+            :func:`finish_check` has to, on what the adapter opens.
+        loader: Whose rule names those files, as in ``require_pro_for_checkpoint``.
     """
 
     dtype: str | None
@@ -581,6 +588,8 @@ class QuantPlan(NamedTuple):
     variant_weights_uri: str | None = None
     weights: str | None = None
     base_weights: str | None = None
+    finished: bool = True
+    loader: Loader = "transformers"
 
 
 def quantization_extra(manifest: Any | None) -> Mapping[str, Any]:
@@ -762,6 +771,7 @@ def resolve_quant_plan(
     *,
     default: str | None = None,
     checkpoint: str | None = None,
+    loader: Loader = "transformers",
 ) -> QuantPlan:
     """Resolve one load's quantization, refusing sub-16-bit weights without OpenRAL Pro.
 
@@ -778,6 +788,7 @@ def resolve_quant_plan(
         checkpoint: The checkpoint the adapter opens, when that is not the selected
             variant's pack or what ``resolve_rskill_to_hf_with_revision`` returns
             (a ``model_id`` override, a machine-local directory, ``source_repo``).
+        loader: Whose rule names the weight files the adapter opens.
 
     Returns:
         A :class:`QuantPlan`. Its ``weights`` / ``base_weights`` are what to load: the commit
@@ -802,12 +813,9 @@ def resolve_quant_plan(
         sources = [checkpoint or reference]
     else:
         bundled = bundled_weights_dir(reference) if reference else None
-        sources = manifest_checkpoints(
-            manifest,
-            checkpoint
-            or plan.variant_weights_uri
-            or (str(bundled) if bundled is not None else manifest.weights_uri),
-        )
+        default_weights = str(bundled) if bundled is not None else manifest.weights_uri
+        variant = plan.variant_weights_uri
+        sources = manifest_checkpoints(manifest, checkpoint or variant or default_weights)
         if checkpoint and plan.variant_weights_uri not in (None, checkpoint) and not plan.quantize:
             log.warning(
                 "quantization.variant_weights_not_loaded",
@@ -816,13 +824,54 @@ def resolve_quant_plan(
                 variant=plan.variant_weights_uri,
                 loaded=checkpoint,
             )
+    # Under an adapter the first source is the adapter, whatever else its folder holds.
+    rules: list[Loader] = [loader] if len(sources) == 1 else ["transformers", loader]
     checked = [
-        require_pro_for_checkpoint(source, what=what).source for source in filter(None, sources)
+        require_pro_for_checkpoint(source, what=what, loader=rule)
+        for source, rule in zip(sources, rules, strict=False)
+        if source
     ]
     return plan._replace(
-        weights=checked[0] if checked else None,
-        base_weights=checked[1] if len(checked) > 1 else None,
+        weights=checked[0].source if checked else None,
+        base_weights=checked[1].source if len(checked) > 1 else None,
+        finished=all(check.finished for check in checked),
+        loader=loader,
     )
+
+
+def finish_check(
+    plan: QuantPlan, repo: str, revision: str | None, *, what: str
+) -> tuple[str, str | None]:
+    """``(repo or folder, revision)`` to load, once every weight file it opens is checked.
+
+    A finished ``plan`` changes nothing. After an unfinished one the checkpoint is fetched, or
+    found in the cache, and the folder that will be opened is checked: the Hub may answer the
+    download after it did not answer the check.
+
+    Args:
+        plan: What :func:`resolve_quant_plan` returned.
+        repo: The Hub repo, or a checkpoint folder.
+        revision: The commit to load; ``None`` for a folder.
+        what: Names the load in the errors.
+
+    Raises:
+        ROSConfigError: The checkpoint cannot be fetched and is not cached, lacks a weight
+            file, or holds weights of 8 bits or fewer without OpenRAL Pro.
+    """
+    if plan.finished:
+        return repo, revision
+    import httpx
+
+    try:
+        folder = local_snapshot_dir(repo, revision=revision)
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        raise ROSConfigError(
+            f"{what}: {repo} could not be checked for weights of 8 bits or fewer (ADR-0123), "
+            f"and cannot be loaded now: {exc}"
+        ) from exc
+    if not require_pro_for_checkpoint(folder, what=what, loader=plan.loader).finished:
+        raise ROSConfigError(f"{what}: {folder} lacks a weight file that its index names")
+    return folder, None
 
 
 def checkpoint_to_load(
@@ -841,19 +890,21 @@ def checkpoint_to_load(
         adapter_name: Names the adapter in the errors.
 
     Raises:
-        ROSConfigError: As ``resolve_rskill_repo_revision``, or the variant's ``local://``
-            folder does not exist.
+        ROSConfigError: As ``resolve_rskill_repo_revision`` and :func:`finish_check`, or the
+            variant's ``local://`` folder does not exist.
     """
     # Also the provenance check and the warning for an unpinned skill.
     repo, revision = resolve_rskill_repo_revision(weights_uri, adapter_name=adapter_name)
     if plan.quantize or plan.weights is None:
         return repo, revision
+    rule = plan if plan.base_weights is None else plan._replace(loader="transformers")
     if not plan.weights.startswith("local://"):
-        return split_repo_revision(plan.weights.removeprefix("hf://"))
+        repo, revision = split_repo_revision(plan.weights.removeprefix("hf://"))
+        return finish_check(rule, repo, revision, what=adapter_name)
     folder = Path(plan.weights.removeprefix("local://")).resolve()
     if not folder.exists():
         raise ROSConfigError(f"{adapter_name}: {plan.weights} is not on disk (looked at {folder})")
-    return str(folder), None
+    return finish_check(rule, str(folder), None, what=adapter_name)
 
 
 def require_supported_dtype(plan: QuantPlan, supported: frozenset[str], family: str) -> None:

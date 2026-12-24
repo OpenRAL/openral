@@ -38,7 +38,7 @@ from openral_core import QuantizationDtype
 from openral_core.exceptions import ROSConfigError
 
 from openral_rskill.backend_registry import load_pro_module
-from openral_rskill.weight_files import checkpoint_weight_files, local_weight_files
+from openral_rskill.weight_files import Loader, checkpoint_weight_files, local_weight_files
 from openral_rskill.weight_types import (
     low_bit_onnx_weights,
     low_bit_safetensors_weights,
@@ -310,22 +310,27 @@ def _read_config(path: Path) -> dict[str, Any]:
     return config
 
 
-def _checkpoint_config(source: str, subfolder: str = "") -> tuple[dict[str, Any] | None, bool]:
-    """A checkpoint's ``config.json`` from a local dir or the HF Hub, if any.
+def _checkpoint_config(  # noqa: PLR0911  # reason: one return per place it can be, or not be
+    source: str, subfolder: str = "", *, file: str = "config.json"
+) -> tuple[dict[str, Any] | None, bool]:
+    """A checkpoint's ``config.json``, or another JSON file, from a local dir or the HF Hub.
 
     The second value is ``False`` when it could not be looked up.
     """
     raw = source.removeprefix("local://")
     local = Path(raw)
     if local.is_dir():
-        config = local / subfolder / "config.json"
+        config = local / subfolder / file
         return (_read_config(config) if config.is_file() else None), True
     if local.is_file() or source.startswith("local://"):
         return None, True  # a file, or relative to another cwd: no config to read
     repo, _, revision = raw.removeprefix("hf://").partition("@")
     try:
         import httpx  # noqa: PLC0415  # reason: optional at import, comes with huggingface_hub
-        from huggingface_hub import hf_hub_download  # noqa: PLC0415  # reason: optional at import
+        from huggingface_hub import (  # noqa: PLC0415  # reason: optional at import
+            hf_hub_download,
+            try_to_load_from_cache,
+        )
         from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
             EntryNotFoundError,
             HFValidationError,
@@ -334,7 +339,7 @@ def _checkpoint_config(source: str, subfolder: str = "") -> tuple[dict[str, Any]
     except ImportError:
         log.warning("quantization.checkpoint_unchecked", source=source, reason="no huggingface_hub")
         return None, False
-    name = f"{subfolder}/config.json" if subfolder else "config.json"
+    name = f"{subfolder}/{file}" if subfolder else file
     try:
         downloaded = hf_hub_download(repo, name, revision=revision or None)
     except (httpx.HTTPError, OSError, EntryNotFoundError, HFValidationError) as exc:
@@ -350,6 +355,8 @@ def _checkpoint_config(source: str, subfolder: str = "") -> tuple[dict[str, Any]
                 repo, name, revision=revision or None, local_files_only=True
             )
         except LocalEntryNotFoundError:
+            if try_to_load_from_cache(repo, name, revision=revision or None) is not None:
+                return None, True  # an earlier start noted that the commit has no such file
             log.warning("quantization.checkpoint_unchecked", source=source, reason=repr(exc))
             return None, False
     return _read_config(Path(downloaded)), True
@@ -383,9 +390,9 @@ def _in_folder(files: Iterable[str], subfolder: str) -> list[str]:
     return [name for name in files if not subfolder or name.startswith(f"{subfolder}/")]
 
 
-def _weights_present(root: Path, subfolder: str, *, diffusers: bool) -> bool:
+def _weights_present(root: Path, subfolder: str, *, loader: Loader) -> bool:
     """Whether a cached folder holds a loader's weight file, with every shard of it."""
-    named = local_weight_files(root, subfolder, guess=False, diffusers=diffusers)
+    named = local_weight_files(root, subfolder, guess=False, loader=loader)
     if not named:
         files = _files_under(root, subfolder)
         return not any(f.endswith(".safetensors") for f in files) and any(
@@ -407,7 +414,7 @@ def _add_entries(entries: dict[str, Any], file: str, more: Mapping[str, Any]) ->
 
 
 def _checkpoint_tensors(
-    source: str, subfolder: str, *, diffusers: bool
+    source: str, subfolder: str, *, loader: Loader
 ) -> tuple[dict[str, Any], bool]:
     """The safetensors header entries of a local or Hub checkpoint; tensor data is not read.
 
@@ -421,14 +428,14 @@ def _checkpoint_tensors(
         _log_opaque_weights(source, [local.name])
         return {}, True
     if local.is_dir():
-        return _directory_tensors(source, local, subfolder, diffusers=diffusers), True
+        return _directory_tensors(source, local, subfolder, loader=loader)
     if source.startswith("local://"):
-        return {}, True
-    return _hub_tensors(source, subfolder, diffusers=diffusers)
+        return {}, False  # not there (yet)
+    return _hub_tensors(source, subfolder, loader=loader)
 
 
 def _cached_snapshot(
-    repo: str, revision: str | None, subfolder: str, *, diffusers: bool
+    repo: str, revision: str | None, subfolder: str, *, loader: Loader
 ) -> tuple[Path | None, bool | None]:
     """The cached snapshot folder, if any, and whether it has every weight file a load reads.
 
@@ -468,7 +475,7 @@ def _cached_snapshot(
     def read(name: str) -> bytes | None:
         return (root / name).read_bytes() if (root / name).is_file() else None
 
-    needed = checkpoint_weight_files(listed, read, subfolder, diffusers=diffusers)
+    needed = checkpoint_weight_files(listed, read, subfolder, loader=loader)
     return root, all((root / name).is_file() for name in needed)
 
 
@@ -512,7 +519,7 @@ def _at_commit(source: str) -> str | None:
         else:  # an older client
             commit = api.model_info(repo, revision=revision or None).sha
     except (httpx.HTTPError, errors.HFValidationError, OSError, unresolved) as exc:
-        cached, _ = _cached_snapshot(repo, revision or None, "", diffusers=False)
+        cached, _ = _cached_snapshot(repo, revision or None, "", loader="transformers")
         if cached is None:
             if isinstance(exc, errors.HfHubHTTPError):
                 raise _hub_refusal(source, exc) from exc
@@ -523,7 +530,7 @@ def _at_commit(source: str) -> str | None:
     return f"{base}@{commit}"
 
 
-def _hub_tensors(source: str, subfolder: str, *, diffusers: bool) -> tuple[dict[str, Any], bool]:
+def _hub_tensors(source: str, subfolder: str, *, loader: Loader) -> tuple[dict[str, Any], bool]:
     """The header entries of a Hub checkpoint, and whether every file could be looked up.
 
     ``source`` names a commit (:func:`_at_commit`). One known to be whole in the cache is
@@ -545,9 +552,9 @@ def _hub_tensors(source: str, subfolder: str, *, diffusers: bool) -> tuple[dict[
         )
     except ImportError:
         return {}, False  # ``_checkpoint_config`` has warned
-    cached, whole = _cached_snapshot(repo, revision, subfolder, diffusers=diffusers)
+    cached, whole = _cached_snapshot(repo, revision, subfolder, loader=loader)
     if cached is not None and whole:
-        return _directory_tensors(source, cached, subfolder, diffusers=diffusers), True
+        return _directory_tensors(source, cached, subfolder, loader=loader)
     try:
         api = HfApi()
         files = _in_folder(api.list_repo_files(repo, revision=revision), subfolder)
@@ -556,7 +563,7 @@ def _hub_tensors(source: str, subfolder: str, *, diffusers: bool) -> tuple[dict[
             return Path(hf_hub_download(repo, name, revision=revision)).read_bytes()
 
         entries: dict[str, Any] = {}
-        for name in checkpoint_weight_files(files, read, subfolder, diffusers=diffusers):
+        for name in checkpoint_weight_files(files, read, subfolder, loader=loader):
             header = api.parse_safetensors_file_metadata(repo, name, revision=revision)
             more = {
                 key: {"dtype": str(info.dtype), "shape": list(info.shape)}
@@ -565,13 +572,13 @@ def _hub_tensors(source: str, subfolder: str, *, diffusers: bool) -> tuple[dict[
             _add_entries(entries, name, more)
     except (HfHubHTTPError, HFValidationError, httpx.HTTPError, OSError) as exc:
         present = cached is not None and (
-            whole is None and _weights_present(cached, subfolder, diffusers=diffusers)
+            whole is None and _weights_present(cached, subfolder, loader=loader)
         )
         if isinstance(exc, HfHubHTTPError) and not present:
             raise _hub_refusal(source, exc) from exc
         if cached is not None:
             log.warning("quantization.checkpoint_partly_checked", source=source, reason=repr(exc))
-            return _directory_tensors(source, cached, subfolder, diffusers=diffusers), False
+            return _directory_tensors(source, cached, subfolder, loader=loader)[0], False
         # Unreachable, or not a Hub repo: the load that follows fails the same way.
         log.warning("quantization.checkpoint_unchecked", source=source, reason=repr(exc))
         return {}, False
@@ -589,15 +596,17 @@ def _hub_tensors(source: str, subfolder: str, *, diffusers: bool) -> tuple[dict[
 
 
 def _directory_tensors(
-    source: str, root: Path, subfolder: str, *, diffusers: bool
-) -> dict[str, Any]:
+    source: str, root: Path, subfolder: str, *, loader: Loader
+) -> tuple[dict[str, Any], bool]:
+    """The header entries of a folder, and whether every file a load opens is there."""
     entries: dict[str, Any] = {}
-    for name in local_weight_files(root, subfolder, diffusers=diffusers):
-        if (root / name).is_file():  # without a shard the load fails; the others still count
-            _add_entries(entries, name, read_safetensors_entries(root / name))
+    names = local_weight_files(root, subfolder, loader=loader)
+    present = [name for name in names if (root / name).is_file()]
+    for name in present:  # without a shard the load fails; the others still count
+        _add_entries(entries, name, read_safetensors_entries(root / name))
     if not entries:
         _log_opaque_weights(source, _files_under(root, subfolder))
-    return entries
+    return entries, present == names
 
 
 def _refuse_low_bit(found: Mapping[str, str], source: str, *, what: str) -> None:
@@ -637,9 +646,9 @@ class CheckedCheckpoint(NamedTuple):
     Attributes:
         source: The checkpoint to load: the one asked for, with a branch, a tag or no revision
             replaced by the commit that was checked. The branch may have moved since.
-        finished: ``False`` when the Hub could not be reached and the cache does not hold all
-            of the weights. Nothing was refused, but the check has to run again before the
-            next load.
+        finished: ``False`` when not every weight file could be read: the Hub could not be
+            reached and the cache does not hold all of them, or a local folder lacks one.
+            Nothing was refused, but the check has to run again before the next load.
     """
 
     source: str
@@ -647,7 +656,7 @@ class CheckedCheckpoint(NamedTuple):
 
 
 def require_pro_for_checkpoint(
-    source: str, *, what: str, subfolder: str = "", diffusers: bool = False
+    source: str, *, what: str, subfolder: str = "", loader: Loader = "transformers"
 ) -> CheckedCheckpoint:
     """Refuse a checkpoint whose weights are 8 bits or fewer without Pro.
 
@@ -660,8 +669,8 @@ def require_pro_for_checkpoint(
         source: ``hf://org/repo[@rev]``, ``org/repo``, ``local:///dir`` or a dir or file path.
         what: Names the load for the error.
         subfolder: The one folder of the checkpoint that is loaded; ``""`` checks all of it.
-        diffusers: diffusers loads it, so its weight file counts where a folder has both a
-            transformers and a diffusers one.
+        loader: What loads it: which weight files count where a folder has several
+            (:func:`openral_rskill.weight_files.checkpoint_weight_files`).
 
     Returns:
         The checkpoint to load, and whether the check finished.
@@ -688,6 +697,6 @@ def require_pro_for_checkpoint(
             "the OpenRAL Pro quantization package (ADR-0123); open OpenRAL runs fp32, fp16 and "
             "bf16. Install OpenRAL Pro, or point at a 16/32-bit checkpoint." + _pro_status()
         )
-    tensors, tensors_read = _checkpoint_tensors(commit, subfolder, diffusers=diffusers)
+    tensors, tensors_read = _checkpoint_tensors(commit, subfolder, loader=loader)
     _refuse_low_bit(low_bit_safetensors_weights(tensors), commit, what=what)
     return CheckedCheckpoint(commit, finished=config_read and tensors_read)
