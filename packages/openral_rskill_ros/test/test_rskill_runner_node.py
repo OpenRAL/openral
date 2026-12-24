@@ -26,6 +26,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -44,6 +47,40 @@ pytestmark = pytest.mark.skipif(
     not _ROS2_AVAILABLE,
     reason="ROS_DISTRO not set — these tests require a sourced ROS 2 installation.",
 )
+
+
+@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "no-checkout"])
+def test_an_installed_copy_composes_from_the_checkouts_manifest(
+    tmp_path: Path, checkout: bool
+) -> None:
+    """A colcon install copies the package out of the source tree, so nothing may be looked up
+    relative to it: the SO-100 manifest comes from the checkout, or the error says that there
+    is none (then the rSkill loader is a copy as well)."""
+    site = tmp_path / "install/lib/python3.12/site-packages"
+    shutil.copytree(
+        _REPO / "packages/openral_rskill_ros/openral_rskill_ros", site / "openral_rskill_ros"
+    )
+    if not checkout:
+        shutil.copytree(_REPO / "python/rskill/src/openral_rskill", site / "openral_rskill")
+    code = (
+        "import openral_rskill_ros.compose as compose, rclpy\n"
+        "from openral_core.exceptions import ROSConfigError\n"
+        "print(compose.__file__)\n"
+        "rclpy.init()\n"
+        "try: print('composed', compose.compose_so100_runtime().description.name)\n"
+        "except ROSConfigError as exc: print('refused', exc)\n"
+        "rclpy.shutdown()\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "OPENRAL_REPO_ROOT"}
+    env["PYTHONPATH"] = os.pathsep.join([str(site), env.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    assert str(site) in done.stdout, done.stderr
+    assert ("composed so100_follower" if checkout else "OPENRAL_REPO_ROOT") in done.stdout, (
+        done.stdout + done.stderr
+    )
 
 
 # ── Test fixtures ───────────────────────────────────────────────────────────
