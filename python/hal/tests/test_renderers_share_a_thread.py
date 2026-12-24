@@ -207,6 +207,7 @@ hal.disconnect()
 """
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="mujoco has egl and osmesa only on Linux")
 @pytest.mark.parametrize(("mujoco_gl", "pyopengl"), [("egl", "osmesa"), ("osmesa", "egl")])
 def test_a_read_without_a_usable_backend_returns_no_frames(mujoco_gl: str, pyopengl: str) -> None:
     """mujoco refuses the two variables when they disagree: one warning, no frames, no error."""

@@ -320,7 +320,9 @@ def test_retry_after_is_honoured_up_to_the_cap(
 
 
 @pytest.mark.parametrize(
-    "retry_after", ["0", "soon", _http_date(-60)], ids=["zero", "no_date", "past_date"]
+    "retry_after",
+    ["0", "soon", _http_date(-60), f"Thu, 24 Dec {'9' * 20} 10:00:00 GMT"],
+    ids=["zero", "no_date", "past_date", "huge_year"],
 )
 def test_a_retry_after_without_use_keeps_the_own_pause(
     tmp_path: Path, serve: Callable[..., _Origin], retry_after: str
