@@ -9,13 +9,12 @@ only; the refusal cases copy one and rewrite lines.
 
 from __future__ import annotations
 
-import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
-import structlog
 import yaml
 from openral_core import (
     EXECUTE_RSKILL_KINDS,
@@ -134,23 +133,13 @@ def test_invalid_yaml_is_a_config_error(tmp_path: Path) -> None:
 
 
 def test_only_execute_rskill_kinds_naming_their_embodiments_are_dispatchable(
-    monkeypatch: pytest.MonkeyPatch,
+    events_of: Callable[[str], list[Any]],
 ) -> None:
-    # A fresh, uncached logger at DEBUG: an earlier test in the same process may leave
-    # structlog caching loggers (the OTel bridge) or filtering above WARNING, and
-    # capture_logs() then sees nothing (CI shard order, openral#709).
-    monkeypatch.setattr(
-        "openral_rskill.loader.log",
-        structlog.wrap_logger(
-            structlog.PrintLogger(),
-            wrapper_class=structlog.make_filtering_bound_logger(logging.DEBUG),
-            cache_logger_on_first_use=False,
-        ),
-    )
+    logs = events_of("openral_rskill.loader.log")
     vla = RSkillManifest.from_yaml(str(_VLA))
     rSkill.check_dispatchable(vla)
     vlm = RSkillManifest.from_yaml(str(_VLM))
-    with capture_logs() as logs, pytest.raises(ROSCapabilityMismatch, match="kind='vlm'"):
+    with pytest.raises(ROSCapabilityMismatch, match="kind='vlm'"):
         rSkill.check_dispatchable(vlm)
     assert logs[0]["event"] == "rskill.dispatch_refused"
     anywhere = vla.model_copy(update={"embodiment_tags": ["any"]})
