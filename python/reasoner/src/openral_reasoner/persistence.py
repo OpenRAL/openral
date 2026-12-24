@@ -36,6 +36,10 @@ _SCHEMA_VERSION: Literal["0.1"] = "0.1"
 class ReasonerLadderState(BaseModel):
     """Everything a restarted reasoner needs to resume its ladders.
 
+    Not whether a stop was pending: a stop and its reset may both have happened while the
+    reasoner was down, so the node holds every unfinished mission it restores
+    (``OperatorHold``).
+
     Attributes:
         mission: The mission ledger snapshot, or ``None`` when no mission
             was active.

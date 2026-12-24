@@ -12,6 +12,8 @@ a uniform lifecycle that no real adapter wants.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import structlog
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_core.schemas import Action, ControlMode, RobotDescription
@@ -108,6 +110,69 @@ def validate_action_dims(action: Action, joint_count: int, robot: str) -> None:
             )
 
 
+def refuse_a_row_not_placeable_by_position(
+    action: Action, joint_names: list[str], backend: str, *, stages_slot_groups: bool = False
+) -> None:
+    """Refuse a joint row that a HAL mapping it by position would misapply.
+
+    An ADR-0102 row is always full width: ``Action.joint_names`` says which joints it
+    commands and every other column is zero padding the HAL is trusted to hold. A HAL that
+    sends column ``i`` to joint ``i`` holds nothing, so it would drive the unnamed joints
+    to 0.0. Only a row for every joint (``None``: the whole vector) is safe to forward.
+
+    ``joint_names`` is a set of owners, not a column order: an rSkill slot lists its joints
+    in the policy's order while the row's columns stay in robot order, so the names'
+    order is never compared.
+
+    Args:
+        action: The action about to be sent.
+        joint_names: The HAL's joints, in the order it reads the row.
+        backend: Class name for the message.
+        stages_slot_groups: The caller reassembles slot groups itself and passes only a
+            composed or ungrouped action. Otherwise one slot of a larger tick is refused.
+
+    Raises:
+        ROSConfigError: ``joint_names`` leaves a joint unnamed, repeats one or names an
+            unknown one; or the action is one slot of a group this HAL cannot reassemble.
+
+    Example:
+        >>> row = Action(
+        ...     control_mode=ControlMode.JOINT_POSITION,
+        ...     joint_targets=[[0.0, 0.04]],
+        ...     joint_names=["finger"],
+        ... )
+        >>> try:
+        ...     refuse_a_row_not_placeable_by_position(row, ["j1", "finger"], "MyHAL")
+        ... except ROSConfigError as exc:
+        ...     print(str(exc)[:58])
+        MyHAL: the action leaves ['j1'] unnamed; this HAL has no w
+    """
+    if not stages_slot_groups and int(action.tick_group_size) > 1:
+        raise ROSConfigError(
+            f"{backend}: the action is one slot of a {int(action.tick_group_size)}-slot tick; "
+            "this HAL does not reassemble a slot group (ADR-0102), and sending one slot "
+            "would apply part of a command that was checked whole."
+        )
+    named = action.joint_names
+    if named is None or list(named) == joint_names:
+        return
+    known = set(joint_names)
+    if unknown := [n for n in named if n not in known]:
+        raise ROSConfigError(f"{backend}: the action names unknown joints {unknown}.")
+    if repeated := sorted({n for n in named if named.count(n) > 1}):
+        raise ROSConfigError(f"{backend}: the action names {repeated} twice.")
+    if unnamed := [n for n in joint_names if n not in set(named)]:
+        raise ROSConfigError(
+            f"{backend}: the action leaves {unnamed} unnamed; this HAL has no way to hold "
+            "them and would send them the row's zero padding. Command every joint"
+            + (
+                ", or send the partial command as a slot group (tick_group_size > 1, ADR-0102)."
+                if stages_slot_groups
+                else "."
+            )
+        )
+
+
 class HALBase:
     """Shared state + helpers for every HAL adapter.
 
@@ -119,6 +184,14 @@ class HALBase:
 
     description: RobotDescription
     _connected: bool
+
+    #: The adapter maps an ungrouped joint row onto its joints by position and cannot hold one
+    #: the row leaves unnamed, so it refuses a partial row. The skill runner then completes
+    #: such a row before the safety kernel checks it (``openral_runner.HeldJoints``).
+    needs_whole_joint_rows: ClassVar[bool] = False
+
+    #: Why ``openral deploy run`` refuses this real adapter; ``None`` when it is supported.
+    real_unsupported: ClassVar[str | None] = None
 
     def _require_connected(self, operation: str) -> None:
         require_connected(self._connected, type(self).__name__, operation)

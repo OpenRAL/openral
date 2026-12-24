@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from rclpy.qos import QoSProfile
 
-__all__ = ["estop_qos", "failure_qos"]
+__all__ = ["estop_qos", "failure_qos", "status_qos"]
 
 
 def estop_qos() -> QoSProfile:
@@ -35,4 +35,15 @@ def failure_qos() -> QoSProfile:
         reliability=QoSReliabilityPolicy.RELIABLE,
         durability=QoSDurabilityPolicy.VOLATILE,
         depth=50,
+    )
+
+
+def status_qos() -> QoSProfile:
+    """QoS for ``/openral/safety_status``: ``RELIABLE`` / ``TRANSIENT_LOCAL`` / ``KEEP_LAST=1``."""
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+
+    return QoSProfile(
+        reliability=QoSReliabilityPolicy.RELIABLE,
+        durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+        depth=1,
     )

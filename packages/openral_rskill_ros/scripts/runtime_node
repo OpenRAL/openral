@@ -127,11 +127,6 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
     bootstrap.declare_parameter("rskill_search_paths", [""])
     bootstrap.declare_parameter("camera_names", [""])
     bootstrap.declare_parameter("image_staleness_limit_s", 0.5)
-    # Forwarded to the composed RskillRunnerNode's
-    # ``reset_to_pose_service`` parameter so the runner calls the
-    # HAL's ResetToPose service with the manifest's starting_pose
-    # before the first inference tick. Empty disables the call.
-    bootstrap.declare_parameter("reset_to_pose_service", "")
     # Render the octomap occupied-voxel cloud
     # (``/octomap_point_cloud_centers``) into the dashboard's
     # ``world.pointcloud`` span family. Off by default; the
@@ -192,9 +187,6 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
     ]
     image_staleness_limit_s: float = (
         bootstrap.get_parameter("image_staleness_limit_s").get_parameter_value().double_value
-    )
-    reset_to_pose_service: str = (
-        bootstrap.get_parameter("reset_to_pose_service").get_parameter_value().string_value
     )
     enable_world_cloud_bridge: bool = (
         bootstrap.get_parameter("enable_world_cloud_bridge").get_parameter_value().bool_value
@@ -388,17 +380,6 @@ def _main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  # reason: linear bootstr
             print(f"runtime_node: sensor leg failed to open: {exc!s}", file=sys.stderr)
             rclpy.try_shutdown()
             return 6
-
-    # Forward the optional reset-service name from the bootstrap to
-    # the composed lifecycle node. ``RskillRunnerNode`` declared the
-    # parameter at construction; this just overrides the empty
-    # default before lifecycle transitions fire.
-    if reset_to_pose_service:
-        from rclpy.parameter import Parameter
-
-        runtime.skill_runner_node.set_parameters(
-            [Parameter("reset_to_pose_service", Parameter.Type.STRING, reset_to_pose_service)],
-        )
 
     executor = MultiThreadedExecutor(num_threads=4)
     # World state spins on the C++ events executor (see

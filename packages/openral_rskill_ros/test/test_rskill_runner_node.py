@@ -836,6 +836,48 @@ def test_safety_latch_during_apply_wait_is_named_in_the_result() -> None:
     assert elapsed < 4.0, f"safety abort took {elapsed:.2f}s — the apply-wait ran to its timeout"
 
 
+def test_a_status_that_arrives_after_the_estop_still_names_the_cause() -> None:
+    """``/openral/estop`` can be delivered first and end the goal before its status is heard.
+
+    Separate topics have no order, so the result waits for the status; the evidence it picks
+    is that status' kind, not whatever other stop report came last.
+    """
+    import threading
+
+    from openral_msgs.action import ExecuteRskill
+    from openral_msgs.msg import FailureTrigger, SafetyStatus
+
+    def _report(kind: int, payload: str) -> FailureTrigger:
+        msg = FailureTrigger()
+        msg.kind, msg.evidence_json = kind, payload
+        return msg
+
+    workspace = (
+        '{"kind":"workspace","ee_name":"gripper","measured_xyz":[0.0,0.0,2.0],'
+        '"box_min":[-1.0,-1.0,0.0],"box_max":[1.0,1.0,1.0]}'
+    )
+    human = '{"kind":"human","actor":"dashboard"}'
+    with _compose_harness(resolver=lambda **_k: _make_constant_skill()) as (_e, runtime, _s, _o):
+        node = runtime.skill_runner_node
+        node._on_safety_status(SafetyStatus(drop_reason=SafetyStatus.DROP_NONE))
+        node._goal_started_monotonic = time.monotonic()
+        node._on_safety_failure(_report(FailureTrigger.KIND_WORKSPACE, workspace))
+        node._on_safety_failure(_report(FailureTrigger.KIND_HUMAN, human))
+        late = SafetyStatus(
+            latched=True, drop_reason=SafetyStatus.KIND_WORKSPACE, detail="joint[0]=9"
+        )
+        timer = threading.Timer(0.2, node._on_safety_status, args=(late,))
+        timer.start()
+        result = ExecuteRskill.Result()
+        result.failure_kind = ExecuteRskill.Result.FAILURE_SAFETY_ESTOP
+        result.failure_reason = "safety_estop:stopped (/openral/estop)"
+        node._attach_failure_evidence(result)
+        timer.join()
+
+    assert "/openral/safety_status:kind_workspace (joint[0]=9)" in result.failure_reason
+    assert '"kind":"workspace"' in result.evidence_json, result.evidence_json
+
+
 def test_an_accepted_chunk_does_not_mask_the_drop_that_stalled_the_apply_wait() -> None:
     """A later ``DROP_NONE`` ("chunk accepted") must not replace a fail-closed drop's cause.
 
@@ -1226,6 +1268,31 @@ def _make_starting_pose_skill() -> Any:
         str(_REPO / "rskills" / "rskill-smolvla-so101-eraser_place")
     ).model_copy(update={"embodiment_tags": ["so100_follower"]})
     return skill
+
+
+@pytest.mark.parametrize("event", ["estop", "released", "latched_status"])
+def test_a_stop_or_its_release_forgets_the_last_command(event: str) -> None:
+    """A stopped arm goes limp or is jogged, so its last command is no longer a hold."""
+    from types import SimpleNamespace
+
+    from openral_core import Action, ControlMode
+
+    parameters = {"hold_unnamed_joints": True}
+    with _compose_harness(runner_parameters=parameters) as (_executor, runtime, _safety, _seen):
+        node = runtime.skill_runner_node
+        held = node._hal._held
+        held.applied(
+            [Action(control_mode=ControlMode.JOINT_POSITION, joint_targets=[[0.2] * 6])],
+            held.epoch,
+        )
+        assert held._commanded
+        if event == "estop":
+            node._on_estop(object())
+        elif event == "released":
+            node._on_estop_cleared(SimpleNamespace(stop_epoch=node._stop_gate.floor))
+        else:
+            node._on_safety_status(SimpleNamespace(latched=True, stop_epoch=0, drop_reason=0))
+        assert not held._commanded
 
 
 def test_safety_loss_aborts_the_starting_pose_move() -> None:
@@ -2548,6 +2615,124 @@ def test_a_goal_that_completes_under_a_latched_estop_is_not_a_success() -> None:
     assert not result.success
     assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
     assert "while a safety stop was latched" in result.failure_reason, result.failure_reason
+
+
+@pytest.mark.parametrize("busy", ["queued", "loading", "stepping"])
+def test_a_goal_that_was_stopped_never_moves_after_the_reset(
+    busy: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop and its reset both land while the goal waits to start, loads, or steps.
+
+    Queued: accepted, but the executor is too busy to start it before both.
+
+    The guards only read whether a stop is in effect now, so the goal went on after the
+    reset and commanded the robot although nobody had asked for motion since the stop.
+    """
+    import threading
+
+    from openral_core.schemas import Action, ControlMode
+    from openral_msgs.action import ExecuteRskill
+    from openral_rskill.base import rSkillBase
+    from std_srvs.srv import Trigger
+
+    started, release = threading.Event(), threading.Event()
+
+    def _hold(at: str) -> None:
+        if busy == at and not started.is_set():
+            started.set()
+            release.wait(timeout=10.0)
+
+    class _SlowSkill(rSkillBase):
+        """Slow to load or slow in its first step, then moves on every step."""
+
+        def __init__(self) -> None:
+            super().__init__(
+                name="openral/test-slow-skill",
+                version="0.1.0",
+                role="s1",
+                embodiment_tags=["so100_follower"],
+            )
+
+        def _configure_impl(self) -> None:
+            _hold("loading")
+
+        def _activate_impl(self) -> None:
+            pass
+
+        def _deactivate_impl(self) -> None:
+            pass
+
+        def _shutdown_impl(self) -> None:
+            pass
+
+        def _step_impl(self, _world_state: Any) -> Action:
+            _hold("stepping")
+            return Action(
+                control_mode=ControlMode.JOINT_POSITION,
+                horizon=1,
+                joint_targets=[[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]],
+            )
+
+    def _resolver(*_a: Any, **_k: Any) -> Any:
+        skill = _SlowSkill()
+        skill.configure()
+        skill.activate()
+        return skill
+
+    goal = ExecuteRskill.Goal()
+    goal.rskill_id = "openral/test-slow-skill"
+    goal.prompt = "go"
+    goal.deadline_s = 3.0
+    waiting: list[Any] = []
+    if busy == "queued":
+        from rclpy.action.server import ServerGoalHandle
+
+        start = ServerGoalHandle.execute
+
+        def _start_later(handle: Any, callback: Any = None) -> None:
+            if started.is_set():
+                start(handle, callback)
+            else:
+                waiting.append(lambda: start(handle, callback))
+                started.set()
+
+        monkeypatch.setattr(ServerGoalHandle, "execute", _start_later)
+
+    with _compose_harness(resolver=_resolver) as (executor, runtime, _s, observed):
+        rig = _EstopRig(executor, runtime)
+        runner = runtime.skill_runner_node
+        try:
+            handle = rig.send(goal)
+            assert handle.accepted
+            rig.spin_until(started.is_set, 10.0, "the skill to be busy")
+            rig.estop()
+            rig.spin_until(lambda: runner._estop_latched, 3.0, "the runner's latch")
+            reset = rig.helper.create_client(Trigger, "/openral/estop_reset")
+            assert reset.wait_for_service(timeout_sec=5.0)
+            _spin_for(executor, 0.6)  # the safety node's reset cooldown
+            reset.call_async(Trigger.Request())
+            rig.spin_until(
+                lambda: not (runner._estop_latched or runner._safety_status.latched),
+                3.0,
+                "the reset",
+            )
+            release.set()
+            for start_now in waiting:
+                start_now()
+            result = rig.result(handle, 10.0)
+            assert not observed["candidate"], "the stopped goal commanded the robot"
+            again = rig.send(goal)  # a new goal, after the reset, is a new word
+            assert again.accepted
+            rig.spin_until(lambda: bool(observed["candidate"]), 5.0, "the new goal to move")
+            rig.result(again, 10.0)
+        finally:
+            release.set()
+            rig.close()
+
+    assert not result.success
+    assert result.failure_kind == ExecuteRskill.Result.FAILURE_SAFETY_ESTOP, result.failure_reason
+    said = {"queued": "e-stop latched before the skill loaded"}
+    assert said.get(busy, "stopped while this goal was running") in result.failure_reason
 
 
 def test_a_nav2_goal_longer_than_the_first_chunk_window_is_not_braked() -> None:

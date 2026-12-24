@@ -202,7 +202,7 @@ def test_staleness_in_two_places_is_refused() -> None:
         RobotDescription.model_validate(raw)
 
 
-@pytest.mark.parametrize("robot", ["ur5e", "franka_panda", "sawyer", "openarm"])
+@pytest.mark.parametrize("robot", ["ur5e", "openarm"])
 def test_build_hal_threads_the_manifest_staleness_into_the_real_hal(robot: str) -> None:
     from openral_hal import build_hal
 

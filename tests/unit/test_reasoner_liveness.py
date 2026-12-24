@@ -17,6 +17,7 @@ pytest.importorskip("openral_msgs.msg")
 
 from openral_core import AbandonTaskTool
 from openral_reasoner.mission import MissionState
+from openral_reasoner.operator_hold import OperatorHold
 from openral_reasoner_ros.reasoner_node import ReasonerNode
 
 
@@ -38,6 +39,7 @@ def _node(
         mission=mission,
         awaiting_operator=None,
         safety_latched=False,
+        operator_hold=OperatorHold(),
         advance_mission=advance_mission,
     )
     params = {
@@ -105,6 +107,25 @@ def test_a_latch_nobody_resets_ends_the_mission_as_blocked(monkeypatch: Any) -> 
     node._check_liveness()
     assert len(node.advanced) == 3 and all(v.startswith("blocked") for v in node.advanced)
     assert node._renderer.mission.active() is None
+
+
+def test_a_reset_no_operator_follows_up_ends_the_mission_as_blocked(monkeypatch: Any) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a", "b"])
+    hold = node._renderer.operator_hold
+    hold.note_status(latched=True, jogging=False, stop_epoch=7)
+    hold.note_status(latched=False, jogging=False, stop_epoch=7)
+    node._renderer.awaiting_operator = "send a prompt to continue"
+    node._check_liveness()
+    clock["t"] += 59.0
+    node._check_liveness()
+    assert node.advanced == []  # still held, still in memory
+    clock["t"] += 2.0
+    node._check_liveness()
+    assert len(node.advanced) == 2
+    assert all("no operator prompt" in v for v in node.advanced), node.advanced
+    assert hold.held, "a timeout must not release the hold"
 
 
 def test_zero_budget_waits_forever(monkeypatch: Any) -> None:
@@ -288,3 +309,29 @@ def test_abandon_task_is_refused_while_a_dispatch_is_still_being_sent() -> None:
     node._rskill_inflight = True
     node._dispatch_abandon_task(AbandonTaskTool(reason="stuck"), traceparent=None)
     assert node.advanced == [] and "still running" in node.notes[-1]
+
+
+def test_a_long_jog_does_not_use_up_the_operators_wait(monkeypatch: Any) -> None:
+    """The wait runs from when a prompt can end the hold, not from the stop."""
+    clock = {"t": 0.0}
+    monkeypatch.setattr("time.monotonic", lambda: clock["t"])
+    node = _node(["a", "b"])
+    hold = node._renderer.operator_hold
+    hold.note_status(latched=True, jogging=False, stop_epoch=7)
+    node._renderer.safety_latched = True
+    node._check_liveness()
+    clock["t"] += 50.0
+    hold.note_status(latched=False, jogging=True, stop_epoch=7)
+    node._renderer.safety_latched = False
+    for _ in range(4):
+        node._check_liveness()
+        clock["t"] += 50.0
+    assert node.advanced == [], "no prompt could have released the hold during the jog"
+    hold.note_status(latched=False, jogging=False, stop_epoch=7)  # Done
+    node._check_liveness()
+    clock["t"] += 59.0
+    node._check_liveness()
+    assert node.advanced == []
+    clock["t"] += 2.0
+    node._check_liveness()
+    assert len(node.advanced) == 2

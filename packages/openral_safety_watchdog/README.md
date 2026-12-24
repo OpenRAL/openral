@@ -18,6 +18,33 @@ GPIO relay / USB pendant ──(rising edge, or read failure)─▶ hardware_est
 served by `openral_safety`'s supervisor node and by the C++ kernel) is the only
 recovery path (CLAUDE.md §1.1, §3).
 
+## A stop is repeated until the kernel has it
+
+`/openral/estop` is VOLATILE, so a stop sent before the kernel's subscription is matched is
+lost (matching took up to 4 s on Fast DDS). Both nodes here and the human forwarder therefore
+stop through `stop_repeater.StopRepeater`: at once, then every 0.2 s until
+`/openral/safety_status`, received after the stop, says latched with a higher `stop_epoch`
+(`openral_core.stop_epoch.StopAcknowledgement`, the dashboard's rule). The `FailureTrigger` is
+sent once.
+
+- **A reset holds.** Repeats end for good at that confirmation. Before it the kernel refuses a
+  reset, because each stop it receives restarts `estop_reset_cooldown_s` (0.5 s by default;
+  keep it above 0.2 s). A release of a newer stop on `/openral/estop_cleared` ends them too, for a
+  node that was held up and missed the latch.
+- **The kernel may miss copies** the HAL and the runner count (it was held up, or not there yet).
+  They tell it their count on `/openral/stop_held`, so one reset still frees all of them.
+- **A kernel restarted with an earlier clock** counts below the last status heard. The first status
+  with a lower count becomes the one to compare with; the next repeat it counts confirms the stop.
+- **A full or read-only disk** does not keep a stop back: ROS refuses to start without a log
+  folder, so each node first picks one that works (`openral_core.ros_log_dir`).
+- **A kernel that never answers** keeps being sent the stop while the node is configured, also
+  after a deactivate. `safety.stop_unconfirmed` is logged at ERROR after 2 s and then every 10 s,
+  with the number of subscribers and kernel statuses. A kernel that comes back is latched by the
+  first repeat it receives.
+
+This needs `openral_core` importable (the workspace venv, as for every deploy); without it the
+nodes do not start, and the deploy refuses to run without its deadman.
+
 ## Bringup
 
 Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.py`
@@ -26,10 +53,10 @@ Both nodes are spawned by `packages/openral_rskill_ros/launch/deploy_e2e.launch.
 `/openral_deadman_watchdog`, `/openral_hardware_estop`.
 
 The deadman is driven to ACTIVE by `tools/lifecycle_autostart.py --required`,
-and **the graph shuts down if it does not get there — or if the node later
-exits non-zero.** Both the autostart and the node itself carry an
-`OnProcessExit` handler, so a crash after arming ends the deploy rather than
-leaving it running unprotected. The poll-based path is
+and **the graph shuts down if it does not get there, or if the node later
+exits for any reason.** Both the autostart and the node itself carry an
+`OnProcessExit` handler, so a crash after arming, or a SIGINT to the watchdog alone
+(which exits 0), ends the deploy rather than leaving it running unprotected. The poll-based path is
 the one the safety kernel uses, because a dropped `ACTIVATE` would leave a
 brake source silently in INACTIVE. `--required` turns "the node was never there"
 (an overlay built without this package) into a non-zero exit, which the
@@ -51,7 +78,7 @@ activation would E-stop and latch on every boot, so the node has an explicit gat
 |---|---|---|
 | `safe_action_deadline_s` | `0.2` | Maximum age of the newest `/openral/safe_action` before estop fires. `deploy_e2e.launch.py` overrides this to **8.0 s (sim) / 5.0 s (real)** — one VLA inference separates two consecutive chunks in a real rollout, so 0.2 s would fire mid-rollout. That override reuses the horizon the actuation path already applies to the same stream (`action_applied_timeout_s`); it is a deliberately conservative first value, and tightening it is a safety-WG decision backed by measured per-policy chunk gaps. |
 | `check_period_s` | `0.05` | Internal deadline-check timer period. |
-| `arm_status_topic` | `""` | Empty = **free-running**: the deadline is armed by `on_activate` and any silence past it fires. Non-empty names an `action_msgs/GoalStatusArray` topic — the deadline is evaluated only while some goal is ACCEPTED / EXECUTING / CANCELING. `deploy_e2e.launch.py` sets `/openral/execute_rskill/_action/status`, the runner's own action-status topic. |
+| `arm_status_topic` | `""` | Empty = **free-running**: the deadline is armed by `on_activate` and any silence past it fires. Non-empty names an `action_msgs/GoalStatusArray` topic — the deadline is evaluated only while some goal is ACCEPTED / EXECUTING / CANCELING, including one that was already live when the node was activated (it gets a first-chunk window from then). `deploy_e2e.launch.py` sets `/openral/execute_rskill/_action/status`, the runner's own action-status topic. |
 | `first_chunk_deadline_s` | `60.0` | Bound on goal-accepted → first chunk, covering a cold policy load. `deploy_e2e.launch.py` sets 120 s. Gated mode only. Reopened once per goal by the runner's `ExecuteRskill` feedback `state: "warming"` (sent after its in-goal arms-home move, whose chunks would otherwise count as the policy's first): the window restarts for that goal only, while it is live and has streamed. |
 | `result_only_topic` | `/openral/result_only_goal` | `openral_msgs/ResultOnlyGoal` from the rskill runner: a goal that publishes no chunks (a wrapped result-only rSkill, Nav2), with the runner's own wall bound. Gated mode only; empty disables it, so every goal keeps the first-chunk window. |
 | `result_only_grace_s` | `30.0` | Added to an announced bound: the runner's goal-accept wait (up to 15 s, not stoppable) and its cancel of the wrapped goal (up to 5 s + 5 s) can run past its budget. Must be finite and > 0, else configure fails. |
@@ -82,6 +109,9 @@ inherits the current status instead of waiting for the next transition.
 **Every suppressing guard is bounded.** A window that never produces a first
 chunk fires at `first_chunk_deadline_s` instead of waiting forever on a dead runner.
 
+Every deadline is measured on the monotonic clock, so an NTP step or a manual clock change
+neither hides a dead stream nor brakes a live one.
+
 **A goal that publishes no chunks (ADR-0127 Decision 5).** A wrapped result-only rSkill
 (Nav2's `navigate_to_pose`) runs its whole goal inside one runner step while the wrapped
 server moves the robot, so it never produces a chunk, and every such goal longer than
@@ -90,7 +120,8 @@ server moves the robot, so it never produces a chunk, and every such goal longer
 times `execution_wall_cap_factor` on sim time) and the wall-clock moment the budget
 started. While a goal so named is live, its window is that bound plus
 `result_only_grace_s`, counted from that start (a watchdog that restarts and receives the
-latched message does not open a fresh window) and capped by `result_only_max_s`. It
+latched message does not open a fresh window; the start is moved to the watchdog's
+monotonic clock once, on receipt) and capped by `result_only_max_s`. It
 applies whether or not a chunk was seen (a starting-pose move publishes some before the
 drive), and fires as `operation="result_only_goal"` with the skill in the
 `FailureTrigger`'s `rskill_id`. It stays bounded: a runner that dies mid-goal leaves the
@@ -153,7 +184,7 @@ source exists:
 
 A read that *raises* is not a "not pressed" answer either. An unplugged pendant
 or a driver fault means the state is unknown, and for a brake source unknown
-fails closed: `_poll` catches the error, fires the estop once with
+fails closed: `_poll` catches the error, sends one (repeated until confirmed) stop with
 `HumanEvidence(reason="read_failed")`, and latches so a persistently broken
 driver cannot storm the topic. Letting the exception escape would kill the timer
 and take this E-stop source off the graph with no estop and no diagnostic.
@@ -179,6 +210,10 @@ other E-stop sources.
   publish through an injected device state source, the fail-closed brake on a
   read that raises, and a button held across activation braking on the first
   active poll.
+* `test/test_stop_repeater.py` — the repeat ends only at a latched, newer epoch; a restarted
+  kernel does not end it; a source that was held up does not undo a reset.
+* `tests/integration/test_estop_repeats_until_confirmed_live.py` — all three sources stop before
+  the real kernel runs; it latches when it comes up, and a reset then holds (both RMWs).
 * `test/test_parameter_guard.py` — a peer's `set_parameters` on a configured
   deadman is refused over the real service and the deadlines stay put, also
   across cleanup → configure; a failed hardware-estop configure locks too; a

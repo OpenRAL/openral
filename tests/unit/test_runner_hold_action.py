@@ -34,6 +34,15 @@ def test_the_arm_holds_where_it_is_and_the_jaw_keeps_its_command() -> None:
     assert final is not None and held.joint_targets != [final[-1]], "never the final step"
 
 
+def test_a_whole_row_named_in_the_policys_order_is_held_in_robot_order() -> None:
+    """The columns stay in robot order (ADR-0102): each joint is held at its own measurement."""
+    a = _chunk().model_copy(update={"joint_names": ["finger_joint", "j2", "j1"]})
+    held = runner.hold_action(
+        a, {"j1": 0.04, "j2": 0.52, "finger_joint": 0.31}, {"finger_joint"}, _NAMES
+    )
+    assert held is not None and held.joint_targets == [[0.04, 0.52, 0.39]]
+
+
 def test_an_unnamed_row_takes_the_manifest_order() -> None:
     a = _chunk().model_copy(update={"joint_names": None})
     held = runner.hold_action(a, {"j1": 0.0, "j2": 0.0}, {"finger_joint"}, _NAMES)

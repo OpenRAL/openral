@@ -32,6 +32,7 @@ import os
 import pathlib
 import threading
 import time
+import uuid
 from typing import Any
 
 import pytest
@@ -500,14 +501,18 @@ def _reasoner_with_failure_sub(server_wait_s: float) -> tuple[Any, Any, list[Any
     return reasoner, sub_node, failures
 
 
-def _isolate_domain(monkeypatch: pytest.MonkeyPatch, slot: int) -> None:
-    """A ROS domain of this process and test, so no other runner can answer.
+def _init_alone() -> None:
+    """``rclpy.init`` with a runner action and failure topic of this test's own names.
 
-    Per test, not just per process: a server from the previous test can stay
-    in the DDS discovery cache past ``rclpy.shutdown()`` and satisfy the
-    reasoner's readiness probe.
+    A ROS domain is not private: another test run on this host can share it, and its runner
+    then answers the readiness probe (so can the previous test's, which stays in the DDS
+    discovery cache past ``rclpy.shutdown()``).
     """
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(110 + (os.getpid() % 40) * 3 + slot))
+    import rclpy
+
+    own = f"/test_{uuid.uuid4().hex}"
+    names = ("/openral/execute_rskill", "/openral/failure/rskill")
+    rclpy.init(args=["--ros-args", *(a for n in names for a in ("-r", f"{n}:={own}{n}"))])
 
 
 def _teardown(executor: Any, nodes: list[Any]) -> None:
@@ -524,7 +529,7 @@ def _teardown(executor: Any, nodes: list[Any]) -> None:
         node.destroy_node()
 
 
-def test_dispatch_waits_for_a_runner_that_comes_up_late(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dispatch_waits_for_a_runner_that_comes_up_late() -> None:
     """The runner creates /openral/execute_rskill in its own on_configure.
 
     A dispatch that lands first used to fail at once with KIND_CONTROLLER. It
@@ -536,8 +541,7 @@ def test_dispatch_waits_for_a_runner_that_comes_up_late(monkeypatch: pytest.Monk
 
     from tests.integration.fakes.action_servers import execute_rskill_server
 
-    _isolate_domain(monkeypatch, 0)
-    rclpy.init()
+    _init_alone()
     server = None
     executor = None
     nodes: list[Any] = []
@@ -578,13 +582,12 @@ def test_dispatch_waits_for_a_runner_that_comes_up_late(monkeypatch: pytest.Monk
             rclpy.shutdown()
 
 
-def test_dispatch_fails_when_the_runner_never_comes_up(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dispatch_fails_when_the_runner_never_comes_up() -> None:
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     from openral_core import ExecuteRskillTool
 
-    _isolate_domain(monkeypatch, 1)
-    rclpy.init()
+    _init_alone()
     executor = None
     nodes: list[Any] = []
     try:
@@ -608,9 +611,7 @@ def test_dispatch_fails_when_the_runner_never_comes_up(monkeypatch: pytest.Monke
             rclpy.shutdown()
 
 
-def test_deactivating_while_waiting_for_the_runner_drops_the_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_deactivating_while_waiting_for_the_runner_drops_the_dispatch() -> None:
     """A pending re-probe must not fire a dispatch on a deactivated node."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
@@ -618,8 +619,7 @@ def test_deactivating_while_waiting_for_the_runner_drops_the_dispatch(
 
     from tests.integration.fakes.action_servers import execute_rskill_server
 
-    _isolate_domain(monkeypatch, 2)
-    rclpy.init()
+    _init_alone()
     server = None
     executor = None
     nodes: list[Any] = []
@@ -659,17 +659,14 @@ def test_deactivating_while_waiting_for_the_runner_drops_the_dispatch(
             rclpy.shutdown()
 
 
-def test_start_from_home_on_a_robot_without_one_is_refused_before_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_start_from_home_on_a_robot_without_one_is_refused_before_dispatch() -> None:
     """A start_from_home request the robot cannot honour is refused, not sent: the runner's
     FAILURE_CONFIG_ERROR would retire the skill from the palette, and the skill is fine."""
     rclpy = pytest.importorskip("rclpy")
     pytest.importorskip("openral_msgs.msg")
     from openral_core import ExecuteRskillTool
 
-    _isolate_domain(monkeypatch, 2)
-    rclpy.init()
+    _init_alone()
     executor = None
     nodes: list[Any] = []
     try:

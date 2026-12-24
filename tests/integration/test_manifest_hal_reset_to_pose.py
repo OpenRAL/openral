@@ -8,7 +8,9 @@ without the method (panda_mobile's ``PandaMobileHAL``) gets no service.
 Brings the node up for real and asserts: franka_panda (sim → ``MujocoArmHAL``) exposes the
 service, and calling it with a target pose actually snaps the simulator (streamed
 ``/joint_states`` reflect the new joint angle); panda_mobile (sim → ``PandaMobileHAL``, no
-``reset_to_pose``) gets no service.
+``reset_to_pose``) gets no service. A real HAL never gets one: its reset would move the arm
+outside the safety kernel and keep this single-threaded node from handling an e-stop
+(``test_lifecycle_estop_real_adapters.py``).
 
 Real ``RobotDescription`` + real HAL + real rclpy service round-trip — no mocks (CLAUDE.md
 §1.11). Skips cleanly without ROS/rclpy/mujoco.

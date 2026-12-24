@@ -31,6 +31,9 @@ TARGETS=(
     tests/integration/test_reasoner_async_llm.py
     # #620: a safety latch, a skill result and an abort each reach the LLM as one tick.
     tests/integration/test_reasoner_event_ticks_live.py
+    tests/integration/test_reasoner_operator_hold_live.py
+    # A real robot never acts on its start prompt without a fresh word: every kind and order.
+    tests/integration/test_startup_prompt_live.py
     tests/integration/test_reasoner_vram_pair_refusal.py
     tests/integration/test_reasoner_vram_eviction.py
     tests/integration/test_reasoner_palette_primes_vram_gate.py
@@ -98,12 +101,20 @@ TARGETS=(
     # the colcon overlay for openral_safety / openral_safety_watchdog /
     # openral_human_estop executables, so only this image can run it.
     tests/integration/test_estop_watchdog_graph_live.py
+    # ADR-0140: a stop sent before the kernel runs is repeated until it latches, on both RMWs.
+    tests/integration/test_estop_repeats_until_confirmed_live.py
+    # One reset frees kernel, HAL and runner after a stop whose copies the kernel missed.
+    tests/integration/test_stop_counts_meet_live.py
+    # A stop goes out when ROS has no log folder and the disk is full.
+    tests/integration/test_stop_without_a_log_folder_live.py
     tests/integration/test_safety_status_latched_topic.py
     tests/integration/test_perception_overlay_live_topic.py
     # ADR-0097 place-witness attachment barrier. A bumped revision on an
     # unchanged payload must release the deferred action_applied tick; when it
     # did not, a SUCCESSFUL place aborted its own goal 8 s later.
     tests/integration/test_hal_attachment_barrier_live.py
+    # A MoveIt or gripper-only row reaches the SO-101 HAL completed upstream of the kernel.
+    tests/integration/test_partial_rows_reach_the_so101.py
     # The vision attachment leg heartbeats its set only while every gripper's
     # jaw-position channel is live, and its revision survives a re-activate.
     tests/integration/test_vision_attachment_heartbeat_live.py
@@ -244,6 +255,7 @@ ISOLATED_TARGETS=(
     packages/openral_foxglove_bringup/test/test_layout.py
     packages/openral_hal_node/test/test_lifecycle_estop_real_adapters.py
     packages/openral_hal_node/test/test_lifecycle_estop_safety.py
+    packages/openral_hal_node/test/test_lifecycle_estop_while_inactive.py
     packages/openral_hal_node/test/test_lifecycle_node.py
     packages/openral_hal_node/test/test_lifecycle_slot_group_stop_boundary.py
     packages/openral_hal_node/test/test_mobile_base_helpers.py
@@ -294,6 +306,7 @@ ISOLATED_TARGETS=(
     packages/openral_safety_watchdog/test/test_deadman_watchdog_node_sigint_shape.py
     packages/openral_safety_watchdog/test/test_hardware_estop_node.py
     packages/openral_safety_watchdog/test/test_hardware_estop_node_sigint_shape.py
+    packages/openral_safety_watchdog/test/test_stop_repeater.py
     packages/openral_slam_bringup/test/test_cuvslam_launch.py
     packages/openral_slam_bringup/test/test_depth_height_filter.py
     packages/openral_slam_bringup/test/test_nvblox_launch.py
@@ -302,6 +315,7 @@ ISOLATED_TARGETS=(
     packages/openral_slam_bringup/test/test_slam_toolbox_launch.py
     packages/world_state/test/test_lifecycle_node_image_qos.py
     packages/world_state/test/test_lifecycle_node_sigint_shape.py
+    python/observability/tests/test_dashboard_estop_publisher.py
     tests/integration/test_act_onnx.py
     tests/integration/test_autodetect_dds.py
     tests/integration/test_compose_deploy_sensors.py
@@ -356,6 +370,10 @@ ISOLATED_TARGETS=(
     tests/integration/test_world_state_events_executor.py
     tests/integration/test_world_state_integration.py
     tests/integration/test_world_state_stamped_objects.py
+    # The kernel's own launch tests: under this script a missing dependency fails them.
+    cpp/openral_safety_kernel/test/launch/test_e2e_otel.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_passthrough.py
+    cpp/openral_safety_kernel/test/launch/test_e2e_violation.py
     tests/sim/safety/test_kernel_graded_scaling_approach.py
     tests/sim/safety/test_kernel_h1_self_collision.py
     tests/sim/safety/test_kernel_latency_soak.py

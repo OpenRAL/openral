@@ -11,7 +11,10 @@ CLAUDE.md §1.11 — real schemas + the real ``robots/openarm`` fixture, no mock
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 from openral_core import (
     CapsuleShape,
     ControlMode,
@@ -27,10 +30,13 @@ from openral_core import (
 from openral_core.exceptions import ROSConfigError
 from openral_safety.envelope_loader import (
     collision_params_from_description,
+    compute_intersection,
     ee_link_index_from_collision_params,
 )
 
 from tests.unit.conftest import _CylinderShape
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _two_link_arm() -> RobotDescription:
@@ -398,3 +404,25 @@ def test_ee_link_index_openarm_never_picks_a_mimic_chain() -> None:
     while i is not None and i >= 0:
         assert kinds[i] not in (3, 4), f"mimic link {i} on the EE chain of {ee}"
         i = parent[i]
+
+
+def test_a_columnless_joint_before_a_movable_one_is_refused() -> None:
+    """``joint_type: fixed`` in ``joints`` shifts every later collision column past ``n_dof``.
+
+    The envelope skips such a joint, so the kernel's rows were never wide enough for the
+    model and it checked no commanded pose at all.
+    """
+    raw = yaml.safe_load((_REPO_ROOT / "robots/so101_follower/robot.yaml").read_text())
+    mount = {
+        "name": "mount",
+        "joint_type": "fixed",
+        "parent_link": raw["joints"][0]["parent_link"],
+        "child_link": "mount_plate",
+    }
+    last = RobotDescription.model_validate({**raw, "joints": [*raw["joints"], mount]})
+    params = collision_params_from_description(last)
+    n_dof = compute_intersection(last, None).n_dof
+    assert max(params["collision_dof_index"]) < n_dof
+    first = RobotDescription.model_validate({**raw, "joints": [mount, *raw["joints"]]})
+    with pytest.raises(ROSConfigError, match="fixed_attachments"):
+        collision_params_from_description(first)

@@ -115,6 +115,12 @@ class TestMissingMode:
         with pytest.raises(ROSCapabilityMismatch, match="rizon4"):
             build_hal(_load("rizon4"), mode="real")
 
+    @pytest.mark.parametrize("robot_id", ["franka_panda", "sawyer"])
+    def test_a_simulation_only_robot_is_refused_in_real_mode(self, robot_id: str) -> None:
+        """Its adapter exists but was never run on an arm; every real path builds here."""
+        with pytest.raises(ROSCapabilityMismatch, match="simulation only"):
+            build_hal(_load(robot_id), mode="real", transport={"fci_ip": "172.16.0.2"})
+
     def test_real_only_robot_has_no_sim_hal(self) -> None:
         with pytest.raises(ROSCapabilityMismatch, match="sawyer"):
             build_hal(_load("sawyer"), mode="sim")

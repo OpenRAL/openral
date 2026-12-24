@@ -7,6 +7,8 @@ parallel gripper). Mirrors the in-code `FRANKA_PANDA_REAL_DESCRIPTION`
 the two is guarded by
 [`tests/unit/test_robot_manifests_match_hal_constants.py`](../../tests/unit/test_robot_manifests_match_hal_constants.py).
 
+**Simulation only.** Real hardware is unsupported: OpenRAL has never driven a physical Panda.
+
 ## At a glance
 
 | Field | Value |
@@ -19,11 +21,14 @@ the two is guarded by
 | Supported control modes | `joint_position` |
 | `sdk_kind` | `closed_with_api` (libfranka / FCI under `franka_ros2`; [#56](https://github.com/OpenRAL/openral/issues/56)); the in-code sim baseline `FRANKA_PANDA_DESCRIPTION` keeps `open` |
 | `hal.sim` | `null`: `build_hal` derives `MujocoArmHAL.from_description` from the `sim:` block (`deploy sim`; mujoco_menagerie MJCF) |
-| `hal.real` | `openral_hal.franka_panda_real:FrankaPandaRealHAL` (`deploy run`) |
+| `hal.real` | `openral_hal.franka_panda_real:FrankaPandaRealHAL`; unsupported, `openral deploy run` refuses it |
 
 The synthetic `panda_gripper` joint reports a normalised `[0, 1]` value
 (0 = fully closed, 1 = fully open); `MujocoArmHAL` translates to/from the MJCF
-gripper actuator (`ctrl_range` 0–255) and the two finger qpos.
+gripper actuator (`ctrl_range` 0–255) and the two finger qpos. The real arm's
+`joint_state_broadcaster` does not publish a joint of that name, so
+`FrankaPandaRealHAL.read_state` refuses (`ROSPerceptionStale`) until the
+manifest maps the gripper to a joint the driver reports.
 
 ## Why "physical robot only"
 

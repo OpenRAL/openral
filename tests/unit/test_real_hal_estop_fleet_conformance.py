@@ -53,12 +53,19 @@ _MANIFESTS = sorted(_REPO_ROOT.glob("robots/*/robot.yaml"))
 _OFF_ROBOT_KWARGS: dict[str, object] = {"require_can_links": False}
 
 
+_SIM_ONLY = ("franka_panda", "sawyer")
+
+
 def _real_manifests() -> list[Path]:
-    """Every ``robots/*/robot.yaml`` whose ``hal.real`` is set."""
+    """Every ``robots/*/robot.yaml`` with a supported ``hal.real``.
+
+    ``build_hal`` refuses the simulation-only ones (Franka, Sawyer); their e-stop is covered
+    in ``test_hal_protocol_conformance.py``, which constructs the adapters directly.
+    """
     out = []
     for path in _MANIFESTS:
         desc = RobotDescription.from_yaml(str(path))
-        if desc.hal.real:
+        if desc.hal.real and path.parent.name not in _SIM_ONLY:
             out.append(path)
     return out
 
@@ -76,10 +83,8 @@ def test_the_fleet_is_not_empty() -> None:
     """Guards the glob itself: an empty parametrization would pass vacuously."""
     assert {p.parent.name for p in _REAL} >= {
         "aloha_bimanual",
-        "franka_panda",
         "galaxea_a1",
         "openarm",
-        "sawyer",
         "so100_follower",
         "so101_follower",
         "ur5e",

@@ -220,7 +220,9 @@ class RosControlTransport:
         # Effort is `None` for a joint whose message carried no effort value: an
         # absent channel must stay distinguishable from a zero (unloaded) reading.
         self._latest: dict[str, tuple[float, float, float | None]] = {}
-        self._last_arrival: float = 0.0
+        # `time.monotonic()` of each joint's own newest position: controllers publish
+        # independently, so one arm going quiet must not hide behind the other's messages.
+        self._arrival: dict[str, float] = {}
 
         command_qos = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
@@ -430,33 +432,42 @@ class RosControlTransport:
         publisher.publish(traj)
 
     def state(self) -> dict[str, object]:
-        """Return the newest joint state, projected onto the HAL's joint order.
+        """Return the newest joint state of the joints heard so far, in the HAL's order.
 
-        Includes `name` so a HAL that reorders by name (OpenArm) sees what
-        actually arrived rather than an assumed layout. Positions and velocities
-        of an unheard joint read as 0.0; `effort` is `[]` unless every joint
-        carries a real effort value, so a driver that publishes no effort reads
-        as "no effort channel" rather than as an unloaded gripper.
+        A joint whose position never arrived is left out of `name` and of every
+        channel: a stand-in 0.0 would read as a measured pose. The HAL matches by
+        `name` and refuses a state that lacks one of its joints. `effort` is `[]`
+        unless every listed joint carries a real effort value, so a driver that
+        publishes no effort reads as "no effort channel" rather than as an
+        unloaded gripper.
         """
+        heard = [n for n in self._joint_names if n in self._latest]
         positions: list[float] = []
         velocities: list[float] = []
         efforts: list[float | None] = []
-        for name in self._joint_names:
-            p, v, e = self._latest.get(name, (0.0, 0.0, None))
+        for name in heard:
+            p, v, e = self._latest[name]
             positions.append(p)
             velocities.append(v)
             efforts.append(e)
         complete = [e for e in efforts if e is not None]
         return {
-            "name": list(self._joint_names),
+            "name": heard,
             "position": positions,
             "velocity": velocities,
             "effort": complete if len(complete) == len(efforts) else [],
         }
 
     def last_arrival(self) -> float:
-        """`time.monotonic()` of the newest joint state; 0.0 if none has arrived."""
-        return self._last_arrival
+        """Oldest per-joint `time.monotonic()` arrival; 0.0 until every joint was heard.
+
+        Per joint, not per message: a topic that keeps arriving but omits a joint
+        goes stale, so the HAL refuses the state instead of reading an old or
+        made-up value for it (the rule `InterbotixTransport.last_arrival` has).
+        """
+        if self.missing_joints():
+            return 0.0
+        return min(self._arrival[n] for n in self._joint_names)
 
     # ── ControllerStopSeam ────────────────────────────────────────────────────
 
@@ -795,18 +806,22 @@ class RosControlTransport:
         )
 
     def _on_joint_state(self, msg: Any) -> None:  # noqa: ANN401  # reason: duck-typed sensor_msgs/JointState keeps this module ROS-free at import
-        """Merge one `sensor_msgs/JointState` into the cache, by name."""
+        """Merge one `sensor_msgs/JointState` into the cache, by name.
+
+        A name without a position is skipped: it is not a reading of that joint.
+        """
         names = list(getattr(msg, "name", []))
         positions = list(getattr(msg, "position", []))
         velocities = list(getattr(msg, "velocity", []))
         efforts = list(getattr(msg, "effort", []))
-        for i, name in enumerate(names):
+        now = time.monotonic()
+        for i, name in enumerate(names[: len(positions)]):
             self._latest[str(name)] = (
-                positions[i] if i < len(positions) else 0.0,
+                positions[i],
                 velocities[i] if i < len(velocities) else 0.0,
                 efforts[i] if i < len(efforts) else None,
             )
-        self._last_arrival = time.monotonic()
+            self._arrival[str(name)] = now
 
 
 def _left(deadline: float) -> float:

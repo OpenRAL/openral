@@ -212,8 +212,10 @@ Result<void, Violation> validate(const ChunkView& chunk,
     // against max_ee_speed_m_s and angular speed against
     // max_ee_angular_speed_rad_s.
     const std::size_t per_step = per_row;
-    if (per_step < 6) {
+    if (per_step != 6) {  // a wider row would carry columns nothing below bounds
       Violation v = make_controller_violation(ControllerSubKind::kDimMismatch, "cartesian_twist");
+      v.offending_value = static_cast<double>(per_step);
+      v.limit_value = 6.0;
       return Result<void, Violation>::err(v);
     }
     for (std::uint16_t s = 0; s < chunk.horizon; ++s) {
@@ -250,8 +252,10 @@ Result<void, Violation> validate(const ChunkView& chunk,
     // kPosInfinity (no bound declared) so a robot.yaml that never sets
     // them behaves exactly as before this check existed.
     const std::size_t per_step = per_row;
-    if (per_step < 6) {
+    if (per_step != 6) {  // a wider row would carry columns nothing below bounds
       Violation v = make_controller_violation(ControllerSubKind::kDimMismatch, "body_twist");
+      v.offending_value = static_cast<double>(per_step);
+      v.limit_value = 6.0;
       return Result<void, Violation>::err(v);
     }
     for (std::uint16_t s = 0; s < chunk.horizon; ++s) {
@@ -291,8 +295,10 @@ Result<void, Violation> validate(const ChunkView& chunk,
     // lifecycle_kernel.cpp's apply path uses, so the magnitude checked
     // here matches what actually reaches the HAL.
     const std::size_t per_step = per_row;
-    if (per_step < 6) {
+    if (per_step != 6) {  // a wider row would carry columns nothing below bounds
       Violation v = make_controller_violation(ControllerSubKind::kDimMismatch, "cartesian_delta");
+      v.offending_value = static_cast<double>(per_step);
+      v.limit_value = 6.0;
       return Result<void, Violation>::err(v);
     }
     const bool scaled = chunk.cartesian_delta_scale_size > 0;

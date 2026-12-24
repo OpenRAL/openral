@@ -15,7 +15,8 @@ No mocks (CLAUDE.md §1.11): real rclpy, real colcon-built openral_msgs,
 real opentelemetry-cpp exporter, real FastAPI ASGI receiver. Gated on
 ``rclpy`` / ``openral_msgs`` / ``opentelemetry-proto`` being importable
 — without a sourced ROS env or without the otel proto deps the test
-skips.
+skips, except under ``OPENRAL_TEST_ROS_LIVE=1`` (``scripts/ros_live_tests.sh``),
+where it fails.
 """
 
 from __future__ import annotations
@@ -30,11 +31,12 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("rclpy")
-pytest.importorskip("openral_msgs")
-pytest.importorskip("opentelemetry.proto.collector.trace.v1.trace_service_pb2")
-pytest.importorskip("fastapi")
-pytest.importorskip("uvicorn")
+if not os.environ.get("OPENRAL_TEST_ROS_LIVE"):  # the live lane has these: missing is a failure
+    pytest.importorskip("rclpy")
+    pytest.importorskip("openral_msgs")
+    pytest.importorskip("opentelemetry.proto.collector.trace.v1.trace_service_pb2")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("uvicorn")
 
 # ``Request`` must live at module scope: with ``from __future__ import
 # annotations`` the route's ``request: Request`` hint is a string that
@@ -162,7 +164,7 @@ def _start_kernel(
     """Spawn the C++ safety kernel pointed at our loopback OTLP receiver."""
     import shutil
 
-    if shutil.which("ros2") is None:
+    if shutil.which("ros2") is None and not os.environ.get("OPENRAL_TEST_ROS_LIVE"):
         pytest.skip("ros2 binary not on PATH; source install/setup.bash first")
 
     env = {

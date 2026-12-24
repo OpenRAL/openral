@@ -78,6 +78,7 @@
 
 #include "openral_octomap_bridge/identity_clearing.hpp"
 #include "openral_octomap_bridge/payload_clearing.hpp"
+#include "openral_octomap_bridge/peer_grid.hpp"
 #include "openral_octomap_bridge/self_filter.hpp"
 #include "self_model_params.hpp"
 
@@ -642,9 +643,11 @@ private:
       return;
     }
     const rclcpp::Time state_stamp(state->header.stamp, this->get_clock()->get_clock_type());
-    if ((this->now() - state_stamp).seconds() > attached_timeout_s_) {
-      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                           "attachment state is stale: the held payload stays in the cloud");
+    if (!within_age((this->now() - state_stamp).seconds(), attached_timeout_s_)) {
+      RCLCPP_WARN_THROTTLE(
+          this->get_logger(), *this->get_clock(), 2000,
+          "attachment state is stale or from the future: the held payload stays in "
+          "the cloud");
       return;
     }
     std::vector<SupportPatch> patches;  // the grid bridge's concern, not the cloud's

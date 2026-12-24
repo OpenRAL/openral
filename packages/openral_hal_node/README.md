@@ -52,7 +52,8 @@ addresses. Publishes `/joint_states` + `~/joint_states` and `/openral/action_app
 subscribes `/openral/safe_action`, `/openral/estop`, `/openral/estop_cleared` (the
 kernel's `openral_msgs/EstopCleared` that releases the HAL's own stop latch; one that does not
 cover every stop the HAL holds is refused, ADR-0140) and `/openral/safety_status` (a newer
-latched kernel stop latches the HAL too); mobile bases also publish `/odom`,
+latched kernel stop latches the HAL too). While latched on a stop the kernel has not counted it
+publishes its count on `/openral/stop_held`, which stops the kernel too; mobile bases also publish `/odom`,
 the `odom -> base_link` TF and consume `/cmd_vel`. A lifecycle transition the current
 state lacks (a repeated deactivate) is refused and logged rather than killing the node.
 

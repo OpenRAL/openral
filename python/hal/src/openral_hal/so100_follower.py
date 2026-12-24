@@ -64,7 +64,11 @@ from openral_core.schemas import (
     UrdfAsset,
 )
 
-from openral_hal._base import HALBase, resolve_staleness_limit_s
+from openral_hal._base import (
+    HALBase,
+    refuse_a_row_not_placeable_by_position,
+    resolve_staleness_limit_s,
+)
 from openral_hal._sensor_wiring import with_sensors
 from openral_hal.feetech_torque_watcher import FeetechTorqueWatcher
 from openral_hal.protocol import EStopRecovery
@@ -90,19 +94,6 @@ _SO100_JOINT_NAMES: list[str] = [
     "gripper",
 ]
 
-# ── reset_to_pose ramp tuning ─────────────────────────────────────────────────
-# The real-arm starting-pose ramp (see ``reset_to_pose``). 0.5 rad/s is well
-# under teleop speeds on these servos; the minimum duration keeps micro-moves
-# from finishing instantly. There is no maximum: a giant move stays slow.
-# ponytail: module constants, promote to HAL params if a robot ever needs
-# per-deploy tuning.
-_RESET_MAX_RAD_S = 0.5
-_RESET_MIN_S = 1.0
-_RESET_STEP_HZ = 30.0
-# Below this max joint delta (rad) the arm counts as already at the target
-# and the ramp is skipped entirely.
-_RESET_DEADBAND_RAD = 1e-3
-
 # ── E-stop ────────────────────────────────────────────────────────────────────
 # The SO-100/SO-101 e-stop is an IEC 60204-1 **category 0** stop: torque off on
 # every servo, so the arm goes limp and drops under gravity. It is the
@@ -120,17 +111,20 @@ _TORQUE_ENABLED = 1
 
 # ── Canonical RobotDescription for the SO-100 follower arm ────────────────────
 
+# Joints, base frame and safety equal robots/so100_follower/robot.yaml, except the speed and
+# effort limits, which stay lower here: the manifest's are not measured on this arm
+# (tests/unit/test_incode_descriptions_match_manifests.py).
 SO100_DESCRIPTION = RobotDescription(
     name="so100_follower",
     embodiment_kind=EmbodimentKind.MANIPULATOR,
-    base_frame="so100_base_link",
+    base_frame="base",
     joints=[
         JointSpec(
             name="shoulder_pan",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_base_link",
-            child_link="so100_shoulder_pan_link",
-            position_limits=(-math.pi, math.pi),
+            parent_link="base",
+            child_link="shoulder",
+            position_limits=(-2.0944, 2.0944),
             velocity_limit=math.pi,
             effort_limit=1.5,
             has_torque_sensor=False,
@@ -139,9 +133,9 @@ SO100_DESCRIPTION = RobotDescription(
         JointSpec(
             name="shoulder_lift",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_shoulder_pan_link",
-            child_link="so100_shoulder_lift_link",
-            position_limits=(-math.pi, math.pi),
+            parent_link="shoulder",
+            child_link="upper_arm",
+            position_limits=(-1.7453, 1.7453),
             velocity_limit=math.pi,
             effort_limit=1.5,
             has_torque_sensor=False,
@@ -150,9 +144,9 @@ SO100_DESCRIPTION = RobotDescription(
         JointSpec(
             name="elbow_flex",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_shoulder_lift_link",
-            child_link="so100_elbow_link",
-            position_limits=(-math.pi, math.pi),
+            parent_link="upper_arm",
+            child_link="lower_arm",
+            position_limits=(-1.7453, 1.7453),
             velocity_limit=math.pi,
             effort_limit=1.5,
             has_torque_sensor=False,
@@ -161,9 +155,9 @@ SO100_DESCRIPTION = RobotDescription(
         JointSpec(
             name="wrist_flex",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_elbow_link",
-            child_link="so100_wrist_flex_link",
-            position_limits=(-math.pi, math.pi),
+            parent_link="lower_arm",
+            child_link="wrist",
+            position_limits=(-1.7453, 1.7453),
             velocity_limit=math.pi,
             effort_limit=0.5,
             has_torque_sensor=False,
@@ -172,9 +166,9 @@ SO100_DESCRIPTION = RobotDescription(
         JointSpec(
             name="wrist_roll",
             joint_type=JointType.REVOLUTE,
-            parent_link="so100_wrist_flex_link",
-            child_link="so100_wrist_roll_link",
-            position_limits=(-math.pi, math.pi),
+            parent_link="wrist",
+            child_link="gripper_base",
+            position_limits=(-3.1416, 3.1416),
             velocity_limit=math.pi,
             effort_limit=0.5,
             has_torque_sensor=False,
@@ -182,14 +176,16 @@ SO100_DESCRIPTION = RobotDescription(
         ),
         JointSpec(
             name="gripper",
-            joint_type=JointType.PRISMATIC,
-            parent_link="so100_wrist_roll_link",
-            child_link="so100_gripper_link",
+            joint_type=JointType.REVOLUTE,
+            parent_link="gripper_base",
+            child_link="gripper_finger",
             position_limits=(0.0, 1.0),  # [0=closed, 1=open] normalised
             velocity_limit=1.0,
-            effort_limit=5.0,
+            effort_limit=1.5,
             has_torque_sensor=False,
             actuator_kind="servo",
+            role="gripper",
+            fixed_jaw_link="gripper_base",
         ),
     ],
     end_effectors=[
@@ -206,6 +202,8 @@ SO100_DESCRIPTION = RobotDescription(
         embodiment_tags=["so100_follower"],
     ),
     safety=SafetyEnvelope(
+        workspace_box_min_xyz=(-0.4, -0.4, 0.0),
+        workspace_box_max_xyz=(0.4, 0.4, 0.6),
         max_ee_speed_m_s=0.3,
         max_joint_speed_factor=0.5,
         # Matches the shipped manifests this robot deploys with
@@ -215,20 +213,14 @@ SO100_DESCRIPTION = RobotDescription(
         # --required deadman autostart gate, not the C++ kernel, which parses
         # the field and does not yet consult it (safety-WG item).
         deadman_required=True,
-        # provisional: former schema default, not measured on this rig — see issue #303
-        max_force_n=50.0,
-        max_torque_nm=10.0,
+        max_force_n=10.0,
+        max_torque_nm=3.0,
         max_ee_accel_m_s2=2.0,  # matches both shipped manifests
-        contact_force_threshold_n=30.0,
+        contact_force_threshold_n=5.0,
         self_collision_margin_m=0.0,
         # runner ramp to starting_pose — the former defaults, declared (issue #303)
         starting_pose_max_joint_speed_rad_s=0.5,
         starting_pose_tolerance_rad=0.05,
-        # The in-code gripper is typed prismatic on the normalised [0, 1] jaw
-        # fraction (robots/so100_follower/robot.yaml types it revolute); the
-        # former values, unchanged, in those units.
-        starting_pose_max_joint_speed_m_s=0.5,
-        starting_pose_tolerance_m=0.05,
         joint_state_staleness_limit_s=0.5,  # provisional, mirrors the YAML
     ),
     sdk_kind="open",
@@ -304,9 +296,7 @@ def _joint_values_to_lerobot(step: Sequence[float]) -> dict[str, float]:
 
     THE single unit conversion on the SO-100/101 actuation path — radians →
     degrees for the five arm joints, ``[0, 1]`` → ``[0, 100]`` for the gripper
-    channel. Both ``send_action`` (via ``_action_to_lerobot``) and the
-    ``reset_to_pose`` ramp route through here so a calibration offset or
-    range change can never apply to one path and not the other. Callers
+    channel, used by ``send_action`` via ``_action_to_lerobot``. Callers
     validate ``len(step) == len(_SO100_JOINT_NAMES)``.
     """
     out: dict[str, float] = {}
@@ -414,6 +404,8 @@ class SO100FollowerHAL(HALBase):
         ROSConfigError: At ``connect()`` time if ``lerobot`` is not installed
             and no ``robot`` was injected.
     """
+
+    needs_whole_joint_rows = True
 
     # A proven torque-off keeps the motor bus open for reads only, and
     # ``reset_estop()`` re-arms it holding the present pose (Goal := Present before
@@ -749,90 +741,18 @@ class SO100FollowerHAL(HALBase):
         self._require_connected("send_action")
         self._require_torque_watcher()
         lerobot_action = self._action_to_lerobot(action)
-        self._send_on_bus(lerobot_action, "send_action")
+        self._send_on_bus(lerobot_action)
 
-    def _send_on_bus(self, lerobot_action: dict[str, float], what: str) -> None:
+    def _send_on_bus(self, lerobot_action: dict[str, float]) -> None:
         """One command under the bus lock, refused if an e-stop landed while waiting."""
         with self._bus_lock:
             robot = self._robot
             if not self._connected or robot is None:
-                raise ROSRuntimeError(f"{type(self).__name__}.{what}(): not connected.")
+                raise ROSRuntimeError(f"{type(self).__name__}.send_action(): not connected.")
             try:
                 robot.send_action(lerobot_action)
             except Exception as exc:
-                raise ROSRuntimeError(f"{what}() failed: {exc}") from exc
-
-    def reset_to_pose(self, pose: list[float]) -> None:
-        """Ramp the real arm to ``pose`` with a slow linear interpolation.
-
-        The real-hardware counterpart of the sim arms' ``qpos`` snap
-        (``_mujoco_arm.reset_to_pose``): the ``rskill_runner_node`` calls the
-        HAL's ``/openral/<robot>/reset_to_pose`` service before the first
-        inference tick so the VLA starts from its manifest ``starting_pose``
-        instead of wherever the arm was left. A snap is fine for a simulator;
-        on real Feetech servos an instantaneous position command is a violent
-        full-speed move, so this interpolates current → target at
-        ``_RESET_STEP_HZ`` with the per-joint speed capped by
-        ``_RESET_MAX_RAD_S`` (never shorter than ``_RESET_MIN_S``; a large
-        move takes as long as the speed cap needs, it is never sped up).
-
-        Args:
-            pose: Target joint positions in manifest order — radians for the
-                five arm joints, ``[0, 1]`` for the gripper channel (the same
-                contract as ``read_state`` / ``send_action``).
-
-        Raises:
-            ROSRuntimeError: If not connected (or a bus write fails mid-ramp).
-            ROSConfigError: If ``pose`` length doesn't match the joint count,
-                or a value is non-finite or outside the active manifest's
-                ``position_limits`` (checked before the first bus write).
-
-        Example:
-            >>> # hal.connect()
-            >>> # hal.reset_to_pose([-0.115, -1.79, 1.57, 1.03, 0.10, 0.02])
-        """
-        self._require_connected("reset_to_pose")
-        n = len(_SO100_JOINT_NAMES)
-        if len(pose) != n:
-            raise ROSConfigError(
-                f"reset_to_pose expects {n} values (SO-100 joint order); got {len(pose)}."
-            )
-        # The ResetToPose contract promises joint-limit protection; refuse
-        # (never clip) against the loaded manifest, so so101 gets its own limits.
-        limits = {j.name: j.position_limits for j in self.description.joints}
-        for name, value in zip(_SO100_JOINT_NAMES, pose, strict=True):
-            lim = limits.get(name)
-            if lim is None or not math.isfinite(value) or not lim[0] <= value <= lim[1]:
-                raise ROSConfigError(
-                    f"reset_to_pose: {name}={value} outside position_limits {lim} "
-                    f"of {self.description.name!r}; refusing to move."
-                )
-
-        current = self.read_state().position
-        deltas = [t - c for t, c in zip(pose, current, strict=True)]
-        max_delta = max(abs(d) for d in deltas)
-        if max_delta < _RESET_DEADBAND_RAD:
-            return  # already there — no motion
-
-        # ponytail: fixed-rate linear ramp; per-joint trapezoids if anyone
-        # ever needs smoother-than-gentle. The gripper channel is [0, 1] not
-        # radians, so the shared speed cap treats a full gripper stroke like
-        # a 1-rad joint move — conservative, never fast.
-        duration_s = max(max_delta / _RESET_MAX_RAD_S, _RESET_MIN_S)
-        steps = max(math.ceil(duration_s * _RESET_STEP_HZ), 1)
-        log.info(
-            "hal.reset_to_pose.ramp",
-            robot="so100_follower",
-            max_delta_rad=round(max_delta, 3),
-            duration_s=round(duration_s, 2),
-            steps=steps,
-        )
-        for i in range(1, steps + 1):
-            alpha = i / steps
-            waypoint = [c + d * alpha for c, d in zip(current, deltas, strict=True)]
-            self._require_torque_watcher()
-            self._send_on_bus(_joint_values_to_lerobot(waypoint), "reset_to_pose")
-            time.sleep(1.0 / _RESET_STEP_HZ)
+                raise ROSRuntimeError(f"send_action() failed: {exc}") from exc
 
     def estop(self) -> None:
         """Trigger an emergency stop: drop the connection, cut torque on every servo, raise.
@@ -1124,7 +1044,10 @@ class SO100FollowerHAL(HALBase):
         chunk (``joint_targets[0]``).
 
         Raises:
-            ROSConfigError: If mode is unsupported or targets are missing.
+            ROSConfigError: If mode is unsupported, targets are missing, or
+                ``joint_names`` does not name every joint in bus order (the
+                step is read by position: a joint it leaves out would be
+                driven to its 0.0 padding).
         """
         if action.control_mode != ControlMode.JOINT_POSITION:
             raise ROSConfigError(
@@ -1139,4 +1062,5 @@ class SO100FollowerHAL(HALBase):
             raise ROSConfigError(
                 f"action.joint_targets[0] has {len(step)} values; SO-100 has {n} joints."
             )
+        refuse_a_row_not_placeable_by_position(action, list(_SO100_JOINT_NAMES), "SO100FollowerHAL")
         return _joint_values_to_lerobot(step)

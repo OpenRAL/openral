@@ -99,9 +99,9 @@ in-code `*_DESCRIPTION` mirrors, kept for direct construction in tests.
 | Robot (`robots/<id>`) | Sim | Real |
 | --- | --- | --- |
 | `so100_follower`, `so101_follower` | `SO100DigitalTwin`, `SO100MujocoHAL` | `SO100FollowerHAL` |
-| `franka_panda` | MuJoCo twin | `FrankaPandaRealHAL` (`franka_ros2` / FCI) |
+| `franka_panda` | MuJoCo twin | unsupported (`FrankaPandaRealHAL`, `franka_ros2` / FCI, never run) |
 | `ur5e`, `ur10e` | MuJoCo twin | `UR5eRealHAL`, `UR10eRealHAL` (`ur_robot_driver`) |
-| `sawyer` | MetaWorld scene adapter, no twin | `SawyerRealHAL` |
+| `sawyer` | MetaWorld scene adapter, no twin | unsupported (`SawyerRealHAL`, never run) |
 | `aloha_bimanual` | `AlohaMujocoHAL` (gym-aloha MJCF) | `AlohaHAL` (never run on a rig) |
 | `aloha_agilex` | RoboTwin SAPIEN sidecar; manifest-driven twin | none |
 | `galaxea_a1` | manifest-driven twin | `GalaxeaA1HAL` (sidecar) |
@@ -213,6 +213,12 @@ after `reset_estop()` succeeds; `RESTART_REQUIRED` adapters reject
 `/openral/estop_cleared` and need a fresh lifecycle start and alignment — the
 procedure is in each `robots/<robot>/README.md` under "E-stop and recovery".
 
+The node listens to `/openral/estop` from the start of `configure` until `cleanup`, not only
+while active: a configured or deactivated HAL is still connected and may hold torque. A stop
+that arrives while `connect()` runs is applied right after it. A release that arrives while
+the node is not active is held (`openral_hal.estop_clear_held`) and applied on the next
+`activate`, unless another stop came in between.
+
 ### SO-100/SO-101: torque off when the HAL process dies
 
 `estop()` and `disconnect()` cut torque from inside the HAL process, so a
@@ -227,8 +233,9 @@ it). It waits on the HAL's `pidfd` and on a stdin pipe from the HAL:
 | --- | --- |
 | HAL process dies (any signal, OOM) | open the port (the kernel closed the HAL's fd), `Torque_Enable=0` per servo with 5 tries each, read back, log `hal.torque_watcher.torque_off` (or `..._unproven`), exit 0 only if every servo reads 0 |
 | `disconnect()` / `estop()` proved torque off | HAL sends `q`: the watcher exits without touching the bus (`hal.torque_watcher.clean_exit`) |
-| `disconnect()` raised, or `estop()` was unacknowledged | HAL closes the pipe without `q`: the watcher runs its own torque-off pass (fail closed) |
-| The watcher itself exits while the HAL runs | the HAL checks it before every bus write (`send_action`, each `reset_to_pose` waypoint) and e-stops (`hal.torque_watcher.lost`, torque off, `ROSEStopRequested`) |
+| `disconnect()` raised, or `estop()` was unacknowledged | HAL closes its bus and sends `c`: the watcher runs its own torque-off pass (fail closed). The HAL stays up to report the stop, and is killed only if it still holds the port |
+| The HAL drops the pipe without a byte while still running | SIGKILL the HAL (`hal.torque_watcher.killing_hal`), then the torque-off pass. Left alive it could command the servos again. A program that throws away a connected `SO100FollowerHAL` without `disconnect()` is killed this way too |
+| The watcher itself exits while the HAL runs | the HAL checks it before every bus write (`send_action`) and e-stops (`hal.torque_watcher.lost`, torque off, `ROSEStopRequested`) |
 
 The watcher writes nothing but `Torque_Enable=0`. The HIL bound from SIGKILL to
 every servo reading back `Torque_Enable=0` is 1 s
@@ -245,6 +252,53 @@ An STS3215 enabling torque drives to its
 `Goal_Position` register, which reads 0 after power-up. `connect()` wraps the bus's `enable_torque` so each servo first gets
 `Goal_Position := Present_Position`, read back, and refuses the torque-on on a
 mismatch.
+
+## A joint nobody reported is not read as 0.0
+
+`RosControlHAL.read_state` (UR, Franka, Sawyer, OpenArm, dual Rizon, Unitree) returns a pose
+only when every joint in the manifest has its own fresh reading. It raises
+`ROSPerceptionStale`, naming the joints, until each one has been heard, and again when one
+joint goes quiet for longer than `safety.joint_state_staleness_limit_s` while the others keep
+arriving.
+
+On `franka_panda` and `sawyer` this refuses every read today. Their manifests carry a
+synthetic gripper joint (`panda_gripper`, `right_gripper`) that the arm's
+`joint_state_broadcaster` does not publish; it used to read as 0.0. Neither has been run on
+hardware, so both are supported in simulation only: `openral deploy run`, the deploy launch and
+`build_hal(mode="real")` (so the HAL node on configure) refuse them (`HALBase.real_unsupported`). To bring one up on your own arm, map the gripper to
+a joint the driver reports and point `hal.real` at a subclass that sets
+`real_unsupported = None`.
+
+## Partial rows are refused on real hardware
+
+An action row is always full width; `Action.joint_names` says which joints it commands and
+the other columns are zero padding (ADR-0102). The MuJoCo twins and `UnitreeHgRealHAL` hold
+the joints a row leaves out. The other real HALs (UR5e/UR10e, Franka, Sawyer, OpenArm, dual
+Rizon, SO-100/101, ALOHA, Galaxea A1) read the row by position and cannot hold a joint, so
+`send_action` raises `ROSConfigError` for a row that leaves out, repeats or misnames a joint,
+and nothing is sent. The names may come in any order: the columns are always in robot order.
+UR, Franka, Sawyer, SO-100/101 and ALOHA also refuse one slot of a multi-slot tick.
+
+For every one of those (`HALBase.needs_whole_joint_rows`, also of a `ComposedHAL` part) the
+skill runner completes such a row before it reaches the safety kernel, so the kernel checks
+the row the motors get and the HAL's refusal is a backstop. A MoveIt move, a move home and a
+gripper-only ramp then hold the joints they leave out (`openral_runner.HeldJoints`,
+`joint_position` rows only):
+
+- at the last position the runner commanded and the HAL acknowledged;
+- at the fresh measured position when there is none: nothing sent yet, or an e-stop, its
+  release, an operator jog or a HAL restart since;
+- at the measured position, at the start of a goal, for an arm joint that is no longer where
+  it was commanded (`safety.starting_pose_tolerance_*`). A gripper keeps its command, so a
+  held object stays held.
+
+The base joints of a mobile robot are left out: a base takes twists, not positions.
+
+The runner refuses the row, publishing nothing and failing the goal with the reason, when the
+joint state is stale or lacks the joint, when the joint rests outside its limits, or when its
+last command is not one known joint position (another control mode, a chunk whose rows differ,
+a tick that was never acknowledged). A slot group (`tick_group_size` > 1) is not completed: the
+HAL composes it and needs every joint in one of its slots.
 
 ## Pairing with the ROS 2 lifecycle node
 

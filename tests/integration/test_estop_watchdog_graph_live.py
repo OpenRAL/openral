@@ -292,7 +292,8 @@ def _clear_safety_status(probe: _Probe) -> Any:
     refresh looks like and must not release anything, and a sample older than
     its liveness window is ignored as unknown. So this publishes what the real
     kernel emits: ``latched=True`` (the stop registered), then ``latched=False``
-    (the operator's ``/openral/estop_reset`` landed), each stamped now.
+    (the operator's ``/openral/estop_reset`` landed), each stamped now and with a stop count
+    past every earlier one, which is what ends the sources' repeats (``StopRepeater``).
     """
     from openral_msgs.msg import SafetyStatus
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
@@ -307,11 +308,13 @@ def _clear_safety_status(probe: _Probe) -> Any:
         ),
     )
     probe.spin_for(0.5)  # let the deadman's subscription match
+    epoch = time.time_ns() // 1000  # seeded as the kernel does
     for latched in (True, False):
         msg = SafetyStatus()
         msg.latched = latched
         msg.drop_reason = SafetyStatus.DROP_NONE
         msg.detail = "integration test recovery"
+        msg.stop_epoch = epoch
         msg.header.stamp = probe.node.get_clock().now().to_msg()
         pub.publish(msg)
         probe.spin_for(0.3)

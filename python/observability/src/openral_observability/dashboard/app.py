@@ -38,6 +38,9 @@ import os
 import re
 import shutil
 import socket
+import subprocess
+import sys
+import tempfile
 import time
 import uuid
 import zlib
@@ -64,6 +67,8 @@ from openral_core import (
     robot_secret_path,
 )
 from openral_core.robot_ui import CORRELATION_ID_PATTERN
+from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_core.stop_epoch import StopAcknowledgement
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
     ExportLogsServiceResponse,
@@ -78,6 +83,11 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
 )
 
 from openral_observability.dashboard.bridge_relay import BridgeRelay
+from openral_observability.dashboard.estop_publisher import (
+    KERNEL_NODE,
+    hal_nodes,
+    stop_receivers,
+)
 from openral_observability.dashboard.remote_auth import (
     ROLE_RANK,
     Principal,
@@ -215,6 +225,35 @@ def _in_background(coro: Awaitable[None]) -> None:
     task: asyncio.Task[None] = asyncio.ensure_future(coro)
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
+# Runs a command that the kernel ends with this dashboard. A wrapper, not a ``preexec_fn``: that
+# may deadlock beside rclpy's threads. ``prctl`` is Linux only; elsewhere the command just runs.
+_TIED_EXEC = """
+import ctypes, os, signal, sys
+try:
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG; exec keeps it
+except (AttributeError, OSError):
+    pass
+if os.getppid() != int(sys.argv[1]):
+    sys.exit(1)  # the dashboard went before the call above
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+async def _spawn_tied(*argv: str, stdout: int, stderr: int) -> asyncio.subprocess.Process:
+    """Start a ``ros2`` / ``openral`` command that must not act once the dashboard is gone.
+
+    A reset, jog, prompt, skill goal or announcement may wait for its receiver. Left behind by
+    a dashboard that stopped, crashed or was killed, it would act whenever one appears: release
+    or move a robot nobody is watching. So it dies with the dashboard, by SIGKILL, which also
+    never cancels a skill goal that was accepted already: that one belongs to the runner.
+    An E-STOP is the exception, see ``_spawn_estop_pub``.
+    """
+    return await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-S", "-c", _TIED_EXEC, str(os.getpid()), *argv,
+        stdout=stdout, stderr=stderr,
+    )  # fmt: skip
 
 
 # Regex to extract the goal ID from `ros2 action send_goal` stdout.
@@ -535,7 +574,7 @@ async def _prompt_response(
     openral = shutil.which("openral")
     if openral is None:
         return _error(503, "`openral` not on PATH; source the workspace install first")
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         openral,
         "prompt",
         "--topic",
@@ -594,7 +633,7 @@ async def _estop_reset_response(
     ros2 = shutil.which("ros2")
     if ros2 is None:
         return _error(503, "`ros2` not on PATH; source the workspace install first")
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         ros2,
         "service",
         "call",
@@ -625,7 +664,7 @@ async def _estop_reset_response(
     # Trigger response renders as `success=True/False, message='…'`.
     accepted = "success=True" in stdout
     if accepted and not _released_since(store, generation):
-        return _stale_release_response(stdout, await _relatch(estop))
+        return _stale_release_response(stdout, await _relatch(estop, store))
     return JSONResponse(
         {
             "ok": accepted,
@@ -645,7 +684,7 @@ def _jog_owner(principal: Principal, client_ip: str) -> str:
 _RELATCH_UNCONFIRMED = " — stopping the robot again was NOT confirmed: press the independent E-STOP"
 
 
-async def _relatch(estop: Any = None) -> str:
+async def _relatch(estop: Any = None, store: Any = None) -> str:
     """Stop again: a release the kernel accepted was not carried through (#847 review).
 
     A newer stop may have reached the kernel first, so the release cleared it there; or the
@@ -653,10 +692,7 @@ async def _relatch(estop: Any = None) -> str:
     runner stay latched. Returns ``""`` when the stop was sent, else a note for the error
     that the operator must stop the robot themselves (#877 review).
     """
-    if estop is not None and estop.available:
-        estop.trigger()
-        return ""
-    resp = await _estop_trigger_response()
+    resp = await _send_estop(estop, store=store)
     return "" if resp.status_code == http.HTTPStatus.OK else _RELATCH_UNCONFIRMED
 
 
@@ -704,7 +740,7 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         try:
             answer = await asyncio.to_thread(estop.jog_session, service, session_id, 15.0)
         except TimeoutError:
-            note = await _relatch(estop) if service == "/openral/jog_start" else ""
+            note = await _relatch(estop, store) if service == "/openral/jog_start" else ""
             return _error(
                 504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
             ), ""
@@ -717,7 +753,7 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         ros2 = shutil.which("ros2")
         if ros2 is None:
             return _error(503, "`ros2` not on PATH; source the workspace install first"), ""
-        proc = await asyncio.create_subprocess_exec(
+        proc = await _spawn_tied(
             ros2,
             "service",
             "call",
@@ -732,7 +768,7 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         except TimeoutError:
             proc.kill()
             await proc.wait()
-            note = await _relatch(estop) if service == "/openral/jog_start" else ""
+            note = await _relatch(estop, store) if service == "/openral/jog_start" else ""
             return _error(
                 504, f"{service} timed out after 15 s — is the jog enabled on the kernel?{note}"
             ), ""
@@ -747,10 +783,10 @@ async def _jog_service_response(  # noqa: PLR0911  # reason: one return per outc
         new_id = match.group(1) if accepted and match else ""
         stdout = _JOG_SESSION_ID.sub("session_id='<held by the dashboard>'", stdout)
     if accepted and service == "/openral/jog_start" and not new_id:
-        note = await _relatch(estop)
+        note = await _relatch(estop, store)
         return _error(502, f"{service} returned no session id: {stdout!r}{note}"), ""
     if accepted and service == "/openral/jog_start" and not _released_since(store, generation):
-        return _stale_release_response(stdout, await _relatch(estop)), ""
+        return _stale_release_response(stdout, await _relatch(estop, store)), ""
     return JSONResponse(
         {
             "ok": accepted,
@@ -790,7 +826,7 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
         payload = json.dumps(
             {"session_id": session_id, "joint": joint, "delta": delta, "step_id": step_id}
         )
-        proc = await asyncio.create_subprocess_exec(
+        proc = await _spawn_tied(
             ros2,
             "topic",
             "pub",
@@ -830,56 +866,411 @@ async def _jog_step_response(  # noqa: PLR0911  # reason: one return per outcome
     )
 
 
-async def _estop_trigger_response() -> JSONResponse:
+#: ``ros2`` graph queries look for themselves. The ROS daemon answers from its own view, which
+#: was seen to list dead nodes and miss a kernel that had just started.
+_NO_DAEMON = ("--no-daemon", "--spin-time", "2")
+
+#: How long an E-STOP is repeated for the safety kernel before it answers "not confirmed".
+#: A kernel that was latched already answers with its 1 Hz status, so well over a second.
+_ESTOP_CONFIRM_S = 2.5
+_ESTOP_CONFIRM_POLL_S = 0.1
+_ESTOP_ACK_LOOKS = 10
+#: The same for the ``ros2`` shell-out, whose publisher and graph query each start cold.
+_ESTOP_SHELL_CONFIRM_S = 10.0
+#: How long the shell-out goes on publishing once the kernel is listed: its publisher may match
+#: the kernel a moment after the graph query names it.
+_ESTOP_SHELL_REPEAT_S = 1.0
+#: How long the shell-out's publisher waits for a first subscriber, longer than any press waits
+#: for it: only one left behind by a dashboard that is gone gets there.
+_ESTOP_LEFTOVER_WAIT_S = 20.0
+
+
+def _estop_missing(receivers: list[str], robot_hal: str | None) -> list[str]:
+    """The nodes that must have received an E-STOP and are not among its ``receivers``.
+
+    Always the safety kernel. A HAL alone does not confirm a stop: it latches on a stop the
+    kernel never counted, so the kernel stays unlatched and no later release covers that HAL
+    (``openral_core.stop_epoch``). And ``robot_hal``, the named robot's HAL, when the dashboard
+    was started for one (``--robot``): robot ids share ROS domains, so a kernel alone may be
+    another robot's.
+    """
+    return [name for name in (KERNEL_NODE, robot_hal) if name and name not in receivers]
+
+
+def _estop_unconfirmed(receivers: list[str], missing: list[str]) -> JSONResponse:
+    """503: the stop was published, but ``missing`` is not known to have heard it.
+
+    Nothing missing: the kernel is subscribed, but its status never showed the stop.
+
+    Never "failed": discovery may be slow and the stop may still land. What to do comes first:
+    the console cuts an error at 200 characters.
+    """
+    domain = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
+    return JSONResponse(
+        {
+            "ok": False,
+            "accepted": False,
+            "receivers": receivers,
+            "missing": missing,
+            "acknowledged": False,
+            "error": "E-STOP NOT CONFIRMED: assume the robot moves, use its hardware E-stop. "
+            + (
+                f"Not on ROS_DOMAIN_ID={domain}: {', '.join(missing)}. "
+                f"Received by: {', '.join(receivers) or 'none'}."
+                if missing
+                else f"{KERNEL_NODE} is on ROS_DOMAIN_ID={domain} but did not report the stop."
+            ),
+        },
+        status_code=503,
+    )
+
+
+class _EstopAck:
+    """Whether the safety kernel acknowledged one E-STOP, on ``/openral/safety_status``.
+
+    Made before the first copy is published; the rule is ``StopAcknowledgement``.
+    """
+
+    def __init__(self, store: TelemetryStore | None) -> None:
+        self._store = store if store is not None and store.safety_status_feed else None
+        self._ack = None if self._store is None else StopAcknowledgement(self._store.kernel_status)
+
+    @property
+    def expected(self) -> bool:
+        """False when nothing here listens to the kernel: then being subscribed must do."""
+        return self._store is not None
+
+    def received(self) -> bool:
+        """True once a status newer than the press shows a stop the kernel counted."""
+        if self._store is None or self._ack is None:
+            return False
+        return self._ack.by(self._store.kernel_status)
+
+
+def _estop_confirmed(receivers: list[str], ack: _EstopAck) -> JSONResponse:
+    """200: the kernel acknowledged the stop, or received it and nothing here hears its answer."""
+    return JSONResponse(
+        {
+            "ok": True,
+            "accepted": True,
+            "receivers": receivers,
+            "acknowledged": ack.expected,
+            "detail": "the safety kernel reports the robot stopped"
+            if ack.expected
+            else "E-STOP sent and received by the safety kernel; received, not acknowledged: "
+            "this dashboard has no safety status feed to show the kernel's answer",
+        }
+    )
+
+
+async def _send_estop(
+    estop: Any = None, robot_hal: str | None = None, store: TelemetryStore | None = None
+) -> JSONResponse:
+    """Publish ``/openral/estop`` and answer 200 only when the safety kernel acknowledged it.
+
+    The acknowledgement is the kernel's own status (``_EstopAck``). Without a status feed,
+    the kernel being subscribed is all there is to know: 200 with ``acknowledged`` false. With
+    ``robot_hal`` the named robot's HAL must be there too (``_estop_missing``). The stop
+    goes out either way: it is never withheld from a graph that may be another robot's.
+
+    The publish comes first and is never held back by the check. The topic is VOLATILE and a
+    receiver may be discovered late, so the stop is published again until it is confirmed (it
+    is a latch: repeats are harmless). Not within ``_ESTOP_CONFIRM_S``: ``_estop_unconfirmed``,
+    which names who did receive it. A publisher that is missing or raises falls back to the
+    shell-out.
+    """
+    ack = _EstopAck(store)  # a lock-free read
+    sent = False
+    if estop is not None and estop.available:
+        try:
+            sent = estop.trigger()
+        except Exception as exc:  # reason: rclpy raises untyped RCLErrors; a stop has a fallback
+            with contextlib.suppress(Exception):  # a full disk under stdout: the stop goes on
+                _logger.error("dashboard.estop_publish_failed", error=str(exc))
+    if not sent:
+        return await _estop_trigger_response(robot_hal, ack)
+    deadline = time.monotonic() + _ESTOP_CONFIRM_S
+    try:
+        while True:
+            acked = ack.received()
+            receivers = estop.stop_receivers()
+            if acked:  # it received it, whether or not discovery names it yet
+                receivers = sorted({*receivers, KERNEL_NODE})
+            missing = _estop_missing(receivers, robot_hal)
+            if not missing and acked:
+                return _estop_confirmed(receivers, ack)
+            estop.trigger()
+            if not missing and not ack.expected:
+                return _estop_confirmed(receivers, ack)
+            if time.monotonic() >= deadline:
+                break
+            # Repeat at 10 Hz, but look for the acknowledgement more often.
+            for _ in range(_ESTOP_ACK_LOOKS):
+                await asyncio.sleep(_ESTOP_CONFIRM_POLL_S / _ESTOP_ACK_LOOKS)
+                if not acked and ack.received():
+                    break
+    except Exception as exc:  # reason: as above; the first publish went out
+        with contextlib.suppress(Exception):
+            _logger.error("dashboard.estop_confirm_failed", error=str(exc))
+        return await _estop_trigger_response(robot_hal, ack)
+    _logger.error(
+        "dashboard.estop_unconfirmed",
+        domain=os.environ.get("ROS_DOMAIN_ID", ""),
+        receivers=receivers,
+        missing=missing,
+    )
+    return _estop_unconfirmed(receivers, missing)
+
+
+async def _estop_receivers_from_cli(ros2: str) -> list[str]:
+    """The kernel / HAL nodes ``ros2 topic info --verbose`` lists on ``/openral/estop``.
+
+    One query of about 3 s: the caller asks again until the kernel is there.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        ros2,
+        "topic",
+        "info",
+        "--verbose",
+        *_NO_DAEMON,
+        "/openral/estop",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env={**os.environ, **writable_ros_log_dir()},
+    )
+    try:
+        stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return []
+    # Publishers are listed first, and the kernel and HAL publish the topic too.
+    _, _, subscribers = stdout_b.decode("utf-8", errors="replace").partition("Subscription count:")
+    return stop_receivers(re.findall(r"^Node name: (\S+)", subscribers, re.MULTILINE))
+
+
+def _spawn_estop_pub(ros2: str, output: int) -> subprocess.Popen[bytes]:
+    """Start ``ros2 topic pub`` on ``/openral/estop``, 10 Hz, both its phases bounded.
+
+    A stop still on its way is the one shell-out that outlives the dashboard: the operator
+    pressed it, and a stop that arrives late is safe while one that is lost is not. So it gets
+    its own session (Ctrl+C in the dashboard's terminal does not reach it) and writes to
+    ``output`` (``_estop_pub_log``): a pipe breaks with the dashboard, and ros2cli prints before
+    each publish, so it would end with the stop unsent. Nor is it an asyncio child, which the event
+    loop kills as it goes. It ends by itself: ``_ESTOP_LEFTOVER_WAIT_S`` for a first
+    subscriber, then 200 copies in 20 s. A robot started later is not stopped by an old press.
+    """
+    return subprocess.Popen(
+        [
+            ros2,
+            "topic",
+            "pub",
+            # CRITICAL: a fresh publisher must WAIT for a subscriber to be discovered before
+            # publishing, or the e-stop message is silently lost to the discovery race and the
+            # robot never stops (observed live). Any subscriber satisfies -w 1, so the first
+            # copy leaves as early as it can reach anything; the repeats are for later ones.
+            "-w",
+            "1",
+            "--max-wait-time-secs",
+            str(_ESTOP_LEFTOVER_WAIT_S),
+            "--times",
+            "200",
+            "--rate",
+            "10",
+            "/openral/estop",
+            "std_msgs/msg/Empty",
+            "{}",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        # Its "publishing #1" is read live; and rcl refuses to start without a log folder.
+        env={**os.environ, **writable_ros_log_dir(), "PYTHONUNBUFFERED": "1"},
+    )
+
+
+#: More than the publisher ever prints (``--times 200``).
+_ESTOP_PUB_LOG_BYTES = 65536
+
+
+def _estop_pub_log() -> int:
+    """Where an E-STOP publisher writes: memory, else nowhere, never a disk.
+
+    ros2cli prints before each publish, so one line a full disk refuses is a stop not sent.
+    The space is taken here for the same reason. Written nowhere, its publishing is not proven
+    (``_estop_pub_started``).
+    """
+    log = -1
+    try:
+        if hasattr(os, "memfd_create"):  # not in every build of Python on Linux
+            log = os.memfd_create("openral-estop-pub")
+        else:
+            with tempfile.TemporaryFile(dir="/dev/shm") as file:  # reason: memory
+                log = os.dup(file.fileno())
+        if os.pwrite(log, bytes(_ESTOP_PUB_LOG_BYTES), 0) == _ESTOP_PUB_LOG_BYTES:
+            return log
+    except OSError:
+        pass  # no memory for it either
+    if log >= 0:
+        os.close(log)
+    return os.open(os.devnull, os.O_RDWR)
+
+
+def _estop_pub_output(output: int) -> str:
+    # Not read(): the publisher shares the file's offset.
+    try:
+        written = os.pread(output, _ESTOP_PUB_LOG_BYTES, 0).strip(b"\0")
+        return written.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+async def _estop_pub_started(pub: subprocess.Popen[bytes], output: int, timeout_s: float) -> bool:
+    """Wait until ``pub`` published its first copy (or ended); ``False`` when it has not."""
+    deadline = time.monotonic() + timeout_s
+    while "publishing #" not in _estop_pub_output(output) and pub.poll() is None:
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.02)
+    return True
+
+
+async def _estop_trigger_response(  # noqa: PLR0912  # reason: one branch per outcome
+    robot_hal: str | None = None, ack: _EstopAck | None = None
+) -> JSONResponse:
     """Trigger a graph-wide safety e-stop by publishing to ``/openral/estop``.
 
     The C++ safety kernel AND every HAL subscribe to this ``std_msgs/Empty``
     topic and latch immediately, dropping every in-flight and future chunk
     until ``/openral/estop_reset``. No rclpy node here, so it shells out to
-    ``ros2 topic pub``, published a few times since a freshly-spawned
-    publisher must first discover the subscribers; e-stop is idempotent (a
-    latch), so repeats are harmless and this beats the discovery race.
+    ``ros2 topic pub``, which goes on publishing (a latch: repeats are harmless) until
+    ``ros2 topic info`` lists the safety kernel (and ``robot_hal``) among the subscribers and
+    for ``_ESTOP_SHELL_REPEAT_S`` after that; with a status feed (``ack``), until the kernel
+    acknowledged the stop. Only then the answer is 200; otherwise, after
+    ``_ESTOP_SHELL_CONFIRM_S``, it is ``_estop_unconfirmed``.
     """
+    ack = ack or _EstopAck(None)
     ros2 = shutil.which("ros2")
     if ros2 is None:
-        return _error(503, "`ros2` not on PATH; source the workspace install first")
+        return _error(
+            503,
+            "E-STOP NOT SENT: `ros2` not on PATH; source the workspace install first. "
+            "Use the robot's hardware E-stop.",
+        )
+    deadline = time.monotonic() + _ESTOP_SHELL_CONFIRM_S
+    output = -1
+    try:
+        output = _estop_pub_log()
+        pub = _spawn_estop_pub(ros2, output)
+    except OSError as exc:  # no process or file handle left on this computer
+        if output >= 0:
+            os.close(output)
+        return _error(503, f"E-STOP NOT SENT: use the robot's hardware E-stop. {exc}")
+    receivers: list[str] = []
+    going_away = False
+    try:
+        while True:
+            # One short look can miss a node an earlier one found: all of this press count.
+            receivers = sorted({*receivers, *await _estop_receivers_from_cli(ros2)})
+            acked = ack.received()
+            if acked:
+                receivers = sorted({*receivers, KERNEL_NODE})
+            missing = _estop_missing(receivers, robot_hal)
+            if acked and not missing:
+                return _estop_confirmed(receivers, ack)
+            if pub.poll() == 0:  # published them all: go on until the kernel is known
+                pub = _spawn_estop_pub(ros2, output)
+            started = not missing and await _estop_pub_started(
+                pub, output, max(1.0, deadline - time.monotonic())
+            )
+            if started and not ack.expected:
+                await asyncio.sleep(0 if pub.poll() == 0 else _ESTOP_SHELL_REPEAT_S)
+                if not pub.poll():
+                    return _estop_confirmed(receivers, ack)
+            if pub.poll():
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "E-STOP NOT CONFIRMED: ros2 topic pub /openral/estop failed. "
+                        "Use the robot's hardware E-stop.",
+                        "returncode": pub.returncode,
+                        "stderr": _estop_pub_output(output).strip(),
+                    },
+                    status_code=502,
+                )
+            if time.monotonic() >= deadline:
+                # Listed, yet our publisher matched nothing: the kernel did not hear it.
+                if not missing and not started:
+                    missing = [KERNEL_NODE]
+                return _estop_unconfirmed(receivers, missing)
+            await asyncio.sleep(0.2)
+    except asyncio.CancelledError:  # the dashboard is shutting down: the stop goes on without it
+        going_away = True
+        raise
+    finally:
+        if pub.poll() is None and not going_away:
+            pub.terminate()
+            await asyncio.to_thread(pub.wait)
+        os.close(output)
+
+
+#: How long a reset, prompt, jog or skill waits for the named robot's HAL to be discovered.
+_ROBOT_SEEN_WAIT_S = 1.0
+
+
+async def _hal_nodes_from_cli() -> list[str]:
+    """The robot HALs ``ros2 node list`` finds; empty without ``ros2`` or an answer in 5 s."""
+    ros2 = shutil.which("ros2")
+    if ros2 is None:
+        return []
     proc = await asyncio.create_subprocess_exec(
         ros2,
-        "topic",
-        "pub",
-        # CRITICAL: a fresh publisher must WAIT for the subscribers to be
-        # discovered before publishing, or the e-stop message is silently lost
-        # to the discovery race and the robot never stops (observed live). -w 1
-        # blocks until >=1 of the HAL/kernel/runner subscriptions is matched.
-        "-w",
-        "1",
-        "--times",
-        "3",
-        "--rate",
-        "10",
-        "/openral/estop",
-        "std_msgs/msg/Empty",
-        "{}",
+        "node",
+        "list",
+        *_NO_DAEMON,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        _stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+        stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
     except TimeoutError:
         proc.kill()
         await proc.wait()
-        return _error(504, "estop publish timed out after 10 s — is the graph running?")
-    if proc.returncode != 0:
-        return JSONResponse(
-            {
-                "ok": False,
-                "error": "ros2 topic pub /openral/estop failed",
-                "returncode": proc.returncode,
-                "stderr": stderr_b.decode("utf-8", errors="replace").strip(),
-            },
-            status_code=502,
-        )
-    return JSONResponse({"ok": True, "accepted": True}, status_code=200)
+        return []
+    names = stdout_b.decode("utf-8", errors="replace").split()
+    return hal_nodes(name.rpartition("/")[2] for name in names)
+
+
+async def _robot_absent(estop: Any, robot_hal: str | None) -> JSONResponse | None:
+    """503 while the named robot's HAL is not on this graph, else ``None``.
+
+    ``openral dashboard --robot ID`` derives a ROS domain from the id, and ids share domains
+    (``openarm`` and ``makermods_metal`` both give 43), so the graph may be another robot's.
+    Asked at every action, not at start: the dashboard often starts before the robot, and
+    another deploy may take the domain later. ``robot_hal`` ``None`` (no ``--robot``): the
+    operator chose the graph, nothing is checked.
+    """
+    if robot_hal is None:
+        return None
+    deadline = time.monotonic() + _ROBOT_SEEN_WAIT_S
+    while True:
+        if estop is not None and estop.available:
+            seen = estop.hal_nodes()
+        else:
+            seen = await _hal_nodes_from_cli()
+        if robot_hal in seen:
+            return None
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.1)
+    domain = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
+    _logger.warning("dashboard.robot_not_on_graph", robot_hal=robot_hal, domain=domain, seen=seen)
+    return _error(
+        503,
+        f"Nothing sent: {robot_hal} is not on ROS_DOMAIN_ID={domain}. "
+        f"HAL there: {', '.join(seen) or 'none'}. Start that robot's deploy, or fix --robot.",
+    )
 
 
 async def _skill_execute_response(
@@ -934,7 +1325,7 @@ async def _skill_execute_response(
         actor=actor,
     )
 
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         ros2,
         "action",
         "send_goal",
@@ -1109,7 +1500,7 @@ async def _announce_operator_action(
     payload = json.dumps(
         {"action": action, "channel_label": channel, "actor_id": actor_id, "detail": detail}
     )
-    proc = await asyncio.create_subprocess_exec(
+    proc = await _spawn_tied(
         ros2,
         "topic",
         "pub",
@@ -1303,7 +1694,7 @@ async def _run_jog_start(app_state: Any, principal: Principal, client_ip: str) -
     # The kernel released the HAL and runner itself (ADR-0140). A stop recorded while the
     # start was awaited stops it again (which ends its session), as a reset does.
     if not _released_since(app_state.store, generation):
-        note = await _relatch(app_state.estop)
+        note = await _relatch(app_state.estop, app_state.store)
         stdout = str(json.loads(bytes(resp.body)).get("stdout", ""))
         return _stale_release_response(stdout, note)
     app_state.jog_session = (session_id, _jog_owner(principal, client_ip))
@@ -1356,15 +1747,14 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
     principal: Principal = request.state.principal
     client_ip = request.client.host if request.client else ""
     if action.kind == "estop":
-        # The dashboard issued the stop, so it knows the latch is set; the kernel stops
-        # emitting the safety.check spans that would otherwise flip the flag.
-        app_state.store.set_estopped(True)
-        est = app_state.estop
-        if est is not None and est.available:
-            est.trigger()
-            resp = JSONResponse({"ok": True, "accepted": True})
-        else:
-            resp = await _estop_trigger_response()
+        # Counted before it is sent: a release awaited across this press is refused.
+        app_state.store.note_stop()
+        resp = await _send_estop(app_state.estop, app_state.robot_hal, app_state.store)
+        if resp.status_code == http.HTTPStatus.OK:
+            # The kernel latched (or at least received it, without a status feed); it stops
+            # emitting the safety.check spans that would otherwise flip the flag. A stop
+            # the kernel is not known to have heard is never shown as one.
+            app_state.store.set_estopped(True)
         # Announced after the stop, never before: attribution must not delay it.
         _in_background(_announce_operator_action("estop", principal, client_ip))
         return resp
@@ -1380,6 +1770,9 @@ async def _run_action(  # noqa: PLR0911, PLR0912  # reason: one branch per actio
             jsonschema.validate(args, action.args_schema)
         except jsonschema.ValidationError as exc:
             return _error(400, f"invalid args: {exc.message}")
+    absent = await _robot_absent(app_state.estop, app_state.robot_hal)
+    if absent is not None:
+        return absent
     if action.kind == "estop_reset":
         generation = app_state.store.estop_generation
         await _announce_operator_action("estop_reset", principal, client_ip)
@@ -1843,6 +2236,9 @@ def create_app(  # noqa: PLR0915  # reason: flat FastAPI route-registration tabl
     # Persistent e-stop publisher (set by run_dashboard). None here so tests /
     # standalone use fall back to the shell-out path.
     app.state.estop = None
+    # The HAL node of the robot this dashboard was started for (``--robot``), set by
+    # run_dashboard; None: whatever robot is on the graph.
+    app.state.robot_hal = None
     # Latched /openral/safety_status subscriber (set by run_dashboard, ADR-0096).
     # None without ROS; the Safety Status panel then renders "waiting" rather
     # than claiming the robot is clear.

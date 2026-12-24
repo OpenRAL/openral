@@ -144,3 +144,12 @@ uint32 station_epoch
 # its displacement and limit, and what it retired (grasp=, place=, workspace=, tracked=,
 # release=). Empty while `station_epoch` is 0.
 string station_detail
+
+# True only while this kernel process has not been stopped since it started: it did not come
+# up latched (a stop record included) and never latched, reset or not. For a node that starts
+# late and must know whether the robot was stopped before it could listen (stop_epoch cannot
+# tell: its seed is not published). False means "it was, or it is not known"; a publisher that
+# does not set it (SafetyPassthroughNode) says false. Keep it the last field: DDS carries no
+# field names, so a publisher built before a field that sits in the middle has its later bytes
+# read as that field. Even so, run one build on a graph.
+bool never_stopped

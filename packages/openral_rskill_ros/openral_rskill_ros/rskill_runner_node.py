@@ -817,9 +817,6 @@ if _ROS2_AVAILABLE:
             self.declare_parameter("starting_pose_max_delta_per_s", 0.0)
             self.declare_parameter("starting_pose_tolerance", 0.0)
             self.declare_parameter("estop_topic", "/openral/estop")
-            # Deprecated launch input retained until the CLI stops forwarding it. Starting
-            # poses now always move through candidate_action; this service is never called.
-            self.declare_parameter("reset_to_pose_service", "")
             # ``sensor_msgs/JointState`` topic ``ROSPublishingHAL`` caches for its
             # ``get_joint_state``. ``""`` = ``/joint_states``. On a ros2_control arm
             # that is the broadcaster's full-rate stream (750 Hz on the OpenArm);
@@ -829,6 +826,11 @@ if _ROS2_AVAILABLE:
             # scene override, else a real ros2_control HAL's rate-limited
             # ``~/joint_states``), the same topic world_state ingests.
             self.declare_parameter("joint_states_topic", "")
+            # The robot's real HAL cannot hold a joint a row leaves unnamed: complete a
+            # partial row (a MoveIt plan, the move home, a gripper-only ramp) with the
+            # joints' last command before the kernel checks it (``HeldJoints``). The deploy
+            # launch sets it (``openral_hal.resolver.hal_needs_whole_joint_rows``).
+            self.declare_parameter("hold_unnamed_joints", False)
             # MoveIt approach to the manifest ``starting_pose``. When
             # set, the runner dispatches this rSkill (the unified rskill-moveit
             # MoveGroup skill) retargeted at the next skill's starting_pose,
@@ -982,6 +984,8 @@ if _ROS2_AVAILABLE:
             self._hal: Any = None
             self._action_server: Any = None
             self._estop_sub: Any = None
+            self._stop_held_pub: Any = None
+            self._stop_held_timer: Any = None
             self._estop_reset_sub: Any = None
             # ADR-0096 — newest /openral/safety_status. The typed, durable
             # source behind ``_safety_abort_reason``; ``/openral/estop`` stays
@@ -1095,6 +1099,12 @@ if _ROS2_AVAILABLE:
             self._resident_key: tuple[str, ...] = ()
             self._chunks_published: int = 0
             self._estop_latched: bool = False
+            # Stops this runner latched for, and how many of them the running goal has known
+            # since it was accepted (None: no goal). A stop ends that goal for good: its
+            # reset lets new goals in, it does not hand the old one the robot back.
+            self._stops_latched: int = 0
+            self._goal_stops_known: int | None = None
+            self._stops_at_accept: dict[bytes, int] = {}  # by goal id, until it starts
             # ADR-0140: which /openral/estop_cleared may release the latch.
             from openral_core.stop_epoch import StopEpochGate
 
@@ -1232,6 +1242,7 @@ if _ROS2_AVAILABLE:
                 joint_state_staleness_limit_s=_require_positive_param(
                     self, "joint_state_staleness_limit_s"
                 ),
+                hold_unnamed_joints=bool(self.get_parameter("hold_unnamed_joints").value),
             )
             try:
                 self._hal.connect()
@@ -1256,6 +1267,7 @@ if _ROS2_AVAILABLE:
                 "/openral/execute_rskill",
                 execute_callback=self._execute_cb,
                 goal_callback=self._goal_cb,
+                handle_accepted_callback=self._accepted_cb,
                 cancel_callback=self._cancel_cb,
                 callback_group=self._action_cb_group,
             )
@@ -1333,6 +1345,18 @@ if _ROS2_AVAILABLE:
 
             self._estop_reset_sub = self.create_subscription(
                 EstopCleared, "/openral/estop_cleared", self._on_estop_cleared, estop_qos
+            )
+            # A stop the kernel missed: tell it until its status shows the count (ADR-0140).
+            from openral_core.stop_epoch import STOP_HELD_PERIOD_S, STOP_HELD_TOPIC
+            from rclpy.clock import Clock, ClockType
+            from std_msgs.msg import UInt64
+
+            self._stop_held_cls = UInt64
+            self._stop_held_pub = self.create_publisher(UInt64, STOP_HELD_TOPIC, estop_qos)
+            self._stop_held_timer = self.create_timer(
+                STOP_HELD_PERIOD_S,
+                self._report_stop_held,
+                clock=Clock(clock_type=ClockType.STEADY_TIME),
             )
             # ADR-0096 — the latched safety-state topic. Consumed through the
             # EXISTING ``safety_abort_getter`` seam, so a blocked apply-wait
@@ -1780,6 +1804,7 @@ if _ROS2_AVAILABLE:
             if self._estop_sub is not None:
                 self.destroy_subscription(self._estop_sub)
                 self._estop_sub = None
+            self._close_stop_held()
             if self._estop_reset_sub is not None:
                 self.destroy_subscription(self._estop_reset_sub)
                 self._estop_reset_sub = None
@@ -1819,6 +1844,14 @@ if _ROS2_AVAILABLE:
             self._tf_buffer = None
             self._tf_listener = None
             return TransitionCallbackReturn.SUCCESS
+
+        def _close_stop_held(self) -> None:
+            if self._stop_held_timer is not None:
+                self.destroy_timer(self._stop_held_timer)
+                self._stop_held_timer = None
+            if self._stop_held_pub is not None:
+                self.destroy_publisher(self._stop_held_pub)
+                self._stop_held_pub = None
 
         def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
             """Force cleanup."""
@@ -1987,6 +2020,16 @@ if _ROS2_AVAILABLE:
                 return GoalResponse.REJECT
             return GoalResponse.ACCEPT
 
+        def _accepted_cb(self, goal_handle: ServerGoalHandle) -> None:
+            """Note the stops known when this goal was accepted, then start it.
+
+            A busy executor starts it later: a stop and its reset in between end it too.
+            """
+            self._stops_at_accept[bytes(goal_handle.goal_id.uuid)] = self._stops_latched - int(
+                self._estop_latched
+            )
+            goal_handle.execute()
+
         def _cancel_cb(self, _goal_handle: Any) -> Any:
             """Acknowledge a cancel; the executor drains."""
             with self._goal_lock:
@@ -2001,7 +2044,10 @@ if _ROS2_AVAILABLE:
             (accept/cancel/result stay live meanwhile), so exactly one goal
             ever touches the resident skill at a time.
             """
+            # From its acceptance, so also through the wait for the previous goal.
+            stops_known = self._stops_at_accept.pop(bytes(goal_handle.goal_id.uuid))
             with self._execute_serial:
+                self._goal_stops_known = stops_known
                 try:
                     return self._attach_failure_evidence(
                         self._note_grasp_hand(self._execute_locked(goal_handle))
@@ -2015,6 +2061,7 @@ if _ROS2_AVAILABLE:
                     # state, and a declaration surviving that would arm an
                     # exemption for whatever runs next. Idempotent, so the
                     # normal path's retraction is not doubled.
+                    self._goal_stops_known = None
                     self._retract_place_declaration()
                     self._retract_grasp_declaration()
                     if self.get_parameter("release_rskill_after_goal").value:
@@ -2964,6 +3011,8 @@ if _ROS2_AVAILABLE:
                     # renders "—" on the Inference card for a value we know.
                     if _cs := consumed_per_inference or (actions[0].horizon if actions else None):
                         inf_span.set_attribute("inference.chunk_size", int(_cs))
+                # A stop and its reset may both have landed while the step computed.
+                self._raise_if_safety_aborted(f"about to send inference tick {chunk_index + 1}")
                 # Stamp every slot chunk of THIS tick with the same
                 # 1-based tick index (read by ROSPublishingHAL via its
                 # tick_index_getter) so the dataset recorder groups them.
@@ -3134,7 +3183,7 @@ if _ROS2_AVAILABLE:
             """
             from openral_core.exceptions import ROSEStopRequested
 
-            if self._estop_latched:
+            if self._goal_stopped():
                 self._end_safety_stopped(
                     goal_handle,
                     result,
@@ -4840,7 +4889,7 @@ if _ROS2_AVAILABLE:
                 self._switch_gravity_compensation(enabled=True)
             self._placed_hold = None  # the move home is MoveIt's, never frozen
             goal_handle, self._home_after_goal = self._home_after_goal, None
-            if goal_handle is None or self._estop_latched:
+            if goal_handle is None or self._goal_stopped():
                 return
             from openral_core.exceptions import ROSError, ROSSafetyViolation
 
@@ -5125,7 +5174,11 @@ if _ROS2_AVAILABLE:
                         f"waited_s={time.monotonic() - start:.2f}"
                     )
                     return
-                if self._estop_latched or self._cancel_requested or goal_handle.is_cancel_requested:
+                if (
+                    self._goal_stopped()
+                    or self._cancel_requested
+                    or goal_handle.is_cancel_requested
+                ):
                     return
                 time.sleep(0.02)
             self.get_logger().warning(
@@ -5196,7 +5249,7 @@ if _ROS2_AVAILABLE:
                         and not ungrounded_target_queries(targets, self._tracked_set, key)
                     )
                     or time.monotonic() - wall_start >= wall_s
-                    or self._estop_latched
+                    or self._goal_stopped()
                     or self._cancel_requested
                     or goal_handle.is_cancel_requested
                 ):
@@ -5209,7 +5262,7 @@ if _ROS2_AVAILABLE:
                 f"(waited {waited_s:.2f}s graph; declaration {key})"
             )
             target_missing = ungrounded_target_queries(targets, self._tracked_set, key)
-            stopping = self._estop_latched or self._cancel_requested
+            stopping = self._goal_stopped() or self._cancel_requested
             if required and target_missing and not stopping:
                 raise ROSPerceptionStale(f"grounding_required: {detail}")
             self.get_logger().warning(
@@ -5538,7 +5591,7 @@ if _ROS2_AVAILABLE:
             """
             with self._grasp_declaration_lock:
                 decl = self._active_grasp_declaration
-                if decl is None or self._estop_latched:
+                if decl is None or self._goal_stopped():
                     return  # retracted (or stopping): never re-armed from here
                 self._extend_live_grasp_declaration(decl, budget_s)
 
@@ -5728,9 +5781,13 @@ if _ROS2_AVAILABLE:
             message's own ``header.stamp`` so liveness survives a node whose
             ROS clock is sim-time.
             """
-            self._safety_status = msg
-            self._safety_status_recv_monotonic = time.monotonic()
+            with self._safety_evidence_cv:
+                self._safety_status = msg
+                self._safety_status_recv_monotonic = time.monotonic()
+                self._safety_evidence_cv.notify_all()
             self._note_station_epoch(msg)
+            if bool(getattr(msg, "latched", False)):
+                self._forget_commands("kernel latched")
             # ADR-0140: a latched status names a stop a release must cover, and latches
             # this runner for a stop whose /openral/estop never reached it.
             if self._stop_gate.note_status(
@@ -5906,6 +5963,25 @@ if _ROS2_AVAILABLE:
                 )
                 self._safety_evidence_cv.notify_all()
 
+        def _name_stop_cause(self, result: Any, wait_s: float) -> None:  # reason: ROS message
+            """Add the latched ``SafetyStatus`` cause to a stop's ``failure_reason``.
+
+            ``/openral/estop`` and ``/openral/safety_status`` are separate topics, so the stop
+            can end the goal before the status that explains it is delivered. The goal still
+            ends at once; only its result waits, up to ``wait_s``. No wait when the reason
+            already names the status, or when no safety publisher was ever heard.
+            """
+            if _SAFETY_STATUS_TOPIC in str(result.failure_reason) or self._safety_status is None:
+                return
+            with self._safety_evidence_cv:
+                self._safety_evidence_cv.wait_for(
+                    lambda: bool(getattr(self._safety_status, "latched", False)), timeout=wait_s
+                )
+                latched = bool(getattr(self._safety_status, "latched", False))
+            cause = self._safety_abort_reason() if latched else None
+            if cause is not None:
+                result.failure_reason = f"{result.failure_reason}; stopped by {cause}"
+
         def _stop_evidence(self, wait_s: float) -> str | None:
             """The ``/openral/failure/safety`` report that explains this goal's safety stop.
 
@@ -6030,7 +6106,9 @@ if _ROS2_AVAILABLE:
             if kind == int(ExecuteRskill.Result.FAILURE_RUNTIME_ERROR):
                 payload = self._runtime_evidence(str(result.failure_reason))
             elif kind == int(ExecuteRskill.Result.FAILURE_SAFETY_ESTOP):
-                payload = self._stop_evidence(_SAFETY_EVIDENCE_WAIT_S)
+                deadline = time.monotonic() + _SAFETY_EVIDENCE_WAIT_S
+                self._name_stop_cause(result, _SAFETY_EVIDENCE_WAIT_S)
+                payload = self._stop_evidence(max(0.0, deadline - time.monotonic()))
             elif kind == int(ExecuteRskill.Result.FAILURE_PERCEPTION_STALE):
                 with self._safety_evidence_cv:
                     stale = self._safety_evidence.get(int(FailureTrigger.KIND_PERCEPTION))
@@ -6046,6 +6124,15 @@ if _ROS2_AVAILABLE:
                 return result
             result.evidence_json = payload
             return result
+
+        def _goal_stopped(self) -> bool:
+            """Whether a stop is latched, or was since the running goal was accepted.
+
+            A goal loading a skill or computing a step can miss a stop and its reset
+            altogether; going on after it would move the robot on the reset alone.
+            """
+            known = self._goal_stops_known
+            return self._estop_latched or (known is not None and self._stops_latched > known)
 
         def _safety_abort_reason(self) -> str | None:
             """Return why a safety stop is in effect here, or ``None``.
@@ -6089,7 +6176,11 @@ if _ROS2_AVAILABLE:
                         f"(last update {age_s:.1f}s ago > {_SAFETY_STATUS_LIVENESS_S:.1f}s; "
                         "safety publisher may be gone)"
                     )
-            estop_reason = "/openral/estop" if self._estop_latched else None
+            estop_reason = None
+            if self._estop_latched:
+                estop_reason = "/openral/estop"
+            elif self._goal_stopped():
+                estop_reason = "stopped while this goal was running; the reset does not resume it"
             if status_reason is None:
                 return estop_reason
             # Both sources firing is the normal case for a latching fault: the
@@ -6143,14 +6234,27 @@ if _ROS2_AVAILABLE:
             self._stop_gate.note_stop()  # every copy counts, latched already or not (ADR-0140)
             self._latch_for_stop()
 
+        def _report_stop_held(self) -> None:
+            """Tell the kernel of a stop this node holds that the kernel has not counted."""
+            floor = self._stop_gate.unheard_floor(latched=self._estop_latched)
+            if floor is not None:
+                self._stop_held_pub.publish(self._stop_held_cls(data=floor))
+
+        def _forget_commands(self, reason: str) -> None:
+            """What was last commanded is no longer what the robot holds (``HeldJoints``)."""
+            if self._hal is not None:
+                self._hal.forget_commands(reason)
+
         def _latch_for_stop(self) -> None:
             """Latch and abort the active goal; idempotent while latched."""
+            self._forget_commands("stop")
             if self._estop_latched:
                 return
             # The in-flight goal aborts at its next guard: the per-tick check, or, for a
             # wrapped goal blocked in one step, its ``stop_check`` (which cancels the
             # wrapped server's goal and waits for it to confirm).
             self._estop_latched = True
+            self._stops_latched += 1
             self.get_logger().error(
                 "rskill_runner.estop_received; "
                 f"aborting in-flight goal (rskill_id={self._active_skill_id!r})"
@@ -6176,6 +6280,9 @@ if _ROS2_AVAILABLE:
                     f"needs>={self._stop_gate.floor}: granted before a stop this runner holds."
                 )
                 return
+            # A release, or the start of an operator jog: either way the arm may rest
+            # somewhere this runner never sent it.
+            self._forget_commands("stop released")
             if not self._estop_latched:
                 return
             self._estop_latched = False
@@ -6228,7 +6335,7 @@ def _check_home_skill(manifest: RSkillManifest, commercial_deployment: bool) -> 
         manifest.kind != "ros_action"
         or ros is None
         or ros.interface_type != "MoveGroup"
-        or ros.result_trajectory_field is None
+        or ros.kernel_bypass
     ):
         raise ROSConfigError(
             f"home_skill_id {manifest.name!r} is not a plan-only MoveIt (MoveGroup) wrapper "
@@ -6720,6 +6827,10 @@ def starting_pose_waypoint_action(
     that takes only twists never receives a joint target, and a held joint measured
     past its limit is never published.
 
+    A real HAL that maps rows by position cannot hold a joint, so there the runner completes
+    the row before the kernel sees it (``hold_unnamed_joints``, ``openral_runner.HeldJoints``)
+    or fails the goal with the reason, nothing sent.
+
     Example:
         >>> a = starting_pose_waypoint_action(
         ...     ["base_x", "j1"], [3.0, 0.0], [3.0, 1.0], 0.5, held_joints={"base_x"}
@@ -6889,9 +7000,9 @@ def hold_action(
         return None
     last = list(action.joint_targets[-1])
     owned = list(action.joint_names or ())
-    if len(manifest_names) == len(last) and len(owned) != len(last):
-        # Full width (unnamed, or an ADR-0102 slot padded to the manifest): positional, and
-        # only the joints the slot owns are held (the padding stays as sent).
+    if len(manifest_names) == len(last):
+        # Full width: the columns are in robot order whatever order the slot names its joints
+        # in (ADR-0102), and only the joints it owns are held (the padding stays as sent).
         layout, held = list(manifest_names), set(owned or manifest_names)
     elif len(owned) == len(last):
         layout, held = owned, set(owned)

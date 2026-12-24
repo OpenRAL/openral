@@ -156,3 +156,42 @@ def test_preload_revision_reaches_the_runtime_node() -> None:
     )
     assert params["preload_rskill_id"] == "rskill-smolvla-so101-eraser_place"
     assert params["preload_rskill_revision"] == "v1.2.0"
+
+
+@pytest.mark.parametrize(
+    ("robot_id", "hal_mode", "expected"),
+    [
+        ("so100_follower", "real", True),
+        ("ur5e", "real", True),
+        ("so100_follower", "sim", False),
+    ],
+)
+def test_the_runner_completes_partial_rows_only_for_a_hal_that_cannot_hold(
+    robot_id: str, hal_mode: str, expected: bool
+) -> None:
+    """``HALBase.needs_whole_joint_rows`` reaches the runner as ``hold_unnamed_joints``."""
+    assert _runtime_params(robot_id, hal_mode)["hold_unnamed_joints"] is expected
+
+
+@pytest.mark.parametrize(
+    ("robot_id", "expected"),
+    [("openarm", True), ("rizon_dual", True), ("openamrobot_v2", True), ("g1", False)],
+)
+def test_whether_a_real_hal_needs_whole_rows(robot_id: str, expected: bool) -> None:
+    """A composed robot needs them when a part does; the Unitree HAL holds unnamed legs."""
+    from openral_core import RobotDescription
+    from openral_hal.resolver import hal_needs_whole_joint_rows
+
+    desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / robot_id / "robot.yaml"))
+    assert desc.hal.real is not None
+    assert hal_needs_whole_joint_rows(desc, mode="real") is expected
+
+
+def test_a_custom_ros_control_hal_needs_whole_rows() -> None:
+    """``RosControlHAL.send_action`` refuses a partial row, so a subclass inherits the need."""
+    from openral_core import RobotDescription
+    from openral_hal.resolver import hal_needs_whole_joint_rows
+
+    desc = RobotDescription.from_yaml(str(_REPO_ROOT / "robots" / "ur5e" / "robot.yaml"))
+    hal = desc.hal.model_copy(update={"real": "openral_hal.ros_control:RosControlHAL"})
+    assert hal_needs_whole_joint_rows(desc.model_copy(update={"hal": hal}), mode="real")

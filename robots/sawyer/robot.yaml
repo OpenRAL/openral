@@ -225,6 +225,7 @@ action_spec:
 
 hal:
   sim: null
+  # Unsupported on real hardware (never run): `openral deploy run` refuses it.
   real: "openral_hal.sawyer_real:SawyerRealHAL"
 
 onboard_compute:

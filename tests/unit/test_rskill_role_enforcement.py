@@ -9,15 +9,20 @@ only; the refusal cases copy one and rewrite lines.
 
 from __future__ import annotations
 
-import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
-import structlog
 import yaml
-from openral_core import EXECUTE_RSKILL_KINDS, RSKILL_ROLE_BY_KIND, RSkillKind
+from openral_core import (
+    EXECUTE_RSKILL_KINDS,
+    RSKILL_ROLE_BY_KIND,
+    RobotDescription,
+    RSkillKind,
+    rskill_matches_robot,
+)
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_core.schemas import RSkillManifest
 from openral_rskill.loader import load_rskill_manifest, rSkill
@@ -128,25 +133,75 @@ def test_invalid_yaml_is_a_config_error(tmp_path: Path) -> None:
 
 
 def test_only_execute_rskill_kinds_naming_their_embodiments_are_dispatchable(
-    monkeypatch: pytest.MonkeyPatch,
+    events_of: Callable[[str], list[Any]],
 ) -> None:
-    # A fresh, uncached logger at DEBUG: an earlier test in the same process may leave
-    # structlog caching loggers (the OTel bridge) or filtering above WARNING, and
-    # capture_logs() then sees nothing (CI shard order, openral#709).
-    monkeypatch.setattr(
-        "openral_rskill.loader.log",
-        structlog.wrap_logger(
-            structlog.PrintLogger(),
-            wrapper_class=structlog.make_filtering_bound_logger(logging.DEBUG),
-            cache_logger_on_first_use=False,
-        ),
-    )
+    logs = events_of("openral_rskill.loader.log")
     vla = RSkillManifest.from_yaml(str(_VLA))
     rSkill.check_dispatchable(vla)
     vlm = RSkillManifest.from_yaml(str(_VLM))
-    with capture_logs() as logs, pytest.raises(ROSCapabilityMismatch, match="kind='vlm'"):
+    with pytest.raises(ROSCapabilityMismatch, match="kind='vlm'"):
         rSkill.check_dispatchable(vlm)
     assert logs[0]["event"] == "rskill.dispatch_refused"
     anywhere = vla.model_copy(update={"embodiment_tags": ["any"]})
     with pytest.raises(ROSCapabilityMismatch, match="must name the embodiments"):
         rSkill.check_dispatchable(anywhere)
+
+
+@pytest.mark.parametrize(
+    ("package", "interface_type", "trajectory_field", "refused"),
+    [
+        ("moveit_msgs", "MoveGroup", "planned_trajectory.joint_trajectory", False),
+        ("moveit_msgs", "MoveGroup", None, True),
+        ("moveit_msgs", "ExecuteTrajectory", "error_code", True),
+        ("control_msgs", "FollowJointTrajectory", None, True),
+        ("control_msgs", "GripperCommand", None, True),
+        ("controller_manager_msgs", "SwitchController", None, True),
+        ("franka_msgs", "Grasp", None, True),
+        ("franka_gripper_msgs", "Move", None, True),
+        ("robotiq_2f_msgs", "CommandRobotiqGripper", None, True),
+        ("ur_dashboard_msgs", "Load", None, True),
+        ("std_srvs", "SetBool", None, True),
+        ("moveit_task_constructor_msgs", "ExecuteTaskSolution", None, True),
+        # Naming a field proves nothing: these execute the plan themselves.
+        ("moveit_msgs", "HybridPlanner", "error_code", True),
+        ("moveit_msgs", "MoveGroupSequence", "response.planned_trajectories", True),
+        ("franka_msgs", "MoveGroup", "planned_trajectory.joint_trajectory", True),
+        ("nav2_msgs", "Toggle", None, True),  # collision_monitor off
+        ("nav2_msgs", "NavigateToPose", None, False),
+        ("nav2_msgs", "FollowWaypoints", None, False),
+        ("nav2_msgs", "ComputePathToPose", None, False),
+        ("moveit_msgs", "GetMotionPlan", "motion_plan_response.trajectory.joint_trajectory", False),
+    ],
+)
+def test_only_reviewed_wrapped_interfaces_are_offered_and_dispatched(
+    package: str, interface_type: str, trajectory_field: str | None, refused: bool
+) -> None:
+    """The kernel checks what OpenRAL replays; it never sees what such a server commands."""
+    raw = yaml.safe_load((_REPO / "rskills/rskill-moveit/rskill.yaml").read_text(encoding="utf-8"))
+    raw["ros_integration"] |= {
+        "package": package,
+        "interface_type": interface_type,
+        "result_trajectory_field": trajectory_field,
+    }
+    raw["ros_integration"].pop("goal_builder")
+    skill = RSkillManifest.model_validate(raw)
+    robot = RobotDescription.from_yaml(str(_REPO / "robots/franka_panda/robot.yaml"))
+    assert rskill_matches_robot(skill, robot.capabilities) is not refused
+    if refused:
+        with pytest.raises(ROSCapabilityMismatch, match="kernel"):
+            rSkill.check_dispatchable(skill)
+    else:
+        rSkill.check_dispatchable(skill)
+
+
+def test_every_shipped_wrapped_skill_is_still_dispatched() -> None:
+    wrapped = {}
+    for path in sorted((_REPO / "rskills").glob("*/rskill.yaml")):
+        skill = RSkillManifest.from_yaml(str(path))
+        if (ros := skill.ros_integration) is not None:
+            rSkill.check_dispatchable(skill)
+            wrapped[path.parent.name] = f"{ros.package}/{ros.interface_type}"
+    assert wrapped == {
+        "rskill-moveit": "moveit_msgs/MoveGroup",
+        "rskill-nav2-navigate-to-pose": "nav2_msgs/NavigateToPose",
+    }

@@ -75,8 +75,8 @@ class SO100MujocoHAL(MujocoArmHAL):
     and the real hardware HAL (``openral_hal.SO100FollowerHAL``)
     identically.
 
-    The MJCF position limits are tighter than the conservative
-    ``[-π, π]`` declared on ``openral_hal.SO100_DESCRIPTION``; commands
+    The MJCF position limits differ from the manifest limits declared on
+    ``openral_hal.SO100_DESCRIPTION``; commands
     outside the MJCF range are clipped by MuJoCo's own position
     controllers.  Tests should command targets inside the menagerie
     range (e.g. ``Rotation`` is ``[-1.92, 1.92]``).

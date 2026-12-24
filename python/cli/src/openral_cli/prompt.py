@@ -25,6 +25,7 @@ import json
 import os
 import re
 import time
+from typing import Any
 
 import typer
 
@@ -32,9 +33,49 @@ from openral_cli._dds_scope import (
     ROBOT_OPTION_HELP,
     join_robot_scope_or_exit,
     require_robot_on_graph,
+    subscribers_of,
 )
 
 __all__ = ["prompt_command"]
+
+_INPUT_PREFIX = "/openral/prompt_in/"
+_ROUTER_NODE = "openral_prompt_router"
+
+
+def _wait_for_reader(
+    node: Any,  # noqa: ANN401  # reason: rclpy Node, imported lazily
+    pub: Any,  # noqa: ANN401  # reason: rclpy Publisher, imported lazily
+    topic: str,
+    *,
+    timeout_s: float,
+    robot: str | None,
+) -> None:
+    """Spin until whoever acts on ``topic`` is matched, else exit 3 before anything is sent.
+
+    The publish is one-shot: sent earlier it is lost, sent anyway a late reader could act on a
+    prompt the caller was told had failed. Discovery can fall back from SHM to UDP
+    (`RTPS_TRANSPORT_SHM Error: Failed init_port`, ~1 s added); the 5 s default covers normal
+    interactive use, cold-boot deploys can need 10-15 s (``--discovery-wait-s``).
+    """
+    import rclpy  # noqa: PLC0415  # reason: heavy ROS dep deferred
+
+    # On a router input, for the router by name: a bag recorder forwards nothing.
+    to_router = topic.startswith(_INPUT_PREFIX)
+    deadline = time.monotonic() + timeout_s
+    while not (
+        pub.get_subscription_count() > 0
+        and (not to_router or _ROUTER_NODE in subscribers_of(node, topic))
+    ):
+        if time.monotonic() >= deadline:
+            typer.echo(
+                f"openral prompt: no {_ROUTER_NODE if to_router else 'subscriber'} on {topic} "
+                f"after {timeout_s:.1f} s; nothing published. Is the launch up on ROS_DOMAIN_ID="
+                f"{os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'}"
+                f"{'' if robot else ' (a real deploy: pass --robot <id>)'}?",
+                err=True,
+            )
+            raise typer.Exit(code=3)
+        rclpy.spin_once(node, timeout_sec=0.05)
 
 
 def prompt_command(
@@ -54,7 +95,7 @@ def prompt_command(
         5.0,
         help=(
             "Seconds to spin waiting for the prompt-router to discover the publisher "
-            "before giving up and publishing anyway. Cold-boot deploys with stale "
+            "before giving up (exit 3, nothing published). Cold-boot deploys with stale "
             "Fast-DDS shared-memory remnants need 10-15 s; the default 5 s matches "
             "the interactive use case where the launch has been up for a while."
         ),
@@ -66,7 +107,8 @@ def prompt_command(
             "Mark this prompt as a NEW goal that replaces the reasoner's current "
             "mission. Without it, a prompt sent while a mission is in progress is "
             "treated as conversational context (an answer to a reasoner question, "
-            "a hint) and does NOT rebuild the task queue."
+            "a hint) and does NOT rebuild the task queue. After a stop, a goal without it "
+            "starts nothing."
         ),
     ),
     correlation_id: str | None = typer.Option(
@@ -87,8 +129,9 @@ def prompt_command(
     Requires a sourced ROS 2 install. Exits 0 on success, 2 when
     ``rclpy`` / ``openral_msgs`` are not importable (after pointing
     the user at ``just ros2-build`` + ``source install/setup.bash``) or the
-    ROS scope is networked without the opt-in, 3 when ``--robot``'s HAL node
-    is not on the graph (nothing published). Prints the ROS domain and range
+    ROS scope is networked without the opt-in, 3 when nothing was published:
+    ``--robot``'s HAL node is not on the graph, or no prompt router listens
+    within ``--discovery-wait-s``. Prints the ROS domain and range
     it used first.
 
     Example::
@@ -155,26 +198,11 @@ def prompt_command(
             metadata["correlation_id"] = correlation_id
         msg.metadata_json = json.dumps(metadata, sort_keys=True)
 
-        # Spin until a subscriber matches so the one-shot publish isn't lost.
-        # SHM can fall back to UDP discovery (`RTPS_TRANSPORT_SHM Error:
-        # Failed init_port`, ~1 s added); 5 s default covers normal
-        # interactive use, cold-boot deploys can need 10-15 s
-        # (`--discovery-wait-s`).
-        deadline = time.monotonic() + discovery_wait_s
-        while time.monotonic() < deadline and pub.get_subscription_count() == 0:
-            rclpy.spin_once(node, timeout_sec=0.05)
-        n_subs = pub.get_subscription_count()
-        if n_subs == 0:
-            typer.echo(
-                f"openral prompt: no subscriber on {topic} after {discovery_wait_s:.1f} s; "
-                "is the launch up on ROS_DOMAIN_ID="
-                f"{os.environ.get('ROS_DOMAIN_ID', '').strip() or '0'}"
-                f"{'' if robot else ' (a real deploy: pass --robot <id>)'}?",
-                err=True,
-            )
+        _wait_for_reader(node, pub, topic, timeout_s=discovery_wait_s, robot=robot)
         pub.publish(msg)
         typer.echo(
-            f"openral prompt: published on {topic} text={text!r} (matched_subs={n_subs})",
+            f"openral prompt: published on {topic} text={text!r} "
+            f"(matched_subs={pub.get_subscription_count()})",
         )
 
         if wait_s > 0:

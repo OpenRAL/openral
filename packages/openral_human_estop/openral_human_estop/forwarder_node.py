@@ -2,7 +2,8 @@
 """ROS 2 reasoner + supervisor graph spec §5 bullet 2 — human estop forwarder lifecycle node.
 
 Subscribes to ``/openral/human_estop`` (where UI / Slack / voice
-adapters publish), and republishes onto ``/openral/estop`` plus emits a
+adapters publish), and republishes onto ``/openral/estop``, repeated until the
+safety kernel confirms the stop (``stop_repeater``), plus emits one
 ``FailureTrigger(KIND_HUMAN, HumanEvidence(channel=...))`` on
 ``/openral/failure/safety``. The C++ safety kernel + HAL both subscribe
 to ``/openral/estop`` independently (defense in depth, CLAUDE.md §1.1).
@@ -11,10 +12,13 @@ to ``/openral/estop`` independently (defense in depth, CLAUDE.md §1.1).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any
 
 import rclpy
+from openral_core.ros_log_dir import writable_ros_log_dir
+from openral_safety_watchdog.stop_repeater import StopRepeater
 from openral_safety_watchdog.transition_guard import refuse_unavailable_transitions
 from rclpy.executors import ExternalShutdownException
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
@@ -40,7 +44,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         self.declare_parameter("channel_label", "unknown_human_channel")
 
         self._human_sub: Any = None
-        self._estop_pub: Any = None
+        self._stop: StopRepeater | None = None
         self._failure_pub: Any = None
 
     def on_configure(self, state: LifecycleState) -> TransitionCallbackReturn:
@@ -60,7 +64,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=50,
         )
-        self._estop_pub = self.create_publisher(Empty, "/openral/estop", estop_qos)
+        self._stop = StopRepeater(self)
         self._failure_pub = self.create_publisher(
             FailureTrigger, "/openral/failure/safety", failure_qos
         )
@@ -85,9 +89,9 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         if self._human_sub is not None:
             self.destroy_subscription(self._human_sub)
             self._human_sub = None
-        if self._estop_pub is not None:
-            self.destroy_publisher(self._estop_pub)
-            self._estop_pub = None
+        if self._stop is not None:
+            self._stop.close()
+            self._stop = None
         if self._failure_pub is not None:
             self.destroy_publisher(self._failure_pub)
             self._failure_pub = None
@@ -98,12 +102,11 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
         return self.on_cleanup(state)
 
     def _on_human_estop(self, _msg: object) -> None:
-        """Forward to /openral/estop + emit HumanEvidence FailureTrigger."""
+        """Stop, repeated until the kernel confirms it, + one HumanEvidence FailureTrigger."""
         from openral_msgs.msg import FailureTrigger
-        from std_msgs.msg import Empty
 
-        assert self._estop_pub is not None and self._failure_pub is not None
-        self._estop_pub.publish(Empty())
+        assert self._stop is not None and self._failure_pub is not None
+        self._stop.stop()
 
         channel = (
             self.get_parameter("channel_label").get_parameter_value().string_value
@@ -125,6 +128,7 @@ class HumanEstopForwarderNode(LifecycleNode):  # type: ignore[misc]  # reason: r
 
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_human_estop forwarder_node``."""
+    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     rclpy.init(args=args)
     try:
         node = HumanEstopForwarderNode()

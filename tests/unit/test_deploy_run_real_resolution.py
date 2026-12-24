@@ -57,9 +57,15 @@ class TestRealModeResolution:
             )
 
     def test_manifest_robot_real_forwards_hal_mode(self) -> None:
-        inv = _resolve("franka_panda", "real")
+        inv = _resolve("ur5e", "real")
         assert inv.hal_params["hal_mode"] == "real"
         assert "sim_robot_yaml" not in inv.hal_params  # no sim twin in real mode
+
+    @pytest.mark.parametrize("robot_id", ["franka_panda", "sawyer"])
+    def test_a_real_hal_nobody_has_run_is_refused(self, robot_id: str) -> None:
+        """Both adapters exist, but neither can read a real arm: refuse before the launch."""
+        with pytest.raises(ROSCapabilityMismatch, match="supported in simulation only"):
+            _resolve(robot_id, "real")
 
     def test_so100_real_opens_serial_no_twin(self) -> None:
         inv = _resolve("so100_follower", "real")

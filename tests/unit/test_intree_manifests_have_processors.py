@@ -66,9 +66,8 @@ _LEGACY_NO_PROCESSORS_ALLOWLIST: frozenset[str] = frozenset(
         "xr1-robocasa",
         "xr1-robocasa365",
         "xr1-vlabench",
-        # Diffusion-PushT: norm stats are read from the checkpoint; lerobot's
-        # processor JSONs are opt-in (vla.extra.use_lerobot_processors) and the
-        # upstream repo ships none.
+        # Diffusion-PushT: norm stats are read from the pinned checkpoint's
+        # model.safetensors; the adapter refuses a checkpoint that has neither.
         "diffusion-pusht",
         # MolmoAct2: the model reads the checkpoint's norm_stats.json itself.
         "molmoact2-libero-nf4",

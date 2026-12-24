@@ -34,10 +34,10 @@ def test_sim_mode_injects_sim_env_yaml() -> None:
 
 
 def test_real_mode_does_not_inject_scene() -> None:
-    """Manifest-driven HAL (franka_panda) does not get sim_env_yaml in real mode."""
+    """Manifest-driven HAL (ur5e) does not get sim_env_yaml in real mode."""
     inv = resolve_launch_invocation(
         config=None,
-        robot_override="franka_panda",
+        robot_override="ur5e",
         dashboard_port=4318,
         reset_to_pose_service=None,
         hal_mode="real",

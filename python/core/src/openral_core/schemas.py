@@ -35,6 +35,7 @@ from typing import (
 )
 
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -1775,6 +1776,20 @@ class GripperClosureCalibration(BaseModel):
         return self.close_band if self.close_band is not None else self.stall_gap
 
 
+_Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+
+def _refuse_nan_or_negative(value: float | None) -> float | None:
+    """Refuse a ceiling that is NaN or negative; ``None`` and ``inf`` mean "no bound"."""
+    if value is not None and not value >= 0.0:  # False on NaN too
+        raise ValueError(f"a limit must be >= 0 and not NaN; got {value}")
+    return value
+
+
+_Limit = Annotated[float, AfterValidator(_refuse_nan_or_negative)]
+"""A safety ceiling. The kernel tests ``value > limit``, which a NaN limit never trips."""
+
+
 class JointSpec(BaseModel):
     """URDF-derived joint specification.
 
@@ -1796,7 +1811,9 @@ class JointSpec(BaseModel):
             constraining that channel at all (issue #62). A mechanical range
             that differs from the channel unit belongs in
             ``SimGripperDescription.ctrl_range`` / the URDF.
-        velocity_limit: Maximum velocity.
+        velocity_limit: Maximum velocity (rad/s, or m/s for a prismatic joint). The
+            safety kernel compares it with JOINT_VELOCITY rows only: a JOINT_POSITION
+            or JOINT_TRAJECTORY row has no step or speed bound.
         effort_limit: Maximum effort (N or Nm).
         has_position_sensor: Whether position feedback is available.
         has_velocity_sensor: Whether velocity feedback is available.
@@ -1876,12 +1893,12 @@ class JointSpec(BaseModel):
     joint_type: JointType
     parent_link: str
     child_link: str
-    axis_xyz: tuple[float, float, float] = (0.0, 0.0, 1.0)
-    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    axis_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 1.0)
+    origin_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
     position_limits: tuple[float, float] | None = None
-    velocity_limit: float | None = None
-    effort_limit: float | None = None
+    velocity_limit: _Limit | None = None
+    effort_limit: _Limit | None = None
     has_position_sensor: bool = True
     has_velocity_sensor: bool = True
     has_torque_sensor: bool = False
@@ -1894,6 +1911,16 @@ class JointSpec(BaseModel):
     closure_calibration: GripperClosureCalibration | None = None
     fixed_jaw_link: str | None = None
     urdf_curve: tuple[tuple[float, float], ...] | None = None
+
+    @field_validator("position_limits")
+    @classmethod
+    def _position_limits_are_a_range(
+        cls, value: tuple[float, float] | None
+    ) -> tuple[float, float] | None:
+        """Refuse a NaN or inverted range; an infinite end means "no bound"."""
+        if value is not None and not value[0] <= value[1]:  # False on NaN too
+            raise ValueError(f"position_limits needs min <= max and no NaN; got {value}")
+        return value
 
     @model_validator(mode="after")
     def _fixed_jaw_only_on_a_gripper(self) -> JointSpec:
@@ -2329,6 +2356,15 @@ class RobotCapabilities(BaseModel):
 # ─── Safety ────────────────────────────────────────────────────────────────────
 
 
+#: ``SafetyEnvelope`` fields no runtime component reads; setting one warns at load.
+_UNENFORCED_SAFETY_FIELDS = (
+    "no_go_zones",
+    "human_in_loop_required",
+    "e_stop_topic",
+    "cycle_time_violation_threshold_ms",
+)
+
+
 class SafetyEnvelope(BaseModel):
     """Safety constraints handed to the C++ safety kernel.
 
@@ -2338,7 +2374,8 @@ class SafetyEnvelope(BaseModel):
     ``deadman_required`` are passed to the kernel as ROS parameters but no check
     consults them, and ``no_go_zones``, ``e_stop_topic``, ``e_stop_qos``,
     ``cycle_time_violation_threshold_ms``
-    and ``human_in_loop_required`` are not read by any runtime component.
+    and ``human_in_loop_required`` are not read by any runtime component
+    (setting one of these to a non-default value warns at load).
     Each attribute below says which case it is in.
 
     Attributes:
@@ -2354,7 +2391,8 @@ class SafetyEnvelope(BaseModel):
         max_ee_accel_m_s2: Maximum end-effector acceleration in m/s².
             **Declared, not yet enforced by the kernel**: passed as a ROS
             parameter, but no check compares an acceleration against it.
-        max_joint_speed_factor: Fraction of joint velocity_limit allowed.
+        max_joint_speed_factor: Fraction of joint velocity_limit allowed in a
+            JOINT_VELOCITY row. Not applied to position rows, which have no speed bound.
         max_force_n: Declared maximum contact force in Newtons. **Not
             enforced**: it is validated here and passed to the C++ safety
             kernel as a parameter, but no check compares a force against it.
@@ -2451,29 +2489,29 @@ class SafetyEnvelope(BaseModel):
             bound cannot be judged there.
     """
 
-    workspace_box_min_xyz: tuple[float, float, float] | None = None
-    workspace_box_max_xyz: tuple[float, float, float] | None = None
+    workspace_box_min_xyz: tuple[_Finite, _Finite, _Finite] | None = None
+    workspace_box_max_xyz: tuple[_Finite, _Finite, _Finite] | None = None
     no_go_zones: list[dict[str, object]] = Field(default_factory=list)
-    max_ee_speed_m_s: float = 0.5
-    max_ee_accel_m_s2: float = 1.0
-    max_joint_speed_factor: float = 0.7
-    max_force_n: float = 50.0
-    max_torque_nm: float = 10.0
+    max_ee_speed_m_s: _Limit = 0.5
+    max_ee_accel_m_s2: _Limit = 1.0
+    max_joint_speed_factor: _Limit = 0.7
+    max_force_n: _Limit = 50.0
+    max_torque_nm: _Limit = 10.0
     deadman_required: bool = True
     e_stop_topic: str = "/safety/e_stop"
     e_stop_qos: Literal["reliable"] = "reliable"
-    contact_force_threshold_n: float = 30.0
+    contact_force_threshold_n: _Limit = 30.0
     cycle_time_violation_threshold_ms: float = 5.0
     human_in_loop_required: list[str] = Field(default_factory=list)
     # Per-control-mode bounds the C++ safety kernel enforces. None =
     # "not declared": the kernel treats the bound as +inf for that robot.
-    max_cartesian_step_m: float | None = None
-    max_cartesian_step_rad: float | None = None
-    max_ee_angular_speed_rad_s: float | None = None
+    max_cartesian_step_m: _Limit | None = None
+    max_cartesian_step_rad: _Limit | None = None
+    max_ee_angular_speed_rad_s: _Limit | None = None
     # Finite and positive: `+inf` would read as "no bound" in the kernel (issue #405).
     max_base_linear_speed_m_s: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     max_base_angular_speed_rad_s: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
-    self_collision_margin_m: float = 0.0  # negative tolerates grazing
+    self_collision_margin_m: _Finite = 0.0  # negative tolerates grazing
     starting_pose_max_joint_speed_rad_s: float | None = Field(default=None, gt=0.0)
     starting_pose_tolerance_rad: float | None = Field(default=None, gt=0.0)
     starting_pose_max_joint_speed_m_s: float | None = Field(default=None, gt=0.0)
@@ -2482,6 +2520,30 @@ class SafetyEnvelope(BaseModel):
     max_external_joint_torque_nm: dict[
         str, Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
     ] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _warn_unenforced_fields(self) -> SafetyEnvelope:
+        """Say loudly that a declared protection does not exist.
+
+        A ``FutureWarning`` for the reason given in
+        ``ObservationSpec._warn_deprecated_image_flip_180``. Only values that differ from
+        the default warn, so ``model_dump()`` round-trips stay quiet.
+        """
+        declared = [
+            f"safety.{name}"
+            for name in _UNENFORCED_SAFETY_FIELDS
+            if getattr(self, name)
+            != type(self).model_fields[name].get_default(call_default_factory=True)
+        ]
+        if declared:
+            warnings.warn(
+                f"NOT ENFORCED: {', '.join(declared)}. No OpenRAL component reads this, so it "
+                "protects nothing: guard the cell by other means. The e-stop topic is always "
+                "/openral/estop.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        return self
 
 
 # ─── VLA observation / action specs ────────────────────────────────────────────
@@ -3380,7 +3442,7 @@ class LinkCollisionGeometry(BaseModel):
 
     link_name: str
     shape: CollisionShape
-    origin_xyz_rpy: tuple[float, float, float, float, float, float] = (
+    origin_xyz_rpy: tuple[_Finite, _Finite, _Finite, _Finite, _Finite, _Finite] = (
         0.0,
         0.0,
         0.0,
@@ -3528,8 +3590,8 @@ class FixedAttachment(BaseModel):
     name: str
     parent_link: str
     child_link: str
-    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    origin_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
     sweep_xyz: tuple[float, float, float] | None = None
 
 
@@ -3600,8 +3662,8 @@ class MimicJoint(BaseModel):
     offset: float = 0.0
     joint_type: JointType = JointType.REVOLUTE
     axis_xyz: tuple[float, float, float] = (0.0, 0.0, 1.0)
-    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    origin_xyz: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[_Finite, _Finite, _Finite] = (0.0, 0.0, 0.0)
     sim_joint_name: str | None = None
 
     @model_validator(mode="after")
@@ -3632,7 +3694,6 @@ class MimicJoint(BaseModel):
         return self.multiplier * leader_value + self.offset
 
 
-_Finite = Annotated[float, Field(allow_inf_nan=False)]
 _NonNegative = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
 
 
@@ -10305,6 +10366,36 @@ reasoner palette, the runner's resolver and its pre-load gate all read this one 
 # treats ``"any"`` in a skill's tags as match-any.
 
 
+#: Wrapped ROS goals that drive only a mobile base, planned on Nav2's costmap. Spin, BackUp and
+#: DriveOnHeading are left out: newer Nav2 lets the goal itself turn their collision checks off.
+_ROS_BASE_GOALS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("nav2_msgs", "NavigateToPose"),
+        ("nav2_msgs", "NavigateThroughPoses"),
+        ("nav2_msgs", "FollowWaypoints"),
+        ("nav2_msgs", "FollowGPSWaypoints"),
+        ("nav2_msgs", "FollowPath"),
+        ("nav2_msgs", "DockRobot"),
+        ("nav2_msgs", "UndockRobot"),
+        ("opennav_docking_msgs", "DockRobot"),
+        ("opennav_docking_msgs", "UndockRobot"),
+    }
+)
+#: Wrapped ROS interfaces that only compute or wait. A plan one returns moves the robot only
+#: when OpenRAL replays it.
+_ROS_MOVES_NOTHING: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("moveit_msgs", "GetMotionPlan"),
+        ("moveit_msgs", "GetCartesianPath"),
+        ("nav2_msgs", "ComputePathToPose"),
+        ("nav2_msgs", "ComputePathThroughPoses"),
+        ("nav2_msgs", "SmoothPath"),
+        ("nav2_msgs", "IsPathValid"),
+        ("nav2_msgs", "Wait"),
+    }
+)
+
+
 class RosIntegration(BaseModel):
     """Wiring for an rSkill that wraps an existing ROS 2 action or service.
 
@@ -10436,6 +10527,44 @@ class RosIntegration(BaseModel):
                 f"got {type(parsed).__name__}."
             )
         return v
+
+    @property
+    def kernel_bypass(self) -> str:
+        """Why the safety kernel might not see the wrapped server's motion; ``""`` when it does.
+
+        An allowlist of ``(package, interface_type)``: MoveIt ``MoveGroup`` when OpenRAL
+        replays the plan (``ROSActionRskill`` also requires ``plan_only``), Nav2 goals (their
+        twist is the base's own boundary) and interfaces that move nothing. The runner and
+        the reasoner palette refuse every other type. A type joins by a reviewed change to
+        the sets above this class, never by a manifest field: a skill could set that itself.
+
+        Example:
+            >>> gripper = RosIntegration(
+            ...     package="franka_msgs",
+            ...     interface_type="Grasp",
+            ...     interface_name="/franka_gripper/grasp",
+            ...     default_goal_json="{}",
+            ... )
+            >>> "not on the reviewed list" in gripper.kernel_bypass
+            True
+        """
+        wrapped = (self.package, self.interface_type)
+        if wrapped in _ROS_BASE_GOALS or wrapped in _ROS_MOVES_NOTHING:
+            return ""
+        what = f"{self.package}/{self.interface_type} at {self.interface_name!r}"
+        if wrapped == ("moveit_msgs", "MoveGroup"):
+            if self.result_trajectory_field is not None:
+                return ""
+            return (
+                f"{what} has no result_trajectory_field, so OpenRAL would not replay the plan "
+                "through the safety kernel"
+            )
+        return (
+            f"{what} is not on the reviewed list of wrapped ROS interfaces, so the safety "
+            "kernel might not check a motion it starts. Wrap a planner that returns a "
+            "trajectory OpenRAL replays, or add the type to the list in openral_core/schemas.py "
+            "(RosIntegration.kernel_bypass) in a reviewed change"
+        )
 
 
 class DetectorEngine(str, Enum):
@@ -11158,14 +11287,12 @@ class RSkillManifest(BaseModel):
     actions: list[RSkillAction] = Field(min_length=1)
     objects: list[str] = Field(default_factory=list)
     scenes: list[str] = Field(default_factory=list)
-    # Optional per-skill safety envelope, enforced by the C++ safety
-    # kernel. When set, the kernel enforces the *intersection* with the
-    # robot ceiling at goal acceptance (envelope_loader.py): every field that
-    # is tighter than the robot's wins; any field that LOOSENS the robot
-    # ceiling causes the loader to reject the skill with ROSConfigError
-    # (never silently honored — CLAUDE.md §1.1 / §1.4). Pre-existing skill
-    # manifests without this field continue to load unchanged; they inherit
-    # the full robot ceiling.
+    # Optional per-skill safety envelope. DECLARED, NOT ENFORCED: the kernel is
+    # configured once, at launch, from the robot ceiling and the deploy scene, and
+    # nothing reads this field when a goal is accepted, so the skill runs at that
+    # ceiling. ``envelope_loader.compute_intersection`` can intersect it (the
+    # tighter value wins, a loosening raises ROSConfigError), but no deploy path
+    # passes it a skill. To tighten a deployment, use ``DeployScene.safety``.
     envelope: SafetyEnvelope | None = None
 
     @field_validator("benchmarks")
@@ -11552,10 +11679,10 @@ class RSkillManifest(BaseModel):
         Closes Gap 1 + Gap 3: SmolVLA / pi05 / xVLA adapters consume the
         modern ``PolicyProcessorPipeline`` and must be able to download
         exactly the preprocessor + postprocessor artefacts from per-file
-        URIs. Other families may omit the block: ACT's legacy checkpoints
-        carry norm stats inside ``model.safetensors`` (the adapter dispatches
-        on ``manifest.processors is not None``), Diffusion reads stats from
-        the checkpoint, RLDX's sidecar and MolmoAct2's model read their own
+        URIs. Other families may omit the block: ACT's and Diffusion's legacy
+        checkpoints carry norm stats inside ``model.safetensors`` (both adapters
+        use ``manifest.processors`` when declared and refuse a normalised
+        checkpoint with neither), RLDX's sidecar and MolmoAct2's model read their own
         stats files.
         """
         # model_family is an open ``ModelFamily`` id or None for wrapped-ROS

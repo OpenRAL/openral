@@ -29,10 +29,15 @@ __all__ = [
     "asks_completion_after_budget",
     "forgets_conversation",
     "is_operator_prompt",
+    "is_plain_go_on",
+    "is_startup_prompt",
     "judged_prompt_is_task",
+    "mark_new_goal",
     "prompt_correlation_id",
+    "reply_after_stop",
     "should_rebuild_mission",
     "task_step_without_verifier",
+    "typed_new_goal",
 ]
 
 # Prompt frame_ids the reasoner re-publishes onto /openral/prompt for its OWN
@@ -67,6 +72,19 @@ def is_operator_prompt(source: str) -> bool:
     return source not in CASCADE_PROMPT_SOURCES and source != "auto"
 
 
+def is_startup_prompt(metadata_json: str) -> bool:
+    """Whether a prompt is the one ``openral deploy --initial-task`` was started with.
+
+    The prompt router marks it. Its words are an operator's, but nobody need be there when
+    it is sent: a supervisor relaunches the same command line.
+
+    Example:
+        >>> is_startup_prompt('{"source": "cli", "startup": true}'), is_startup_prompt("")
+        (True, False)
+    """
+    return _marked(metadata_json, "startup")
+
+
 CORRELATION_ID_RE = re.compile(CORRELATION_ID_PATTERN)
 
 
@@ -95,6 +113,90 @@ def prompt_correlation_id(metadata_json: str) -> str | None:
         return None
     value = parsed.get("correlation_id") if isinstance(parsed, dict) else None
     return value if isinstance(value, str) and CORRELATION_ID_RE.fullmatch(value) else None
+
+
+# The whole reply, not a part of it: "don't continue" and "continue with the red one" are not
+# a plain go-on. ponytail: English only; any other word for it is asked about again.
+_CONTINUE_RE = re.compile(
+    r"(?:(?:yes|ok|okay|please|now) )*"
+    r"(?:continue|resume|proceed|carry on|go on|keep going)"
+    r"(?: (?:with )?(?:the|your) (?:mission|task))?"
+    r"(?: (?:please|now))*"
+)
+# "New goal: wave". The words must open the text and a mark must follow them: "is there a new
+# goal?" and "new goals are fine" are not one.
+_NEW_GOAL_RE = re.compile(r"\s*new goal\s*[:,.;\u2013\u2014-]\s*(?=.*\w)(.*\S)", re.I | re.S)
+
+
+def mark_new_goal(metadata_json: str) -> str:
+    """A prompt's ``metadata_json`` with ``"new_goal": true`` in it, the rest kept.
+
+    Example:
+        >>> mark_new_goal('{"source": "cli"}'), mark_new_goal("")
+        ('{"new_goal": true, "source": "cli"}', '{"new_goal": true}')
+    """
+    try:
+        parsed = json.loads(metadata_json)
+    except json.JSONDecodeError:
+        parsed = None
+    kept = parsed if isinstance(parsed, dict) else {}
+    return json.dumps({**kept, "new_goal": True}, sort_keys=True)
+
+
+def typed_new_goal(text: str) -> str | None:
+    """The goal in a text that opens with "new goal:", or ``None``.
+
+    The typed or spoken form of the ``new_goal`` mark, for a person at a text box that has no
+    such button.
+
+    Example:
+        >>> typed_new_goal("New goal: put the cup down"), typed_new_goal("new goal, wave")
+        ('put the cup down', 'wave')
+        >>> typed_new_goal("no new goal: wait"), typed_new_goal("new goal:"), typed_new_goal("wave")
+        (None, None, None)
+    """
+    match = _NEW_GOAL_RE.fullmatch(text.rstrip())
+    return match.group(1) if match else None
+
+
+def is_plain_go_on(text: str, metadata_json: str) -> bool:
+    """Whether a prompt says "continue" (or "carry on", "resume", ...) and nothing more.
+
+    It is about a mission the robot has, never a task of its own. Marked ``new_goal`` it is
+    a goal like any other text.
+
+    Example:
+        >>> is_plain_go_on("Continue, please.", ""), is_plain_go_on("continue with the red one", "")
+        (True, False)
+        >>> is_plain_go_on("continue", '{"new_goal": true}')
+        False
+    """
+    if _marks_new_goal(metadata_json):
+        return False
+    return _CONTINUE_RE.fullmatch(" ".join(re.findall(r"\w+", text.casefold()))) is not None
+
+
+def reply_after_stop(text: str, metadata_json: str) -> Literal["continue", "new_goal", "unclear"]:
+    """What an operator's prompt says to a robot that waits for its operator after a stop.
+
+    ``new_goal`` only when marked so (``new_goal`` in the metadata, or ``typed_new_goal``);
+    ``continue`` only when that is all it says. Every other text is ``unclear`` and moves
+    nothing: no list of words tells a warning ("my hand is in there") from a goal.
+
+    Example:
+        >>> reply_after_stop("Continue, please.", ""), reply_after_stop("carry on", "")
+        ('continue', 'continue')
+        >>> reply_after_stop("don't move", ""), reply_after_stop("go home", "")
+        ('unclear', 'unclear')
+        >>> (
+        ...     reply_after_stop("go home", '{"new_goal": true}'),
+        ...     reply_after_stop("New goal: wave", ""),
+        ... )
+        ('new_goal', 'new_goal')
+    """
+    if _marks_new_goal(metadata_json) or typed_new_goal(text) is not None:
+        return "new_goal"
+    return "continue" if is_plain_go_on(text, metadata_json) else "unclear"
 
 
 def forgets_conversation(*, previous: MissionState | None, asked: bool, metadata_json: str) -> bool:
@@ -126,6 +228,7 @@ def should_rebuild_mission(
     metadata_json: str,
     mission: MissionState | None,
     *,
+    text: str = "",
     active_succeeded_unverified: bool = False,
     answers_question: bool = False,
 ) -> bool:
@@ -150,7 +253,9 @@ def should_rebuild_mission(
     reply. ``answers_question``: the reasoner had asked its operator something
     (``ContextRenderer.awaiting_operator``); then a prompt without ``new_goal`` is
     the answer and keeps an unfinished mission, started or not ("use the sponge"
-    must not replace "wipe the table", #661).
+    must not replace "wipe the table", #661). ``text``: a plain go-on (``is_plain_go_on``)
+    never starts or replaces a mission, so a "continue" that arrives twice or late does not
+    become one.
 
     Example:
         >>> should_rebuild_mission("cli", "", None)
@@ -159,6 +264,8 @@ def should_rebuild_mission(
         >>> should_rebuild_mission("cli", "", m)  # not started yet: resend wins
         True
         >>> should_rebuild_mission("cli", "", m, answers_question=True)  # but not a reply
+        False
+        >>> should_rebuild_mission("cli", "", m, text="continue")  # nor a go-on
         False
         >>> m.record_attempt(rskill_id="x")
         >>> should_rebuild_mission("cli", "", m)  # reply mid-mission: keep queue
@@ -174,7 +281,7 @@ def should_rebuild_mission(
         >>> should_rebuild_mission("detector", "", None)  # cascade: never
         False
     """
-    if source in CASCADE_PROMPT_SOURCES:
+    if source in CASCADE_PROMPT_SOURCES or is_plain_go_on(text, metadata_json):
         return False
     if mission is None or mission.is_empty() or mission.is_complete():
         return True
@@ -189,13 +296,18 @@ def should_rebuild_mission(
 
 def _marks_new_goal(metadata_json: str) -> bool:
     """Whether a prompt's metadata carries a top-level ``"new_goal": true``."""
+    return _marked(metadata_json, "new_goal")
+
+
+def _marked(metadata_json: str, key: str) -> bool:
+    """Whether a prompt's metadata carries a top-level ``"<key>": true``."""
     if not metadata_json:
         return False
     try:
         parsed = json.loads(metadata_json)
     except json.JSONDecodeError:
         return False
-    return isinstance(parsed, dict) and parsed.get("new_goal") is True
+    return isinstance(parsed, dict) and parsed.get(key) is True
 
 
 def judged_prompt_is_task(prompt: str, task_text: str) -> bool:

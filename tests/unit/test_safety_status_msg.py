@@ -102,6 +102,18 @@ def test_drop_none_is_not_the_default_wire_value() -> None:
     assert SafetyStatus().latched is False
 
 
+def test_a_publisher_that_does_not_set_never_stopped_says_maybe() -> None:
+    """The default must read as "it may have been stopped": the robot then asks."""
+    SafetyStatus = pytest.importorskip("openral_msgs.msg").SafetyStatus  # noqa: N806
+    assert SafetyStatus().never_stopped is False
+
+
+def test_never_stopped_is_the_last_field() -> None:
+    """DDS carries no names: behind it, a build without it had ``station_epoch`` 1 read as True."""
+    SafetyStatus = pytest.importorskip("openral_msgs.msg").SafetyStatus  # noqa: N806
+    assert list(SafetyStatus.get_fields_and_field_types())[-1] == "never_stopped"
+
+
 def test_message_carries_the_adr_field_set() -> None:
     """Fields exist with the ADR-0096 names and types, header included."""
     SafetyStatus = pytest.importorskip("openral_msgs.msg").SafetyStatus  # noqa: N806

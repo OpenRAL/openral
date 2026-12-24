@@ -5,7 +5,8 @@ subscribes to a high-level `/openral/human_estop` request (from the dashboard,
 a voice/prompt channel, or any operator UI) and republishes it onto the canonical
 `/openral/estop` topic, alongside a `FailureTrigger(KIND_HUMAN, SEVERITY_ABORT,
 HumanEvidence)` on `/openral/failure/safety` so the reasoner records a structured
-human-abort event.
+human-abort event. The stop is repeated until the safety kernel confirms it
+([`StopRepeater`](../openral_safety_watchdog/README.md#a-stop-is-repeated-until-the-kernel-has-it)).
 
 ```
 operator UI / voice / Slack adapter ──/openral/human_estop──▶ forwarder_node ──▶ /openral/estop (+ /openral/failure/safety)

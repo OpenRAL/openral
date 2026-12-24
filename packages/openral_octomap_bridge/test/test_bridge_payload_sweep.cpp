@@ -317,7 +317,7 @@ protected:
   void send_tracked(const std::vector<openral_msgs::msg::TrackedObject>& tracks,
                     const std::string& evidence = "", std::int64_t stamp_ns = 0, double x = 0.0) {
     openral_msgs::msg::WorldStateStamped state;
-    state.header.stamp = peer_->now();
+    state.header.stamp = peer_->now() + rclcpp::Duration::from_seconds(state_ahead_s_);
     state.attachment_revision = revision_;
     state.tracked_objects_valid = tracked_valid_;
     state.tracked_objects.frame_id = "base_link";
@@ -365,6 +365,7 @@ protected:
 
   std::uint64_t revision_{0};
   bool tracked_valid_{true};
+  double state_ahead_s_{0.0};  ///< how far in the future the world state is stamped
   std::string released_status_;
   std::uint32_t released_epoch_{0};
   const std::vector<tf2::Vector3> release_cells_{line_cell(17), line_cell(18), line_cell(19),
@@ -438,6 +439,16 @@ TEST_F(BridgeIdentitySweep, AnUnusableTrackedSetWithholdsTheCertificate) {
   tracked_valid_ = false;   // the bound payload's tracker set is unusable: nothing is cleared
   carry("tracked_object");  // the binding is on the wire from the 10th world state on
   EXPECT_EQ(last_grid_revision(), 0U) << "certified a clear that did not happen";
+}
+
+TEST_F(BridgeIdentitySweep, AWorldStateFromTheFutureClearsAndCertifiesNothing) {
+  // A stamp ahead of this clock never reads as old, so its payload would be cleared for as long
+  // as the stamp stays ahead, however long ago the state was really sent.
+  revision_ = 14;
+  state_ahead_s_ = 5.0;
+  carry("tracked_object");
+  EXPECT_EQ(times_cleared(line_cell(11)), 0) << "cleared on a state of unknown age";
+  EXPECT_EQ(last_grid_revision(), 0U) << "certified a state of unknown age";
 }
 
 TEST_F(BridgeIdentitySweep, ALeftInPlaceBindingStillCertifiesTheRevision) {

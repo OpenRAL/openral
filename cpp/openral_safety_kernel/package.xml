@@ -49,8 +49,8 @@
        The workspace runs ruff + clang-tidy + mypy via `just lint`; the
        ament defaults disagree with that style and produce ~259 spurious
        failures in `just ros2-test` that no other package enforces. The
-       Python launch tests under test/launch/ are exercised via
-       `uv run pytest`, same as openral_safety's test_supervisor_node.py. -->
+       Python launch tests under test/launch/ run in scripts/ros_live_tests.sh
+       (docker-build), not under colcon test. -->
 
   <export>
     <build_type>ament_cmake</build_type>

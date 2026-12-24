@@ -333,6 +333,25 @@ def test_set_estopped_forces_flag() -> None:
     assert store.snapshot()["topics"]["safety"]["estopped"] is False
 
 
+@pytest.mark.parametrize("stop", ["press", "span"])
+def test_a_clean_check_from_before_a_stop_never_clears_it(
+    _wrap: Callable[..., list[ResourceSpans]], _safety_span: Callable[..., Span], stop: str
+) -> None:
+    """Spans are exported in batches: a pass can arrive seconds after the stop it preceded."""
+    clean = {"safety.check_name": "envelope", "safety.kernel": "cpp", "safety.severity": "info"}
+    store = TelemetryStore()
+    late = _safety_span(clean)  # checked before the stop, delivered after it
+    if stop == "press":
+        store.set_estopped(True)
+    else:
+        store.ingest_spans(_wrap(_safety_span(_VIOLATION_ATTRS)))
+    store.ingest_spans(_wrap(late))
+    assert store.snapshot()["topics"]["safety"]["estopped"] is True
+    time.sleep(0.01)
+    store.ingest_spans(_wrap(_safety_span(clean)))  # a check after it: the kernel is released
+    assert store.snapshot()["topics"]["safety"]["estopped"] is False
+
+
 def test_skill_failure_is_error_when_not_latched(
     _wrap: Callable[..., list[ResourceSpans]], _skill_failure_span: Callable[[str], Span]
 ) -> None:

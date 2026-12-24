@@ -1009,6 +1009,20 @@ std::vector<rclcpp::Parameter> prismatic_pair_params() {
   };
 }
 
+// `params` with `name` set to `value`, added when absent.
+std::vector<rclcpp::Parameter> with_param(std::vector<rclcpp::Parameter> params,
+                                          const std::string& name,
+                                          const rclcpp::ParameterValue& value) {
+  for (auto& p : params) {
+    if (p.get_name() == name) {
+      p = rclcpp::Parameter(name, value);
+      return params;
+    }
+  }
+  params.emplace_back(name, value);
+  return params;
+}
+
 }  // namespace
 
 // JOINT_TRAJECTORY waypoints are joint configurations exactly as JOINT_POSITION
@@ -1054,6 +1068,115 @@ TEST_F(LifecycleKernelTest, AnUngroupedSlotRowIsAlsoCheckedAsPublished) {
   slot.tick_group_size = 1;
   EXPECT_FALSE(rig.offer(slot, feed));
   EXPECT_TRUE(rig.node->fault_latched());
+}
+
+// A limit compared as `value > bound` never trips when the bound is NaN, so a NaN joint limit,
+// workspace corner, margin or primitive size switches its check off. Configure refuses each.
+TEST_F(LifecycleKernelTest, AnUnusableLimitRefusesConfigure) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  using Vec = std::vector<double>;
+  const std::vector<std::vector<rclcpp::Parameter>> bad = {
+      {{"joint_position_min", Vec{nan, -3.14}}},
+      {{"joint_position_max", Vec{3.14, nan}}},
+      {{"joint_position_min", Vec{4.0, -3.14}}},  // above joint_position_max
+      {{"joint_velocity_max", Vec{nan, 3.15}}},
+      {{"joint_velocity_max", Vec{3.15, -1.0}}},
+      {{"joint_torque_max", Vec{nan, 5.0}}},
+      {{"joint_torque_max", Vec{5.0, -1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0, 0.0}}},  // one corner: no box at all
+      {{"workspace_box_max_xyz", Vec{1.0, 1.0, 1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0}}, {"workspace_box_max_xyz", Vec{1.0, 1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0, nan}},
+       {"workspace_box_max_xyz", Vec{1.0, 1.0, 1.0}}},
+      {{"workspace_box_min_xyz", Vec{0.0, 0.0, 2.0}},
+       {"workspace_box_max_xyz", Vec{1.0, 1.0, 1.0}}},
+      {{"max_ee_speed_m_s", nan}},
+      {{"max_ee_speed_m_s", -0.1}},
+      {{"max_ee_accel_m_s2", nan}},
+      {{"max_force_n", nan}},
+      {{"max_torque_nm", nan}},
+      {{"max_torque_nm", -1.0}},
+      {{"estop_reset_cooldown_s", nan}},
+      {{"estop_reset_cooldown_s", -1.0}},
+      {{"estop_reset_cooldown_s", inf}},
+      {{"estop_reset_cooldown_s", 1e12}},  // overflows the clock's nanoseconds
+      {{"collision_state_deadline_ms", nan}},
+      {{"collision_state_deadline_ms", inf}},
+      {{"collision_state_deadline_ms", 0.0}},
+      {{"collision_seed_dt_s", nan}},
+      {{"collision_seed_dt_s", -0.05}},
+      {{"collision_predict_lambda", nan}},
+      {{"collision_predict_margin_growth_m", nan}},
+      {{"collision_predict_margin_growth_m", -0.01}},
+      {{"world_voxel_margin_m", nan}},
+      {{"world_voxel_margin_m", -1.0}},
+      {{"attached_collision_margin_m", nan}},
+      {{"attached_collision_margin_m", -1.0}},
+      {{"attached_collision_deadline_ms", nan}},
+      {{"attached_collision_deadline_ms", inf}},
+      {{"attached_collision_deadline_ms", 0.0}},
+      {{"attached_contact_tolerance_m", nan}},
+      {{"attached_contact_tolerance_m", inf}},
+      {{"support_witness_max_patch_radius_m", nan}},
+      {{"support_witness_max_penetration_m", inf}},
+      {{"collision_origin_xyzrpy", Vec{0, 0, 0, 0, 0, 0, 0, 0, nan, 0, 0, 0}}},
+      {{"collision_axis", Vec{0, 0, 1, 0, nan, 0}}},
+      {{"collision_capsule_radius", Vec{0.05, nan}}},
+      {{"collision_capsule_radius", Vec{0.05, -0.05}}},
+      {{"collision_capsule_half_length", Vec{0.15, nan}}},
+      {{"collision_capsule_origin_xyzrpy", Vec{0, 0, 0, 0, 0, 0, inf, 0, 0, 0, 0, 0}}},
+      {{"collision_box_link", std::vector<std::int64_t>{0}},
+       {"collision_box_half_extents", Vec{0.1, nan, 0.1}},
+       {"collision_box_origin_xyzrpy", Vec{0, 0, 0, 0, 0, 0}}},
+      {{"collision_box_link", std::vector<std::int64_t>{0}},
+       {"collision_box_half_extents", Vec{0.1, 0.1, 0.1}},
+       {"collision_box_origin_xyzrpy", Vec{0, 0, 0, nan, 0, 0}}},
+  };
+  for (std::size_t i = 0; i < bad.size(); ++i) {
+    std::string what;
+    auto params = velocity_capable_params();
+    for (const auto& p : bad[i]) {
+      params = with_param(params, p.get_name(), p.get_parameter_value());
+      what += p.get_name() + "=" + p.value_to_string() + " ";
+    }
+    OfferRig rig("kernel_unusable_limit_" + std::to_string(i), params);
+    EXPECT_FALSE(rig.configure()) << what;
+  }
+}
+
+// A link driven by a column no row has was not checked at all: the geometric check runs only on
+// rows wide enough for the model, and a position row is always `n_dof` wide. A parent that does
+// not come before its child is read before it is placed. Both are a model the kernel cannot pose.
+TEST_F(LifecycleKernelTest, ACollisionModelItCannotPoseRefusesConfigure) {
+  using Ints = std::vector<std::int64_t>;
+  const std::vector<rclcpp::Parameter> bad = {
+      {"collision_dof_index", Ints{0, 2}},                      // n_dof is 2: columns 0 and 1
+      {"collision_dof_index", Ints{0, std::int64_t{1} << 32}},  // narrows to column 0
+      {"collision_parent", Ints{-1, 1}},                        // its own parent
+      {"collision_parent", Ints{1, -1}},                        // parent after the child
+      {"collision_parent", Ints{-1, -2}},
+  };
+  for (std::size_t i = 0; i < bad.size(); ++i) {
+    OfferRig rig(
+        "kernel_unposable_model_" + std::to_string(i),
+        with_param(prismatic_pair_params(), bad[i].get_name(), bad[i].get_parameter_value()));
+    EXPECT_FALSE(rig.configure()) << bad[i].get_name() << "=" << bad[i].value_to_string();
+  }
+}
+
+// Infinity is the "no bound declared" value the envelope loader writes for a joint without a
+// limit: it must keep loading.
+TEST_F(LifecycleKernelTest, AnUnboundedJointStillConfigures) {
+  const double inf = std::numeric_limits<double>::infinity();
+  auto params = velocity_capable_params();
+  for (const char* name : {"joint_position_max", "joint_velocity_max", "joint_torque_max"}) {
+    params = with_param(params, name, rclcpp::ParameterValue(std::vector<double>{inf, inf}));
+  }
+  params = with_param(params, "joint_position_min",
+                      rclcpp::ParameterValue(std::vector<double>{-inf, -inf}));
+  OfferRig rig("kernel_unbounded_joint", params);
+  EXPECT_TRUE(rig.configure());
 }
 
 // A NaN self-collision margin reads every `d <= margin` false, so the self
@@ -2850,6 +2973,161 @@ TEST_F(LifecycleKernelTest, ExternalEstopLatchesStatusAndResetClearsIt) {
   EXPECT_FALSE(node->fault_latched());
   EXPECT_FALSE(spy.latest().latched) << "the clear transition must reach the latched topic";
   EXPECT_EQ(spy.latest().drop_reason, openral_msgs::msg::SafetyStatus::DROP_NONE);
+}
+
+// A HAL or runner that heard copies of a stop this kernel missed reports its count: the kernel
+// takes it and latches, so the next reset covers what that node holds. An older report is nothing.
+TEST_F(LifecycleKernelTest, AHeldStopTheKernelMissedLatchesItAndRaisesTheCount) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stop_held", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  ASSERT_EQ(node->on_configure(unconf), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+  ASSERT_EQ(node->on_activate(inactive), osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS);
+
+  rclcpp::Node helper("stop_held_helper");
+  StatusSpy spy(helper);
+  auto held_pub = helper.create_publisher<std_msgs::msg::UInt64>("/openral/stop_held", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+  spin_until(exec, [&] { return spy.size() > 0 && held_pub->get_subscription_count() > 0; });
+  ASSERT_GT(spy.size(), 0U);
+  const auto seed = spy.latest().stop_epoch;
+  const auto report = [&](std::uint64_t count) {
+    std_msgs::msg::UInt64 msg;
+    msg.data = count;
+    held_pub->publish(msg);
+  };
+
+  report(seed);
+  const auto seen = spy.size();
+  spin_until(exec, [&] { return spy.size() > seen; });
+  EXPECT_FALSE(node->fault_latched()) << "a count the kernel already has is no stop";
+
+  report(seed + 3);
+  spin_until(exec, [&] { return node->fault_latched() && spy.latest().stop_epoch == seed + 3; });
+  EXPECT_TRUE(node->fault_latched());
+  EXPECT_EQ(spy.latest().stop_epoch, seed + 3);
+
+  report(seed + 5);  // latched already: the count still moves, and shows at once
+  spin_until(exec, [&] { return spy.latest().stop_epoch == seed + 5; });
+  EXPECT_EQ(spy.latest().stop_epoch, seed + 5);
+
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  auto fut = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] { return !spy.latest().latched; });
+  EXPECT_FALSE(spy.latest().latched);
+  report(seed + 5);  // a report that was on its way at the reset
+  const auto after = spy.size();
+  spin_until(exec, [&] { return spy.size() > after; });
+  EXPECT_FALSE(node->fault_latched()) << "an old report must not undo a reset";
+
+  // A count that would let a later stop wrap only latches.
+  report(std::numeric_limits<std::uint64_t>::max());
+  spin_until(exec, [&] { return node->fault_latched(); });
+  EXPECT_TRUE(node->fault_latched());
+  spin_until(exec, [&] { return spy.latest().latched; });
+  EXPECT_EQ(spy.latest().stop_epoch, seed + 5);
+
+  // A count that high may still be taken: a HAL one stop ahead of it must not stay stuck.
+  const auto half = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+  for (const std::uint64_t count : {half, half + 2}) {
+    report(count);
+    spin_until(exec, [&] { return spy.latest().stop_epoch == count; });
+    EXPECT_EQ(spy.latest().stop_epoch, count);
+  }
+}
+
+// A node that starts late learns from the status alone that the robot was stopped before it
+// could listen: a reset, a deactivation and a reconfigure all leave never_stopped false.
+TEST_F(LifecycleKernelTest, AStopIsRememberedOnTheStatusUntilTheProcessEnds) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_never_stopped", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "ac");
+  const auto ok = osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+  ASSERT_EQ(node->on_configure(unconf), ok);
+
+  rclcpp::Node helper("never_stopped_helper");
+  StatusSpy spy(helper);
+  auto estop_pub = helper.create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+
+  ASSERT_EQ(node->on_activate(inactive), ok);
+  spin_until(exec, [&] { return spy.size() > 0; });
+  ASSERT_GT(spy.size(), 0U);
+  EXPECT_TRUE(spy.latest().never_stopped);
+
+  spin_until(exec, [&] { return estop_pub->get_subscription_count() > 0; });
+  estop_pub->publish(std_msgs::msg::Empty{});
+  spin_until(exec, [&] { return spy.latest().latched; });
+  ASSERT_TRUE(spy.latest().latched);
+  EXPECT_FALSE(spy.latest().never_stopped);
+
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] { return !spy.latest().latched; });
+  ASSERT_FALSE(spy.latest().latched);
+  EXPECT_FALSE(spy.latest().never_stopped) << "a reset does not undo that it was stopped";
+
+  ASSERT_EQ(node->on_deactivate(active), ok);
+  ASSERT_EQ(node->on_cleanup(inactive), ok);
+  ASSERT_EQ(node->on_configure(unconf), ok);
+  const auto before = spy.size();
+  ASSERT_EQ(node->on_activate(inactive), ok);
+  spin_until(exec, [&] { return spy.size() > before; });
+  ASSERT_GT(spy.size(), before);
+  EXPECT_FALSE(spy.latest().never_stopped) << "nor does a reconfigure";
+}
+
+// A stop heard before activation is remembered although nothing was published then.
+TEST_F(LifecycleKernelTest, AStopResetBeforeActivationIsStillReported) {
+  rclcpp::NodeOptions opts;
+  auto overrides = minimal_envelope_params();
+  overrides.emplace_back("estop_reset_cooldown_s", 0.05);
+  opts.parameter_overrides(overrides);
+  auto node = std::make_shared<osk::SafetyKernelLifecycleNode>("kernel_stopped_inactive", opts);
+  rclcpp_lifecycle::State unconf(lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "uc");
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "in");
+  const auto ok = osk::SafetyKernelLifecycleNode::CallbackReturn::SUCCESS;
+  ASSERT_EQ(node->on_configure(unconf), ok);
+
+  rclcpp::Node helper("stopped_inactive_helper");
+  StatusSpy spy(helper);
+  auto estop_pub = helper.create_publisher<std_msgs::msg::Empty>("/openral/estop", 10);
+  auto client = helper.create_client<std_srvs::srv::Trigger>("/openral/estop_reset");
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(node->get_node_base_interface());
+  exec.add_node(helper.get_node_base_interface());
+  spin_until(exec, [&] { return estop_pub->get_subscription_count() > 0; });
+  estop_pub->publish(std_msgs::msg::Empty{});
+  spin_until(exec, [&] { return node->fault_latched(); });
+  ASSERT_TRUE(node->fault_latched());
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(2)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));  // past the cooldown
+  client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
+  spin_until(exec, [&] { return !node->fault_latched(); });
+  ASSERT_FALSE(node->fault_latched());
+
+  ASSERT_EQ(node->on_activate(inactive), ok);
+  spin_until(exec, [&] { return spy.size() > 0; });
+  ASSERT_GT(spy.size(), 0U);
+  EXPECT_FALSE(spy.latest().latched);
+  EXPECT_FALSE(spy.latest().never_stopped);
 }
 
 // ADR-0140: every foreign /openral/estop advances SafetyStatus.stop_epoch by one, and an
@@ -4805,35 +5083,30 @@ TEST_F(LifecycleKernelTest, GradedScalingNeverTouchesAnAbsolutePositionTarget) {
   EXPECT_EQ(out.scaled, 0U);
 }
 
-// CARTESIAN_DELTA is the mode every real VLA arm policy here uses. Two
-// things hold, neither visible from a joint-velocity chunk:
-//   1. Row layout. Only the leading 6-vector twist is a rate; a trailing
-//      column is not, and scaling it would corrupt whatever it carries.
-//   2. NORMALIZED chunks must be clamped before scaling. Native OSC
-//      controllers apply clamp(raw, -1, 1) * range, and the validator puts no
-//      per-axis bound on CARTESIAN_DELTA, so |raw| > 1 is admissible: scaling
-//      2.5 by 0.37 gives 0.92 (a real slowdown) vs scaling without the clamp,
-//      which gives 0.92 only by luck and for a bigger raw value would still
-//      clip to 1.0 downstream — identical motion reported as a slowdown that
-//      never happened.
-TEST_F(LifecycleKernelTest, GradedScalingClampsThenScalesOnlyTheTwistColumns) {
+// CARTESIAN_DELTA is the mode every real VLA arm policy here uses. A NORMALIZED
+// chunk must be clamped before scaling. Native OSC controllers apply
+// clamp(raw, -1, 1) * range, and the validator puts no per-axis bound on
+// CARTESIAN_DELTA, so |raw| > 1 is admissible: scaling without the clamp can
+// leave a value that still clips to 1.0 downstream — identical motion reported
+// as a slowdown that never happened. (A row wider than the 6-vector twist is
+// refused: Validator.TwistAndDeltaRowsWiderThanSixAreRefused.)
+TEST_F(LifecycleKernelTest, GradedScalingClampsANormalizedTwistBeforeItScales) {
   openral_msgs::msg::ActionChunk cart;
   cart.control_mode = 5;  // CARTESIAN_DELTA
   cart.horizon = 1;
-  cart.n_dof = 7;  // 6 twist components + one trailing non-rate column
-  //                vx    vy   vz    wx   wy   wz   aux
-  cart.flat = {2.5, -0.4, 0.0, 0.0, 0.0, 0.0, 0.75};
+  cart.n_dof = 6;
+  //            vx    vy   vz   wx   wy   wz
+  cart.flat = {2.5, -0.4, 0.0, 0.0, 0.0, 0.0};
   // Non-empty ⇒ the chunk is normalized, so the kernel must clamp before it
   // scales (mirrors what the HAL's OSC controller will do to these numbers).
-  // One entry per dof — the validator enforces that length, not 6.
-  cart.cartesian_delta_scale = {0.05, 0.05, 0.05, 0.5, 0.5, 0.5, 1.0};
+  cart.cartesian_delta_scale = {0.05, 0.05, 0.05, 0.5, 0.5, 0.5};
 
   auto params = scale_band_params(0.25);
   params.emplace_back("collision_ee_link_index", std::int64_t{-1});  // reactive only
   const auto out = run_one_chunk("kernel_scale_cart", std::move(params), cart);
 
   ASSERT_TRUE(out.published);
-  ASSERT_EQ(out.flat.size(), 7U);
+  ASSERT_EQ(out.flat.size(), 6U);
   const double scale = std::exp(20.0 * (kBandTestSlackM - 0.25));
   // vx was 2.5 — out of range. Clamped to 1.0 first, THEN scaled, so the
   // number the controller receives is genuinely reduced.
@@ -4841,9 +5114,6 @@ TEST_F(LifecycleKernelTest, GradedScalingClampsThenScalesOnlyTheTwistColumns) {
       << "a saturated normalized axis must be clamped before scaling, or the "
          "slowdown is only reported, not performed";
   EXPECT_NEAR(out.flat[1], -0.4 * scale, 1e-9) << "an in-range axis scales normally";
-  // The trailing column is not part of the twist and must be untouched.
-  EXPECT_EQ(out.flat[6], 0.75) << "column 6 is not a rate — scaling it corrupts whatever it "
-                                  "carries";
   EXPECT_GE(out.scaled, 1U);
   EXPECT_FALSE(out.latched);
 }
@@ -5701,19 +5971,6 @@ TEST_F(LifecycleKernelTest, AGraspBackstopPastTheCapIsRefused) {
 // A producer region is a MEASUREMENT of the voxel map, not a surveyed fixture:
 // its own `stamp_ns` must be young, independently of the declaration's
 // `timeout_s` backstop (up to 120 s). These pin `*_region_max_age_s`.
-
-std::vector<rclcpp::Parameter> with_param(std::vector<rclcpp::Parameter> params,
-                                          const std::string& name,
-                                          const rclcpp::ParameterValue& value) {
-  for (auto& p : params) {
-    if (p.get_name() == name) {
-      p = rclcpp::Parameter(name, value);
-      return params;
-    }
-  }
-  params.emplace_back(name, value);
-  return params;
-}
 
 std::vector<rclcpp::Parameter> grasp_age_params(double max_age_s) {
   return with_param(grasp_params(), "grasp_region_max_age_s", rclcpp::ParameterValue(max_age_s));

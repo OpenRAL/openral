@@ -1,0 +1,288 @@
+"""Whether ``openral deploy run --initial-task`` may move a robot by itself."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pty
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from openral_cli import deploy_sim
+from openral_core.start_record import StartRecord, start_record_path
+
+_ASK = (
+    "import sys; from openral_core.start_record import started_by_a_person; "
+    "print('PERSON' if started_by_a_person() else 'NOBODY')"
+)
+
+
+def _on_a_terminal(argv: list[str], typed: str = "", home: Path | None = None) -> str:
+    """Run ``argv`` as the leader of a new terminal, type ``typed``, return what it showed."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(argv[0], argv, {**os.environ, **({"HOME": str(home)} if home else {})})
+    if typed:
+        os.write(fd, typed.encode())
+    shown = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:  # the terminal closed
+            break
+        if not chunk:
+            break
+        shown += chunk
+    os.waitpid(pid, 0)
+    return shown.decode(errors="replace")
+
+
+@pytest.fixture
+def ask(tmp_path: Path) -> str:
+    script = tmp_path / "ask.py"
+    script.write_text(_ASK)
+    return f"{sys.executable} {script}"
+
+
+def test_a_command_typed_at_a_shell_is_a_persons(ask: str, tmp_path: Path) -> None:
+    assert "PERSON" in _on_a_terminal(["bash", "-i"], f"{ask}\nexit\n", tmp_path)
+
+
+def test_a_script_a_person_typed_is_a_persons(ask: str, tmp_path: Path) -> None:
+    (tmp_path / "run.sh").write_text(f"{ask}\ntrue\n")
+    assert "PERSON" in _on_a_terminal(["bash", "-i"], f"bash {tmp_path}/run.sh\nexit\n", tmp_path)
+
+
+def test_a_supervised_command_with_a_terminal_is_nobodys(ask: str, tmp_path: Path) -> None:
+    """``tty: true`` in a compose file, ``TTYPath`` in a systemd unit."""
+    assert "NOBODY" in _on_a_terminal(ask.split())
+    assert "NOBODY" in _on_a_terminal(["bash", "-c", f"{ask}; true"])
+    (tmp_path / ".bashrc").write_text(f"{ask}\n")  # an automatic login after a power cut
+    assert "NOBODY" in _on_a_terminal(["bash", "-i"], "exit\n", tmp_path)
+
+
+def _start(path: Path) -> str | None:
+    return StartRecord(path).begin(by_person=True)
+
+
+def _clean(path: Path) -> None:
+    path.write_text("clear\n")
+
+
+def test_only_a_person_after_a_clean_run_gets_a_go(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "robot.start"
+    assert _start(path), "the first start: nothing says how an earlier run ended"
+    assert _start(path), "a run that was killed"
+    _clean(path)
+    assert StartRecord(path).begin(by_person=False), "a supervisor"
+    _clean(path)
+    assert _start(path) is None
+    assert StartRecord(path).take_go()
+    assert not StartRecord(path).take_go(), "a restarted node sends the prompt again"
+    path.write_bytes(b"\xff\x00")  # a torn write
+    assert _start(path)
+
+
+def test_a_stop_voids_the_go_on_disk_or_at_least_in_memory(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "robot.start"
+    path.parent.mkdir()
+    for on_disk in (True, False):
+        _clean(path)
+        assert _start(path) is None
+        reasoner = StartRecord(path)
+        if on_disk:
+            reasoner.revoke()
+            assert not StartRecord(path).take_go(), "a reasoner that restarts finds no go"
+        else:
+            (path.parent / f"{path.name}.tmp").mkdir()  # the write fails
+            with pytest.raises(OSError):
+                reasoner.revoke()
+            (path.parent / f"{path.name}.tmp").rmdir()
+        assert not reasoner.take_go()
+
+
+def test_a_go_never_used_is_not_kept_for_the_next_start(tmp_path: Path) -> None:
+    path = tmp_path / "robot.start"
+    _clean(path)
+    assert _start(path) is None
+    assert _start(path)
+
+
+@pytest.mark.parametrize(
+    ("graph", "sig", "clean"),
+    [
+        ("ends unlatched when asked", signal.SIGINT, True),
+        ("ends unlatched when asked", signal.SIGTERM, True),
+        ("ends unlatched when asked", signal.SIGHUP, False),  # the session dropped
+        ("ends without a word", signal.SIGINT, False),  # crashed, killed, or still latched
+        ("its reasoner was gone before", signal.SIGINT, False),
+        ("shuts down by itself", None, False),  # a node died
+    ],
+)
+def test_how_a_launch_ended_decides_the_next_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    graph: str,
+    sig: signal.Signals | None,
+    clean: bool,
+) -> None:
+    monkeypatch.setenv("OPENRAL_SKIP_ORPHAN_REAP", "1")
+    path = tmp_path / "robot.start"
+    up = tmp_path / "up"
+    record = StartRecord(path)
+    record.begin(by_person=False)
+    word = f"StartRecord({str(path)!r}).ended()"
+    before = word if graph in ("its reasoner was gone before", "shuts down by itself") else ""
+    after = word if graph == "ends unlatched when asked" else ""
+    wait = "" if sig is None else "time.sleep(60)"
+    child = (
+        "import pathlib, time\nfrom openral_core.start_record import StartRecord\n"
+        f"try:\n    {before or 'pass'}\n"
+        f"    pathlib.Path({str(up)!r}).touch()\n    {wait or 'pass'}\n"
+        f"except KeyboardInterrupt:\n    {after or 'pass'}\n"
+    )
+
+    def _signal_when_up(sig: signal.Signals) -> None:
+        while not up.exists():
+            time.sleep(0.01)
+        os.kill(os.getpid(), sig)
+
+    if sig is not None:
+        threading.Thread(target=_signal_when_up, args=(sig,), daemon=True).start()
+    deploy_sim._run_launch(
+        [sys.executable, "-c", child], dict(os.environ), grace_s=10.0, start_record=record
+    )
+    assert (_start(path) is None) is clean, path.read_text()
+
+
+def test_deploy_run_hands_the_launch_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A real deploy says how it started; a sim keeps no record and acts as before."""
+    from openral_cli.deploy_sim import resolve_launch_invocation, run_launch_invocation
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
+    ran: list[list[str]] = []
+
+    def _run_launch(argv: list[str], env: dict[str, str], **_kwargs: object) -> int:
+        ran.append(argv)
+        return 0
+
+    monkeypatch.setattr(deploy_sim, "_run_launch", _run_launch)
+    for mode in ("real", "sim"):
+        invocation = resolve_launch_invocation(
+            config=None,
+            robot_override="so100_follower",
+            dashboard_port=4318,
+            reset_to_pose_service=None,
+            hal_mode=mode,
+            hal_param_overrides={"port": "/dev/ttyUSB0"} if mode == "real" else None,
+            initial_task_prompt="pick the cube",
+        )
+        assert run_launch_invocation(invocation, run_preflight=False) == 0
+    real, sim = ran
+    [record] = [a for a in real if a.startswith("start_record_file:=")]
+    path = Path(record.split(":=")[1])
+    assert path == tmp_path / "openral" / "deploy" / "so100_follower-unit-7.start"
+    assert path.read_text() == "wait\n", "pytest is not a person at a shell"
+    assert "waits for an operator" in " ".join(capsys.readouterr().out.split())
+    assert not any(a.startswith("start_record_file") for a in sim)
+
+
+@pytest.mark.parametrize(
+    ("kernel", "go"),
+    [
+        ("openral-stop-record 1 clear", True),
+        ("openral-stop-record 1 stopped external_estop", False),
+        ("openral-stop-record 1 running", False),  # it was killed
+        ("", False),
+        (None, True),  # a kernel that keeps no record: the start record alone decides
+    ],
+)
+def test_no_go_when_the_safety_kernel_comes_up_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kernel: str | None, go: bool
+) -> None:
+    """The robot was stopped after the reasoner had ended: only the kernel's record knows."""
+    from openral_cli.deploy_sim import resolve_launch_invocation
+    from openral_core import start_record
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_UNIT_SERIAL", "unit-7")
+    monkeypatch.setattr(start_record, "started_by_a_person", lambda: True)  # the terminal
+    invocation = resolve_launch_invocation(
+        config=None,
+        robot_override="so100_follower",
+        dashboard_port=4318,
+        reset_to_pose_service=None,
+        hal_mode="real",
+        hal_param_overrides={"port": "/dev/ttyUSB0"},
+        initial_task_prompt="pick the cube",
+    )
+    # A manifest may carry another name than its folder (openarm: openarm_v2); the kernel's
+    # file goes by the manifest's.
+    invocation = dataclasses.replace(invocation, robot_manifest_name="so100_v2")
+    path = start_record_path("so100_follower", "unit-7")
+    path.parent.mkdir(parents=True)
+    _clean(path)
+    if kernel is not None:
+        stop = tmp_path / "openral" / "safety" / "so100_v2-unit-7.stop"
+        stop.parent.mkdir()
+        stop.write_text(f"{kernel:<63}\n")
+    assert deploy_sim._begin_start_record(invocation) is not None
+    assert StartRecord(path).take_go() is go
+
+
+_FULL = """
+import contextlib, resource, signal, sys
+from openral_core.start_record import StartRecord
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))  # as a full disk: no byte can be written
+with contextlib.suppress(OSError):
+    getattr(StartRecord(sys.argv[1]), sys.argv[2])(**eval(sys.argv[3]))
+"""
+
+
+@pytest.mark.parametrize(
+    ("word", "call", "kwargs"),
+    [("clear", "begin", "{'by_person': True}"), ("go", "revoke", "{}"), ("go", "take_go", "{}")],
+)
+def test_a_full_disk_leaves_no_old_word_behind(
+    tmp_path: Path, word: str, call: str, kwargs: str
+) -> None:
+    """Run 1 ends clean, the disk is full at run 2, which crashes: run 3 must ask."""
+    path = tmp_path / "robot.start"
+    path.write_text(f"{word}\n")
+    subprocess.run([sys.executable, "-c", _FULL, str(path), call, kwargs], check=True, timeout=60)
+    assert not StartRecord(path).take_go()
+    assert _start(path), "how the last run ended is not known"
+
+
+def test_a_read_only_disk_makes_the_next_start_ask(
+    tmp_path: Path,
+) -> None:
+    """The old word cannot even be deleted: said aloud, and not believed."""
+    path = tmp_path / "robot.start"
+    _clean(path)
+    if subprocess.run(["unshare", "-rm", "true"], check=False).returncode:
+        pytest.skip("no mount namespace on this host")
+    script = (
+        f"mount --bind {tmp_path} {tmp_path} && mount -o remount,bind,ro {tmp_path} && "
+        f"{sys.executable} -c 'from openral_core.start_record import StartRecord as R\n"
+        f'r = R("{path}")\n'
+        "try:\n    r.begin(by_person=True)\nexcept OSError:\n    print(r.is_stale())'"
+    )
+    done = subprocess.run(
+        ["unshare", "-rm", "sh", "-c", script], capture_output=True, text=True, check=True
+    )
+    assert done.stdout.strip() == "True", done.stderr
+    assert path.read_text() == "clear\n"
+    assert _start(path), "the next start, with the disk writable again"
+    assert not StartRecord(path).is_stale(), "a word that could be written counts again"
+    _clean(path)
+    assert _start(path) is None

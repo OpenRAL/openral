@@ -438,6 +438,8 @@ TEST_F(SelfFilterNode, InvalidTrackedBindingKeepsSensorReturns) {
       [this]() { publish_attachment("tracked_object", "bound", "root", true, 1); },
       [this]() { publish_attachment("tracked_object", "bound", "root", true, 2, true); },
       [this]() { publish_attachment("tracked_object", "bound", "root", true, 2, false, 0.6); },
+      // Stamped by a clock ahead of this one: it would never age.
+      [this]() { publish_attachment("tracked_object", "bound", "root", true, 2, false, -5.0); },
   };
   std::uint32_t expected_received = 0;
   for (const auto& publish : invalid_states) {

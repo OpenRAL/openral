@@ -202,6 +202,9 @@ class UnitreeHgRealHAL(RosControlHAL):
     #: Re-arming a walking policy after a freeze is an operator decision (module docstring).
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED
 
+    #: ``send_action`` holds the joints a row leaves out.
+    needs_whole_joint_rows = False
+
     def __init__(
         self,
         description: RobotDescription | None = None,

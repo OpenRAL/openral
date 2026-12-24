@@ -52,3 +52,5 @@ services:
     # `command: ["deploy", "run", "--config", "scenes/deploy/<your-workcell>.yaml"]`
     # once a DeployScene config exists and a robot is connected. The entrypoint
     # is the bare `openral` CLI; with no command it prints `deploy run --help`.
+    # An `--initial-task` here waits for an operator's "continue" at every start:
+    # nothing shows that a person started the container.

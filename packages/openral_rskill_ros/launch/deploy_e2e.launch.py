@@ -12,7 +12,7 @@ an ``OpaqueFunction`` so concrete strings reach ``LifecycleNode(package=, execut
   package, run under the node NAME ``openral_hal_<robot_id>``.
 * ``hal_params_file`` — ephemeral ROS parameter YAML the CLI writes with the HAL's per-robot
   knobs (``/**`` wildcard).
-* ``reset_to_pose_service``, ``dashboard_port``, ``reasoner_model``, ``reasoner_endpoint`` —
+* ``dashboard_port``, ``reasoner_model``, ``reasoner_endpoint`` —
   shared knobs.
 
 Spawned processes: dashboard + safety_kernel + the three independent E-stop sources
@@ -4122,7 +4122,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     hal_executable = LaunchConfiguration("hal_executable").perform(context)
     hal_node_name = LaunchConfiguration("hal_node_name").perform(context)
     hal_params_file = LaunchConfiguration("hal_params_file").perform(context)
-    reset_to_pose_service = LaunchConfiguration("reset_to_pose_service").perform(context)
     approach_skill_id = LaunchConfiguration("approach_skill_id").perform(context)
     preload_rskill_id = LaunchConfiguration("preload_rskill_id").perform(context)
     preload_rskill_revision = LaunchConfiguration("preload_rskill_revision").perform(context)
@@ -4458,7 +4457,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             f"{description.name!r}'s {manifest_rate_hz} Hz (backend_options.control_freq_hz)",
             flush=True,
         )
-    from openral_hal.resolver import hal_joint_states_topic
+    from openral_hal.resolver import hal_joint_states_topic, hal_needs_whole_joint_rows
 
     # The Python nodes' JointState topic: the scene's override, else the HAL's
     # rate-limited `~/joint_states` on a real ros2_control arm (whose global
@@ -4595,6 +4594,10 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         description, workcell.safety if workcell is not None else None
     )
     _refuse_twin_only_geometry_on_real(description, hal_mode)
+    if hal_mode == "real":
+        from openral_hal.resolver import refuse_unsupported_real_hal
+
+        refuse_unsupported_real_hal(description)
     collision_params, curve_robot, kernel_link_name = _kernel_collision_model(
         description, pathlib.Path(robot_yaml).parent, margin_m, carrier_links
     )
@@ -5141,6 +5144,7 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     reasoner_params["manifest_runtime_json"] = manifest_runtime.model_dump_json(exclude_none=True)
     reasoner_params["manifest_bridge_on"] = enable_foxglove
     reasoner_params["manifest_unit_serial"] = unit_identity.serial or ""
+    reasoner_params["start_record_file"] = LaunchConfiguration("start_record_file").perform(context)
     if lifecycle_peer_node_ids:
         reasoner_params["lifecycle_peer_node_ids"] = lifecycle_peer_node_ids
     # Same empty-list-omission rule as lifecycle_peer_node_ids
@@ -5499,7 +5503,6 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 ),
                 "gripper_convention": gripper_convention,
                 "rskill_search_paths": [_RSKILLS_DIR],
-                "reset_to_pose_service": reset_to_pose_service,
                 "approach_skill_id": approach_skill_id,
                 # Load the scene's policy before any goal exists, so the
                 # deadman watchdog's first-chunk window (armed on goal accept)
@@ -5511,6 +5514,11 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
                 # Applied by runtime_node to both composed nodes (world_state
                 # ingest + the runner's joint-state cache); "" = /joint_states.
                 "joint_states_topic": runtime_joint_states_topic,
+                # A real HAL that cannot hold an unnamed joint: the runner completes the
+                # row before the kernel checks it.
+                "hold_unnamed_joints": hal_needs_whole_joint_rows(
+                    description, mode="real" if hal_mode == "real" else "sim"
+                ),
                 # ADR-0097 — the scene's committed place-phase declaration for a
                 # direct dispatch. Empty (every scene today) = no declaration, so
                 # no place witness can arm and payload contact mid-carry stops.
@@ -5712,18 +5720,22 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
     )
     autostart.append(deadman_autostart)
 
-    def _shutdown_unless_clean(
-        what: str,
-        why: str = (
-            "This graph has no independent E-stop source, so it is shutting down instead "
-            "of running unprotected (CLAUDE.md section 3)."
-        ),
-    ) -> object:
-        """OnProcessExit callback: a non-zero exit of ``what`` ends the graph."""
+    no_deadman = (
+        "This graph has no independent E-stop source, so it is shutting down instead "
+        "of running unprotected (CLAUDE.md section 3)."
+    )
 
-        def _on_exit(event: object, _context: object) -> list[LaunchDescriptionEntity]:
+    def _shutdown_on_exit(what: str, why: str, *, clean_exit_ok: bool) -> object:
+        """OnProcessExit callback: an exit of ``what`` ends the graph.
+
+        ``clean_exit_ok`` is for a one-shot helper, which is done when it returns 0. A
+        node the graph needs has no clean exit while the graph runs: one SIGINT'd on its
+        own returns 0 too, and nothing may keep moving without it.
+        """
+
+        def _on_exit(event: object, context: LaunchContext) -> list[LaunchDescriptionEntity]:
             returncode = getattr(event, "returncode", None)
-            if returncode == 0:
+            if (returncode == 0 and clean_exit_ok) or context.is_shutdown:
                 return []
             return [
                 LogInfo(msg=f"FATAL: {what} exited {returncode}. {why}"),
@@ -5733,13 +5745,15 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         return _on_exit
 
     # Gate the graph on the deadman ARMING (the autostart) and on it STAYING
-    # ALIVE (the node itself). Without the second, a Python crash in the
-    # watchdog at t+60 s left the graph running unprotected and silent.
+    # ALIVE (the node itself, on any exit). Without the second, a watchdog that
+    # crashed or was stopped at t+60 s left the graph running unprotected and silent.
     autostart.append(
         RegisterEventHandler(
             OnProcessExit(
                 target_action=deadman_autostart,
-                on_exit=_shutdown_unless_clean("the deadman watchdog autostart"),
+                on_exit=_shutdown_on_exit(
+                    "the deadman watchdog autostart", no_deadman, clean_exit_ok=True
+                ),
             )
         )
     )
@@ -5747,7 +5761,9 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
         RegisterEventHandler(
             OnProcessExit(
                 target_action=deadman_watchdog,
-                on_exit=_shutdown_unless_clean("the deadman watchdog node"),
+                on_exit=_shutdown_on_exit(
+                    "the deadman watchdog node", no_deadman, clean_exit_ok=False
+                ),
             )
         )
     )
@@ -5801,29 +5817,20 @@ def compose_runtime_graph(  # noqa: PLR0915  # reason: launch compose is natural
             RegisterEventHandler(
                 OnProcessExit(
                     target_action=recorder_autostart,
-                    on_exit=_shutdown_unless_clean(
-                        "the compliance recorder autostart", no_recorder
+                    on_exit=_shutdown_on_exit(
+                        "the compliance recorder autostart", no_recorder, clean_exit_ok=True
                     ),
                 )
             )
         )
-
-        def _shutdown_on_recorder_exit(
-            event: object, _context: object
-        ) -> list[LaunchDescriptionEntity]:
-            # Any exit, clean or not: a recorder SIGINT'd on its own also returns 0, and the
-            # graph must not keep moving without it.
-            returncode = getattr(event, "returncode", None)
-            return [
-                LogInfo(
-                    msg=f"FATAL: the compliance recorder node exited {returncode}. {no_recorder}"
-                ),
-                Shutdown(reason=f"the compliance recorder node exited {returncode}"),
-            ]
-
         autostart.append(
             RegisterEventHandler(
-                OnProcessExit(target_action=compliance_recorder, on_exit=_shutdown_on_recorder_exit)
+                OnProcessExit(
+                    target_action=compliance_recorder,
+                    on_exit=_shutdown_on_exit(
+                        "the compliance recorder node", no_recorder, clean_exit_ok=False
+                    ),
+                )
             )
         )
     # The pendant is only autostarted when a device is actually declared.
@@ -7409,14 +7416,6 @@ def generate_launch_description() -> LaunchDescription:
             description="DeployScene JSON carrying deploy-time safety/ACM overrides.",
         ),
         DeclareLaunchArgument(
-            "reset_to_pose_service",
-            default_value="",
-            description=(
-                "Service the skill_runner calls before the first inference "
-                "tick to snap the HAL's qpos to the rSkill starting pose."
-            ),
-        ),
-        DeclareLaunchArgument(
             "place_declaration_json",
             default_value="",
             description=(
@@ -8319,6 +8318,15 @@ def generate_launch_description() -> LaunchDescription:
                 "Foxglove WebSocket port "
                 "(ws://127.0.0.1:<foxglove_port>). Default 8765. "
                 "Ignored unless enable_foxglove is true."
+            ),
+        ),
+        DeclareLaunchArgument(
+            "start_record_file",
+            default_value="",
+            description=(
+                "openral deploy run's record of how this start came about "
+                "(openral_core.start_record). Without it, initial_task_prompt waits for an "
+                "operator on a real robot."
             ),
         ),
         DeclareLaunchArgument(

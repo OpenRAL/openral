@@ -8,7 +8,10 @@ dashboard actions in ``python/observability/tests/test_dashboard_actions.py``.
 from __future__ import annotations
 
 import importlib.util
+import signal
+import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -89,19 +92,28 @@ def test_the_reasoner_waits_for_an_operator_who_is_jogging() -> None:
     assert "reset" in _CONTROLLER_STATE_REFLECTIONS["drop_jog_idle"]
 
 
-def test_a_cli_start_nobody_will_hold_stops_the_robot_again(ros_init: None) -> None:
+@pytest.mark.parametrize(("kernel_up", "hung"), [(True, False), (True, True), (False, False)])
+def test_a_cli_start_nobody_will_hold_stops_the_robot_again(
+    ros_init: None, capsys: pytest.CaptureFixture[str], kernel_up: bool, hung: bool
+) -> None:
     """#847 review: a jog start whose id never reaches the operator (no answer in time, or
     the release refused) publishes /openral/estop, so the kernel latches again rather than
-    stay unlatched in a session nobody holds. Real nodes, the real topic."""
+    stay unlatched in a session nobody holds. Real nodes, the real topics. The HAL is matched
+    first: it never stands for the kernel, and without the kernel the stop is not claimed. Nor
+    when the kernel is subscribed but ``hung``: only its own status acknowledges a stop."""
     import time
 
     rclpy = pytest.importorskip("rclpy")
     from openral_cli.estop import _ESTOP_TOPIC, _relatch
+    from openral_msgs.msg import SafetyStatus
+    from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
     from std_msgs.msg import Empty
 
-    kernel = rclpy.create_node("jog_test_kernel_estop")
+    hal = rclpy.create_node("openral_hal_jog_test")
     cli = rclpy.create_node("jog_test_cli_relatch")
+    kernel = None
+    spinner = SingleThreadedExecutor()
     got: list[Empty] = []
     try:
         qos = QoSProfile(
@@ -109,15 +121,123 @@ def test_a_cli_start_nobody_will_hold_stops_the_robot_again(ros_init: None) -> N
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=10,
         )
-        kernel.create_subscription(Empty, _ESTOP_TOPIC, got.append, qos)
-        _relatch(cli, 3.0, "test")
+        heard_by_hal: list[Empty] = []
+        hal.create_subscription(Empty, _ESTOP_TOPIC, heard_by_hal.append, qos)
+        late = None
+        if kernel_up:
+
+            def start_kernel() -> None:
+                nonlocal kernel
+                kernel = rclpy.create_node("openral_safety_kernel")
+                status_pub = kernel.create_publisher(
+                    SafetyStatus,
+                    "/openral/safety_status",
+                    QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL),
+                )
+
+                def report() -> None:  # at the latch, then at 1 Hz, with its stop count
+                    status_pub.publish(SafetyStatus(latched=bool(got), stop_epoch=100 + len(got)))
+
+                def on_stop(msg: Empty) -> None:
+                    got.append(msg)
+                    if len(got) == 1:
+                        report()
+
+                if hung:
+                    kernel.create_subscription(Empty, _ESTOP_TOPIC, lambda _m: None, qos)
+                    return
+                kernel.create_subscription(Empty, _ESTOP_TOPIC, on_stop, qos)
+                kernel.create_timer(1.0, report)
+                spinner.add_node(kernel)
+                threading.Thread(target=spinner.spin, daemon=True).start()
+
+            late = threading.Timer(1.0, start_kernel)
+            late.start()
+        _relatch(cli, 5.0 if kernel_up else 1.0, "test")
+        if late is not None:
+            late.join()
+        heard = got if kernel_up and not hung else heard_by_hal
         deadline = time.monotonic() + 2.0
-        while not got and time.monotonic() < deadline:
-            rclpy.spin_once(kernel, timeout_sec=0.05)
-        assert got, "the kernel saw /openral/estop"
+        while not heard and time.monotonic() < deadline:
+            rclpy.spin_once(hal, timeout_sec=0.05)
+        assert heard, "/openral/estop arrived"
+        said = capsys.readouterr().err
+        assert ("the robot stays stopped" in said) is (kernel_up and not hung)
+        assert ("NOT confirmed, press the independent E-STOP" in said) is (hung or not kernel_up)
+        assert ("is subscribed but did not report the stop" in said) is hung
     finally:
-        cli.destroy_node()
+        spinner.shutdown()
+        for node in (cli, hal, kernel):
+            if node is not None:
+                node.destroy_node()
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_an_interrupted_start_still_stops_the_robot_again(
+    ros_init: None, signum: signal.Signals
+) -> None:
+    """Ctrl+C while the kernel has not answered: rclpy's own handler has shut the command's
+    context down by then, yet the stop must go out. The real command, over the real topics."""
+    rclpy = pytest.importorskip("rclpy")
+    from openral_msgs.msg import SafetyStatus
+    from openral_msgs.srv import JogSession
+    from rclpy.executors import MultiThreadedExecutor
+    from rclpy.qos import QoSDurabilityPolicy, QoSProfile
+    from std_msgs.msg import Empty
+
+    kernel = rclpy.create_node("openral_safety_kernel")
+    opener = rclpy.create_node("jog_test_opener")
+    asked, done = threading.Event(), threading.Event()
+    got: list[Empty] = []
+    status_pub = kernel.create_publisher(
+        SafetyStatus,
+        "/openral/safety_status",
+        QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL),
+    )
+
+    def report() -> None:
+        status_pub.publish(SafetyStatus(latched=bool(got), stop_epoch=100 + len(got)))
+
+    def on_stop(msg: Empty) -> None:
+        got.append(msg)
+        report()
+
+    def never_answers(_req: object, response: object) -> object:
+        asked.set()
+        done.wait(30)
+        return response
+
+    kernel.create_subscription(Empty, "/openral/estop", on_stop, 10)
+    opener.create_service(JogSession, "/openral/jog_start", never_answers)
+    report()
+    executor = MultiThreadedExecutor(num_threads=3)
+    executor.add_node(kernel)
+    executor.add_node(opener)
+    threading.Thread(target=executor.spin, daemon=True).start()
+    command = subprocess.Popen(
+        [
+            sys.executable, "-c", "from openral_cli.main import app; app()",
+            "jog", "start", "--wait-s", "20",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )  # fmt: skip
+    try:
+        assert asked.wait(30), "the start reached the kernel"
+        command.send_signal(signum)
+        _, said = command.communicate(timeout=30)
+        assert got, said
+        assert "the robot stays stopped" in said
+        assert command.returncode != 0
+    finally:
+        done.set()
+        if command.poll() is None:
+            command.kill()
+            command.wait()
+        executor.shutdown()
         kernel.destroy_node()
+        opener.destroy_node()
 
 
 def test_a_failed_relatch_never_replaces_the_original_error(

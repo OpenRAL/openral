@@ -40,6 +40,7 @@ The base is not checked here (see [Base motion](#what-the-kernel-does-not-check-
 | --- | --- | --- | --- |
 | sub | `/openral/candidate_action` | `openral_msgs/ActionChunk` | RELIABLE, VOLATILE, KL=50 |
 | sub | `/openral/estop` | `std_msgs/Empty` | RELIABLE, VOLATILE, KL=10 |
+| sub | `/openral/stop_held` | `std_msgs/UInt64` (a stop count a HAL or runner holds and this kernel has not shown) | RELIABLE, VOLATILE, KL=10 |
 | sub | `/joint_states` | `sensor_msgs/JointState` | BEST_EFFORT, VOLATILE, KL=1 (only with a geometric check or the observer on) |
 | sub | `/openral/world_voxels` | `openral_msgs/OccupancyVoxels` | RELIABLE, VOLATILE, KL=1 (`world_voxel_enabled`) |
 | sub | `/openral/peer_voxels` | `openral_msgs/OccupancyVoxels` | RELIABLE, VOLATILE, KL=1 (`peer_voxel_enabled`) |
@@ -120,7 +121,7 @@ lowered from the manifest by the launch and not listed):
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `n_dof` | `0` | Joint count; `0` (no envelope) refuses configure |
-| `joint_position_min/max`, `joint_velocity_max`, `joint_torque_max` | empty | Per-joint bounds; length must equal `n_dof` |
+| `joint_position_min/max`, `joint_velocity_max`, `joint_torque_max` | empty | Per-joint bounds; length must equal `n_dof`. `joint_velocity_max` bounds `JOINT_VELOCITY` rows only, [never a position row](#per-control-mode-magnitude-bounds) |
 | `workspace_box_min_xyz` / `_max_xyz` | empty | Cartesian workspace box |
 | `max_ee_speed_m_s`, `max_ee_angular_speed_rad_s`, `max_ee_accel_m_s2`, `max_force_n`, `max_torque_nm`, `contact_force_threshold_n`, `max_base_linear_speed_m_s`, `max_base_angular_speed_rad_s`, `max_cartesian_step_m`, `max_cartesian_step_rad` | `+inf` (no-op) | Scalar bounds; `+inf` = undeclared |
 | `gripper_ee_names`, `gripper_command_min/max` | empty | Per-end-effector gripper command range |
@@ -155,6 +156,14 @@ lowered from the manifest by the launch and not listed):
 | `force_observer_enabled`, `joint_external_torque_max` | `false`, empty | External-torque tier |
 | `hal_mode` | `real` | `sim` or `real`; a provider loads only on `sim` |
 | `exemption_provider`, `exemption_provider_links` | empty | Pluginlib class and relaxable-link mask |
+
+**Configure refuses a limit it could not enforce** (`on_configure` returns FAILURE): a NaN or
+negative bound, a joint or workspace range with min above max, one workspace corner without the
+other, a non-finite or negative margin (`self_collision_margin_m` alone may be negative), a
+non-finite deadline or one that is not positive, an `estop_reset_cooldown_s` outside [0, 86400], a
+non-finite primitive or joint origin, a collision link whose parent does not come before it, and a
+`collision_dof_index` past `n_dof`. `+inf` means "no bound declared" and stays legal on a bound.
+The manifest schema and `envelope_loader` refuse the same values earlier.
 
 `deploy_e2e.launch.py` reads `OPENRAL_COLLISION_SCALE_PROXIMITY_M` / `_K` / `_MIN` so the velocity
 band can be swept without a rebuild. The shipped launches do not pass `station_motion_*`.
@@ -207,7 +216,10 @@ An external `/openral/estop` runs only steps 4–5 (`DROP_EXTERNAL_ESTOP`). Reco
 **Release (ADR-0140).** The kernel counts every `/openral/estop` message on the wire: the one it
 publishes when it latches, and every one another node publishes (its own copy, heard back, is not
 counted twice). The count is seeded from the wall clock (microseconds) at configure, so a restarted
-kernel never counts below its predecessor, and goes out as `SafetyStatus.stop_epoch`. On every
+kernel never counts below its predecessor, and goes out as `SafetyStatus.stop_epoch`.
+`SafetyStatus.never_stopped` is true only while this process has not been stopped since it started,
+a start that comes up latched included; a reset does not make it true again. A node that starts late
+reads it to learn of a stop it could not hear. On every
 accepted `/openral/estop_reset` (and an accepted `jog_start`) the kernel itself publishes
 `openral_msgs/EstopCleared` on `/openral/estop_cleared` with that count; a reset that finds nothing
 latched publishes one too (`reason: not_latched`). Only the kernel publishes it (the operator enclave
@@ -215,9 +227,11 @@ may not, under SROS2). A HAL or runner counts the stops it receives and refuses 
 not cover them (`openral_core.StopEpochGate`), so a release granted before a newer stop never clears
 it, however late it arrives; a latched status newer than its last release latches it too.
 An unlatched status moves a node's base forward only while it holds no stop it has not seen
-released (a newer stop may overtake the status). A stop the kernel never counted (it was down,
-or lost that message) leaves a node one count ahead of every later release: it stays latched
-(`estop_clear_refused`) until it is restarted. `ROSEStopRequested` is never
+released (a newer stop may overtake the status). A stop the kernel never counted (it was down, held
+up, or lost that message) leaves a node ahead of every release. While latched and ahead, the node
+sends its count on `/openral/stop_held` every 0.2 s; a count above the kernel's own latches the
+kernel, restarts the cooldown and becomes its count (`safety.stop_held_reported`), so the next reset
+covers it. An older report changes nothing, and nothing on that topic can release. `ROSEStopRequested` is never
 auto-cleared (CLAUDE.md §3 "Safety"). The kernel has no flag that disables a check and no debug
 path that bypasses E-stop.
 
@@ -275,7 +289,7 @@ arm out by hand, one joint step at a time, through every open check:
    (each refusal, not only the first of a run), and an admitted step never reads `DROP_NONE`
    while the session is open.
 3. The session ends on the operator's "done" (`/openral/jog_stop`), which leaves the kernel
-   unlatched so the policy runs again; on any E-stop (latched); when the kernel is
+   unlatched so commands pass again (the reasoner still waits for an operator prompt); on any E-stop (latched); when the kernel is
    deactivated (latched, `/openral/estop` published first); or it re-latches (`DROP_JOG_IDLE`)
    after `jog_idle_timeout_s` without a step (a step, a Done or a queued row arriving after that re-latches instead; a foreign id's step never renews it). Clearance alone never ends it:
    the operator, who can see the arm, decides when it is clear.
@@ -293,7 +307,8 @@ offered, and the default verdict is refuse. Base dofs are not jogged (the kernel
 ### Per-control-mode magnitude bounds
 
 `validate()` bounds every row of the chunk's horizon. A per-mode chunk's row stride is its own
-`n_dof` (6 twist/delta, 7 pose, 1 scalar), never the robot's joint count. Bounds come from the
+`n_dof` (6 twist/delta, 7 pose, 1 scalar), never the robot's joint count. A twist or delta row that
+is not exactly 6 wide is refused (`KIND_CONTROLLER`). Bounds come from the
 manifest's `safety:` block; an undeclared bound is `+inf`, so the check is a no-op for it.
 
 | Mode | Bound | Manifest field | Evidence |
@@ -306,6 +321,16 @@ manifest's `safety:` block; an undeclared bound is `+inf`, so the check is a no-
 | `CARTESIAN_DELTA` | `‖Δxyz‖`, `‖Δrot‖` after `clip(raw,−1,1)·cartesian_delta_scale` | `max_cartesian_step_m`, `max_cartesian_step_rad` | `force` |
 | `COMPOSITE_MODE` | flag in `[−1, 1]` | — | `workspace` |
 | `GRIPPER_BINARY` / `GRIPPER_POSITION` | value inside the addressed end effector's command range; a chunk resolving to no declared end effector is refused (`gripper_unresolved`) | `end_effectors[].command_convention` / `command_range`, or the sim scene's `gripper_convention` | `workspace` / `controller` |
+
+**A `JOINT_POSITION` / `JOINT_TRAJECTORY` row has no step or speed bound.** The kernel checks that
+each target is inside its joint's range and that the pose of each row is clear of collisions. It
+does not compare a row with the measured state or with the row before it, so a target far away but
+in range passes, and `velocity_limit` does not limit it (`joint_velocity_max` is compared with
+`JOINT_VELOCITY` rows only). It also does not check the path between two rows: an arm that must
+cross itself or an obstacle to reach a clear row is not stopped by the geometric check. How fast the
+arm moves to the target is up to the policy, the HAL and the robot's own controller. Set the
+controller's speed and torque limits for the cell; do not rely on this kernel for them. The jog
+path and the sim-only workspace-contact check have step bounds of their own.
 
 The norms are Euclidean, so a controller with a per-axis output limit `a` needs a bound of at
 least `a·√3`. Gripper bounds are per end effector, in its own encoding (`[0,1]` fraction,
@@ -719,7 +744,8 @@ Three tiers, all driving the real `safety_kernel_node` (no mocks):
   `LifecycleKernelTest` sets `ROS_AUTOMATIC_DISCOVERY_RANGE=OFF` so no outside participant (another
   run, a live `openral deploy sim`) can assert `/openral/estop` into the node under test; keep it.
 - **Launch** (`test/launch/`): `test_e2e_passthrough.py`, `test_e2e_violation.py`,
-  `test_e2e_otel.py`.
+  `test_e2e_otel.py`. CI runs them in `scripts/ros_live_tests.sh` (`docker-build`), where a missing
+  dependency fails them instead of skipping.
 - **Sim** (`tests/sim/safety/`): the kernel subprocess gated against a MuJoCo oracle (envelope in
   `test_kernel_with_*_twin.py`, collision in `test_kernel_*_collision*.py`).
 

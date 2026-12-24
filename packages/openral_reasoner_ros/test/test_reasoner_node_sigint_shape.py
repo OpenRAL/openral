@@ -127,7 +127,7 @@ def test_spin_wrapped_in_sigint_except() -> None:
                 if (
                     isinstance(sub, ast.Call)
                     and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr == "spin"
+                    and sub.func.attr in ("spin", "spin_once")
                 ):
                     spin_trys.append(node)
                     break

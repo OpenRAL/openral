@@ -306,6 +306,16 @@ def test_connect_reads_state_and_sends_aligned_joint_target() -> None:
     assert transport.hello["command_lease_s"] == 0.5
 
 
+def test_a_row_naming_only_some_arm_joints_is_refused() -> None:
+    """The row goes to the sidecar by position, so its padding would move joint 2 to 6."""
+    transport = FakeA1Transport()
+    hal = GalaxeaA1HAL(transport=transport)
+    hal.connect()
+    with pytest.raises(ROSConfigError, match="unnamed"):
+        hal.send_action(_joint_action().model_copy(update={"joint_names": ["arm_joint1"]}))
+    assert transport.messages == []
+
+
 def test_sidecar_cross_checks_identity_limits_and_mask_types() -> None:
     hello = {
         "op": "hello",

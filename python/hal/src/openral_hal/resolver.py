@@ -102,7 +102,8 @@ def build_hal(
     Raises:
         ROSCapabilityMismatch: The robot has no HAL for ``mode`` (sim-only
             robot asked for ``"real"``, or real-only robot asked for
-            ``"sim"`` with no ``sim:`` block to derive from).
+            ``"sim"`` with no ``sim:`` block to derive from), or its real HAL
+            declares itself unsupported (``refuse_unsupported_real_hal``).
         ROSConfigError: ``mode`` is invalid, ``sim_env_yaml`` is supplied
             with ``mode="real"``, or a declared entrypoint is malformed /
             unresolvable.
@@ -152,7 +153,7 @@ def build_hal(
                 raise ROSCapabilityMismatch(
                     f"robot {description.name!r} has no simulation HAL: hal.sim is "
                     "null and there is no `sim:` block to derive MujocoArmHAL from. "
-                    "It is real-hardware-only — use `deploy run`."
+                    "It needs a simulation scene, or real hardware if its real HAL is supported."
                 )
             # Same transport as the class-based HALs, under one renamed key:
             # `deploy sim` composes a scene MJCF via
@@ -166,6 +167,7 @@ def build_hal(
             return _construct(MujocoArmHAL.from_description, description, derived)
         return _construct(_import_object(entry, setting="hal.sim"), description, resolved)
     if mode == "real":
+        refuse_unsupported_real_hal(description)
         entry = description.hal.real
         if entry is None:
             raise ROSCapabilityMismatch(
@@ -221,6 +223,59 @@ def hal_joint_states_topic(
     if override:
         return override
     return f"/{hal_node_name}/joint_states" if ros_control_hal(description, mode=mode) else None
+
+
+def refuse_unsupported_real_hal(description: RobotDescription) -> None:
+    """Refuse the real HAL of a robot whose real HAL is written but not supported.
+
+    Reads ``HALBase.real_unsupported`` on the ``hal.real`` class without constructing it. A
+    subclass inherits the refusal: one you validated on your own arm is accepted once it sets
+    ``real_unsupported = None`` and the manifest's ``hal.real`` names it.
+
+    Raises:
+        ROSCapabilityMismatch: The ``hal.real`` class declares itself unsupported.
+        ROSConfigError: ``hal.real`` is a malformed or unimportable entrypoint.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> refuse_unsupported_real_hal(RobotDescription.from_yaml("robots/ur5e/robot.yaml"))
+    """
+    if description.hal.real is None:
+        return
+    cls = _import_object(description.hal.real, setting="hal.real")
+    reason = getattr(cls, "real_unsupported", None)
+    if reason:
+        raise ROSCapabilityMismatch(
+            f"robot {description.name!r} is supported in simulation only: {reason}. Run it "
+            "with `openral deploy sim`, or `openral sim run` if it has only benchmark scenes."
+        )
+
+
+def hal_needs_whole_joint_rows(description: RobotDescription, *, mode: HalMode) -> bool:
+    """Whether the runner must complete a partial joint row before it is published.
+
+    True for a real HAL that declares ``HALBase.needs_whole_joint_rows``, read on the class
+    without constructing it, and for a composed one when any of its parts does. Sim HALs hold
+    an unnamed joint themselves.
+
+    Raises:
+        ROSConfigError: ``hal.real`` is a malformed or unimportable entrypoint.
+
+    Example:
+        >>> from openral_core import RobotDescription
+        >>> desc = RobotDescription.from_yaml("robots/so101_follower/robot.yaml")
+        >>> hal_needs_whole_joint_rows(desc, mode="real")
+        True
+        >>> hal_needs_whole_joint_rows(desc, mode="sim")
+        False
+    """
+    if mode != "real" or description.hal.real is None:
+        return False
+    entries = [description.hal.real]
+    parts = description.hal.parameters.defaults.get("parts")
+    if isinstance(parts, list):
+        entries += [str(p["entry"]) for p in parts if isinstance(p, dict) and "entry" in p]
+    return any(getattr(_import_object(e), "needs_whole_joint_rows", False) for e in entries)
 
 
 def ros_control_hal(description: RobotDescription, *, mode: HalMode) -> bool:

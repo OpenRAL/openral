@@ -269,6 +269,9 @@ private:
   /// stop latches as usual but does not advance stop_epoch_ (a low count only refuses).
   void on_external_estop(const std_msgs::msg::Empty::SharedPtr msg, bool own = false,
                          bool counted = true);
+  /// /openral/stop_held: the stop count a latched HAL or runner holds. Above stop_epoch_ it is
+  /// a stop this kernel missed: take the count and latch. Never releases anything.
+  void on_stop_held(const std_msgs::msg::UInt64::SharedPtr msg);
   /// ADR-0140: tell the HAL and runner the kernel released, naming the newest stop it
   /// covers (stop_epoch_). `reason`: "estop_reset", "jog_start" or "not_latched".
   void publish_estop_cleared(const char* reason);
@@ -633,6 +636,7 @@ private:
   rclcpp::Subscription<openral_msgs::msg::OccupancyVoxels>::SharedPtr peer_voxel_sub_;
   rclcpp::Subscription<openral_msgs::msg::WorldStateStamped>::SharedPtr world_state_sub_;
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr estop_sub_;
+  rclcpp::Subscription<std_msgs::msg::UInt64>::SharedPtr stop_held_sub_;
   rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::ActionChunk>::SharedPtr safe_pub_;
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Empty>::SharedPtr estop_pub_;
   rclcpp_lifecycle::LifecyclePublisher<openral_msgs::msg::FailureTrigger>::SharedPtr failure_pub_;
@@ -1329,9 +1333,13 @@ private:
   // ADR-0140: one count per /openral/estop message on the wire, seeded from the wall clock
   // (microseconds) at configure so a restarted kernel never counts below its predecessor.
   // Each self-latch counts the one /openral/estop it publishes (its echo is not counted
-  // again); a foreign /openral/estop counts on receipt. Carried on SafetyStatus.stop_epoch
+  // again); a foreign /openral/estop counts on receipt; a higher count reported on
+  // /openral/stop_held replaces it. Carried on SafetyStatus.stop_epoch
   // and every EstopCleared, so a HAL or runner refuses a release older than a stop it holds.
   std::uint64_t stop_epoch_{0};
+  // Whether a stop was in effect at any time since this process started. Never cleared: not
+  // by a reset, not by a reconfigure. Carried, negated, on SafetyStatus.never_stopped.
+  bool ever_stopped_{false};
   std::uint64_t chunks_passed_{0};
   std::uint64_t chunks_dropped_{0};
   std::uint64_t chunks_scaled_{0};

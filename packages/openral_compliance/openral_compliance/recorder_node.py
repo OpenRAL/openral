@@ -52,6 +52,7 @@ from openral_core import (
     SessionRecord,
     SoftwareInventoryRecord,
 )
+from openral_core.ros_log_dir import writable_ros_log_dir
 from openral_msgs.msg import FailureTrigger, OperatorAction, SafetyStatus
 from openral_observability import configure_observability
 from openral_observability.compliance import ComplianceEmitter, software_inventory
@@ -559,6 +560,7 @@ class ComplianceRecorderNode(LifecycleNode):  # type: ignore[misc]  # reason: rc
 def main(args: list[str] | None = None) -> int:
     """Entry point for ``ros2 run openral_compliance recorder_node.py``."""
     configure_observability(service_name="openral.compliance")
+    os.environ.update(writable_ros_log_dir())  # a full disk must not keep a stop source away
     rclpy.init(args=args)
     try:
         node = ComplianceRecorderNode()

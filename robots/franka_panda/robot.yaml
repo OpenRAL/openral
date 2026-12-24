@@ -293,6 +293,7 @@ hal:
   # null → build_hal derives MujocoArmHAL.from_description(this manifest)
   # from the `sim:` block below; no per-robot Python class is involved.
   sim: null
+  # Unsupported on real hardware (never run): `openral deploy run` refuses it.
   real: "openral_hal.franka_panda_real:FrankaPandaRealHAL"
 
 # MuJoCo wiring consumed by ``openral_hal.MujocoArmHAL.from_description``

@@ -167,9 +167,7 @@ def test_real_hal_has_no_idle_step_and_sim_yaml_on_real_raises() -> None:
     from openral_core.exceptions import ROSConfigError
     from openral_hal.resolver import build_hal
 
-    desc = RobotDescription.from_yaml("robots/franka_panda/robot.yaml")
-    if desc.hal.real is None:
-        pytest.skip("franka_panda has no real HAL declared; cannot exercise the real path")
+    desc = RobotDescription.from_yaml("robots/ur5e/robot.yaml")
 
     real_hal = build_hal(desc, mode="real")
     # The method-only-on-SimAttachedHAL exclusion: a real HAL never defines it.

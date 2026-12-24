@@ -45,6 +45,7 @@ from openral_rskill._vla_core import (
 from openral_rskill.backend_registry import load_pro_module, maybe_attach_pro_hooks
 
 from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
+from openral_sim.policies._processors import require_norm_stats
 from openral_sim.registry import POLICIES
 
 if TYPE_CHECKING:
@@ -70,14 +71,12 @@ def _load_manifest_for_spec(spec: Any) -> Any:
 
 @dataclass
 class _ACTAdapter:
-    """ACT policy adapter — straight passthrough, no separate preprocessor pipeline.
+    """ACT policy adapter.
 
-    Many ACT checkpoints (including ``lerobot/act_aloha_sim_transfer_cube_human``)
-    predate lerobot's ``PolicyProcessorPipeline`` migration and ship without
-    a saved preprocessor. The adapter therefore feeds raw float32 [0,1]
-    images and raw state directly to ``policy.select_action``; if the
-    upstream checkpoint *does* expose normaliser stats, set
-    ``vla.extra.use_lerobot_processors=True`` and we will compose them.
+    Normalisation comes from the lerobot processors the rSkill manifest declares, else
+    from the statistics in ``model.safetensors`` (checkpoints such as
+    ``lerobot/act_aloha_sim_transfer_cube_human`` predate the ``PolicyProcessorPipeline``
+    migration). A checkpoint that needs statistics and has neither is refused.
     """
 
     spec: VLASpec
@@ -416,7 +415,7 @@ def _build_act(env_cfg: Any) -> _ACTAdapter:
     #   transfer_cube_human`/`_insertion_human` pre-date the
     #   PolicyProcessorPipeline migration and carry norm stats inside
     #   `model.safetensors`; the schema permits omitting `processors`, and
-    #   `_try_load_act_norm_stats` below reads the safetensors directly
+    #   `_load_act_norm_stats` below reads the safetensors directly
     #   (`rskills/act-aloha`/`act-aloha-insertion`).
     preprocessor: Any | None = None
     postprocessor: Any | None = None
@@ -460,7 +459,14 @@ def _build_act(env_cfg: Any) -> _ACTAdapter:
     # the cube.
     stats: dict[str, Any] = {}
     if not preprocessor and not postprocessor:
-        stats = _try_load_act_norm_stats(str(pretrained_path), device, torch, cam_keys)
+        stats = _load_act_norm_stats(str(pretrained_path), device, torch, cam_keys)
+        require_norm_stats(
+            policy.config,
+            adapter="ACT",
+            source=repo_id,
+            action="action_mean" in stats,
+            state="state_mean" in stats,
+        )
 
     return _ACTAdapter(
         spec=spec,
@@ -557,7 +563,7 @@ def _apply_temporal_ensemble(policy: Any, spec_extra: dict[str, Any]) -> float |
     return coeff
 
 
-def _try_load_act_norm_stats(
+def _load_act_norm_stats(
     local: str,
     device: str,
     torch: Any,
@@ -566,49 +572,43 @@ def _try_load_act_norm_stats(
     """Pull ``normalize_*`` / ``unnormalize_*`` mean/std tensors from the checkpoint.
 
     ``local`` is the (pinned) snapshot directory the model itself loaded from.
-    Returns an empty dict if the checkpoint doesn't carry them — in
-    which case the adapter falls back to feeding raw inputs (the lerobot
-    behaviour and what we did before this fix).
+    Returns the ones present; ``require_norm_stats`` decides whether that is enough.
+    An unreadable file raises.
     """
-    try:
-        from safetensors import safe_open
-    except ImportError:
-        return {}
     import os
+
+    from safetensors import safe_open
 
     weights = os.path.join(local, "model.safetensors")
     if not os.path.exists(weights):
         return {}
 
     out: dict[str, Any] = {"image_mean": {}, "image_std": {}}
-    try:
-        with safe_open(weights, framework="pt") as f:
-            available = set(f.keys())
+    with safe_open(weights, framework="pt") as f:
+        available = set(f.keys())
 
-            def _maybe(key: str) -> Any | None:
-                if key in available:
-                    return f.get_tensor(key).to(device=device, dtype=torch.float32)
-                return None
+        def _maybe(key: str) -> Any | None:
+            if key in available:
+                return f.get_tensor(key).to(device=device, dtype=torch.float32)
+            return None
 
-            sm = _maybe("normalize_inputs.buffer_observation_state.mean")
-            ss = _maybe("normalize_inputs.buffer_observation_state.std")
-            if sm is not None and ss is not None:
-                out["state_mean"] = sm.unsqueeze(0)
-                out["state_std"] = ss.unsqueeze(0)
+        sm = _maybe("normalize_inputs.buffer_observation_state.mean")
+        ss = _maybe("normalize_inputs.buffer_observation_state.std")
+        if sm is not None and ss is not None:
+            out["state_mean"] = sm.unsqueeze(0)
+            out["state_std"] = ss.unsqueeze(0)
 
-            am = _maybe("unnormalize_outputs.buffer_action.mean")
-            astd = _maybe("unnormalize_outputs.buffer_action.std")
-            if am is not None and astd is not None:
-                out["action_mean"] = am.unsqueeze(0)
-                out["action_std"] = astd.unsqueeze(0)
+        am = _maybe("unnormalize_outputs.buffer_action.mean")
+        astd = _maybe("unnormalize_outputs.buffer_action.std")
+        if am is not None and astd is not None:
+            out["action_mean"] = am.unsqueeze(0)
+            out["action_std"] = astd.unsqueeze(0)
 
-            for cam in cam_keys:
-                im = _maybe(f"normalize_inputs.buffer_observation_images_{cam}.mean")
-                istd = _maybe(f"normalize_inputs.buffer_observation_images_{cam}.std")
-                if im is not None and istd is not None:
-                    # Already (3, 1, 1) in the checkpoint; add batch dim.
-                    out["image_mean"][cam] = im.unsqueeze(0)
-                    out["image_std"][cam] = istd.unsqueeze(0)
-    except Exception:
-        return {}
+        for cam in cam_keys:
+            im = _maybe(f"normalize_inputs.buffer_observation_images_{cam}.mean")
+            istd = _maybe(f"normalize_inputs.buffer_observation_images_{cam}.std")
+            if im is not None and istd is not None:
+                # Already (3, 1, 1) in the checkpoint; add batch dim.
+                out["image_mean"][cam] = im.unsqueeze(0)
+                out["image_std"][cam] = istd.unsqueeze(0)
     return out

@@ -15,21 +15,24 @@ two signals:
 
 - the HAL's PID dying (``pidfd`` on Linux; a 0.1 s ``getppid()`` poll
   elsewhere), and
-- its stdin pipe from the HAL: the byte ``q`` is a clean stop (the HAL has
-  already cut torque itself) and the watcher exits **without** touching the
-  bus; EOF without ``q`` means the HAL dropped the pipe without saying so,
-  which is treated like death (fail closed).
+- its stdin pipe from the HAL. The byte ``q`` is a clean stop (the HAL has
+  already cut torque itself): the watcher exits **without** touching the bus.
+  The byte ``c`` asks for a cut (the HAL could not prove torque off, closed its
+  bus and stays up to report the stop). EOF without either byte means the HAL
+  dropped the pipe without saying so: the watcher kills it, then cuts torque
+  (fail closed).
 
 On death it opens the serial port (the kernel closed the dead HAL's fd), writes
 ``Torque_Enable=0`` to every servo id and reads each back, logs the per-servo
 result and exits ``0`` only when every servo reads back torque off.
 
 lerobot>=0.7's rustypot bus opens the port exclusively (``TIOCEXCL``), so while
-the HAL holds it the watcher cannot open it. A dropped pipe from a HAL that is
-still alive is treated like death all the way: if the port will not open, the
-watcher SIGKILLs the HAL (logged), which makes the kernel release the port, and
-cuts torque then. A HAL that closed its bus before dropping the pipe (every
-``stop(clean=False)`` call site) never reaches the kill. The retry
+the HAL holds it the watcher cannot open it, unless it runs with CAP_SYS_ADMIN
+(root on the host, a privileged container), which ignores the exclusive open. A
+live HAL that dropped the pipe is therefore SIGKILLed (logged) before the cut
+whether or not the port would open: left alive with the port, it could command
+the servos again after the cut. A HAL that asked for the cut (every
+``stop(clean=False)`` call site) is killed only if it still holds the port. The retry
 budget is explicit (``_OPEN_RETRIES`` port opens, ``_TORQUE_RETRIES`` tries per
 servo) and logged (CLAUDE.md §1.4). The watcher never writes anything but
 ``Torque_Enable=0``.
@@ -80,6 +83,7 @@ _EOF_NAME_S = 0.2
 # How long the escalation waits for the SIGKILLed HAL to die and release the port.
 _KILL_WAIT_S = 2.0
 _STOP_BYTE = b"q"
+_CUT_BYTE = b"c"
 _ARMED_LINE = b"armed\n"
 
 
@@ -130,8 +134,16 @@ def cut_torque(
     return result
 
 
+def _reparented_within(parent_pid: int, timeout_s: float) -> bool:
+    """Whether the HAL dies within ``timeout_s`` (its children are reparented at once)."""
+    deadline = time.monotonic() + timeout_s
+    while os.getppid() == parent_pid and time.monotonic() < deadline:
+        time.sleep(_OPEN_RETRY_S)
+    return os.getppid() != parent_pid
+
+
 def _wait_for_trigger(parent_pid: int) -> str:
-    """Block until the HAL dies, drops the pipe, or sends the clean-stop byte."""
+    """Block until the HAL dies, drops the pipe, or sends the clean-stop or cut byte."""
     stdin = sys.stdin.buffer.fileno()
     pidfd: int | None = None
     with contextlib.suppress(AttributeError, OSError):
@@ -148,35 +160,36 @@ def _wait_for_trigger(parent_pid: int) -> str:
             data = os.read(stdin, 1)
             if data == _STOP_BYTE:
                 return "clean_stop"
+            if data == _CUT_BYTE:
+                return "cut_requested"
             if not data:
-                # The kernel closes a dying HAL's pipe end a moment before its
-                # pidfd turns readable; give the pidfd that moment to name it.
-                if pidfd is not None and select.select([pidfd], [], [], _EOF_NAME_S)[0]:
-                    return "parent_died"
-                return "pipe_closed"
+                # The kernel closes a dying HAL's pipe end a moment before it is gone:
+                # give the death that moment, so only a live HAL is named (and killed).
+                if pidfd is not None:
+                    died = bool(select.select([pidfd], [], [], _EOF_NAME_S)[0])
+                else:  # e.g. a conda Python, built without pidfd_open
+                    died = _reparented_within(parent_pid, _EOF_NAME_S)
+                return "parent_died" if died else "pipe_closed"
         if pidfd is None and os.getppid() != parent_pid:
             return "parent_died"
 
 
-def _kill_parent(parent_pid: int, open_error: OSError) -> bool:
-    """SIGKILL a HAL that dropped the pipe yet still holds the port; True once it is gone.
+def _kill_parent(parent_pid: int, reason: str) -> bool:
+    """SIGKILL a HAL that must not keep the servo port; True once it is gone.
 
-    Only reached when the port would not open and the HAL is alive: lerobot>=0.7's
-    bus holds the tty exclusively, so the kernel releases it only when the HAL dies.
+    ``reason`` is logged: the HAL dropped the pipe, or it asked for a cut and the port
+    would not open because it still holds it.
     """
     if os.getppid() != parent_pid:  # already dead and reparented: the port is free
         return True
     log.critical(
-        "hal.torque_watcher.killing_hal_holding_port",
+        "hal.torque_watcher.killing_hal",
         parent_pid=parent_pid,
-        open_error=str(open_error),
+        reason=reason,
     )
     with contextlib.suppress(ProcessLookupError):
         os.kill(parent_pid, signal.SIGKILL)
-    deadline = time.monotonic() + _KILL_WAIT_S
-    while os.getppid() == parent_pid and time.monotonic() < deadline:
-        time.sleep(_OPEN_RETRY_S)
-    return os.getppid() != parent_pid
+    return _reparented_within(parent_pid, _KILL_WAIT_S)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -211,18 +224,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         servo_ids=ids,
         parent_pid=args.parent_pid,
     )
+    # The kernel frees the tty on the dead HAL's last close; a USB-ACM teardown can lag
+    # the death, so the open after a kill gets the whole wait budget.
+    after_kill = int(_KILL_WAIT_S / _OPEN_RETRY_S)
     try:
-        states = cut_torque(args.port, ids, args.baudrate)
+        if trigger == "pipe_closed":
+            # Before the cut, so nothing it still writes lands after it. The cut is tried
+            # even if the kill was not confirmed in time.
+            _kill_parent(args.parent_pid, "dropped the pipe without a stop byte")
+            states = cut_torque(args.port, ids, args.baudrate, open_retries=after_kill)
+        else:
+            states = cut_torque(args.port, ids, args.baudrate)
     except OSError as exc:
-        if trigger != "pipe_closed" or not _kill_parent(args.parent_pid, exc):
+        if trigger != "cut_requested" or not _kill_parent(args.parent_pid, str(exc)):
             log.critical("hal.torque_watcher.port_unavailable", port=args.port, error=str(exc))
             return 2
         try:
-            # The kernel frees the tty on the dead HAL's last close; a USB-ACM
-            # teardown can lag the death, so the reopen gets the whole wait budget.
-            states = cut_torque(
-                args.port, ids, args.baudrate, open_retries=int(_KILL_WAIT_S / _OPEN_RETRY_S)
-            )
+            states = cut_torque(args.port, ids, args.baudrate, open_retries=after_kill)
         except OSError as exc2:
             log.critical("hal.torque_watcher.port_unavailable", port=args.port, error=str(exc2))
             return 2
@@ -298,17 +316,15 @@ class FeetechTorqueWatcher:
 
         Args:
             clean: ``True`` once the caller has proven torque off itself: the
-                watcher exits without touching the bus. ``False`` closes the
-                pipe without the stop byte, so the watcher runs its own
-                torque-off pass (fail closed) — the caller must have released
-                the port first.
+                watcher exits without touching the bus. ``False`` asks the
+                watcher for its own torque-off pass (fail closed). Release the
+                port first: a caller that still holds it is killed for it.
             timeout_s: How long to wait for the watcher to exit.
         """
         assert self.proc.stdin is not None
         with contextlib.suppress(BrokenPipeError, ValueError):
-            if clean:
-                self.proc.stdin.write(_STOP_BYTE)
-                self.proc.stdin.flush()
+            self.proc.stdin.write(_STOP_BYTE if clean else _CUT_BYTE)
+            self.proc.stdin.flush()
             self.proc.stdin.close()
         try:
             code: int | None = self.proc.wait(timeout=timeout_s)

@@ -52,7 +52,7 @@ def _import_launch_module() -> object:
     return module
 
 
-def _compose() -> list[object]:
+def _compose(**launch_args: str) -> list[object]:
     """Run the real launch composition for a plain franka_panda deploy — no scene overrides."""
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
@@ -75,6 +75,7 @@ def _compose() -> list[object]:
     cfg["enable_object_detector"] = "false"
     cfg["enable_dashboard"] = "false"
     cfg["enable_reasoner"] = "true"
+    cfg.update(launch_args)
     return list(module.compose_runtime_graph(ctx))  # type: ignore[attr-defined]
 
 
@@ -108,3 +109,23 @@ def test_reasoner_still_autostarts_via_the_poll_based_script() -> None:
     """Companion pin: the reasoner's own poll-based autostart (fixed first) must not regress."""
     targets = _autostart_script_targets(_compose())
     assert "/openral_reasoner" in targets
+
+
+def test_the_start_record_reaches_the_reasoner() -> None:
+    """Without it the reasoner cannot tell a person's start and asks every time."""
+    from launch_ros.actions import LifecycleNode
+
+    entities = _compose(start_record_file="/var/lib/robot.start")
+    [reasoner] = [
+        e
+        for e in entities
+        if isinstance(e, LifecycleNode) and e.node_executable == "reasoner_node.py"
+    ]
+    params = {
+        "".join(part.text for part in key): value
+        for group in reasoner._Node__parameters
+        for key, value in group.items()
+    }
+    value = params["start_record_file"]
+    text = value if isinstance(value, str) else "".join(part.text for part in value)
+    assert text.split()[0] == "/var/lib/robot.start"  # launch may hold it as YAML

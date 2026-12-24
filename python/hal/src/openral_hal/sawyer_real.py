@@ -310,6 +310,11 @@ class SawyerRealHAL(RosControlHAL):
         >>> hal.disconnect()
     """
 
+    real_unsupported = (
+        "OpenRAL has never driven a physical Sawyer, and this adapter cannot read one: the "
+        "manifest's gripper joint is not in the driver's joint states"
+    )
+
     #: The super stop must be cleared with ``set_super_reset`` + re-enable by
     #: an operator; the lifecycle node must not re-arm in process.
     estop_recovery: EStopRecovery = EStopRecovery.RESTART_REQUIRED

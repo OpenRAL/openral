@@ -294,7 +294,7 @@ def test_an_ungrouped_one_arm_action_is_refused_while_the_other_arm_moves(
     hal.send_action(_action(0.4))  # both arms now executing a trajectory
     published = len(transport.calls)
     for names in (RIGHT, [*RIGHT, "left_joint1"]):
-        with pytest.raises(ROSConfigError, match="every controller"):
+        with pytest.raises(ROSConfigError, match="unnamed"):
             hal.send_action(
                 Action(
                     control_mode=ControlMode.JOINT_POSITION,

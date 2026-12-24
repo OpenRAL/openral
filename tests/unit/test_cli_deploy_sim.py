@@ -281,7 +281,7 @@ def test_deploy_sim_real_mode_uses_host_wall_clock_origin() -> None:
     """Real deployments never publish OpenRAL /clock; they use the graph wall clock."""
     invocation = resolve_launch_invocation(
         config=None,
-        robot_override="franka_panda",
+        robot_override="ur5e",
         dashboard_port=4318,
         reset_to_pose_service=None,
         hal_param_overrides=None,

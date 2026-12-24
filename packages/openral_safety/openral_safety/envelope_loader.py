@@ -16,9 +16,10 @@ The safety envelope contract enforced here:
 
 * The robot manifest declares the **ceiling**.
 * Each rSkill manifest may declare a **tighter envelope**.
-* **Loosening beyond the robot ceiling is rejected at goal-acceptance**
-  (never silently honored) — ``compute_intersection`` raises
-  ``ROSConfigError``.
+* **Loosening beyond the robot ceiling is rejected** (never silently
+  honored) — ``compute_intersection`` raises ``ROSConfigError``.
+* The deploy launch passes the robot and the deploy scene only. An
+  rSkill's envelope is not enforced: nothing calls this at goal acceptance.
 
 CLAUDE.md §1.4 ("Explicit beats implicit"): the loader rejects, never
 clamps. A skill that asks for a max force higher than the robot's
@@ -191,6 +192,25 @@ def _extract_gripper_channels(
 _ACTUATED_JOINT_TYPES: frozenset[str] = frozenset({"revolute", "prismatic", "continuous"})
 
 
+def _check_box_is_enforceable(
+    box_min: tuple[float, float, float] | None, box_max: tuple[float, float, float] | None
+) -> None:
+    """Raise unless the merged box is absent, or two corners with ``min <= max``.
+
+    The kernel enforces a box only when it has both corners, so a lone one would be a
+    declared limit that nothing checks.
+    """
+    if box_min is None and box_max is None:
+        return
+    if box_min is None or box_max is None:
+        raise ROSConfigError(
+            "only one of workspace_box_min_xyz / workspace_box_max_xyz is set; both must be set "
+            "together, or the workspace is not checked at all."
+        )
+    if not all(lo <= hi for lo, hi in zip(box_min, box_max, strict=True)):  # False on NaN too
+        raise ROSConfigError(f"workspace box needs min <= max; got {box_min!r}..{box_max!r}.")
+
+
 def _extract_joint_limits(
     robot: RobotDescription,
     skill_max_joint_speed_factor: float,
@@ -246,13 +266,19 @@ def _check_box_subset(
     skill must declare a workspace **at most as large** as the robot's
     on every axis (i.e. ``skill_min >= robot_min`` and ``skill_max <=
     robot_max`` componentwise). When the robot leaves the box unset, the
-    skill may declare anything (the ceiling is unbounded).
+    skill may declare anything (the ceiling is unbounded). Called only when the
+    skill names the box, so ``None`` on both corners is an explicit ``null``:
+    it would remove the robot's box, and is refused like any other loosening.
     """
-    if skill_min is None and skill_max is None:
-        return
     if robot_min is None or robot_max is None:
         # The robot leaves the box unset: anything goes; nothing to compare.
         return
+    if skill_min is None and skill_max is None:
+        raise ROSConfigError(
+            f"{label} envelope sets workspace_box_{{min,max}}_xyz to null, which removes the "
+            f"robot ceiling {robot_min!r}..{robot_max!r}; loosening rejected. Omit the fields "
+            "to keep the robot's box."
+        )
     if skill_min is None or skill_max is None:
         raise ROSConfigError(
             f"{label} envelope declared one of workspace_box_{{min,max}}_xyz "
@@ -525,6 +551,11 @@ def compute_intersection(
         ws_min = merged_env.workspace_box_min_xyz
         ws_max = merged_env.workspace_box_max_xyz
 
+    if skill_env is not None and not skill_set_box:
+        # A lone skill corner is dropped by the branch above when the robot has no box.
+        _check_box_is_enforceable(skill_env.workspace_box_min_xyz, skill_env.workspace_box_max_xyz)
+    _check_box_is_enforceable(ws_min, ws_max)
+
     # Joint-level limits — pull from JointSpec and pre-multiply velocity.
     factor = _pick_min("max_joint_speed_factor")
     pos_min, pos_max, vel_max, tau_max = _extract_joint_limits(robot, factor)
@@ -610,7 +641,7 @@ def kernel_params_from_envelope(envelope: EnvelopeIntersection) -> dict[str, obj
         block.
 
     Raises:
-        ValueError: If any scalar field is NaN — a bug in
+        ValueError: If any limit, scalar or per joint, is NaN — a bug in
             ``compute_intersection`` we want to surface, not propagate.
     """
     if any(
@@ -626,9 +657,15 @@ def kernel_params_from_envelope(envelope: EnvelopeIntersection) -> dict[str, obj
             envelope.max_base_angular_speed_rad_s,
             envelope.max_cartesian_step_m,
             envelope.max_cartesian_step_rad,
+            *envelope.joint_position_min,
+            *envelope.joint_position_max,
+            *envelope.joint_velocity_max,
+            *envelope.joint_torque_max,
+            *(envelope.workspace_box_min_xyz or ()),
+            *(envelope.workspace_box_max_xyz or ()),
         )
     ):
-        raise ValueError(f"NaN scalar in envelope: {envelope!r}")
+        raise ValueError(f"NaN limit in envelope: {envelope!r}")
 
     params: dict[str, object] = {
         "n_dof": int(envelope.n_dof),
@@ -891,11 +928,24 @@ def collision_params_from_description(  # noqa: PLR0912, PLR0915
 
     Raises:
         ROSConfigError: If the collision links do not form exactly one
-            connected tree (missing ``fixed_attachments``, or a cycle), or if a
-            primitive references an unknown link.
+            connected tree (missing ``fixed_attachments``, or a cycle), if a
+            primitive references an unknown link, or if a joint without a commanded
+            column (``joint_type: fixed``) comes before a movable one.
     """
     if not robot.collision_geometry:
         return {"self_collision_enabled": False}
+
+    # `collision_dof_index` counts `robot.joints`; the envelope's columns (`n_dof`) skip a
+    # joint that has none. A movable joint after such an entry would be read one column off,
+    # or past the end of every row, which the kernel cannot collision-check at all.
+    movable = [j.joint_type.value in _ACTUATED_JOINT_TYPES for j in robot.joints]
+    if movable != sorted(movable, reverse=True):
+        rigid = [j.name for j, m in zip(robot.joints, movable, strict=True) if not m]
+        raise ROSConfigError(
+            f"{robot.name!r} lists joints {rigid} without a commanded column before a movable "
+            "joint, so its collision model would read the wrong columns. Declare a rigid link "
+            "under fixed_attachments instead."
+        )
 
     # An explicit margin_m arg overrides; otherwise use the manifest's
     # safety.self_collision_margin_m (default 0.0 = collide on touch).

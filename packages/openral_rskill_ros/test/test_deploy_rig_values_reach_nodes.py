@@ -52,6 +52,8 @@ def franka_with_depth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     dst = tmp_path / "robots" / "franka_panda"
     shutil.copytree(_REPO_ROOT / "robots" / "franka_panda", dst)
     manifest = yaml.safe_load((dst / "robot.yaml").read_text())
+    # A Panda is refused on real hardware; the values under test do not depend on the HAL.
+    manifest["hal"]["real"] = "openral_hal.ur_real:UR5eRealHAL"
     manifest["sensors"] = [*(manifest.get("sensors") or []), depth]
     (dst / "robot.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     monkeypatch.setenv("OPENRAL_ROBOTS_DIR", str(tmp_path / "robots"))

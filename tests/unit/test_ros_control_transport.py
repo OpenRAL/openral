@@ -192,7 +192,9 @@ def test_fresh_data_never_goes_stale_however_long_the_hal_has_been_connected() -
     """The actual bug: age was measured from connect(), so this raised after 0.5 s."""
     now = time.monotonic
     hal = _hal(staleness_limit_s=0.5)
-    hal.attach_transport(lambda t, m: None, lambda: {}, now)  # always "just arrived"
+    hal.attach_transport(
+        lambda t, m: None, lambda: {"position": [0.1, 0.2]}, now
+    )  # always "just arrived"
     hal.connect()
     hal._last_state_time -= 60.0  # a long-lived connection, as on a real rig
     state = hal.read_state()  # must not raise
@@ -208,7 +210,7 @@ def test_read_state_is_stamped_with_the_samples_arrival_not_the_read() -> None:
     """
     arrived = time.monotonic() - 0.3
     hal = _hal(staleness_limit_s=0.5)
-    hal.attach_transport(lambda t, m: None, lambda: {}, lambda: arrived)
+    hal.attach_transport(lambda t, m: None, lambda: {"position": [0.1, 0.2]}, lambda: arrived)
     hal.connect()
     before = time.time_ns()
     state = hal.read_state()
@@ -301,10 +303,93 @@ def test_transport_merges_state_by_name_and_stamps_arrival() -> None:
         tr._on_joint_state(msg)
 
         state = tr.state()
-        assert state["position"] == [0.1, 0.0, 0.3]  # projected into HAL order, j1 unseen
-        assert state["name"] == ["j0", "j1", "j2"]
+        # Projected into HAL order; j1 is absent, never a stand-in 0.0.
+        assert state["name"] == ["j0", "j2"]
+        assert state["position"] == [0.1, 0.3]
+        assert state["velocity"] == [0.0, 0.0]
         assert tr.missing_joints() == ["j1"]
+        assert tr.last_arrival() == 0.0, "stale until every joint has been heard"
+
+        msg.name, msg.position = ["j1"], [0.2]
+        tr._on_joint_state(msg)
+        assert tr.state()["position"] == [0.1, 0.2, 0.3]
+        assert tr.missing_joints() == []
         assert tr.last_arrival() > 0.0
+    finally:
+        node.destroy_node()
+        ctx.shutdown()
+
+
+@requires_rclpy
+@pytest.mark.parametrize("robot", ["ur5e", "openarm", "rizon_dual"])
+def test_a_joint_the_topic_never_carried_makes_the_hal_refuse_the_read(robot: str) -> None:
+    """Every joint but the manifest's last is live: no pose, rather than one with a made-up 0.0."""
+    import rclpy
+    from openral_hal.resolver import build_hal
+    from openral_hal.ros_control_transport import RosControlTransport
+    from rclpy.node import Node
+    from sensor_msgs.msg import JointState as RosJointState
+
+    description = RobotDescription.from_yaml(f"robots/{robot}/robot.yaml")
+    hal = build_hal(description, mode="real", transport={"require_can_links": False})
+    assert isinstance(hal, RosControlHAL)
+    names = hal.ros2_control_joint_names()
+    ctx = rclpy.Context()
+    ctx.init()
+    node = Node("t_unheard", context=ctx)
+    try:
+        tr = RosControlTransport(node, command_topics=["/c/joint_trajectory"], joint_names=names)
+        hal.attach_transport(lambda t, m: None, tr.state, tr.last_arrival)
+        hal.connect()
+        msg = RosJointState()
+        msg.name, msg.position = names[:-1], [0.4] * (len(names) - 1)
+        tr._on_joint_state(msg)
+        with pytest.raises(ROSPerceptionStale, match=names[-1]):
+            hal.read_state()
+
+        # A name without a position is not a reading of that joint.
+        msg.name = [names[-1]]
+        msg.position = []
+        tr._on_joint_state(msg)
+        with pytest.raises(ROSPerceptionStale, match=names[-1]):
+            hal.read_state()
+
+        msg.position = [0.4]
+        tr._on_joint_state(msg)
+        assert hal.read_state().position == [0.4] * len(names)
+    finally:
+        node.destroy_node()
+        ctx.shutdown()
+
+
+@requires_rclpy
+def test_one_joint_going_quiet_is_stale_while_the_topic_keeps_arriving() -> None:
+    """Freshness is per joint: the live arm's messages must not vouch for the silent one."""
+    import rclpy
+    from openral_hal.ros_control_transport import RosControlTransport
+    from rclpy.node import Node
+    from sensor_msgs.msg import JointState as RosJointState
+
+    ctx = rclpy.Context()
+    ctx.init()
+    node = Node("t_quiet", context=ctx)
+    try:
+        tr = RosControlTransport(
+            node, command_topics=["/c/joint_trajectory"], joint_names=["j0", "j1"]
+        )
+        hal = _hal(staleness_limit_s=0.2)
+        hal.attach_transport(lambda t, m: None, tr.state, tr.last_arrival)
+        hal.connect()
+        msg = RosJointState()
+        msg.name, msg.position = ["j0", "j1"], [0.1, 0.2]
+        tr._on_joint_state(msg)
+        heard_all = tr.last_arrival()
+        time.sleep(0.25)
+        msg.name, msg.position = ["j0"], [0.1]
+        tr._on_joint_state(msg)
+        assert tr.last_arrival() == heard_all, "the age is the silent joint's"
+        with pytest.raises(ROSPerceptionStale):
+            hal.read_state()
     finally:
         node.destroy_node()
         ctx.shutdown()
@@ -316,8 +401,6 @@ def test_an_absent_effort_channel_reads_as_empty_not_as_zero() -> None:
 
     Zero-filling a missing effort channel hides a driver that measures nothing behind a
     calm, unloaded reading (the effort grasp trigger this once fed never attached).
-    Positions keep their zero-fill for an unheard joint (a separate, named-joint check
-    guards that).
     """
     import rclpy
     from openral_hal.ros_control_transport import RosControlTransport

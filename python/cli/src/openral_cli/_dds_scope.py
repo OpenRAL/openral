@@ -404,6 +404,10 @@ ROBOT_OPTION_HELP: Final[str] = (
 )
 
 
+#: The safety kernel's node name in every deploy (``deploy_e2e.launch.py``).
+KERNEL_NODE = "openral_safety_kernel"
+
+
 def hal_node_name(robot_id: str) -> str:
     """The ROS node name a deploy runs ``robot_id``'s HAL under (``deploy_sim._derive_hal_spec``).
 
@@ -543,3 +547,13 @@ def require_robot_on_graph(
         err=True,
     )
     raise typer.Exit(code=3)
+
+
+def subscribers_of(node: object, topic: str) -> list[str]:
+    """The names of the nodes subscribed to ``topic``, sorted, as ``node`` sees the graph now.
+
+    ``Publisher.get_subscription_count()`` counts a bag recorder or ``ros2 topic echo`` like
+    the node the message is for; an operator command waits for that node by name.
+    """
+    infos = node.get_subscriptions_info_by_topic(topic)  # type: ignore[attr-defined]  # reason: rclpy untyped
+    return sorted({str(info.node_name) for info in infos})
