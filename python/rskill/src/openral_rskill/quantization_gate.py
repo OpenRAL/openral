@@ -735,6 +735,10 @@ def require_finished_check(
         cached is None
         or not (cached / subfolder / "config.json").is_file()
         or not _weights_present(cached, subfolder, loader=loader)
+        # What is there by now: a download may have ended since the check above.
+        or not require_pro_for_checkpoint(
+            str(cached), what=what, subfolder=subfolder, loader=loader
+        ).finished
     ):
         download = f"hf download {repo}" + (f" --revision {revision}" if revision else "")
         raise ROSConfigError(
@@ -746,7 +750,7 @@ def require_finished_check(
                 else f"Try again when the Hub can be reached, or download it first: {download}"
             )
         )
-    # What the cache holds has been checked, and a sidecar opens the same files.
+    # That folder has been checked, and a sidecar opens the same files.
     return commit if revision else f"{commit}@{cached.name}"
 
 

@@ -26,7 +26,7 @@ from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from openral_core import VLASpec
 from openral_core.exceptions import ROSConfigError
-from openral_rskill import local_snapshot_dir
+from openral_rskill import local_snapshot_dir, quantization_gate
 from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import (
     pro_quantization_installed,
@@ -579,6 +579,28 @@ def test_a_policy_that_opens_single_files_still_starts_from_them(hub: FakeHub) -
     assert Path(weights).read_bytes() == _FP16
     with pytest.raises(httpx.HTTPError):  # a policy that opens the folder is refused
         local_snapshot_dir(_REPO, revision=_CHECKED)
+
+
+def test_weights_that_arrive_during_the_check_are_checked_too(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another download ended in between: its files were there, and nobody had read them."""
+    hub.commits[_CHECKED] = {"config.json": _CONFIG, "model.safetensors": _INT8}
+    hf_hub_download(_REPO, "config.json", revision=_CHECKED)
+    offline = "huggingface_hub.constants.HF_HUB_OFFLINE"
+    monkeypatch.setattr(offline, True)
+    check = quantization_gate.require_pro_for_checkpoint
+
+    def then_the_download_ends(source: str, **kwargs: Any) -> Any:
+        checked = check(source, **kwargs)
+        monkeypatch.setattr(offline, False)
+        hf_hub_download(_REPO, "model.safetensors", revision=_CHECKED)
+        monkeypatch.setattr(offline, True)
+        return checked
+
+    monkeypatch.setattr(quantization_gate, "require_pro_for_checkpoint", then_the_download_ends)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        quantization_gate.require_finished_check(f"hf://{_REPO}@{_CHECKED}", what="a sidecar")
 
 
 @pytest.mark.parametrize(
