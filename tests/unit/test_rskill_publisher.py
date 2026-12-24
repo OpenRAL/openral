@@ -698,6 +698,46 @@ def test_a_notice_from_the_cache_does_not_stand_in_for_the_one_on_the_hub(on_hub
         published_file(HfApi(), _FIXTURE_NAME, "Notice.txt")
 
 
+def test_a_publish_does_not_undo_what_someone_else_pushed_meanwhile(
+    publisher: types.ModuleType, tmp_path: Path, on_hub: OnHub
+) -> None:
+    """The notice was read, then replaced on the Hub: the upload put the old text back."""
+    text = _VALID_MANIFEST_YAML.replace("license: apache-2.0", "license: gemma")
+    skill_dir = _write_skill_dir(tmp_path, manifest_text=text)
+    manifest = publisher._validate_manifest(skill_dir)
+    newer = {"Notice.txt": b"the notice of a co-author"}
+    before = {"Notice.txt": b"an old notice", "LICENSE_GEMMA.txt": b"their copy"}
+    hub = on_hub(manifest.name, PublishHub(files=before, pushed_after_a_read=newer))
+    with pytest.raises(SystemExit):
+        publisher._publish(skill_dir, manifest, "hf_test")
+    assert "POST commit" in hub.asked
+    assert hub.files["Notice.txt"] == newer["Notice.txt"]
+    publisher._publish(skill_dir, manifest, "hf_test")  # again: it keeps the newer one
+    assert hub.files["Notice.txt"].startswith(newer["Notice.txt"])
+
+
+def test_a_quantized_pack_builds_on_the_commit_its_notice_was_read_at(
+    tmp_path: Path, on_hub: OnHub
+) -> None:
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import HfHubHTTPError
+    from openral_cli._hf_publish import head_commit
+
+    from tools.quantize_rskill import _upload
+
+    (tmp_path / "Notice.txt").write_bytes(_NOTICE_WITH)
+    hub = on_hub(_FIXTURE_NAME, PublishHub(files={"Notice.txt": b"theirs"}))
+    parent = head_commit(HfApi(), _FIXTURE_NAME)
+    assert parent == hub.head
+    assert head_commit(HfApi(), "openral/no-such-repo") is None
+    hub.head = "1" * 40
+    with pytest.raises(HfHubHTTPError, match="412"):
+        _upload(tmp_path, _FIXTURE_NAME, token="hf_test", scheme="nf4", parent=parent)
+    assert hub.files == {"Notice.txt": b"theirs"}
+    _upload(tmp_path, _FIXTURE_NAME, token="hf_test", scheme="nf4", parent=hub.head)
+    assert hub.files == {"Notice.txt": _NOTICE_WITH}
+
+
 def test_publish_adds_no_license_files_for_other_licenses(
     publisher: types.ModuleType, on_hub: OnHub
 ) -> None:

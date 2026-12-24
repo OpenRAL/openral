@@ -79,6 +79,7 @@ import structlog  # noqa: E402 — after sys.path fixup
 from openral_cli._hf_publish import IGNORE_PATTERNS as _IGNORE_PATTERNS  # noqa: E402
 from openral_cli._hf_publish import ensure_private as _ensure_private_shared  # noqa: E402
 from openral_cli._hf_publish import (  # noqa: E402
+    head_commit,
     license_files,
     published_file,
     refuse_device_bound_artifacts,
@@ -561,11 +562,12 @@ def _publish(
     try:
         readme_path = skill_dir / "README.md"
         body = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
+        parent = head_commit(api, repo_id)
         generated = {
             **license_files(
                 manifest.license.value,
                 skill_dir,
-                lambda name: published_file(api, repo_id, name),
+                lambda name: published_file(api, repo_id, name, parent),
             ),
             "README.md": build_rskill_readme(manifest, body).encode("utf-8"),
         }
@@ -576,7 +578,8 @@ def _publish(
         }
         content.update(generated)
         # One commit: the package is never on the Hub without its license files or card, and
-        # a publish that fails leaves the published package as it was.
+        # a publish that fails leaves the published package as it was. It builds on the commit
+        # the notice was read at, so one that someone else pushed since is not overwritten.
         api.create_commit(
             repo_id=repo_id,
             repo_type="model",
@@ -585,6 +588,7 @@ def _publish(
                 for path in sorted(content)
             ],
             commit_message=f"chore: publish rSkill {manifest.name} v{manifest.version}",
+            parent_commit=parent,
         )
     except Exception as exc:
         log.error("rskill_publisher.upload_failed", error=str(exc))

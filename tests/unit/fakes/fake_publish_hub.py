@@ -28,27 +28,30 @@ class PublishHub:
     created: dict[str, Any] = field(default_factory=dict)
     commits: list[dict[str, bytes]] = field(default_factory=list)
     failing: bool = False  # the Hub answers 503 when asked for a file
+    head: str = "0" * 40
+    pushed_after_a_read: dict[str, bytes] = field(default_factory=dict)  # by someone else, once
 
 
 @contextmanager
 def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
     """Serve ``hub`` as ``repo`` on a free loopback port."""
-    sha = "0" * 40
 
     class _Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def _send(self, body: object, status: int = 200) -> None:
+        def _send(self, body: object, status: int = 200, error: str = "") -> None:
             content = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            if error:
+                self.send_header("X-Error-Code", error)
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
 
         def _send_file(self, content: bytes | None) -> None:
             self.send_response(200 if content is not None else 404)
-            self.send_header("X-Repo-Commit", sha)
+            self.send_header("X-Repo-Commit", hub.head)
             if content is None:
                 self.send_header("X-Error-Code", "EntryNotFound")
             else:
@@ -83,7 +86,7 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
                 self._send(
                     {
                         "id": repo,
-                        "sha": sha,
+                        "sha": hub.head,
                         "private": hub.private,
                         "gated": hub.gated,
                         "siblings": siblings,
@@ -106,20 +109,27 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
                     for line in lines
                     if line["key"] == "file"
                 }
+                parent = next(x["value"] for x in lines if x["key"] == "header").get("parentCommit")
+                if parent not in (None, hub.head):
+                    self._send({"error": "the repo has a newer commit"}, 412)
+                    return
                 if hub.refused_file in commit:
                     self._send({"error": f"{hub.refused_file} is refused"}, 403)
                     return
                 hub.commits.append(commit)
                 hub.files.update(commit)
-                url = f"{hub.url}/{repo}/commit/{sha}"
-                self._send({"commitOid": sha, "commitUrl": url})
+                url = f"{hub.url}/{repo}/commit/{hub.head}"
+                self._send({"commitOid": hub.head, "commitUrl": url})
             elif path.startswith(f"/{repo}/resolve/"):
                 if hub.failing:
                     self._send({}, 503)
                     return
                 self._send_file(hub.files.get(path.partition("/resolve/")[2].partition("/")[2]))
+                if hub.pushed_after_a_read and self.command == "GET":
+                    hub.files.update(hub.pushed_after_a_read)
+                    hub.pushed_after_a_read, hub.head = {}, "1" * 40
             else:
-                self._send({"error": "not found"}, 404)
+                self._send({"error": "not found"}, 404, "RepoNotFound")
 
         do_GET = do_HEAD = do_POST = do_PUT = _serve  # noqa: N815  # reason: http.server's method names
 

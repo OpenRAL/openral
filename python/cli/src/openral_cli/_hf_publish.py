@@ -13,6 +13,7 @@ ignore-pattern filtering (CLAUDE.md §1.13).
 * ``IGNORE_PATTERNS`` — same secrets / build-artifact glob as
   ``rskill_publisher``.
 * ``license_files`` — the terms and notice a repo must carry for its weights' license.
+* ``head_commit`` — the commit an upload builds on, so nobody else's change is overwritten.
 * ``published_file`` — what a repo already has under a name, so a republish keeps it.
 * ``refuse_device_bound_artifacts`` — refuses a folder holding a TensorRT engine
   (ADR-0139: an engine is compiled for one GPU and TensorRT version, so it is
@@ -38,6 +39,7 @@ __all__ = [
     "DEVICE_BOUND_SUFFIXES",
     "IGNORE_PATTERNS",
     "ensure_private",
+    "head_commit",
     "license_files",
     "published_file",
     "refuse_device_bound_artifacts",
@@ -71,7 +73,25 @@ _GEMMA_NOTICES: Final[tuple[str, ...]] = tuple(
 )
 
 
-def published_file(api: HfApi, repo_id: str, name: str) -> bytes | None:
+def head_commit(api: HfApi, repo_id: str) -> str | None:
+    """The newest commit of a model repo on the Hub, or ``None`` when the repo does not exist.
+
+    Read what a publish keeps at this commit (``published_file``) and give it to the upload as
+    ``parent_commit``: the Hub then refuses the upload if the repo changed in between.
+    """
+    from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
+        RepositoryNotFoundError,
+    )
+
+    try:
+        return api.model_info(repo_id).sha
+    except RepositoryNotFoundError:
+        return None
+
+
+def published_file(
+    api: HfApi, repo_id: str, name: str, revision: str | None = None
+) -> bytes | None:
     """The content of ``name`` in a model repo on the Hub, or ``None`` when it has no such file.
 
     A Hub that cannot be asked raises: a file that may exist must not be replaced. The cache
@@ -85,7 +105,7 @@ def published_file(api: HfApi, repo_id: str, name: str) -> bytes | None:
 
     try:
         with TemporaryDirectory() as empty_cache:
-            file = api.hf_hub_download(repo_id, name, cache_dir=empty_cache)
+            file = api.hf_hub_download(repo_id, name, revision=revision, cache_dir=empty_cache)
             return Path(file).read_bytes()
     except LocalEntryNotFoundError:  # an ``EntryNotFoundError`` too, but it means unreachable
         raise

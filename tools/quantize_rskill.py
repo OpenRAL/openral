@@ -43,7 +43,12 @@ from typing import Any
 
 import torch
 from huggingface_hub import HfApi, get_token, snapshot_download
-from openral_cli._hf_publish import license_files, published_file, refuse_device_bound_artifacts
+from openral_cli._hf_publish import (
+    head_commit,
+    license_files,
+    published_file,
+    refuse_device_bound_artifacts,
+)
 from openral_cli._rskill_readme import _parse_frontmatter
 from safetensors.torch import save_file
 
@@ -573,8 +578,14 @@ def _verify_auto_map_complete(out_dir: Path) -> None:
         )
 
 
-def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None:
-    """Create the target repo (idempotent) and upload the contents of ``out_dir``."""
+def _upload(
+    out_dir: Path, target_repo: str, *, token: str, scheme: str, parent: str | None = None
+) -> None:
+    """Create the target repo (idempotent) and upload the contents of ``out_dir``.
+
+    ``parent`` is the commit its notice was read at: the Hub refuses the upload if the repo
+    has changed since. ``None`` when there was no repo.
+    """
     refuse_device_bound_artifacts(out_dir)
     api = HfApi(token=token)
     print(f"[quantize] ensuring HF repo {target_repo} exists...", flush=True)
@@ -587,6 +598,7 @@ def _upload(out_dir: Path, target_repo: str, *, token: str, scheme: str) -> None
         repo_id=target_repo,
         repo_type="model",
         commit_message=f"add {scheme}-quantized weights (OpenRAL rSkill)",
+        parent_commit=parent,
     )
     print(f"[quantize] upload: {(time.perf_counter() - t0) / 60:.1f} min", flush=True)
 
@@ -770,11 +782,13 @@ def main() -> int:
             metadata_source_revision=args.metadata_source_revision,
         )
         _copy_source_config(args.source, out_dir, loader=args.loader)
+        parent = None
         if args.skip_upload:
             _add_license_files(out_dir)
         else:
             api = HfApi(token=token)
-            _add_license_files(out_dir, lambda name: published_file(api, args.target, name))
+            parent = head_commit(api, args.target)
+            _add_license_files(out_dir, lambda name: published_file(api, args.target, name, parent))
         # Stamp the bnb quantization_config so the Hub auto-tags the mirror
         # (bitsandbytes / nf4 / 4-bit). Must run AFTER _copy_source_config,
         # which brings the source's bf16 config.json into the staging dir.
@@ -789,7 +803,7 @@ def main() -> int:
             print(f"[quantize] --skip-upload; bundle left at {out_dir}", flush=True)
             return 0
         assert token  # narrowed above
-        _upload(out_dir, args.target, token=token, scheme=args.scheme)
+        _upload(out_dir, args.target, token=token, scheme=args.scheme, parent=parent)
         print(f"[quantize] done. Repo: https://huggingface.co/{args.target}")
         return 0
     finally:
