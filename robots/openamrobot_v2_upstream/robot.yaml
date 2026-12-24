@@ -465,6 +465,11 @@ safety:
 # closed runtime anywhere in the sim chain.
 sdk_kind: "open"
 
+observation_spec:
+  state_key: "observation.state"
+  state_shape: [20]
+  state_representation: "joint_positions"
+
 action_spec:
   dim: 20
   representation: "joint_positions"
