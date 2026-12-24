@@ -851,8 +851,9 @@ def finish_check(
     """``(repo or folder, revision)`` to load, once every weight file it opens is checked.
 
     A finished ``plan`` changes nothing. After an unfinished one the checkpoint is fetched, or
-    found in the cache, and the folder that will be opened is checked: the Hub may answer the
-    download after it did not answer the check.
+    found in the cache, and checked there: the Hub may answer the download after it did not
+    answer the check. A Hub repo stays one, at that commit: a folder would mean a checkpoint
+    converted by hand to an adapter, with its own processors and no base model to compare.
 
     Args:
         plan: What :func:`resolve_quant_plan` returned.
@@ -877,7 +878,7 @@ def finish_check(
         ) from exc
     if not require_pro_for_checkpoint(folder, what=what, loader=plan.loader).finished:
         raise ROSConfigError(f"{what}: {folder} lacks a weight file that its index names")
-    return folder, None
+    return (repo, None) if Path(repo).is_dir() else (repo, revision or Path(folder).name)
 
 
 def checkpoint_to_load(

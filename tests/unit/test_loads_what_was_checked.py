@@ -427,7 +427,14 @@ def test_an_offline_start_from_an_old_cache_loads_what_it_checked(
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
     plan = _plan(f"hf://{_REPO}@{_CHECKED}")
     assert not plan.finished
-    assert checkpoint_to_load(plan, "rskills/act-libero", adapter_name="ACT") == (folder, None)
+    loaded = checkpoint_to_load(plan, "rskills/act-libero", adapter_name="ACT")
+    assert loaded == (_REPO, _CHECKED)
+    assert local_snapshot_dir(_REPO, revision=_CHECKED) == folder
+    # The base of a LoRA is compared with the repo its adapter names, so it stays a repo.
+    main = Path(folder).parents[1] / "refs" / "main"
+    main.parent.mkdir(exist_ok=True)
+    main.write_text(_CHECKED)
+    assert finish_check(plan, _REPO, None, what="LoRA base") == (_REPO, _CHECKED)
 
 
 def test_pi05_starts_beside_an_unreadable_file_it_does_not_open(
@@ -456,6 +463,29 @@ def test_a_folder_without_one_of_its_shards_is_not_a_finished_check(tmp_path: Pa
     assert require_pro_for_checkpoint(str(tmp_path), what="all of it").finished
     missing = f"local://{tmp_path / 'later'}"
     assert not require_pro_for_checkpoint(missing, what="not there yet").finished
+
+
+def test_a_start_after_an_unfinished_check_takes_the_same_processors(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """π0.5 got a folder, took it for a converted checkpoint and used the processors in it."""
+    from openral_sim.policies.pi05 import _resolve_pretrained_path
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    for commit, name in ((_CHECKED, "of the weights"), (_DEFAULT, "of the manifest")):
+        pipeline = json.dumps({"name": name, "steps": []}).encode()
+        both = {f"policy_{kind}processor.json": pipeline for kind in ("pre", "post")}
+        hub.commits[commit] = {**hub.commits[commit], **both}
+    changes = {"weights_uri": f"hf://{_REPO}@{_CHECKED}", "processors": _DEFAULT_PROCESSORS}
+    skill = _skill(tmp_path / "skill", "pi05-libero-int8", **changes)
+    spec, manifest = VLASpec(id="pi05", weights_uri=skill), load_rskill_manifest(skill)
+    plan = resolve_quant_plan(spec, manifest, loader="lerobot")
+    used = []
+    for start in (plan, plan._replace(finished=False)):
+        repo, revision = checkpoint_to_load(start, skill, adapter_name="π0.5")
+        folder = Path(_resolve_pretrained_path(spec, repo, revision))
+        used.append(json.loads((folder / "policy_preprocessor.json").read_text())["name"])
+    assert used == ["of the manifest"] * 2
 
 
 def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub) -> None:
