@@ -699,3 +699,18 @@ def test_after_a_failed_boot_the_next_sidecar_is_checked_too(
         backend.close()
         worker.join(timeout=5)
         reply.close(linger=0)
+
+
+@pytest.mark.parametrize("skill", ["openvla-oft-simpler-widowx-nf4", "molmoact2-libero-nf4"])
+def test_a_transformers_policy_finishes_the_check_before_it_loads(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """OpenVLA and MolmoAct2 went on to the load, which may reach the Hub when we did not."""
+    monkeypatch.setenv("OPENRAL_ALLOW_REMOTE_CODE", "1")
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
+    source = f"hf://{_REPO}@{_CHECKED}"
+    changes = {"weights_uri": source, "source_repo": source, "processors": None}
+    family = load_rskill_manifest(f"rskills/{skill}").model_family
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    message = _load(str(family), _skill(tmp_path / "skill", skill, **changes))
+    assert "could not be checked for weights of 8 bits" in message
