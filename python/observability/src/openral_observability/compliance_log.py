@@ -61,6 +61,7 @@ Example:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -1080,28 +1081,32 @@ def ship(
     _forget_deleted(root, state)
     ships = state.ships  # until then nothing is saved: a log nobody took is not a shipped log
     refused_before = len(state.refused)
-    took: _Line | None = None  # the first record it accepts; a newer one goes before its turn
+    took: _Line | None = None  # the last record it accepted
+    ahead: _Line | None = None  # the newer one that went before its turn
     in_a_row = passed = 0  # refusals; records done
     sender = _Sender(exporter, resource_attributes)
     try:
         for key, n, line, record in _to_send(root, state, problem):
-            why = None if took and took[:2] == (key, n) else sender.refusal(record)
+            why = None if ahead and ahead[:2] == (key, n) else sender.refusal(record)
             if why == "":
                 return sent
             if why:
                 problem(f"{root / key}:{n + 1}: record {record.record_id} not shipped: {why}")
                 in_a_row += 1
+                first = took is None
                 took = _takes(root, state, sender, took, in_a_row, but=(key, n))
                 if took is None:
                     return sent
+                ahead = took if first else ahead
                 state.refused.append((key, n))  # first: an interrupted run must not lose it
             else:
-                took, in_a_row = took or (key, n, record), 0
+                took, in_a_row = (key, n, record), 0
                 sent += 1
             state.pass_line(key, n, line)
             ships = True
             if passed % _SHIP_SAVE_EVERY == 0:
-                _save_ship_state(root, state)
+                with contextlib.suppress(OSError):  # a full disk: the last save raises
+                    _save_ship_state(root, state)
             passed += 1
         retried, why = _retry_refused(root, state, sender, refused_before)
         sent += retried
@@ -1167,8 +1172,8 @@ def _takes(
 ) -> _Line | None:
     """A record the collector takes although it refused ``but``; ``None`` if it refuses all.
 
-    After more refusals in a row (a token can expire), it is asked once more to take the one it
-    ``took``: at the second, the fourth, the eighth, ... so a long row costs few requests.
+    After more refusals in a row (a token can expire), it is asked once more to take the last one
+    it ``took``: at the second, the fourth, the eighth, ... so a long row costs few requests.
     """
     if took is None:
         return _send_newest(root, state, sender, but=but)
@@ -1229,9 +1234,10 @@ def _retry_refused(
             del state.refused[0]
             sent += 1
             if sent % _SHIP_SAVE_EVERY == 0:
-                _save_ship_state(root, state)
+                with contextlib.suppress(OSError):  # a full disk: the last save in ship raises
+                    _save_ship_state(root, state)
             continue
-        state.refused.append(state.refused.pop(0))  # the others get their turn on the next run
+        state.refused = [*state.refused[1:], line]  # the others get their turn on the next run
         refusals += 1
         if refusals == _MAX_REFUSALS or why == "":
             break

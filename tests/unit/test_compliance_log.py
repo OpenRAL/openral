@@ -11,6 +11,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -18,6 +19,7 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import grpc  # type: ignore[import-untyped,unused-ignore]  # reason: grpcio ships no types
@@ -34,6 +36,7 @@ from openral_core import (
     SessionRecord,
     SoftwareInventoryRecord,
 )
+from openral_observability import compliance_log
 from openral_observability.compliance import ComplianceEmitter, software_inventory
 from openral_observability.compliance_log import (
     ComplianceLog,
@@ -766,6 +769,64 @@ def test_an_interrupted_ship_loses_no_refused_record(tmp_path: Path) -> None:
         assert got | _got(last) == set(ids)
 
 
+def test_a_ctrl_c_between_two_steps_of_the_retry_loses_no_record(tmp_path: Path) -> None:
+    """Not only at a request: before every bytecode of ``_retry_refused`` in turn."""
+    code = compliance_log._retry_refused.__code__
+    base = tmp_path / "base"
+    emitter, _ = _emitter(base)
+    for _ in range(3):
+        _stop(emitter)
+    first = next(records(base, _STOPS)).record_id
+    collector = PickyCollector(lambda record: record["record_id"] == first)
+    _ship(base, collector)
+    _stop(emitter)
+    steps, stopped = 0, True
+    while stopped:
+        root = tmp_path / str(steps)
+        shutil.copytree(base, root)
+        left, stopped = steps, False
+
+        def interrupt(frame: FrameType, event: str, _: object) -> Any:  # reason: a trace function
+            nonlocal left, stopped
+            if frame.f_code is not code:
+                return None
+            frame.f_trace_opcodes = True
+            if event == "opcode":
+                left -= 1
+                if left < 0 and not stopped:
+                    stopped = True
+                    raise KeyboardInterrupt
+            return interrupt
+
+        sys._getframe().f_trace_opcodes = True  # Python 3.12 looks here, when tracing starts
+        sys.settrace(interrupt)
+        try:
+            with contextlib.suppress(KeyboardInterrupt):
+                _ship(root, collector)
+        finally:
+            sys.settrace(None)
+        assert undelivered(root, sorted(root.rglob("*.jsonl"))) >= 1, f"at step {steps}"
+        steps += 1
+    assert steps > 20
+
+
+def test_a_full_disk_stops_no_record(tmp_path: Path) -> None:
+    """The state can't be saved: the records still go, and the run ends with the error."""
+    emitter = _fill(tmp_path)
+    for _ in range(10):
+        _stop(emitter)
+    state = tmp_path / "ship.state"
+
+    def blocks_the_state(_: dict[str, Any]) -> bool:  # reason: any record
+        (state / "in the way").mkdir(parents=True, exist_ok=True)
+        return False
+
+    collector = PickyCollector(blocks_the_state)
+    with pytest.raises(OSError):
+        _ship(tmp_path, collector)
+    assert len(_got(collector)) == 14
+
+
 def test_a_run_killed_among_refused_records_keeps_what_it_did(tmp_path: Path) -> None:
     emitter, _ = _emitter(tmp_path)
     ids = [
@@ -795,6 +856,27 @@ def test_a_token_that_expires_during_a_run_makes_no_record_refused(tmp_path: Pat
     assert len(expired.asked) <= 11 and len(problems) <= 3
     refused = json.loads((tmp_path / "ship.state").read_text())["refused"]
     assert len(refused) <= 2, "the one that is, and at most one more"
+
+
+def test_a_collector_that_takes_only_recent_records_is_no_expired_token(tmp_path: Path) -> None:
+    """It refuses what is much older than its newest record: also the first one it took."""
+    emitter, _ = _emitter(tmp_path)
+    for _ in range(12):
+        _stop(emitter)
+    ids = [r.record_id for r in records(tmp_path, _STOPS)]
+    newest = -1
+
+    def too_old(record: dict[str, Any]) -> bool:  # reason: any record
+        nonlocal newest
+        n = ids.index(record["record_id"])
+        if n in (4, 5) or n < newest - 1:
+            return True
+        newest = max(newest, n)
+        return False
+
+    collector = PickyCollector(too_old)
+    _ship(tmp_path, collector)
+    assert _got(collector) == set(ids) - {ids[4], ids[5]}
 
 
 def test_an_expired_token_is_reported_with_only_refused_records_left(tmp_path: Path) -> None:
@@ -1186,6 +1268,9 @@ _HOST = "http://otel-collector-1.observability.svc.cluster.local:4318/v1/logs"
             ": no ***",
         ),
         ("a,x-api-key=site%3Bhunterpass", 401, _JSON, {"detail": "no hunterpass"}, ": no ***"),
+        ("a,x-key=site%3D7%26t%3Dhunterpass", 401, _JSON, {"detail": "no hunterpass"}, ": no ***"),
+        (f"a,x-auth={_BASIC}", 401, _JSON, {"detail": "no hunter22"}, ": no ***"),
+        ("Basic%20aHVudGVycGFzczo=", 401, _JSON, {"detail": "no hunterpass"}, ": no ***"),
         (
             "Bearer%20hunterpass",
             401,

@@ -270,15 +270,16 @@ def _is_key(word: str) -> bool:
 def _secrets(name: str, value: str) -> Iterator[str]:
     """A header's value, and the parts of it that may be secret on their own."""
     yield value
+    scheme, _, rest = value.partition(" ")
+    if scheme.lower() == "basic":
+        with contextlib.suppress(ValueError):  # not base64: nothing to decode
+            user = base64.b64decode(rest).decode("utf-8", errors="replace")
+            name_only, _, password = user.partition(":")
+            yield from (user, password or name_only)  # a token may go as the user, alone
     if name.lower().endswith("authorization"):
-        scheme, _, rest = value.partition(" ")
         value = rest or value  # the scheme is no secret
         yield value
-        if scheme.lower() == "basic":
-            with contextlib.suppress(ValueError):  # not base64: nothing to decode
-                user = base64.b64decode(rest).decode("utf-8", errors="replace")
-                yield from (user, user.partition(":")[2])
-    for part in re.split(r'[\s,;:"]+', value):
+    for part in re.split(r'[\s,;:&"]+', value):
         key, _, secret = part.rstrip("=").partition("=")
         yield secret or key
 
