@@ -25,10 +25,16 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv("OPENRAL_TEST_ROS_LIVE"),
-    reason="live rclpy node: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not os.getenv("OPENRAL_TEST_ROS_LIVE"),
+        reason="live rclpy node: set OPENRAL_TEST_ROS_LIVE=1 and source install/setup.bash",
+    ),
+    # A domain of this file's own, on this host only: another test's kernel must not speak here.
+    # Never the range alone: Cyclone holds one discovery range per domain and process, so with a
+    # participant of an earlier test still in the domain, "error creating node" is all one gets.
+    pytest.mark.usefixtures("ros_domain"),
+]
 
 _SKILL = "openral/skill-test-hold"
 _EPOCH = 1_765_000_000_000_000
@@ -702,10 +708,8 @@ class _Kernel:
 
 
 @pytest.fixture
-def kernel(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Kernel]:
+def kernel() -> Iterator[_Kernel]:
     pytest.importorskip("openral_msgs.msg")
-    # Another test's kernel on this host must not speak for this one.
-    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     kernel = _Kernel()
     yield kernel
     kernel.leave()
@@ -938,13 +942,11 @@ def test_the_go_check_reads_what_the_real_kernel_writes(
 
     from tests.sim.safety._kernel_subprocess import (
         activate_kernel_node,
-        isolated_domain_id,
         start_kernel,
         terminate_kernel,
     )
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setenv("ROS_DOMAIN_ID", str(isolated_domain_id()))
     record = tmp_path / "openral" / "safety" / "ur5e-unit-7.stop"
     params = {
         "n_dof": 1,
