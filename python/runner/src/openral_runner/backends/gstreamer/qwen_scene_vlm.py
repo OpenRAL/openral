@@ -30,7 +30,7 @@ from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
     manifest_weights_source,
-    require_pro_for_checkpoint,
+    require_finished_check,
     runtime_dtype_for_manifest,
     sidecar_token_for_dtype,
 )
@@ -112,9 +112,9 @@ class QwenSceneVlm(ZmqSidecarMixin):
         if self._sock is not None:
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
-        self._weights_source = require_pro_for_checkpoint(
+        self._weights_source = require_finished_check(
             self._weights_source, what=f"rSkill {self._model_id!r}"
-        ).source
+        )
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard

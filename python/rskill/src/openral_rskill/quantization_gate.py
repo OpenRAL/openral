@@ -702,6 +702,54 @@ def require_pro_for_checkpoint(
     return CheckedCheckpoint(commit, finished=config_read and tensors_read)
 
 
+def require_finished_check(
+    source: str, *, what: str, subfolder: str = "", loader: Loader = "transformers"
+) -> str:
+    """:func:`require_pro_for_checkpoint` for a process that opens the weights itself.
+
+    A sidecar may reach the Hub after the check did not, so an unfinished check is no answer:
+    the Hub has to answer, or the cache has to hold the weights. Offline use stays possible.
+
+    Args:
+        source: As in ``require_pro_for_checkpoint``.
+        what: As in ``require_pro_for_checkpoint``.
+        subfolder: As in ``require_pro_for_checkpoint``.
+        loader: As in ``require_pro_for_checkpoint``.
+
+    Returns:
+        The checkpoint to load, at the commit that was checked.
+
+    Raises:
+        ROSConfigError: As ``require_pro_for_checkpoint``, or not every weight file could be
+            checked.
+    """
+    commit, finished = require_pro_for_checkpoint(
+        source, what=what, subfolder=subfolder, loader=loader
+    )
+    if finished:
+        return commit
+    local = commit.startswith("local://") or Path(commit).exists()
+    repo, _, revision = commit.removeprefix("hf://").partition("@")
+    cached = None if local else _cached_snapshot(repo, revision or None, "", loader=loader)[0]
+    if (
+        cached is None
+        or not (cached / subfolder / "config.json").is_file()
+        or not _weights_present(cached, subfolder, loader=loader)
+    ):
+        download = f"hf download {repo}" + (f" --revision {revision}" if revision else "")
+        raise ROSConfigError(
+            f"{what}: not every weight file of {commit} could be checked for weights of 8 bits "
+            "or fewer (ADR-0123). "
+            + (
+                "A file is missing on disk."
+                if local
+                else f"Try again when the Hub can be reached, or download it first: {download}"
+            )
+        )
+    # What the cache holds has been checked, and a sidecar opens the same files.
+    return commit if revision else f"{commit}@{cached.name}"
+
+
 #: What a checkpoint says about its inputs and outputs: the features and their sizes, the
 #: chunk length, the image size, the tokenizer, the normalisation, the adapter's base model.
 _DESCRIPTIONS = (

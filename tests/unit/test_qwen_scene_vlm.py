@@ -199,8 +199,19 @@ def test_e2e_query_coco_sample() -> None:
         vlm.close()
 
 
-@pytest.mark.usefixtures("hub_offline")
-def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
+@pytest.fixture
+def weights(tmp_path: pathlib.Path) -> str:
+    """A bf16 checkpoint on disk, so that the 8-bit check passes without the Hub."""
+    import torch
+    from safetensors.torch import save_file
+
+    folder = tmp_path / "weights"
+    folder.mkdir()
+    save_file({"q.weight": torch.ones(8, 8, dtype=torch.bfloat16)}, folder / "model.safetensors")
+    return str(folder)
+
+
+def test_a_default_client_leaves_the_token_budget_to_the_sidecar(weights: str) -> None:
     """Spark R230 (2026-10-22): a 256 sent with every query overrode the sidecar's 1024.
 
     Thinking is on, so a trace (~801 tokens) never closed in 256 and every answer failed.
@@ -222,7 +233,7 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
             req = msgpack.unpackb(rep.recv(), raw=False)
             seen.append(req)
             reply = (
-                {"ok": True, "model": "m", "quantization": "none"}
+                {"ok": True, "model": weights, "quantization": "none"}
                 if req.get("op") == "ping"
                 else {"ok": True, "answer": "yes"}
             )
@@ -231,10 +242,10 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
     try:
-        default = QwenSceneVlm(model_id="m", port=port, auto_spawn=False)
+        default = QwenSceneVlm(model_id=weights, port=port, auto_spawn=False)
         assert default.query(b"\x00" * 12, 2, 2, "done?") == "yes"
         default.close()
-        explicit = QwenSceneVlm(model_id="m", port=port, auto_spawn=False, max_new_tokens=64)
+        explicit = QwenSceneVlm(model_id=weights, port=port, auto_spawn=False, max_new_tokens=64)
         explicit.query(b"\x00" * 12, 2, 2, "done?")
         explicit.close()
     finally:
@@ -245,8 +256,7 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
     assert queries[1]["max_new_tokens"] == 64
 
 
-@pytest.mark.usefixtures("hub_offline")
-def test_a_running_sidecar_with_another_precision_is_refused() -> None:
+def test_a_running_sidecar_with_another_precision_is_refused(weights: str) -> None:
     """A sidecar already on the port that loaded the NF4 pack is not reused for a bf16
     load (ADR-0139): the ping reply names its model and quantization."""
     msgpack = pytest.importorskip("msgpack")
@@ -261,7 +271,7 @@ def test_a_running_sidecar_with_another_precision_is_refused() -> None:
     port = rep.bind_to_random_port("tcp://127.0.0.1")
 
     def serve() -> None:
-        reply = {"ok": True, "model": "m", "quantization": "nf4", "answer": "yes"}
+        reply = {"ok": True, "model": weights, "quantization": "nf4", "answer": "yes"}
         while rep.poll(2000):  # ends by itself once nobody asks
             rep.recv()
             rep.send(msgpack.packb(reply, use_bin_type=True))
@@ -269,7 +279,7 @@ def test_a_running_sidecar_with_another_precision_is_refused() -> None:
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
     try:
-        vlm = QwenSceneVlm(model_id="m", port=port, auto_spawn=False)
+        vlm = QwenSceneVlm(model_id=weights, port=port, auto_spawn=False)
         for _ in range(2):  # the second call used the refused sidecar
             with pytest.raises(ROSConfigError, match="quantization"):
                 vlm.query(b"\x00" * 12, 2, 2, "done?")
@@ -279,9 +289,8 @@ def test_a_running_sidecar_with_another_precision_is_refused() -> None:
         rep.close(linger=0)
 
 
-@pytest.mark.usefixtures("hub_offline")
 def test_a_sidecar_that_never_boots_is_ended_with_the_failed_warm_up(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    weights: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The boot timeout raised with the spawned child still running (#421 review): a
     failed warm-up left a process holding the model's GPU memory behind."""
@@ -302,7 +311,7 @@ def test_a_sidecar_that_never_boots_is_ended_with_the_failed_warm_up(
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    vlm = QwenSceneVlm(model_id="m", port=port, boot_timeout_s=3.0)
+    vlm = QwenSceneVlm(model_id=weights, port=port, boot_timeout_s=3.0)
     with pytest.raises(ROSConfigError, match="not ready"):
         vlm.warm_up()
     pid = int(pid_file.read_text())

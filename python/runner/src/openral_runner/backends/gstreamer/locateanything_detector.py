@@ -36,7 +36,7 @@ from pathlib import Path
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
-from openral_rskill.quantization_gate import require_pro_for_checkpoint
+from openral_rskill.quantization_gate import require_finished_check, require_pro_for_checkpoint
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -210,9 +210,9 @@ class LocateAnythingDetector(ZmqSidecarMixin):
     def check_weights(self) -> None:
         """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
 
-        The owner calls it once at start-up; the load calls it too. A finished check
-        is not repeated, so a load that fails later asks the Hub nothing more. From then on the
-        source is the commit that was checked.
+        The owner calls it once at start-up; the load repeats an unfinished check and
+        insists on an answer. A finished one is not repeated, so a load that fails later asks
+        the Hub nothing more. From then on the source is the commit that was checked.
 
         Raises:
             ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
@@ -228,7 +228,11 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         if self._sock is not None:
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
-        self.check_weights()
+        if not self._weights_checked:
+            self._weights_source = require_finished_check(
+                self._weights_source, what=f"rSkill {self._model_id!r}"
+            )
+            self._weights_checked = True
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard

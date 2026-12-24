@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
-from openral_rskill.quantization_gate import require_pro_for_checkpoint
+from openral_rskill.quantization_gate import require_finished_check, require_pro_for_checkpoint
 from openral_rskill.weight_files import Loader
 
 from ._zmq_sidecar import ZmqSidecarMixin
@@ -271,36 +271,46 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
     def check_weights(self) -> None:
         """Refuse weights of 8 bits or fewer without OpenRAL Pro (ADR-0123), before any load.
 
-        The owner calls it once at start-up; the load calls it too. A finished check is not
-        repeated, so a load that fails later asks the Hub nothing more. Both repos are pinned
-        to a commit, so what is checked is what the sidecar loads.
+        The owner calls it once at start-up; the load repeats an unfinished check and insists
+        on an answer. A finished one is not repeated, so a load that fails later asks the Hub
+        nothing more. Both repos are pinned to a commit, so what is checked is what the
+        sidecar loads.
 
         Raises:
             ROSConfigError: See ``quantization_gate.require_pro_for_checkpoint``.
         """
         if self._weights_checked:
             return
-        # The sidecar takes the transformer from one folder and two of the base pipeline.
-        # diffusers loads all but the text encoder.
-        loads: list[tuple[str, str, Loader]] = [
-            (self._weights_source, self._transformer_subfolder, "diffusers"),
-            (self._base_pipeline, "text_encoder", "transformers"),
-            (self._base_pipeline, "vae", "diffusers"),
-        ]
         checked = [
             require_pro_for_checkpoint(
                 source, what=f"rSkill {self._model_id!r}", subfolder=folder, loader=loader
             )
-            for source, folder, loader in loads
+            for source, folder, loader in self._loads()
         ]
         self._weights_checked = all(check.finished for check in checked)
+
+    def _loads(self) -> list[tuple[str, str, Loader]]:
+        """What the sidecar opens: one folder of the model and two of the base pipeline.
+
+        diffusers loads all but the text encoder.
+        """
+        return [
+            (self._weights_source, self._transformer_subfolder, "diffusers"),
+            (self._base_pipeline, "text_encoder", "transformers"),
+            (self._base_pipeline, "vae", "diffusers"),
+        ]
 
     def _ensure_ready(self) -> None:
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
             return
         # Before connecting: a sidecar that already runs has these weights loaded.
-        self.check_weights()
+        if not self._weights_checked:
+            for source, folder, loader in self._loads():
+                require_finished_check(
+                    source, what=f"rSkill {self._model_id!r}", subfolder=folder, loader=loader
+                )
+            self._weights_checked = True
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard

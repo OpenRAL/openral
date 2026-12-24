@@ -505,3 +505,39 @@ def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub)
         local_snapshot_dir(_REPO, revision=_MOVED)
     folder = Path(hf_hub_download(_REPO, "part-2.safetensors", revision=_MOVED)).parent
     assert local_snapshot_dir(_REPO, revision=_MOVED) == str(folder)
+
+
+@pytest.mark.parametrize(
+    "skill", ["locateanything-3b-nf4", "open-vision-banana-4b", "qwen35-4b-nf4"]
+)
+def test_no_sidecar_is_asked_before_its_weights_are_checked(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, skill: str
+) -> None:
+    """After an unfinished check it was, and the sidecar may reach the Hub when we do not."""
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+    from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
+
+    names = [
+        f"{part}/{file}"
+        for part in ("ovb", "text_encoder", "vae")
+        for file in hub.commits[_CHECKED]
+    ]
+    files = hub.commits[_CHECKED]
+    hub.commits[_CHECKED] = {**files, **{name: files[name.split("/")[1]] for name in names}}
+    manifest = load_rskill_manifest(f"rskills/{skill}")
+    manifest = manifest.model_copy(update={"weights_uri": f"hf://{_REPO}@{_CHECKED}"})
+    vlm = skill == "qwen35-4b-nf4"
+    backend: Any = build_scene_vlm(manifest) if vlm else build_manifest_detector(manifest)[0]
+    backend._auto_spawn, backend._port = False, 9  # no sidecar: a check that passes ends there
+    if skill == "open-vision-banana-4b":
+        backend._base_pipeline, backend._transformer_subfolder = f"{_REPO}@{_CHECKED}", "ovb"
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    for _ in range(2):
+        with pytest.raises(ROSConfigError, match="could be checked for weights"):
+            backend._ensure_ready()
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    for name in hub.commits[_CHECKED]:  # what a sidecar leaves: its files, and no file list
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    with pytest.raises(ROSConfigError, match=r"no .* sidecar at"):
+        backend._ensure_ready()
