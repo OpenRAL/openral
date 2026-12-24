@@ -531,7 +531,7 @@ _Shared planar-base helpers for the sim HAL shell and the MuJoCo twins: the one 
 - const `PLANAR_TWIST_EPS = 1e-9` (L40) — The one tolerance of that rule (float noise, not a command): `panda_mobile`'s and the real Unitree HAL's value; it replaced the shell's and the OpenAMRobot twin's 1e-6.
 
 ### `python/hal/src/openral_hal/_pinned_files.py`
-_Single-file pinned download with SHA-256 verification and atomic install, shared by the G1, H2, Galaxea A1 and SimplerEnv assets and by `openral_sim`'s Isaac environment archive (the clone-based fetchers use `openral_core.pinned_clone`)._
+_Single-file pinned download with SHA-256 verification and atomic install, shared by the G1, H2, Galaxea A1 and SimplerEnv assets (the clone-based fetchers use `openral_core.pinned_clone`)._
 
 - `sha256_file(path) -> str` (L55) — Streamed hex SHA-256 of a file.
 - `fetch_pinned_file(url, expected_sha256, destination, *, what, user_agent=..., time_limit_s=300.0) -> None` (L72) — Reuse a verified cached file, else download to a per-process temp file, verify, `os.replace` into place. HTTP 429 / 500 / 502 / 503 / 504, a timeout and a cut connection are tried again, 4 attempts in all, with growing jittered pauses or the server's `Retry-After` (at most 30 s), one `pinned_files.download_retry` warning each; another HTTP error, an unreachable host and a wrong digest are final at once. `time_limit_s` covers all attempts for the file. Raises `ROSConfigError` on download failure (with the number of attempts), digest mismatch, or a cache directory / install error (fail-closed). Reuse watch: the canonical single-file pinned fetcher.
