@@ -369,7 +369,8 @@ class rSkill:  # noqa: N801  # reason: rSkill is the official package-format nam
         registers it. The snapshot is pinned to the commit ``manifest_path`` was
         fetched at (``fetch_manifest`` returns ``.../snapshots/<sha>/rskill.yaml``),
         so a branch that moves between the two downloads cannot swap in weights or
-        a manifest that were never checked.
+        a manifest that were never checked. When the Hub does not answer, a cached
+        snapshot is registered only if its cached file list shows that it is whole.
 
         Args:
             repo_id: HF Hub repository the manifest came from.

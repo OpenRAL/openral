@@ -24,12 +24,12 @@ import httpx
 import numpy as np
 import pytest
 import yaml
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from openral_core import VLASpec
-from openral_core.exceptions import ROSConfigError
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_rskill import local_snapshot_dir, quantization_gate
-from openral_rskill.loader import load_rskill_manifest
+from openral_rskill.loader import load_rskill_manifest, rSkill
 from openral_rskill.quantization_gate import (
     _checkpoint_config,
     pro_quantization_installed,
@@ -43,7 +43,7 @@ from openral_sim._quantization import (
     resolve_weights_files,
 )
 from openral_sim.registry import POLICIES
-from safetensors.numpy import save
+from safetensors.numpy import load, save
 
 from tests.unit.fakes.fake_hub import FakeHub, fake_hub, use_hub
 
@@ -131,17 +131,20 @@ _POLICIES = {
 }
 
 
-def _load(family: str, skill: str) -> str:
-    """Build the policy up to the config that names no policy; the error it stops with."""
+def _env(family: str, skill: str) -> Any:
     scene = SimpleNamespace(cameras=None, observation_height=64, observation_width=64)
-    env = SimpleNamespace(
+    return SimpleNamespace(
         vla=VLASpec(id=family, weights_uri=skill, device="cpu"),
         scene=scene,
         task=None,
         robot_description=None,
     )
+
+
+def _load(family: str, skill: str) -> str:
+    """Build the policy up to the config that names no policy; the error it stops with."""
     with pytest.raises(Exception) as caught:  # each library's own error
-        POLICIES.get(family)(env)
+        POLICIES.get(family)(_env(family, skill))
     if isinstance(caught.value, ImportError) or "install with" in str(caught.value):
         pytest.skip(f"{family}: {caught.value}")
     return str(caught.value)
@@ -731,3 +734,109 @@ def test_a_hub_that_does_not_answer_is_asked_once(
     assert _checkpoint_config(source, file="adapter_config.json") == (None, True)  # noted
     assert _checkpoint_config(source, file="processor_config.json") == (None, False)
     assert time.monotonic() - start < 5
+
+
+def test_an_outage_installs_only_a_snapshot_known_to_be_whole(hub: FakeHub, tmp_path: Path) -> None:
+    """An install is kept, so a part of the skill would stay after the Hub is back."""
+    skill = Path("rskills/act-libero/rskill.yaml").read_bytes()
+    hub.commits[_CHECKED] = {**hub.commits[_CHECKED], "rskill.yaml": skill}
+    hub.moves_to = ""
+    cache, registry = tmp_path / "hub", tmp_path / "rskills.json"
+
+    def install() -> rSkill:
+        manifest, path = rSkill.fetch_manifest(_REPO, cache_dir=cache)
+        return rSkill.install_snapshot(
+            _REPO, manifest, path, cache_dir=cache, registry_path=registry
+        )
+
+    for name in ("rskill.yaml", "model.safetensors"):  # no config.json
+        hf_hub_download(_REPO, name, cache_dir=cache)
+    hub.listing_status = 503
+    with pytest.raises(ROSRuntimeError, match="503"):
+        install()
+    assert not registry.exists()
+    hub.listing_status = 200
+    snapshot_download(_REPO, cache_dir=cache)  # an earlier install: it leaves the file list
+    hub.listing_status = 503
+    assert (Path(install().local_dir) / "config.json").is_file()
+    assert _REPO in registry.read_text()
+
+
+def _act(folder: Path) -> dict[str, bytes]:
+    """A real ACT checkpoint of 11 kB with its processors, and its statistics in the weights."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("lerobot")
+    from lerobot.configs import FeatureType, PolicyFeature
+    from lerobot.policies.act.configuration_act import ACTConfig
+    from lerobot.policies.act.modeling_act import ACTPolicy
+    from lerobot.policies.act.processor_act import make_act_pre_post_processors
+    from safetensors.torch import load_file, save_file
+
+    sizes = {"observation.state": 8, "observation.environment_state": 2, "action": 7}
+    kinds = (FeatureType.STATE, FeatureType.ENV, FeatureType.ACTION)
+    features = {
+        key: PolicyFeature(type=kind, shape=(size,))
+        for (key, size), kind in zip(sizes.items(), kinds, strict=True)
+    }
+    config = ACTConfig(
+        device="cpu",
+        chunk_size=2,
+        n_action_steps=1,
+        dim_model=8,
+        n_heads=1,
+        dim_feedforward=8,
+        n_encoder_layers=1,
+        use_vae=False,
+        pretrained_backbone_weights=None,
+        input_features={key: value for key, value in features.items() if key != "action"},
+        output_features={"action": features["action"]},
+    )
+    ACTPolicy(config).save_pretrained(folder)
+    stats = {key: {"mean": torch.zeros(n), "std": torch.ones(n)} for key, n in sizes.items()}
+    for processor in make_act_pre_post_processors(config, stats):
+        processor.save_pretrained(folder)
+    tensors = load_file(folder / "model.safetensors")
+    for side, key in (("normalize_inputs", "observation.state"), ("unnormalize_outputs", "action")):
+        for name, value in stats[key].items():
+            tensors[f"{side}.buffer_{key.replace('.', '_')}.{name}"] = value
+    save_file(tensors, folder / "model.safetensors")
+    return {file.name: file.read_bytes() for file in folder.iterdir()}
+
+
+@pytest.mark.parametrize(
+    ("skill", "missing"),
+    [
+        ("act-libero", ""),
+        ("act-libero", "config.json"),
+        ("act-libero", "policy_preprocessor.json"),
+        ("act-libero", "policy_preprocessor_step_3_normalizer_processor.safetensors"),
+        ("act-libero", "policy_postprocessor_step_0_unnormalizer_processor.safetensors"),
+        ("act-aloha", ""),
+        ("act-aloha", "config.json"),
+        ("act-aloha", "statistics"),
+    ],
+)
+def test_a_policy_does_not_start_without_its_config_or_statistics(
+    hub: FakeHub, tmp_path: Path, skill: str, missing: str
+) -> None:
+    """In an outage, from a cache without a file list: ``act-aloha`` has no ``processors``."""
+    files = _act(tmp_path / "act")
+    if missing == "statistics":
+        tensors = load(files["model.safetensors"])
+        files["model.safetensors"] = save({k: v for k, v in tensors.items() if "buffer" not in k})
+    hub.commits[_CHECKED] = files
+    hub.moves_to = ""
+    changes: dict[str, Any] = {"weights_uri": f"hf://{_REPO}@{_CHECKED}"}
+    if skill == "act-libero":
+        changes["processors"] = _PROCESSORS
+    reference = _skill(tmp_path / "skill", skill, **changes)
+    for name in files:
+        if name != missing:
+            hf_hub_download(_REPO, name)  # ``main``, which names the commit
+    hub.listing_status = 503
+    hub.commits[_CHECKED] = {k: v for k, v in files.items() if k != missing}
+    if missing:
+        assert (missing if missing != "statistics" else "no statistics") in _load("act", reference)
+    else:
+        env = _env("act", reference)
+        assert POLICIES.get("act")(env) is not None
