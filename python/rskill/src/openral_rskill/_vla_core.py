@@ -1458,8 +1458,8 @@ def local_snapshot_dir(
     LIBERO checkpoint, 2026-09-23). A directory is returned as is — it is
     already the pinned snapshot, so ``revision`` has nothing to add — and a
     repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded. When the
-    Hub does not answer, a complete cached snapshot is used and logged
-    (``_cached_in_full``).
+    Hub does not answer, a cached snapshot is used and logged if the cached file list
+    shows that it is whole.
 
     Args:
         repo_id: Hub repo id, or a local checkpoint directory.
@@ -1502,51 +1502,40 @@ def local_snapshot_dir(
             folder = str(snapshot_download(**{**extra, "local_files_only": True}))
         except LocalEntryNotFoundError:
             raise exc from None
-        if not _cached_in_full(folder, extra):
+        log = structlog.get_logger("openral_rskill._vla_core")
+        if not _has_cached_file_list(repo_id, Path(folder).name, extra.get("cache_dir")):
+            log.warning(
+                "rskill.hub_unavailable_cache_not_used",
+                repo=repo_id,
+                revision=revision,
+                folder=folder,
+                note="The cache holds this commit but not its file list, so a file may be "
+                "missing. HF_HUB_OFFLINE=1 loads it as it is.",
+            )
             raise
-        structlog.get_logger("openral_rskill._vla_core").warning(
+        log.warning(
             "rskill.hub_unavailable_using_cache", repo=repo_id, revision=revision, reason=repr(exc)
         )
         return folder
 
 
-def _cached_in_full(folder: str, asked: dict[str, Any]) -> bool:
-    """Whether a cached snapshot may stand in for the Hub's, not a part some file reads left.
+def _has_cached_file_list(repo_id: str, commit: str, cache_dir: str | None) -> bool:
+    """Whether the cache knows which files a commit has, so a missing one was noticed.
 
-    ``snapshot_download`` compares it with the cached file list. Without one it answers with
-    whatever is there, and an adapter may start without a small file it lacks (GR00T without
-    ``embodiment_id.json``). So then a branch in the cache has to name the commit, for which
-    the client reads its cache too, and every shard of the weights has to be there, if the
-    patterns in ``asked``, the arguments of ``snapshot_download``, let weights through.
+    ``snapshot_download`` compares a cached snapshot with that list. Without one it answers
+    with whatever single-file reads left, and an adapter may start without a small file that
+    is missing: GR00T without ``embodiment_id.json`` may run another robot's action head.
     """
-    from pathlib import Path
-
-    from huggingface_hub.utils import filter_repo_objects
-
-    from openral_rskill.quantization_gate import _weights_present
-
-    root = Path(folder)
     try:
         from huggingface_hub import get_cached_repo_tree  # absent from older clients
         from huggingface_hub.errors import CachedRepoTreeNotFoundError
     except ImportError:
-        pass
-    else:
-        try:
-            get_cached_repo_tree(
-                asked["repo_id"], revision=root.name, cache_dir=asked.get("cache_dir")
-            )
-            return True
-        except CachedRepoTreeNotFoundError:
-            pass
-    refs = (path for path in (root.parents[1] / "refs").rglob("*") if path.is_file())
-    named = any(path.read_text().strip() == root.name for path in refs)
-    weights = filter_repo_objects(
-        ["model.safetensors"],
-        allow_patterns=asked.get("allow_patterns"),
-        ignore_patterns=asked["ignore_patterns"],
-    )
-    return named and (not any(weights) or _weights_present(root, "", loader="transformers"))
+        return False
+    try:
+        get_cached_repo_tree(repo_id, revision=commit, cache_dir=cache_dir)
+    except CachedRepoTreeNotFoundError:
+        return False
+    return True
 
 
 def split_repo_revision(ref: str) -> tuple[str, str | None]:

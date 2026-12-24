@@ -392,7 +392,8 @@ def test_a_cached_skill_loads_when_the_hub_does_not_answer(
     hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str | int
 ) -> None:
     """An unpinned skill loads a commit, for which the Hub client does not try its cache."""
-    folder = _cache_without_a_file_list()
+    hub.moves_to = ""
+    folder = local_snapshot_dir(_REPO)
     if isinstance(answer, int):
         hub.listing_status = answer
     else:
@@ -401,6 +402,19 @@ def test_a_cached_skill_loads_when_the_hub_does_not_answer(
     with pytest.raises((httpx.HTTPError, OSError)) as caught:
         local_snapshot_dir(_REPO, revision=_MOVED)
     assert not isinstance(caught.value, LocalEntryNotFoundError)  # the Hub's own error
+
+
+def test_an_unpinned_skill_without_a_file_list_needs_the_hub_or_offline_mode(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stricter than before the check named the commit: the client then read the branch."""
+    _cache_without_a_file_list()
+    changes = {"weights_uri": f"hf://{_REPO}", "processors": _PROCESSORS}
+    skill = _skill(tmp_path / "skill", "act-libero", **changes)
+    hub.listing_status = 503
+    assert "503" in _load("act", skill)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    assert "503" not in _load("act", skill)  # lerobot's own error: this config names no policy
 
 
 def _plan(source: str, **settings: Any) -> QuantPlan:
@@ -501,41 +515,34 @@ def test_a_start_after_an_unfinished_check_takes_the_same_processors(
     assert used == ["of the manifest"] * 2
 
 
-def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub) -> None:
+def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reading one file leaves a folder; without a file list the client returned that folder."""
     hf_hub_download(_REPO, "config.json")
+    processors = ["*.safetensors", "*.md"]  # what the bf16 Robometer leaves out
     hub.listing_status = 503
-    with pytest.raises(httpx.HTTPError):
-        local_snapshot_dir(_REPO, revision=_CHECKED)
-    index = json.dumps(
-        {"weight_map": {"q.weight": "part-1.safetensors", "r": "part-2.safetensors"}}
-    )
-    shards = {"part-1.safetensors": _FP16, "part-2.safetensors": _FP16}
-    hub.commits[_MOVED] = {"model.safetensors.index.json": index.encode(), **shards}
-    hub.main = _MOVED
-    for name in ("model.safetensors.index.json", "part-1.safetensors"):
-        hf_hub_download(_REPO, name)
-    with pytest.raises(httpx.HTTPError):
-        local_snapshot_dir(_REPO, revision=_MOVED)
-    folder = Path(hf_hub_download(_REPO, "part-2.safetensors", revision=_MOVED)).parent
-    assert local_snapshot_dir(_REPO, revision=_MOVED) == str(folder)
-
-
-def test_a_processor_only_snapshot_needs_no_weights(hub: FakeHub) -> None:
-    """The bf16 Robometer takes a processor from a repo whose weights it does not download."""
-    file = hf_hub_download(_REPO, "config.json")
+    for patterns in ([], processors):
+        with pytest.raises(httpx.HTTPError):
+            local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=patterns)
+    hub.listing_status = 200
+    folder = local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=processors)
     hub.listing_status = 503
-    patterns = ["*.safetensors", "*.md"]
-    folder = local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=patterns)
-    assert folder == str(Path(file).parent)
-    with pytest.raises(httpx.HTTPError):
+    again = local_snapshot_dir(_REPO, revision=_CHECKED, ignore_patterns=processors)
+    assert again == folder
+    use_hub("http://127.0.0.1:9", tmp_path / "hub", monkeypatch)
+    with pytest.raises((httpx.HTTPError, OSError)):  # the list names the weights, too
         local_snapshot_dir(_REPO, revision=_CHECKED)
 
 
+@pytest.mark.parametrize("branch", [None, "main"])
 def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
-    hub: FakeHub, tmp_path: Path
+    hub: FakeHub, tmp_path: Path, branch: str | None
 ) -> None:
-    """Without ``embodiment_id.json`` lerobot takes the robot's id from a table of its own."""
+    """Without ``embodiment_id.json`` lerobot takes the robot's id from a table of its own.
+
+    That a cached branch names the same commit says nothing about the files.
+    """
     robot = "libero_sim"
     modalities = {
         "state": {"modality_keys": ["x"], "delta_indices": [0]},
@@ -558,7 +565,7 @@ def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
         processors=None,
     )
     for name in set(hub.commits[_CHECKED]) - {"embodiment_id.json"}:
-        hf_hub_download(_REPO, name, revision=_CHECKED)
+        hf_hub_download(_REPO, name, revision=branch or _CHECKED)
     hub.listing_status = 503
     assert "503" in _load("gr00t", skill)
     hub.listing_status = 200
