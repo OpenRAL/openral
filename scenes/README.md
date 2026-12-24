@@ -133,7 +133,7 @@ Some scenes hard-wire their robot with `@SCENES.register(..., fixed_robot=...)`:
 | `simpler_env` | `widowx` |
 | `openarm_tabletop_pnp` | `openarm` |
 
-One rule, `SCENES.resolve_robot`, binds the robot in `sim run`, `benchmark`, `deploy sim` and the sim HAL. A `--robot` or `robot_id:` outside the scene's set raises `ROSConfigError` listing the allowed robots; a matching one is accepted; an omitted one takes the default. Free-axis scenes (`tabletop_push`, `isaac_sim`, `mock`) require a robot.
+One rule, `SCENES.resolve_robot`, binds the robot in `sim run`, `benchmark`, `deploy sim` and the sim HAL. A `--robot` or `robot_id:` outside the scene's set raises `ROSConfigError` listing the allowed robots; a matching one is accepted; an omitted one takes the default. A deploy scene with its own `composition:` refuses a `--robot` other than its `robot_id:`, because its composer builds that robot. Free-axis scenes (`tabletop_push`, `isaac_sim`, `mock`) require a robot.
 
 ## Placing robots with `base_pose:`
 
