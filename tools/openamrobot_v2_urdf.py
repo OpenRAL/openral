@@ -250,6 +250,22 @@ def expand(upperbody: Path, platform: Path, openarm_description: Path) -> str:
         ).stdout
 
 
+def _replace(texts: dict[Path, str]) -> None:
+    """Write every file beside its target, then rename them all into place.
+
+    A full disk or an interrupt while writing leaves the vendored files as they were.
+    """
+    staged = {p: p.with_name(f".{p.name}.tmp") for p in texts}
+    try:
+        for path, text in texts.items():
+            staged[path].write_text(text)
+        for path, tmp in staged.items():
+            tmp.replace(path)
+    finally:
+        for tmp in staged.values():
+            tmp.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: rewrite both URDFs (default), ``--check`` or ``--expand``."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -277,8 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         # Build in memory first: an expansion the overlay cannot take (a renamed camera
         # joint) raises before either file is replaced.
         want = build(upstream)
-        source.write_text(upstream)
-        target.write_text(want)
+        _replace({source: upstream, target: want})
         return 0
     stale = 0
     for source, target, build in builds.values():
