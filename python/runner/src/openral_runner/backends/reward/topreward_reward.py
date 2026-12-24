@@ -27,7 +27,11 @@ import structlog
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
-from openral_rskill.quantization_gate import require_pro_for_manifest
+from openral_rskill.quantization_gate import (
+    manifest_weights_source,
+    require_pro_for_checkpoint,
+    runtime_dtype_for_manifest,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -105,6 +109,7 @@ class TOPRewardMonitor:
         """Load lerobot's stock TOPRewardModel (bf16, or 4-bit from a pack) + encoder once."""
         if self._model is not None:
             return
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
         # expandable_segments must precede the first CUDA alloc (8 GB NF4 fit);
         # never on Jetson, where it crashes torch's NVML fabric query.
         from openral_sim._sidecar_common import default_expandable_segments  # noqa: PLC0415
@@ -276,20 +281,10 @@ def build_topreward_monitor(manifest: RSkillManifest, *, device: str = "cuda") -
         )
     check_deployment_license(manifest)
     # ADR-0123/0139: bf16 upstream open, the int4 variant's NF4 pack under Pro.
-    dtype = require_pro_for_manifest(manifest)
-    raw = (
-        manifest.weights_uri_for(dtype)
-        or manifest.source_repo
-        or "OpenRAL/rskill-topreward_qwen3vl_4b-any-general"
-    )
-    weights_source = (
-        raw.removeprefix("local://")
-        if raw.startswith("local://")
-        else raw.removeprefix("hf://")  # keeps an @sha pin; load() resolves it
-    )
+    dtype = runtime_dtype_for_manifest(manifest)
     return TOPRewardMonitor(
         model_id=manifest.name,
-        weights_source=weights_source,
+        weights_source=manifest_weights_source(manifest, dtype),  # load() resolves an @sha pin
         success_threshold=manifest.reward.success_threshold,
         fps=manifest.reward.target_fps,
         device=device,

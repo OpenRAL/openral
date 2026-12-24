@@ -107,7 +107,7 @@ class _Processor:
 
 
 @pytest.fixture
-def fake_transformers(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def fake_transformers(monkeypatch: pytest.MonkeyPatch, hub_offline: None) -> list[str]:
     module = types.ModuleType("transformers")
     for name in ("Sam3Model", "Sam3TrackerModel"):
         setattr(module, name, type(name, (_Loaded,), {}))

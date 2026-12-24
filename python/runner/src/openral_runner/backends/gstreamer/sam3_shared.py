@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from openral_core.exceptions import ROSRuntimeError
+from openral_rskill.quantization_gate import require_pro_for_checkpoint
 
 __all__ = ["SAM3_FORWARD_LOCK", "SharedSam3", "acquire_sam3", "release_sam3"]
 
@@ -78,8 +79,10 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
         The shared entry; hand it back with ``release_sam3`` exactly once.
 
     Raises:
+        ROSConfigError: The weights are 8 bits or fewer without OpenRAL Pro, or the Hub
+            refuses to show their types (gated repo without access) and they are not cached.
         ROSRuntimeError: If torch / transformers (with SAM 3) are not installed, or the
-            weights cannot be fetched (gated repo without access, offline cache miss).
+            weights cannot be fetched (offline cache miss).
     """
     try:
         import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
@@ -106,6 +109,7 @@ def acquire_sam3(weights_source: str, device: str = "auto", *, tracker: bool = F
     with _CACHE_LOCK:
         entry = _CACHE.get(key)
         if entry is None:
+            require_pro_for_checkpoint(weights_source, what="SAM 3")
             dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
             try:
                 # ``Any``: transformers types the decorated ``.to`` as taking a model.

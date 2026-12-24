@@ -19,7 +19,6 @@ import pytest
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
 from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import (
-    _loaded_safetensors,
     manifest_checkpoints,
     pro_quantization_installed,
     require_pro_for_checkpoint,
@@ -198,6 +197,39 @@ def test_uint8_masks_and_run_time_activation_quantization_are_not_weights(tmp_pa
     ONNXRuntime().load(model)
 
 
+def test_one_low_bit_value_is_a_weight_only_where_an_integer_layer_takes_it(
+    tmp_path: Path,
+) -> None:
+    """A 1x1 kernel of one channel has one value, as a scale, a fill or a zero point has."""
+    one = numpy_helper.from_array(np.full((1, 1, 1, 1), 3, np.int8), "one")
+    scale = numpy_helper.from_array(np.array(0.1, np.float32), "scale")
+    ends = (
+        [helper.make_tensor_value_info("x", TensorProto.UINT8, [1, 1, 4, 4])],
+        [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 1, 4, 4])],
+    )
+    kernel = _save(
+        tmp_path / "kernel.onnx",
+        [
+            helper.make_node("ConvInteger", ["x", "one"], ["h"]),
+            helper.make_node("Cast", ["h"], ["out"], to=TensorProto.FLOAT),
+        ],
+        *ends,
+        [one],
+    )
+    fill = _save(
+        tmp_path / "fill.onnx",
+        [
+            helper.make_node("Cast", ["x"], ["xf"], to=TensorProto.FLOAT),
+            helper.make_node("DequantizeLinear", ["one", "scale"], ["f"]),
+            helper.make_node("Mul", ["xf", "f"], ["out"]),
+        ],
+        *ends,
+        [one, scale],
+    )
+    assert low_bit_onnx_weights(kernel) == {"one": "int8"}
+    assert low_bit_onnx_weights(fill) == {}
+
+
 def test_weights_inside_a_subgraph_are_found(tmp_path: Path) -> None:
     """The branch of an ``If`` reads an int8 weight stored in the outer graph."""
     y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 8])
@@ -290,7 +322,7 @@ def test_masks_token_ids_and_flags_in_a_float_checkpoint_pass(tmp_path: Path) ->
 def test_the_base_model_under_an_adapter_is_checked_too(tmp_path: Path) -> None:
     save_file({"q.weight": np.ones((8, 8), np.int8)}, tmp_path / "model.safetensors")
     lora = load_rskill_manifest("rskills/pi05-metal-pick-place")
-    assert (lora.base_weights_uri, "") in manifest_checkpoints(lora, lora.weights_uri)
+    assert lora.base_weights_uri in manifest_checkpoints(lora, lora.weights_uri)
     adapter = tmp_path / "adapter"
     adapter.mkdir()
     patched = lora.model_copy(
@@ -298,29 +330,6 @@ def test_the_base_model_under_an_adapter_is_checked_too(tmp_path: Path) -> None:
     )
     with pytest.raises(ROSConfigError, match="whatever dtype it declares"):
         require_pro_for_manifest(patched)
-
-
-def test_only_the_files_a_loader_reads_are_checked() -> None:
-    """An int8 variant published next to the fp16 weights does not refuse the fp16 load."""
-    assert _loaded_safetensors(["model.safetensors", "model.int8.safetensors", "README.md"]) == [
-        "model.safetensors"
-    ]
-    shards = [f"libero_goal/model-0000{i}-of-00002.safetensors" for i in (1, 2)]
-    assert _loaded_safetensors([*shards, "adapter/x.safetensors"]) == [
-        "adapter/x.safetensors",
-        *shards,
-    ]
-
-
-def test_a_quantized_segmenter_checkpoint_is_refused(tmp_path: Path) -> None:
-    from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
-
-    save_file({"enc.weight": np.ones((8, 8), np.int8)}, tmp_path / "model.safetensors")
-    manifest = load_rskill_manifest("rskills/rskill-sam2_1-any-grasped_object_mask").model_copy(
-        update={"weights_uri": f"local://{tmp_path}"}
-    )
-    with pytest.raises(ROSConfigError, match="whatever dtype it declares"):
-        build_manifest_segmenter(manifest)
 
 
 def test_a_cached_hub_checkpoint_is_read_without_the_network(

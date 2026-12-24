@@ -25,30 +25,16 @@ from typing import Any, NamedTuple
 import structlog
 from openral_core.exceptions import ROSConfigError
 from openral_core.schemas import QuantizationDtype
+from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
     manifest_checkpoints,
     pro_quantization_installed,
     require_pro_for_checkpoint,
     require_pro_for_dtype,
 )
+from openral_rskill.weight_files import WEIGHTS_FILE, standard_weight_files
 
 log = structlog.get_logger(__name__)
-
-
-WEIGHTS_FILE = "model.safetensors"
-"""The single-file transformers / lerobot checkpoint layout."""
-
-WEIGHTS_INDEX_FILE = "model.safetensors.index.json"
-"""The sharded layout's index (``save_pretrained`` above its shard size): ``weight_map`` names
-each tensor's shard file."""
-
-
-def _shards_from_index(index_path: str) -> list[str]:
-    """Shard file names listed in a ``model.safetensors.index.json``, in first-seen order."""
-    weight_map = json.loads(Path(index_path).read_text()).get("weight_map")
-    if not isinstance(weight_map, dict) or not weight_map:
-        raise ROSConfigError(f"{index_path}: no 'weight_map' to name the checkpoint shards")
-    return list(dict.fromkeys(str(v) for v in weight_map.values()))
 
 
 def resolve_weights_files(repo_id: str, *, revision: str | None = None) -> list[str]:
@@ -72,13 +58,11 @@ def resolve_weights_files(repo_id: str, *, revision: str | None = None) -> list[
     """
     candidate = Path(repo_id)
     if candidate.is_dir():
-        if (candidate / WEIGHTS_FILE).is_file():
-            return [str(candidate / WEIGHTS_FILE)]
-        if (candidate / WEIGHTS_INDEX_FILE).is_file():
-            return [
-                str(candidate / shard)
-                for shard in _shards_from_index(str(candidate / WEIGHTS_INDEX_FILE))
-            ]
+        names = standard_weight_files(
+            lambda name: (candidate / name).is_file(), lambda name: (candidate / name).read_bytes()
+        )
+        if names:
+            return [str(candidate / name) for name in names]
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
     from openral_rskill._vla_core import hf_download_cached_first
@@ -94,14 +78,15 @@ def resolve_weights_files(repo_id: str, *, revision: str | None = None) -> list[
             )
         )
 
-    try:
-        return [_fetch(WEIGHTS_FILE)]
-    except EntryNotFoundError as single_file_missing:
+    def _exists(filename: str) -> bool:
         try:
-            index_path = _fetch(WEIGHTS_INDEX_FILE)
+            _fetch(filename)
         except EntryNotFoundError:
-            raise single_file_missing from None
-    return [_fetch(shard) for shard in _shards_from_index(index_path)]
+            return False
+        return True
+
+    names = standard_weight_files(_exists, lambda name: Path(_fetch(name)).read_bytes())
+    return [_fetch(name) for name in names or [WEIGHTS_FILE]]  # neither: the Hub's own error
 
 
 def peek_safetensors_keys(repo_id: str, *, revision: str | None = None) -> set[str] | None:
@@ -768,19 +753,23 @@ def resolve_quant_plan(
     manifest: Any | None = None,
     *,
     default: str | None = None,
+    checkpoint: str | None = None,
 ) -> QuantPlan:
     """Resolve one load's quantization, refusing sub-16-bit weights without OpenRAL Pro.
 
     :func:`plan_quantization` (precedence: ``$OPENRAL_QUANTIZATION_DTYPE``,
     ``spec.quantization``, ``spec.extra["dtype"]``, the manifest, ``default``),
-    then the ADR-0123 checks: a resolved dtype of 8 bits or fewer, or a
-    ``spec.weights_uri`` or manifest checkpoint whose config or stored tensors are
-    quantized, needs the OpenRAL Pro quantization package.
+    then the ADR-0123 checks: a resolved dtype of 8 bits or fewer, or a checkpoint the
+    adapter loads whose config or stored tensors are quantized, needs the OpenRAL Pro
+    quantization package.
 
     Args:
         spec: The ``VLASpec`` for this run.
         manifest: The resolved ``RSkillManifest``, when the caller has one.
         default: Fallback token when no source declares a dtype.
+        checkpoint: The checkpoint the adapter opens, when that is not the selected
+            variant's pack or what ``resolve_rskill_to_hf_with_revision`` returns
+            (a ``model_id`` override, a machine-local directory, ``source_repo``).
 
     Returns:
         A :class:`QuantPlan`.
@@ -796,15 +785,22 @@ def resolve_quant_plan(
         else f"policy {getattr(spec, 'id', '?')!r}"
     )
     require_pro_for_dtype(plan.dtype, what=what)
-    # ``spec.weights_uri`` is often only the rSkill package; the checkpoint the
-    # adapter actually loads is the selected variant's pack, else the manifest's
-    # ``weights_uri`` / ``source_repo``, plus the base model under an adapter.
-    sources = [(getattr(spec, "weights_uri", None), "")]
-    if manifest is not None:
-        sources += manifest_checkpoints(manifest, plan.variant_weights_uri or manifest.weights_uri)
-    for source, subfolder in sources:
-        if isinstance(source, str) and source:
-            require_pro_for_checkpoint(source, what=what, subfolder=subfolder)
+    # Only what is loaded: with a manifest, ``spec.weights_uri`` is a reference to the rSkill
+    # and its checkpoint is the selected variant's pack, the weights an installed skill
+    # carries, or the manifest's, plus the base model under an adapter.
+    reference = str(getattr(spec, "weights_uri", None) or "")
+    if manifest is None:
+        sources = [checkpoint or reference]
+    else:
+        bundled = bundled_weights_dir(reference) if reference else None
+        sources = manifest_checkpoints(
+            manifest,
+            checkpoint
+            or plan.variant_weights_uri
+            or (str(bundled) if bundled is not None else manifest.weights_uri),
+        )
+    for source in filter(None, sources):
+        require_pro_for_checkpoint(source, what=what)
     return plan
 
 
@@ -1006,7 +1002,6 @@ def tie_transformers_weights(policy: Any) -> None:
 
 __all__ = [
     "WEIGHTS_FILE",
-    "WEIGHTS_INDEX_FILE",
     "BufferRebuilder",
     "KeyMap",
     "default_dtype_for_device",

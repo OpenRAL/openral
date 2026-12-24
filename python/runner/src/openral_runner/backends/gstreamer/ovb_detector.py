@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.quantization_gate import require_pro_for_checkpoint
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -269,6 +270,14 @@ class OpenVisionBananaDetector(ZmqSidecarMixin):
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
             return
+        # Before connecting: a sidecar that already runs has these weights loaded. It takes
+        # the transformer from one folder and two folders of the base pipeline.
+        for source, folder in (
+            (self._weights_source, self._transformer_subfolder),
+            (self._base_pipeline, "text_encoder"),
+            (self._base_pipeline, "vae"),
+        ):
+            require_pro_for_checkpoint(source, what=f"rSkill {self._model_id!r}", subfolder=folder)
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard

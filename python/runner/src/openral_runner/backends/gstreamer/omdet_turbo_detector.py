@@ -42,6 +42,7 @@ from typing import Any
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_rskill.quantization_gate import require_pro_for_checkpoint
 
 __all__ = [
     "OmDetTurboDetector",
@@ -242,6 +243,7 @@ class OmDetTurboDetector:
         """Load torch + transformers and the model/processor on first use."""
         if self._model is not None:
             return
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
         try:
             import torch  # noqa: PLC0415 — lazy: keep torch off the module import path
             from transformers import (  # noqa: PLC0415

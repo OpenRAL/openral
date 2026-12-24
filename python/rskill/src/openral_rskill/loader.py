@@ -1814,6 +1814,37 @@ def resolve_rskill_to_hf(uri: str) -> str:
     return target
 
 
+def bundled_weights_dir(uri: str) -> Path | None:
+    """The directory ``uri`` names when it holds the skill's weights itself, else ``None``.
+
+    This is the shape ``rSkill.from_pretrained`` leaves behind: a snapshot carrying
+    ``rskill.yaml`` next to ``model.safetensors`` (or, for a sharded checkpoint,
+    ``model.safetensors.index.json`` + its shards). Following its manifest's ``hf://``
+    pointer from there sends every adapter back to the Hub for a repo that was just
+    downloaded: online that is a second 8 GB fetch into the default HF cache, offline it is
+    a hard failure, because ``openral rskill install`` never writes to that cache. In-tree
+    ``rskills/<name>/`` directories ship no weights, so they follow their ``weights_uri``.
+
+    A bundled torch checkpoint (``*.pt`` / ``*.pth`` / ``*.ckpt``, e.g. Cosmos Policy)
+    counts too. Bare ``*.safetensors`` does not: in-tree rSkills ship processor
+    ``*.safetensors`` files and must keep following their ``weights_uri``.
+
+    Example:
+        >>> bundled_weights_dir("OpenRAL/rskill-smolvla-franka_panda-libero_spatial") is None
+        True
+    """
+    snapshot = Path(uri)
+    if snapshot.is_dir() and (
+        any(
+            (snapshot / name).is_file()
+            for name in ("model.safetensors", "model.safetensors.index.json")
+        )
+        or any(p.suffix in {".pt", ".pth", ".ckpt"} for p in snapshot.iterdir() if p.is_file())
+    ):
+        return snapshot
+    return None
+
+
 def resolve_rskill_to_hf_with_revision(uri: str) -> tuple[str, str | None]:
     """Resolve a bare rSkill reference to ``(repo_id_or_path, revision)``.
 
@@ -1843,27 +1874,8 @@ def resolve_rskill_to_hf_with_revision(uri: str) -> tuple[str, str | None]:
     # without going through ``rSkill.from_pretrained``, so the provenance guard
     # runs here too — on every call, cached manifest or not.
     rSkill._check_provenance(manifest, source=uri)
-    # A directory that already holds the weights resolves to itself. This is
-    # exactly the shape ``rSkill.from_pretrained`` leaves behind — a snapshot
-    # carrying ``rskill.yaml`` next to ``model.safetensors`` (or, for a sharded
-    # checkpoint, ``model.safetensors.index.json`` + its shards) — and following
-    # its manifest's ``hf://`` pointer from there sends every adapter back to
-    # the Hub for a repo that was just downloaded: online that is a second
-    # 8 GB fetch into the default HF cache, offline it is a hard failure,
-    # because ``openral rskill install`` never writes to that cache. In-tree
-    # ``rskills/<name>/`` directories ship no weights, so they keep following
-    # their ``weights_uri`` as before.
-    # A bundled torch checkpoint (``*.pt`` / ``*.pth`` / ``*.ckpt``, e.g. Cosmos Policy)
-    # counts too. Bare ``*.safetensors`` does not: in-tree rSkills ship processor
-    # ``*.safetensors`` files and must keep following their ``weights_uri``.
-    snapshot = Path(uri)
-    if snapshot.is_dir() and (
-        any(
-            (snapshot / name).is_file()
-            for name in ("model.safetensors", "model.safetensors.index.json")
-        )
-        or any(p.suffix in {".pt", ".pth", ".ckpt"} for p in snapshot.iterdir() if p.is_file())
-    ):
+    snapshot = bundled_weights_dir(uri)
+    if snapshot is not None:
         return str(snapshot.resolve()), None
     weights = manifest.weights_uri
     if weights is None:

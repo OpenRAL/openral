@@ -220,7 +220,11 @@ def _build_diffuser_actor(env_cfg: SimEnvironment) -> _Diffuser3DActorAdapter:
     manifest = load_manifest_for_spec(env_cfg.vla)
     # The sidecar runs the checkpoint in fp32 and takes no precision flag.
     require_supported_dtype(
-        resolve_quant_plan(env_cfg.vla, manifest),
+        resolve_quant_plan(
+            env_cfg.vla,
+            manifest,
+            checkpoint=os.environ.get(_CKPT_ENV) or getattr(manifest, "weights_uri", None),
+        ),
         frozenset({"fp32"}),
         "diffuser_actor",
     )

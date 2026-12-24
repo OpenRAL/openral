@@ -19,6 +19,7 @@ class FakeHub:
 
     url: str
     listing_status: int = 200  # an error status makes only the file list fail
+    gated: bool = False  # every file answers 401, as a gated repo does without a login
     asked: list[str] = field(default_factory=list)
 
 
@@ -53,6 +54,9 @@ def fake_hub(repo: str, sha: str, files: Mapping[str, bytes]) -> Iterator[FakeHu
                 return
             name = path.removeprefix(f"/{repo}/resolve/").partition("/")[2]
             hub.asked.append(name)
+            if hub.gated:
+                self._send(401, b"", X_Error_Code="GatedRepo")
+                return
             if name not in files:
                 self._send(404, b"", X_Error_Code="EntryNotFound")
                 return

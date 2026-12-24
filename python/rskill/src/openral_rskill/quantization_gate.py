@@ -14,11 +14,12 @@ benchmarks describe its declared dtype (CLAUDE.md §1.4).
 
 - :func:`require_pro_for_dtype`: a resolved dtype token (the policy adapters,
   through ``openral_sim._quantization.resolve_quant_plan``).
-- :func:`require_pro_for_manifest`: an rSkill manifest's runtime dtype (its
-  ``pro_default`` variant under Pro) and every checkpoint that dtype loads (the
-  reward monitors, the scene VLM, the manifest detector and segmenter, which
-  load their checkpoint without the policy resolver).
-- :func:`require_pro_for_checkpoint`: a checkpoint's own ``config.json`` and safetensors headers.
+- :func:`runtime_dtype_for_manifest`: an rSkill manifest's runtime dtype (its
+  ``pro_default`` variant under Pro), when a reward monitor, the scene VLM, the manifest
+  detector or segmenter is built. :func:`require_pro_for_manifest` adds its checkpoints.
+- :func:`require_pro_for_checkpoint`: a checkpoint's own ``config.json`` and the headers of
+  the safetensors files a load opens (:mod:`openral_rskill.weight_files`), where the weights
+  are opened and on the source that is opened.
 - :func:`require_pro_for_onnx`: an ONNX model's stored weights.
 """
 
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,7 @@ from openral_core import QuantizationDtype
 from openral_core.exceptions import ROSConfigError
 
 from openral_rskill.backend_registry import load_pro_module
+from openral_rskill.weight_files import checkpoint_weight_files
 from openral_rskill.weight_types import (
     low_bit_onnx_weights,
     low_bit_safetensors_weights,
@@ -209,34 +211,32 @@ def sidecar_token_for_dtype(dtype: QuantizationDtype, *, what: str) -> str:
     return token
 
 
-def require_pro_for_manifest(manifest: RSkillManifest) -> QuantizationDtype:
+def runtime_dtype_for_manifest(manifest: RSkillManifest) -> QuantizationDtype:
     """Resolve the dtype a manifest-built backend loads, refusing sub-16-bit without Pro.
 
     For the backends that load an rSkill's checkpoint without the policy resolver
-    (the reward monitors, the scene VLM, the manifest detector). The dtype is
+    (the reward monitors, the scene VLM, the manifest detector and segmenter). The dtype is
     ``quantization.runtime_dtype``: ``pro_default`` when OpenRAL Pro's quantization
     module is installed, else ``quantization.dtype`` (ADR-0139). The per-run
     ``$OPENRAL_QUANTIZATION_DTYPE`` override is a policy-family knob and is not
     read here, matching the reward VRAM preflight (``assert_vla_reward_fits``).
 
-    The dtype alone cannot vouch for the checkpoint: a manifest may say ``bf16``
-    while the checkpoint it selects is quantized upstream, so every checkpoint it
-    loads (:func:`manifest_checkpoints`) is checked too.
+    Reads the manifest only, so building a backend needs no Hub access. The dtype cannot
+    vouch for the checkpoint: the backend calls :func:`require_pro_for_checkpoint` on the
+    source it opens, right before it opens it.
 
     Args:
         manifest: The rSkill manifest.
 
     Returns:
-        The resolved dtype; load ``manifest.weights_uri_for(dtype)``.
+        The resolved dtype; load :func:`manifest_weights_source` for it.
 
     Raises:
-        ROSConfigError: As :func:`require_pro_for_dtype` and
-            :func:`require_pro_for_checkpoint`.
+        ROSConfigError: As :func:`require_pro_for_dtype`.
     """
     pro = pro_quantization_installed()
     # ``QuantizationDtype(...)``: a ``model_copy`` may carry the plain string.
     dtype = QuantizationDtype(manifest.quantization.runtime_dtype(pro_installed=pro))
-    what = f"rSkill {manifest.name!r}"
     log.info(
         "quantization.resolved",
         dtype=dtype.value,
@@ -245,30 +245,58 @@ def require_pro_for_manifest(manifest: RSkillManifest) -> QuantizationDtype:
         else "manifest",
         skill=manifest.name,
     )
-    require_pro_for_dtype(dtype, what=what)
-    for source, subfolder in manifest_checkpoints(manifest, manifest.weights_uri_for(dtype)):
-        require_pro_for_checkpoint(source, what=what, subfolder=subfolder)
+    require_pro_for_dtype(dtype, what=f"rSkill {manifest.name!r}")
     return dtype
 
 
-def manifest_checkpoints(
-    manifest: RSkillManifest, weights_uri: str | None
-) -> list[tuple[str, str]]:
-    """Every ``(checkpoint, subfolder)`` a manifest loads when it loads ``weights_uri``.
+def require_pro_for_manifest(manifest: RSkillManifest) -> QuantizationDtype:
+    """:func:`runtime_dtype_for_manifest`, plus the check of every checkpoint it loads.
 
-    The weights (else ``source_repo``), the base model under an adapter, and the base
-    pipeline of an image-model detector. ``subfolder`` is the one folder the backend reads,
-    or ``""`` for the whole checkpoint.
+    For a caller that loads the weights right after (the depth sidecar launcher). A
+    manifest may say ``bf16`` while the checkpoint it selects is quantized upstream.
+
+    Raises:
+        ROSConfigError: As :func:`require_pro_for_dtype` and
+            :func:`require_pro_for_checkpoint`.
     """
-    ovb = manifest.detector.ovb if manifest.detector is not None else None
-    sources = (
-        (weights_uri or manifest.source_repo, ovb.transformer_subfolder if ovb is not None else ""),
-        (manifest.base_weights_uri, ""),
-        # The OVB server loads these two folders of the base pipeline, not its transformer.
-        (ovb.base_pipeline_uri if ovb is not None else None, "text_encoder"),
-        (ovb.base_pipeline_uri if ovb is not None else None, "vae"),
-    )
-    return [(source, subfolder) for source, subfolder in sources if source]
+    dtype = runtime_dtype_for_manifest(manifest)
+    for source in manifest_checkpoints(manifest, manifest.weights_uri_for(dtype)):
+        require_pro_for_checkpoint(source, what=f"rSkill {manifest.name!r}")
+    return dtype
+
+
+def manifest_checkpoints(manifest: RSkillManifest, weights_uri: str | None) -> list[str]:
+    """Every checkpoint a manifest loads when it loads ``weights_uri``.
+
+    The weights (else ``source_repo``) and the base model under an adapter.
+    """
+    return [uri for uri in (weights_uri or manifest.source_repo, manifest.base_weights_uri) if uri]
+
+
+def manifest_weights_source(manifest: RSkillManifest, dtype: QuantizationDtype) -> str:
+    """What a manifest-built backend loads at ``dtype``: ``<repo>[@<rev>]`` or a local path.
+
+    ``weights_uri_for(dtype)``, else ``source_repo``. A ``local://`` one is loaded from
+    there, never swapped for ``source_repo``.
+
+    Raises:
+        ROSConfigError: The manifest names no checkpoint, or its ``local://`` path is missing.
+
+    Example:
+        >>> from openral_core import RSkillManifest
+        >>> m = RSkillManifest.from_yaml("rskills/robometer-4b/rskill.yaml")
+        >>> manifest_weights_source(m, QuantizationDtype.BF16).partition("@")[0]
+        'robometer/Robometer-4B'
+    """
+    uri = manifest.weights_uri_for(dtype) or manifest.source_repo
+    if not uri:
+        raise ROSConfigError(f"rSkill {manifest.name!r} has no weights_uri or source_repo to load")
+    if not uri.startswith("local://"):
+        return uri.removeprefix("hf://")
+    path = Path(uri.removeprefix("local://")).absolute()
+    if not path.exists():
+        raise ROSConfigError(f"rSkill {manifest.name!r}: {uri} is not on disk (looked at {path})")
+    return str(path)
 
 
 def _read_config(path: Path) -> dict[str, Any]:
@@ -296,6 +324,7 @@ def _checkpoint_config(source: str, subfolder: str = "") -> dict[str, Any] | Non
         from huggingface_hub import hf_hub_download  # noqa: PLC0415  # reason: optional at import
         from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
             EntryNotFoundError,
+            HFValidationError,
             LocalEntryNotFoundError,
         )
     except ImportError:
@@ -304,9 +333,11 @@ def _checkpoint_config(source: str, subfolder: str = "") -> dict[str, Any] | Non
     name = f"{subfolder}/config.json" if subfolder else "config.json"
     try:
         downloaded = hf_hub_download(repo, name, revision=revision or None)
-    except (httpx.HTTPError, OSError, EntryNotFoundError) as exc:
-        if isinstance(exc, EntryNotFoundError) and not isinstance(exc, LocalEntryNotFoundError):
-            return None  # the Hub answered: this checkpoint has no config.json
+    except (httpx.HTTPError, OSError, EntryNotFoundError, HFValidationError) as exc:
+        if isinstance(exc, (EntryNotFoundError, HFValidationError)) and not isinstance(
+            exc, LocalEntryNotFoundError
+        ):
+            return None  # it has no config.json, or is no repo id (``_hub_tensors`` says so)
         # Offline, unreachable, private or missing. huggingface_hub reads its cache after most
         # network failures but not after a proxy refusal (``httpx.ProxyError``), so ask again.
         # Without a cached config the safetensors headers still answer (``_hub_tensors``).
@@ -320,28 +351,9 @@ def _checkpoint_config(source: str, subfolder: str = "") -> dict[str, Any] | Non
     return _read_config(Path(downloaded))
 
 
-#: The file a directory's loader picks: ``model.safetensors`` or its shards (diffusers:
-#: ``diffusion_pytorch_model``). Its siblings are other variants of the same weights.
-_CANONICAL_WEIGHTS = re.compile(
-    r"^(?:model|diffusion_pytorch_model)(?:-\d+-of-(?P<shards>\d+))?\.safetensors$"
-)
 #: Weight files whose stored types cannot be read without running or unpickling them.
 _OPAQUE_WEIGHT_SUFFIXES = (".pt", ".pth", ".ckpt", ".bin", ".gguf", ".engine", ".plan")
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
-
-
-def _loaded_safetensors(files: Iterable[str]) -> list[str]:
-    """The ``.safetensors`` files a load can read: a directory's canonical ones, else all."""
-    by_dir: dict[str, list[str]] = {}
-    for name in files:
-        if name.endswith(".safetensors"):
-            by_dir.setdefault(name.rpartition("/")[0], []).append(name)
-    picked: list[str] = []
-    for names in by_dir.values():
-        canonical = [n for n in names if _CANONICAL_WEIGHTS.match(n.rpartition("/")[2])]
-        whole = [n for n in canonical if "-of-" not in n.rpartition("/")[2]]
-        picked += whole or canonical or names
-    return sorted(picked)
 
 
 def _files_under(root: Path, subfolder: str) -> list[str]:
@@ -353,21 +365,25 @@ def _in_folder(files: Iterable[str], subfolder: str) -> list[str]:
     return [name for name in files if not subfolder or name.startswith(f"{subfolder}/")]
 
 
-def _weights_present(files: list[str]) -> bool:
+def _read_under(root: Path) -> Callable[[str], bytes | None]:
+    """A reader of the files below ``root``; ``None`` for one that is not there."""
+
+    def read(name: str) -> bytes | None:
+        path = root / name
+        return path.read_bytes() if path.is_file() else None
+
+    return read
+
+
+def _weights_present(root: Path, subfolder: str) -> bool:
     """Whether a cached folder holds a loader's weight file, with every shard of it."""
-    picked = _loaded_safetensors(files)
-    if not picked:
-        return any(name.endswith(_OPAQUE_WEIGHT_SUFFIXES) for name in files)
-    present: dict[tuple[str, str], int] = {}
-    found = False
-    for name in picked:
-        folder, _, leaf = name.rpartition("/")
-        match = _CANONICAL_WEIGHTS.match(leaf)
-        found = found or match is not None or leaf == "adapter_model.safetensors"
-        if match is not None and match["shards"]:
-            key = (folder, match["shards"])
-            present[key] = present.get(key, 0) + 1
-    return found and all(count >= int(key[1]) for key, count in present.items())
+    files = _files_under(root, subfolder)
+    named = checkpoint_weight_files(files, _read_under(root), subfolder, guess=False)
+    if not named:
+        return not any(f.endswith(".safetensors") for f in files) and any(
+            f.endswith(_OPAQUE_WEIGHT_SUFFIXES) for f in files
+        )
+    return all((root / name).is_file() for name in named)
 
 
 def _log_opaque_weights(source: str, files: Iterable[str]) -> None:
@@ -430,7 +446,7 @@ def _cached_snapshot(
         listed = [entry.path for entry in get_cached_repo_tree(repo, revision=revision)]
     except CachedRepoTreeNotFoundError:
         return root, None
-    needed = _loaded_safetensors(_in_folder(listed, subfolder))
+    needed = checkpoint_weight_files(listed, _read_under(root), subfolder)
     return root, all((root / name).is_file() for name in needed)
 
 
@@ -444,7 +460,10 @@ def _hub_tensors(source: str, subfolder: str) -> dict[str, Any]:
     repo, _, revision = source.removeprefix("hf://").partition("@")
     try:
         import httpx  # noqa: PLC0415  # reason: optional at import, comes with huggingface_hub
-        from huggingface_hub import HfApi  # noqa: PLC0415  # reason: optional at import
+        from huggingface_hub import (  # noqa: PLC0415  # reason: optional at import
+            HfApi,
+            hf_hub_download,
+        )
         from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
             HfHubHTTPError,
             HFValidationError,
@@ -459,8 +478,12 @@ def _hub_tensors(source: str, subfolder: str) -> dict[str, Any]:
     try:
         api = HfApi()
         files = _in_folder(api.list_repo_files(repo, revision=revision or None), subfolder)
+
+        def read(name: str) -> bytes:
+            return Path(hf_hub_download(repo, name, revision=revision or None)).read_bytes()
+
         entries: dict[str, Any] = {}
-        for name in _loaded_safetensors(files):
+        for name in checkpoint_weight_files(files, read, subfolder):
             header = api.parse_safetensors_file_metadata(repo, name, revision=revision or None)
             more = {
                 key: {"dtype": str(info.dtype), "shape": list(info.shape)}
@@ -469,7 +492,7 @@ def _hub_tensors(source: str, subfolder: str) -> dict[str, Any]:
             _add_entries(entries, name, more)
     except (HfHubHTTPError, HFValidationError, httpx.HTTPError, OSError) as exc:
         present = cached is not None and (
-            whole or (whole is None and _weights_present(_files_under(cached, subfolder)))
+            whole or (whole is None and _weights_present(cached, subfolder))
         )
         if isinstance(exc, HfHubHTTPError) and not present:
             raise ROSConfigError(
@@ -502,8 +525,9 @@ def _hub_tensors(source: str, subfolder: str) -> dict[str, Any]:
 def _directory_tensors(source: str, root: Path, subfolder: str) -> dict[str, Any]:
     files = _files_under(root, subfolder)
     entries: dict[str, Any] = {}
-    for name in _loaded_safetensors(files):
-        _add_entries(entries, name, read_safetensors_entries(root / name))
+    for name in checkpoint_weight_files(files, _read_under(root), subfolder):
+        if (root / name).is_file():  # without a shard the load fails; the others still count
+            _add_entries(entries, name, read_safetensors_entries(root / name))
     if not entries:
         _log_opaque_weights(source, files)
     return entries

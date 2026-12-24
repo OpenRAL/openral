@@ -58,6 +58,13 @@ def events_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], list[Any]]:
 
 
 @pytest.fixture
+def hub_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Hub and an empty cache, for a made-up repo id that a connected Hub would refuse."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path / "hub"))
+
+
+@pytest.fixture
 def memory_exporter() -> Iterator[InMemorySpanExporter]:
     """Replace the global TracerProvider with one that records to memory."""
     exporter = InMemorySpanExporter()

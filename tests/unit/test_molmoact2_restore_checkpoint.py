@@ -8,6 +8,7 @@ bf16 / fp16 / on-the-fly NF4 paths ran an untrained model.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -66,3 +67,19 @@ def test_refuses_a_shard_with_a_wrong_shape(
     _snapshot(tmp_path, monkeypatch, state)
     with pytest.raises(ROSConfigError, match="does not fit the model"):
         molmoact2._restore_checkpoint_state(_net(), "allenai/MolmoAct2-LIBERO", None)
+
+
+def test_only_the_shards_the_index_names_are_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unused copy in the repo is not checked by the 8-bit rule, so it is not loaded."""
+    trained = {k: v + 3.0 for k, v in _net().state_dict().items()}
+    _snapshot(tmp_path, monkeypatch, trained)
+    shards = sorted(path.name for path in tmp_path.iterdir())
+    weight_map = dict(zip("ab", shards, strict=True))
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    st.save_file({k: v + 9.0 for k, v in trained.items()}, str(tmp_path / "x-copy.safetensors"))
+    model = _net()
+    molmoact2._restore_checkpoint_state(model, "allenai/MolmoAct2-LIBERO", "abc")
+    for k, v in model.state_dict().items():
+        assert torch.equal(v, trained[k]), k

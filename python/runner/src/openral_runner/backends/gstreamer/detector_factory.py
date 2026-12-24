@@ -44,8 +44,9 @@ from openral_core.schemas import (
 )
 from openral_rskill.loader import check_deployment_license
 from openral_rskill.quantization_gate import (
+    manifest_weights_source,
     pro_quantization_installed,
-    require_pro_for_manifest,
+    runtime_dtype_for_manifest,
     sidecar_token_for_dtype,
 )
 
@@ -136,17 +137,14 @@ def weights_source_from_manifest(
     variant with its own pack, that self-describing prequantized pack (loaded
     directly, ~2.3 GB, no on-the-fly quantize). ``dtype=None`` means the manifest's
     runtime dtype (``pro_default`` under OpenRAL Pro, ADR-0139), the one
-    ``require_pro_for_manifest`` returns. Falls back to ``source_repo`` (upstream
-    provenance) when that URI is absent or not an ``hf://`` URI (e.g. a ``local://``
-    ONNX path). Strips only the ``hf://`` scheme; immutable ``@revision`` suffixes
-    are preserved for the sidecar.
+    ``runtime_dtype_for_manifest`` returns. The answer is
+    ``quantization_gate.manifest_weights_source``: a ``local://`` directory is loaded from
+    there. Only the scheme is stripped; immutable ``@revision`` suffixes are preserved for
+    the sidecar.
     """
     if dtype is None:
         dtype = manifest.quantization.runtime_dtype(pro_installed=pro_quantization_installed())
-    weights_uri = manifest.weights_uri_for(dtype)
-    hf_weights = weights_uri if weights_uri and weights_uri.startswith("hf://") else None
-    raw = hf_weights or manifest.source_repo or "nvidia/LocateAnything-3B"
-    source = raw.removeprefix("hf://")
+    source = manifest_weights_source(manifest, dtype)
     trust_remote_code = bool(
         manifest.quantization is not None
         and manifest.quantization.extra.get("trust_remote_code") is True
@@ -190,8 +188,9 @@ def build_manifest_detector(
         )
     check_deployment_license(manifest)
     contract = manifest.detector
-    # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro.
-    dtype = require_pro_for_manifest(manifest)
+    # ADR-0123/0139: the runtime dtype (pro_default under Pro); sub-16-bit needs Pro. Each
+    # backend checks the checkpoint's own types where it opens it.
+    dtype = runtime_dtype_for_manifest(manifest)
 
     # Explicit engine selector wins (disambiguates backends that share a
     # runtime: an in-process zero-shot detector is `runtime: pytorch` too).

@@ -28,7 +28,12 @@ from pathlib import Path
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
-from openral_rskill.quantization_gate import require_pro_for_manifest, sidecar_token_for_dtype
+from openral_rskill.quantization_gate import (
+    manifest_weights_source,
+    require_pro_for_checkpoint,
+    runtime_dtype_for_manifest,
+    sidecar_token_for_dtype,
+)
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -106,6 +111,8 @@ class QwenSceneVlm(ZmqSidecarMixin):
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
             return
+        # Before connecting: a sidecar that already runs has these weights loaded.
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard
@@ -250,12 +257,11 @@ def build_scene_vlm(
         )
     check_deployment_license(manifest)
     # ADR-0123/0139: bf16 open, the int4 variant (its own NF4 pack) under Pro.
-    dtype = require_pro_for_manifest(manifest)
+    dtype = runtime_dtype_for_manifest(manifest)
     # The checkpoint for that dtype: the upstream weights at bf16, the variant's
     # pinned pack at int4 (the sidecar server loads a pre-quantized config directly).
-    raw = manifest.weights_uri_for(dtype) or manifest.source_repo or "Qwen/Qwen3.5-4B"
-    # Keep any ``@rev`` pin: the sidecar server passes it as ``revision=`` to every loader.
-    weights_source = raw.removeprefix("hf://")
+    # Any ``@rev`` pin is kept: the sidecar server passes it as ``revision=`` to every loader.
+    weights_source = manifest_weights_source(manifest, dtype)
     return QwenSceneVlm(
         model_id=manifest.name,
         weights_source=weights_source,

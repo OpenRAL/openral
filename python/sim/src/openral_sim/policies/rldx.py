@@ -1823,10 +1823,17 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
     boot_timeout_s = float(
         os.environ.get("OPENRAL_RLDX_BOOT_TIMEOUT_S") or extra.get("boot_timeout_s", 900.0)
     )
+    model_id_override = os.environ.get("OPENRAL_RLDX_MODEL_ID") or extra.get("model_id")
     # Shared resolver; normalises the schema's `int4` onto the `nf4` token the
     # sidecar CLI expects ("none" keeps the backbone at bf16).
     quantization = sidecar_quant_token(
-        resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4"),
+        resolve_quant_plan(
+            spec,
+            load_manifest_for_spec(spec),
+            default="nf4",
+            checkpoint=model_id_override
+            or getattr(load_manifest_for_spec(spec), "weights_uri", None),
+        ),
         frozenset({"none", "nf4", "int8"}),
         "rldx",
     )
@@ -1834,7 +1841,6 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
         os.environ.get("OPENRAL_RLDX_EMBODIMENT_TAG")
         or extra.get("embodiment_tag", "GENERAL_EMBODIMENT")
     )
-    model_id_override = os.environ.get("OPENRAL_RLDX_MODEL_ID") or extra.get("model_id")
     # Honour the rskill manifest's image_preprocessing.flip_180 — LIBERO
     # checkpoints want the 180° rotation that the upstream eval env
     # applies to agentview / wrist frames.

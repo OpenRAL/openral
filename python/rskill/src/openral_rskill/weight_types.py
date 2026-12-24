@@ -182,6 +182,8 @@ _WEIGHT_INPUTS: dict[str, tuple[int, ...]] = {
     "FusedConv": (1,),
     "ConvTranspose": (1,),
 }
+#: Operators that also take a scale or a fill where others take a weight.
+_SINGLE_IS_NO_WEIGHT = frozenset({"DequantizeLinear", *_WEIGHT_INPUTS})
 #: Operators that move or rescale stored values without looking anything up in them.
 _CARRY = frozenset(
     {
@@ -222,12 +224,14 @@ class _Stored:
     """A stored tensor: its low-bit type (``None`` when 16 bits or wider) and its name.
 
     ``looked_up``: rows picked by a ``Gather``. That is a quantized embedding only when
-    dequantized; otherwise it is a lookup table.
+    dequantized; otherwise it is a lookup table. ``single``: one value, which is a weight
+    only where an integer operator takes it as one; elsewhere it is a scale or a fill.
     """
 
     name: str
     low_bit: str | None
     looked_up: bool = False
+    single: bool = False
 
 
 @dataclass
@@ -280,7 +284,7 @@ class _Scan:
 
     def store(self, stored: MutableMapping[str, _Stored], tensor: _Stored) -> None:
         stored[tensor.name] = tensor
-        if tensor.low_bit is not None:
+        if tensor.low_bit is not None and not tensor.single:
             self.low_bit[tensor.name] = tensor.low_bit
 
 
@@ -300,9 +304,8 @@ def _tensor(scan: _Scan, buf: _Buffer, name: str = "") -> _Stored:
             data_type = value
         elif number == 8:  # noqa: PLR2004  # reason: TensorProto.name
             name = name or scan.text(value)
-    # One value is a scale, a zero point or a fill, never a weight.
-    several = all(dims) and any(dim > 1 for dim in dims)
-    return _Stored(name, _ONNX_LOW_BIT.get(data_type) if several else None)
+    low_bit = _ONNX_LOW_BIT.get(data_type) if all(dims) else None  # a 0 dimension: no values
+    return _Stored(name, low_bit, single=not any(dim > 1 for dim in dims))
 
 
 @dataclass
@@ -369,6 +372,7 @@ def _scan_nodes(  # noqa: PLR0912  # reason: one linear walk, a branch per opera
                 source is not None
                 and source.low_bit is not None
                 and not (source.looked_up and node.op in _WEIGHT_INPUTS)
+                and not (source.single and node.op in _SINGLE_IS_NO_WEIGHT)
             ):
                 scan.found[source.name] = source.low_bit
         if node.op == "Gather" and sources and sources[0] is not None:
@@ -378,7 +382,7 @@ def _scan_nodes(  # noqa: PLR0912  # reason: one linear walk, a branch per opera
             # a table added to an activation is no longer a weight.
             operands = sources if node.op in {"Mul", "Div", "Add", "Sub", "Concat"} else sources[:1]
             if all(s is not None for s in operands):
-                low = next((s for s in operands if s is not None and s.low_bit), sources[0])
+                low = next((s for s in operands if s and s.low_bit and not s.single), sources[0])
                 for output in node.outputs:
                     stored[output] = low
 

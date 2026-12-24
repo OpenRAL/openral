@@ -199,6 +199,7 @@ def test_e2e_query_coco_sample() -> None:
         vlm.close()
 
 
+@pytest.mark.usefixtures("hub_offline")
 def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
     """Spark R230 (2026-10-22): a 256 sent with every query overrode the sidecar's 1024.
 
@@ -244,6 +245,7 @@ def test_a_default_client_leaves_the_token_budget_to_the_sidecar() -> None:
     assert queries[1]["max_new_tokens"] == 64
 
 
+@pytest.mark.usefixtures("hub_offline")
 def test_a_running_sidecar_with_another_precision_is_refused() -> None:
     """A sidecar already on the port that loaded the NF4 pack is not reused for a bf16
     load (ADR-0139): the ping reply names its model and quantization."""
@@ -275,6 +277,7 @@ def test_a_running_sidecar_with_another_precision_is_refused() -> None:
         rep.close(linger=0)
 
 
+@pytest.mark.usefixtures("hub_offline")
 def test_a_sidecar_that_never_boots_is_ended_with_the_failed_warm_up(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

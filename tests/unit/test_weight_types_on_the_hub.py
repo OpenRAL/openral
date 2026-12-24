@@ -14,11 +14,11 @@ from typing import Any
 import numpy as np
 import pytest
 from huggingface_hub import close_session, hf_hub_download
+from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
 from openral_rskill import local_snapshot_dir
 from openral_rskill.loader import load_rskill_manifest
 from openral_rskill.quantization_gate import (
-    manifest_checkpoints,
     pro_quantization_installed,
     require_pro_for_checkpoint,
 )
@@ -189,16 +189,33 @@ def test_the_config_of_the_loaded_folder_is_read(serve: Serve) -> None:
         require_pro_for_checkpoint(_SOURCE, what="one folder", subfolder="used")
 
 
-def test_the_image_model_detector_checks_the_folders_its_server_loads() -> None:
+@pytest.mark.parametrize("folder", ["transformer-0.1", "text_encoder", "vae"])
+def test_the_image_model_detector_checks_the_folders_its_server_loads(
+    serve: Serve, folder: str
+) -> None:
+    """The server never opens the other folders, so those do not refuse the load."""
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+
     manifest = load_rskill_manifest("rskills/open-vision-banana-4b")
-    assert manifest.detector is not None
-    assert manifest.detector.ovb is not None
-    ovb = manifest.detector.ovb
-    assert manifest_checkpoints(manifest, manifest.weights_uri) == [
-        (manifest.weights_uri, ovb.transformer_subfolder),
-        (ovb.base_pipeline_uri, "text_encoder"),
-        (ovb.base_pipeline_uri, "vae"),
-    ]
+    assert manifest.detector is not None and manifest.detector.ovb is not None
+    ovb = manifest.detector.ovb.model_copy(
+        update={"transformer_subfolder": "transformer-0.1", "base_pipeline_uri": _SOURCE}
+    )
+    patched = manifest.model_copy(
+        update={
+            "weights_uri": _SOURCE,
+            "detector": manifest.detector.model_copy(update={"ovb": ovb}),
+        }
+    )
+    folders = ("transformer-0.1", "text_encoder", "vae")
+    weights = {f"{name}/model.safetensors": _FP16 for name in folders}
+    hub = serve(
+        {**weights, "unused/model.safetensors": _INT8, f"{folder}/model.safetensors": _INT8}
+    )
+    detector, _tier = build_manifest_detector(patched)
+    assert hub.asked == []
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        detector._ensure_ready()
 
 
 @pytest.mark.parametrize(
@@ -214,3 +231,152 @@ def test_a_malformed_header_on_the_hub_is_a_config_error(serve: Serve, header: b
     serve({"model.safetensors": struct.pack("<Q", len(header)) + header + b"\0"})
     with pytest.raises(ROSConfigError, match="header"):
         require_pro_for_checkpoint(_SOURCE, what="malformed")
+
+
+_INDEX = "model.safetensors.index.json"
+
+
+def test_a_shard_with_an_odd_name_is_read_because_the_index_names_it(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loader follows the index, so a name no convention knows is loaded all the same."""
+    from openral_sim._quantization import resolve_weights_files
+
+    index = json.dumps({"weight_map": {"a.weight": "part-a", "q.weight": "extra/b.bin"}}).encode()
+    files = {_INDEX: index, "part-a": _FP16, "extra/b.bin": _INT8, "x-1.safetensors": _FP16}
+    serve(files)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        require_pro_for_checkpoint(_SOURCE, what="first start")
+    loaded = resolve_weights_files(_REPO, revision=_SHA)
+    assert [path.partition(f"{_SHA}/")[2] for path in loaded] == ["part-a", "extra/b.bin"]
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        require_pro_for_checkpoint(_SOURCE, what="second start, offline")
+
+
+def test_low_bit_files_no_loader_opens_do_not_refuse_the_float_load(serve: Serve) -> None:
+    index = json.dumps({"weight_map": {"q.weight": "model-00001-of-00001.safetensors"}}).encode()
+    serve(
+        {
+            _INDEX: index,
+            "model-00001-of-00001.safetensors": _FP16,
+            "model-00001-of-00002.safetensors": _INT8,
+            "quantized/model.safetensors": _INT8,
+        }
+    )
+    require_pro_for_checkpoint(_SOURCE, what="float shards beside an int8 copy")
+
+
+_BACKENDS = (
+    "sam3-locator",
+    "omdet-turbo-locator",
+    "locateanything-3b-nf4",
+    "sam3-grasped-object-mask",
+    "rskill-sam2_1-any-grasped_object_mask",
+    "qwen35-4b-nf4",
+    "robometer-4b",
+    "topreward-qwen3vl-4b-nf4",
+)
+
+
+def _build(manifest: RSkillManifest) -> Any:
+    from openral_runner.backends.gstreamer.detector_factory import build_manifest_detector
+    from openral_runner.backends.gstreamer.qwen_scene_vlm import build_scene_vlm
+    from openral_runner.backends.gstreamer.segmenter_factory import build_manifest_segmenter
+    from openral_runner.backends.reward.robometer_reward import build_reward_monitor
+
+    if manifest.kind == "detector":
+        return build_manifest_detector(manifest)[0]
+    if manifest.kind == "segmenter":
+        return build_manifest_segmenter(manifest)
+    return build_scene_vlm(manifest) if manifest.kind == "vlm" else build_reward_monitor(manifest)
+
+
+@pytest.mark.parametrize("skill", _BACKENDS)
+def test_a_backend_is_built_without_the_hub_and_refuses_where_it_opens_its_weights(
+    serve: Serve, skill: str
+) -> None:
+    """No file of a gated repo is asked for until the weights are; then its answer counts."""
+    hub = serve({"model.safetensors": _INT8, "config.json": b"{}"})
+    hub.gated = True
+    manifest = load_rskill_manifest(f"rskills/{skill}").model_copy(update={"weights_uri": _SOURCE})
+    backend = _build(manifest)
+    assert hub.asked == []
+    with pytest.raises(ROSConfigError, match="hf auth login"):
+        backend._ensure_ready()
+    hub.gated = False
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        backend._ensure_ready()
+
+
+@pytest.mark.parametrize("skill", [name for name in _BACKENDS if name != "locateanything-3b-nf4"])
+def test_a_local_checkpoint_is_checked_and_loaded_not_the_source_repo(
+    tmp_path: Path, skill: str
+) -> None:
+    """The check read the local folder while the detector and VLM loaded ``source_repo``."""
+    manifest = load_rskill_manifest(f"rskills/{skill}")
+    (tmp_path / "model.safetensors").write_bytes(_INT8)
+    local = manifest.model_copy(update={"weights_uri": f"local://{tmp_path}"})
+    backend = _build(local)
+    assert backend._weights_source == str(tmp_path)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        backend._ensure_ready()
+
+
+def test_a_local_checkpoint_that_brings_its_own_code_is_refused_not_swapped(tmp_path: Path) -> None:
+    """It cannot be pinned; before, the detector loaded ``source_repo`` in its place."""
+    manifest = load_rskill_manifest("rskills/locateanything-3b-nf4")
+    with pytest.raises(ROSConfigError, match="immutable"):
+        _build(manifest.model_copy(update={"weights_uri": f"local://{tmp_path}"}))
+
+
+def test_a_bare_skill_name_is_not_taken_for_a_hub_repo(serve: Serve) -> None:
+    """``smolvla-libero`` names the rSkill; the Hub's 401 or 404 for it says nothing."""
+    from openral_core import VLASpec
+    from openral_sim._quantization import resolve_quant_plan
+
+    hub = serve({"model.safetensors": _FP16, "config.json": b"{}"})
+    manifest = load_rskill_manifest("rskills/smolvla-libero")
+    manifest = manifest.model_copy(update={"weights_uri": _SOURCE})
+    spec = VLASpec(id="smolvla", weights_uri="smolvla-libero")
+    resolve_quant_plan(spec, manifest)
+    assert set(hub.asked) == {"model.safetensors", "config.json"}
+
+
+def test_an_installed_skill_with_its_weights_is_checked_there_and_not_on_the_hub(
+    serve: Serve, tmp_path: Path
+) -> None:
+    from openral_core import VLASpec
+    from openral_sim._quantization import resolve_quant_plan
+
+    hub = serve({"model.safetensors": _INT8})
+    hub.gated = True
+    manifest = load_rskill_manifest("rskills/smolvla-libero")
+    manifest = manifest.model_copy(update={"weights_uri": _SOURCE})
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    (installed / "model.safetensors").write_bytes(_FP16)
+    spec = VLASpec(id="smolvla", weights_uri=str(installed))
+    resolve_quant_plan(spec, manifest)
+    assert hub.asked == []
+    (installed / "model.safetensors").write_bytes(_INT8)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        resolve_quant_plan(spec, manifest)
+
+
+def test_the_checkpoint_an_adapter_opens_instead_is_the_one_checked(
+    serve: Serve, tmp_path: Path
+) -> None:
+    """Some adapters load a machine-local directory or a ``model_id`` override."""
+    from openral_core import VLASpec
+    from openral_sim._quantization import resolve_quant_plan
+
+    hub = serve({"model.safetensors": _INT8})
+    (tmp_path / "model.safetensors").write_bytes(_FP16)
+    manifest = load_rskill_manifest("rskills/smolvla-libero")
+    manifest = manifest.model_copy(update={"weights_uri": f"local://{tmp_path}"})
+    spec = VLASpec(id="smolvla", weights_uri="smolvla-libero")
+    resolve_quant_plan(spec, manifest)
+    with pytest.raises(ROSConfigError, match=r"q\.weight"):
+        resolve_quant_plan(spec, manifest, checkpoint=_SOURCE)
+    assert "model.safetensors" in hub.asked

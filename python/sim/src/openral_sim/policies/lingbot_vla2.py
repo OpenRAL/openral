@@ -343,7 +343,7 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
     model_id = _resolve_model_id(spec, extra, default_model_id)
     robo_name = str(extra.get("robo_name") or _DEFAULT_ROBO_NAME)
     quantization = sidecar_quant_token(
-        resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4"),
+        resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=model_id),
         frozenset({"none", "nf4"}),
         "lingbot_vla2" if variant == "v2" else "lingbot_vla",
     )

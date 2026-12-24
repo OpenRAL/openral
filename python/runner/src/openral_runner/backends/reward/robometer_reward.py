@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from openral_core import RSkillManifest
 from openral_core.exceptions import ROSConfigError
 from openral_rskill.loader import check_deployment_license
-from openral_rskill.quantization_gate import require_pro_for_manifest, sidecar_token_for_dtype
+from openral_rskill.quantization_gate import (
+    manifest_weights_source,
+    require_pro_for_checkpoint,
+    runtime_dtype_for_manifest,
+    sidecar_token_for_dtype,
+)
 
 if TYPE_CHECKING:
     from openral_runner.backends.reward.frame_source import Frame
@@ -191,6 +196,7 @@ class RobometerInProcessReward:
                 "RobometerInProcessReward needs weights_source; build it with "
                 "build_reward_monitor(manifest), which resolves the pinned checkpoint"
             )
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
         scorer_cls = _load_inprocess_scorer_class()
         self._scorer = scorer_cls(
             self._weights_source, device=self._device, quantization=self._quantization
@@ -266,22 +272,12 @@ def build_reward_monitor(
         return build_topreward_monitor(manifest)
     check_deployment_license(manifest)
     # ADR-0123/0139: bf16 upstream open, the int4 variant's NF4 pack under Pro.
-    dtype = require_pro_for_manifest(manifest)
-    raw = (
-        manifest.weights_uri_for(dtype)
-        or manifest.source_repo
-        or "OpenRAL/rskill-robometer_4b-any-general"
-    )
-    # hf://org/repo[@rev] -> "org/repo[@rev]" (the scorer splits the pin off for
-    # snapshot_download; dropping it would load the repo's moving default branch);
-    # local:///path -> "/path" (a checkpoint dir loaded directly).
-    if raw.startswith("local://"):
-        weights_source = raw.removeprefix("local://")
-    else:
-        weights_source = raw.removeprefix("hf://")
+    dtype = runtime_dtype_for_manifest(manifest)
     return RobometerInProcessReward(
         model_id=manifest.name,
-        weights_source=weights_source,
+        # Keeps an ``@rev`` pin: the scorer splits it off for snapshot_download, and
+        # dropping it would load the repo's moving default branch.
+        weights_source=manifest_weights_source(manifest, dtype),
         num_bins=manifest.reward.num_bins,
         success_threshold=manifest.reward.success_threshold,
         quantization=sidecar_token_for_dtype(dtype, what=f"rSkill {manifest.name!r}"),

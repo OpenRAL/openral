@@ -36,6 +36,7 @@ from pathlib import Path
 
 from openral_core import ObjectDetection2D, ObjectsMetadata
 from openral_core.exceptions import ROSConfigError
+from openral_rskill.quantization_gate import require_pro_for_checkpoint
 
 from ._zmq_sidecar import ZmqSidecarMixin
 
@@ -209,6 +210,8 @@ class LocateAnythingDetector(ZmqSidecarMixin):
         """Connect to the sidecar (spawning it if needed) on first use."""
         if self._sock is not None:
             return
+        # Before connecting: a sidecar that already runs has these weights loaded.
+        require_pro_for_checkpoint(self._weights_source, what=f"rSkill {self._model_id!r}")
         try:
             import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # noqa: PLC0415 — lazy: keep zmq off the module import path
         except ImportError as exc:  # pragma: no cover — env-provisioning guard
