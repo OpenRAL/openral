@@ -131,6 +131,20 @@ def test_a_clone_of_another_user(
         ensure_pinned_clone(url, pin, dest)
 
 
+def test_a_clone_finished_since_the_caller_looked_is_kept(
+    tmp_path: Path, upstream: tuple[str, str, str]
+) -> None:
+    """Published between the caller's own check and the fetch: asked again under the lock."""
+    url, pin, _ = upstream
+    dest = tmp_path / "clone"
+    fetch_pinned_clone(url, pin, dest)
+    inode = dest.stat().st_ino
+    fetch_pinned_clone("file:///gone", pin, dest, keep_if=lambda d: (d / "setup.py").is_file())
+    assert dest.stat().st_ino == inode
+    fetch_pinned_clone(url, pin, dest, keep_if=lambda d: (d / "missing.py").is_file())
+    assert dest.stat().st_ino != inode
+
+
 def test_installs_at_the_same_time_share_one_clone(
     tmp_path: Path, upstream: tuple[str, str, str]
 ) -> None:

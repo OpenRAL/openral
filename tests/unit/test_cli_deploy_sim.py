@@ -1279,6 +1279,24 @@ def test_bh_deploy_sim_robot_the_scene_cannot_build_fails() -> None:
         )
 
 
+def test_a_composed_scene_refuses_another_robots_manifest() -> None:
+    """The composer builds the declared robot, so ``--robot`` cannot put another one there."""
+    scene = Path("scenes/deploy/openamrobot_v2_upstream_grocery_store.yaml")
+
+    def resolve(robot: str | None) -> str:
+        return resolve_launch_invocation(
+            config=scene,
+            robot_override=robot,
+            dashboard_port=4318,
+            reset_to_pose_service=None,
+            hal_param_overrides=None,
+        ).robot_id
+
+    with pytest.raises(ROSConfigError, match="composes a model with 'openamrobot_v2_upstream'"):
+        resolve("openamrobot_v2")
+    assert resolve(None) == resolve("openamrobot_v2_upstream") == "openamrobot_v2_upstream"
+
+
 def test_bh_deploy_sim_missing_config_fails() -> None:
     """A missing --config path exits non-zero with a clear typer error."""
     runner = CliRunner()

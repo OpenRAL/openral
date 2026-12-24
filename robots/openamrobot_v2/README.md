@@ -14,6 +14,7 @@ not yet run on hardware.
 | Combined URDF | [`openAMRobot/openamr-upperbody-sw`](https://github.com/openAMRobot/openamr-upperbody-sw) @ `6687f65` (v2.0.0-rc.1 candidate 2, 2026-11-26: the pin of `openamrobot-manifest` branch `release/v2.0.0-rc.1-pins`; not yet tagged upstream), `ros2/src/openamrobot_upperbody_description/urdf/combined_robot.xacro` | MIT (software); CAD-derived geometry CERN-OHL-P-2.0 |
 | Base meshes | [`openAMRobot/openamr-platform-sw`](https://github.com/openAMRobot/openamr-platform-sw) @ `2ac4070` (rc.1 candidate 2; base masses from the BOM 7.15 mass export, #126), fetched on first use (`openral_hal._openamrobot_platform_assets`) | MIT / CERN-OHL-P-2.0 |
 | Arm and gripper meshes | [`enactic/openarm_description`](https://github.com/enactic/openarm_description), fetched on first use (our pin `c103041`; upstream builds against `14ff67b`, and the meshes are byte-identical between the two) | Apache-2.0 |
+| Finger collision parts (MuJoCo twin only) | [`enactic/openarm_mujoco`](https://github.com/enactic/openarm_mujoco) @ `1daab06`, `v2/assets/collision`, fetched on first use | Apache-2.0 |
 
 The OpenAMRobot name and logos are trademarks and are excluded from upstream's
 licences.

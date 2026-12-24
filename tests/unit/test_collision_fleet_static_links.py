@@ -98,6 +98,8 @@ KNOWN_GAPS: dict[str, dict[str, str]] = {
         "mid360_link": "torso-mounted lidar housing: not in the kernel model",
     },
 }
+# Upstream's own OpenAMRobot 2.0: the same chassis and collision geometry.
+KNOWN_GAPS["openamrobot_v2_upstream"] = KNOWN_GAPS["openamrobot_v2"]
 
 
 def _urdf_collision_links(urdf: Path) -> set[str]:

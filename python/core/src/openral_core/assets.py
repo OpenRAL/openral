@@ -329,6 +329,8 @@ def _resolve_openarm(variant: str, kind: AssetKind) -> Path:
     * ``openamrobot_v2`` — the OpenAMRobot 2.0 twin (base + lift + two OpenArm v2
       arms), built from the vendored URDF by
       ``openral_hal._openamrobot_v2_assets.ensure_openamrobot_v2_mjcf``.
+    * ``openamrobot_v2_upstream`` — the same twin built from upstream's URDF and
+      cameras, unmodified, by ``ensure_openamrobot_v2_upstream_mjcf``.
     """
     if kind != "mjcf":
         raise AssetRefError(f"openarm:{variant} is mjcf-only, not {kind}")
@@ -340,13 +342,32 @@ def _resolve_openarm(variant: str, kind: AssetKind) -> Path:
         from openral_hal._anvil_openarm_v2_assets import ensure_anvil_openarm_v2_mjcf
 
         return Path(ensure_anvil_openarm_v2_mjcf())
-    if variant == "openamrobot_v2":
-        from openral_hal._openamrobot_v2_assets import ensure_openamrobot_v2_mjcf
+    if variant in ("openamrobot_v2", "openamrobot_v2_upstream"):
+        from openral_hal._openamrobot_v2_assets import (
+            ensure_openamrobot_v2_mjcf,
+            ensure_openamrobot_v2_upstream_mjcf,
+        )
 
-        return Path(ensure_openamrobot_v2_mjcf())
+        from openral_core.exceptions import ROSConfigError
+
+        build = (
+            ensure_openamrobot_v2_mjcf
+            if variant == "openamrobot_v2"
+            else ensure_openamrobot_v2_upstream_mjcf
+        )
+        try:
+            return Path(build())
+        except ROSConfigError as exc:  # a mesh fetch, missing URDF or MuJoCo compile error
+            # A mesh clone that could not be fetched stays a fetch failure (offline hosts
+            # skip on it); anything else is a broken asset.
+            if isinstance(exc.__cause__, AssetFetchError):
+                raise AssetFetchError(f"openarm:{variant}: {exc}") from exc
+            raise AssetRefError(f"openarm:{variant}: {exc}") from exc
+        except (ImportError, OSError) as exc:  # no mujoco, or the cache dir is not writable
+            raise AssetRefError(f"openarm:{variant}: {exc}") from exc
     raise AssetRefError(
-        f"unknown openarm variant {variant!r}; expected 'bimanual', 'anvil_v2_bimanual' "
-        "or 'openamrobot_v2'"
+        f"unknown openarm variant {variant!r}; expected 'bimanual', 'anvil_v2_bimanual', "
+        "'openamrobot_v2' or 'openamrobot_v2_upstream'"
     )
 
 

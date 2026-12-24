@@ -24,6 +24,7 @@ else:
     _MUJOCO_ERROR = None
 
 from openral_core import Action, ControlMode, RobotDescription, ROSConfigError
+from openral_core.assets import AssetFetchError
 from openral_hal import build_hal
 from openral_hal.openamrobot_v2 import OpenAMRobotV2MujocoHAL
 
@@ -368,6 +369,47 @@ def test_scan_from_the_lidar_mount_matches_the_walled_room(description: RobotDes
             angle = math.radians(beam - 180)
             assert ranges[beam] == pytest.approx(_room_wall_range(lx, ly, lyaw + angle), abs=0.02)
         assert float(ranges.min()) > 1.0, "a beam hit the robot itself"
+    finally:
+        hal.disconnect()
+
+
+# embodied-ai grocery-pick-lift-train-v2.json, scenario train-00000's object_pose.
+_TRAIN_00000_POSE = [0.767293659, 0.082374406, 0.895, 0.992787895, 0.0, 0.0, -0.119884092]
+
+
+def test_grocery_scene_holds_the_product_in_the_tote(tmp_path: Path) -> None:
+    """The grocery composer loads under the HAL; the product rests where the scenario put it.
+
+    The scene's robot is ``openamrobot_v2_upstream``, so the HAL runs that manifest (its
+    ``home`` keyframe, its cameras). The twin stands at the pick station clear of shelf R1,
+    and ``target_product`` settles on the tote's bottom at the requested pose instead of
+    falling through it or the board.
+    """
+    from openral_hal._openamrobot_v2_assets import compose_openamrobot_v2_grocery_store_mjcf
+
+    try:
+        xml, _ = compose_openamrobot_v2_grocery_store_mjcf(product_pose=_TRAIN_00000_POSE)
+    except ROSConfigError as exc:
+        if not isinstance(exc.__cause__, AssetFetchError):
+            raise  # a broken scene fails; only an unreachable mesh clone skips
+        pytest.skip(f"openamrobot_v2 twin unavailable: {exc}")
+    scene = tmp_path / "grocery_store.xml"  # mesh paths are absolute: any dir loads it
+    scene.write_text(xml)
+    upstream = RobotDescription.from_yaml(
+        str(_MANIFEST.parents[1] / "openamrobot_v2_upstream/robot.yaml")
+    )
+    hal = OpenAMRobotV2MujocoHAL(description=upstream, mjcf_path=str(scene))
+    hal.connect()
+    try:
+        _stop(hal)
+        _, data = hal.mujoco_handles()  # type: ignore[misc]  # reason: connected twin
+        product = data.body("target_product").xpos
+        assert product[:2] == pytest.approx(_TRAIN_00000_POSE[:2], abs=0.005)
+        assert product[2] == pytest.approx(_TRAIN_00000_POSE[2], abs=0.005)
+        tote = data.body("tote").xpos
+        assert tote[2] == pytest.approx(0.82, abs=0.005), "the tote left the 0.82 m board"
+        x, _, _ = _truth(hal)
+        assert abs(x) < 0.01, "the base was pushed off the pick station"
     finally:
         hal.disconnect()
 

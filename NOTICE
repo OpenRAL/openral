@@ -27,6 +27,36 @@ Third-party code included in this product:
   LeRobot release ships it. Its weights (ahad-j/nat-vla-450m) are a derivative of
   LiquidAI LFM2-VL-450M under the LFM Open License v1.0, not Apache-2.0.
 
+- robots/openamrobot_v2/ and robots/openamrobot_v2_upstream/ (upstream/combined_robot.urdf,
+  the URDF built from it, and sim_dynamics_openarm_v2.yaml), and
+  scenes/deploy/assets/grocery_store/layout.json — from openamr-upperbody-sw
+  (https://github.com/openAMRobot/openamr-upperbody-sw), Copyright (c) 2021-2026
+  OpenAMRobot (Botshare LTD), MIT License (below). CAD-derived robot geometry in the
+  URDFs is under the CERN Open Hardware Licence Version 2 - Permissive
+  (https://spdx.org/licenses/CERN-OHL-P-2.0.html). The commits and what OpenRAL changed
+  are in the README of each robot; layout.json is the output of
+  simulation/scenes/grocery/store.py at ea2005923d28b5c8f98ebd5c4deacb77b2c3cfd8 with
+  a9d0451420ce46c589dd16d5f6fa40cc1362b059, written by
+  tools/export_grocery_store_layout.py. The OpenAMRobot name and logos are not licensed.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at

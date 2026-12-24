@@ -35,17 +35,30 @@ _Overlays a robot's kernel collision primitives — the shapes the C++ safety ke
 - `main() -> None` (L334) — CLI entry; builds the robot's kernel collision primitives and dispatches to the viewer/screenshot/RViz renderer named above.
 
 ### `tools/openamrobot_v2_urdf.py`
-_Builds `robots/openamrobot_v2/openamrobot_v2.urdf` from upstream's vendored expansion (`robots/openamrobot_v2/upstream/combined_robot.urdf`) plus OpenRAL's camera overlay (OpenArm's wrist mount, the head ZED lens pose) with the `<ros2_control>` / `<transmission>` blocks dropped (the `<gazebo>` blocks stay: their `DiffDrive` plugin is upstream's declaration of the drive wheels, which `isaac_manifest_scene.urdf_diff_drive` reads). `--check` fails on a stale file (`tests/unit/test_openamrobot_v2_urdf_overlay.py`); `--expand UPPERBODY PLATFORM OPENARM_DESC` re-vendors the upstream file from three checkouts with ROS 2 `xacro`._
+_Builds `robots/openamrobot_v2_upstream/openamrobot_v2_upstream.urdf` (upstream's expansion at the grocery scene's pin with the ros2_control/transmission blocks dropped and the roadmap model's two totes added) and `robots/openamrobot_v2/openamrobot_v2.urdf` from upstream's vendored expansion (`robots/openamrobot_v2/upstream/combined_robot.urdf`) plus OpenRAL's camera overlay (OpenArm's wrist mount, the head ZED lens pose) with the `<ros2_control>` / `<transmission>` blocks dropped (the `<gazebo>` blocks stay: their `DiffDrive` plugin is upstream's declaration of the drive wheels, which `isaac_manifest_scene.urdf_diff_drive` reads). `--check` fails on a stale file (`tests/unit/test_openamrobot_v2_urdf_overlay.py`); `--expand UPPERBODY PLATFORM OPENARM_DESC [--robot openamrobot_v2|openamrobot_v2_upstream]` re-vendors that robot's upstream file from three checkouts with ROS 2 `xacro`._
 
-- `UPSTREAM_URDF: Path` (L39) — the vendored upstream expansion.
-- `OVERLAID_URDF: Path` (L40) — the overlaid file the manifest loads.
-- `XACRO_ARGS: tuple[str, ...]` (L43) — the only non-default xacro argument, `sim_dynamics:=on`.
-- `CAMERA_MOUNTS: dict[str, tuple[str | None, str, str]]` (L48) — joint → (new parent or `None`, xyz, rpy) for the four camera joints the overlay moves.
-- `NON_DESCRIPTION_TAGS: tuple[str, ...]` (L63) — top-level tags dropped.
-- `MARKERLESS_LINKS: tuple[str, ...]` (L65) — links whose placeholder boxes are dropped.
-- `overlay(upstream_xml) -> str` (L68) — the overlaid URDF text (comments dropped, `ET.indent`). The CLI's `--check` (read-only) and `--expand` (re-vendor: overlays the new expansion in memory before writing either file) are mutually exclusive.
-- `expand(upperbody, platform, openarm_description) -> str` (L99) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
-- `main(argv=None) -> int` (L129) — CLI entry: rewrite (default), `--check`, `--expand`.
+- `UPSTREAM_URDF: Path` (L44) — the vendored upstream expansion.
+- `OVERLAID_URDF: Path` (L45) — the overlaid file the manifest loads.
+- `XACRO_ARGS: tuple[str, ...]` (L52) — the only non-default xacro argument, `sim_dynamics:=on`.
+- `CAMERA_MOUNTS: dict[str, tuple[str | None, str, str]]` (L57) — joint → (new parent or `None`, xyz, rpy) for the four camera joints the overlay moves.
+- `NON_DESCRIPTION_TAGS: tuple[str, ...]` (L98) — top-level tags dropped.
+- `MARKERLESS_LINKS: tuple[str, ...]` (L100) — links whose placeholder boxes are dropped.
+- const `UPSTREAM_ONLY_URDF: Path` (L48) — `openamrobot_v2_upstream`'s vendored expansion.
+- const `STRIPPED_URDF: Path` (L49) — its stripped URDF.
+- const `TOTE: dict[str, float]` (L84) — the roadmap model's totes fitted to this base: footprint (0.33 x 0.207 m, upstream 0.38 x 0.228), floor height, wall height (10 cm, upstream 20), rail/leg size, leg foot heights.
+- `upstream_robot(upstream_xml) -> str` (L183) — `openamrobot_v2_upstream`'s URDF: `strip` plus the two tote links (thirteen boxes each: floor, walls, rails, legs; fixed to `base_link`).
+- `strip(upstream_xml) -> str` (L103) — upstream's URDF with comments and the ros2_control/transmission blocks dropped.
+- `overlay(upstream_xml) -> str` (L196) — the overlaid URDF text (comments dropped, `ET.indent`). The CLI's `--check` (read-only) and `--expand` (re-vendor: overlays the new expansion in memory before writing either file) are mutually exclusive.
+- `expand(upperbody, platform, openarm_description) -> str` (L223) — runs upstream's `combined_robot.xacro` from a scratch ament prefix (path-independent header).
+- `main(argv=None) -> int` (L275) — CLI entry: rewrite (default), `--check`, `--expand`.
+
+### `tools/export_grocery_store_layout.py`
+_Writes `scenes/deploy/assets/grocery_store/layout.json`, the grocery store the `grocery_store` sim scene composes, from an openamr-upperbody-sw checkout's `simulation/scenes/grocery/store.py` (`ea20059` + #169's `a9d0451`): `layout()` with the tote parts expanded, floats at 6 significant digits, one entry per line. `--check` compares instead, including the recorded `store_yaml_sha256`. Imports the checkout's `store.py`: trusted clones only._
+
+- `LAYOUT: Path` (L26) — the committed layout file.
+- `SOURCE: dict[str, object]` (L27) — the `source` block: upstream repository, pin, patches, licence and copyright.
+- `export(checkout) -> str` (L47) — the `layout.json` text for that checkout.
+- `main() -> int` (L92) — CLI entry: write (default) or `--check`.
 
 ### `tools/derive_scene_inputs.py`
 

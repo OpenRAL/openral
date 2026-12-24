@@ -515,14 +515,16 @@ def _load_scene_robot_id(
     scene registered in ``openral_sim.SCENES`` the choice goes through
     ``SCENES.resolve_robot`` — the rule ``sim run`` / ``benchmark`` / the sim
     HAL share — so a robot the scene cannot build is refused and a fixed
-    scene supplies its default. Unregistered (real-robot) scene ids pass the
-    choice through unchanged, as does ``sim=False`` (``deploy run`` drives
+    scene supplies its default. An unregistered scene that composes its own model
+    (``composition``) builds the robot it declares, so another ``requested`` is
+    refused; any other unregistered (real-robot) scene id passes the choice
+    through unchanged, as does ``sim=False`` (``deploy run`` drives
     the real robot; the scene only describes its workcell). ``None`` means
     nothing named a robot.
 
     Raises:
         ROSConfigError: the YAML fails to load, or the robot is not one the
-            registered scene can instantiate.
+            scene can build.
     """
     from openral_core import DeployScene, load_scene_strict  # reason: defer schema import
 
@@ -538,7 +540,15 @@ def _load_scene_robot_id(
     except ImportError:
         return chosen
     scene_id = env.scene.id
-    if scene_id not in SCENES or (chosen is None and SCENES.allowed_robots(scene_id) is None):
+    if scene_id not in SCENES:
+        if env.composition is not None and env.robot_id and chosen != env.robot_id:
+            raise ROSConfigError(
+                f"--robot {requested!r}: {config} composes a model with {env.robot_id!r} in it "
+                f"({env.composition.composer}), which another robot's manifest does not "
+                "describe. Drop --robot, or use a scene whose robot_id is that robot."
+            )
+        return chosen
+    if chosen is None and SCENES.allowed_robots(scene_id) is None:
         return chosen
     return SCENES.resolve_robot(scene_id, chosen)
 

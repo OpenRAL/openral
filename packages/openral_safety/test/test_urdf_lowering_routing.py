@@ -51,6 +51,7 @@ _ROUTES: dict[str, str | None] = {
     "makermods_metal": "mjcf",
     "makermods_metal_station": "mjcf",
     "openamrobot_v2": "mjcf",  # raised on a partially resolving base_link before
+    "openamrobot_v2_upstream": "mjcf",  # the same twin and base meshes
     "openarm": "mjcf",
     "panda_mobile": "srdf",
     "panda_mobile_vslam": "srdf",
