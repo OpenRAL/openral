@@ -46,7 +46,12 @@ from numpy.typing import NDArray
 from openral_core.exceptions import ROSConfigError
 from openral_observability import inference_span
 
-from openral_sim._quantization import checkpoint_to_load, resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    checkpoint_to_load,
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim.policies._policy_loading import load_manifest_for_spec
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
@@ -222,11 +227,11 @@ def _build_internvla_n1(env_cfg: SimEnvironment) -> _InternVLAN1Adapter:
             "action contract."
         )
     plan = resolve_quant_plan(env_cfg.vla, manifest, default="bf16")
+    plan = finish_sidecar_check(plan, what="InternVLA-N1")
     # The manifest's ``@<sha>`` pin must reach both loaders in the sidecar; HF
-    # ignores one glued onto the repo id. The sidecar fetches the weights itself, so an
-    # unfinished check stays the warning it logged, as for the other sidecars.
+    # ignores one glued onto the repo id.
     repo, revision = checkpoint_to_load(
-        plan._replace(finished=True), str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
+        plan, str(env_cfg.vla.weights_uri), adapter_name="InternVLA-N1"
     )
     model_ref = f"{repo}@{revision}" if revision else repo
 

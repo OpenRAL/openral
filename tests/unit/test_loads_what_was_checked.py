@@ -292,41 +292,85 @@ def _recorder(folder: Path) -> tuple[Path, Path]:
     return python, noted
 
 
-@pytest.mark.parametrize(
-    ("family", "skill", "cameras"),
-    [
-        ("rldx", "rldx1-ft-libero-nf4", 2),
-        ("lingbot_vla", "lingbot-vla-4b-robotwin", 3),
-        ("internvla_n1", "rskill-internvla_n1-mobile_base-vln", 1),
-    ],
-)
-def test_a_sidecar_is_told_to_load_the_commit_that_was_checked(
-    hub: FakeHub,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    family: str,
-    skill: str,
-    cameras: int,
-) -> None:
-    """The interpreter that runs the launcher only notes the arguments and exits.
+_SIDECAR_POLICIES = {
+    "rldx": ("rldx1-ft-libero-nf4", 2),
+    "lingbot_vla": ("lingbot-vla-4b-robotwin", 3),
+    "internvla_n1": ("rskill-internvla_n1-mobile_base-vln", 1),
+    "xr1": ("xr1-robocasa", 3),
+}
 
-    RLDX would first install its sidecar; with auto-spawn off its error shows the command.
+
+def _start_sidecar(
+    family: str, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str]:
+    """The arguments a policy's launcher got ("" when it was not started), and the error.
+
+    The interpreter that runs the launcher only notes the arguments and exits. RLDX would
+    first install its sidecar; with auto-spawn off its error shows the command.
     """
+    skill, cameras = _SIDECAR_POLICIES[family]
     monkeypatch.setenv("OPENRAL_RLDX_AUTO_SPAWN", "0")
+    monkeypatch.setenv("OPENRAL_ALLOW_REMOTE_CODE", "1")
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
     python, noted = _recorder(tmp_path)
+    noted.unlink(missing_ok=True)
     monkeypatch.setattr(sys, "executable", str(python))
-    reference = _skill(tmp_path / "skill", skill, weights_uri=f"hf://{_REPO}")
+    reference = _skill(tmp_path / source[-3:], skill, weights_uri=source)  # manifests are cached
+    extra = dict(load_rskill_manifest(reference).policy_extras)
     slots = [f"camera{i + 1}" for i in range(cameras)]
-    scene = SimpleNamespace(id="scene", cameras=slots, backend_options={})
     env = SimpleNamespace(
-        vla=VLASpec(id=family, weights_uri=reference, extra={"camera_keys": slots}),
-        scene=scene,
+        vla=VLASpec(id=family, weights_uri=reference, extra={**extra, "camera_keys": slots}),
+        scene=SimpleNamespace(id="scene", cameras=slots, backend_options={}),
         sensors=[],
         robot_description=None,
     )
     with pytest.raises(ROSConfigError) as caught:
         POLICIES.get(family)(env).reset()
-    assert _CHECKED in (noted.read_text() if noted.exists() else str(caught.value))
+    return noted.read_text() if noted.exists() else "", str(caught.value)
+
+
+@pytest.mark.parametrize("family", ["rldx", "lingbot_vla", "internvla_n1"])
+def test_a_sidecar_is_told_to_load_the_commit_that_was_checked(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    arguments, error = _start_sidecar(family, f"hf://{_REPO}", tmp_path, monkeypatch)
+    assert _CHECKED in (arguments or error)
+
+
+@pytest.mark.parametrize("family", _SIDECAR_POLICIES)
+def test_no_sidecar_starts_on_weights_nobody_checked(
+    hub: FakeHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    """The Hub failed for the check and answered the sidecar, which loaded int8 weights."""
+    source = f"hf://{_REPO}@{_MOVED}"
+    offline = "huggingface_hub.constants.HF_HUB_OFFLINE"
+    monkeypatch.setattr(offline, True)
+    arguments, error = _start_sidecar(family, source, tmp_path, monkeypatch)
+    assert (arguments, "could be checked for weights" in error) == ("", True), error
+    # Once the files are in the cache they are what the sidecar opens, so they are checked.
+    monkeypatch.setattr(offline, False)
+    for commit in (_MOVED, _CHECKED):
+        for name in hub.commits[commit]:
+            hf_hub_download(_REPO, name, revision=commit)
+    monkeypatch.setattr(offline, True)
+    arguments, error = _start_sidecar(family, source, tmp_path, monkeypatch)
+    assert (arguments, "q.weight" in error) == ("", True), error
+    arguments, error = _start_sidecar(family, f"hf://{_REPO}@{_CHECKED}", tmp_path, monkeypatch)
+    assert _CHECKED in arguments or "rldx sidecar at" in error, error  # past the check
+
+
+def test_no_behavior_sidecar_starts_on_a_folder_that_lacks_a_weight_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its copy may still be running; the sidecar would load a shard nobody had checked."""
+    (tmp_path / "config.json").write_bytes(_CONFIG)
+    (tmp_path / "part-1.safetensors").write_bytes(_FP16)
+    (tmp_path / "model.safetensors.index.json").write_text(_INDEX)
+    monkeypatch.setenv("OPENRAL_BEHAVIOR_GROOT_CHECKPOINT", str(tmp_path))
+    monkeypatch.setenv("OPENRAL_QUANTIZATION_DTYPE", "bf16")
+    env = _env("gr00t_b1k", "rskills/gr00t-n17-b1k-turning-on-radio")
+    with pytest.raises(ROSConfigError, match="A file is missing on disk"):
+        POLICIES.get("gr00t_b1k")(env)
 
 
 _BACKENDS = {

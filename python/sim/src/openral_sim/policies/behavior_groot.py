@@ -17,7 +17,11 @@ from openral_rskill.loader import rSkill
 from openral_rskill.quantization_gate import sidecar_quantization_args
 
 from openral_sim import _behavior_wire
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim._sidecar_common import (
     alloc_conf_var,
     default_expandable_segments,
@@ -269,6 +273,7 @@ def build_behavior_groot_policy(
                 "turning_on_radio checkpoint and set "
                 f"{_CHECKPOINT_ENV}, or place it at {_DEFAULT_CHECKPOINT}."
             )
+        finish_sidecar_check(plan, what="BEHAVIOR GR00T")  # a folder that lacks a weight file
         device = "cuda" if spec.device == "auto" else str(spec.device)
         sidecar_python = _sidecar_python()
         alloc_env: dict[str, str] = {}

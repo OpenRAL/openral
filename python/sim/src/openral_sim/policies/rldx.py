@@ -85,7 +85,11 @@ from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError
 from openral_observability import inference_span
 from openral_rskill._vla_core import manifest_camera_slots, resolve_camera_keys
 
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim._sidecar_common import sidecar_port_for_key
 from openral_sim.policies._policy_loading import load_manifest_for_spec, require_known_license
 from openral_sim.policies.gr00t import _env_bool
@@ -1834,6 +1838,7 @@ def _build_rldx(env_cfg: Any) -> _Gr00tFamilySidecarAdapter:
             what="rldx (OPENRAL_RLDX_MODEL_ID / vla.extra.model_id)",
         )
     plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
+    plan = finish_sidecar_check(plan, what="RLDX-1")
     quantization = sidecar_quant_token(plan, frozenset({"none", "nf4", "int8"}), "rldx")
     if asked and plan.weights not in (None, asked):
         # A branch or no revision: the sidecar loads the commit that was checked.

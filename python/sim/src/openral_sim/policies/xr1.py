@@ -47,7 +47,12 @@ from openral_rskill._vla_core import (
     resolve_n_action_steps,
 )
 
-from openral_sim._quantization import QuantPlan, resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    QuantPlan,
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim.policies._policy_loading import is_commit_sha, load_manifest_for_spec
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
@@ -415,7 +420,7 @@ def _build_xr1(env_cfg: SimEnvironment) -> _XR1Adapter:
     manifest = load_manifest_for_spec(spec)
     if manifest is None:
         raise ROSConfigError("XR-1 requires a locally resolvable rSkill manifest.")
-    plan = resolve_quant_plan(spec, manifest)
+    plan = finish_sidecar_check(resolve_quant_plan(spec, manifest), what="XR-1")
     model_id = _resolve_model_id(spec, plan)
     quantization = _quantization_mode(plan)
     scene_cameras = getattr(env_cfg.scene, "cameras", None)

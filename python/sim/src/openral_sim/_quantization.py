@@ -36,6 +36,7 @@ from openral_rskill.quantization_gate import (
     _opened_weights_present,
     manifest_checkpoints,
     pro_quantization_installed,
+    require_finished_check,
     require_own_files,
     require_pro_for_checkpoint,
     require_pro_for_dtype,
@@ -580,7 +581,8 @@ class QuantPlan(NamedTuple):
         base_weights: The same for the base model under an adapter
             (``manifest.base_weights_uri``).
         finished: ``False`` when that check could not read every weight file; then
-            :func:`finish_check` has to, on what the adapter opens.
+            :func:`finish_check` has to, on what the adapter opens, or
+            :func:`finish_sidecar_check` for a sidecar.
         loader: Whose rule names those files, as in ``require_pro_for_checkpoint``.
     """
 
@@ -988,6 +990,29 @@ def torch_dtype_for(torch: Any, dtype_str: str | None, device: str) -> Any:
             "fp32, or none for the device default)."
         )
     return mapped
+
+
+def finish_sidecar_check(plan: QuantPlan, *, what: str) -> QuantPlan:
+    """``plan`` once every weight file its sidecar opens is checked, for :func:`finish_check`.
+
+    A sidecar opens the checkpoint in a venv of its own, which cannot import the check, and it
+    may reach the Hub after the check here did not. So an unfinished check is finished before
+    the sidecar is started or asked: the Hub answers now, or the cache holds every weight
+    file. The sidecar is then told the commit in ``weights``, whose files cannot change.
+
+    Args:
+        plan: What :func:`resolve_quant_plan` returned.
+        what: Names the load in the errors.
+
+    Raises:
+        ROSConfigError: As :func:`openral_rskill.quantization_gate.require_finished_check`.
+    """
+    if plan.finished or plan.weights is None:
+        return plan
+    if plan.base_weights is not None:
+        raise ROSConfigError(f"{what}: no sidecar loads an adapter on top of a base model")
+    weights = require_finished_check(plan.weights, what=what, loader=plan.loader)
+    return plan._replace(weights=weights, finished=True)
 
 
 def sidecar_quant_token(plan: QuantPlan, accepted: frozenset[str], family: str) -> str:

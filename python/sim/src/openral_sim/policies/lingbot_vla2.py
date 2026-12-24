@@ -84,7 +84,11 @@ from openral_rskill._vla_core import (
     resolve_image_preprocessing,
 )
 
-from openral_sim._quantization import resolve_quant_plan, sidecar_quant_token
+from openral_sim._quantization import (
+    finish_sidecar_check,
+    resolve_quant_plan,
+    sidecar_quant_token,
+)
 from openral_sim._sidecar_common import sidecar_port_for_key
 from openral_sim.registry import POLICIES
 from openral_sim.sidecar import SidecarClient
@@ -362,6 +366,7 @@ def _build_lingbot(env_cfg: SimEnvironment, *, variant: str) -> _LingBotVla2Adap
         what=f"lingbot ({env_prefix}_CKPT / vla.extra.model_id)",
     )
     plan = resolve_quant_plan(spec, load_manifest_for_spec(spec), default="nf4", checkpoint=asked)
+    plan = finish_sidecar_check(plan, what=f"LingBot-VLA {variant}")
     quantization = sidecar_quant_token(
         plan,
         frozenset({"none", "nf4"}),
