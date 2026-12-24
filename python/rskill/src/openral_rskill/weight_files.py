@@ -1,15 +1,18 @@
 """Which weight files a checkpoint load opens: the one answer for the loader and the Pro check.
 
 ``openral_sim._quantization.resolve_weights_files`` (the streaming loader) and
-``openral_rskill.quantization_gate`` (the ADR-0123 check) both ask here, so no file is
-loaded unchecked and no unused file refuses a load.
+``openral_rskill.quantization_gate`` (the ADR-0123 check) both ask here, so the check reads
+the ``.safetensors`` files a load opens and an unused file refuses no load. Not seen here: a
+base model that only an ``adapter_config.json`` names (a manifest declares it as
+``base_weights_uri``, which is checked), and pickled weights, which are only logged.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Iterator
-from pathlib import PurePosixPath
+from collections import deque
+from collections.abc import Callable, Collection
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from openral_core.exceptions import ROSConfigError
@@ -89,11 +92,11 @@ def standard_weight_files(
 
 
 def _config_weight_files(
-    present: Collection[str], read: Callable[[str], bytes | None], folder: str
+    exists: Callable[[str], bool], read: Callable[[str], bytes | None], folder: str
 ) -> list[str]:
     """The file a ``config.json`` names itself (transformers' ``transformers_weights``)."""
     name = _join(folder, "config.json")
-    content = read(name) if name in present else None
+    content = read(name) if exists(name) else None
     if content is None:
         return []
     try:
@@ -106,14 +109,44 @@ def _config_weight_files(
     path = _inside(folder, named, named_by=name)
     if not path.endswith(_INDEX_SUFFIX):
         return [path]
-    index = read(path) if path in present else None
+    index = read(path) if exists(path) else None
     return [path] if index is None else _shards(path, index, folder)
 
 
-def _parents(folder: str) -> Iterator[str]:
-    while folder:
-        folder = folder.rpartition("/")[0]
-        yield folder
+#: One folder of a checkpoint: the files in it and the folders in it, by path in the checkpoint.
+_Listing = Callable[[str], tuple[list[str], list[str]]]
+
+
+def _weight_files(
+    listing: _Listing,
+    exists: Callable[[str], bool],
+    read: Callable[[str], bytes | None],
+    folder: str,
+    *,
+    guess: bool,
+    diffusers: bool,
+) -> list[str]:
+    """Walk down from ``folder``, no further than the folders that say what a load opens."""
+    layouts = (_DIFFUSERS_FILE, WEIGHTS_FILE) if diffusers else (WEIGHTS_FILE, _DIFFUSERS_FILE)
+    picked: set[str] = set()
+    queue = deque([folder])
+    while queue:
+        current = queue.popleft()
+        named: list[str] = []
+        for file in layouts:
+            named = named or standard_weight_files(exists, read, current, file=file)
+        named = named + _config_weight_files(exists, read, current)
+        adapter = _join(current, _ADAPTER_FILE)
+        if exists(adapter):
+            named.append(adapter)
+        picked.update(named)
+        if named:
+            continue
+        files, folders = listing(current)
+        if guess:
+            picked.update(path for path in files if path.endswith(".safetensors"))
+        queue.extend(sorted(folders))
+    return sorted(picked)
 
 
 def checkpoint_weight_files(
@@ -122,6 +155,7 @@ def checkpoint_weight_files(
     folder: str = "",
     *,
     guess: bool = True,
+    diffusers: bool = False,
 ) -> list[str]:
     """Every ``.safetensors`` file a load of ``folder`` can open.
 
@@ -135,6 +169,8 @@ def checkpoint_weight_files(
         read: As in :func:`standard_weight_files`.
         folder: The folder that is loaded; ``""`` is the whole checkpoint.
         guess: ``False`` leaves out the files no known layout names.
+        diffusers: diffusers loads the folder. Where a folder has both a transformers and a
+            diffusers weight file, a loader opens its own and never the other.
 
     Returns:
         Sorted paths in the checkpoint. A shard the index names is in it, present or not.
@@ -148,29 +184,56 @@ def checkpoint_weight_files(
         ['model.safetensors']
     """
     present = frozenset(files)
-    by_folder: dict[str, list[str]] = {}
+    tree: dict[str, tuple[list[str], list[str]]] = {folder: ([], [])}
     for path in present:
-        if path.endswith((".safetensors", ".safetensors" + _INDEX_SUFFIX)) and (
-            not folder or path.startswith(f"{folder}/")
-        ):
-            by_folder.setdefault(path.rpartition("/")[0], []).append(path)
-    picked: set[str] = set()
-    answered: set[str] = set()
-    for current in sorted(by_folder, key=lambda name: (name.count("/") + bool(name), name)):
-        if any(parent in answered for parent in _parents(current)):
+        if folder and not path.startswith(f"{folder}/"):
             continue
-        named = [
-            path
-            for file in (WEIGHTS_FILE, _DIFFUSERS_FILE)
-            for path in standard_weight_files(present.__contains__, read, current, file=file)
-        ]
-        named += _config_weight_files(present, read, current)
-        adapter = _join(current, _ADAPTER_FILE)
-        if adapter in present:
-            named.append(adapter)
-        if named:
-            answered.add(current)
-            picked.update(named)
-        elif guess:
-            picked.update(p for p in by_folder[current] if p.endswith(".safetensors"))
-    return sorted(picked)
+        child, parent = path, path.rpartition("/")[0]
+        is_new = parent not in tree
+        tree.setdefault(parent, ([], []))[0].append(path)
+        while is_new:
+            child, parent = parent, parent.rpartition("/")[0]
+            is_new = parent not in tree
+            tree.setdefault(parent, ([], []))[1].append(child)
+    return _weight_files(
+        tree.__getitem__, present.__contains__, read, folder, guess=guess, diffusers=diffusers
+    )
+
+
+def local_weight_files(
+    root: Path, folder: str = "", *, guess: bool = True, diffusers: bool = False
+) -> list[str]:
+    """:func:`checkpoint_weight_files` of a checkpoint folder on disk, linked folders included.
+
+    A folder that several links lead to is walked once, by its shortest path.
+
+    Example:
+        >>> import tempfile
+        >>> root = Path(tempfile.mkdtemp())
+        >>> _ = (root / "model.safetensors").write_bytes(b"")
+        >>> local_weight_files(root)
+        ['model.safetensors']
+    """
+    seen: set[Path] = set()
+
+    def listing(current: str) -> tuple[list[str], list[str]]:
+        files: list[str] = []
+        folders: list[str] = []
+        path = root / current
+        real = path.resolve()
+        if real not in seen and path.is_dir():
+            seen.add(real)
+            for entry in path.iterdir():
+                if entry.is_dir():
+                    folders.append(_join(current, entry.name))
+                elif entry.is_file():
+                    files.append(_join(current, entry.name))
+        return files, folders
+
+    def exists(name: str) -> bool:
+        return (root / name).is_file()
+
+    def read(name: str) -> bytes | None:
+        return (root / name).read_bytes() if exists(name) else None
+
+    return _weight_files(listing, exists, read, folder, guess=guess, diffusers=diffusers)

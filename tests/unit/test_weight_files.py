@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 from openral_core.exceptions import ROSConfigError
-from openral_rskill.weight_files import checkpoint_weight_files
+from openral_rskill.weight_files import checkpoint_weight_files, local_weight_files
 from openral_sim._quantization import resolve_weights_files
 
 _SINGLE = "model.safetensors"
@@ -69,3 +70,39 @@ def test_an_index_that_leaves_the_checkpoint_is_refused(shard: str, tmp_path: Pa
         checkpoint_weight_files([_INDEX], lambda name: (tmp_path / name).read_bytes())
     with pytest.raises(ROSConfigError, match="outside the checkpoint"):
         resolve_weights_files(str(tmp_path))
+
+
+def test_a_config_that_names_a_file_in_a_child_folder(tmp_path: Path) -> None:
+    """transformers takes ``transformers_weights`` from the root config, wherever it points."""
+    files = {
+        "config.json": b'{"transformers_weights": "quantized/q.safetensors"}',
+        f"quantized/{_SINGLE}": b"",
+        "quantized/q.safetensors": b"",
+    }
+    named = "quantized/q.safetensors"
+    assert named in checkpoint_weight_files(list(files), files.__getitem__)
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(content)
+    assert named in local_weight_files(tmp_path)
+
+
+def test_folders_that_share_linked_folders_are_walked_once(tmp_path: Path) -> None:
+    """Two links per level made 2^40 paths out of 40 folders."""
+    levels = 40
+    for level in range(levels):
+        (tmp_path / f"level{level}").mkdir()
+        for name in ("a", "b"):
+            (tmp_path / f"level{level}" / name).symlink_to(tmp_path / f"level{level + 1}")
+    (tmp_path / f"level{levels}").mkdir()
+    (tmp_path / f"level{levels}" / _SINGLE).write_bytes(b"")
+    began = time.monotonic()
+    found = local_weight_files(tmp_path / "level0")
+    assert time.monotonic() - began < 5
+    assert {Path(name).name for name in found} == {_SINGLE} and len(found) <= 2
+
+
+def test_each_loader_reads_its_own_layout() -> None:
+    files = {_SINGLE: b"", _DIFFUSERS: b""}
+    assert checkpoint_weight_files(list(files), files.__getitem__) == [_SINGLE]
+    assert checkpoint_weight_files(list(files), files.__getitem__, diffusers=True) == [_DIFFUSERS]
