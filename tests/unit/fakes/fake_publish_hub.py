@@ -27,6 +27,7 @@ class PublishHub:
     asked: list[str] = field(default_factory=list)  # "<METHOD> <last path part>", in order
     created: dict[str, Any] = field(default_factory=dict)
     commits: list[dict[str, bytes]] = field(default_factory=list)
+    failing: bool = False  # the Hub answers 503 when asked for a file
 
 
 @contextmanager
@@ -113,6 +114,9 @@ def fake_publish_hub(repo: str, hub: PublishHub) -> Iterator[PublishHub]:
                 url = f"{hub.url}/{repo}/commit/{sha}"
                 self._send({"commitOid": sha, "commitUrl": url})
             elif path.startswith(f"/{repo}/resolve/"):
+                if hub.failing:
+                    self._send({}, 503)
+                    return
                 self._send_file(hub.files.get(path.partition("/resolve/")[2].partition("/")[2]))
             else:
                 self._send({"error": "not found"}, 404)

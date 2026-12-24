@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Final
 
 import structlog
@@ -73,7 +74,8 @@ _GEMMA_NOTICES: Final[tuple[str, ...]] = tuple(
 def published_file(api: HfApi, repo_id: str, name: str) -> bytes | None:
     """The content of ``name`` in a model repo on the Hub, or ``None`` when it has no such file.
 
-    A Hub that cannot be asked raises: a file that may exist must not be replaced.
+    A Hub that cannot be asked raises: a file that may exist must not be replaced. The cache
+    is not read: ``hf_hub_download`` answers from it, however old, when the Hub fails.
     """
     from huggingface_hub.errors import (  # noqa: PLC0415  # reason: optional at import
         EntryNotFoundError,
@@ -82,7 +84,9 @@ def published_file(api: HfApi, repo_id: str, name: str) -> bytes | None:
     )
 
     try:
-        return Path(api.hf_hub_download(repo_id, name)).read_bytes()
+        with TemporaryDirectory() as empty_cache:
+            file = api.hf_hub_download(repo_id, name, cache_dir=empty_cache)
+            return Path(file).read_bytes()
     except LocalEntryNotFoundError:  # an ``EntryNotFoundError`` too, but it means unreachable
         raise
     except (EntryNotFoundError, RepositoryNotFoundError):

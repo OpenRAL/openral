@@ -683,6 +683,21 @@ def test_a_republish_keeps_the_notice_the_hub_repo_already_has(
     assert hub.files["LICENSE_GEMMA.txt"] == before["LICENSE_GEMMA.txt"]
 
 
+def test_a_notice_from_the_cache_does_not_stand_in_for_the_one_on_the_hub(on_hub: OnHub) -> None:
+    """``hf_hub_download`` answers with the cached copy when the Hub fails: an older notice."""
+    from huggingface_hub import HfApi, hf_hub_download
+    from openral_cli._hf_publish import published_file
+
+    hub = on_hub(_FIXTURE_NAME, PublishHub(files={"Notice.txt": b"an old notice"}))
+    hf_hub_download(_FIXTURE_NAME, "Notice.txt")
+    hub.files["Notice.txt"] = b"a newer notice"
+    assert published_file(HfApi(), _FIXTURE_NAME, "Notice.txt") == b"a newer notice"
+    assert published_file(HfApi(), _FIXTURE_NAME, "LICENSE_GEMMA.txt") is None
+    hub.failing = True
+    with pytest.raises(OSError):
+        published_file(HfApi(), _FIXTURE_NAME, "Notice.txt")
+
+
 def test_publish_adds_no_license_files_for_other_licenses(
     publisher: types.ModuleType, on_hub: OnHub
 ) -> None:
