@@ -863,7 +863,7 @@ def finish_check(
     Args:
         plan: What :func:`resolve_quant_plan` returned.
         repo: The Hub repo, or a checkpoint folder.
-        revision: The commit to load; ``None`` for a folder.
+        revision: The commit, branch or tag to load; ``None`` for a folder.
         what: Names the load in the errors.
 
     Raises:
@@ -886,7 +886,8 @@ def finish_check(
         folder = str(cached)
     if not require_pro_for_checkpoint(folder, what=what, loader=plan.loader).finished:
         raise ROSConfigError(f"{what}: {folder} lacks a weight file that its index names")
-    return (repo, None) if Path(repo).is_dir() else (repo, revision or Path(folder).name)
+    # A snapshot folder is named after its commit; ``revision`` may be a branch that moves.
+    return (repo, None) if Path(repo).is_dir() else (repo, Path(folder).name)
 
 
 def checkpoint_to_load(

@@ -420,6 +420,21 @@ def test_what_the_check_could_not_read_is_checked_before_the_load(
         checkpoint_to_load(plan, "rskills/act-libero", adapter_name="ACT")
 
 
+@pytest.mark.parametrize("branch", ["main", None])
+def test_a_branch_that_moves_after_an_unfinished_check_is_not_followed(
+    hub: FakeHub, monkeypatch: pytest.MonkeyPatch, branch: str | None
+) -> None:
+    """The checked branch stayed a branch, so the load took the commit it named by then."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    plan = _plan(f"hf://{_REPO}" + (f"@{branch}" if branch else ""))
+    assert not plan.finished
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    repo, revision = finish_check(plan, _REPO, branch, what="ACT")
+    assert hub.main == _MOVED
+    (weights,) = resolve_weights_files(repo, revision=revision)
+    assert (revision, Path(weights).read_bytes()) == (_CHECKED, _FP16)
+
+
 def test_an_offline_start_from_an_old_cache_loads_what_it_checked(
     hub: FakeHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
