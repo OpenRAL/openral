@@ -287,7 +287,8 @@ class _Harness:
         self._chunk_pub.publish(chunk)
 
     def estop(self) -> None:
-        """Publish ``/openral/estop``."""
+        """Publish ``/openral/estop``, once the HAL listens to it."""
+        assert self.wait(lambda: self._estop_pub.get_subscription_count() > 0, 10.0)
         self._estop_pub.publish(self._empty())
 
     def estop_cleared(self) -> None:

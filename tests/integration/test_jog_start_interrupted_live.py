@@ -245,9 +245,11 @@ def test_the_real_kernel_is_latched_after_an_interrupted_start(graph: _Graph) ->
             answer = graph.call(ChangeState, "/openral_safety_kernel/change_state", request)
             assert answer.success
         stop = graph.node.create_publisher(Empty, "/openral/estop", 10)
-        assert _until(lambda: stop.get_subscription_count() >= 2, 20.0)  # the kernel and this test
-        stop.publish(Empty())
-        assert _until(lambda: graph.statuses and graph.statuses[-1][0], 10.0), "latched"
+        deadline = time.monotonic() + 20.0
+        while not (graph.statuses and graph.statuses[-1][0]):  # as a real source: until latched
+            assert time.monotonic() < deadline, "latched"
+            stop.publish(Empty())
+            time.sleep(0.2)
         time.sleep(1.0)  # past the reset cooldown: a start is granted now
         graph.stops.clear()
 

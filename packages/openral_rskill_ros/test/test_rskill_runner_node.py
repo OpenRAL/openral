@@ -276,6 +276,14 @@ def _spin_for(executor: Any, duration_s: float) -> None:
         executor.spin_once(timeout_sec=0.02)
 
 
+def _until_heard(executor: Any, estop_pub: Any) -> None:
+    """Spin until the runner and the safety node both listen to ``estop_pub``."""
+    deadline = time.monotonic() + 5.0
+    while estop_pub.get_subscription_count() < 2:
+        assert time.monotonic() < deadline, "nobody listens to /openral/estop"
+        executor.spin_once(timeout_sec=0.02)
+
+
 # ── Tests ───────────────────────────────────────────────────────────────────
 
 
@@ -718,6 +726,7 @@ def test_execute_skill_estop_aborts_goal() -> None:
         )
         estop_pub = helper.create_publisher(Empty, "/openral/estop", estop_qos)
         _spin_for(executor, 0.3)
+        _until_heard(executor, estop_pub)
         estop_pub.publish(Empty())
 
         result_future = goal_handle.get_result_async()
@@ -1157,6 +1166,7 @@ def test_a_collision_stop_keeps_its_evidence_when_the_report_arrives_after_the_l
         estop_pub = helper.create_publisher(Empty, "/openral/estop", reliable)
         client = ActionClient(runner, ExecuteRskill, "/openral/execute_rskill")
         _spin_for(executor, 0.3)
+        _until_heard(executor, estop_pub)
         assert client.wait_for_server(timeout_sec=2.0)
         handle = _send_goal(client, executor, prompt="late report", deadline_s=10.0)
         _spin_for(executor, 0.4)

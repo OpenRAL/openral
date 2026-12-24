@@ -113,10 +113,26 @@ class _Graph:
         self._reasoner_hears_the_kernel()
 
     def stop(self) -> None:
+        """Stop the robot, repeated until the kernel says so, as every real source does.
+
+        Hearing the kernel's status does not mean that it hears this node: DDS finds the two
+        directions separately, and a stop sent in between is lost. The last repeat has arrived
+        when this returns, so it cannot undo a later reset.
+        """
+        from rclpy.duration import Duration
         from std_msgs.msg import Empty
 
-        self._estop.publish(Empty())
-        self.spin_until(lambda: self.latched is True)
+        sent_at = float("-inf")
+
+        def latched() -> bool:
+            nonlocal sent_at
+            if self.latched is not True and time.monotonic() - sent_at >= 0.2:
+                sent_at = time.monotonic()
+                self._estop.publish(Empty())
+            return self.latched is True
+
+        self.spin_until(latched)
+        assert self._estop.wait_for_all_acked(Duration(seconds=10)), "a stop is still on its way"
         self._reasoner_hears_the_kernel()
 
     def _reasoner_hears_the_kernel(self) -> None:

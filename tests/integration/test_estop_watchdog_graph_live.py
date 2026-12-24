@@ -198,6 +198,24 @@ class _Probe:
         while time.monotonic() < deadline:
             self.executor.spin_once(timeout_sec=0.02)
 
+    def press_until_forwarded(self, button: Any, failures: list[Any]) -> bool:
+        """Press ``button`` every 0.2 s until the forwarder reports a person's stop.
+
+        A press sent before the forwarder has found this node is lost, however long discovery
+        was given. The report is what says that the press arrived: a stop alone may be the
+        deadman's.
+        """
+        from openral_msgs.msg import FailureTrigger
+        from std_msgs.msg import Empty
+
+        for _ in range(50):
+            button.publish(Empty())
+            if self.spin_until(
+                lambda: any(f.kind == FailureTrigger.KIND_HUMAN for f in failures), timeout_s=0.2
+            ):
+                return True
+        return False
+
     def spin_until(self, predicate: Any, *, timeout_s: float) -> bool:
         """Spin until ``predicate()`` holds or the timeout expires."""
         deadline = time.monotonic() + timeout_s
@@ -503,14 +521,12 @@ def test_human_forwarder_brakes_from_its_own_process(estop_graph: dict[str, Any]
         )
         probe.spin_for(2.0)
 
-        human_pub.publish(Empty())
+        assert probe.press_until_forwarded(human_pub, failures), (
+            "no FailureTrigger(KIND_HUMAN) accompanied the forwarded estop"
+        )
         assert probe.spin_until(lambda: bool(estop_seen), timeout_s=10.0), (
             "/openral/human_estop was not forwarded onto /openral/estop"
         )
-        assert probe.spin_until(
-            lambda: any(f.kind == FailureTrigger.KIND_HUMAN for f in failures),
-            timeout_s=5.0,
-        ), "no FailureTrigger(KIND_HUMAN) accompanied the forwarded estop"
         trigger = next(f for f in failures if f.kind == FailureTrigger.KIND_HUMAN)
         assert trigger.severity == FailureTrigger.SEVERITY_ABORT
         assert json.loads(trigger.evidence_json) == {
@@ -551,7 +567,9 @@ def test_the_deadman_rearms_after_an_estop_is_cleared(estop_graph: dict[str, Any
         _close_any_open_window(probe, arm_pub)
 
         # An operator stops the robot. The deadman latches behind that estop.
-        human_pub.publish(Empty())
+        assert probe.press_until_forwarded(human_pub, failures), (
+            "the human forwarder never reported a press, so this test never reached its premise"
+        )
         assert probe.spin_until(lambda: bool(estop_seen), timeout_s=10.0), (
             "the human forwarder never braked, so this test never reached its premise"
         )
