@@ -19,6 +19,7 @@ No mocks (CLAUDE.md §1.11): real compiled ``MjModel``s, and the mesh case is th
 from __future__ import annotations
 
 import math
+import time
 
 import pytest
 
@@ -424,6 +425,29 @@ def test_a_spent_budget_skips_the_solve_but_keeps_the_window_proof(
     assert near.lower_m == near.distance_m < 0.0 and near.upper_m == math.inf
     exact = convex_geom_distance(model, data, geom("box_a"), geom("box_overlap"), distmax_m=0.1)
     assert exact.method == "sat" and exact.certified
+
+
+def test_a_deadline_gives_up_a_long_overlap_solve_and_says_so() -> None:
+    """Two dense overlapping hulls take seconds to solve exactly. At the deadline the pair
+    is still reported overlapping, and never with a depth from a part of the axes."""
+
+    def points(n: int, seed: int) -> str:
+        p = np.random.default_rng(seed).normal(size=(n, 3))
+        p *= 0.1 / np.linalg.norm(p, axis=1)[:, None]
+        return " ".join(f"{v:.6f}" for v in p.ravel())
+
+    model = mujoco.MjModel.from_xml_string(
+        f"""<mujoco><asset><mesh name="a" vertex="{points(420, 1)}"/>
+        <mesh name="b" vertex="{points(300, 2)}"/></asset><worldbody>
+        <body><geom type="mesh" mesh="a"/></body>
+        <body pos="0.15 0 0"><geom type="mesh" mesh="b"/></body></worldbody></mujoco>"""
+    )
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    given_up = convex_geom_distance(model, data, 0, 1, deadline=time.monotonic() + 0.05)
+    assert given_up.method == "gjk-overlap" and not given_up.certified
+    assert "not finished in time" in given_up.uncertified_reason
+    assert given_up.lower_m == -math.inf and given_up.upper_m == 0.0
 
 
 def test_the_mesh_hull_is_the_hull_mujoco_itself_collides() -> None:

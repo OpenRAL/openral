@@ -65,6 +65,7 @@ path calls it.
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -509,7 +510,7 @@ def _sat_axes(body: ConvexBody) -> tuple[Any, Any] | None:
 
 
 def _sat_penetration_depth(
-    body_a: ConvexBody, body_b: ConvexBody
+    body_a: ConvexBody, body_b: ConvexBody, deadline: float | None = None
 ) -> tuple[float, Any, Any, Any] | None:
     """Exact minimum translational distance between two overlapping cores.
 
@@ -517,7 +518,8 @@ def _sat_penetration_depth(
     normal of the other, or the cross product of an edge from each, so the
     minimum overlap over that finite set *is* the penetration depth — no search,
     no iteration. Returns ``None`` when an axis set is unavailable, would
-    exceed ``_MAX_SAT_AXES``, or the cores are non-finite, so the caller reports
+    exceed ``_MAX_SAT_AXES``, is not finished at ``deadline`` (``time.monotonic``;
+    one hull pair can take 20 s), or the cores are non-finite, so the caller reports
     "not measured" instead of a subsampled guess. Among axes of equal overlap
     the first in (face normals of ``a``, of ``b``, then edge-pair order) wins;
     the edge order is that of the unique-edge list, so a tie's witnesses can
@@ -551,6 +553,8 @@ def _sat_penetration_depth(
     best = float("inf")
     axis = axes[0]
     for start in range(0, len(axes), _SAT_AXIS_BLOCK):
+        if deadline is not None and time.monotonic() >= deadline:
+            return None  # the minimum over a part of the axes is not the depth
         block = axes[start : start + _SAT_AXIS_BLOCK]
         proj_a = a @ block.T
         proj_b = b @ block.T
@@ -575,7 +579,7 @@ def _sat_penetration_depth(
 
 
 def _signed_distance(
-    body_a: ConvexBody, body_b: ConvexBody
+    body_a: ConvexBody, body_b: ConvexBody, deadline: float | None = None
 ) -> tuple[float, Any, Any, Any, float, str]:
     """``(signed distance, p_a, p_b, direction, duality gap, method)`` for one pair.
 
@@ -600,7 +604,7 @@ def _signed_distance(
             p_a = np.asarray(p_a) - unit * body_a.radius
             p_b = np.asarray(p_b) + unit * body_b.radius
         return distance - inflate, p_a, p_b, unit, gap, "gjk"
-    solved = _sat_penetration_depth(body_a, body_b)
+    solved = _sat_penetration_depth(body_a, body_b, deadline)
     if solved is None:
         return -inflate, None, None, None, float("inf"), "gjk-overlap"
     depth, axis, p_a, p_b = solved
@@ -618,6 +622,7 @@ def convex_geom_distance(
     distmax_m: float | None = None,
     arc_segments: int = _ARC_SEGMENTS,
     exact: bool = True,
+    deadline: float | None = None,
 ) -> ConvexDistance:
     """Signed distance between two MuJoCo geoms, with a proof attached.
 
@@ -644,15 +649,18 @@ def convex_geom_distance(
             with only the window's lower bound. The caller's time budget uses it
             so a late pair costs microseconds instead of the seconds a large
             overlapping hull pair can take.
+        deadline: ``time.monotonic`` value at which an exact penetration depth still
+            being solved is given up: the pair is then reported overlapping, uncertified,
+            with its depth not measured (``method="gjk-overlap"``).
 
     Returns:
         A ``ConvexDistance``. ``certified`` is ``False`` — with a reason —
         when a geom has no bounded convex hull (plane, heightfield, SDF), when a
         round type's bracket is wider than 0.1 mm, when the separating-axis
         certificate does not close, when an overlapping pair's exact axis set
-        is unavailable or too large, when a hull has a non-finite coordinate
-        (``method="non-finite-core"``), or when ``exact=False`` skipped the solve
-        (``method="solve-skipped"``). In none of those cases is a plausible
+        is unavailable, too large or not finished at ``deadline``, when a hull has a
+        non-finite coordinate (``method="non-finite-core"``), or when ``exact=False``
+        skipped the solve (``method="solve-skipped"``). In none of those cases is a plausible
         number substituted for a defensible one.
 
     Example:
@@ -745,11 +753,11 @@ def convex_geom_distance(
             duality_gap_m=float("inf"),
             method="solve-skipped",
         )
-    lower, p_a, p_b, direction, gap_outer, method = _signed_distance(outer_a, outer_b)
+    lower, p_a, p_b, direction, gap_outer, method = _signed_distance(outer_a, outer_b, deadline)
     if inner_a is outer_a and inner_b is outer_b:
         upper, gap_inner = lower, gap_outer
     else:
-        upper, _pa, _pb, _dir, gap_inner, _method = _signed_distance(inner_a, inner_b)
+        upper, _pa, _pb, _dir, gap_inner, _method = _signed_distance(inner_a, inner_b, deadline)
     if method == "gjk-overlap":
         # Overlap is proved; the depth is not. ``-(r_a + r_b)`` is the LEAST
         # negative the answer can be, so it bounds from above and nothing
@@ -765,8 +773,8 @@ def convex_geom_distance(
     duality = max(gap_outer, gap_inner)
     if duality == float("inf"):
         reasons.append(
-            "the cores overlap and their exact SAT axis set is unavailable or beyond the "
-            "enumeration cap, so the penetration depth was not measured"
+            "the cores overlap and their exact SAT axis set is unavailable, beyond the "
+            "enumeration cap or not finished in time, so the penetration depth was not measured"
         )
     elif duality > _DUALITY_TOL_M:
         reasons.append(
