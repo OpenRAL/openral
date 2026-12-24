@@ -3086,6 +3086,26 @@ def _ros2_pkg_prefix(pkg: str) -> str | None:
     return out or None
 
 
+def _ros_domain(env: Mapping[str, str]) -> str:
+    """The ROS domain ``env`` names, as rcl reads it (C's ``strtoul``, any base).
+
+    ``0156`` is octal, so domain 110, and ``0x9c`` is 156. What rcl refuses stays as it is.
+    """
+    text = (env.get("ROS_DOMAIN_ID") or "").strip() or "0"
+    try:
+        return str(int(text, 8 if text.startswith("0") and text.isdigit() else 0))
+    except ValueError:
+        return text
+
+
+#: Ends a refusal: the way out depends on whether it is the same robot.
+_END_OR_OTHER_DOMAIN: Final[str] = (
+    "Nothing was stopped. If it is this robot's, end that deploy first (Ctrl-C where it runs). "
+    "To run a second robot on this computer, give it a ROS domain of its own: set another "
+    "ROS_DOMAIN_ID in its terminal, at least 2 away."
+)
+
+
 def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
     """Keep every other ``openral deploy`` off this host's ROS domain while the result is open.
 
@@ -3099,7 +3119,7 @@ def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
     """
     if sys.platform != "linux":
         return None
-    domain = env.get("ROS_DOMAIN_ID") or "0"
+    domain = _ros_domain(env)
     address = f"\0openral-deploy-domain-{domain}"
     hold = socket.socket(socket.AF_UNIX)
     try:
@@ -3115,7 +3135,7 @@ def _hold_ros_domain(env: Mapping[str, str]) -> socket.socket | None:
             who = str(struct.unpack("3i", peer)[0] or "in another container")
         raise ROSConfigError(
             f"another `openral deploy` starts or runs on ROS domain {domain} (its pid: {who}). "
-            "Nothing was stopped. End that deploy first (Ctrl-C where it runs)."
+            f"{_END_OR_OTHER_DOMAIN}"
         ) from exc
     return hold
 
@@ -3287,7 +3307,7 @@ DEPLOY_OWNER_ENV: Final[str] = "OPENRAL_DEPLOY_OWNER"
 def _graph_identity(env: Mapping[str, str]) -> tuple[str, str]:
     """``(ROS_DOMAIN_ID, checkout)`` a graph launched with ``env`` runs under."""
     root = env.get(GRAPH_ROOT_ENV) or str(repo_root_from(Path(__file__)))
-    return env.get("ROS_DOMAIN_ID") or "0", root
+    return _ros_domain(env), root
 
 
 def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
@@ -3297,7 +3317,7 @@ def _proc_identity(entry: Path) -> tuple[str, str | None] | None:
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         return None
     env = dict(kv.split("=", 1) for kv in raw.decode(errors="replace").split("\x00") if "=" in kv)
-    return env.get("ROS_DOMAIN_ID") or "0", env.get(GRAPH_ROOT_ENV)
+    return _ros_domain(env), env.get(GRAPH_ROOT_ENV)
 
 
 def _kill_orphan_openral_graph_processes(env: Mapping[str, str] | None = None) -> int:
@@ -3369,17 +3389,48 @@ class _GraphMember:
         return _same(self.pid, self.start)
 
 
+def _is_deploy_command(pid: int) -> bool:
+    """Whether ``pid`` is an ``openral deploy``, or an ``openral`` prompt, which deploys itself."""
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\x00")
+    except OSError:
+        return False
+    # The interpreter, perhaps with -m, stands before it; options may stand between it and "deploy".
+    for i, arg in enumerate(argv[:4]):
+        if Path(arg).name == "openral" or arg.startswith("openral_cli"):
+            rest = [a for a in argv[i + 1 :] if a]
+            return not rest or "deploy" in rest
+    return False
+
+
+def _deploy_above(pid: int) -> str:
+    """The live ``openral deploy`` that ``pid`` descends from, or ``""``.
+
+    For a graph that an older CLI started, which did not tag it (``DEPLOY_OWNER_ENV``): the
+    launch is that command's child, and gets another parent when the command is gone.
+    """
+    while (stat := _stat(pid)) is not None and stat[0] > 1:
+        pid = stat[0]
+        if pid == os.getpid():
+            return ""
+        if _is_deploy_command(pid):
+            return f"pid {pid}"
+    return ""
+
+
 def _live_owner(entry: Path) -> str:
-    """The other live deploy that started ``/proc/<pid>`` (``DEPLOY_OWNER_ENV``), or ``""``."""
+    """The other live deploy that started ``/proc/<pid>``, or ``""``."""
     try:
         pairs = (entry / "environ").read_bytes().decode(errors="replace").split("\x00")
         owner = dict(kv.split("=", 1) for kv in pairs if "=" in kv).get(DEPLOY_OWNER_ENV, "")
         # In another container the owner's pid means nothing here; its graph ends with it.
         if os.readlink(entry / "ns/pid") != os.readlink("/proc/self/ns/pid"):
             return f"in another container, with pid {entry.name} here in its graph"
+        if not owner:
+            return _deploy_above(int(entry.name))
         pid, start = map(int, owner.split(":"))
     except (OSError, ValueError):
-        return ""  # gone, or not tagged: an older CLI's
+        return ""  # gone
     return f"pid {pid}" if pid != os.getpid() and _same(pid, start) else ""
 
 
@@ -3437,7 +3488,7 @@ def _stop_leftover_graph(env: Mapping[str, str], *, grace_s: float = 12.0) -> in
     if owned := [m for m in leftover if m.owned]:
         raise ROSConfigError(
             f"another `openral deploy` already runs this robot's graph ({owned[0].owner}). "
-            "Nothing was stopped. End that deploy first (Ctrl-C where it runs)."
+            f"{_END_OR_OTHER_DOMAIN}"
         )
 
     def wait(members: list[_GraphMember], wait_s: float) -> None:

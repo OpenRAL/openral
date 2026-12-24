@@ -143,6 +143,52 @@ def test_a_second_deploy_refuses_a_running_one_and_touches_nothing(
     assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
 
 
+@pytest.mark.parametrize("how", ["script", "module", "prompt"])
+def test_a_running_deploy_of_an_older_version_is_refused_too(
+    tmp_path: Path, checkout: Path, how: str
+) -> None:
+    """It did not tag its graph, which so passed for a crash's leftover and was ended. Once its
+    command is gone, it is one."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    up = tmp_path / "up"
+    argv = [sys.executable, "-c", _LAUNCH, str(up), _NODE, "x/lib/openral_hal_node/hal",
+            "deploy_e2e.launch.py"]  # fmt: skip
+    old = f"import subprocess; subprocess.run({argv!r}, start_new_session=True)"
+    if how != "module":
+        (tmp_path / "openral").write_text(old)
+        command = [str(tmp_path / "openral")]
+    else:
+        (tmp_path / "openral_cli").mkdir()
+        (tmp_path / "openral_cli/__init__.py").touch()
+        (tmp_path / "openral_cli/main.py").write_text(old)
+        command = ["-m", "openral_cli.main"]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"} | _env(checkout)
+    cli = subprocess.Popen(
+        [sys.executable, *command, *(["deploy", "run"] if how != "prompt" else [])],
+        env=env,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+    )
+    try:
+        _until(up)
+        with pytest.raises(ROSConfigError, match=rf"robot's graph \(pid {cli.pid}\)"):
+            deploy_sim._reap_orphans_with_log()
+        assert deploy_sim._kill_orphan_openral_graph_processes(_env(checkout)) == 0
+        assert cli.poll() is None and not (tmp_path / "up.got").exists()
+        cli.kill()
+        cli.wait()
+        hold = deploy_sim._reap_orphans_with_log()
+        assert hold is not None
+        hold.close()
+        assert (tmp_path / "up.got").read_text() == str(int(signal.SIGINT))
+    finally:
+        cli.kill()
+        cli.wait()
+        deploy_sim._kill_orphan_openral_graph_processes(_env(checkout))
+
+
 def test_a_crashed_deploys_leftover_is_asked_to_end_first(tmp_path: Path, checkout: Path) -> None:
     from openral_cli import deploy_sim
 
@@ -308,6 +354,27 @@ def test_one_ros_domain_is_held_by_one_deploy(checkout: Path, ending: str) -> No
         first.wait()
         first.stdin.close()
         first.stdout.close()
+
+
+@pytest.mark.parametrize("spelling", [f"0{int(_DOMAIN):o}", f"0x{int(_DOMAIN):x}", f" {_DOMAIN} "])
+def test_a_ros_domain_is_the_one_ros_reads(tmp_path: Path, spelling: str) -> None:
+    """rcl takes ROS_DOMAIN_ID as C does: 0156 is 110. As text they were two domains."""
+    from openral_cli import deploy_sim
+    from openral_core.exceptions import ROSConfigError
+
+    hold = deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": _DOMAIN})
+    assert hold is not None
+    try:
+        with pytest.raises(ROSConfigError, match="set another ROS_DOMAIN_ID"):
+            deploy_sim._hold_ros_domain({"ROS_DOMAIN_ID": spelling})
+    finally:
+        hold.close()
+    kernel = _node(tmp_path, tmp_path / "up")
+    try:
+        assert len(deploy_sim._graph_members({**_env(tmp_path), "ROS_DOMAIN_ID": spelling})) == 1
+    finally:
+        kernel.kill()
+        kernel.wait()
 
 
 def test_the_hold_lasts_as_long_as_the_launch(checkout: Path) -> None:
