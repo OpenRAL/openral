@@ -51,3 +51,10 @@ def test_no_sim_time_keeps_the_wall_age_rule() -> None:
         1000 * _S, 50 * _S, wall_now_ns=50 * _S + 300_000_000, sim_time_ns=None
     )
     assert stamp == 1000 * _S - 300_000_000
+
+
+def test_a_sample_older_than_the_sim_clock_is_never_stamped_before_zero() -> None:
+    """A sim that starts stopped takes no step: its clock reads 0 while its sample ages."""
+    wall = 1_000 * _S
+    assert joint_state_republish_stamp_ns(0, wall - _S, wall_now_ns=wall, sim_time_ns=0) == 0
+    assert joint_state_republish_stamp_ns(_S // 2, wall - _S, wall_now_ns=wall) == _S // 2
