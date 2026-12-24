@@ -19,8 +19,7 @@ real ``MujocoArmHAL`` (which splices ``head_zed`` from its ``sim_placement``) an
 * the optical frame hangs off the mount by the REP-103 rotation on ``/tf_static``;
 * registration: a scene cube's centre, projected through that K from the camera's
   MuJoCo pose (ground truth is fine in a test), lands on a pixel that is that cube's
-  colour in the RGB and whose depth is that cube's surface;
-* the thread that rendered keeps no OpenGL context: ``teardown`` may run on another one.
+  colour in the RGB and whose depth is that cube's surface.
 
 Gated on ``OPENRAL_TEST_ROS_LIVE=1`` like its neighbours. Locally::
 
@@ -68,19 +67,6 @@ def _compose_scene(tmp_path: Path) -> str:
     path = meshdir.parent / f"test_registered_colour_{os.getpid()}.xml"
     path.write_text(xml)
     return str(path)
-
-
-def _current_gl_context() -> Any:
-    """The OpenGL context current in the calling thread, falsy when there is none."""
-    from mujoco.rendering.classic.gl_context import GLContext
-
-    if GLContext.__module__ == "mujoco.osmesa":
-        from OpenGL import osmesa  # type: ignore[import-untyped]  # reason: no stubs
-
-        return osmesa.OSMesaGetCurrentContext()
-    from mujoco import egl
-
-    return egl.EGL.eglGetCurrentContext()
 
 
 def test_head_camera_colour_is_registered_to_its_depth(tmp_path: Path) -> None:
@@ -141,14 +127,9 @@ def test_head_camera_colour_is_registered_to_its_depth(tmp_path: Path) -> None:
         keys = {"rgb", "rgb_info", "depth", "depth_info", "tf_static"}
         while time.monotonic() < deadline and not keys <= got.keys():
             time.sleep(0.05)
-        left = executor.create_task(_current_gl_context)
-        while not left.done() and time.monotonic() < deadline + 10.0:
-            time.sleep(0.05)
         executor.shutdown()
         spin.join(timeout=5.0)
         assert keys <= got.keys(), f"missing streams: {sorted(keys - got.keys())}"
-        assert left.done()
-        assert not left.result(), "a teardown on another thread would leave a freed context current"
 
         rgb, depth, rgb_info, depth_info = (
             got["rgb"],

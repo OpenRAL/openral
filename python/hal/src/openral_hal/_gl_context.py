@@ -1,40 +1,80 @@
-"""Rendering with mujoco without leaving the thread bound to an OpenGL context."""
+"""The OpenGL context that a ``mujoco.Renderer`` leaves current in the calling thread."""
 
 from __future__ import annotations
 
-__all__ = ["release_gl_context"]
+import contextlib
+from collections.abc import Callable, Iterator
+
+__all__ = ["keep_gl_context"]
 
 
-def release_gl_context() -> None:
-    """Leave the calling thread without a current OpenGL context.
+@contextlib.contextmanager
+def keep_gl_context() -> Iterator[None]:
+    """Leave the calling thread with the OpenGL context it had before, or with none.
 
-    Call it after using a ``mujoco.Renderer`` that another thread may close or use, under
-    the lock that thread holds too. ``Renderer.render`` leaves its context current in the
-    calling thread, and ``Renderer.close`` unbinds it only in the thread that closes. Closed
-    elsewhere, OSMesa reads the freed context at this thread's next ``make_current`` and can
-    crash the process, GLFW calls it undefined, and EGL refuses a context that is current in
-    one thread to every other. The next ``render`` makes its own context current again.
-    Does nothing under CGL, which mujoco locks to a thread.
+    For renders with a ``mujoco.Renderer`` that another thread may close or use, under the lock
+    that keeps the two apart. ``Renderer.render`` leaves its context current, and
+    ``Renderer.close`` unbinds it only in the thread that closes. After a close elsewhere,
+    OSMesa reads the freed context at this thread's next ``make_current`` and can segfault.
+    EGL defers the close, and refuses the context to other threads until this one lets it go.
+
+    The context from before goes back because its owner may have bound it once and never
+    again: robosuite 1.4's camera pictures come out wrong, with no error, without it.
 
     Example:
-        >>> release_gl_context()  # doctest: +SKIP
+        >>> from openral_hal._gl_context import keep_gl_context
+        >>> with keep_gl_context():  # doctest: +SKIP
+        ...     frame = renderer.render()
     """
     from mujoco.rendering.classic import gl_context  # noqa: PLC0415  # reason: optional sim dep
 
-    backend = gl_context.GLContext.__module__
-    if backend == "mujoco.osmesa":
-        from OpenGL import (  # type: ignore[import-untyped]  # noqa: PLC0415  # reason: no stubs
-            GL,
-            osmesa,
-        )
+    backend = {
+        "mujoco.osmesa": _osmesa_restore,
+        "mujoco.egl": _egl_restore,
+        "mujoco.glfw": _glfw_restore,
+    }.get(getattr(gl_context, "GLContext", keep_gl_context).__module__)
+    restore = backend() if backend is not None else lambda: None
+    try:
+        yield
+    finally:
+        restore()
 
-        osmesa.OSMesaMakeCurrent(None, None, GL.GL_FLOAT, 0, 0)
-    elif backend == "mujoco.egl":
-        from mujoco import egl  # noqa: PLC0415  # reason: only the backend in use loads
 
-        nothing = (egl.EGL.EGL_NO_SURFACE, egl.EGL.EGL_NO_SURFACE, egl.EGL.EGL_NO_CONTEXT)
-        egl.EGL.eglMakeCurrent(egl.EGL_DISPLAY, *nothing)
-    elif backend == "mujoco.glfw":
-        import glfw  # type: ignore[import-untyped]  # noqa: PLC0415  # reason: no stubs
+def _osmesa_restore() -> Callable[[], None]:
+    from OpenGL import (  # type: ignore[import-untyped]  # noqa: PLC0415  # reason: no stubs
+        GL,
+        osmesa,
+    )
 
-        glfw.make_context_current(None)
+    before = osmesa.OSMesaGetCurrentContext()
+    if not before:
+        return lambda: osmesa.OSMesaMakeCurrent(None, None, GL.GL_FLOAT, 0, 0)
+    kind = osmesa.OSMesaGetIntegerv(osmesa.OSMESA_TYPE)
+    width, height, _, buffer = osmesa.OSMesaGetColorBuffer(before)
+    return lambda: osmesa.OSMesaMakeCurrent(before, buffer, kind, width, height)
+
+
+def _egl_restore() -> Callable[[], None]:
+    from mujoco.egl import egl_ext as egl  # noqa: PLC0415  # reason: only the backend in use loads
+
+    egl.eglBindAPI(egl.EGL_OPENGL_API)  # which current context is asked for; mujoco binds it too
+    before = egl.eglGetCurrentContext()
+    display = egl.eglGetCurrentDisplay()
+    surfaces = [egl.eglGetCurrentSurface(which) for which in (egl.EGL_DRAW, egl.EGL_READ)]
+
+    def restore() -> None:
+        if before:
+            egl.eglMakeCurrent(display, *surfaces, before)
+        elif here := egl.eglGetCurrentDisplay():
+            egl.eglMakeCurrent(here, egl.EGL_NO_SURFACE, egl.EGL_NO_SURFACE, egl.EGL_NO_CONTEXT)
+
+    return restore
+
+
+def _glfw_restore() -> Callable[[], None]:
+    import glfw  # type: ignore[import-untyped]  # noqa: PLC0415  # reason: no stubs
+
+    if not glfw.init():
+        return lambda: None
+    before = glfw.get_current_context()
+    return lambda: glfw.make_context_current(before or None)

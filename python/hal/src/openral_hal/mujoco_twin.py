@@ -48,6 +48,7 @@ from openral_core.schemas import (
     GripperWriteMode,
     JointState,
     RobotDescription,
+    SensorSpec,
     SimGripperDescription,
 )
 from openral_core.time_base import TIME_BASE_TOL, physics_steps_per_tick
@@ -66,7 +67,7 @@ from openral_hal._floating_base import (
     validate_planar_body_twist,
     write_base_pin,
 )
-from openral_hal._gl_context import release_gl_context
+from openral_hal._gl_context import keep_gl_context
 from openral_hal._slot_group import compose_slot_group_action
 
 if TYPE_CHECKING:
@@ -618,21 +619,18 @@ class MujocoTwinRollout:
         camera absent from the MJCF, or a render error, is skipped with a one-shot
         warning, never raising. ``{}`` before ``load``, after ``close``, without RGB
         sensors, or after a renderer failure. Holds ``render_lock`` throughout, so
-        a concurrent ``close`` waits for it, and leaves no OpenGL context current, so
-        any thread may read or ``close`` next.
+        a concurrent ``close`` waits for it, and leaves the thread's OpenGL context as it
+        was, so any thread may read or ``close`` next.
         """
         with self.render_lock:
-            try:
-                return self._read_images_locked()
-            finally:
-                if self.renderers:  # ``close`` may come from another thread
-                    release_gl_context()
+            rgb = [s for s in self.description.sensors if s.modality == "rgb"]
+            if self.model is None or self._render_failed or not rgb:
+                return {}
+            with keep_gl_context():  # ``close`` may come from another thread
+                return self._read_images_locked(rgb)
 
-    def _read_images_locked(self) -> dict[str, Any]:
+    def _read_images_locked(self, rgb: list[SensorSpec]) -> dict[str, Any]:
         if self.model is None or self.data is None:
-            return {}
-        rgb = [s for s in self.description.sensors if s.modality == "rgb"]
-        if not rgb or self._render_failed:
             return {}
         try:
             import mujoco as mj  # reason: optional sim-only dep

@@ -37,7 +37,6 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from openral_core import CameraTopicKind, camera_topic, sensor_name_to_slot
 
-from openral_hal._gl_context import release_gl_context
 from openral_hal.convex_distance import ConvexDistance, convex_geom_distance
 from openral_hal.mobile_base_bridge import describes_mobile_base
 
@@ -5202,9 +5201,6 @@ class SimSensorBridge:
                 f"({exc!s}); publishing depth only."
             )
             return None
-        finally:
-            if self._depth_colour_renderers:  # ``teardown`` may come from another thread
-                release_gl_context()
 
     def _resolve_depth_base_body(self, model: object) -> None:
         """Resolve + cache the MJCF base bodies (self-exclusion **and** TF parent).
@@ -6567,7 +6563,6 @@ class SimSensorBridge:
             self._cinecam_opt = mujoco.MjvOption()
             apply_robosuite_visual_geomgroups(self._cinecam_opt, model)
             self._cinecam_cam = self._configure_cinecam_camera(mujoco, model, data)
-            release_gl_context()
         except Exception as exc:  # reason: GL/render failure is non-fatal
             self._node.get_logger().warning(
                 f"SimSensorBridge: cinecam setup failed ({exc!s}); no offscreen capture."
@@ -6631,7 +6626,6 @@ class SimSensorBridge:
                 data, camera=self._cinecam_cam, scene_option=self._cinecam_opt
             )
             rgb = self._cinecam_renderer.render()
-            release_gl_context()  # ``teardown`` may come from another thread
             self._cinecam_frame += 1
             path = f"{self._cinecam_out_dir}/f_{self._cinecam_frame:05d}.jpg"
             Image.fromarray(rgb).save(path, quality=88)

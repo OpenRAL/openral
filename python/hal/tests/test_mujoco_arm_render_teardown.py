@@ -85,7 +85,7 @@ def test_disconnect_during_a_render_loop_is_clean() -> None:
 # Read, read on a second thread, close on a third, connect and read again. The buffers take the
 # place of the freed context. Their value is the one Mesa compares a field of the thread's
 # current context with (GL_CONTEXT_RELEASE_BEHAVIOR_FLUSH, 0x82FC) before it follows that
-# context's pointers: a dangling context then crashes every time, not once in a while.
+# context's pointers: a dangling context then crashes in most runs, not once in a while.
 _CLOSED_ELSEWHERE = """
 import threading
 from openral_core import RobotDescription
