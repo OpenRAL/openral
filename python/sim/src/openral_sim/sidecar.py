@@ -250,6 +250,7 @@ class SidecarClient:
     _ctx: Any = None
     _socket: Any = None
     _child: subprocess.Popen[bytes] | None = field(default=None)
+    _timed_out: bool = False
 
     def connect(self) -> None:
         """Ping an existing sidecar, else spawn one and wait for it to bind."""
@@ -257,6 +258,7 @@ class SidecarClient:
 
         self._ctx = zmq.Context.instance()
         self._init_socket()
+        self._timed_out = False
         endpoint = f"tcp://{self.host}:{self.port}"
         existing = self._ping_reply()
         if existing is not None:
@@ -350,10 +352,18 @@ class SidecarClient:
         )
 
     def call(self, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-        """One REQ/REP round trip; raise on a sidecar-side or transport fault."""
+        """One REQ/REP round trip; raise on a sidecar-side or transport fault.
+
+        After a timeout another sidecar may hold the port, so the next call first pings and
+        compares the identity again. That ping waits as long as any request: the sidecar may
+        still be busy with the one that timed out, which it carries out all the same.
+        """
         import msgpack  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
         import zmq  # type: ignore[import-not-found,import-untyped,unused-ignore]  # reason: opt-in sidecar group
 
+        if self._timed_out and endpoint not in {"ping", "close"}:
+            self._assert_identity(self.call("ping"), f"tcp://{self.host}:{self.port}")
+            self._timed_out = False
         payload = {**(data or {}), "robot": self.robot} if self.robot else (data or {})
         msg = {"endpoint": endpoint, "data": payload}
         self._socket.send(msgpack.packb(msg, default=encode_ndarray, use_bin_type=True))
@@ -361,8 +371,10 @@ class SidecarClient:
             raw = self._socket.recv()
         except zmq.Again:
             # A REQ socket whose recv timed out refuses every later send (EFSM):
-            # reopen it so one slow call does not wedge the rest of the session.
+            # reopen it so one slow call does not wedge the rest of the session. The late
+            # reply goes to the closed socket and is dropped, never read as the next answer.
             self._init_socket()
+            self._timed_out = self._timed_out or endpoint != "ping"
             raise
         reply = msgpack.unpackb(raw, object_hook=decode_ndarray, raw=False)
         # A sidecar-side endpoint exception (GPU fault, IK error, …) is a RUNTIME
