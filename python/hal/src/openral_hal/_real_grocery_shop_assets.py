@@ -76,7 +76,7 @@ def _add_look(spec: Any, off: list[float]) -> None:  # noqa: ANN401  # reason: m
 
 
 def _add_tote(spec: Any, pos: list[float]) -> None:  # noqa: ANN401  # reason: mujoco.MjSpec
-    """A free tote, PR 879's grocery tote (``GROCERY_STORE_LAYOUT``), standing at ``pos``."""
+    """A free tote, the grocery store scene's (``GROCERY_STORE_LAYOUT``), standing at ``pos``."""
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
 
     tote = json.loads(GROCERY_STORE_LAYOUT.read_text())["tote"]
@@ -115,6 +115,14 @@ def _add_materials(spec: Any, materials: dict[str, dict[str, Any]]) -> None:  # 
             mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"shop_{name}"
 
 
+def _check_params(seed: int, front_fill: float) -> None:
+    """Refuse a ``seed`` or ``front_fill`` (scene YAML values) that numpy would fail on."""
+    if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
+        raise ROSConfigError(f"seed must be an integer >= 0, got {seed!r}")
+    if not 0.0 <= front_fill <= 1.0:
+        raise ROSConfigError(f"front_fill must be within [0, 1], got {front_fill}")
+
+
 def compose_real_grocery_shop_mjcf(seed: int = 0, front_fill: float = 0.6) -> tuple[str, Path]:
     """The upstream twin in the Real Grocery Shop (``composition`` hook).
 
@@ -127,8 +135,8 @@ def compose_real_grocery_shop_mjcf(seed: int = 0, front_fill: float = 0.6) -> tu
         meshes and textures are referenced by absolute path.
 
     Raises:
-        ROSConfigError: the exported store is missing (no repo checkout), or
-            ``front_fill`` is not within [0, 1].
+        ROSConfigError: the exported store is missing (no repo checkout), ``seed`` is not
+            an integer >= 0, or ``front_fill`` is not within [0, 1].
 
     Example:
         >>> compose_real_grocery_shop_mjcf(front_fill=1.5)
@@ -136,8 +144,7 @@ def compose_real_grocery_shop_mjcf(seed: int = 0, front_fill: float = 0.6) -> tu
         ...
         openral_core.exceptions.ROSConfigError: front_fill must be within [0, 1], got 1.5
     """
-    if not 0.0 <= front_fill <= 1.0:
-        raise ROSConfigError(f"front_fill must be within [0, 1], got {front_fill}")
+    _check_params(seed, front_fill)
     if not (REAL_GROCERY_SHOP / "layout.json").is_file():
         raise ROSConfigError(f"Real Grocery Shop assets not found: {REAL_GROCERY_SHOP}")
     import mujoco  # noqa: PLC0415  # reason: optional sim-only dep
