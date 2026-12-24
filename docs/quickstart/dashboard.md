@@ -139,6 +139,8 @@ For post-hoc traces or metric history, bring up the dev stack and send the workl
 docker compose -f docker-compose.dev.yml up -d otelcol jaeger prometheus
 ```
 
+The stack has no login, so its ports are published on this machine only; set `OPENRAL_DEV_STACK_BIND=0.0.0.0` to reach it from other hosts. The collector also takes `:4318`, the dashboard's default port: to run both, start the dashboard with another `--port`.
+
 Set `OPENRAL_JAEGER_UI_URL` and the UI links traces to Jaeger.
 
 ## Troubleshooting

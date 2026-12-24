@@ -56,7 +56,7 @@ from pathlib import Path
 
 from openral_core.exceptions import ROSConfigError
 from openral_core.gpu import is_tegra_host
-from openral_rskill.backend_registry import resolve_pro_module
+from openral_rskill.backend_registry import load_pro_module
 from openral_sim._sidecar_common import (
     alloc_conf_var,
     default_expandable_segments,
@@ -339,13 +339,15 @@ def pro_serve_args(*, tegra: bool) -> list[str]:
     Quantized serving (FP8 weights on a Jetson Thor) is OpenRAL Pro's. Pro
     registers a ``cosmos3_serving`` module in the ``openral.pro_modules``
     entry-point group whose ``serve_args(*, tegra: bool) -> list[str]`` returns
-    flags to append; the open tree names no Pro module (``resolve_pro_module``).
+    flags to append; the open tree names no Pro module (``load_pro_module``).
+    A module that is installed but does not load is logged at error level and adds
+    no flags: the open reasoner still serves.
 
     Raises:
         ROSConfigError: The module is installed but has no callable
             ``serve_args``.
     """
-    mod = resolve_pro_module("cosmos3_serving")
+    mod, _ = load_pro_module("cosmos3_serving")
     if mod is None:
         return []
     serve_args = getattr(mod, "serve_args", None)

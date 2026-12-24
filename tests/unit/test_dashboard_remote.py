@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import socket
 import stat
 import sys
 import time
@@ -576,6 +577,30 @@ def test_ws_proxy_ticket_is_optional_only_on_loopback(tmp_path: Path) -> None:
                 pass
             ticket = _ticket(lan)  # a LAN viewer may ask for one
             with lan.websocket_connect(f"/ws?ticket={ticket}", **foxglove) as ws:
+                ws.send_text("hi")
+                assert ws.receive_text() == "hi"
+
+
+def test_ws_proxy_reaches_the_local_bridge_behind_an_http_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTPS_PROXY on the robot must not capture the loopback hop to foxglove_bridge."""
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    with socket.socket() as dead:  # bound, never listening: a proxy that refuses
+        dead.bind(("127.0.0.1", 0))
+        for name in ("HTTPS_PROXY", "https_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{dead.getsockname()[1]}")
+        with FakeBridge().running() as bridge:
+            app = create_app(TelemetryStore(), bridge_url=f"ws://127.0.0.1:{bridge.port}")
+            with (
+                TestClient(app, base_url="http://127.0.0.1:4318", client=("127.0.0.1", 5)) as local,
+                local.websocket_connect(
+                    "/ws",
+                    headers={"host": "127.0.0.1:4318"},
+                    subprotocols=["foxglove.websocket.v1"],
+                ) as ws,
+            ):
                 ws.send_text("hi")
                 assert ws.receive_text() == "hi"
 

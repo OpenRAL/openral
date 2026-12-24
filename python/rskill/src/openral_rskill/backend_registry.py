@@ -24,22 +24,31 @@ the seam that lets those packages plug into the open ``openral-rskill`` /
   via the ``openral.pro_modules`` entry-point group (e.g. ``nvbufsurface``,
   ``act_nvmm``). The open tree never names a private module path: the
   ``tools/check_no_pro_imports.py`` lint refuses any ``openral_pro*`` import.
+
+A plugin that is installed but fails to import is imported and logged once per
+process; every later lookup gives the remembered error (``_load_plugin``).
 """
 
 from __future__ import annotations
 
 from importlib import import_module
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint, entry_points
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from openral_core.exceptions import ROSConfigError
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError, ROSSafetyViolation
 
 if TYPE_CHECKING:
     from openral_rskill.runtime import Runtime
 
-__all__ = ["maybe_attach_pro_hooks", "resolve_pro_module", "resolve_runtime_backend"]
+__all__ = [
+    "load_pro_module",
+    "maybe_attach_pro_hooks",
+    "require_pro_module",
+    "resolve_pro_module",
+    "resolve_runtime_backend",
+]
 
 log = structlog.get_logger(__name__)
 
@@ -56,6 +65,39 @@ _BUILTIN_RUNTIME_BACKENDS: dict[str, str] = {
     "onnx": "openral_rskill.runtime_onnx:ONNXRuntime",
     "null": "openral_rskill.runtime:NullRuntime",
 }
+
+# (group, name, value) of each plugin that did not load -> its error. Like
+# ``sys.modules`` for successes: a process imports a plugin once, so a broken one does
+# not cost an import and an error line per call (or per camera frame).
+_failed_plugins: dict[tuple[str, str, str], Exception] = {}
+
+
+def _load_plugin(ep: EntryPoint, *, event: str) -> Any:  # noqa: ANN401  # reason: whatever the entry point names
+    """Load ``ep``; on failure log ``event`` once and raise the same error every time.
+
+    Raises:
+        ROSSafetyViolation: Raised by the plugin; never remembered, so never softened.
+        ROSConfigError: An ``openral.pro_modules`` entry that is not a module.
+        Exception: Whatever the plugin's import raised.
+    """
+    key = (ep.group, ep.name, ep.value)
+    known = _failed_plugins.get(key)
+    if known is not None:
+        raise known.with_traceback(None)
+    try:
+        loaded = ep.load()
+        if ep.group == _PRO_MODULES_GROUP and not isinstance(loaded, ModuleType):
+            raise ROSConfigError(
+                f"resolve_pro_module: entry point {ep.name!r} in {_PRO_MODULES_GROUP!r} "
+                f"resolves to {type(loaded).__name__}, not a module ({ep.value!r})."
+            )
+    except ROSSafetyViolation:
+        raise
+    except Exception as exc:  # reason: re-raised; recorded so the next lookup is cheap and quiet
+        _failed_plugins[key] = exc
+        log.error(event, name=ep.name, entry_point=ep.value, error=f"{type(exc).__name__}: {exc}")
+        raise
+    return loaded
 
 
 def resolve_runtime_backend(kind: str) -> type[Runtime]:
@@ -96,7 +138,7 @@ def resolve_runtime_backend(kind: str) -> type[Runtime]:
 
     for ep in entry_points(group=_RUNTIME_BACKENDS_GROUP):
         if ep.name == kind:
-            loaded: type[Runtime] = ep.load()
+            loaded: type[Runtime] = _load_plugin(ep, event="runtime_backend.load_failed")
             log.debug("runtime_backend.resolved", kind=kind, entry_point=ep.value)
             return loaded
 
@@ -125,18 +167,25 @@ def maybe_attach_pro_hooks(policy_name: str, skill: Any, **kwargs: Any) -> bool:
     through to its own eager/host path. This is not a silent skip (CLAUDE.md
     §1.4): the debug log records that the lookup happened and found nothing.
 
+    A hook that is installed but fails to import (a missing native library, a
+    refused licence check) is logged as ``pro_hooks.load_failed`` at error level, once,
+    and counts as absent: the hook only makes an open policy faster. Each policy load
+    that takes the open path for that reason warns ``pro_hooks.fallback``. An error
+    raised *by* a loaded hook still propagates.
+
     Args:
         policy_name: Entry-point name to look up, e.g. ``"smolvla"``,
             ``"act"``.
         skill: The policy/skill object the hook may mutate in place (e.g. a
             ``SmolVLAPolicy`` or ``ACTPolicy`` instance).
         **kwargs: Forwarded verbatim to the hook (e.g. ``repo_id``,
-            ``device``, ``n_cameras``, ``onnx_uri``).
+            its pinned ``revision`` or ``None``, ``device``, ``n_cameras``, ``onnx_uri``).
+            Hooks take ``**kwargs``, so open may add one.
 
     Returns:
         ``True`` if a hook was found and reported attaching; ``False``
-        otherwise (no hook installed, or the hook declined — e.g. env var
-        not set).
+        otherwise (no hook installed, the hook failed to import, or it
+        declined — e.g. env var not set).
 
     Example:
         A policy with no hook registered under it takes the absent branch on
@@ -153,7 +202,19 @@ def maybe_attach_pro_hooks(policy_name: str, skill: Any, **kwargs: Any) -> bool:
     """
     for ep in entry_points(group=_POLICY_ATTACH_HOOKS_GROUP):
         if ep.name == policy_name:
-            hook = ep.load()
+            try:
+                hook = _load_plugin(ep, event="pro_hooks.load_failed")
+            except ROSSafetyViolation:
+                raise
+            except Exception as exc:  # reason: a broken plugin must not take down an open policy
+                log.warning(
+                    "pro_hooks.fallback",
+                    policy=policy_name,
+                    entry_point=ep.value,
+                    error=f"{type(exc).__name__}: {exc}",
+                    fallback="open runtime",
+                )
+                return False
             attached = bool(hook(skill, **kwargs))
             if attached:
                 log.info("pro_hooks.attached", policy=policy_name, entry_point=ep.value)
@@ -195,14 +256,61 @@ def resolve_pro_module(name: str) -> ModuleType | None:
     """
     for ep in entry_points(group=_PRO_MODULES_GROUP):
         if ep.name == name:
-            loaded = ep.load()
-            if not isinstance(loaded, ModuleType):
-                raise ROSConfigError(
-                    f"resolve_pro_module: entry point {name!r} in {_PRO_MODULES_GROUP!r} "
-                    f"resolves to {type(loaded).__name__}, not a module ({ep.value!r})."
-                )
+            loaded: ModuleType = _load_plugin(ep, event="pro_module.unusable")
             log.debug("pro_module.resolved", name=name, entry_point=ep.value)
             return loaded
 
     log.debug("pro_module.absent", name=name, reason="openral-pro-trt not installed")
     return None
+
+
+def load_pro_module(name: str) -> tuple[ModuleType | None, str]:
+    """Resolve an OpenRAL Pro module, treating a broken one as not available.
+
+    For callers whose open path works without Pro. An installed module can fail to
+    import for reasons open cannot fix (a missing native library, a refused licence
+    check); that must not take down a feature that never needed it. The failure is
+    logged as ``pro_module.unusable`` at error level, once per process, never swallowed
+    (CLAUDE.md §1.4); later calls return the same reason.
+
+    Args:
+        name: Logical module name, as for :func:`resolve_pro_module`.
+
+    Returns:
+        ``(module, "")``, or ``(None, reason)`` where ``reason`` says whether the
+        module is not installed or why it did not load.
+
+    Example:
+        >>> load_pro_module("_module_with_no_entry_point")
+        (None, 'not installed')
+    """
+    try:
+        module = resolve_pro_module(name)
+    except ROSSafetyViolation:
+        raise
+    except Exception as exc:  # reason: whatever a private import raises, open features stay up
+        return None, f"installed but unusable ({type(exc).__name__}: {exc})"
+    return module, "" if module is not None else "not installed"
+
+
+def require_pro_module(name: str, *, what: str) -> ModuleType:
+    """Resolve an OpenRAL Pro module that ``what`` cannot run without.
+
+    Args:
+        name: Logical module name, as for :func:`resolve_pro_module`.
+        what: What needs the module, for the error.
+
+    Raises:
+        ROSRuntimeError: The module is not installed, or is installed but does not
+            load; the message says which, with the import error.
+
+    Example:
+        >>> require_pro_module("_no_such_entry", what="demo")  # doctest: +IGNORE_EXCEPTION_DETAIL
+        Traceback (most recent call last):
+        ...
+        openral_core.exceptions.ROSRuntimeError: ...
+    """
+    module, reason = load_pro_module(name)
+    if module is None:
+        raise ROSRuntimeError(f"{what} needs the openral-pro-trt {name!r} module, {reason}.")
+    return module

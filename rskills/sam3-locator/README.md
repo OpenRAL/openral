@@ -181,8 +181,9 @@ internal measurement, not a benchmark suite.
 This rSkill package (`rskill.yaml`, `README.md`) is **Apache-2.0**. The wrapped
 weights at `hf://facebook/sam3` are under Meta's **SAM License**, not an
 open-source licence. The manifest declares `license: proprietary` (vendor terms),
-so the loader logs `rskill.proprietary_license` and asks for review before any
-deployment; `OPENRAL_ALLOW_NONCOMMERCIAL` does not apply to it. In summary (read
+so a commercial deployment (`OPENRAL_COMMERCIAL_DEPLOYMENT=1`) refuses it until
+you have reviewed the licence and set `OPENRAL_ALLOW_NONCOMMERCIAL=1`; elsewhere
+the loader logs `rskill.proprietary_license`. In summary (read
 the licence itself, it governs):
 
 - Commercial use is allowed.

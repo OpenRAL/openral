@@ -135,7 +135,7 @@ Counts come from the repo; the linked pages hold the full tables.
 
 ## Safety
 
-**Python proposes, C++ disposes.** A candidate action chunk passes a Python supervisor, then the C++ safety kernel: joint position, velocity and torque limits, Cartesian workspace and end-effector speed, NaN/Inf rejection, self/world/voxel collision (including predictive checks), and freshness gates that drop a chunk on stale state. An independent deadman watchdog survives a kernel crash and the deploy graph will not start without it. An E-stop latches until an explicit, cooldown-gated reset. A hardware E-stop bridge ships but no per-vendor pendant driver does; without one it reports not-ready. A joint-position target is checked for its range and for collisions at the target, not for the size or speed of the step to it: set those limits in the robot's controller. Acceleration/jerk limits and formal certification remain open work.
+**Python proposes, C++ disposes.** Every candidate action chunk passes the C++ safety kernel before a HAL may execute it: joint position, velocity and torque limits, Cartesian workspace and end-effector speed, NaN/Inf rejection, self/world/voxel collision (including predictive checks), and freshness gates that drop a chunk on stale state. An independent deadman watchdog survives a kernel crash and the deploy graph will not start without it. An E-stop latches until an explicit, cooldown-gated reset. A hardware E-stop bridge ships but no per-vendor pendant driver does; without one it reports not-ready. A joint-position target is checked for its range and for collisions at the target, not for the size or speed of the step to it: set those limits in the robot's controller. Acceleration/jerk limits and formal certification remain open work.
 
 `deploy run` keeps the robot's ROS graph on this host: an unauthenticated graph on the LAN lets any peer command the arm. A multi-machine graph needs `OPENRAL_ALLOW_NETWORK_ROS=1` and SROS2 (`openral security init`); see [ROS graph security](docs/reference/ros-graph-security.md).
 
@@ -143,7 +143,7 @@ Counts come from the repo; the linked pages hold the full tables.
 
 ## Open and OpenRAL Pro
 
-The public repo is uniformly Apache-2.0 and ships the protocols plus the extension seams. Commercial capabilities live in the private `OpenRAL/openral-pro` monorepo and plug in through the `openral.runtime_backends`, `openral.policy_attach_hooks`, `openral.detector_tiers` and `openral.pro_modules` entry-point groups. Open code never imports `openral_pro*` (`tools/check_no_pro_imports.py`).
+The public repo is uniformly Apache-2.0 and ships the protocols plus the extension seams. Commercial capabilities live in the private `OpenRAL/openral-pro` monorepo and plug in through the `openral.runtime_backends`, `openral.policy_attach_hooks`, `openral.detector_tiers`, `openral.depth_estimator_backends` and `openral.pro_modules` entry-point groups. Open code never imports `openral_pro*` (`tools/check_no_pro_imports.py`).
 
 | Capability | Where it lives |
 |---|---|

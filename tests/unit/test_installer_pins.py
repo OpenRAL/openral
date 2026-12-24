@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 
 import pytest
+import tomllib
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 _ROOT = Path(__file__).resolve().parents[2]
 _INSTALLERS = (
@@ -87,3 +90,24 @@ def test_bootstrap_offers_exactly_the_curated_ollama_models() -> None:
     floors = [m.min_gpu_vram_gb for m in curated if m.min_gpu_vram_gb is not None]
     assert chosen.min_gpu_vram_gb == min(floors)
     assert f"OPENRAL_REASONER_MODEL={chosen.id}\n" in out
+
+
+def test_install_sh_carries_the_caps_of_the_wheels() -> None:
+    """install.sh installs published wheels, so it repeats the caps those wheels may lack.
+
+    Fails when ``openral-observability`` or ``openral-hal`` moves one and install.sh does
+    not follow: a stale cap there makes uv resolve an old ``openral-cli``.
+    """
+    caps = {}
+    for package, prefix in (("observability", "opentelemetry-"), ("hal", "lerobot")):
+        pyproject = tomllib.loads((_ROOT / "python" / package / "pyproject.toml").read_text())
+        for dep in pyproject["project"]["dependencies"]:
+            req = Requirement(dep)
+            uppers = [str(s) for s in req.specifier if s.operator.startswith("<")]
+            if req.name.startswith(prefix) and uppers:
+                caps[req.name] = SpecifierSet(",".join(uppers))
+
+    text = (_ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    pinned = [Requirement(r) for r in re.findall(r"--with '([^']+)'", text)]
+    assert {r.name: r.specifier for r in pinned if r.specifier} == caps
+    assert "opentelemetry-exporter-otlp-proto-http" in {r.name for r in pinned}

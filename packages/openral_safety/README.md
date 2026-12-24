@@ -202,9 +202,10 @@ On envelope violation:
 ## Production vs Day-1
 
 The C++ safety kernel is a **process swap** behind the same topic contract
-(same publishers, subscribers and `/openral/estop_reset` service). The launch
-file selects the Python pass-through or the C++ kernel; the rest of the graph
-(rskill_runner_node, reasoner_node, HAL adapters) is identical.
+(same publishers, subscribers and `/openral/estop_reset` service). The deploy
+launch (`deploy_e2e.launch.py`) starts only the C++ kernel. `SafetyPassthroughNode`
+is never a second check in front of it: tests and development graphs run it in
+the kernel's place.
 
 ```python
 from openral_safety.supervisor_node import SafetyPassthroughNode

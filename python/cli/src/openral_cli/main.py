@@ -2486,6 +2486,7 @@ def rskill_new(
         >>> # openral rskill new pi05-pick-cube --family pi05 --embodiment-tag franka_panda
         >>> # openral rskill new act-aloha-insertion --owner foo --embodiment-tag aloha
     """
+    from openral_core.schemas import RSkillManifest
     from openral_rskill.loader import intree_embodiment_tags
 
     from openral_cli._rskill_scaffolder import scaffold_rskill
@@ -2550,6 +2551,8 @@ def rskill_new(
         raise typer.Exit(code=1) from exc
 
     console.print(f"[green]Scaffolded[/green] [cyan]{rskill_id}[/cyan] → {result}")
+    name = RSkillManifest.from_yaml(str(result / "rskill.yaml")).name
+    console.print(f"Hub name: [cyan]{name}[/cyan]")
     if intel_patch is not None:
         console.print(
             "[dim]Next steps: edit description / README.md, optionally adjust "

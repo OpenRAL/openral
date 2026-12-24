@@ -48,12 +48,13 @@ uv run mypy --strict tests/
 # shellcheck disable=SC2046
 uv run mypy --strict $(git ls-files 'rskills/*.py')
 uv run mypy --strict conftest.py docker/inference/smoke_reasoner.py scripts/
+uv run mypy --strict .claude/hooks/ask-before-motion.py
 
 # Coverage guard: every tracked .py must fall in one of the lanes above.
 pkg_mods=$(git ls-files 'packages/*/*/__init__.py' | grep -v '/test/' | cut -d/ -f1-3 \
   | sort -u | sed 's:$:/:')
 missed=$(git ls-files '*.py' | grep -v -E \
-  '^(python/[^/]+/(src/[^/]+|tests)/|packages/[^/]+/(launch|test)/|cpp/|tools/|tests/|rskills/|scripts/)|^(conftest\.py|docker/inference/smoke_reasoner\.py)$' \
+  '^(python/[^/]+/(src/[^/]+|tests)/|packages/[^/]+/(launch|test)/|cpp/|tools/|tests/|rskills/|scripts/|\.claude/hooks/)|^(conftest\.py|docker/inference/smoke_reasoner\.py)$' \
   | grep -v -F -f <(echo "$pkg_mods") || true)
 if [[ -n "$missed" ]]; then
   echo "run_mypy.sh: these tracked .py files are in no mypy lane — add them:" >&2

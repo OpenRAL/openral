@@ -6,18 +6,20 @@ What runs on a pull request, what blocks the merge, and how the slow suites (hea
 
 | Workflow | Runs on | What it does |
 | --- | --- | --- |
-| `quality` | every PR, merge-queue entries | `uv lock --check`, ruff, mypy `--strict`, schema drift, `mkdocs build --strict`. Under 3 min. |
+| `quality` | every PR, merge-queue entries | `uv lock --check`, everything `just lint` runs (ruff, mypy `--strict`, the drift checks), schema drift, `mkdocs build --strict`. |
 | `test-selective` | every push, merge-queue entries | Selects the pytest targets your diff touches and runs them (`select-and-test`). |
 | `DCO` | every PR (passes through on merge-queue entries) | `Verify Signed-off-by`: every commit must carry a `Signed-off-by` line. |
-| `test-ros2` | every PR | `colcon build` + ctest for the C++ / ROS 2 subset (the safety kernel and its dependencies) that the Python selector skips. |
+| `test-ros2` | every PR, merge-queue entries | `colcon build` + ctest for the C++ / ROS 2 subset (the safety kernel and its dependencies) that the Python selector skips. |
 | `heavy-lanes` | merge-queue entries (deferred on the PR head), manual | One job per opt-in dependency group (LIBERO, RoboCasa, GR00T, ...). |
 | `docker-build` | push to `master` (path-filtered), manual | Builds `openral:x86`, runs the live-ROS suite in it, pushes to GHCR. |
 | `pages` | push to `master` | Deploys MkDocs to docs.openral.com. |
 | `cache-warm` | `master` when `uv.lock`, `robots/**` or the test setup changes | Refills the uv and robot-asset caches that PR runs restore. |
 | `reasoner-models` | `master` when `REASONER_MODELS` changes | Exports the curated model list for the website. |
+| `wheel-install` | PRs that change `python/*/src/`, a `python/*/pyproject.toml`, `scripts/install.sh` or the check itself, daily, on dispatch, and before `release-pypi` publishes | Builds the wheels, installs `openral-cli` from them without `uv.lock`, then runs `openral doctor` and imports both OTLP exporters, lerobot's policies and every module of the wheels. Except before a release, a second job runs the published one-line installer. Neither job is a required check: a broken release must not block its fix. |
+| `dependency-audit` | weekly, manual | `pip-audit` over the versions in `uv.lock`. Never blocks a merge; a red run means a locked version has a published advisory. |
 | `release-please`, `release-pypi` | `master` / tags | See [Releasing](releasing.md). |
 
-Queueing needs `quality`, `select-and-test`, `heavy-lanes` and `Verify Signed-off-by` green on the PR head and every review thread resolved; merging needs the same four green on the PR's merge-queue entry (see [Merge flow](#merge-flow)). Stale runs on the same branch are cancelled when you push again.
+Queueing needs `quality`, `select-and-test`, `heavy-lanes` and `Verify Signed-off-by` green on the PR head and every review thread resolved; merging needs the same four green on the PR's merge-queue entry (see [Merge flow](#merge-flow)). Stale runs on the same branch are cancelled when you push again, except `docker-build` on `master`.
 
 ## Review policy
 
@@ -31,8 +33,7 @@ Fork PRs run CI like any other PR, except a brand-new GitHub account's first PR,
 
 ```
 test-selective.yml (every push):
-select ──┬── core_full     (6 file-shards + isolated)   ──┐
-         └── core_selected (6 target-shards + isolated) ──┴── select-and-test (required)
+select ── core_selected (12 file-shards + isolated) ── select-and-test (required)
 
 heavy-lanes.yml (merge-queue entry; on the PR head only the gate runs):
 lanes-select ── lane (one job per dependency group) ── heavy-lanes (required)
@@ -41,7 +42,7 @@ lanes-select ── lane (one job per dependency group) ── heavy-lanes (requ
 Design points:
 
 - `select` runs `select_tests.py` in an ephemeral `uv run --isolated --with pydantic` env, so selection costs seconds.
-- `core_full`, `core_selected` and `lane` are skipped when nothing is selected; a docs-only PR does no test work.
+- `core_selected` and `lane` are skipped when nothing is selected; a docs-only PR does no test work. A blast-radius diff selects every test root, so it takes the same job.
 - A shard with nothing to run exits before setup. Fork-isolated targets get their own shard.
 - Lanes run in parallel, so wall time is the slowest lane, not the sum. The pure-CPU `lowering` lane runs round-robin over 4 processes.
 - Only `master` saves the uv and asset caches (`cache-warm.yml`); PR runs restore them.
@@ -68,9 +69,9 @@ The `protect_default_branch` ruleset carries a `merge_queue` rule: squash merge,
 
 ## `docker-build` and the live-ROS suite
 
-`docker-build` builds the open GStreamer-free deploy image `openral:x86` from `docker/inference/Dockerfile.x86` (about 15-20 min). It is **not** a PR check. On push to `master` it runs only when a build input changes: `docker/inference/**`, `pyproject.toml`, `uv.lock`, `packages/**`, `cpp/**`, `python/**`, or one of the live-ROS test files listed in its `paths:` filter. Run it against your branch with `gh workflow run docker-build.yml --ref <branch>`; a manual run never pushes the image.
+`docker-build` builds the open GStreamer-free deploy image `openral:x86` from `docker/inference/Dockerfile.x86` (about 15-20 min). It is **not** a PR check. On push to `master` it runs only when something it builds or tests changes: any path the Dockerfile copies (`python/**`, `packages/**`, `cpp/**`, `robots/**`, `rskills/**`, `scenes/**`, `benchmarks/**`, `tools/**`, the lock files) or the tests (`tests/**` except `tests/hil/**`). A run on `master` is never cancelled by the next merge; a merge that lands meanwhile waits for it, and only the newest one waiting runs. Run it against your branch with `gh workflow run docker-build.yml --ref <branch>`; a manual run never pushes the image.
 
-The job then commits a Fast-DDS-enabled copy as `openral:x86-live` and runs the live-ROS suite in it. These tests (reasoner dispatch, Tier-C critic producer, HAL sim-sensor `/tf` guard, kernel bands, Nav2 scan filter, ...) need a real DDS graph and the colcon overlay, so they are gated behind `OPENRAL_TEST_ROS_LIVE=1`. `docker-build` is the only CI surface with a real ROS 2 install: the `test-selective` runner has none, so anything not run here would `importorskip` silently.
+The job then commits a copy with Fast DDS, `ros2_control`, `ros2_controllers` and `example_interfaces` as `openral:x86-live` and runs the live-ROS suite in it. These tests (reasoner dispatch, Tier-C critic producer, HAL sim-sensor `/tf` guard, kernel bands, Nav2 scan filter, ...) need a real DDS graph and the colcon overlay, so they are gated behind `OPENRAL_TEST_ROS_LIVE=1`. `docker-build` is the only CI surface with a real ROS 2 install: the `test-selective` runner has none, so anything not run here would `importorskip` silently.
 
 | Caller | Environment |
 | --- | --- |
@@ -81,11 +82,12 @@ Both run [`scripts/ros_live_tests.sh`](https://github.com/OpenRAL/openral/blob/m
 
 To add a live-ROS test:
 
-1. Put it under `tests/integration/` (a live test under `tests/unit/` would run on no lane).
-2. Add the file to `TARGETS` in `scripts/ros_live_tests.sh`.
-3. Add it to the `paths:` filter in `.github/workflows/docker-build.yml`, so a diff touching only that test still triggers the run.
+1. Gate it on ROS (`pytest.importorskip("rclpy")`, `ROS_DISTRO`, ...), so it skips on a host without it.
+2. Add the file to `TARGETS` in `scripts/ros_live_tests.sh`, or to `ISOLATED_TARGETS` if it needs its own process or MuJoCo.
 
-`tests/unit/test_ros_live_targets.py` fails if a gated file under `tests/integration/` is missing from `TARGETS`.
+`tests/unit/test_ros_live_targets.py` fails if any ROS-gated test file outside `tests/hil/` is in neither list. A file the image cannot run goes in that test's `NOT_IN_THE_LIVE_SUITE` with the reason.
+
+A skip in CI fails the shard unless `[ros_live_gaps]` or `[capability_gaps]` in [`tools/test_selection.toml`](https://github.com/OpenRAL/openral/blob/master/tools/test_selection.toml) declares it (except `ros`: the image has ROS). Each shard ends with what it skipped and why. Local runs are not judged; set `OPENRAL_LIVE_REPORT=1` to get the same check.
 
 If a run prints `DDS threads still alive at session end`, a test leaked an rclpy node or context. Fix that test's teardown; the repo-root `conftest.py` already shuts rclpy down at session end.
 
@@ -111,7 +113,7 @@ Run it before merging anything that touches the kernel, the `panda_mobile` manif
 
 ## Lab HIL runners: none registered
 
-No self-hosted runner is registered for this repository, and none should be until the blocker below clears. The `[self-hosted, lab-<robot>]` labels in `tests/hil/` docstrings say where a gate would run, not a lane that exists. HIL runs by hand on the cell; every HIL file gates on an env var plus a live hardware probe and skips (never fails) off-rig.
+No self-hosted runner is registered for this repository, and none should be until the blocker below clears. The `[self-hosted, lab-<robot>]` labels in `tests/hil/` docstrings say where a gate would run, not a lane that exists. HIL runs by hand on the cell; without `--hil` ([development](development.md#hardware-in-the-loop)) every HIL file is skipped unimported; with it, each still gates on a live hardware probe and skips off-rig. No workflow passes `--hil`.
 
 **Why not.** A runner label is a routing request made by a workflow, not an access control. For `pull_request`, GitHub runs the workflow definition from the fork's ref, and this public repo has fork-reachable `pull_request` workflows (`dco`, `heavy-lanes`, `quality`, `test-ros2`, `test-selective`). A fork PR could add `runs-on: [self-hosted, lab-openarm]` with arbitrary steps and get code execution on the lab host: its SSH keys, `gh` credentials, LAN access to the robots and, for `lab-openarm`, the CAN buses of a powered arm. Safe triggers on the protected workflow do not help; the exposed asset is the runner.
 

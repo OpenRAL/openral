@@ -86,7 +86,7 @@ One line per module; per-robot detail lives in `robots/<id>/README.md` and
 
 **Asset fetchers** (pinned revisions, fail closed, nothing vendored when upstream has no licence)
 
-`_pinned_files.py`, `_pinned_clone.py`, `ros_package_overlay.py`, `_openarm_v2_assets.py`, `_openarm_description_assets.py`, `_anvil_openarm_v2_assets.py`, `_unitree_h2_assets.py`, `_galaxea_a1_assets.py`, `_makermods_metal_assets.py`, `_openamrobot_v2_assets.py`, `_openamrobot_platform_assets.py`, `_behavior_r1pro_assets.py`, `_robotwin_aloha_agilex_assets.py`, `_robosuite_assets.py`. Each backs an `assets:` scheme in `robot.yaml` (`rd:`, `gym_aloha:`, `openarm:`, `makermods:`, `behavior:`, `robotwin:`, `unitree:`, `galaxea:`, `file:`).
+`_pinned_files.py`, `ros_package_overlay.py`, `_openarm_v2_assets.py`, `_openarm_description_assets.py`, `_anvil_openarm_v2_assets.py`, `_unitree_h2_assets.py`, `_galaxea_a1_assets.py`, `_makermods_metal_assets.py`, `_openamrobot_v2_assets.py`, `_openamrobot_platform_assets.py`, `_behavior_r1pro_assets.py`, `_robotwin_aloha_agilex_assets.py`, `_robosuite_assets.py`. The git ones fetch through `openral_core.pinned_clone`. Each backs an `assets:` scheme in `robot.yaml` (`rd:`, `gym_aloha:`, `openarm:`, `makermods:`, `behavior:`, `robotwin:`, `unitree:`, `galaxea:`, `file:`).
 
 ## Supported robots
 
@@ -328,7 +328,7 @@ parameters and topic names.
   echo-current-pose skill, catching joint-indexing, units, lifecycle and
   aggregator breaks that per-robot tests miss. `just hal-twin-sweep` runs both
   sim suites with the ROS pytest-plugin workaround set.
-- HIL: `tests/hil/test_<robot>.py`, run by hand on the cell and skipped off-rig
+- HIL: `tests/hil/test_<robot>.py`, run by hand on the cell with `just hil <robot>`, skipped otherwise
   ([development](../../docs/contributing/development.md#hardware-in-the-loop)).
   The bridge `tests/hil/_ros_control_transport.py` raises at import without
   `rclpy`, so HIL tests guard with `importlib.util.find_spec("rclpy")`. The

@@ -96,17 +96,26 @@ def _ros2_control_adapters() -> list[str]:
     their own (openamrobot_v2's arm part is ``OpenArmRealHAL``, the ``openarm`` case here),
     and its merged stop by ``tests/sim/test_openamrobot_v2_lift_ros2_control.py`` against a
     real ``controller_manager``.
+
+    Nor is ``UnitreeHgRealHAL`` (g1, h2): it streams to NVIDIA's S0 chain, not to
+    trajectory controllers, and its stop swaps that chain for ``freeze_controller``
+    instead of leaving everything inactive.
+    ``tests/integration/test_unitree_real_hal_ros2_control_live.py`` proves that stop on
+    the real chain, which needs isaac_ros_deploy built.
     """
     from openral_core import RobotDescription
     from openral_hal.composed import ComposedHAL
     from openral_hal.ros_control_transport import RosControlDrivable
+    from openral_hal.unitree_real import UnitreeHgRealHAL
 
     out: list[str] = []
     for path in sorted(_REPO_ROOT.glob("robots/*/robot.yaml")):
         if not RobotDescription.from_yaml(str(path)).hal.real or path.parent.name in _SIM_ONLY:
             continue
         hal = _real_hal(path.parent.name)
-        if isinstance(hal, RosControlDrivable) and not isinstance(hal, ComposedHAL):
+        if isinstance(hal, RosControlDrivable) and not isinstance(
+            hal, ComposedHAL | UnitreeHgRealHAL
+        ):
             out.append(path.parent.name)
     return out
 

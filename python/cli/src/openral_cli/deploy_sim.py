@@ -55,7 +55,12 @@ from typing import TYPE_CHECKING, Final
 
 import typer
 import yaml
-from openral_core import POLICY_KINDS, ROS_WRAPPER_KINDS, EmbodimentKind
+from openral_core import (
+    POLICY_KINDS,
+    ROS_WRAPPER_KINDS,
+    EmbodimentKind,
+    commercial_deployment_from_env,
+)
 from openral_core.exceptions import ROSCapabilityMismatch, ROSConfigError, ROSRuntimeError
 from openral_core.gpu import detect_gpu_vram_gb
 from pydantic import ValidationError
@@ -946,6 +951,8 @@ def _memory_bundle_launch_args(memory_dir: str) -> list[str]:
 # the deploy pairs with a VLA when nothing names one. Mirrors the reasoner's
 # launch default (``rskills/robometer-4b/rskill.yaml``, deploy_e2e.launch.py).
 _DEFAULT_REWARD_RSKILL_DIR = "robometer-4b"
+# The launch's own scene-VLM default (deploy_e2e.launch.py), when no manifest is named.
+_DEFAULT_SCENE_VLM_DIR = "qwen35-4b-nf4"
 
 
 def _detect_gpu_free_vram_gb() -> float:
@@ -965,7 +972,7 @@ def _capability_matched_manifests(
     repo_root: Path,
     description: RobotDescription,
     *,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> list[RSkillManifest]:
     """In-tree rSkill manifests that match this robot's reasoner palette.
 
@@ -997,6 +1004,29 @@ def _capability_matched_manifests(
     )
     matched = set(palette.execute_rskill_ids)
     return [m for m in manifests if m.name in matched]
+
+
+def _refuse_unlicensed_perception(manifests: Iterable[str | Path]) -> None:
+    """Refuse the launch when a perception rSkill's license bars this deployment.
+
+    Each node checks the same license when it loads, but only once the graph is up: it
+    would then run without its eyes or its reward while the operator reads the log.
+
+    Args:
+        manifests: The manifest of every detector, locator, segmenter, scene VLM and
+            reward monitor the launch starts. A path that does not exist is left to the
+            launch, which names it.
+
+    Raises:
+        ROSConfigError: A commercial deployment may not load one of the weights.
+    """
+    if not commercial_deployment_from_env():
+        return
+    from openral_rskill.loader import check_deployment_license, parse_rskill_manifest
+
+    for path in manifests:
+        if path and Path(path).is_file():
+            check_deployment_license(parse_rskill_manifest(path))
 
 
 def _resolve_reward_monitor_manifest(
@@ -1109,7 +1139,7 @@ def _preflight_reward_vram_fit(  # noqa: PLR0912, PLR0915  # reason: linear per-
     description: RobotDescription,
     reward_manifest_path: str,
     gpu_budget_gb: float,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> list[str]:
     """Fail fast before launch when the reward model would leave nothing runnable.
 
@@ -1345,6 +1375,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
             "parallel `openral deploy sim` harnesses only."
         )
 
+    commercial_deployment_from_env()  # a value that is neither yes nor no stops here
     try:
         deploy_scene = DeployScene.from_yaml(str(config)) if config is not None else None
     except ValidationError as exc:
@@ -2319,6 +2350,15 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
         argv_template.append(f"{field}:={static_geometry.resolve()}")
     # Vision attachment leg: forwarded only when enabled, so a scene without it composes
     # exactly as before. The launch couples it to the kernel's attached check.
+    perception_manifests: list[str | Path] = [
+        resolved_object_detector_manifest,
+        *resolved_object_detector_locators,
+        resolved_reward_monitor_manifest,
+    ]
+    if enable_scene_vlm:
+        perception_manifests.append(
+            scene_vlm_manifest or repo_root / "rskills" / _DEFAULT_SCENE_VLM_DIR / "rskill.yaml"
+        )
     if vision_leg is not None and vision_leg.enabled:
         segmenter_manifest = Path(vision_leg.segmenter_manifest)
         if _is_rskill_alias(vision_leg.segmenter_manifest):
@@ -2331,6 +2371,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
                 if beside_scene is not None and beside_scene.exists()
                 else repo_root / segmenter_manifest
             )
+        perception_manifests.append(segmenter_manifest)
         argv_template.extend(
             [
                 "enable_vision_attachment:=true",
@@ -2492,6 +2533,7 @@ def resolve_launch_invocation(  # noqa: PLR0912, PLR0915  # reason: a flat resol
     if scene_yaml is not None:
         argv_template.append(f"deploy_config:={Path(scene_yaml).resolve()}")
 
+    _refuse_unlicensed_perception(perception_manifests)
     return LaunchInvocation(
         robot_id=robot_id,
         robot_yaml=robot_yaml,
@@ -3903,11 +3945,13 @@ def _preflight_preload_rskill(
             allows, matching its palette preflight. ``deploy run`` never does.
 
     Raises:
-        typer.Exit: The policy does not import (and was not installed).
+        typer.Exit: The policy does not import (and was not installed), or its weights'
+            license bars this commercial deployment.
     """
     if not preload_rskill_id:
         return
     from openral_rskill.loader import (
+        check_deployment_license,
         intree_repo_root,
         load_rskill_manifest,
         manifest_paths_by_name,
@@ -3940,6 +3984,11 @@ def _preflight_preload_rskill(
             f"resolve ({exc}); launching anyway — the runner will report the same failure."
         )
         return
+    try:
+        check_deployment_license(manifest)
+    except ROSConfigError as exc:
+        _console.print(f"[red]refusing to launch:[/red] preload rSkill: {exc}")
+        raise typer.Exit(code=1) from exc
     ok, reason = can_import_policy_manifest(manifest)
     if ok:
         return
@@ -3967,7 +4016,7 @@ def _preflight_palette_deps(  # noqa: PLR0912, PLR0915  # reason: linear flow �
     *,
     repo_root: Path,
     robot_yaml: Path,
-    commercial_deployment: bool = False,
+    commercial_deployment: bool | None = None,
 ) -> None:
     """Prompt to install missing extras before the reasoner palette empties.
 
@@ -4404,7 +4453,9 @@ def deploy_sim_command(  # noqa: PLR0915  # reason: linear resolve → print →
             "open-vocabulary LocateAnything VLM sidecar; runtime:onnx uses "
             "RT-DETR. A manifest path auto-enables the detector leg (no ONNX "
             "file needed). The VLM sidecar needs an isolated transformers==4.57.1 "
-            "venv (OPENRAL_LOCATEANYTHING_SIDECAR_VENV) + OPENRAL_ALLOW_NONCOMMERCIAL=1."
+            "venv (OPENRAL_LOCATEANYTHING_SIDECAR_VENV). Its weights are non-commercial: "
+            "with OPENRAL_COMMERCIAL_DEPLOYMENT=1 it also needs "
+            "OPENRAL_ALLOW_NONCOMMERCIAL=1."
         ),
     ),
     object_detector_query: str | None = typer.Option(

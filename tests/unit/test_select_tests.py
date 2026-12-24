@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import fnmatch
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,10 +31,12 @@ _spec.loader.exec_module(select_tests)
 
 CONFIG = select_tests.load_config(REPO_ROOT / "tools" / "test_selection.toml")
 
-# openral_state_adapter is a real leaf package (depends only on openral_core;
-# nothing in the workspace depends back on it) — used as the "leaf change"
-# fixture below.
+# openral_state_adapter is a real leaf of the python/ workspace (depends only on
+# openral_core; only the ROS runner imports it) — the "leaf change" fixture below.
 _LEAF_PACKAGE_FILE = "python/state_adapter/src/openral_state_adapter/core.py"
+
+# The path literals below make this file a test that "names" most changed paths.
+_THIS_FILE = "tests/unit/test_select_tests.py"
 
 
 def test_config_has_blast_radius_and_ignores() -> None:
@@ -59,18 +63,16 @@ def test_transitive_dependents_includes_chain() -> None:
     assert affected == {"openral_core", "openral_hal", "openral_runner"}
 
 
-def test_leaf_package_selects_only_its_own_tests() -> None:
+def test_leaf_package_selects_its_tests_and_its_importers() -> None:
     result = select_tests.select(REPO_ROOT, [_LEAF_PACKAGE_FILE], CONFIG)
     assert not result.full_run
-    assert result.affected_packages == ["openral_state_adapter"]
-    # state_adapter has no other package depending on it, so the blast radius
-    # stays narrow: its own package tests dir plus the one top-level unit test
-    # that imports it directly (unlike test_core_change_fans_out_widely below).
-    assert result.targets == [
-        "python/state_adapter/tests",
-        "tests/unit/test_manifest_registry_ids.py",
-        "tests/unit/test_state_adapter_input_readiness.py",
-    ]
+    assert "python/state_adapter/tests" in result.targets
+    assert "tests/unit/test_manifest_registry_ids.py" in result.targets
+    # The ROS runner imports it, which no pyproject declares.
+    assert "openral_rskill_ros" in result.affected_packages
+    assert "packages/openral_rskill_ros/test" in result.targets
+    assert "openral_hal" not in result.affected_packages
+    assert "tests/unit" not in result.targets
 
 
 def test_core_change_forces_full_run() -> None:
@@ -98,19 +100,148 @@ def test_blast_radius_forces_full_run() -> None:
     result = select_tests.select(REPO_ROOT, ["pyproject.toml"], CONFIG)
     assert result.full_run
     assert result.full_run_reason is not None
-    assert result.targets == []
+
+
+def test_a_full_run_covers_every_test_in_the_repo() -> None:
+    """A full run used to run ``tests/unit`` only: less than a wide selection."""
+    result = select_tests.select(REPO_ROOT, ["uv.lock"], CONFIG)
+    tracked = subprocess.run(
+        ["git", "ls-files", "*/test_*.py"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert len(tracked) > 900
+    roots = tuple(f"{root}/" for root in result.targets)
+    # cpp/**/test/launch runs under launch_testing, from test-ros2's ctest.
+    missed = [p for p in tracked if not p.startswith((*roots, "cpp/"))]
+    assert not missed
+    for path in ("python/hal/tests/", "packages/openral_safety/test/", "tests/sim/"):
+        assert path.startswith(roots)
+
+
+def test_ci_runs_a_full_run_through_the_selected_targets() -> None:
+    """One job runs both, so its command cannot fall behind the selector again."""
+    jobs = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/test-selective.yml").read_text(encoding="utf-8")
+    )["jobs"]
+    assert set(jobs) == {"select", "core_selected", "select-and-test"}
+    assert jobs["core_selected"]["if"] == "needs.select.outputs.any == 'true'"
+    shards = [s for s in jobs["core_selected"]["strategy"]["matrix"]["shard"] if s != "isolated"]
+    pick = next(s for s in jobs["core_selected"]["steps"] if s.get("id") == "shard")["run"]
+    assert f"NR % {len(shards)} == k" in pick
+    # 132 files in a shard took up to 12.3 of its 15 minutes: add shards before that returns.
+    tracked = subprocess.run(
+        ["git", "ls-files", "tests/*/test_*.py", "python/*/test_*.py", "packages/*/test_*.py"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert len(tracked) / len(shards) <= 100
 
 
 def test_doc_only_change_selects_nothing() -> None:
     result = select_tests.select(REPO_ROOT, ["docs/architecture/repo-map.md"], CONFIG)
     assert not result.full_run
-    assert result.targets == []
+    assert set(result.targets) <= {_THIS_FILE}
 
 
-def test_cpp_change_is_ignored_by_python_selector() -> None:
+def test_cpp_change_selects_only_the_tests_that_read_cpp() -> None:
     result = select_tests.select(REPO_ROOT, ["cpp/openral_safety_kernel/src/kernel.cpp"], CONFIG)
     assert not result.full_run
-    assert result.targets == []
+    # It compares the kernel's C++ defaults with their Python copies.
+    assert "tests/unit/test_perception_caps_mirror.py" in result.targets
+    assert len(result.targets) < 20
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "deployments/new_cell.yaml",
+        "brand_new_dir/model.bin",
+        "packages/openral_new_pkg/package.xml",  # several [guards] match it; none observes it
+    ],
+)
+def test_a_path_nothing_observes_forces_a_full_run(changed: str) -> None:
+    config = CONFIG.model_copy(update={"extra_triggers": {}})
+    named = select_tests.map_test_path_parts(REPO_ROOT)
+    named.pop(_THIS_FILE)
+    assert not select_tests.find_tests_naming_path(changed, named)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(select_tests, "map_test_path_parts", lambda _root: named)
+        result = select_tests.select(REPO_ROOT, [changed], config)
+    assert result.full_run
+    assert result.full_run_reason == f"unattributed change: {changed}"
+    assert result.requirement_targets, "lanes are expanded too (issue #163)"
+
+
+@pytest.mark.parametrize(
+    ("changed", "reader"),
+    [
+        # Imports of a ROS package from the shared tests/ tree.
+        (
+            "packages/openral_safety/openral_safety/envelope_loader.py",
+            "tests/unit/test_envelope_loader.py",
+        ),
+        (
+            "packages/world_state/openral_world_state_ros/lifecycle_node.py",
+            "tests/integration/test_attachment_state_forwarded_at_once.py",
+        ),
+        # The IDL: text readers and importers of the generated module.
+        ("packages/msgs/msg/SafetyStatus.msg", "tests/unit/test_safety_status_msg.py"),
+        ("packages/msgs/msg/FailureTrigger.msg", "tests/unit/test_failure_bus_idl_mirror.py"),
+        # A launch file, a C++-only package, a script, a Dockerfile, a benchmark suite,
+        # a JSON fixture, a workflow: read by path, imported by nothing.
+        (
+            "packages/openral_rskill_ros/launch/deploy_e2e.launch.py",
+            "tests/unit/test_deploy_e2e_kernel_link_names.py",
+        ),
+        ("scripts/ros_live_tests.sh", "tests/unit/test_ros_live_targets.py"),
+        ("scripts/install.sh", "tests/unit/test_install_cli.py"),
+        ("docker/inference/Dockerfile.x86", "tests/unit/test_installer_pins.py"),
+        ("benchmarks/libero_spatial.yaml", "tests/unit/test_benchmark_schemas.py"),
+        (".github/workflows/dco.yml", "tests/unit/test_lockstep_versions.py"),
+        # A robot manifest reaches the kernel suites that load it, not only tests/unit.
+        (
+            "robots/panda_mobile/robot.yaml",
+            "tests/sim/safety/test_kernel_graded_scaling_approach.py",
+        ),
+        ("robots/so101_follower/robot.yaml", "python/core/tests/test_asset_resolution.py"),
+        ("scenes/deploy/g1_vln.yaml", "tests/unit/test_all_manifests_validate.py"),
+        ("benchmarks/aloha.yaml", "tests/unit/test_cli_benchmark_run_dry_run.py"),
+        # Rules over a whole tree: the file that breaks one is seldom one its test names.
+        ("packages/openral_hal_node/package.xml", "tests/unit/test_ros_launch_dependencies.py"),
+        (
+            "packages/openral_foxglove_bringup/openral_foxglove_bringup/layout.py",
+            "tests/unit/test_dds_scope_guard.py",
+        ),
+        ("python/hal/pyproject.toml", "tests/unit/test_installer_pins.py"),
+        ("python/sim/src/openral_sim/policies/act.py", "tests/unit/test_wheel_self_contained.py"),
+        ("cpp/opentelemetry_cpp_vendor/package.xml", "tests/unit/test_ros_launch_dependencies.py"),
+        (
+            "packages/openral_hal_unitree/config/h2/policies/agile_velocity.yaml",
+            "tests/unit/test_real_hal_estop_fleet_conformance.py",
+        ),
+        # A README is inert unless a test reads it.
+        ("python/core/README.md", "tests/unit/test_check_import_contract.py"),
+        ("python/core/README.md", "tests/unit/test_git_source_pins.py"),
+        ("tests/unit/test_a_new_ros_test.py", "tests/unit/test_ros_live_targets.py"),
+    ],
+)
+def test_a_changed_path_selects_the_tests_that_read_it(changed: str, reader: str) -> None:
+    result = select_tests.select(REPO_ROOT, [changed], CONFIG)
+    assert not result.full_run, result.full_run_reason
+    assert any(reader == tgt or reader.startswith(f"{tgt}/") for tgt in result.targets)
+
+
+def test_every_configured_target_exists() -> None:
+    """A renamed test would leave its trigger selecting nothing."""
+    targets = {
+        t for table in (CONFIG.extra_triggers, CONFIG.guards) for ts in table.values() for t in ts
+    }
+    assert not [target for target in sorted(targets) if not (REPO_ROOT / target).exists()]
 
 
 def test_unattributed_python_source_forces_full_run() -> None:
@@ -143,7 +274,8 @@ def test_deleted_test_file_is_not_emitted_as_target() -> None:
     assert not (REPO_ROOT / rel).exists()
     result = select_tests.select(REPO_ROOT, [rel], CONFIG)
     assert not result.full_run
-    assert result.targets == []
+    assert rel not in result.targets
+    assert all((REPO_ROOT / target).exists() for target in result.targets)
 
 
 def test_ros_package_change_selects_its_test_dir() -> None:
@@ -157,7 +289,7 @@ def test_ros_package_change_selects_its_test_dir() -> None:
 
 def test_fixture_change_triggers_loader_test() -> None:
     result = select_tests.select(REPO_ROOT, ["scenes/kitchen/pick.yaml"], CONFIG)
-    assert "tests/unit/test_examples_sim_configs_load.py" in result.targets
+    assert "tests/unit" in result.targets, "every loader of a scene is a unit test"
 
 
 def test_aloha_sim_test_selects_sim_dependency_lane() -> None:
@@ -239,7 +371,6 @@ def test_full_run_still_reports_isolated_targets() -> None:
     result = select_tests.select(REPO_ROOT, ["pyproject.toml"], CONFIG)
     assert result.full_run
     assert _FORK_TEST in result.isolated_targets
-    assert result.targets == []
 
 
 def test_unrelated_change_does_not_isolate_fork_test() -> None:

@@ -128,15 +128,18 @@ Some adapters quantize only part of the tree. GR00T reads `quantize_scope` from
 
 ```yaml
 quantization:
-  dtype: "bf16"              # what the checkpoint ships as
+  dtype: "fp32"              # GR00T's only unpacked load path
   backend: "pytorch"
   extra:
+    stored_dtype: "bf16"     # what the checkpoint stores
     quantize_scope: "model"  # whole model, not just the VLM backbone
+  variants:
+    int4: {}                 # packed on load, with Pro
+  pro_default: "int4"
 ```
 
-Scope has no runtime override. A GR00T skill that is stored (and named) `…-bf16`
-but NF4-packed on load declares `dtype: "int4"` with
-`extra: {stored_dtype: "bf16"}`.
+Scope has no runtime override. `rskills/gr00t-n17-libero` is a complete manifest of
+this shape.
 
 ### On-line vs pre-quantized
 
@@ -170,9 +173,10 @@ upload-only, with no runtime fast path), `--min-params`, `--skip-upload` (run
 the quantization with no token or upload), `--loader`, `--trust-remote-code`.
 The tool is Hub-mutating and is not part of CI.
 
-Then point the manifest's `weights_uri` at the new repo and set
-`quantization.dtype` to match. The repo id's last segment carries the dtype
-(`…-nf4`, `…-int8`); see the
+Then declare the pack as a variant: set `quantization.variants.int4.weights_uri` to
+the pack's repo, pinned to its full commit sha. Leave `quantization.dtype` and the
+top-level `weights_uri` on the open default (`fp32`, `fp16` or `bf16`). The precision
+is not part of the rSkill id; see the
 [naming convention](write-and-publish-an-rskill.md#naming-convention).
 
 Some checkpoints ship as a transformers-native pre-quantized layout with an

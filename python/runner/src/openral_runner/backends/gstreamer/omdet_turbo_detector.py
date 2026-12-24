@@ -260,13 +260,13 @@ class OmDetTurboDetector:
         else:
             self._device = self._device_pref
         # A pinned ``repo@sha`` source: HF wants the SHA as ``revision=``, not in the id.
-        from openral_rskill import split_repo_revision  # noqa: PLC0415
+        from openral_rskill import split_repo_revision_or_main  # noqa: PLC0415
 
-        repo, rev = split_repo_revision(self._weights_source)
+        repo, rev = split_repo_revision_or_main(self._weights_source, what="OmDet-Turbo")
         self._processor = AutoProcessor.from_pretrained(  # type: ignore[no-untyped-call]  # reason: transformers ships AutoProcessor.from_pretrained unannotated
-            repo, revision=rev or "main"
+            repo, revision=rev
         )
-        model = AutoModelForZeroShotObjectDetection.from_pretrained(repo, revision=rev or "main")
+        model = AutoModelForZeroShotObjectDetection.from_pretrained(repo, revision=rev)
         self._fit_timm_backbone_to_processor(model)
         self._model = model.to(self._device).eval()
 

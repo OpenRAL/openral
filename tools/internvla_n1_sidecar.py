@@ -23,8 +23,8 @@ Usage::
 CLAUDE.md compliance:
 * Real upstream code in a real subprocess — no mocks (§1.11).
 * transformers-pin isolation is the sanctioned sidecar pattern (§3).
-* The CC-BY-NC-SA weight-license guard is enforced by the RSkillManifest
-  loader (``OPENRAL_ALLOW_NONCOMMERCIAL=1``), not here (§1.9).
+* The CC-BY-NC-SA weight-license guard (§1.9) is not here: ``openral rskill install``
+  and a commercial deployment enforce it; ``openral sim run`` does not.
 """
 
 from __future__ import annotations

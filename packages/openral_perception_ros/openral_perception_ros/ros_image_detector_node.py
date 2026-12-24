@@ -357,6 +357,7 @@ def _detector_node_class() -> type:
     process. Nothing ROS is imported until this is called.
     """
     from openral_msgs.msg import PromptStamped
+    from openral_observability import log_lifecycle_errors
     from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
     from rclpy.qos import (
         QoSDurabilityPolicy,
@@ -448,6 +449,7 @@ def _detector_node_class() -> type:
             # locate_in_view service); resolved from the manifest at on_configure.
             self._wiring: Any = None
 
+        @log_lifecycle_errors
         def on_configure(self, state: LifecycleState) -> TransitionCallbackReturn:
             """Wire cameras, publisher, subscriptions and the service (no GPU yet)."""
             del state
@@ -565,6 +567,7 @@ def _detector_node_class() -> type:
             )
             return TransitionCallbackReturn.SUCCESS
 
+        @log_lifecycle_errors
         def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
             """Build (load) the detector backend — acquires GPU VRAM."""
             gp = self.get_parameter

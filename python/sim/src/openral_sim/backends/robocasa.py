@@ -1,11 +1,10 @@
 """RoboCasa scene adapter -- MuJoCo kitchen tasks via robosuite + robocasa.
 
 The RoboCasa backend is opt-in via the ``robocasa`` dependency
-group (`just sync --all-packages --group robocasa` + a manual ``uv pip install
-"robocasa @ git+https://github.com/robocasa/robocasa.git"`` per
-``pyproject.toml`` comments). Without it this module still imports
-cleanly but the scene factories raise a typed ``ROSConfigError``
-with the install hint.
+group (``just sync --all-packages --group robocasa``). The robocasa fork itself is
+cloned at a pinned commit and installed editable on first use
+(``openral_sim._deps.ensure_backend_deps``). When that fails, the scene factories
+raise a typed ``ROSConfigError`` with the commands to finish by hand.
 
 Scene-id conventions
 --------------------

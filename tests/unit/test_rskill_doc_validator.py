@@ -312,6 +312,16 @@ def test_template_substring_in_source_repo_blocks_publish(tmp_path: Path) -> Non
     assert any(i.field == "manifest.source_repo" for i in report.errors)
 
 
+def test_template_substring_in_processors_blocks_publish(tmp_path: Path) -> None:
+    skill_dir, manifest = _write_skill_dir(tmp_path)
+    assert manifest.processors is not None
+    left = manifest.processors.model_copy(
+        update={"preprocessor_uri": "hf://TEMPLATE_ORG/TEMPLATE_ID/policy_preprocessor.json"}
+    )
+    report = validate_rskill_docs(skill_dir, manifest.model_copy(update={"processors": left}))
+    assert [i.field for i in report.errors] == ["manifest.processors.preprocessor_uri"]
+
+
 # ── format_report ───────────────────────────────────────────────────────────
 
 

@@ -185,7 +185,7 @@ def _check_conflicts(group: str, already_installed: frozenset[str]) -> None:
                     f"Cannot install `{group}` — mutually exclusive with already-"
                     f"installed group(s): {others}. "
                     f"Use a separate venv (`uv venv .venv-{group}`) for the other "
-                    f"group, or `openral install --force {group}` to override."
+                    f"group, or `openral install {group} --force` to override."
                 )
 
 
@@ -206,20 +206,23 @@ def _detect_installed_groups(python: str) -> frozenset[str]:
     Returns:
         Frozen set of group names detected as installed.
     """
+    # Normalised names (PEP 503). Never `lerobot` (every policy group has it) or `robosuite`
+    # (LIBERO pins its own).
     sentinels = {
         "sim": "gym-aloha",
-        "libero": "lerobot",
-        "metaworld": "lerobot",
+        "libero": "hf-libero",
+        "metaworld": "metaworld",
         "maniskill3": "mani-skill",
         "simpler-env": "mani-skill",
-        "robocasa": "robosuite",
+        "robocasa": "robosuite-models",
         "rldx": "pyzmq",
     }
     probe = (
-        "import importlib.metadata as m, json, sys; "
-        "names = {d.metadata['Name'].lower() for d in m.distributions() "
+        "import importlib.metadata as m, json, re; "
+        # PEP 503: the wheels call themselves hf_libero and robosuite_models.
+        "names = {re.sub(r'[-_.]+', '-', d.metadata['Name']).lower() for d in m.distributions() "
         "if d.metadata and d.metadata['Name']}; "
-        f"print(json.dumps([k for k,v in {sentinels!r}.items() if v.lower() in names]))"
+        f"print(json.dumps([k for k,v in {sentinels!r}.items() if v in names]))"
     )
     try:
         out = subprocess.run(
@@ -342,6 +345,22 @@ def install_rldx(
 ) -> None:
     """Install the RLDX-1 sidecar client (pyzmq + msgpack)."""
     _install_group("rldx", force=force)
+
+
+@install_app.command("vla")
+def install_vla(
+    force: bool = typer.Option(False, "--force", help="Bypass conflict checks."),
+) -> None:
+    """Install the in-process VLA policy runtime a real robot needs (no simulator)."""
+    _install_group("vla", force=force)
+
+
+@install_app.command("behavior-groot")
+def install_behavior_groot(
+    force: bool = typer.Option(False, "--force", help="Bypass conflict checks."),
+) -> None:
+    """Install the BEHAVIOR-1K GR00T sidecar client (pyzmq + msgpack)."""
+    _install_group("behavior-groot", force=force)
 
 
 @install_app.command("ros")

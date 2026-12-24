@@ -2458,9 +2458,8 @@ if _ROS2_AVAILABLE:
             then resume, while ``RESTART_REQUIRED`` HALs (e.g. Galaxea A1,
             whose estop stops the entire ROS 1 sidecar) deliberately keep the
             latch — a full lifecycle restart with fresh alignment is the only
-            way back. The kernel's cooldown gate has already passed by the
-            time this fires (the dashboard publishes it only after estop_reset
-            returns success).
+            way back. The safety kernel publishes this itself when it accepts a
+            reset, so its cooldown gate has already passed.
 
             A half-staged slot group is dropped first, latched or not: a stop
             whose ``/openral/estop`` this node missed must not leave one behind

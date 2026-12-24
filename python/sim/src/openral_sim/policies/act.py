@@ -42,7 +42,7 @@ from openral_rskill._vla_core import (
     run_inference,
     to_numpy_action,
 )
-from openral_rskill.backend_registry import maybe_attach_pro_hooks, resolve_pro_module
+from openral_rskill.backend_registry import load_pro_module, maybe_attach_pro_hooks
 
 from openral_sim._quantization import require_supported_dtype, resolve_quant_plan
 from openral_sim.policies._processors import require_norm_stats
@@ -277,7 +277,7 @@ def _maybe_build_act_nvmm(
     (``tools/export_act_onnx.py --preprocess device``) — is built/cached from the
     ONNX and handed to the ``act_nvmm`` Pro module's ``ActNvmmExecutor``. That
     class lives in the private OpenRAL Pro TRT package, NOT in this repo; it is
-    resolved by logical name through ``resolve_pro_module``.
+    resolved by logical name through ``load_pro_module``.
     Missing deps / no device ONNX → ``None`` so the host path runs; a genuine
     build failure propagates (§1.4, no silent fallback).
     """
@@ -293,16 +293,15 @@ def _maybe_build_act_nvmm(
         return None
     try:
         import tensorrt  # noqa: F401  # reason: probe for the device path
-
-        act_nvmm = resolve_pro_module("act_nvmm")
-        act_trt = resolve_pro_module("act_trt")
-        trt_runtime = resolve_pro_module("runtime_tensorrt")
-        smolvla_trt = resolve_pro_module("smolvla_trt")
     except ImportError:
-        _log.info("act_nvmm.unavailable", reason="tensorrt/deps absent — host path")
+        _log.info("act_nvmm.unavailable", reason="tensorrt absent — host path")
         return None
+    act_nvmm, _ = load_pro_module("act_nvmm")
+    act_trt, _ = load_pro_module("act_trt")
+    trt_runtime, _ = load_pro_module("runtime_tensorrt")
+    smolvla_trt, _ = load_pro_module("smolvla_trt")
     if act_nvmm is None or act_trt is None or trt_runtime is None or smolvla_trt is None:
-        _log.info("act_nvmm.unavailable", reason="openral-pro-trt not installed — host path")
+        _log.info("act_nvmm.unavailable", reason="openral-pro-trt absent or unusable — host path")
         return None
 
     onnx_path = act_trt.ensure_act_onnx(repo_id, onnx_uri=device_onnx)
@@ -397,6 +396,7 @@ def _build_act(env_cfg: Any) -> _ACTAdapter:
             "act",
             policy,
             repo_id=repo_id,
+            revision=revision,
             onnx_uri=onnx_uri if isinstance(onnx_uri, str) else None,
             device=device,
         )

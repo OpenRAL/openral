@@ -1,4 +1,4 @@
-"""Pytest-wide setup: deterministic, color-free console output.
+"""Pytest-wide setup: the ``--hil`` option and deterministic, color-free console output.
 
 The CLI uses Rich's ``Console()``, whose color/highlight behavior depends on
 ambient env (``COLORTERM``, ``FORCE_COLOR``, terminal detection, ...). That
@@ -11,6 +11,8 @@ instances into plain mode before tests run.
 from __future__ import annotations
 
 import os
+
+import pytest
 
 os.environ["NO_COLOR"] = "1"
 os.environ["TERM"] = "dumb"
@@ -35,3 +37,16 @@ def _neuter_rich_console() -> None:
 
 
 _neuter_rich_console()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """``--hil``: the only way to run ``tests/hil`` (its conftest skips the files without it).
+
+    An option, not a variable: it is typed for one command and cannot stay exported in the
+    shell of a lab host.
+    """
+    parser.addoption(
+        "--hil",
+        action="store_true",
+        help="run the hardware tests in tests/hil: they connect to a real robot and can move it",
+    )

@@ -131,6 +131,8 @@ The RT-DETR rSkills are Apache-2.0 and runnable on any camera-equipped embodimen
 
 [`open-vision-banana-4b`](https://github.com/OpenRAL/openral/tree/master/rskills/open-vision-banana-4b/) is an on-demand referring-segmentation locator: [Open Vision Banana](https://openvisionbanana.github.io/) 4B zero-shot (FLUX.2 [klein] fine-tuned to paint perception answers), selected by `detector.engine: ovb_sidecar`. The query becomes OVB's referring-segmentation prompt; the sidecar (`tools/ovb_sidecar.py`, `diffusers==0.39.0` + `transformers==4.57.6`) paints the matching region, and `OpenVisionBananaDetector` decodes it into one box per connected region. The rSkill defaults to 1 step at 224 px (median 2.04 s per query on Jetson AGX Orin with live ZED-M frames; upstream's 28 steps at 1024 px took 200 s), so it is on-demand only. Weights are FLUX Non-Commercial (`flux_non_commercial`, gated by `OPENRAL_ALLOW_NONCOMMERCIAL=1`); the detector node needs the `ovb` dependency group. OVB's relative depth output is not used.
 
+An OmDet-Turbo, SAM 2 or SAM 3 `weights_uri` without an `@<sha>` still loads, from the repo's moving `main`, and logs an `rskill.unpinned_weights` warning; every in-tree manifest pins one.
+
 LocateAnything is NVIDIA non-commercial and ships as a PyTorch/custom-code artifact: bf16 from the upstream by default, plus an NF4 `int4` variant pack (OpenRAL Pro). Its executable `weights_uri` (and the variant's) must pin an immutable HF revision; the sidecar rejects unpinned custom code. Because its custom code needs `transformers==4.57.1` (incompatible with the runtime's `transformers>=5`), it runs **out-of-process** in an isolated venv (`tools/locateanything_sidecar.py`) and is driven by the `LocateAnythingDetector` backend over ZMQ — the `DetectorTier.VLM_SIDECAR` path selected for `runtime: pytorch` detector manifests. The detector-node side needs the `pyzmq` + `msgpack` client from the `locateanything` dependency group.
 
 `omdet-turbo-indoor` / `omdet-turbo-locator` / `sam3-locator` / `sam3-continuous` run in-process under the runtime's own `transformers` (no sidecar). `torch` + `transformers` come from the `omdet` group (`just sync --group omdet`). The continuous detector evaluates its fixed manifest `labels` on every frame; it does not subscribe to `/openral/perception/detector_query`.
@@ -241,7 +243,8 @@ sensors_required:
 
 ## License notes
 
-See [CLAUDE.md §3](https://github.com/OpenRAL/openral/blob/master/CLAUDE.md) for the full VLA license matrix. Key restrictions:
+See the [VLA license matrix](vla_compatibility.md#7-vla-license-matrix) for each VLA family's license, posture value and opt-in variable. `OPENRAL_ALLOW_NONCOMMERCIAL=1` acknowledges research use of non-commercial weights. `openral rskill install` (unless given `--non-commercial`) and the depth-estimator sidecar always require it for them; the deploy graph (skill runner, detectors, segmenters, scene VLM, reward monitor) requires it when `OPENRAL_COMMERCIAL_DEPLOYMENT=1` (`1`/`true`/`yes`/`on`; a value that is neither yes nor no is refused), and `openral deploy` checks every perception skill it is about to start, before the graph comes up; `openral sim run` and `openral benchmark` do not check it. Key restrictions:
+
 - **GR00T-based checkpoints** — license is version-specific: N1/N1.5/N1.6 are NVIDIA OneWay Noncommercial (`nvidia_non_commercial`; requires `OPENRAL_ALLOW_NONCOMMERCIAL=1`); N1.7+ are NVIDIA Open Model License (`nvidia_open_model`, commercial OK).
 - **LocateAnything-3B** — NVIDIA License, non-commercial research/evaluation; private HF rSkill, requires `OPENRAL_ALLOW_NONCOMMERCIAL=1` and remote-code acceptance.
 - **π0 / π0.5 weights** — permissive research (not full Apache-2.0 for commercial deployment).

@@ -14,11 +14,18 @@ unit tier; that is the integration tier's job (see
 
 from __future__ import annotations
 
+import venv
 from pathlib import Path
 
 import pytest
 import tomllib
-from openral_cli.install import _CONFLICTS, _GROUPS, _check_conflicts, install_app
+from openral_cli.install import (
+    _CONFLICTS,
+    _GROUPS,
+    _check_conflicts,
+    _detect_installed_groups,
+    install_app,
+)
 from openral_cli.main import (
     _dispatch_repl_line,
     _path_completer,
@@ -110,6 +117,54 @@ class TestInstallConflictGuard:
         _check_conflicts("sim", frozenset({"libero", "metaworld"}))
 
 
+class TestInstalledGroupDetection:
+    """The probe on a real interpreter whose site-packages hold real dist metadata.
+
+    The names are the ones the wheels carry in METADATA (hf-libero 0.1.4 says
+    ``hf_libero``), not the ones used to install them.
+    """
+
+    @staticmethod
+    def _detect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *dists: str) -> frozenset[str]:
+        for name in dists:
+            info = tmp_path / f"{name.replace('-', '_')}-1.0.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+        bare = tmp_path / "venv"
+        venv.create(bare, with_pip=False)
+        return _detect_installed_groups(str(bare / "bin" / "python"))
+
+    def test_the_policy_runtime_alone_is_not_libero(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `sim` and `vla` install lerobot too, so RoboCasa must still install after them.
+        found = self._detect(tmp_path, monkeypatch, "lerobot", "gym-aloha")
+        assert found == {"sim"}
+        _check_conflicts("robocasa", found)
+
+    def test_libero_does_not_conflict_with_itself(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        found = self._detect(tmp_path, monkeypatch, "lerobot", "hf_libero", "robosuite")
+        assert found == {"libero"}
+        _check_conflicts("libero", found)
+        with pytest.raises(ROSConfigError):
+            _check_conflicts("robocasa", found)
+
+    def test_robocasa_refuses_libero(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        found = self._detect(tmp_path, monkeypatch, "lerobot", "robosuite", "robosuite_models")
+        assert found == {"robocasa"}
+        with pytest.raises(ROSConfigError):
+            _check_conflicts("libero", found)
+
+    def test_every_other_sentinel_is_found_under_its_real_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        found = self._detect(tmp_path, monkeypatch, "mani_skill", "metaworld", "pyzmq")
+        assert found == {"maniskill3", "simpler-env", "metaworld", "rldx"}
+
+
 class TestInstallListCommand:
     def test_install_list_runs_and_shows_every_group(self) -> None:
         result = runner.invoke(install_app, ["list"])
@@ -135,6 +190,11 @@ class TestInstallSubcommandWiring:
         result = runner.invoke(app, ["install", "list"])
         assert result.exit_code == 0, result.stderr
         assert "sim" in result.stdout
+
+    @pytest.mark.parametrize("group", sorted(_GROUPS))
+    def test_every_listed_group_has_a_subcommand(self, group: str) -> None:
+        result = runner.invoke(install_app, [group, "--help"])
+        assert result.exit_code == 0, result.output
 
     def test_install_unknown_group_raises_config_error(self) -> None:
         from openral_cli.install import _install_group

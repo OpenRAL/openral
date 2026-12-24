@@ -86,17 +86,19 @@ _Generates JSON Schema files for every public `openral_core` model._
 - `check_drift(out_dir=_OUT_DIR) -> bool` — On-disk schemas == regenerated. (L321)
 
 ### `tools/check_repo_state_map.py`
-_Pre-commit drift guard checking the mechanically verifiable half of `docs/architecture/repo-state-map.html`: that every card field is a well-formed string literal, its `pkg:` pointers name something real and its asserted counts haven't rotted. Prose on the map stays a human judgement call._
+_Pre-commit drift guard checking the mechanically verifiable half of `docs/architecture/repo-state-map.html`: that every card field is a well-formed string literal, its `pkg:` pointers name something real, its asserted counts haven't rotted, and every `/openral/...` name and repo file path in its prose exists. The rest of the prose stays a human judgement call._
 
-- `REPO_ROOT` (L41) — Repo root, derived from this file's location.
-- `MAP_PATH = REPO_ROOT / "docs" / "architecture" / "repo-state-map.html"` (L42) — The map file this script checks.
-- module const `COUNT_TOLERANCE: float` (L67) — Counts are held to within 10%, not to the digit — an exact check would go red on every added test file and get disabled.
-- `iter_cards(html: str) -> list[tuple[str, str]]` — Pair each `pkg:` value with the `desc:` that follows it in the same card. (L93)
-- `_resolves(head: str, token: str) -> bool` — Whether a `pkg:` token names a real path under any of the three spellings the map uses: repo-root-relative, relative to the card's leading package under the workspace src layout, or a bare module name. (L102)
-- `check_paths(cards) -> list[str]` — Report `pkg:` tokens that name nothing on disk. (L123)
-- `check_counts(cards) -> list[str]` — Report `desc` counts that have drifted past `COUNT_TOLERANCE`. (L142)
-- `check_literals(html) -> list[str]` — Report data lines whose string literals are not well-formed JS strings, each line shape checked whole: card `title`/`pkg`/`status`/`desc` scalars (matched on the field name, so a field missing its opening quote is reported, not skipped), card `inputs`/`outputs`/`schemas` arrays, and the one-line SCHEMAS rows; an unescaped `"` there blanks the whole page while the path/count regexes still parse the prefix. (L161)
-- `main(argv: list[str] | None = None) -> int` (L179) — CLI entry; `--quiet`; runs `check_literals` + `check_paths` + `check_counts`, prints drift and returns 1, else 0.
+- `REPO_ROOT` (L45) — Repo root, derived from this file's location.
+- `MAP_PATH = REPO_ROOT / "docs" / "architecture" / "repo-state-map.html"` (L46) — The map file this script checks.
+- module const `COUNT_TOLERANCE: float` (L71) — Counts are held to within 10%, not to the digit — an exact check would go red on every added test file and get disabled.
+- `iter_cards(html: str) -> list[tuple[str, str]]` — Pair each `pkg:` value with the `desc:` that follows it in the same card. (L105)
+- `_resolves(head: str, token: str) -> bool` — Whether a `pkg:` token names a real path under any of the three spellings the map uses: repo-root-relative, relative to the card's leading package under the workspace src layout, or a bare module name. (L114)
+- `check_paths(cards) -> list[str]` — Report `pkg:` tokens that name nothing on disk. (L135)
+- `check_counts(cards) -> list[str]` — Report `desc` counts that have drifted past `COUNT_TOLERANCE`. (L154)
+- `check_literals(html) -> list[str]` — Report data lines whose string literals are not well-formed JS strings, each line shape checked whole: card `title`/`pkg`/`status`/`desc` scalars (matched on the field name, so a field missing its opening quote is reported, not skipped), card `inputs`/`outputs`/`schemas` arrays, and the one-line SCHEMAS rows; an unescaped `"` there blanks the whole page while the path/count regexes still parse the prefix. (L173)
+- `check_topics(html) -> list[str]` — Report `/openral/...` topic, service and action names that no source file names (retired names kept as history are listed in the tool). (L208)
+- `check_prose_paths(html) -> list[str]` — Report repo-root file paths anywhere on the map that are not on disk. (L223)
+- `main(argv: list[str] | None = None) -> int` (L233) — CLI entry; `--quiet`; runs every check, prints drift and returns 1, else 0.
 
 ### `tools/check_no_pro_imports.py`
 _Lint guard for the Apache-2.0 / OpenRAL Pro boundary: fails when any tracked `.py` imports an `openral_pro*` module (`import`, `from … import`, or `import_module`/`__import__` with a literal). Names in strings and docs stay allowed; `openral_prompt_router` is not a hit. Run by `just lint`, pre-commit and `quality.yml`. Open code reaches Pro only through `openral_rskill.backend_registry`._
@@ -104,12 +106,31 @@ _Lint guard for the Apache-2.0 / OpenRAL Pro boundary: fails when any tracked `.
 - `find_pro_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]` — `(line, module)` for every `openral_pro*` import in *source*, by AST. (L47)
 - `main(argv: list[str] | None = None) -> int` — Scan the given files (default: every git-tracked `.py`), print each hit, return 1 on any. (L92)
 
+### `tools/check_import_contract.py`
+_Refuses a new dependency between OpenRAL packages: `ALLOWED` freezes today's `python/*` and `packages/*` -> `openral_*` edges, lazy and `TYPE_CHECKING` imports included, test code excluded. A new edge fails until the decision is recorded and the edge added; an edge that disappeared must be deleted. Run by `just lint`; `--print` lists today's edges._
+
+- const `ALLOWED: dict[str, frozenset[str]]` — source directory -> the `openral_*` modules it may import. (L29)
+- `openral_imports(source: str, filename: str = "<string>") -> list[tuple[int, str]]` — `(line, top-level module)` of every `openral_*` import in *source*, by AST. (L158)
+- `find_edges(repo: Path) -> dict[str, dict[str, str]]` — source directory -> imported module -> first `file:line`. (L183)
+- `problems(edges) -> list[str]` — every difference from `ALLOWED`. (L202)
+- `main(argv: list[str] | None = None) -> int` — check this repository; 1 on any difference. (L219)
+
+### `tools/check_wheel_imports.py`
+_Imports every module of every installed `openral-*` wheel, run by the interpreter of a venv that holds only the wheels: `<venv>/bin/python tools/check_wheel_imports.py [package ...]`. Fails on a repository file read at import or an undeclared dependency; modules that need an absent extra, vendor SDK or ROS 2 (`_OPTIONAL`) are counted, not refused; an installed one that lost a name fails. Also imports `lerobot.policies`, which our modules load only with a policy. Standard library only._
+
+- `installed_packages() -> list[str]` — the `openral_*` packages of the installed distributions. (L69)
+- `check(package: str) -> tuple[list[str], list[str], int]` — import *package* and its submodules: failures, skipped optional modules, modules tried. (L75)
+- `main(argv: list[str] | None = None) -> int` — check the named packages, or all; also refuses a package that resolves to the checkout. (L106)
+
 ### `tools/check_release_diff.py`
 _Gate for the release-please test short-circuit in `.github/actions/select-tests`: a `release-please--*` branch skips tests only when every changed release file (`pyproject.toml`s, `uv.lock`, `.release-please-manifest.json`; `CHANGELOG.md` free) parses equal at both revisions once OpenRAL's own versions and the `openral-*==` pins at the file's own `project.version` are blanked, so a smuggled dependency edit or an off-release pin selects tests normally._
 
 - `normalize(path: str, text: str) -> Any` — Parse a release file and blank the fields a release bump may rewrite. (L36)
 - `violations(base: str, head: str) -> list[str]` — Every way the `base...head` diff goes beyond a release bump. (L82)
 - `main(argv: list[str] | None = None) -> int` — CLI `BASE HEAD`; print each violation, return 1 on any. (L108)
+
+### `tools/check_wheel_install.sh`
+_Builds every `python/*` wheel, installs `openral-cli` from them into a fresh venv without `uv.lock`, then runs `openral --version` and `openral doctor`, and imports both OTLP exporters, `lerobot.policies` and, with `tools/check_wheel_imports.py` in the tree, every module of the wheels. Catches an unbounded dependency that broke us and a runtime import only the `dev` group provides. Run by `.github/workflows/wheel-install.yml` (packaging PRs, daily, before a release publishes). `UV_TORCH_BACKEND=` (empty) skips the CPU torch index._
 
 ### `tools/audit_sim_configs.py`
 _Real GPU rollout audit for every YAML under `scenes/`. Operator-driven, one episode per config; writes `outputs/audit_sim_configs.json` and prints a Markdown table (`just sim-audit`). Two modes: a full rollout, or `--check-compatibility` for a cheap in-process gate with no subprocess or GPU._
@@ -207,7 +228,7 @@ _Private helper of `validation_matrix.py`, spawned alongside each scene's ROS gr
 - `main() -> int` (L434) — CLI: `sys.argv[1]`=output path, `[2]`=snapshot dir; creates the node, runs `Monitor`, spins until SIGINT/SIGTERM, writes `monitor_started`/`monitor_stopped` markers.
 
 ### `tools/deploy_sim_batch.py`
-_Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`: a fresh ROS graph per episode against a kept-alive sidecar the new HAL adopts and resets with the episode's seed; `--mode fresh`: the baseline, a sidecar per episode). Between episodes: domain quiet, no leftover graph process, sidecar answering; else the sidecar is ended and `batch.json` records a `restarts` entry. `compare A B` prints outcome, boot/total wall time and the max difference of the sidecar's initial ground truth per episode. `--record` bags each episode's `kernel_replay_diff.REPLAY_TOPICS` (plus each repeatable `--record-topic TOPIC_OR_REGEX`, e.g. cameras and tracker topics; refused without `--record` or when not a regex) into `<episode>/bag` and dumps the kernel's parameters into `<episode>/kernel_params.yaml`, the input of `kernel_replay_diff.py diff` (ADR-0121). `--end-on-grade` ends a goal through `/openral/rskill/complete` once the HAL's sim grader has held `complete` for `--grade-settle-s` (default 1.0) of sim time and records `ended_by` (`grade` / `goal`), so a run is scored at its first settled completion like `openral sim run`. Sim only; nothing here clears an e-stop._
+_Runs a batch of `deploy sim` episodes on one Isaac sidecar (`--mode persistent`: a fresh ROS graph per episode against a kept-alive sidecar the new HAL adopts and resets with the episode's seed; `--mode fresh`: the baseline, a sidecar per episode). Between episodes: domain quiet, no leftover graph process, sidecar answering; else the sidecar is ended and `batch.json` records a `restarts` entry. `compare A B` prints outcome, boot/total wall time and the max difference of the sidecar's initial ground truth per episode. `--record` bags each episode's `KERNEL_TOPICS` (plus each repeatable `--record-topic TOPIC_OR_REGEX`, e.g. cameras and tracker topics; refused without `--record` or when not a regex) into `<episode>/bag` and dumps the kernel's parameters into `<episode>/kernel_params.yaml`, the input of `kernel_replay_diff.py diff` (ADR-0121). `--end-on-grade` ends a goal through `/openral/rskill/complete` once the HAL's sim grader has held `complete` for `--grade-settle-s` (default 1.0) of sim time and records `ended_by` (`grade` / `goal`), so a run is scored at its first settled completion like `openral sim run`. Sim only; nothing here clears an e-stop._
 
 - `KERNEL_TOPICS: tuple[str, ...]` (L83) — What `--record` bags: everything the safety kernel consumes (`/clock`, `/joint_states`, `/openral/candidate_action`, `/openral/world_voxels`, `/openral/world_state_fast`, `/openral/estop`) and its verdict topics.
 - `record_command(out_dir: str, extra: Sequence[str] = ()) -> list[str]` (L96) — The `ros2 bag record --storage mcap` argv for exactly `KERNEL_TOPICS`; with `extra` (topic names or whole-name regexes) one anchored `--regex` over both, because Jazzy's rosbag2 stops discovery once as many topics are subscribed as were listed.
@@ -437,18 +458,24 @@ _Answers whether any RoboCasa task makes the base drive while holding something,
 ### `tools/select_tests.py`
 _Selective test execution — maps a git diff to the minimal pytest targets that can observe it. Backs `just test-changed` / the `test-selective` workflow. See [`docs/contributing/selective-testing.md`](../contributing/selective-testing.md)._
 
-- `REPO_ROOT` (L39) — Repo root, derived from this file's location.
-- `class CapabilityGap(BaseModel)` (L56) — A capability the CI runner provably cannot provide: `summary`, `satisfied_by`, `skip_patterns` (fnmatch globs matched against a skip's reason).
-- `class SelectionConfig(BaseModel)` (L70) — Typed view of `tools/test_selection.toml`: `full_run_globs`, `ignore_globs`, `isolate_globs`, `extra_triggers`, `requirement_globs`, `capability_gaps`.
-- `class SelectionResult(BaseModel)` (L81) — `full_run` / `full_run_reason` / `affected_packages` / `targets` / `isolated_targets` (own-process, issue #24) / `requirement_targets` (per opt-in lane) / `reasons` (per-target rationale).
-- `load_config(path) -> SelectionConfig` (L105) — Load + validate the TOML config.
-- `package_dir_import_names(repo_root) -> dict[str, str]` (L117) — `python/<dir>` → its `src/openral_*` import name.
-- `build_dependency_graph(repo_root) -> dict[str, set[str]]` (L136) — Import-name → direct `openral` deps, derived from each `pyproject.toml` (never hand-written).
-- `transitive_dependents(graph, changed) -> set[str]` (L160) — Closure of packages that depend on any changed package (includes `changed`).
-- `map_test_imports(repo_root) -> dict[str, set[str]]` (L187) — Each top-level `tests/` file → the `openral_*` packages it imports.
-- `select(repo_root, changed_files, config) -> SelectionResult` (L346) — Resolve changed paths to pytest targets (blast-radius → full run; else per-package dirs + import-intersecting tests), peeling `isolate_globs` matches into `isolated_targets`.
-- `changed_files_from_git(base, head, repo_root) -> list[str]` (L462) — Merge-base `git diff --name-only base...head`.
-- `main(argv=None) -> int` (L502) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
+- `REPO_ROOT` (L41) — Repo root, derived from this file's location.
+- `class CapabilityGap(BaseModel)` (L60) — A capability the CI runner provably cannot provide: `summary`, `satisfied_by`, `skip_patterns` (fnmatch globs matched against a skip's reason).
+- `class SelectionConfig(BaseModel)` (L74) — Typed view of `tools/test_selection.toml`: `full_run_globs`, `ignore_globs`, `isolate_globs`, `extra_triggers`, `guards`, `requirement_globs`, `capability_gaps`, `ros_live_gaps`.
+- `class SelectionResult(BaseModel)` (L87) — `full_run` / `full_run_reason` / `affected_packages` / `targets` / `isolated_targets` (own-process, issue #24) / `requirement_targets` (per opt-in lane) / `reasons` (per-target rationale).
+- `load_config(path) -> SelectionConfig` (L110) — Load + validate the TOML config.
+- `package_dir_import_names(repo_root) -> dict[str, str]` (L122) — `python/<dir>` → its `src/openral_*` import name.
+- `build_dependency_graph(repo_root) -> dict[str, set[str]]` (L141) — Import-name → direct `openral` deps, derived from each `pyproject.toml` (never hand-written).
+- `ros_dir_import_names(repo_root) -> dict[str, set[str]]` (L165) — `packages/<dir>` → the import names it provides (`openral_msgs` for `packages/msgs`).
+- `add_ros_packages(repo_root, graph) -> dict[str, set[str]]` (L194) — The graph plus the ROS packages, edges read from real imports.
+- `transitive_dependents(graph, changed) -> set[str]` (L214) — Closure of packages that depend on any changed package (includes `changed`).
+- `find_test_roots(repo_root) -> list[str]` (L241) — Every test directory: `tests`, `python/*/tests`, `packages/*/test`; a full run's targets.
+- `read_tests(repo_root) -> dict[str, str]` (L251) — Every test file's source text.
+- `map_test_path_parts(repo_root) -> dict[str, set[str]]` (L274) — Each test file → the path parts its string literals name.
+- `find_tests_naming_path(rel, path_parts) -> set[str]` (L279) — Tests that read a changed path which no import reveals.
+- `map_test_imports(repo_root) -> dict[str, set[str]]` (L260) — Each test file → the `openral_*` packages it imports.
+- `select(repo_root, changed_files, config) -> SelectionResult` (L454) — Resolve changed paths to pytest targets (blast-radius or unobserved path → full run; else per-package dirs + importing tests + tests naming the path), peeling `isolate_globs` matches into `isolated_targets`.
+- `changed_files_from_git(base, head, repo_root) -> list[str]` (L578) — Merge-base `git diff --name-only base...head`.
+- `main(argv=None) -> int` (L618) — CLI; `--files` / `--base/--head`, `--github-output` for CI step outputs.
 
 ### `tools/lane_report.py`
 _Opt-in lane accounting — decides, records and attests what each dependency lane actually ran. Makes a vacuous green impossible (issue #163). See [`docs/contributing/selective-testing.md`](../contributing/selective-testing.md)._
@@ -459,11 +486,13 @@ _Opt-in lane accounting — decides, records and attests what each dependency la
 - `STATUS_RAN: str` (L58) — Status vocabulary. Deliberately not "skipped": a lane is either coverage got, coverage declared unreachable here, or a failure.
 - `STATUS_DECLARED_NOT_RUN: str` (L59) — A lane whose every test is gap-explained.
 - `STATUS_FAILED: str` (L60) — Any lane with an undeclared skip, or that collected no tests at all.
-- `class LaneRecord(BaseModel)` (L68) — One lane's accounted outcome: `lane` / `status` (`ran` / `declared-not-run` / `failed`) / `passed` / `failed` / `declared_skips` (gap → count) / `undeclared_skips` / `note`.
-  - `declared_total` (L80) — How many tests were not run because of a declared capability gap; sum of `declared_skips.values()`.
-- `read_junit(paths) -> tuple[int, int, list[str]]` (L111) — Aggregate junit XML reports into `(passed, failed, skip_reasons)`; a lane may emit a batched report plus one per isolated file.
-- `build_record(lane, *, passed, failed, skip_reasons, config, exit_code=None, from_exit_code=False) -> LaneRecord` (L140) — Apply the lane policy: declared capability gaps are allowed and attributed, every other skip fails, an all-gated lane is `declared-not-run` and an empty one fails.
-- `main(argv=None) -> int` (L355) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
+- `ROS_LIVE_LANE: str` (L64) — `"ros-live"`, the docker-build suite's lane name.
+- `gaps_for_lane(lane, config) -> dict[str, CapabilityGap]` (L67) — The gaps that may excuse a skip in `lane`: `capability_gaps`, and for `ros-live` those minus `ros` plus `ros_live_gaps`.
+- `class LaneRecord(BaseModel)` (L84) — One lane's accounted outcome: `lane` / `status` (`ran` / `declared-not-run` / `failed`) / `passed` / `failed` / `declared_skips` (gap → count) / `undeclared_skips` / `note`.
+  - `declared_total` (L96) — How many tests were not run because of a declared capability gap; sum of `declared_skips.values()`.
+- `read_junit(paths) -> tuple[int, int, list[str]]` (L127) — Aggregate junit XML reports into `(passed, failed, skip_reasons)`; a lane may emit a batched report plus one per isolated file.
+- `build_record(lane, *, passed, failed, skip_reasons, config, exit_code=None, from_exit_code=False) -> LaneRecord` (L156) — Apply the lane policy: declared capability gaps are allowed and attributed, every other skip fails, an all-gated lane is `declared-not-run` and an empty one fails.
+- `main(argv=None) -> int` (L372) — CLI; `lane` (account one lane's reports) / `attest` (cross-check the ledger against the selection, write the job summary).
 
 ### `tools/audit_tests.py`
 _Test-suite auditor — flags dead / shadowed / duplicate / no-assertion tests; writes `docs/contributing/test-audit.md`. Read-only; never deletes. Backs `just test-audit`._
@@ -483,8 +512,8 @@ _Query-time joiner for rosbag2 (mcap) ↔ OTel spans. Backs `openral replay` + `
 
 - `@dataclass(frozen=True) class BagMessage(topic, log_time_ns, publish_time_ns, trace_id, traceparent, schema_name, payload_summary)` (bag_reader.py L84) — One mcap record surfaced to the correlator.
 - `read_bag(bag_path: str | Path) -> Iterator[BagMessage]` (bag_reader.py L144) — Iterate an `.mcap` file or rosbag2 directory; extracts `trace_id` from `jsonschema`-encoded payloads (a packed W3C `traceparent`, or a raw trace/span id pair for the `Tick` schema) or `ros2msg` CDR payloads via regex match. No `rosbag2_py` dep.
-- `class TraceQueryError(RuntimeError)` (trace_query.py L26) — Raised on a non-JSON or unreachable dashboard response.
-- `@dataclass(frozen=True) class DashboardTraceClient(base_url="http://127.0.0.1:8000", timeout_s=5.0)` (trace_query.py L31) — `list_traces() -> list[dict]` over `/api/traces`; `get_spans(trace_id) -> list[dict]` over `/api/spans/<id>`.
+- `class TraceQueryError(RuntimeError)` (trace_query.py L28) — Raised on a non-JSON or unreachable dashboard response.
+- `@dataclass(frozen=True) class DashboardTraceClient(base_url="http://127.0.0.1:8000", timeout_s=5.0)` (trace_query.py L33) — `list_traces() -> list[dict]` over `/api/traces`; `get_spans(trace_id) -> list[dict]` over `/api/spans/<id>`.
 - `@dataclass(frozen=True) class TimelineEntry(kind, ts_ns, trace_id, topic, span_name, attrs, duration_ms)` (correlator.py L27) — One row of the joined timeline; `.to_json()` returns a plain dict.
 - `list_bag_trace_ids(bag_messages) -> list[dict]` (correlator.py L68) — Distinct trace_ids in the bag with counts, busiest first.
 - `build_timeline(bag_messages, spans, *, trace_id=None) -> list[TimelineEntry]` (correlator.py L95) — Pure join. Filters both inputs to `trace_id`, merges, sorts ascending by `ts_ns`.
@@ -627,17 +656,17 @@ The single canonical producer of the `SKILL.md` mirror: `rskill.yaml` is authori
 _Boot helper for the RLDX-1 inference sidecar, companion to `openral_sim.policies.rldx`._
 Materialises a Python 3.10 venv, clones upstream RLDX-1, installs its dependencies (an override path on aarch64), patches in NF4/int8 quantization for the Qwen3-VL backbone (the `BitsAndBytesConfig` kwargs come from OpenRAL Pro via `sidecar_quantization_args`, baked into the boot wrapper), and execs into the inference server. Needed because upstream pins Python ~3.10 and ships a custom model class Transformers doesn't recognise.
 
-- `_LABEL: str` (L43) — `"rldx-sidecar"`, the sentinel/log label for this sidecar's provisioning.
-- `_REPO_URL: str` (L45) — Upstream `RLWRLD/RLDX-1` git URL cloned into the venv's source tree.
-- `_DEFAULT_HOME: Path` (L47) — `~/.cache/openral/rldx-sidecar`, overridable via `--home`.
-- `_AARCH64_OVERRIDE: Path` (L57) — `sidecar_requirements/rldx-aarch64-override.txt`, the torch/torchvision pin override `_install_deps_aarch64` installs under.
-- `_NVRTC_OVERRIDE: Path` (L65) — Shared `aarch64-nvrtc-override.txt`, raising nvrtc past the sm_121 cliff.
+- `_LABEL: str` (L44) — `"rldx-sidecar"`, the sentinel/log label for this sidecar's provisioning.
+- `_REPO_URL: str` (L46) — Upstream `RLWRLD/RLDX-1` git URL cloned into the venv's source tree.
+- `_DEFAULT_HOME: Path` (L48) — `~/.cache/openral/rldx-sidecar`, overridable via `--home`.
+- `_AARCH64_OVERRIDE: Path` (L58) — `sidecar_requirements/rldx-aarch64-override.txt`, the torch/torchvision pin override `_install_deps_aarch64` installs under.
+- `_NVRTC_OVERRIDE: Path` (L66) — Shared `aarch64-nvrtc-override.txt`, raising nvrtc past the sm_121 cliff.
 
-- `_install_deps(*, source, uv, quantization) -> Path` — `uv sync` in the cloned source tree, then installs `bitsandbytes` when quantizing to NF4/int8. Delegates to `_install_deps_aarch64` on aarch64, where the plain sync can't succeed. (L134)
-- `_install_deps_aarch64(*, source, quantization) -> Path` — aarch64 replacement for `uv sync`: provisions the venv with pinned torch/cuda overrides plus the quantization extras, keyed so a corrected pin repairs an existing venv. (L70)
-- `_aarch64_extras(quantization) -> list[str]` — the packages installed on top of upstream's own dependency set on aarch64; shared between the install pass and the sentinel spec so they cannot drift. (L118)
-- `_make_wrapper(*, work, source, args) -> Path` — Generates the server-launching wrapper script: monkey-patches model loading for NF4/int8/no-op quantization, falls back to `sdpa` attention when flash-attn isn't importable, and hands off to the upstream server entry point. (L170)
-- `main() -> int` — argparse entry point (`--model`, `--port`, `--quantization`, `--home`); stamps the sidecar identity record and execs into the sidecar venv so SIGINT reaches the server. (L335)
+- `_install_deps(*, source, uv, quantization) -> Path` — `uv sync` in the cloned source tree, then installs `bitsandbytes` when quantizing to NF4/int8. Delegates to `_install_deps_aarch64` on aarch64, where the plain sync can't succeed. (L135)
+- `_install_deps_aarch64(*, source, quantization) -> Path` — aarch64 replacement for `uv sync`: provisions the venv with pinned torch/cuda overrides plus the quantization extras, keyed so a corrected pin repairs an existing venv. (L71)
+- `_aarch64_extras(quantization) -> list[str]` — the packages installed on top of upstream's own dependency set on aarch64; shared between the install pass and the sentinel spec so they cannot drift. (L119)
+- `_make_wrapper(*, work, source, args) -> Path` — Generates the server-launching wrapper script: monkey-patches model loading for NF4/int8/no-op quantization, falls back to `sdpa` attention when flash-attn isn't importable, and hands off to the upstream server entry point. (L171)
+- `main() -> int` — argparse entry point (`--model`, `--port`, `--quantization`, `--home`); stamps the sidecar identity record and execs into the sidecar venv so SIGINT reaches the server. (L336)
 
 ### `tools/xr1_sidecar.py` + `tools/_xr1_server.py`
 _Boot helper + inference server for Xiaomi Robotics XR-1. The launcher provisions its pinned dependency stack and execs the server, which loads the pinned MiBoT checkpoint (NF4 or BF16), recreates the benchmark-specific chat template, and serves `ping/reset/get_action/close` over the shared ZMQ/msgpack wire._
@@ -790,10 +819,10 @@ _Boot helper for the curated NVIDIA Cosmos 3 Edge reasoner model (`OPENRAL_REASO
 - `materialize_reasoner_view(model_dir, dest) -> Path` (L182) — build a vLLM-loadable flat view: bare-named shard symlinks + a rewritten weight index + tokenizer/config symlinks. Idempotent.
 - `resolve_served_model(model, home, *, native_edge=False) -> tuple[str, str | None]` (L265) — Resolves a repo id or local dir to a `vllm serve` target. For the Edge diffusers layout the target depends on the serving vLLM: a native-Edge-aware vLLM serves the snapshot as-is, otherwise the flattened view is required.
 - `vllm_has_native_edge_model(py) -> bool` (L230) — Asks the serving venv's own model registry whether it knows the native Edge model class, since the answer differs by platform. Fails closed to the flattened-view path on any error.
-- `build_serve_argv(*, vllm_bin, model, host, port, tool_call_parser, max_model_len, gpu_memory_utilization, enforce_eager, served_model_name=None, kv_cache_dtype="auto", max_num_seqs=4, limit_mm_per_prompt=..., kv_cache_memory_bytes=None, extra_args=()) -> list[str]` (L370) — Builds the `vllm serve` argv; `--max-model-len`, `--enforce-eager`, `--gpu-memory-utilization` and fp8 KV cache are the knobs that make an 8 GB card fit, `--kv-cache-memory-bytes` is the one a Jetson needs, and `extra_args` are appended last.
+- `build_serve_argv(*, vllm_bin, model, host, port, tool_call_parser, max_model_len, gpu_memory_utilization, enforce_eager, served_model_name=None, kv_cache_dtype="auto", max_num_seqs=4, limit_mm_per_prompt=..., kv_cache_memory_bytes=None, extra_args=()) -> list[str]` (L372) — Builds the `vllm serve` argv; `--max-model-len`, `--enforce-eager`, `--gpu-memory-utilization` and fp8 KV cache are the knobs that make an 8 GB card fit, `--kv-cache-memory-bytes` is the one a Jetson needs, and `extra_args` are appended last.
 - `serve_defaults(*, tegra) -> dict[str, object]` (L300) — Platform defaults for the four sizing flags: the 8 GB-card values off a Jetson; on one, KV in bytes, utilization 0.15, a 32K window and CUDA graphs. Weights stay BF16.
-- `pro_serve_args(*, tegra) -> list[str]` (L336) — Extra `vllm serve` flags from an OpenRAL Pro `cosmos3_serving` module (`openral.pro_modules`), via `resolve_pro_module`; `[]` when not installed, `ROSConfigError` when the module has no callable `serve_args`.
-- `main() -> int` (L452) — argparse entry point; sets the CUDA allocator config, resolves the served view, and execs into `vllm serve`.
+- `pro_serve_args(*, tegra) -> list[str]` (L336) — Extra `vllm serve` flags from an OpenRAL Pro `cosmos3_serving` module (`openral.pro_modules`), via `load_pro_module`; `[]` when not installed or not importable (logged), `ROSConfigError` when the module has no callable `serve_args`.
+- `main() -> int` (L454) — argparse entry point; sets the CUDA allocator config, resolves the served view, and execs into `vllm serve`.
 
 ### `tools/behavior_groot_sidecar.py`
 _Python 3.10 sidecar for the official 2026 BEHAVIOR-1K GR00T N1.7 checkpoint. Imports the pinned behavior runtime, wraps `Gr00tPolicy` for the R1Pro modality slices, and serves ZMQ `ping/reset/get_action/close`. Supports whole-model NF4 quantization (default) plus dropping the unused Qwen3-VL `lm_head` to fit an 8 GB host._
@@ -933,26 +962,31 @@ _Verifies selected optional test environments locally: syncs the matching depend
 - `LANE_DEPENDENCY_GROUP: dict[str, str]` (L39) — Lane name → the actual `uv` dependency group when it differs from the lane name (`robocasa-gr1` syncs `robocasa`).
 - `MANUAL_INSTALL_GROUPS: frozenset[str] = {"robocasa-gr1", "simpler-env"}` (L43) — Lanes this script cannot provision itself; skipped with a note instead of failing.
 - `ONNX_EXPORT: Path` (L44) — Expected `rtdetr-coco-r18/model.onnx` export artifact path, checked before the export-dependent lane runs.
-- `SIMPLER_ENV_SPEC: str` (L45) — pip spec for the `simpler-env` git package (maniskill3 branch).
-- `ROBOCASA_GR1_REPO: str` (L46) — Upstream RoboCasa-GR1 tabletop-tasks fork clone URL.
-- `ROBOCASA_GR1_DIR: Path = Path("/tmp/rg1")` (L47) — Fixed checkout directory for the RoboCasa-GR1 clone.
-- `LOCATEANYTHING_VENV: Path` (L48) — Expected LocateAnything sidecar venv under `~/.cache/openral`.
-- `QWEN_VLM_VENV: Path` (L49) — Expected Qwen-VLM sidecar venv under `~/.cache/openral`.
-- `RLBENCH_HOME: Path` (L50) — RLBench sidecar cache root.
-- `RLBENCH_VENV: Path` (L51) — RLBench sidecar venv, under `RLBENCH_HOME`.
-- `RLBENCH_PYTHON: Path` (L52) — That venv's interpreter.
-- `COPPELIASIM_ROOT: Path` (L53) — Expected CoppeliaSim 4.1.0 EDU install directory.
-- `COPPELIASIM_ARCHIVE: Path` (L54) — Cached CoppeliaSim download archive.
-- `COPPELIASIM_URL: str` (L57) — Upstream CoppeliaSim download URL.
-- `POLICY_SRC: Path` (L60) — Shared clone root for policy-adjacent source checkouts (PyRep/RLBench/3D-Diffuser-Actor).
-- `PYREP_DIR: Path` (L61) — PyRep checkout dir under `POLICY_SRC`.
-- `RLBENCH_DIR: Path` (L62) — RLBench checkout dir under `POLICY_SRC` (distinct from `RLBENCH_HOME`, the sidecar's own cache).
-- `THREEDDA_DIR: Path` (L63) — 3D-Diffuser-Actor checkout dir under `POLICY_SRC`.
-- `PYREP_REPO: str` (L64) — PyRep upstream repo URL.
-- `RLBENCH_REPO: str` (L65) — RLBench upstream repo URL.
-- `THREEDDA_REPO: str` (L66) — 3D-Diffuser-Actor upstream repo URL.
-- `THREEDDA_INSTRUCTIONS: Path` (L67) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
-- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L494)
+- `SIMPLER_ENV_SPEC: str` (L47) — pip spec for the `simpler-env` git package at a pinned commit (maniskill3 branch); equals `openral_sim._deps._SIMPLER_ENV_GIT_URL`.
+- `ROBOCASA_GR1_SHA: str` (L51) — Pinned commit of `ROBOCASA_GR1_REPO`; equals `openral_sim._deps._ROBOCASA_GR1_SHA`.
+- `PYREP_SHA: str` (L52) — Pinned commit of `PYREP_REPO`.
+- `RLBENCH_SHA: str` (L53) — Pinned commit of `RLBENCH_REPO` (branch `peract`).
+- `THREEDDA_SHA: str` (L54) — Pinned commit of `THREEDDA_REPO`.
+- `CLIP_SHA: str` (L55) — Pinned commit of `openai/CLIP`.
+- `ROBOCASA_GR1_REPO: str` (L56) — Upstream RoboCasa-GR1 tabletop-tasks fork clone URL.
+- `ROBOCASA_GR1_DIR: Path = Path.home() / ".cache/openral/test-envs/robocasa-gr1"` (L58) — Fixed checkout directory for the RoboCasa-GR1 clone.
+- `LOCATEANYTHING_VENV: Path` (L59) — Expected LocateAnything sidecar venv under `~/.cache/openral`.
+- `QWEN_VLM_VENV: Path` (L60) — Expected Qwen-VLM sidecar venv under `~/.cache/openral`.
+- `RLBENCH_HOME: Path` (L61) — RLBench sidecar cache root.
+- `RLBENCH_VENV: Path` (L62) — RLBench sidecar venv, under `RLBENCH_HOME`.
+- `RLBENCH_PYTHON: Path` (L63) — That venv's interpreter.
+- `COPPELIASIM_ROOT: Path` (L64) — Expected CoppeliaSim 4.1.0 EDU install directory.
+- `COPPELIASIM_ARCHIVE: Path` (L65) — Cached CoppeliaSim download archive.
+- `COPPELIASIM_URL: str` (L68) — Upstream CoppeliaSim download URL.
+- `POLICY_SRC: Path` (L71) — Shared clone root for policy-adjacent source checkouts (PyRep/RLBench/3D-Diffuser-Actor).
+- `PYREP_DIR: Path` (L72) — PyRep checkout dir under `POLICY_SRC`.
+- `RLBENCH_DIR: Path` (L73) — RLBench checkout dir under `POLICY_SRC` (distinct from `RLBENCH_HOME`, the sidecar's own cache).
+- `THREEDDA_DIR: Path` (L74) — 3D-Diffuser-Actor checkout dir under `POLICY_SRC`.
+- `PYREP_REPO: str` (L75) — PyRep upstream repo URL.
+- `RLBENCH_REPO: str` (L76) — RLBench upstream repo URL.
+- `THREEDDA_REPO: str` (L77) — 3D-Diffuser-Actor upstream repo URL.
+- `THREEDDA_INSTRUCTIONS: Path` (L78) — Expected path to the PerAct instructions pickle 3D-Diffuser-Actor needs.
+- `main(argv=None) -> int` — CLI entry; drives group sync, provisioning, and `_strict_pytest` per lane. `--junit-xml PATH` (one group) writes pytest's junit report and drops the script's own no-skips rule, leaving the accounting to `tools/lane_report.py` — how the heavy-lanes workflow runs `simpler-env` / `robocasa-gr1`. (L506)
 
 ### `tools/wait_for_action_and_signal_palette.py`
 _Polls for a ROS 2 action server to appear, then publishes on `/openral/skill_registry_changed` so the reasoner re-seeds its rSkill palette. Needed because a wrapped-ROS rSkill can drop from the palette if its action isn't advertised yet at launch (e.g. Nav2 takes 15-30 s). Exits 0 once published, 1 on timeout._

@@ -11,10 +11,16 @@ against your robot, driven by a `DeployScene` YAML.
 ## Prerequisites
 
 ```bash
-just bootstrap && just sync   # always `just sync`; see docs/contributing/toolchain.md
-uv run openral install ros    # the ROS 2 graph deploy run launches
+just bootstrap && just sync   # installs ROS 2 too; always `just sync`, never bare `uv sync`
+source /opt/ros/jazzy/setup.bash
+just ros2-build               # builds the ROS packages into install/
+source install/setup.bash     # in every new terminal, after the line above
 uv run openral doctor         # confirm ROS 2, GPU, USB and the reasoner
 ```
+
+`deploy sim` and `deploy run` stop with "`ros2` not found on PATH" or a missing package
+when the workspace is not built or not sourced. `--dry-run` does not need it. Build again
+after you change a ROS package or pull.
 
 **A robot manifest.** Each robot has a `RobotDescription` at
 [`robots/<robot_id>/robot.yaml`](https://github.com/OpenRAL/openral/blob/master/robots/).
@@ -105,7 +111,7 @@ the unit file), and optionally `OPENRAL_ORG_ID` / `OPENRAL_SITE_ID`. `deploy run
 refuses to start without one; `deploy sim` does not need it. Every record is also
 kept in the [on-robot compliance log](../../reference/compliance-log.md)
 (`~/.local/state/openral/compliance`, or `OPENRAL_COMPLIANCE_DIR`); check it with
-`uv run openral compliance verify`. Set `OPENRAL_ACTOR_KEY` (a secret you keep)
+`uv run openral compliance verify` (it finds accidental damage and loss). Set `OPENRAL_ACTOR_KEY` (a secret you keep)
 and reset e-stops with `openral estop reset --operator <name>` so each reset
 records who did it, pseudonymously. The robot stops if the log can no longer be
 written.
@@ -151,6 +157,7 @@ Two cheaper checks first:
 
 ```bash
 uv run openral deploy sim --config scenes/deploy/so100_pick_cube.yaml --dry-run
+export OPENRAL_UNIT_SERIAL=<serial>    # deploy validate and deploy run need it
 uv run openral deploy validate --config scenes/deploy/so100_pick_cube.yaml
 ```
 
@@ -287,18 +294,38 @@ cold-booted graph discovery can take longer; `--discovery-wait-s 15` covers that
 
 **From the dashboard**, with its `prompt` action, which posts to the same path.
 
-**After an e-stop**, clear it from the CLI:
+### After an e-stop
+
+!!! danger "A reset lets the robot move again"
+
+    Any accepted reset re-enables motion: `openral estop reset`, the dashboard's
+    reset button, a bare `ros2 service call /openral/estop_reset
+    std_srvs/srv/Trigger`, and an operator jog start. Before you reset:
+
+    1. Find what caused the stop and remove it.
+    2. Check that nobody and nothing is in the work cell.
+    3. Keep the independent hardware e-stop within reach.
+    4. Expect motion. If the robot still has an unfinished mission, the reasoner
+       plans again on its next beat and may start an rSkill without a new prompt.
 
 ```bash
 uv run openral estop reset --robot so101_follower
 ```
 
-Like the dashboard's reset button, it calls the kernel's `/openral/estop_reset`
-first; if the kernel accepts, it releases the HAL and the rSkill runner itself on
-`/openral/estop_cleared`, naming the newest stop it covers (a HAL or runner holding a newer
-stop stays latched). A bare `ros2 service call
-/openral/estop_reset ...` clears the kernel alone and the runner keeps rejecting
-goals. Exit code 1 means the kernel refused the reset (often its cooldown).
+What happens when the kernel accepts:
+
+| Order | Part | After the reset |
+| --- | --- | --- |
+| 1 | Safety kernel | Unlatches, drops every command it held, checks new action chunks again, and publishes the release on `/openral/estop_cleared`. |
+| 2 | HAL | Executes commands again, on arms that can recover in place (SO-100, SO-101, OpenArm) and in simulation. Other real HALs (Franka, UR, Sawyer, ALOHA, Galaxea A1, Unitree, and the other `ros2_control` ones) stay latched: restart the deploy. |
+| 2 | rSkill runner | Accepts new goals. The goal that the stop aborted does not resume. |
+| 2 | Reasoner | Forgets the stop's failures, so it can retry the same rSkill. |
+
+The release names the newest stop it covers. A HAL or runner that holds a newer
+stop refuses it and stays latched (`estop_clear_refused` in its log). Use the CLI
+or the dashboard rather than the bare service call: they record who reset the
+robot, and the CLI's `--robot` finds the right ROS domain. Exit code 1 means the
+kernel refused the reset, usually because its cooldown has not passed.
 
 **Optional reward monitor.** `--enable-reward-monitor` brings up the same
 progress monitor as `deploy sim`. It is advisory: it serves
@@ -341,7 +368,7 @@ Then export
 | Symptom | Fix |
 | --- | --- |
 | `ROSCapabilityMismatch` from `build_hal` | The robot has no `hal.real`; use `deploy sim`, or pick one of the 13 real robots. |
-| `deploy run` refuses to start | A real deploy needs the unit serial (`OPENRAL_UNIT_SERIAL`) and, for multi-unit robots, a selected unit (`OPENRAL_ROBOT_UNIT`). Run `deploy validate` first. |
+| `deploy run` refuses to start | A real deploy needs the unit serial (`OPENRAL_UNIT_SERIAL`) and, for multi-unit robots, a selected unit (`OPENRAL_ROBOT_UNIT`). Then `deploy validate`, which needs the same two, lists what else is missing. |
 | Refused with a ROS scope message | The graph must stay on this host; see "The graph stays on this host". |
 | `runtime.object_tracking` ... sim-only | Set it to `off` for `deploy run`. |
 | Robot idles after launch | No goal yet; pass `--initial-task` or use `openral prompt`. |
@@ -349,7 +376,8 @@ Then export
 | `openral prompt` exits 3 | Nothing was sent. That robot's HAL node or the prompt router is not on the graph the command joined (stderr says which); check `--robot` and the `ros scope:` line. |
 | `estop_clear_refused` in the HAL log after a reset | The HAL holds a stop newer than that release. If the safety kernel missed the stop, the HAL tells it and the kernel stops too: reset once more. If it comes back every time, no kernel is receiving `/openral/stop_held`: check `ros2 lifecycle get /openral_safety_kernel`. |
 | "... starts nothing while I wait" | The robot was stopped. Answer exactly `continue`, or mark the goal: `--new-goal`, or begin with `new goal:`. |
-| Goals rejected after an e-stop | Clear with `openral estop reset --robot <id>`, not a bare service call. |
+| Goals rejected after an e-stop | Follow [After an e-stop](#after-an-e-stop). |
+| Goals run after a reset but the arm does not move | This HAL needs a restart after a stop (`openral_hal.estop_clear_rejected` in its log). Restart the deploy. |
 | Reasoner does not plan | `OPENRAL_REASONER_MODEL` is unset; see the reasoner reference. |
 
 ## Next

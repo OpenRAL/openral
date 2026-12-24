@@ -252,7 +252,7 @@ def _build_xvla(env_cfg: Any) -> _XVLAAdapter:
     # the manifest declares a `processors` block, fetch exactly those two
     # files per-file. The snapshot fallback covers legacy
     # hf:// URIs that predate the per-file contract.
-    pretrained_path = resolve_processor_dir(spec, repo_id)
+    pretrained_path = resolve_processor_dir(spec, repo_id, revision=revision)
     # lerobot imports and calls whatever class a step names; refuse any step that
     # is not a registry entry before it does (the shared loader does the same).
     for name in ("policy_preprocessor.json", "policy_postprocessor.json"):

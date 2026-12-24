@@ -29,7 +29,8 @@ def _copy(root: Path, text: str, *, skill_dir: str = "skill") -> Path:
 
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    # huggingface_hub reads the HF_HUB_OFFLINE variable once, at import: set its constant.
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
 
 
 def test_an_edited_manifest_is_gated_as_edited(tmp_path: Path) -> None:

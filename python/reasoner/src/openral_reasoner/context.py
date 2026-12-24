@@ -1509,12 +1509,13 @@ class ContextRenderer:
                 insert_at = i
                 break
         self._prompts.insert(insert_at, resolved)
-        # Enforce capacity by evicting the trailing (lowest-priority,
-        # oldest) entry. This preserves the documented contract that
-        # a high-priority prompt never gets dropped on a buffer
-        # overflow caused by lower-priority arrivals.
+        # Over capacity: evict the oldest of the lowest priority present, so an operator's
+        # latest correction is never the one dropped. The list is ordered by priority, then
+        # arrival: that is the first entry of the last band. A lone lowest-priority arrival
+        # is itself that entry.
         while len(self._prompts) > self._buffer_size:
-            self._prompts.pop()
+            lowest = self._prompts[-1].priority
+            del self._prompts[next(i for i, p in enumerate(self._prompts) if p.priority == lowest)]
         self._seq += 1
         return resolved
 

@@ -232,10 +232,8 @@ TARGETS=(
 # one interpreter with the block above cascades into failures. MUJOCO_GL
 # (default egl): the camera-rendering twins need a GL context. On a GPU-less
 # host MuJoCo's EGL backend finds no device, so the docker-build step sets
-# MUJOCO_GL=osmesa (the image ships libosmesa6). Left out until fixed: test_manifest_hal_reset_to_pose and
-# test_openarm_hal_lifecycle -- both abort at teardown, the exit 139 / 134
-# family #384 tracks -- and test_franka_scene_attach.launch, whose process
-# dies mid-test in this image.
+# MUJOCO_GL=osmesa (the image ships libosmesa6). A ROS-gated file that cannot run
+# here is named with its reason in tests/unit/test_ros_live_targets.py, NOT_IN_THE_LIVE_SUITE.
 ISOLATED_TARGETS=(
     # Both assert on who publishes a shared topic (/openral/attachment_state
     # publisher count; the camera mount on /tf_static), so a node an earlier
@@ -308,6 +306,7 @@ ISOLATED_TARGETS=(
     packages/openral_safety_watchdog/test/test_deadman_watchdog_node_sigint_shape.py
     packages/openral_safety_watchdog/test/test_hardware_estop_node.py
     packages/openral_safety_watchdog/test/test_hardware_estop_node_sigint_shape.py
+    packages/openral_safety_watchdog/test/test_stop_repeater.py
     packages/openral_slam_bringup/test/test_cuvslam_launch.py
     packages/openral_slam_bringup/test/test_depth_height_filter.py
     packages/openral_slam_bringup/test/test_nvblox_launch.py
@@ -316,6 +315,7 @@ ISOLATED_TARGETS=(
     packages/openral_slam_bringup/test/test_slam_toolbox_launch.py
     packages/world_state/test/test_lifecycle_node_image_qos.py
     packages/world_state/test/test_lifecycle_node_sigint_shape.py
+    python/observability/tests/test_dashboard_estop_publisher.py
     tests/integration/test_act_onnx.py
     tests/integration/test_autodetect_dds.py
     tests/integration/test_compose_deploy_sensors.py
@@ -419,6 +419,86 @@ ISOLATED_TARGETS=(
     tests/unit/test_skill_runner_deadline.py
     tests/unit/test_skill_runner_import_errors.py
     tests/unit/test_skill_runner_representation_dispatch.py
+    # Files with a ROS gate that no CI job ran until 2026-12: the suite's guard only knew the
+    # OPENRAL_TEST_ROS_LIVE gate, not ROS_DISTRO, importorskip or find_spec.
+    packages/openral_hal_node/test/test_lifecycle_joint_state_stamp.py
+    packages/openral_perception_ros/test/test_detector_continuous_leg_gate.py
+    packages/openral_perception_ros/test/test_license_refusal_is_logged.py
+    packages/openral_prompt_router/test/test_prompt_router_lifecycle.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_mjcf_dof_guard.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_nav2_gate.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_real_graph_scope.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_sam3_sharing.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_scene_control_rate.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_tracking_autostart.py
+    packages/openral_rskill_ros/test/test_deploy_e2e_widowx_twin_world_map.py
+    packages/openral_rskill_ros/test/test_object_tracking_mode_consumers.py
+    packages/openral_safety_watchdog/test/test_parameter_guard.py
+    packages/openral_safety_watchdog/test/test_transition_guard.py
+    python/hal/tests/test_sim_attached_idle_step.py
+    python/observability/tests/test_dashboard_perception_overlays.py
+    python/observability/tests/test_dashboard_reasoner_left_graph.py
+    python/observability/tests/test_dashboard_safety_failure.py
+    python/observability/tests/test_dashboard_safety_status.py
+    tests/integration/test_attachment_state_forwarded_at_once.py
+    tests/integration/test_look_at_franka.py
+    tests/integration/test_manifest_hal_reset_to_pose.py
+    tests/integration/test_moveit_all_robots.py
+    tests/integration/test_moveit_joints_franka.py
+    tests/integration/test_moveit_scene_node.py
+    tests/integration/test_openarm_hal_lifecycle.py
+    tests/integration/test_sim_attachment_fail_closed.py
+    # A half-loaded SAM 2 is loaded again on the next configure.
+    tests/integration/test_instance_mask_propagator_configure_live.py
+    tests/sim/safety/test_so100_hal_mujoco_kernel_release.py
+    tests/sim/test_openarm_hal_mujoco.py
+    tests/unit/test_attached_collision_object.py
+    tests/unit/test_camera_info_msg.py
+    tests/unit/test_deploy_e2e_kernel_link_names.py
+    tests/unit/test_deploy_e2e_rskills_dir.py
+    tests/unit/test_deploy_e2e_scene_carriers.py
+    tests/unit/test_deploy_launch_interpreter.py
+    tests/unit/test_deploy_manifest_file.py
+    tests/unit/test_depth_cloud_helpers.py
+    tests/unit/test_diagnostics_heartbeat.py
+    tests/unit/test_grasp_target_leg.py
+    tests/unit/test_gripper_jaw_position_contract.py
+    tests/unit/test_hal_tracking_watch.py
+    tests/unit/test_image_frame_id.py
+    tests/unit/test_instance_mask_propagator_pairing.py
+    tests/unit/test_isaac_hal_action_packing.py
+    tests/unit/test_isaac_sim_sidecar_wire.py
+    tests/unit/test_local_resolver_license.py
+    tests/unit/test_locate_contrast_labels.py
+    tests/unit/test_locate_frame_contract.py
+    tests/unit/test_logger_class_isolation.py
+    tests/unit/test_manifest_skill_resolver.py
+    tests/unit/test_mobile_base_tf_guard.py
+    tests/unit/test_object_lift_real_camera.py
+    tests/unit/test_object_surface_model.py
+    tests/unit/test_object_surface_runtime.py
+    tests/unit/test_object_tracker_mask_pick.py
+    tests/unit/test_openarm_world_voxel_run.py
+    tests/unit/test_operator_action_announce.py
+    tests/unit/test_operator_jog.py
+    tests/unit/test_platform_base_hal.py
+    tests/unit/test_reasoner_execution_feedback.py
+    tests/unit/test_reasoner_liveness.py
+    tests/unit/test_ros_action_rskill.py
+    tests/unit/test_ros_control_transport.py
+    tests/unit/test_runner_still_held.py
+    tests/unit/test_scene_vlm_and_place_escalation.py
+    tests/unit/test_segmenter_projection_geometry.py
+    tests/unit/test_sensor_leg.py
+    tests/unit/test_sensor_ros_publisher.py
+    tests/unit/test_sim_place_phase_witness.py
+    tests/unit/test_skill_runner_station_perception.py
+    tests/unit/test_success_condition.py
+    tests/unit/test_tracked_object_schemas.py
+    tests/unit/test_unitree_real_bringup_config.py
+    tests/unit/test_vision_attachment_bridge.py
+    tests/unit/test_vision_attachment_release_window.py
+    tests/unit/test_workspace_contact.py
 )
 # tests/unit/test_ros_live_targets.py asserts every OPENRAL_TEST_ROS_LIVE-gated
 # file under tests/integration/ appears above — a gated test missing from this
@@ -436,6 +516,9 @@ export OPENRAL_TEST_ROS_LIVE=1
 # Tests that assert a wall-clock bound a loaded runner misses carry
 # @pytest.mark.wall_clock, so docker-build runs them after the shards, on an idle CPU.
 # A -m of your own replaces the shard's marker filter.
+# OPENRAL_LIVE_REPORT=1 (docker-build sets it) fails the run on a skip that
+# [ros_live_gaps] in tools/test_selection.toml does not declare: this suite is these
+# tests' only CI run, and a skipped test proves nothing.
 # OPENRAL_LIVE_LIST=1 prints the selection and runs nothing (test_ros_live_targets.py).
 shard="${OPENRAL_LIVE_SHARD:-}"
 # Wall seconds per ISOLATED_TARGETS file from a docker-build run (refresh it from the
@@ -497,12 +580,15 @@ for a in "$@"; do
 done
 rc=0
 out=$(mktemp)
-trap 'rm -f "$out"' EXIT
+reports=$(mktemp -d)
+trap 'rm -rf "$out" "$reports"' EXIT
+nth=0
 run() { # run LABEL CMD...
     local label=$1 r=0 start=$SECONDS
     shift
+    nth=$((nth + 1))
     # pipefail (set above) makes the pipeline's status pytest's, not tee's.
-    "$@" 2>&1 | tee "$out" || r=$?
+    "$@" --junit-xml="$reports/$nth.xml" 2>&1 | tee "$out" || r=$?
     if [ "$r" -eq 5 ] && { [ "$filtered" -eq 1 ] || grep -qE '[0-9]+ (skipped|deselected)' "$out"; }; then
         r=0
     fi
@@ -516,4 +602,9 @@ fi
 for t in "${isolated[@]}"; do
     run "$t" env MUJOCO_GL="${MUJOCO_GL:-egl}" python -m pytest "$t" "${marker[@]}" "$@"
 done
+if [ -n "${OPENRAL_LIVE_REPORT:-}" ]; then
+    junit=()
+    for xml in "$reports"/*.xml; do junit+=(--junit-xml "$xml"); done
+    python tools/lane_report.py --ledger "$reports/ledger.jsonl" lane --lane ros-live "${junit[@]}" || rc=1
+fi
 exit "$rc"

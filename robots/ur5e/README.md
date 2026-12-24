@@ -44,7 +44,7 @@ envelope and capabilities; only `sdk_kind` differs.
 | ROS 2 lifecycle node | [`packages/openral_hal_node/`](../../packages/openral_hal_node/README.md) (generic; node name `openral_hal_<robot_id>`) |
 | Conformance test | `tests/unit/test_hal_protocol_conformance.py::HAL_BUILDERS["UR5eRealHAL+SimTransport"]` |
 | Unit test | `tests/unit/test_ur_real_hal.py` |
-| HIL test | `tests/hil/test_ur5e.py` (gated by `UR5E_HOST` env var + `[self-hosted, lab-ur5e]` runner label) |
+| HIL test | `UR5E_HOST=<ip> just hil ur5e` (`tests/hil/test_ur5e.py`, skipped without `--hil`; no CI runner) |
 | Sim test | `tests/sim/test_ur5e_hal_mujoco.py` |
 
 ## Real-hardware deployment

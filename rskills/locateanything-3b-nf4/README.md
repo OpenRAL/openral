@@ -41,8 +41,9 @@ license_link: https://huggingface.co/nvidia/LocateAnything-3B/blob/main/LICENSE
 
 > **Runs open at bf16; the `int4` (NF4) variant needs OpenRAL Pro.** The default loads the pinned upstream checkpoint (`weights_uri`) at bf16. With the OpenRAL Pro quantization package installed, the `int4` variant (`pro_default`, ADR-0139) loads its pre-quantized NF4 pack from `quantization.variants.int4.weights_uri`. Under ADR-0123, open-source OpenRAL loads only fp32, fp16 and bf16 weights; quantized formats (int8, fp8, int4/NF4, nvfp4) need OpenRAL Pro.
 
-> **OpenRAL rSkill** - NVIDIA LocateAnything-3B packaged as an NF4
-> bitsandbytes PyTorch detector rSkill. It localizes queried objects, text,
+> **OpenRAL rSkill** - NVIDIA LocateAnything-3B packaged as a
+> PyTorch detector rSkill: bf16 (8.5 GB of VRAM) by default, NF4 (5 GB) with
+> OpenRAL Pro. It localizes queried objects, text,
 > GUI elements, and points from RGB images and emits perception results only.
 > **No actuators.** The wrapped upstream weights are NVIDIA non-commercial
 > research/evaluation weights.
@@ -90,12 +91,12 @@ metadata and never drives `ros2_control` joints.
 
 ## Runtime Status
 
-The package is `runtime: pytorch` with NF4 metadata: OpenRAL's original
+The package is `runtime: pytorch`: OpenRAL's original
 camera-tee detector runner is ONNX/TensorRT-oriented, while upstream
 LocateAnything is a Transformers custom-code model needing `transformers==4.57.1`.
-The HF rSkill repo holds the quantized PyTorch weights and the upstream
-custom-code sidecars `AutoModel.from_pretrained(..., trust_remote_code=True)`
-needs.
+The default loads the pinned upstream checkpoint at bf16. The HF rSkill repo holds
+the NF4 weights the Pro `int4` variant loads and the upstream custom-code sidecars
+`AutoModel.from_pretrained(..., trust_remote_code=True)` needs.
 
 The OpenRAL adapter is **implemented and validated** (since the 2026-06-09
 detector-runner amendment): the `LocateAnythingDetector` backend
@@ -123,7 +124,7 @@ and the **detector-node** venv (the deploy-sim runtime), which needs the `pyzmq`
 | Source revision | `7a81d810571dc5f244b2f0b6868128f24b1cbd85` |
 | Paper | [arxiv:2605.27365](https://arxiv.org/abs/2605.27365) |
 | Architecture | LocateAnythingForConditionalGeneration; MoonViT vision tower plus Qwen2.5-3B text backbone |
-| Runtime | Transformers custom code, BF16 upstream; this rSkill ships NF4 packed weights |
+| Runtime | Transformers custom code at bf16; the `int4` variant (OpenRAL Pro) loads this rSkill's packed NF4 weights |
 | Training scale | 12M unique images, about 140M natural-language queries, and 785M bounding boxes per upstream card |
 | License | NVIDIA License, non-commercial research/evaluation use |
 
@@ -175,9 +176,11 @@ required by Transformers.
 NF4 packing follows the OpenRAL bitsandbytes rule used by
 `tools/quantize_rskill.py`: large `Linear` modules with at least 4,000,000
 weight elements are rewritten to `bnb.nn.Linear4bit` with BF16 compute, while
-smaller heads stay in BF16. The manifest records this as `dtype: int4` plus
-`extra.scheme: nf4` because the schema enum represents storage dtype rather than
-bitsandbytes' named quantization scheme.
+smaller heads stay in BF16. The manifest records this as the `int4` variant
+(`quantization.variants.int4`, the default with OpenRAL Pro) plus
+`extra.scheme: nf4`, because the schema enum represents storage dtype rather than
+bitsandbytes' named quantization scheme. The default `dtype` is `bf16`, which
+loads the upstream weights.
 
 Reproduce from an OpenRAL checkout:
 

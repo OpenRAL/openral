@@ -15,6 +15,9 @@ Public surface
   via the ``openral.policy_attach_hooks`` entry-point group.
 - ``resolve_pro_module``: Logical name -> privately installed OpenRAL Pro
   helper module via the ``openral.pro_modules`` entry-point group.
+- ``load_pro_module`` / ``require_pro_module``: The same lookup for code that works
+  without the module (``(None, reason)`` when absent or broken) and for code that does
+  not (``ROSRuntimeError``).
 - ``hf_download_cached_first``: Cache-first HF Hub file resolution shared by
   the VLA adapters and ``openral_sim``'s quantization helpers.
 - ``split_repo_revision``: ``owner/repo@<rev>`` -> ``(repo_id, revision)`` for
@@ -46,9 +49,12 @@ from openral_rskill._vla_core import (
     hf_download_cached_first,
     local_snapshot_dir,
     split_repo_revision,
+    split_repo_revision_or_main,
 )
 from openral_rskill.backend_registry import (
+    load_pro_module,
     maybe_attach_pro_hooks,
+    require_pro_module,
     resolve_pro_module,
     resolve_runtime_backend,
 )
@@ -62,6 +68,7 @@ from openral_rskill.hub_search import (
 from openral_rskill.loader import (
     DEFAULT_REGISTRY_PATH,
     InstalledRSkillEntry,
+    check_deployment_license,
     discover_intree_rskills,
     find_repo_root_from,
     gated_repo_error,
@@ -83,6 +90,7 @@ __all__ = [
     "InstalledRSkillEntry",
     "NullRuntime",
     "Runtime",
+    "check_deployment_license",
     "discover_intree_rskills",
     "find_repo_root_from",
     "gated_repo_error",
@@ -91,16 +99,19 @@ __all__ = [
     "hub_download_error",
     "intree_embodiment_tags",
     "known_benchmark_ids",
+    "load_pro_module",
     "local_snapshot_dir",
     "maybe_attach_pro_hooks",
     "missing_resource_cause",
     "missing_resource_error",
     "rSkill",
     "rSkillBase",
+    "require_pro_module",
     "resolve_pro_module",
     "resolve_runtime_backend",
     "search_hub_rskills",
     "split_repo_revision",
+    "split_repo_revision_or_main",
     "validate_skill_ref",
 ]
 __version__ = _pkg_version("openral-rskill")

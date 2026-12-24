@@ -8,7 +8,7 @@
 <!-- Unit / integration / sim / hardware. Paste `pytest` summary. -->
 
 ## Checklist
-<!-- Mirrors CLAUDE.md §4.4 — keep the two in sync when either changes. -->
+<!-- The single copy of the PR checklist; CLAUDE.md §4.4 points here. -->
 - [ ] Conventional commit title; description has "What changed", "Why", "How tested"
 - [ ] Schemas: real fixture under `robots/` / `rskills/` / `scenes/` validates; on-disk `schema_version` bumped + migrator shipped for any backward-incompatible change
 - [ ] Layer boundary crossed → decision recorded in the private management decision log (`OpenRAL/management`, `adr/`)

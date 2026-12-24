@@ -5,7 +5,7 @@
 # `rSkill.from_yaml("rskills/template/rskill.yaml")` succeeds as-is.
 #
 # Sentinel values rewritten by the scaffolder:
-#   TEMPLATE_ORG/rskill-TEMPLATE_ID -> <owner>/rskill-<id>
+#   TEMPLATE_ORG/rskill-TEMPLATE_ID -> <owner>/rskill-<model>-<robot>-<task>
 #   TEMPLATE_ORG                    -> <owner>
 #   TEMPLATE_ID                     -> <id>
 #   license                         -> --license value

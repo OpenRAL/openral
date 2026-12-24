@@ -384,7 +384,8 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 | Variable | Default | Effect |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *unset* → **full no-op** | Where traces, metrics and logs go |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | gRPC | `http/protobuf` for the in-tree dashboard. Any case. Anything else, such as `http/json`, is not supported: a node logs `observability.unsupported_protocol` and uses gRPC, `openral compliance ship` exits 2 |
+| `HTTP_PROXY`, `HTTPS_PROXY` | *unset* | Used for a collector elsewhere. An endpoint on loopback (the robot's own dashboard) is never sent through a proxy, with or without `NO_PROXY` |
 | `OPENRAL_LOG_LEVEL` | `INFO` | Log-record floor. Names or integers; unparseable falls back to the default rather than raising. Does **not** affect span bands. |
 | `OPENRAL_OTEL_SAMPLE_RATIO` | always-on | Head-based ratio; `deploy`/`connect` set 0.1 in the CLI process |
 | `OPENRAL_OTEL_METRIC_INTERVAL_MS` | 5000 | Metric export interval |
@@ -397,6 +398,7 @@ modifies a commanded value, and it reports through `safety.velocity_scale` and
 | `OPENRAL_DASHBOARD_ALLOWED_ORIGINS` | openral.com's origins | Origins the tunnel listener answers (CORS + `/ws` upgrade) |
 | `OPENRAL_DASHBOARD_UI_DIR` | unset | Serve a local robot-UI build at `/` instead of the pinned release |
 | `OPENRAL_ROBOT_ENROLMENT` | `~/.config/openral/robot.json` | The enrolment `openral robot link` writes; opens the remote listener |
+| `OPENRAL_GIT_SHA` | `GIT_SHA`, then `GITHUB_SHA`, then the checkout's commit in a deploy | The commit recorded as `openral.run.git_sha`; set it on a host without the git checkout |
 | `OPENRAL_UNIT_SERIAL` | unit file's `serial` | `openral.unit.serial`; **required** for a hardware deploy |
 | `OPENRAL_ORG_ID` | unit file's `org_id` | `openral.org.id` |
 | `OPENRAL_SITE_ID` | unset | `openral.site.id` |
@@ -423,7 +425,7 @@ are always-on even on real hardware.
 |---|---|---|
 | In-tree dashboard | OTLP/HTTP → `127.0.0.1:4318` | Default for `deploy sim`; SSE to the browser; camera thumbnails re-served as JPEG snapshots; caches the `openral.robot.manifest` log record |
 | otel-collector-contrib | OTLP → `:4317` | `docker-compose.dev.yml`; traces→Jaeger, metrics→Prometheus, logs→debug |
-| Jaeger | via collector | UI on `:16686` |
+| Jaeger | via collector | UI on `http://localhost:16686` |
 | Prometheus | scrapes `otelcol:8889` | 5 s interval, 2 h retention |
 | C++ safety kernel | its own OTLP/HTTP exporter | service `openral_safety_kernel`; no sampler configured (always-on) |
 | rosbag2 / mcap | `openral replay` | joins bag ↔ `/api/traces` |

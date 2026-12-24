@@ -53,6 +53,7 @@ def test_prompt_router_forwards_cli_prompt_to_openral_prompt() -> None:
     try:
         router = PromptRouterNode()
         router.trigger_configure()
+        router.trigger_activate()  # an inactive router forwards nothing
 
         sub_node = rclpy.create_node("openral_test_subscriber")
         qos = QoSProfile(

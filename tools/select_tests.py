@@ -1,14 +1,16 @@
 """Selective test execution — choose the pytest targets a diff actually needs.
 
 Maps a git diff to the minimal test set that can observe it: derive the
-workspace dependency graph from each ``python/<pkg>/pyproject.toml``, expand
-changed packages by transitive dependents, then select per-package ``tests/``
-dirs plus any top-level ``tests/`` file whose ``import openral_*`` set
-intersects the affected packages.
+workspace dependency graph (each ``python/<pkg>/pyproject.toml``, plus the
+imports of the ROS packages under ``packages/``), expand changed packages by
+transitive dependents, then select per-package test dirs, any test file whose
+``import openral_*`` set intersects the affected packages, and any test file
+that names the changed path.
 
-Every selection carries a reason (CLAUDE.md §1.4); a blast-radius change
-(root config, lockfile, shared conftest, this tool's own inputs) forces a
-full run rather than risk a false negative.
+Every selection carries a reason (CLAUDE.md §1.4). A blast-radius change (root
+config, lockfile, shared conftest, this tool's own inputs) forces a full run,
+and so does a changed path that selects nothing and is not declared inert in
+``ignore_globs``: no silent false negative.
 
 Run::
 
@@ -39,8 +41,7 @@ from pydantic import BaseModel, Field
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Source extensions that, when changed but unattributable to any package,
-# trigger a conservative full run. Non-source paths (docs, images, data) that
-# no test imports are simply ignored.
+# always trigger a conservative full run, even if some test names the path.
 _SOURCE_SUFFIXES = frozenset(
     {".py", ".pyi", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".c", ".pyx"}
 )
@@ -48,6 +49,9 @@ _SOURCE_SUFFIXES = frozenset(
 # Matches `import openral_x` / `from openral_x import ...` (the import name,
 # e.g. `openral_core`, not the distribution name `openral-core`).
 _IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+(openral_[a-z_]+)", re.MULTILINE)
+
+# One path part inside a string literal: `cpp` in `"cpp" / "kernel"` or `"cpp/kernel"`.
+_PATH_PART_RE = re.compile(r"(?<=[\"'/])[^\"'/\s]+(?=[\"'/])")
 
 # Matches a distribution dep like `"openral-core"` in a pyproject dependency list.
 _DEP_RE = re.compile(r"openral-[a-z-]+")
@@ -74,17 +78,18 @@ class SelectionConfig(BaseModel):
     ignore_globs: list[str] = Field(default_factory=list)
     isolate_globs: list[str] = Field(default_factory=list)
     extra_triggers: dict[str, list[str]] = Field(default_factory=dict)
+    guards: dict[str, list[str]] = Field(default_factory=dict)
     requirement_globs: dict[str, list[str]] = Field(default_factory=dict)
     capability_gaps: dict[str, CapabilityGap] = Field(default_factory=dict)
+    ros_live_gaps: dict[str, CapabilityGap] = Field(default_factory=dict)
 
 
 class SelectionResult(BaseModel):
     """Outcome of a selection pass.
 
-    ``full_run`` short-circuits everything: when true the caller must run the
-    whole suite and ``targets`` is empty. Otherwise ``targets`` is the sorted,
-    de-duplicated set of pytest paths to run, and ``reasons`` explains *why*
-    each was picked (CLAUDE.md §1.4).
+    ``targets`` is the sorted, de-duplicated set of pytest paths to run, and
+    ``reasons`` explains *why* each was picked (CLAUDE.md §1.4). When
+    ``full_run`` is true, ``targets`` is every test root in the repo.
 
     ``isolated_targets`` is the subset of in-scope tests that must run in their
     OWN pytest process (``isolate_globs`` — fork-in-threaded-process crashers,
@@ -157,6 +162,55 @@ def build_dependency_graph(repo_root: Path) -> dict[str, set[str]]:
     return graph
 
 
+def ros_dir_import_names(repo_root: Path) -> dict[str, set[str]]:
+    """Map each ``packages/<dir>`` to the import names it provides.
+
+    ``packages/msgs`` has no Python source: colcon generates ``openral_msgs``.
+
+    Example:
+        >>> ros_dir_import_names(REPO_ROOT)["packages/world_state"]
+        {'openral_world_state_ros'}
+    """
+    out: dict[str, set[str]] = {}
+    for pkg_dir in sorted((repo_root / "packages").glob("*")):
+        if (pkg_dir / "package.xml").is_file():
+            names = {init.parent.name for init in pkg_dir.glob("openral_*/__init__.py")}
+            if pkg_dir.name == "msgs":
+                names.add("openral_msgs")
+            out[pkg_dir.relative_to(repo_root).as_posix()] = names
+    return out
+
+
+def _source_imports(root: Path) -> set[str]:
+    """Every ``openral_*`` import in the non-test Python sources under ``root``."""
+    return {
+        m.group(1)
+        for path in root.rglob("*.py")
+        if not {"test", "tests"} & set(path.relative_to(root).parts)
+        for m in _IMPORT_RE.finditer(path.read_text(encoding="utf-8"))
+    }
+
+
+def add_ros_packages(repo_root: Path, graph: dict[str, set[str]]) -> dict[str, set[str]]:
+    """``graph`` plus the ROS packages, with edges read from real imports.
+
+    A ROS package declares its Python dependencies in no pyproject, so its edges
+    are its sources' imports; a ``python/`` package that imports a ROS package
+    (``openral_msgs``, ``openral_safety``) gets that edge too. A directory with no
+    Python module of its own is keyed by its path.
+    """
+    ros = ros_dir_import_names(repo_root)
+    ros_names = set().union(*ros.values())
+    out = {name: set(deps) for name, deps in graph.items()}
+    for rel, import_name in package_dir_import_names(repo_root).items():
+        out[import_name] |= _source_imports(repo_root / rel / "src") & ros_names
+    for rel, names in ros.items():
+        deps = _source_imports(repo_root / rel)
+        for name in names or {rel}:
+            out[name] = deps - {name}
+    return out
+
+
 def transitive_dependents(graph: dict[str, set[str]], changed: set[str]) -> set[str]:
     """All packages that (transitively) depend on any package in ``changed``.
 
@@ -184,27 +238,80 @@ def transitive_dependents(graph: dict[str, set[str]], changed: set[str]) -> set[
     return seen
 
 
+def find_test_roots(repo_root: Path) -> list[str]:
+    """Every directory that holds tests: what a full run must cover."""
+    roots = [
+        repo_root / "tests",
+        *(repo_root / "python").glob("*/tests"),
+        *(repo_root / "packages").glob("*/test"),
+    ]
+    return sorted(root.relative_to(repo_root).as_posix() for root in roots if root.is_dir())
+
+
+def read_tests(repo_root: Path) -> dict[str, str]:
+    """The source text of every test file, by repo-relative path."""
+    return {
+        path.relative_to(repo_root).as_posix(): path.read_text(encoding="utf-8")
+        for root in find_test_roots(repo_root)
+        for path in sorted((repo_root / root).rglob("test_*.py"))
+    }
+
+
 def map_test_imports(repo_root: Path) -> dict[str, set[str]]:
-    """Map each top-level ``tests/`` file to the ``openral_*`` packages it imports.
+    """Map each test file to the ``openral_*`` packages it imports.
 
     This is what lets a change to ``openral_hal`` pull in the integration test
     that imports it even though that test lives under the shared ``tests/``
     tree rather than ``python/hal/tests``.
     """
-    out: dict[str, set[str]] = {}
-    tests_root = repo_root / "tests"
-    if not tests_root.exists():
-        return out
-    for test_file in tests_root.rglob("test_*.py"):
-        text = test_file.read_text(encoding="utf-8")
-        imports = {m.group(1) for m in _IMPORT_RE.finditer(text)}
-        if imports:
-            out[test_file.relative_to(repo_root).as_posix()] = imports
-    return out
+    return {
+        rel: imports
+        for rel, text in read_tests(repo_root).items()
+        if (imports := {m.group(1) for m in _IMPORT_RE.finditer(text)})
+    }
+
+
+def map_test_path_parts(repo_root: Path) -> dict[str, set[str]]:
+    """Map each test file to the path parts its string literals name."""
+    return {rel: set(_PATH_PART_RE.findall(text)) for rel, text in read_tests(repo_root).items()}
+
+
+def find_tests_naming_path(rel: str, path_parts: dict[str, set[str]]) -> set[str]:
+    """Test files that read ``rel`` by path, which no import can reveal.
+
+    A test matches when it names the path's top directory and the part below it
+    (``"packages" / "msgs"``, ``"robots/openarm/..."``), or the file itself under
+    ``scenes/``, whose subdirectories are too coarse. For a file directly in a
+    top directory (``scripts/install.sh``) the directory is enough, because such
+    tests glob it. Support files under ``tests/`` match by file name, else by
+    their directory's. Package sources are left to the import graph.
+
+    Example:
+        >>> path_parts = {"tests/unit/test_a.py": {"cpp", "kernel", "k.hpp"}}
+        >>> find_tests_naming_path("cpp/kernel/src/k.cpp", path_parts)
+        {'tests/unit/test_a.py'}
+        >>> find_tests_naming_path("cpp/other/o.cpp", path_parts)
+        set()
+    """
+    parts = rel.split("/")
+    if parts[0] == "python":
+        return set()
+    if parts[0] == "tests":
+        if parts[-1].endswith(".py"):
+            return set()
+        by_name = {test for test, named in path_parts.items() if parts[-1] in named}
+        return by_name or {test for test, named in path_parts.items() if parts[-2] in named}
+    if len(parts) == 1:
+        wanted = {rel}
+    elif len(parts) == 2:
+        wanted = {parts[0]}
+    else:
+        wanted = {parts[0], parts[-1] if parts[0] == "scenes" else parts[1]}
+    return {test for test, named in path_parts.items() if wanted <= named}
 
 
 def _classify_path(rel: str, dir_imports: dict[str, str]) -> tuple[str, str] | None:
-    """Classify a changed path. Returns ``(kind, key)`` or ``None`` (ignored).
+    """Classify a changed path. Returns ``(kind, key)`` or ``None`` (non-source).
 
     ``kind`` ∈ {``package`` (key = import name), ``ros`` (key = packages/<name>),
     ``test`` (key = the test path itself), ``unattributed-source``}.
@@ -336,6 +443,7 @@ def _full_run_result(
     return SelectionResult(
         full_run=True,
         full_run_reason=reason,
+        targets=find_test_roots(repo_root),
         isolated_targets=isolate_files,
         requirement_targets=_requirement_targets(
             repo_root, config, set(), isolate_files, full_run=True
@@ -366,43 +474,53 @@ def select(
                 )
 
     dir_imports = package_dir_import_names(repo_root)
-    graph = build_dependency_graph(repo_root)
+    ros_imports = ros_dir_import_names(repo_root)
+    graph = add_ros_packages(repo_root, build_dependency_graph(repo_root))
+    path_parts = map_test_path_parts(repo_root)
     test_imports = map_test_imports(repo_root)
 
     changed_pkgs: set[str] = set()
-    ros_pkgs: set[str] = set()
     direct_tests: set[str] = set()
     reasons: dict[str, list[str]] = defaultdict(list)
 
     for rel in changed_files:
-        if any(fnmatch.fnmatch(rel, glob) for glob in config.ignore_globs):
-            continue
-        classified = _classify_path(rel, dir_imports)
-        if classified is None:
-            # Try the non-code fixture triggers before ignoring.
-            for glob, trigger_targets in config.extra_triggers.items():
-                if fnmatch.fnmatch(rel, glob):
-                    for tgt in trigger_targets:
-                        direct_tests.add(tgt)
-                        reasons[tgt].append(f"fixture {rel} matches {glob!r}")
-            continue
-        kind, key = classified
-        if kind == "package":
-            changed_pkgs.add(key)
-        elif kind == "ros":
-            ros_pkgs.add(key)
+        hits: dict[str, str] = {
+            test: f"names the changed path {rel}"
+            for test in find_tests_naming_path(rel, path_parts)
+        }
+        for glob, trigger_targets in config.extra_triggers.items():
+            if fnmatch.fnmatch(rel, glob):
+                hits.update({tgt: f"fixture {rel} matches {glob!r}" for tgt in trigger_targets})
+
+        inert = any(fnmatch.fnmatch(rel, glob) for glob in config.ignore_globs)
+        kind, key = (None if inert else _classify_path(rel, dir_imports)) or ("", "")
+        observed = inert
+        if kind in ("package", "ros"):
+            names = {key} if kind == "package" else ros_imports.get(key) or {key}
+            changed_pkgs |= names
+            observed = any(names & imports for imports in test_imports.values())
+            if kind == "ros" and (repo_root / key / "test").is_dir():
+                hits[f"{key}/test"] = f"ROS package {key} changed"
         elif kind == "test":
-            direct_tests.add(key)
-            reasons[key].append(f"test file {rel} changed")
-        elif kind == "unattributed-source":
-            # Same contract as the blast-radius return above, lanes included:
-            # an unattributed source file is *by definition* the case where we
-            # cannot bound the blast radius, so it gets the widest verification,
-            # not the narrowest (issue #163).
+            hits[key] = f"test file {rel} changed"
+
+        guards: dict[str, str] = {
+            tgt: f"checks a rule over {glob!r}"
+            for glob, guard_targets in config.guards.items()
+            if not inert and fnmatch.fnmatch(rel, glob)
+            for tgt in guard_targets
+        }
+        for tgt, why in (guards | hits).items():
+            direct_tests.add(tgt)
+            reasons[tgt].append(why)
+        # Fail safe (CLAUDE.md §1.4): a path nothing observes, and that nobody
+        # declared inert, has an unknown blast radius. Same contract as the
+        # full-run globs above, lanes included (issue #163).
+        if kind == "unattributed-source" or not (hits or observed):
             return _full_run_result(
                 repo_root,
                 config,
-                reason=f"unattributed source change: {rel}",
+                reason=f"unattributed change: {rel}",
                 isolate_files=isolate_files,
             )
 
@@ -411,21 +529,16 @@ def select(
     targets: set[str] = set(direct_tests)
 
     # 2. Per-package test dirs for affected packages.
-    for pkg_rel, import_name in dir_imports.items():
-        if import_name in affected and (repo_root / pkg_rel / "tests").is_dir():
-            tgt = f"{pkg_rel}/tests"
+    package_dirs = [(rel, {name}, "tests") for rel, name in dir_imports.items()]
+    package_dirs += [(rel, names or {rel}, "test") for rel, names in ros_imports.items()]
+    for pkg_rel, names, test_dir in package_dirs:
+        if names & affected and (repo_root / pkg_rel / test_dir).is_dir():
+            tgt = f"{pkg_rel}/{test_dir}"
             targets.add(tgt)
-            why = "changed" if import_name in changed_pkgs else "depends on a changed package"
-            reasons[tgt].append(f"package {import_name} {why}")
+            verb = "changed" if names & changed_pkgs else "depends on a changed package"
+            reasons[tgt].append(f"package {', '.join(sorted(names))} {verb}")
 
-    # 3. ROS package test dirs.
-    for ros in sorted(ros_pkgs):
-        if (repo_root / ros / "test").is_dir():
-            tgt = f"{ros}/test"
-            targets.add(tgt)
-            reasons[tgt].append(f"ROS package {ros} changed")
-
-    # 4. Top-level tests whose imports intersect the affected packages.
+    # 3. Test files whose imports intersect the affected packages.
     for test_rel, imports in test_imports.items():
         if imports & affected:
             targets.add(test_rel)
@@ -438,8 +551,11 @@ def select(
     # rather than let a deletion mask every other selection). Done before the
     # isolation peel below so a deleted path can never be reported as isolated.
     targets = {tgt for tgt in targets if (repo_root / tgt).exists()}
+    # A selected directory already covers the files in it.
+    dirs = tuple(f"{tgt}/" for tgt in targets if (repo_root / tgt).is_dir())
+    targets = {tgt for tgt in targets if not tgt.startswith(dirs)}
 
-    # 5. Peel fork-in-threaded-process crashers into their own process (#24).
+    # 4. Peel fork-in-threaded-process crashers into their own process (#24).
     #    Removed from `targets` so no broad partition collects them; a directory
     #    target that *contains* one stays (the caller --ignores it there).
     isolated = _in_scope_isolated(targets, isolate_files)
@@ -455,7 +571,7 @@ def select(
         requirement_targets=_requirement_targets(
             repo_root, config, targets, isolated, full_run=False
         ),
-        reasons={k: reasons[k] for k in sorted(reasons)},
+        reasons={k: reasons[k] for k in sorted({*targets, *isolated})},
     )
 
 

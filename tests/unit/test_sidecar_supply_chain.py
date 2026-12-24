@@ -18,9 +18,9 @@ from types import ModuleType
 
 import pytest
 from openral_core.exceptions import ROSConfigError
+from openral_core.pinned_clone import clone_head
 from openral_sim._deps import _RLDX_SIDECAR_REPO_SHA, _rldx_sidecar_setup_plan
 from openral_sim._sidecar_common import (
-    checkout_head,
     ensure_source,
     make_isolated_env,
     require_pinned_head,
@@ -57,7 +57,7 @@ def _upstream(tmp_path: Path) -> tuple[str, str, str]:
 def test_fetches_exactly_the_pinned_commit_not_head(tmp_path: Path) -> None:
     url, first, tip = _upstream(tmp_path)
     source = ensure_source("t", tmp_path / "work", url, first)
-    assert checkout_head(source) == first != tip
+    assert clone_head(source) == first != tip
     # Reuse of a checkout at the pin is fine.
     assert ensure_source("t", tmp_path / "work", url, first) == source
 
@@ -74,10 +74,10 @@ def test_refuses_an_existing_checkout_at_another_commit(tmp_path: Path) -> None:
 def test_a_failed_fetch_leaves_nothing_that_looks_like_a_checkout(tmp_path: Path) -> None:
     """An interrupted first fetch must not block the next run (no half-made source/)."""
     url, first, _ = _upstream(tmp_path)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(SystemExit, match=r"(?s)Failed to fetch t .*0{40}"):
         ensure_source("t", tmp_path / "work", url, "0" * 40)  # not in the repo
     assert not (tmp_path / "work" / "source").exists()
-    assert checkout_head(ensure_source("t", tmp_path / "work", url, first)) == first
+    assert clone_head(ensure_source("t", tmp_path / "work", url, first)) == first
 
 
 @_needs_git
@@ -112,7 +112,7 @@ def test_robotwin_checkout_is_verified_on_reuse_not_only_on_clone(tmp_path: Path
     url, first, tip = _upstream(tmp_path)
     home = tmp_path / "home"
     root = _ensure_robotwin_checkout(home, url, first)
-    assert root == home / "RoboTwin" and checkout_head(root) == first
+    assert root == home / "RoboTwin" and clone_head(root) == first
     assert _ensure_robotwin_checkout(home, url, first) == root  # reuse at the pin
     # The provisioned root moved off the pin (a pull, an operator's checkout): refused.
     _git("fetch", "-q", "--depth", "1", "origin", tip, cwd=root)
@@ -136,7 +136,7 @@ def test_lingbot_checkout_is_verified_on_reuse_not_only_on_clone(
     url, first, tip = _upstream(tmp_path)
     home = tmp_path / "home"
     source = lingbot._ensure_source(home, url=url, sha=first)
-    assert source == home / "source" and checkout_head(source) == first
+    assert source == home / "source" and clone_head(source) == first
     assert lingbot._ensure_source(home, url=url, sha=first) == source  # reuse at the pin
     _git("fetch", "-q", "--depth", "1", "origin", tip, cwd=source)
     _git("checkout", "-q", "FETCH_HEAD", cwd=source)
@@ -147,6 +147,21 @@ def test_lingbot_checkout_is_verified_on_reuse_not_only_on_clone(
     (source / "f.txt").write_text("edited")
     with pytest.raises(SystemExit, match="local changes"):
         lingbot._ensure_source(home, url=url, sha=first)
+    # Also when git's variables point at a clean checkout elsewhere, as in a git hook, or
+    # switch the comparison off.
+    clean = ensure_source("t", tmp_path / "clean", url, first)
+    for hidden in (
+        {"GIT_DIR": str(clean / ".git"), "GIT_WORK_TREE": str(clean)},
+        {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.worktree",
+            "GIT_CONFIG_VALUE_0": str(clean),
+        },
+    ):
+        with monkeypatch.context() as env, pytest.raises(SystemExit, match="local changes"):
+            for name, value in hidden.items():
+                env.setenv(name, value)
+            lingbot._ensure_source(home, url=url, sha=first)
     _git("checkout", "-q", "--", "f.txt", cwd=source)
     (source / "__pycache__").mkdir()  # untracked byproducts of running it are fine
     assert lingbot._ensure_source(home, url=url, sha=first) == source
@@ -154,7 +169,7 @@ def test_lingbot_checkout_is_verified_on_reuse_not_only_on_clone(
     shutil.rmtree(source / ".git")
     with pytest.raises(SystemExit, match=r"no git checkout.*Delete"):
         lingbot._ensure_source(home, url=url, sha=first)
-    assert not (home / "source.partial").exists()
+    assert [p.name for p in home.iterdir() if p.name.startswith(".staging")] == []
 
 
 @_needs_git
@@ -176,7 +191,7 @@ def test_lingbot_variants_never_share_a_checkout_under_the_home_override(
         lingbot._claim_home(homes[variant], variant, mark=False)
         source = lingbot._ensure_source(homes[variant], url=url, sha=pin)
         lingbot._claim_home(homes[variant], variant, mark=True)
-        assert source == homes[variant] / "source" and checkout_head(source) == pin
+        assert source == homes[variant] / "source" and clone_head(source) == pin
     assert homes["v2"] == tmp_path / "v2-home" != homes["v1"]
     # A home one variant holds is refused to the other, however it was named.
     for mark in (False, True):
@@ -269,12 +284,9 @@ def test_every_launch_verifies_the_provisioned_robotwin_root(
 
 def test_rldx_install_plan_fetches_the_pin_and_verifies_head() -> None:
     clone = next(s for s in _rldx_sidecar_setup_plan().steps if "fetch" in s.description)
-    script = clone.argv[-1]
-    assert f"fetch -q --depth 1 origin {_RLDX_SIDECAR_REPO_SHA}" in script
-    assert f'rev-parse HEAD)" = {_RLDX_SIDECAR_REPO_SHA} ]' in script
-    assert " clone " not in script
-    # Fetched beside the destination and moved in only when complete.
-    assert 'part="$src.partial"' in script and 'mv "$part" "$src"' in script
+    assert clone.argv[1:3] == ["-m", "openral_core.pinned_clone"]
+    assert _RLDX_SIDECAR_REPO_SHA in clone.argv
+    assert clone.argv[clone.argv.index("--on-mismatch") + 1] == "refuse"
 
 
 def test_sidecar_env_drops_credentials_keeps_runtime() -> None:
