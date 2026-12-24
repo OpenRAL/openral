@@ -380,9 +380,9 @@ def test_the_depth_launcher_passes_the_commit_that_was_checked(
 
 
 def _cache_without_a_file_list() -> str:
-    """The checked commit in the cache, file by file: the client then has no list of its files."""
+    """``main`` in the cache, file by file: the client then has no list of its files."""
     for name in ("config.json", "model.safetensors"):
-        file = hf_hub_download(_REPO, name, revision=_CHECKED)
+        file = hf_hub_download(_REPO, name)
     return str(Path(file).parent)
 
 
@@ -431,9 +431,6 @@ def test_an_offline_start_from_an_old_cache_loads_what_it_checked(
     assert loaded == (_REPO, _CHECKED)
     assert local_snapshot_dir(_REPO, revision=_CHECKED) == folder
     # The base of a LoRA is compared with the repo its adapter names, so it stays a repo.
-    main = Path(folder).parents[1] / "refs" / "main"
-    main.parent.mkdir(exist_ok=True)
-    main.write_text(_CHECKED)
     assert finish_check(plan, _REPO, None, what="LoRA base") == (_REPO, _CHECKED)
 
 
@@ -490,7 +487,7 @@ def test_a_start_after_an_unfinished_check_takes_the_same_processors(
 
 def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub) -> None:
     """Reading one file leaves a folder; without a file list the client returned that folder."""
-    hf_hub_download(_REPO, "config.json", revision=_CHECKED)
+    hf_hub_download(_REPO, "config.json")
     hub.listing_status = 503
     with pytest.raises(httpx.HTTPError):
         local_snapshot_dir(_REPO, revision=_CHECKED)
@@ -499,12 +496,63 @@ def test_a_part_of_a_snapshot_does_not_stand_in_for_the_checkpoint(hub: FakeHub)
     )
     shards = {"part-1.safetensors": _FP16, "part-2.safetensors": _FP16}
     hub.commits[_MOVED] = {"model.safetensors.index.json": index.encode(), **shards}
+    hub.main = _MOVED
     for name in ("model.safetensors.index.json", "part-1.safetensors"):
-        hf_hub_download(_REPO, name, revision=_MOVED)
+        hf_hub_download(_REPO, name)
     with pytest.raises(httpx.HTTPError):
         local_snapshot_dir(_REPO, revision=_MOVED)
     folder = Path(hf_hub_download(_REPO, "part-2.safetensors", revision=_MOVED)).parent
     assert local_snapshot_dir(_REPO, revision=_MOVED) == str(folder)
+
+
+def test_gr00t_does_not_start_from_a_part_of_a_pinned_snapshot(
+    hub: FakeHub, tmp_path: Path
+) -> None:
+    """Without ``embodiment_id.json`` lerobot takes the robot's id from a table of its own."""
+    robot = "libero_sim"
+    modalities = {
+        "state": {"modality_keys": ["x"], "delta_indices": [0]},
+        "action": {"modality_keys": ["x"], "delta_indices": [0]},
+    }
+    limits = {"x": {"min": [-1.0], "max": [1.0]}}
+    layout: dict[str, Any] = {
+        # No model of this size can be built, so the load ends there.
+        "config.json": {"model_type": "Gr00tN1d7", "action_horizon": 1, "hidden_size": "none"},
+        "processor_config.json": {"processor_kwargs": {"modality_configs": {robot: modalities}}},
+        "statistics.json": {robot: {"state": limits, "action": limits}},
+        "embodiment_id.json": {robot: 7},
+    }
+    small = {name: json.dumps(content).encode() for name, content in layout.items()}
+    hub.commits[_CHECKED] = {"model.safetensors": _FP16, **small}
+    skill = _skill(
+        tmp_path / "skill",
+        "gr00t-n17-libero",
+        weights_uri=f"hf://{_REPO}@{_CHECKED}",
+        processors=None,
+    )
+    for name in set(hub.commits[_CHECKED]) - {"embodiment_id.json"}:
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    hub.listing_status = 503
+    assert "503" in _load("gr00t", skill)
+    hub.listing_status = 200
+    local_snapshot_dir(_REPO, revision=_CHECKED)  # an earlier start: it leaves the file list
+    hub.listing_status = 503
+    assert "503" not in _load("gr00t", skill)  # lerobot's own error: this holds no model
+
+
+def test_a_policy_that_opens_single_files_still_starts_from_them(hub: FakeHub) -> None:
+    """π0.5 and SmolVLA never ask for a snapshot, so their cache holds no file list."""
+    for name in ("config.json", "model.safetensors"):
+        hf_hub_download(_REPO, name, revision=_CHECKED)
+    hub.listing_status = 503
+    plan = _plan(f"hf://{_REPO}@{_CHECKED}")
+    assert not plan.finished
+    loaded = checkpoint_to_load(plan, "rskills/act-libero", adapter_name="π0.5")
+    assert loaded == (_REPO, _CHECKED)
+    (weights,) = resolve_weights_files(_REPO, revision=_CHECKED)
+    assert Path(weights).read_bytes() == _FP16
+    with pytest.raises(httpx.HTTPError):  # a policy that opens the folder is refused
+        local_snapshot_dir(_REPO, revision=_CHECKED)
 
 
 @pytest.mark.parametrize(

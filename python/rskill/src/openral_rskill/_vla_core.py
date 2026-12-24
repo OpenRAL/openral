@@ -1458,7 +1458,8 @@ def local_snapshot_dir(
     LIBERO checkpoint, 2026-09-23). A directory is returned as is — it is
     already the pinned snapshot, so ``revision`` has nothing to add — and a
     repo id is snapshotted with ``ignore_patterns`` / ``extra`` forwarded. When the
-    Hub does not answer, a complete cached snapshot is used and logged.
+    Hub does not answer, a complete cached snapshot is used and logged
+    (``_cached_in_full``).
 
     Args:
         repo_id: Hub repo id, or a local checkpoint directory.
@@ -1510,10 +1511,12 @@ def local_snapshot_dir(
 
 
 def _cached_in_full(folder: str, repo_id: str, cache_dir: str | None) -> bool:
-    """Whether a cached snapshot is known to be whole, not a part that some file reads left.
+    """Whether a cached snapshot may stand in for the Hub's, not a part some file reads left.
 
     ``snapshot_download`` compares it with the cached file list. Without one it answers with
-    whatever is there; then every shard of the weights has to be.
+    whatever is there, and an adapter may start without a small file it lacks (GR00T without
+    ``embodiment_id.json``). So then a branch in the cache has to name the commit, for which
+    the client reads its cache too, and every shard of the weights has to be there.
     """
     from pathlib import Path
 
@@ -1524,12 +1527,16 @@ def _cached_in_full(folder: str, repo_id: str, cache_dir: str | None) -> bool:
         from huggingface_hub import get_cached_repo_tree  # absent from older clients
         from huggingface_hub.errors import CachedRepoTreeNotFoundError
     except ImportError:
-        return _weights_present(root, "", loader="transformers")
-    try:
-        get_cached_repo_tree(repo_id, revision=root.name, cache_dir=cache_dir)
-    except CachedRepoTreeNotFoundError:
-        return _weights_present(root, "", loader="transformers")
-    return True
+        pass
+    else:
+        try:
+            get_cached_repo_tree(repo_id, revision=root.name, cache_dir=cache_dir)
+            return True
+        except CachedRepoTreeNotFoundError:
+            pass
+    refs = (path for path in (root.parents[1] / "refs").rglob("*") if path.is_file())
+    named = any(path.read_text().strip() == root.name for path in refs)
+    return named and _weights_present(root, "", loader="transformers")
 
 
 def split_repo_revision(ref: str) -> tuple[str, str | None]:

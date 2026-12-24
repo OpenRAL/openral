@@ -32,6 +32,8 @@ from openral_rskill._vla_core import (
 )
 from openral_rskill.loader import bundled_weights_dir
 from openral_rskill.quantization_gate import (
+    _cached_snapshot,
+    _weights_present,
     manifest_checkpoints,
     pro_quantization_installed,
     require_own_files,
@@ -854,6 +856,9 @@ def finish_check(
     found in the cache, and checked there: the Hub may answer the download after it did not
     answer the check. A Hub repo stays one, at that commit: a folder would mean a checkpoint
     converted by hand to an adapter, with its own processors and no base model to compare.
+    So nothing is loaded from the folder read here: an adapter that opens a snapshot asks
+    ``local_snapshot_dir`` for it, and one that opens single files gets an error for a
+    missing one.
 
     Args:
         plan: What :func:`resolve_quant_plan` returned.
@@ -872,10 +877,13 @@ def finish_check(
     try:
         folder = local_snapshot_dir(repo, revision=revision)
     except (httpx.HTTPError, OSError, ValueError) as exc:
-        raise ROSConfigError(
-            f"{what}: {repo} could not be checked for weights of 8 bits or fewer (ADR-0123), "
-            f"and cannot be loaded now: {exc}"
-        ) from exc
+        cached, _ = _cached_snapshot(repo, revision, "", loader=plan.loader)
+        if cached is None or not _weights_present(cached, "", loader=plan.loader):
+            raise ROSConfigError(
+                f"{what}: {repo} could not be checked for weights of 8 bits or fewer (ADR-0123), "
+                f"and cannot be loaded now: {exc}"
+            ) from exc
+        folder = str(cached)
     if not require_pro_for_checkpoint(folder, what=what, loader=plan.loader).finished:
         raise ROSConfigError(f"{what}: {folder} lacks a weight file that its index names")
     return (repo, None) if Path(repo).is_dir() else (repo, revision or Path(folder).name)
