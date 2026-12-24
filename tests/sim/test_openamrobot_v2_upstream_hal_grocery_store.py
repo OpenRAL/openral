@@ -145,12 +145,13 @@ def test_scripted_grasp_lifts_and_holds_the_product() -> None:
             (_smooth([lift[-1]], 60), _CLOSED),
         ]
         row = obs["state"].astype(np.float64)
-        deepest, result = 0.0, None
+        deepest, result, held_ticks = 0.0, None, 0
         for joints, grip in plan:
             for target in joints:
                 row[_LEFT_ARM], row[_LEFT_GRIPPER] = target, grip
                 result = r.step(row.astype(np.float32))
                 deepest = max(deepest, _finger_penetration(r))
+                held_ticks = held_ticks + 1 if result.info["held_s"] > 0 else 0
                 if result.terminated:
                     break
             if result is not None and result.terminated:
@@ -161,8 +162,42 @@ def test_scripted_grasp_lifts_and_holds_the_product() -> None:
         assert result.info["lift_m"] >= 0.03
         # The stiff product contacts keep the fingers out of it (26 mm at MuJoCo's defaults).
         assert deepest < _MAX_FINGER_PENETRATION_M, deepest
+        assert held_ticks == 30  # hold_s 1.0 at 30 Hz: not on a first touch
+        # An idle tick holds the last targets: the hold goes on in sim time.
+        held = r._held_s
+        for _ in range(5):
+            assert r.idle_step(0.1)
+        assert r._held_s == pytest.approx(held + 0.5, abs=1e-3)
+        assert r.task_success()
+        # The product is lost between commands: the hold is over, and does not come back.
+        joint = int(model.jnt_qposadr[model.body("target_product").jntadr[0]])
+        data.qpos[joint + 2] += 0.5
+        assert r.idle_step(0.01)
+        assert not r.task_success()
+        assert r._held_s == 0.0
     finally:
         r.close()
+
+
+def test_an_idle_deployment_shows_the_moving_scene() -> None:
+    """``SimAttachedHAL`` serves the current frame after an idle tick, not the last command's."""
+    from openral_hal.sim_attached import SimAttachedHAL
+
+    above = [*_TRAIN_00000[:2], 1.15, *_TRAIN_00000[3:]]
+    r = _rollout(product_pose=above, settle_s=0.0)
+    hal = SimAttachedHAL(r, r._twin.description)
+    try:
+        hal.connect()
+        falling = hal.read_images()["head_camera"].copy()
+        assert hal.idle_step(0.2)
+        shown = hal.read_images()["head_camera"].copy()
+        assert not np.array_equal(shown, falling)
+        np.testing.assert_array_equal(shown, r._observation()["images"]["head_camera"])
+        assert hal.read_images()["head_camera"] is hal.read_images()["head_camera"]  # one render
+    finally:
+        hal.disconnect()
+        r.close()
+    assert r.read_images() == {}
 
 
 def test_idle_arms_never_succeed() -> None:
