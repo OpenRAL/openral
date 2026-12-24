@@ -868,6 +868,9 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
     record = tmp_path / "robot.start"
     record.write_text("running")
     log = tmp_path / "reasoner.log"
+    # Before the process: a failure here would leave it running for good.
+    rclpy.init()
+    kernel = rclpy.create_node("test_kernel")
     reasoner = subprocess.Popen(
         [
             sys.executable,
@@ -882,8 +885,6 @@ def test_a_reasoner_process_asked_to_end_records_how_it_left_the_robot(
         stdout=log.open("w"),
         stderr=subprocess.STDOUT,
     )
-    rclpy.init()
-    kernel = rclpy.create_node("test_kernel")
     try:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         status = kernel.create_publisher(SafetyStatus, topic, qos)
