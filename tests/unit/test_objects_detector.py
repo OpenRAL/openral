@@ -324,9 +324,26 @@ class TestTierSelection:
             value="openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
             group="openral.detector_tiers",
         )
+        nvbuf = EntryPoint("nvbufsurface", "json", "openral.pro_modules")
         monkeypatch.setattr(objects_detector, "entry_points", lambda group: (ep,))
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
         assert select_detector_tier(platform=Platform.TEGRA) is DetectorTier.NVMM_AGGREGATOR
         assert select_detector_tier(platform=Platform.CPU_ONLY) is DetectorTier.CPU_ONNX
+
+    @pytest.mark.parametrize("broken", ["tier", "nvbufsurface"])
+    def test_a_jetson_whose_zero_copy_tier_does_not_load_still_detects(
+        self, broken: str, onnx_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Installed is not enough: a lapsed licence or a missing library refuses the import."""
+        value = {"tier": "openral_runner.backends.gstreamer.objects_detector:ObjectsDetector",
+                 "nvbufsurface": "json", broken: "openral_no_such_module_xyz"}  # fmt: skip
+        tier_ep = EntryPoint("nvmm_aggregator", value["tier"], "openral.detector_tiers")
+        nvbuf = EntryPoint("nvbufsurface", value["nvbufsurface"], "openral.pro_modules")
+        monkeypatch.setattr(objects_detector, "entry_points", lambda group: (tier_ep,))
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: (nvbuf,))
+        monkeypatch.setattr(objects_detector, "detect_platform", lambda: Platform.TEGRA)
+        det = make_objects_detector(onnx_path, labels=_LABELS, model_id="m")
+        assert isinstance(det, ObjectsDetector)
 
     def test_make_detector_cpu_default(self, onnx_path: pathlib.Path) -> None:
         """Passing tier=CPU_ONNX explicitly returns an ObjectsDetector."""

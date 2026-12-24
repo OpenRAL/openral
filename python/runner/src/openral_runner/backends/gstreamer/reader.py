@@ -54,7 +54,9 @@ from openral_runner.backends.gstreamer.pipeline import (  # noqa: E402
     PipelineSpec,
     Platform,
     build_pipeline_string,
+    detect_platform,
     ensure_appsink_name,
+    uses_nvmm,
 )
 
 if TYPE_CHECKING:
@@ -153,6 +155,8 @@ class GStreamerSensorReader:
             )
 
         if spec is not None:
+            platform = platform if platform is not None else detect_platform()
+            spec = _readable_spec(spec, platform, sensor_id)
             self._pipeline_string = build_pipeline_string(spec, platform=platform)
             self._appsink_name = spec.appsink_name
             self._ros_appsink_name = spec.ros_appsink_name
@@ -683,6 +687,28 @@ class GStreamerSensorReader:
 
 _GST_INIT_LOCK = threading.Lock()
 _GST_INITIALISED = False
+
+
+def _readable_spec(spec: PipelineSpec, platform: Platform, sensor_id: str) -> PipelineSpec:
+    """``spec``, or its system-memory form when nothing here can read NVMM frames.
+
+    ``enable_nvmm`` is on by default, and the frames are read by OpenRAL Pro. Without it, or
+    when it is installed but refuses to load, the camera still works: its frames are copied.
+    """
+    if not uses_nvmm(spec, platform):
+        return spec
+    from openral_rskill.backend_registry import load_pro_module  # noqa: PLC0415
+
+    module, reason = load_pro_module("nvbufsurface")
+    if module is not None:
+        return spec
+    log.warning(
+        "gstreamer_reader.nvmm_fallback",
+        sensor_id=sensor_id,
+        memory="system",
+        reason=f"the zero-copy frame reader (openral-pro-trt) is {reason}",
+    )
+    return spec.model_copy(update={"enable_nvmm": False})
 
 
 def _ensure_gst_initialised() -> None:

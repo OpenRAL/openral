@@ -12,6 +12,7 @@ no-op on hosts that lack the ``gstreamer`` optional-extra.
 from __future__ import annotations
 
 import time
+from importlib.metadata import EntryPoint
 
 import pytest
 
@@ -371,3 +372,23 @@ def test_factory_spec_passes_jpeg_through() -> None:
     spec = _gstreamer_spec_from_params(cfg, cfg.backend_params["source"])
     assert spec.jpeg is True
     assert spec.source is Source.USB
+
+
+@pytest.mark.parametrize("platform", [Platform.TEGRA, Platform.NVIDIA_DEEPSTREAM])
+def test_a_camera_falls_back_to_system_memory_when_nothing_reads_nvmm(
+    platform: Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zero-copy is the default there; without its Pro reader every frame was a bus error."""
+
+    def pipeline(*installed: EntryPoint) -> str:
+        monkeypatch.setattr("openral_rskill.backend_registry.entry_points", lambda group: installed)
+        spec = PipelineSpec(source=Source.TESTSRC, fps=30, width=64, height=48)
+        reader = GStreamerSensorReader(sensor_id="head", spec=spec, platform=platform)
+        return reader._pipeline_string
+
+    def reads(module: str) -> EntryPoint:
+        return EntryPoint("nvbufsurface", module, "openral.pro_modules")
+
+    assert "memory:NVMM" in pipeline(reads("json"))
+    for without in (pipeline(), pipeline(reads("openral_no_such_module_xyz"))):
+        assert "memory:NVMM" not in without and "format=BGR" in without

@@ -45,7 +45,8 @@ from typing import Any, cast
 
 import structlog
 from openral_core import ObjectDetection2D, ObjectsMetadata
-from openral_core.exceptions import ROSConfigError, ROSRuntimeError
+from openral_core.exceptions import ROSConfigError, ROSRuntimeError, ROSSafetyViolation
+from openral_rskill.backend_registry import load_pro_module
 
 from openral_runner.backends.gstreamer.pipeline import (
     Platform,
@@ -131,19 +132,29 @@ class DetectorTier(str, Enum):
 # ── Tier selection ─────────────────────────────────────────────────────────────
 
 
-def _nvmm_tier_installed() -> bool:
-    """Whether a package registered the NVMM tier (``openral-pro-trt`` does)."""
-    return any(
-        ep.name == DetectorTier.NVMM_AGGREGATOR.value
-        for ep in entry_points(group=_DETECTOR_TIERS_GROUP)
-    )
+def _nvmm_tier_missing() -> str:
+    """Why the NVMM tier cannot run here, or ``""``: it is not installed, or does not load.
+
+    ``openral-pro-trt`` registers it, with the ``nvbufsurface`` module it reads frames with.
+    """
+    for ep in entry_points(group=_DETECTOR_TIERS_GROUP):
+        if ep.name != DetectorTier.NVMM_AGGREGATOR.value:
+            continue
+        try:
+            ep.load()
+        except ROSSafetyViolation:
+            raise
+        except Exception as exc:  # reason: whatever a private import raises, open detection stays
+            return f"installed but unusable ({type(exc).__name__}: {exc})"
+        return load_pro_module("nvbufsurface")[1]
+    return "not installed"
 
 
 def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
     """Return the best detector tier that this installation can build.
 
     ``DetectorTier.NVMM_AGGREGATOR`` on a Jetson (``Platform.TEGRA``) whose
-    ``openral.detector_tiers`` entry-point group has it, otherwise
+    ``openral.detector_tiers`` entry-point group has it and loads it, otherwise
     ``DetectorTier.CPU_ONNX``. ``DetectorTier.NVINFER`` is never returned: it is
     not built yet, also on a host with DeepStream.
 
@@ -165,12 +176,13 @@ def select_detector_tier(platform: Platform | None = None) -> DetectorTier:
     resolved = platform if platform is not None else detect_platform()
     if resolved is not Platform.TEGRA:
         return DetectorTier.CPU_ONNX
-    if _nvmm_tier_installed():
+    missing = _nvmm_tier_missing()
+    if not missing:
         return DetectorTier.NVMM_AGGREGATOR
-    log.info(
+    (log.info if missing == "not installed" else log.warning)(
         "detector_tier.fallback",
         tier=DetectorTier.CPU_ONNX.value,
-        reason="this Jetson has no zero-copy detector tier installed (openral-pro-trt)",
+        reason=f"the zero-copy detector tier (openral-pro-trt) is {missing}",
     )
     return DetectorTier.CPU_ONNX
 

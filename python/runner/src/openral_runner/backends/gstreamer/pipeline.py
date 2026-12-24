@@ -647,7 +647,7 @@ def _platform_convert_element(platform: Platform) -> str:
     return _VIDEOCONVERT
 
 
-def _use_nvmm(spec: PipelineSpec, platform: Platform) -> bool:
+def uses_nvmm(spec: PipelineSpec, platform: Platform) -> bool:
     """Return whether the policy leg negotiates ``memory:NVMM`` caps.
 
     Single definition shared by ``_build_convert`` (which needs to know
@@ -670,7 +670,7 @@ def _build_convert(spec: PipelineSpec, platform: Platform) -> str:
     every other element untouched.
     """
     convert = _platform_convert_element(platform)
-    if _use_nvmm(spec, platform):
+    if uses_nvmm(spec, platform):
         return convert
     return bgr_convert_chain(convert)
 
@@ -692,7 +692,7 @@ def _build_caps(spec: PipelineSpec, platform: Platform) -> str:
     standard reader pipeline produces ``memory:NVMM`` caps after
     ``videoconvert``; claiming NVMM there would fail caps negotiation.
     """
-    use_nvmm = _use_nvmm(spec, platform)
+    use_nvmm = uses_nvmm(spec, platform)
     raw = "video/x-raw(memory:NVMM)" if use_nvmm else "video/x-raw"
     fmt = ("RGBA" if platform is Platform.NVIDIA_DEEPSTREAM else "NV12") if use_nvmm else "BGR"
     fields: list[str] = [f"format={fmt}"]
